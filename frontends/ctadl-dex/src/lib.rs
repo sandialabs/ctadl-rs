@@ -1259,14 +1259,19 @@ impl Context {
                 }
             }
 
-            // Determine the terminator for this block using the last instruction in the block.
-            let last = range.iter().rev().find_map(|dci| {
-                if let DecodedCodeItem::Instruction { inst, offset } = dci {
-                    Some((*offset, inst))
-                } else {
-                    None
-                }
-            });
+            // Determine the terminator for this block using the last instruction in the block,
+            // not counting `nop`s after it: the assembler pads with a `nop` to align a switch
+            // payload, and the padding after a `return` lands in the return's block. A block of
+            // nothing but `nop`s keeps its last one, and with it its successors.
+            let instructions = || {
+                range.iter().rev().filter_map(|dci| match dci {
+                    DecodedCodeItem::Instruction { inst, offset } => Some((*offset, inst)),
+                    _ => None,
+                })
+            };
+            let last = instructions()
+                .find(|(_, inst)| !matches!(inst, Instruction::Nop(_)))
+                .or_else(|| instructions().next());
             info.last_pc.push(last.map(|(pc, _)| pc));
             let last_inst = last.map(|(_, inst)| inst);
             let arm = last
