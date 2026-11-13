@@ -64,11 +64,14 @@
     .end packed-switch
 .end method
 
+# Like Ultralight's tables, table 1 hands a case past its switch to an overflow table, passing
+# the decoded case, not the key.
 .method public static table1(I)Ljava/lang/Object;
     .registers 3
     and-int/lit16 v0, p0, 0xff
     packed-switch v0, :cases
-    const/4 v1, 0x0
+    invoke-static {v0}, Lkeyed/Di;->overflow(I)Ljava/lang/Object;
+    move-result-object v1
     return-object v1
     :c
     new-instance v1, Lkeyed/C;
@@ -77,6 +80,26 @@
     :cases
     .packed-switch 0x0
         :c
+    .end packed-switch
+.end method
+
+.method public static overflow(I)Ljava/lang/Object;
+    .registers 2
+    packed-switch p0, :cases
+    const/4 v0, 0x0
+    return-object v0
+    :a
+    new-instance v0, Lkeyed/A;
+    invoke-direct {v0}, Lkeyed/A;-><init>()V
+    return-object v0
+    :b
+    new-instance v0, Lkeyed/B;
+    invoke-direct {v0}, Lkeyed/B;-><init>()V
+    return-object v0
+    :cases
+    .packed-switch 0x5
+        :a
+        :b
     .end packed-switch
 .end method
 
@@ -102,6 +125,17 @@
     return-object v0
 .end method
 
+# Key 0x105 is table 1, case 5, which table 1 hands to the overflow table: A.
+.method public static useOverflow()Ljava/lang/String;
+    .registers 1
+    const/16 v0, 0x105
+    invoke-static {v0}, Lkeyed/Di;->get(I)Ljava/lang/Object;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
 # An unknown key reaches every case.
 .method public static useUnknown(I)Ljava/lang/String;
     .registers 1
@@ -112,8 +146,8 @@
     return-object p0
 .end method
 
-# A recursive encoder passes on a value computed from its key, not the key: specialized for
-# 1000, it still calls the general enc for 1000 >> 7.
+# A recursive encoder passes itself a value computed from its key: specialized for 1000, it
+# still calls the general enc for 1000 >> 7, or every level would ask for a specialization.
 .method public static enc(I)V
     .registers 2
     if-eqz p0, :done
