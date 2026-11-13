@@ -36,6 +36,7 @@ removes.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hashbrown::hash_map::HashMap;
+use hashbrown::hash_set::HashSet;
 use smallvec::SmallVec;
 
 use dex_reader::DexParser;
@@ -49,6 +50,10 @@ use crate::merged::{Switch, switch_at};
 /// A specialization is made when the code its key reaches is at most this many instructions, or
 /// at most a quarter of the function.
 const SMALL: usize = 256;
+
+/// A dispatcher that branches on its key at least this many ways is massive (see
+/// [`KeyedCalls::massive`]).
+const MASSIVE_WAYS: usize = 64;
 
 /// The most operations a key expression records; a longer one is not followed.
 const MAX_OPS: usize = 6;
@@ -228,7 +233,9 @@ struct Call {
     pc: usize,
     callee: String,
     slot: u16,
-    arg: Val,
+    /// The argument's value, or `None` for an argument the analysis does not know: what a call
+    /// with an unknown key passes.
+    arg: Option<Val>,
 }
 
 /// What a key function's body looks like to the specializer: its blocks and the branches and
@@ -305,6 +312,8 @@ struct Counts {
     redirected: usize,
     specializations: usize,
     too_large: usize,
+    massive: usize,
+    dropped: usize,
 }
 
 /// The key functions of a program, the specializations its constant-key calls need, and where
@@ -320,6 +329,9 @@ pub(crate) struct KeyedCalls {
     /// Inside the specialization of a key function for a key, the calls that pass the key on:
     /// by pc, the specialization they call.
     nested: HashMap<(String, i32), HashMap<usize, String>>,
+    /// Calls to a massive dispatcher (see [`KeyedCalls::massive`]) that reach no specialization,
+    /// by the signature of the method they are in: the pcs of calls lowered with no target.
+    dropped: HashMap<String, HashSet<usize>>,
     counts: Counts,
 }
 
@@ -385,7 +397,7 @@ impl KeyedCalls {
                     continue;
                 }
                 let forwards = c.body.calls.iter().find_map(|call| match &call.arg {
-                    Val::Key(e)
+                    Some(Val::Key(e))
                         if e.ops.is_empty() && slot_of.get(&call.callee) == Some(&call.slot) =>
                     {
                         Some(e.slot)
@@ -411,7 +423,7 @@ impl KeyedCalls {
 
         // Constant-key call sites, in every method.
         let started = std::time::Instant::now();
-        let sites: Vec<Vec<(String, usize, String, i32)>> = parsers
+        let sites: Vec<Vec<(String, usize, String, Option<i32>)>> = parsers
             .par_iter()
             .map(|parser| this.sites_in(parser))
             .collect();
@@ -419,9 +431,11 @@ impl KeyedCalls {
 
         // The specializations those sites need, and the ones theirs need in turn.
         let mut work: VecDeque<(String, i32)> = VecDeque::new();
-        let mut sites_found: Vec<(String, usize, String, i32)> = Vec::new();
+        let mut sites_found: Vec<(String, usize, String, Option<i32>)> = Vec::new();
         for (caller, pc, callee, k) in sites.into_iter().flatten() {
-            work.push_back((callee.clone(), k));
+            if let Some(k) = k {
+                work.push_back((callee.clone(), k));
+            }
             sites_found.push((caller, pc, callee, k));
         }
         this.counts.sites = sites_found.len();
@@ -459,7 +473,9 @@ impl KeyedCalls {
             accepted.insert((f.clone(), k), true);
             let mut nested = Vec::new();
             for call in &key_fn.body.calls {
-                let Val::Key(e) = &call.arg else { continue };
+                let Some(Val::Key(e)) = &call.arg else {
+                    continue;
+                };
                 if !e.followed(key_fn.slot, call.callee == f) || !seen[key_fn.body.block_of(call.pc)] {
                     continue;
                 }
@@ -477,13 +493,22 @@ impl KeyedCalls {
         }
         // A call goes to a specialization only if it was made.
         let made_spec = |g: &str, k: i32| accepted.get(&(g.to_string(), k)) == Some(&true);
+        let massive = this.massive();
+        this.counts.massive = massive.len();
         for (caller, pc, callee, k) in sites_found {
-            if made_spec(&callee, k) {
-                this.sites
-                    .entry(caller)
-                    .or_default()
-                    .insert(pc, specialized(&callee, k));
-                this.counts.redirected += 1;
+            match k {
+                Some(k) if made_spec(&callee, k) => {
+                    this.sites
+                        .entry(caller)
+                        .or_default()
+                        .insert(pc, specialized(&callee, k));
+                    this.counts.redirected += 1;
+                }
+                _ if massive.contains(&callee) => {
+                    this.dropped.entry(caller).or_default().insert(pc);
+                    this.counts.dropped += 1;
+                }
+                _ => {}
             }
         }
         for (spec, calls) in nested_raw {
@@ -513,18 +538,21 @@ impl KeyedCalls {
         }
         log::info!(
             "keyed calls: {} key functions, {} of {} constant-key call sites redirected, {} \
-             specializations, {} not made because too large",
+             specializations, {} not made because too large; {} calls to {} massive dispatchers \
+             with no specialization dropped",
             this.counts.key_fns,
             this.counts.redirected,
             this.counts.sites,
             this.counts.specializations,
             this.counts.too_large,
+            this.counts.dropped,
+            this.counts.massive,
         );
         this
     }
 
     /// The constant-key call sites of key functions in one dex file: (caller, pc, callee, key).
-    fn sites_in(&self, parser: &DexParser<'_>) -> Vec<(String, usize, String, i32)> {
+    fn sites_in(&self, parser: &DexParser<'_>) -> Vec<(String, usize, String, Option<i32>)> {
         use rayon::prelude::*;
         if self.keys.is_empty() {
             return Vec::new();
@@ -580,25 +608,78 @@ impl KeyedCalls {
                     let Ok(caller) = parser.method_signature(mi) else {
                         continue;
                     };
-                    let filter = |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Val)> {
-                        let Some((sig, slot)) = key_idx.get(&idx) else {
-                            return Vec::new();
+                    // Every call to a key function, with its key if it is a constant.
+                    let filter =
+                        |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Option<Val>)> {
+                            let Some((sig, slot)) = key_idx.get(&idx) else {
+                                return Vec::new();
+                            };
+                            let key = match args.get(*slot as usize) {
+                                Some(Some(v @ Val::Const(_))) => Some(v.clone()),
+                                _ => None,
+                            };
+                            vec![(sig.clone(), *slot, key)]
                         };
-                        match args.get(*slot as usize) {
-                            Some(Some(v @ Val::Const(_))) => vec![(sig.clone(), *slot, v.clone())],
-                            _ => Vec::new(),
-                        }
-                    };
                     let facts = analyze(&code, &items, State::new(), &filter);
                     for call in facts.calls {
-                        if let Val::Const(k) = call.arg {
-                            out.push((caller.clone(), call.pc, call.callee, k));
-                        }
+                        let k = match call.arg {
+                            Some(Val::Const(k)) => Some(k),
+                            _ => None,
+                        };
+                        out.push((caller.clone(), call.pc, call.callee, k));
                     }
                 }
                 out
             })
             .collect()
+    }
+
+    /// The massive dispatchers: key functions that return an object and branch on their key at
+    /// least [`MASSIVE_WAYS`] ways, and those that pass their key on to one. A call to one that
+    /// reaches no specialization -- its key is not a constant, or its key's specialization was
+    /// not made -- would bring the union of every object the dispatcher can build to its
+    /// result, and from there to everything the result reaches; such calls are dropped.
+    fn massive(&self) -> HashSet<String> {
+        let returns_object = |sig: &str| {
+            sig.rsplit_once(')')
+                .is_some_and(|(_, r)| r.starts_with('L') || r.starts_with('['))
+        };
+        let mut out: HashSet<String> = self
+            .keys
+            .iter()
+            .filter(|(sig, f)| {
+                returns_object(sig)
+                    && f.body
+                        .branches
+                        .values()
+                        .any(|br| br.key.slot == f.slot && br.ways() >= MASSIVE_WAYS)
+            })
+            .map(|(sig, _)| sig.clone())
+            .collect();
+        loop {
+            let added: Vec<String> = self
+                .keys
+                .iter()
+                .filter(|(sig, f)| {
+                    !out.contains(*sig)
+                        && returns_object(sig)
+                        && f.body.calls.iter().any(|call| {
+                            matches!(&call.arg, Some(Val::Key(e)) if e.slot == f.slot)
+                                && out.contains(&call.callee)
+                        })
+                })
+                .map(|(sig, _)| sig.clone())
+                .collect();
+            if added.is_empty() {
+                return out;
+            }
+            out.extend(added);
+        }
+    }
+
+    /// The pcs in `sig` of calls lowered with no target (see [`KeyedCalls::massive`]).
+    pub(crate) fn dropped(&self, sig: &str) -> HashSet<usize> {
+        self.dropped.get(sig).cloned().unwrap_or_default()
     }
 
     /// The keys `sig` is specialized for, if any.
@@ -690,7 +771,7 @@ fn candidates_in(
             .collect();
         // Every argument that is a key expression: which one the callee is keyed by is known
         // only once every key function is.
-        let filter = |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Val)> {
+        let filter = |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Option<Val>)> {
             let keys: Vec<(u16, Val)> = args
                 .iter()
                 .enumerate()
@@ -709,7 +790,7 @@ fn candidates_in(
                 return Vec::new();
             };
             keys.into_iter()
-                .map(|(slot, v)| (callee.clone(), slot, v))
+                .map(|(slot, v)| (callee.clone(), slot, Some(v)))
                 .collect()
         };
         let facts = analyze(&code, &items, init, &filter);
@@ -773,7 +854,7 @@ fn analyze(
     code: &CodeItem,
     items: &[DecodedCodeItem],
     init: State,
-    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Val)>,
+    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Option<Val>)>,
 ) -> Facts {
     let blocks = basic_blocks(code, items);
     let succs = block_successors(code, items);
@@ -870,7 +951,7 @@ fn step(
     pc: usize,
     state: &mut State,
     facts: Option<&mut Facts>,
-    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Val)>,
+    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Option<Val>)>,
 ) {
     let set = |state: &mut State, r: Reg, v: Option<Val>| match v {
         Some(v) => _ = state.insert(r.0, v),
@@ -1065,15 +1146,13 @@ fn step(
             if let Some(facts) = facts {
                 let vals: Vec<Option<Val>> =
                     args.iter().map(|r| state.get(&r.0).cloned()).collect();
-                if vals.iter().any(Option::is_some) {
-                    for (callee, slot, arg) in filter(idx.0, &vals) {
-                        facts.calls.push(Call {
-                            pc,
-                            callee,
-                            slot,
-                            arg,
-                        });
-                    }
+                for (callee, slot, arg) in filter(idx.0, &vals) {
+                    facts.calls.push(Call {
+                        pc,
+                        callee,
+                        slot,
+                        arg,
+                    });
                 }
             }
         }

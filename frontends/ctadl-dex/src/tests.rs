@@ -1448,3 +1448,18 @@ fn a_return_before_payload_padding_keeps_its_value() {
         "{table1}"
     );
 }
+
+/// A call to a massive dispatcher with an unknown key is dropped -- lowered with no target --
+/// rather than bringing every object the dispatcher builds to its result; a constant key still
+/// reaches its specialization.
+#[test]
+fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
+    let bodies = keyed_fixture();
+    let unknown = &bodies["Lkeyed/Di;->useBigUnknown(I)Ljava/lang/Object;"];
+    assert!(!unknown.contains("Lkeyed/Di;->big"), "{unknown}");
+    assert!(bodies["Lkeyed/Di;->useBig()Ljava/lang/Object;"]
+        .contains("direct-call Lkeyed/Di;->big$key1(I)Ljava/lang/Object;"));
+    // A small dispatcher's unknown-key call stays.
+    assert!(bodies["Lkeyed/Di;->useUnknown(I)Ljava/lang/String;"]
+        .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;"));
+}

@@ -303,6 +303,9 @@ struct Context {
     /// The specialization each redirected static call in the method being lowered calls instead
     /// of the method it names, by pc.
     redirect: HashMap<usize, String>,
+    /// The pcs of the static calls in the method being lowered that are dropped: lowered with no
+    /// target (see [`keyed`]). A redirect takes precedence.
+    dropped: std::collections::HashSet<usize>,
     /// The pc of the instruction being lowered.
     pc: usize,
     /// The globals the method being lowered uses, in the order it first uses them.
@@ -1104,6 +1107,7 @@ impl Context {
             retag: Default::default(),
             keyed: Default::default(),
             redirect: Default::default(),
+            dropped: Default::default(),
             globals: Default::default(),
             static_fields: Default::default(),
             instance_fields: Default::default(),
@@ -1141,6 +1145,7 @@ impl Context {
         self.retag = self.merged.retags(&job.sig, None);
         self.invoke_custom = 0;
         self.redirect = self.keyed.redirects(&job.sig, None);
+        self.dropped = self.keyed.dropped(&job.sig).into_iter().collect();
         if job.empty_union {
             empty_body(&mut base);
         } else {
@@ -1161,6 +1166,7 @@ impl Context {
             self.lower_specializations(parser, job, &mut out)?;
         }
         self.redirect.clear();
+        self.dropped.clear();
         out.globals = std::mem::take(&mut self.globals);
         Ok(out)
     }
@@ -1567,15 +1573,11 @@ impl Context {
         self.call_to.insert(*mi);
         let style = match dispatch {
             None => CallStyle::DirectCall {
-                call_edges: CallEdges::Explicit(
-                    [self
-                        .redirect
-                        .get(&self.pc)
-                        .cloned()
-                        .unwrap_or_else(|| names.signature.to_string())]
-                    .into_iter()
-                    .collect(),
-                ),
+                call_edges: CallEdges::Explicit(match self.redirect.get(&self.pc) {
+                    Some(spec) => [spec.clone()].into_iter().collect(),
+                    None if self.dropped.contains(&self.pc) => Default::default(),
+                    None => [names.signature.to_string()].into_iter().collect(),
+                }),
             },
             Some(dispatch) => {
                 let cls: Symbol = cls.into();
