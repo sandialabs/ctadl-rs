@@ -116,11 +116,13 @@ impl KeyExpr {
         Some(next)
     }
 
-    /// Whether this is the parameter in `slot` itself, unchanged. A key function passes its key
-    /// on only this way: one that passes a value computed from it, as a recursive encoder does
-    /// with `k >> 7`, would ask for a new specialization at every level.
-    fn passes(&self, slot: u16) -> bool {
-        self.slot == slot && self.ops.is_empty()
+    /// Whether a call passing this to a key function is followed from a function whose key is in
+    /// `slot`: the value must come from the key, and a function passing itself a value computed
+    /// from its key, as a recursive encoder does with `k >> 7`, is not followed, or every level
+    /// would ask for a new specialization. A computed key passed to another function is: a
+    /// table hands a case past its switch to an overflow table as `k & 0x3fff`.
+    fn followed(&self, slot: u16, into_itself: bool) -> bool {
+        self.slot == slot && (self.ops.is_empty() || !into_itself)
     }
 
     fn eval(&self, k: i32) -> i32 {
@@ -447,7 +449,7 @@ impl KeyedCalls {
             let mut nested = Vec::new();
             for call in &key_fn.body.calls {
                 let Val::Key(e) = &call.arg else { continue };
-                if !e.passes(key_fn.slot) || !seen[key_fn.body.block_of(call.pc)] {
+                if !e.followed(key_fn.slot, call.callee == f) || !seen[key_fn.body.block_of(call.pc)] {
                     continue;
                 }
                 if this.keys.get(&call.callee).map(|g| g.slot) != Some(call.slot) {
