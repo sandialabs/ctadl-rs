@@ -1357,3 +1357,30 @@ fn an_instruction_span_is_as_long_as_the_instruction() {
         ]
     );
 }
+
+/// The keyed-lookup fixture (`tests/fixtures/keyed`): each function's printed body, by name.
+fn keyed_fixture() -> std::collections::BTreeMap<String, String> {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keyed/keyed.dex");
+    let program = import_dex(&path)
+        .expect("the fixture imports")
+        .program_info
+        .program;
+    program
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), f.to_string()))
+        .collect()
+}
+
+/// The assembler pads a switch payload to a 4-byte boundary with a `nop`, which can land after
+/// a `return` in the same basic block. The block still returns what the `return` returns.
+#[test]
+fn a_return_before_payload_padding_keeps_its_value() {
+    let bodies = keyed_fixture();
+    let table1 = &bodies["Lkeyed/Di;->table1(I)Ljava/lang/Object;"];
+    assert!(
+        table1.contains("java<Lkeyed/C;>") && !table1.contains("return <const: []>, <const: []>"),
+        "{table1}"
+    );
+}
