@@ -308,7 +308,9 @@ struct KeyFn {
 #[derive(Debug, Default, Clone, Copy)]
 struct Counts {
     key_fns: usize,
+    /// Calls to key functions, and those with a constant key.
     sites: usize,
+    constant: usize,
     redirected: usize,
     specializations: usize,
     too_large: usize,
@@ -439,6 +441,7 @@ impl KeyedCalls {
             sites_found.push((caller, pc, callee, k));
         }
         this.counts.sites = sites_found.len();
+        this.counts.constant = sites_found.iter().filter(|s| s.3.is_some()).count();
         let mut accepted: HashMap<(String, i32), bool> = HashMap::new();
         let mut nested_raw: Vec<((String, i32), Vec<(usize, String, i32)>)> = Vec::new();
         let mut made = 0usize;
@@ -537,12 +540,14 @@ impl KeyedCalls {
             }
         }
         log::info!(
-            "keyed calls: {} key functions, {} of {} constant-key call sites redirected, {} \
+            "keyed calls: {} key functions called at {} sites, {} of {} constant-key sites \
+             redirected, {} \
              specializations, {} not made because too large; {} calls to {} massive dispatchers \
              with no specialization dropped",
             this.counts.key_fns,
-            this.counts.redirected,
             this.counts.sites,
+            this.counts.redirected,
+            this.counts.constant,
             this.counts.specializations,
             this.counts.too_large,
             this.counts.dropped,
