@@ -193,6 +193,14 @@ struct Branch {
 }
 
 impl Branch {
+    /// How many ways the branch goes: a switch's cases and its default, or an `if`'s two.
+    fn ways(&self) -> usize {
+        match &self.test {
+            Test::Switch(s) => s.arm_count() + 1,
+            Test::If { .. } => 2,
+        }
+    }
+
     fn target(&self, k: i32) -> usize {
         let x = self.key.eval(k);
         match &self.test {
@@ -356,9 +364,12 @@ impl KeyedCalls {
         // point, one that passes an `int` parameter as the key of a key function.
         let mut slot_of: HashMap<String, u16> = HashMap::new();
         for (sig, c) in &candidates {
+            // The key is the parameter the function branches on most ways: a switch counts its
+            // cases, an `if` two. A table that switches on its case and tests another `int`
+            // parameter once is keyed by the case.
             let mut by_slot: BTreeMap<u16, usize> = BTreeMap::new();
             for br in c.body.branches.values() {
-                *by_slot.entry(br.key.slot).or_default() += 1;
+                *by_slot.entry(br.key.slot).or_default() += br.ways();
             }
             if let Some((&slot, _)) = by_slot
                 .iter()
@@ -569,11 +580,13 @@ impl KeyedCalls {
                     let Ok(caller) = parser.method_signature(mi) else {
                         continue;
                     };
-                    let filter = |idx: u32, args: &[Option<Val>]| -> Option<(String, u16, Val)> {
-                        let (sig, slot) = key_idx.get(&idx)?;
-                        match args.get(*slot as usize)? {
-                            Some(v @ Val::Const(_)) => Some((sig.clone(), *slot, v.clone())),
-                            _ => None,
+                    let filter = |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Val)> {
+                        let Some((sig, slot)) = key_idx.get(&idx) else {
+                            return Vec::new();
+                        };
+                        match args.get(*slot as usize) {
+                            Some(Some(v @ Val::Const(_))) => vec![(sig.clone(), *slot, v.clone())],
+                            _ => Vec::new(),
                         }
                     };
                     let facts = analyze(&code, &items, State::new(), &filter);
@@ -675,15 +688,29 @@ fn candidates_in(
             .iter()
             .map(|&s| (first + u32::from(s), Val::Key(KeyExpr::param(s))))
             .collect();
-        let filter = |idx: u32, args: &[Option<Val>]| -> Option<(String, u16, Val)> {
-            let (slot, v) = args.iter().enumerate().find_map(|(i, a)| match a {
-                Some(v @ Val::Key(_)) => Some((i as u16, v.clone())),
-                _ => None,
-            })?;
-            let callee = parser
-                .method_signature(parser.get_method(idx as usize)?)
-                .ok()?;
-            Some((callee, slot, v))
+        // Every argument that is a key expression: which one the callee is keyed by is known
+        // only once every key function is.
+        let filter = |idx: u32, args: &[Option<Val>]| -> Vec<(String, u16, Val)> {
+            let keys: Vec<(u16, Val)> = args
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| match a {
+                    Some(v @ Val::Key(_)) => Some((i as u16, v.clone())),
+                    _ => None,
+                })
+                .collect();
+            if keys.is_empty() {
+                return Vec::new();
+            }
+            let Some(callee) = parser
+                .get_method(idx as usize)
+                .and_then(|m| parser.method_signature(m).ok())
+            else {
+                return Vec::new();
+            };
+            keys.into_iter()
+                .map(|(slot, v)| (callee.clone(), slot, v))
+                .collect()
         };
         let facts = analyze(&code, &items, init, &filter);
         if facts.branches.is_empty() && facts.calls.is_empty() {
@@ -746,7 +773,7 @@ fn analyze(
     code: &CodeItem,
     items: &[DecodedCodeItem],
     init: State,
-    filter: &dyn Fn(u32, &[Option<Val>]) -> Option<(String, u16, Val)>,
+    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Val)>,
 ) -> Facts {
     let blocks = basic_blocks(code, items);
     let succs = block_successors(code, items);
@@ -843,7 +870,7 @@ fn step(
     pc: usize,
     state: &mut State,
     facts: Option<&mut Facts>,
-    filter: &dyn Fn(u32, &[Option<Val>]) -> Option<(String, u16, Val)>,
+    filter: &dyn Fn(u32, &[Option<Val>]) -> Vec<(String, u16, Val)>,
 ) {
     let set = |state: &mut State, r: Reg, v: Option<Val>| match v {
         Some(v) => _ = state.insert(r.0, v),
@@ -1038,15 +1065,15 @@ fn step(
             if let Some(facts) = facts {
                 let vals: Vec<Option<Val>> =
                     args.iter().map(|r| state.get(&r.0).cloned()).collect();
-                if vals.iter().any(Option::is_some)
-                    && let Some((callee, slot, arg)) = filter(idx.0, &vals)
-                {
-                    facts.calls.push(Call {
-                        pc,
-                        callee,
-                        slot,
-                        arg,
-                    });
+                if vals.iter().any(Option::is_some) {
+                    for (callee, slot, arg) in filter(idx.0, &vals) {
+                        facts.calls.push(Call {
+                            pc,
+                            callee,
+                            slot,
+                            arg,
+                        });
+                    }
                 }
             }
         }

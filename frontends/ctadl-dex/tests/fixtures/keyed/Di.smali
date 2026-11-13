@@ -65,12 +65,12 @@
 .end method
 
 # Like Ultralight's tables, table 1 hands a case past its switch to an overflow table, passing
-# the decoded case, not the key.
+# the key and the decoded case; the overflow table is keyed by the case, its second argument.
 .method public static table1(I)Ljava/lang/Object;
     .registers 3
     and-int/lit16 v0, p0, 0xff
     packed-switch v0, :cases
-    invoke-static {v0}, Lkeyed/Di;->overflow(I)Ljava/lang/Object;
+    invoke-static {p0, v0}, Lkeyed/Di;->overflow(II)Ljava/lang/Object;
     move-result-object v1
     return-object v1
     :c
@@ -83,9 +83,9 @@
     .end packed-switch
 .end method
 
-.method public static overflow(I)Ljava/lang/Object;
-    .registers 2
-    packed-switch p0, :cases
+.method public static overflow(II)Ljava/lang/Object;
+    .registers 3
+    packed-switch p1, :cases
     const/4 v0, 0x0
     return-object v0
     :a

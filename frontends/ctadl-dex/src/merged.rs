@@ -164,6 +164,11 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
+    /// How many cases the switch has.
+    pub(crate) fn arm_count(&self) -> usize {
+        self.arms.len()
+    }
+
     /// The pc the switch jumps to for `id`.
     pub(crate) fn target(&self, id: i64) -> usize {
         self.arms
