@@ -47,6 +47,7 @@ use dex_reader::parser::{DecodedCodeItem, decode_code_item};
 use dex_reader::types::{ACC_ABSTRACT, ACC_INTERFACE, ACC_NATIVE, ACC_STATIC, CodeItem, MethodId};
 use dex_reader::{APKParser, DexParser};
 
+mod keyed;
 mod merged;
 
 /// The statements in a function's body.
@@ -135,10 +136,12 @@ pub fn import_apk<P: AsRef<Path>>(file: P) -> Result<ApkImport, Error> {
     let dex_count = parser.dex_count();
     let parsers = parser.dex_parsers_with_filenames();
     timer.done("unpack and parse dex files");
-    let mut ctx = Importer::new(merged::MergedClasses::scan(
-        &parsers.iter().map(|(_, p)| p).collect::<Vec<_>>(),
-    ));
+    let dexes = parsers.iter().map(|(_, p)| p).collect::<Vec<_>>();
+    let merged = merged::MergedClasses::scan(&dexes);
     timer.done("scan merged classes");
+    let keyed = keyed::KeyedCalls::scan(&dexes);
+    timer.done("scan keyed calls");
+    let mut ctx = Importer::new(merged, keyed);
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
 
     for (sub_artifact_id, (dex_file_name, parser)) in parsers.into_iter().enumerate() {
@@ -168,7 +171,10 @@ pub fn import_dex<P: AsRef<Path>>(file: P) -> Result<DexImport, Error> {
         std::fs::read(file).err_context(|| format!("reading Dex file: {}", file.display()))?;
     let parser =
         DexParser::new(&data).err_context(|| format!("parsing Dex file: {}", file.display()))?;
-    let mut ctx = Importer::new(merged::MergedClasses::scan(&[&parser]));
+    let mut ctx = Importer::new(
+        merged::MergedClasses::scan(&[&parser]),
+        keyed::KeyedCalls::scan(&[&parser]),
+    );
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
     let key = ArtifactKey {
         path: file.to_string_lossy().to_string(),
@@ -211,6 +217,10 @@ struct Importer {
     /// The `invoke-custom` call sites of each method that has any, by signature, for
     /// [`Importer::finish`] to report.
     invoke_custom: BTreeMap<String, usize>,
+    /// The program's key functions and constant-key calls; see [`keyed`].
+    keyed: Arc<keyed::KeyedCalls>,
+    /// Statements in the specializations of key functions, for the log in [`Importer::finish`].
+    keyed_statements: usize,
     /// The globals declared so far: one per class that owns a static field. Moved into the
     /// program at [`Importer::finish`].
     globals: ctadl_ir::cir::Globals,
@@ -288,6 +298,11 @@ struct Context {
     /// The class each `new-instance` in the method being lowered allocates instead of the one it
     /// names, by pc.
     retag: HashMap<usize, String>,
+    /// The program's key functions and constant-key calls; see [`keyed`].
+    keyed: Arc<keyed::KeyedCalls>,
+    /// The specialization each redirected static call in the method being lowered calls instead
+    /// of the method it names, by pc.
+    redirect: HashMap<usize, String>,
     /// The pc of the instruction being lowered.
     pc: usize,
     /// The globals the method being lowered uses, in the order it first uses them.
@@ -305,13 +320,15 @@ struct Context {
 }
 
 impl Importer {
-    fn new(merged: merged::MergedClasses) -> Self {
+    fn new(merged: merged::MergedClasses, keyed: keyed::KeyedCalls) -> Self {
         Self {
             defined: Default::default(),
             ext: Default::default(),
             merged: Arc::new(merged),
             clone_statements: 0,
             invoke_custom: BTreeMap::new(),
+            keyed: Arc::new(keyed),
+            keyed_statements: 0,
             globals: Default::default(),
             class_defs: Vec::new(),
             dropped: Dropped::default(),
@@ -531,6 +548,12 @@ impl Importer {
                         &sig,
                         (&class_name, &method_name, &method_descr),
                     );
+                    let specializations = self.plan_specializations(
+                        builders,
+                        &sig,
+                        (&class_name, &method_name, &method_descr),
+                        &params,
+                    );
                     jobs.push(Job {
                         fidx,
                         sig,
@@ -540,6 +563,7 @@ impl Importer {
                         empty_union,
                         enclosing: enclosing.clone(),
                         clones,
+                        specializations,
                     });
                 } else {
                     // Method without code – no basic blocks should be generated.
@@ -664,6 +688,38 @@ impl Importer {
         clones
     }
 
+    /// Allocates the functions the specializations of key function `sig` will fill, one per key
+    /// some call needs (see [`keyed`]), named as [`keyed::specialized`] names them. Returns each
+    /// one's slot and key; [`Context::lower_job`] lowers the bodies.
+    fn plan_specializations(
+        &mut self,
+        builders: &mut ProgramInfoBuilder,
+        sig: &str,
+        (class, simple, descr): (&str, &str, &str),
+        params: &Params,
+    ) -> Vec<(FunctionIdx, i32)> {
+        let Some(keys) = self.keyed.specializations(sig) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(keys.len());
+        for &k in keys {
+            let spec = keyed::specialized(sig, k);
+            let spec_simple = keyed::specialized(simple, k);
+            let fidx = builders.program.new_function();
+            self.defined.insert(spec.clone(), fidx);
+            builders.vmt.names.push(
+                FunctionNames::new(spec.as_str(), spec_simple.as_str())
+                    .with_parent(class)
+                    .with_signature(descr),
+            );
+            let fdat = &mut builders.program[fidx];
+            fdat.name = spec;
+            fdat.params = params.clone();
+            out.push((fidx, k));
+        }
+        out
+    }
+
     /// Lowers `jobs` on the current rayon pool and places the results into the program in
     /// order. Returns the methods the bodies call, for the extern stubs.
     ///
@@ -683,15 +739,17 @@ impl Importer {
         const BATCH: usize = 4096;
 
         let merged = Arc::clone(&self.merged);
+        let keyed = Arc::clone(&self.keyed);
         let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Failed>, HashSet<MethodId>)> {
             batch
                 .par_iter()
                 .map_init(
-                    || Context::for_file(Arc::clone(&merged)),
+                    || Context::for_file(Arc::clone(&merged), Arc::clone(&keyed)),
                     |ctx, job| {
                         let lowered = ctx.lower_job(parser, job).map_err(|error| Failed {
                             fidxs: std::iter::once(job.fidx)
                                 .chain(job.clones.iter().map(|&(fidx, _)| fidx))
+                                .chain(job.specializations.iter().map(|&(fidx, _)| fidx))
                                 .collect(),
                             params: job.params.clone(),
                             error,
@@ -787,6 +845,7 @@ impl Importer {
                 globals,
                 clone_statements,
                 invoke_custom,
+                keyed_statements,
                 empty_union,
             } = match lowered {
                 Ok(lowered) => lowered,
@@ -813,6 +872,7 @@ impl Importer {
             if let Some((sig, sites)) = invoke_custom {
                 *self.invoke_custom.entry(sig).or_default() += sites;
             }
+            self.keyed_statements += keyed_statements;
             let spans: Vec<Vec<source_info::FileSpanId>> = spans
                 .iter()
                 .map(|offsets| {
@@ -931,6 +991,19 @@ impl Importer {
             notifications.push_code_dropped(kind, dropped);
         }
         push_invoke_custom(&mut notifications, &self.invoke_custom);
+        if self.keyed_statements > 0 {
+            let total: usize = program.functions.iter().map(statement_count).sum();
+            log::info!(
+                "keyed calls: specializations hold {} of {total} statements",
+                self.keyed_statements
+            );
+            if self.keyed_statements * 100 > total * 35 {
+                log::warn!(
+                    "keyed calls: specializations hold {} of {total} statements, over 35%",
+                    self.keyed_statements
+                );
+            }
+        }
         let mut ext: Vec<_> = self.ext.drain().collect();
         // Sort for determinism
         ext.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -1029,6 +1102,8 @@ impl Context {
             enclosing: None,
             merged: Default::default(),
             retag: Default::default(),
+            keyed: Default::default(),
+            redirect: Default::default(),
             globals: Default::default(),
             static_fields: Default::default(),
             instance_fields: Default::default(),
@@ -1038,10 +1113,12 @@ impl Context {
         }
     }
 
-    /// A lowerer for the dex files of a program whose merged classes are `merged`.
-    fn for_file(merged: Arc<merged::MergedClasses>) -> Self {
+    /// A lowerer for the dex files of a program whose merged classes are `merged` and whose key
+    /// functions are `keyed`.
+    fn for_file(merged: Arc<merged::MergedClasses>, keyed: Arc<keyed::KeyedCalls>) -> Self {
         Self {
             merged,
+            keyed,
             ..Self::new()
         }
     }
@@ -1063,6 +1140,7 @@ impl Context {
         };
         self.retag = self.merged.retags(&job.sig, None);
         self.invoke_custom = 0;
+        self.redirect = self.keyed.redirects(&job.sig, None);
         if job.empty_union {
             empty_body(&mut base);
         } else {
@@ -1079,6 +1157,10 @@ impl Context {
         if self.invoke_custom > 0 {
             out.invoke_custom = Some((job.sig.clone(), self.invoke_custom));
         }
+        if !job.specializations.is_empty() {
+            self.lower_specializations(parser, job, &mut out)?;
+        }
+        self.redirect.clear();
         out.globals = std::mem::take(&mut self.globals);
         Ok(out)
     }
@@ -1149,6 +1231,36 @@ impl Context {
         }
         self.retag.clear();
         self.invoke_custom = invoke_custom;
+        Ok(())
+    }
+
+    /// Lowers the specializations of key function `job`, one per key, with each branch on the key
+    /// folded to the way that key goes and each call passing the key on redirected. See
+    /// [`keyed`].
+    fn lower_specializations(
+        &mut self,
+        parser: &DexParser<'_>,
+        job: &Job,
+        out: &mut Lowered,
+    ) -> Result<(), Error> {
+        let keyed = Arc::clone(&self.keyed);
+        for &(fidx, k) in &job.specializations {
+            self.counter.reset();
+            self.retag = self.merged.retags(&job.sig, None);
+            self.redirect = keyed.redirects(&job.sig, Some(k));
+            let narrow = keyed.narrowed(&job.sig, k);
+            let mut fdat = FunctionData {
+                params: job.params.clone(),
+                ..Default::default()
+            };
+            self.lower_code(parser, &job.code, &mut fdat, &narrow)?;
+            // Only the code the key reaches: the rest of the body is every other key's.
+            ctadl_ir::ssa::prune_unreachable_nodes(&mut fdat);
+            out.spans.push(std::mem::take(&mut self.spans));
+            fdat.locals.drop_index();
+            out.keyed_statements += statement_count(&fdat);
+            out.bodies.push((fidx, fdat, out.spans.len() - 1));
+        }
         Ok(())
     }
 
@@ -1456,7 +1568,13 @@ impl Context {
         let style = match dispatch {
             None => CallStyle::DirectCall {
                 call_edges: CallEdges::Explicit(
-                    [names.signature.to_string()].into_iter().collect(),
+                    [self
+                        .redirect
+                        .get(&self.pc)
+                        .cloned()
+                        .unwrap_or_else(|| names.signature.to_string())]
+                    .into_iter()
+                    .collect(),
                 ),
             },
             Some(dispatch) => {
@@ -1894,11 +2012,14 @@ struct Job {
     enclosing: Arc<EnclosingClass>,
     /// The function and class id of each clone of the body (see [`Importer::plan_clones`]).
     clones: Vec<(FunctionIdx, i64)>,
+    /// The function and key of each specialization of the body (see
+    /// [`Importer::plan_specializations`]).
+    specializations: Vec<(FunctionIdx, i32)>,
 }
 
 /// A [`Job`] that [`Context::lower_job`] could not lower.
 struct Failed {
-    /// The job's function, then its clones'.
+    /// The job's function, then its clones', then its specializations'.
     fidxs: Vec<FunctionIdx>,
     params: Params,
     error: Error,
@@ -1918,6 +2039,7 @@ struct Lowered {
     /// The method's signature and its `invoke-custom` call sites, if it has any: each site once,
     /// however many clones lower the body.
     invoke_custom: Option<(String, usize)>,
+    keyed_statements: usize,
     /// Whether the method body is [`empty_body`]'s.
     empty_union: bool,
 }
