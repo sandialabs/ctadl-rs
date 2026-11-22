@@ -1807,22 +1807,26 @@ fn write_sarif(
     profile: SarifProfile,
     output: &path::Path,
 ) -> Result<(), Error> {
-    let writer: Box<dyn std::io::Write> = if output.to_str() == Some("-") {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(
-            File::create(output)
-                .err_context(|| format!("creating sarif output file: {}", output.display()))?,
-        )
-    };
+    // serde_json writes token by token, so an unbuffered writer makes a syscall per token.
+    let mut writer: std::io::BufWriter<Box<dyn std::io::Write>> =
+        std::io::BufWriter::new(if output.to_str() == Some("-") {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(
+                File::create(output)
+                    .err_context(|| format!("creating sarif output file: {}", output.display()))?,
+            )
+        });
 
     if matches!(profile, SarifProfile::Machine) {
-        serde_json::to_writer(writer, sarif)
+        serde_json::to_writer(&mut writer, sarif)
             .err_context(|| format!("writing sarif: {}", output.display()))?;
     } else {
-        serde_json::to_writer_pretty(writer, sarif)
+        serde_json::to_writer_pretty(&mut writer, sarif)
             .err_context(|| format!("writing sarif: {}", output.display()))?;
     }
+    std::io::Write::flush(&mut writer)
+        .err_context(|| format!("writing sarif: {}", output.display()))?;
     Ok(())
 }
 
