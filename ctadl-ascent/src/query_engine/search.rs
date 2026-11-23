@@ -56,7 +56,7 @@ use crate::facts::{
     Label, PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
 };
 
-use super::{QueryEndpoint, QueryFacts, QueryResult};
+use super::{QueryEndpoint, QueryFacts, QueryResult, TaintEmit};
 use crate::graphviz::index_vertex_cmp;
 
 /// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
@@ -655,6 +655,13 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         }
     }
 
+    // A path to a sink on a global is reported at any instruction its source taints, so such a
+    // query keeps the closure (see `TaintEmit::Paths`).
+    let paths_only =
+        facts.emit == TaintEmit::Paths && !sink_nodes.keys().any(|(_, v, _)| v.is_global());
+    let mut reached: Vec<(FunctionId, TaintState, FlowVariable, Path, u32)> = Vec::new();
+    let mut reached_origins: Vec<QueryEndpoint> = Vec::new();
+
     let mut taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)> = Vec::new();
     // Seed rows for every endpoint (both directions), as the closure engine's
     // seed rule emits.
@@ -723,6 +730,10 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             });
         }
 
+        let origin_base = reached_origins.len() as u32;
+        if paths_only {
+            reached_origins.extend(endpoints.iter().cloned());
+        }
         for (i, st) in search.states.iter().enumerate() {
             if st.parent.is_none() {
                 // Start states are already covered by the endpoint seed rows.
@@ -732,9 +743,13 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             // (instruction-level projections and the formatter's pairing nodes)
             // and sink vertices (a flow arrived). Interior states are search
             // bookkeeping, not results.
-            if st.node.1.as_call_arg().is_none()
-                && !sink_nodes.contains_key(&(st.node.0, st.node.1, st.node.2))
-            {
+            let is_sink = sink_nodes.contains_key(&(st.node.0, st.node.1, st.node.2));
+            if st.node.1.as_call_arg().is_none() && !is_sink {
+                continue;
+            }
+            if paths_only && !is_sink {
+                let (f, v, p, ..) = st.node;
+                reached.push((f, st.annot, v, p, origin_base + origin[i]));
                 continue;
             }
             // Emission drops the level and the scope (the "collapse"): every
@@ -799,13 +814,19 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let mut tainted_insn: BTreeSet<(PackedInsnSiteId, Label, FlowVariable, Path)> = BTreeSet::new();
     let mut absorbing: BTreeSet<(FunctionId, QueryEndpoint, crate::facts::FormalIndex)> =
         BTreeSet::new();
-    for (f, _ts, v, p, src) in &taint {
+    // The held `reached` states are not rows yet, but an external function absorbs what they
+    // carry all the same.
+    let rows = taint.iter().map(|(f, _, v, p, src)| (f, v, p, src, true));
+    let held = reached
+        .iter()
+        .map(|(f, _, v, p, o)| (f, v, p, &reached_origins[*o as usize], false));
+    for (f, v, p, src, is_row) in rows.chain(held) {
         let Some(packed) = v.as_call_arg() else {
             continue;
         };
         let call_arg_id = CallArgId::try_from(packed).unwrap();
         let site = PackedInsnSiteId::try_from_parts(*f, call_arg_id.insn_id).unwrap();
-        if *call_arg_id.formal() >= 0 {
+        if is_row && *call_arg_id.formal() >= 0 {
             tainted_insn.insert((site, src.label.clone(), *v, *p));
         }
         for target in graph.callee_by_site.get(&site).into_iter().flatten() {
@@ -817,8 +838,9 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 
     if std::env::var("CTADL_QUERY_SIZES").is_ok() {
         log::info!(
-            "QUERY_SIZES taint={} taint_edge={} states={} searches={} tainted_var_at_insn={} assign_like={} paths={} sources={}",
+            "QUERY_SIZES taint={} reached={} taint_edge={} states={} searches={} tainted_var_at_insn={} assign_like={} paths={} sources={}",
             taint.len(),
+            reached.len(),
             taint_edge.len(),
             states_total,
             source_sets.len(),
@@ -862,6 +884,8 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         taint_edge,
         tainted_insn,
         absorbing_functions,
+        reached,
+        reached_origins,
     }
 }
 

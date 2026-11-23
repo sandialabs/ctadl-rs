@@ -184,6 +184,7 @@ fn test_basic2_source_sink() {
             .into_iter()
             .map(|e| (QueryEndpoint::from_taint_endpoint(&source_info.sites, e),))
             .collect(),
+        emit: Default::default(),
     };
     let query_result = taint_analysis(qfacts, None);
     assert!(

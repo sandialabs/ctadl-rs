@@ -1070,6 +1070,7 @@ mod globals {
                     crate::facts::TaintDirection::Backward,
                 ),),
             ],
+            emit: Default::default(),
         };
         let found = crate::query_engine::taint_analysis(query, Some(&si.sites));
         assert!(

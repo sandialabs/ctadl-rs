@@ -3616,6 +3616,75 @@ fn import_name(imports: &[ImportSource], id: ImportId) -> String {
         .unwrap_or_else(|| format!("import#{}", id.0))
 }
 
+/// The call sites in `index_dir` that share a source span with one of `sites`, `sites` included:
+/// the instructions whose taint a path reported at one of `sites` lists (see
+/// [`crate::query_engine::QueryResult::admit_reached`]).
+pub fn sites_sharing_spans(
+    index_dir: &path::Path,
+    sites: &BTreeSet<PackedInsnSiteId>,
+) -> Result<BTreeSet<PackedInsnSiteId>, Error> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async_sites_sharing_spans(index_dir, sites))
+}
+
+async fn async_sites_sharing_spans(
+    index_dir: &path::Path,
+    sites: &BTreeSet<PackedInsnSiteId>,
+) -> Result<BTreeSet<PackedInsnSiteId>, Error> {
+    let mut out = sites.clone();
+    if sites.is_empty() {
+        return Ok(out);
+    }
+    let mut ctx = SessionContext::new();
+    let source_map = index_dir.join(schema::index_source_map::FILENAME);
+    register_parquet_checked(&ctx, "index_source_map", object_store_path(&source_map)).await?;
+    let tainted = TaintedInstructions {
+        tainted_insn: sites
+            .iter()
+            .map(|s| {
+                (
+                    *s,
+                    Label(*crate::facts::EMPTY_STR),
+                    FlowVariable::default(),
+                    Path::default(),
+                )
+            })
+            .collect(),
+    };
+    build_selector_table(&mut ctx, &tainted)
+        .await
+        .err_context(|| "building selector tables")?;
+    let sql = "
+        SELECT m.func_id, m.insn_id
+        FROM index_source_map m
+        JOIN (
+            SELECT DISTINCT s.import_id, s.source_span_id
+            FROM index_source_map s
+            JOIN site_id ON s.func_id = site_id.func_id AND s.insn_id = site_id.insn_id
+            WHERE s.source_span_id != 0
+        ) k
+        ON m.import_id = k.import_id AND m.source_span_id = k.source_span_id
+    ";
+    for batch in ctx.sql(sql).await?.collect().await? {
+        let funcs = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap();
+        let insns = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .unwrap();
+        for i in 0..batch.num_rows() {
+            let site =
+                InsnSiteId::new(FunctionId::new(funcs.value(i)), InsnId::new(insns.value(i)));
+            out.insert(site.try_into().unwrap());
+        }
+    }
+    Ok(out)
+}
+
 /// Creates and registers a selector table 'site_id' with two columns: 'function_id' and 'insn_id'.
 /// There's one row per tainted instruction.
 async fn build_selector_table(

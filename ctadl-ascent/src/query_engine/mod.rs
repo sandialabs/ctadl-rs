@@ -16,11 +16,13 @@ reference implementation of the IR's semantics (`ctadl_ir::semantics`) by
 `tests/integration/reference_parity.rs`.
 */
 
+use std::collections::BTreeSet;
+
 use derive_builder::Builder;
 
 use crate::facts::{
-    FlowEdge, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, IdMap, Label,
-    PackedInsnSiteId, Path, TaintState,
+    CallArgId, FlowEdge, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, IdMap,
+    Label, PackedInsnSiteId, Path, TaintDirection, TaintState,
 };
 use crate::index_engine::{func_name, vertex_str};
 
@@ -46,6 +48,24 @@ pub struct QueryFacts {
     /// sinks
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
+    /// Which reached states become `taint` rows. See [`TaintEmit`].
+    #[builder(default)]
+    pub emit: TaintEmit,
+}
+
+/// Which of the states a search reaches the query result lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaintEmit {
+    /// Every reached call-argument and sink state is a `taint` row: the closure, which a
+    /// report of every tainted instruction (`C0002`) reads.
+    #[default]
+    Closure,
+    /// What a path report reads. Sink states and the rows on found paths are `taint` rows as in
+    /// `Closure`; every other reached call-argument state is held in [`QueryResult::reached`],
+    /// and only those at the instructions a path is reported at become rows, through
+    /// [`QueryResult::admit_reached`]. A query with a sink on a global keeps the closure, since
+    /// such a path is reported at any instruction its source taints.
+    Paths,
 }
 
 /// Every relation is in content order, never handle order: the formatter numbers graph nodes
@@ -74,6 +94,12 @@ pub struct QueryResult {
     /// the taint): `(function, tainting endpoint, formal index)`. Derived from the
     /// taint closure in the same pass.
     pub absorbing_functions: Vec<(FunctionId, QueryEndpoint, FormalIndex)>,
+    /// Under [`TaintEmit::Paths`], the reached call-argument states that are not yet `taint`
+    /// rows: `(function, state, variable, path, origin)`, `origin` indexing
+    /// [`QueryResult::reached_origins`]. Empty under `Closure`.
+    pub reached: Vec<(FunctionId, TaintState, FlowVariable, Path, u32)>,
+    /// The source endpoint each `reached` state descends from.
+    pub reached_origins: Vec<QueryEndpoint>,
 }
 
 impl QueryResult {
@@ -83,7 +109,36 @@ impl QueryResult {
             taint_edge: Default::default(),
             tainted_insn: Default::default(),
             absorbing_functions: Default::default(),
+            reached: Default::default(),
+            reached_origins: Default::default(),
         }
+    }
+
+    /// The call sites of the call-argument vertices that carry a sink endpoint: the vertices a
+    /// path is found at (see `format_source_info_results`).
+    pub fn sink_sites(&self) -> BTreeSet<PackedInsnSiteId> {
+        self.taint
+            .iter()
+            .filter(|(.., ep)| ep.direction == TaintDirection::Backward)
+            .filter_map(|(f, _, v, _, _)| call_site(*f, v))
+            .collect()
+    }
+
+    /// Makes `taint` and `tainted_insn` rows of the held [`QueryResult::reached`] states at
+    /// `sites`, and drops the rest.
+    pub fn admit_reached(&mut self, sites: &BTreeSet<PackedInsnSiteId>) {
+        let origins = std::mem::take(&mut self.reached_origins);
+        for (f, ts, v, p, o) in std::mem::take(&mut self.reached) {
+            let Some(site) = call_site(f, &v).filter(|s| sites.contains(s)) else {
+                continue;
+            };
+            let ep = &origins[o as usize];
+            if *call_arg_formal(&v) >= 0 {
+                self.tainted_insn.push((site, ep.label.clone(), v, p));
+            }
+            self.taint.push((f, ts, v, p, ep.clone()));
+        }
+        sort_tainted_insn(&mut self.tainted_insn);
     }
 
     pub fn display<'a>(&'a self, id_map: Option<&'a IdMap>) -> QueryResultDisplay<'a> {
@@ -207,6 +262,30 @@ pub(crate) fn compute_copy_alias(
 /// directionally along the copy graph (see [`search::ObjectScope`]).
 pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     search::taint_search(facts, id_map)
+}
+
+/// The call instruction of a call-argument vertex `v` of `f`.
+fn call_site(f: FunctionId, v: &FlowVariable) -> Option<PackedInsnSiteId> {
+    let id = CallArgId::try_from(v.as_call_arg()?).ok()?;
+    PackedInsnSiteId::try_from_parts(f, id.insn_id).ok()
+}
+
+/// The formal a call-argument vertex passes.
+fn call_arg_formal(v: &FlowVariable) -> FormalIndex {
+    CallArgId::try_from(v.as_call_arg().unwrap())
+        .unwrap()
+        .formal()
+}
+
+/// Orders `tainted_insn` by content and removes duplicates.
+fn sort_tainted_insn(rows: &mut Vec<(PackedInsnSiteId, Label, FlowVariable, Path)>) {
+    rows.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.content_cmp(&b.1))
+            .then_with(|| a.2.content_cmp(&b.2))
+            .then_with(|| a.3.content_cmp(&b.3))
+    });
+    rows.dedup();
 }
 
 mod endpoints;

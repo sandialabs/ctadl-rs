@@ -492,6 +492,33 @@ fn profiles_have_expected_rules() {
     }
 }
 
+/// The human and agent profiles leave out the taint no path report reads
+/// (`TaintEmit::Paths`); dumping the taint graph makes the same query keep the whole closure.
+/// The two must report the same thing.
+#[test]
+fn paths_only_matches_closure() {
+    ties();
+    let project = AnalysisProject::try_load_name("diff_query_ties_proj").unwrap();
+    let dir = store_dir().join("diff_query_ties_closure");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (profile, name) in [
+        (SarifProfile::Human, "human"),
+        (SarifProfile::Agent, "agent"),
+    ] {
+        let closure = dir.join(format!("{name}.sarif"));
+        let dot = dir.join(format!("{name}.dot"));
+        cli::query(
+            &project,
+            &[fixture("ties.json")],
+            &closure,
+            profile,
+            Some(&dot),
+        )
+        .unwrap();
+        assert_identical(&sarif(name), &closure, name);
+    }
+}
+
 #[test]
 fn self_identical() {
     for (_, profile) in PROFILES {

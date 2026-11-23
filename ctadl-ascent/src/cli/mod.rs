@@ -968,6 +968,21 @@ pub struct QueryStatus {
 /// files match in the imported programs rather than failing outright. The SARIF is the ordinary
 /// one, carrying the same notifications and saying in `CTADL0008` what it could not determine;
 /// the run is still a failure, because the query asked for could not be answered.
+/// What the query result must list for `profile`: a profile that reports every tainted
+/// instruction (`C0002`), or a taint-graph dump, needs the closure; the others read paths.
+fn taint_emit(
+    profile: query_engine::formatter::SarifProfile,
+    dump_taint_graph: Option<&Path>,
+) -> query_engine::TaintEmit {
+    use query_engine::formatter::SarifProfile;
+    match profile {
+        SarifProfile::Human | SarifProfile::Agent if dump_taint_graph.is_none() => {
+            query_engine::TaintEmit::Paths
+        }
+        _ => query_engine::TaintEmit::Closure,
+    }
+}
+
 pub fn query(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
@@ -1139,13 +1154,19 @@ pub fn query(
             .call(final_call.clone())
             .assign(index_result.assign_like)
             .paths(index_result.paths)
-            .external_function(index_result.external_function);
+            .external_function(index_result.external_function)
+            .emit(taint_emit(profile, dump_taint_graph));
         builder.build().unwrap()
     };
 
     // A single taint pass computes the closure, the taint graph, and the
     // instruction-level facts the formatter needs.
-    let result = taint_analysis(facts, Some(&ids));
+    let mut result = taint_analysis(facts, Some(&ids));
+    if !result.reached.is_empty() {
+        let sites = query_engine::formatter::sites_sharing_spans(&index_path, &result.sink_sites())
+            .err_context(|| "finding the instructions paths are reported at")?;
+        result.admit_reached(&sites);
+    }
     for import in project.iter_imports() {
         let import = import?;
         if import.language == ArtifactLanguage::Flowy {
