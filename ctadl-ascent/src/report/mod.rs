@@ -223,6 +223,8 @@ pub fn write(report: &Report, opts: ReportOptions, output: &Path) -> Result<(), 
             .err_context(|| format!("writing report: {}", output.display()))?,
     }
     writeln!(writer).err_context(|| format!("writing report: {}", output.display()))?;
-    writer.flush().err_context(|| format!("writing report: {}", output.display()))?;
+    writer
+        .flush()
+        .err_context(|| format!("writing report: {}", output.display()))?;
     Ok(())
 }
