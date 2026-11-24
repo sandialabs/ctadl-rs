@@ -102,7 +102,7 @@ their code flows do not change.
 - `ctadl-ascent/tests/integration/sink_labels.rs` — new;
   `ctadl-ascent/tests/integration/main.rs:6` registers it.
 - `ctadl-ascent/tests/integration/common.rs`, `step_props.rs`,
-  `diff_query.rs`, `xtask/src/assertions.rs`, `xtask/src/regression.rs` — the
+  `diff_query.rs`, `xtask/src/assertions.rs`, `regression.rs`, `android_icc.rs` — the
   label check and its callers, below.
 
 Not changed: `search.rs`, `find_endpoint_paths` (`formatter.rs:1637-1691`),
@@ -118,8 +118,10 @@ A check on every query, beside the step check:
   `sinkLabels`, each a non-empty, sorted array of distinct strings (R3). So
   every existing test checks it, in whatever profile it queries.
 - `xtask/src/assertions.rs:229` — the same check beside
-  `check_step_properties`, called where that is, so every regression case
-  checks it too.
+  `check_step_properties`, called where that is (five sites in
+  `xtask/src/regression.rs`, one at `xtask/src/android_icc.rs:76`), so every
+  regression case checks it too. Its unit tests sit beside
+  `check_step_properties_rejects_a_bad_step` (`assertions.rs:526`).
 - `ctadl-ascent/tests/integration/step_props.rs:245` —
   `check_rejects_a_bad_step` also removes `sinkLabels` from a result, empties
   it and unsorts it, and expects the new check to report each.
@@ -425,7 +427,7 @@ string `ctadl init-model` writes.
 | `ctadl-ascent/tests/c/labels.c`, `labels.json` | new fixture | 1 |
 | `ctadl-ascent/tests/integration/sink_labels.rs`, `main.rs` | new tests | 1 |
 | `ctadl-ascent/tests/integration/common.rs`, `step_props.rs`, `diff_query.rs` | label check on every query; `ties` assertion | 1 |
-| `xtask/src/assertions.rs`, `regression.rs` | label check on every regression case | 1 |
+| `xtask/src/assertions.rs`, `regression.rs`, `android_icc.rs` | label check on every regression case | 1 |
 | `sarif-canon/src/types.rs`, `canon.rs`, `order.rs`, `theorems.rs`, `smoke.rs`, `u32_atoms.rs` | `sink_labels` stated | 2 |
 | `sarif-canon/src/canon.rs`, `order.rs`, `theorems.rs` | proved and implemented | 3 |
 | `ctadl-query-diff/src/parse.rs` | literals only | 2 |
