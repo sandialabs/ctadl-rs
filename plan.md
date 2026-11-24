@@ -101,14 +101,39 @@ their code flows do not change.
 - `ctadl-ascent/tests/c/labels.c`, `labels.json` — new fixture, below.
 - `ctadl-ascent/tests/integration/sink_labels.rs` — new;
   `ctadl-ascent/tests/integration/main.rs:6` registers it.
+- `ctadl-ascent/tests/integration/common.rs`, `step_props.rs`,
+  `diff_query.rs`, `xtask/src/assertions.rs`, `xtask/src/regression.rs` — the
+  label check and its callers, below.
 
 Not changed: `search.rs`, `find_endpoint_paths` (`formatter.rs:1637-1691`),
 the other rules' properties (`formatter.rs:3112`, `formatter.rs:3500`),
 `taintVertices` (`formatter.rs:3215-3224`).
 
-**Tests.** New, in `ctadl-ascent/tests/integration/sink_labels.rs`, each
-querying through `common::query`
-(`ctadl-ascent/tests/integration/common.rs:120`) in the `human` profile:
+**Tests.**
+
+A check on every query, beside the step check:
+- `ctadl-ascent/tests/integration/common.rs:147` — a sibling of
+  `step_properties_problem`, run by `common::query` (`common.rs:120`) on every
+  SARIF a test in the binary writes: each `C0001` result has `taintLabels` and
+  `sinkLabels`, each a non-empty, sorted array of distinct strings (R3). So
+  every existing test checks it, in whatever profile it queries.
+- `xtask/src/assertions.rs:229` — the same check beside
+  `check_step_properties`, called where that is, so every regression case
+  checks it too.
+- `ctadl-ascent/tests/integration/step_props.rs:245` —
+  `check_rejects_a_bad_step` also removes `sinkLabels` from a result, empties
+  it and unsorts it, and expects the new check to report each.
+
+On the fixture `diff_query.rs` already queries in every profile:
+- `ctadl-ascent/tests/integration/diff_query.rs`, new test
+  `ties_results_carry_both_sink_labels` — reads `ties()`
+  (`diff_query.rs:59`): in each profile that reports paths, every `C0001`
+  result has `sinkLabels == ["alpha", "zeta"]` and `taintLabels` one of
+  `["alpha"]`, `["zeta"]` (R3, R12). No second import of `ties.c`.
+
+New, in `ctadl-ascent/tests/integration/sink_labels.rs`, for what no existing
+fixture has. One import and index of `labels.c`, shared by the tests as
+`ties()` is, queried through `common::query` in the `human` profile:
 - `cross_label_flow_carries_both_labels` — `labels.c` has a source function
   whose return reaches a sink function's argument. The model gives the source
   the kind `Net` and the sink the kind `Exec`. One `C0001` result, with
@@ -116,9 +141,6 @@ querying through `common::query`
 - `two_source_labels_on_one_vertex` — a second source function in `labels.c`
   has two source generators on its return, kinds `Net` and `File`. Its result
   has `taintLabels == ["File", "Net"]` (R4, R12).
-- `two_sink_labels_on_one_vertex` — `ties.c` with `ties.json`: every `C0001`
-  result has `sinkLabels == ["alpha", "zeta"]`, and its `taintLabels` is one
-  of `["alpha"]`, `["zeta"]` (R3, R12).
 - `labels_are_credited_by_vertex` — a third source function in `labels.c`
   returns a pointer, with a plain source of kind `Plain` on `Return.deref`
   and a saturating source of kind `Sat` on the same port; the sink takes a
@@ -126,9 +148,6 @@ querying through `common::query`
   only the saturating source reaches it. The result's `taintLabels` is
   `["Plain", "Sat"]` (R7). The test's comment says this is the known false
   positive.
-- `sink_labels_present_on_every_path_result` — in each of the profiles that
-  report paths, every `C0001` result of `ties.c` has a non-empty, sorted,
-  duplicate-free `sinkLabels` (R3).
 
 Existing, still passing unchanged: `cargo test --workspace`, in particular
 `determinism.rs` (R9), `flowy_tests.rs` (R13), `diff_query.rs`, `cli.rs`.
@@ -405,6 +424,8 @@ string `ctadl init-model` writes.
 | `ctadl-ascent/src/query_engine/formatter.rs` | endpoints by vertex; `sinkLabels`; complete `taintLabels` | 1 |
 | `ctadl-ascent/tests/c/labels.c`, `labels.json` | new fixture | 1 |
 | `ctadl-ascent/tests/integration/sink_labels.rs`, `main.rs` | new tests | 1 |
+| `ctadl-ascent/tests/integration/common.rs`, `step_props.rs`, `diff_query.rs` | label check on every query; `ties` assertion | 1 |
+| `xtask/src/assertions.rs`, `regression.rs` | label check on every regression case | 1 |
 | `sarif-canon/src/types.rs`, `canon.rs`, `order.rs`, `theorems.rs`, `smoke.rs`, `u32_atoms.rs` | `sink_labels` stated | 2 |
 | `sarif-canon/src/canon.rs`, `order.rs`, `theorems.rs` | proved and implemented | 3 |
 | `ctadl-query-diff/src/parse.rs` | literals only | 2 |
@@ -418,7 +439,7 @@ string `ctadl init-model` writes.
 
 Not touched: `ctadl-ascent/src/query_engine/search.rs` (R8);
 `find_endpoint_paths` and the flowy filters (R13); `ctadl-ascent/tests/c/ties.json`;
-the nightly cases and `xtask/src/regression.rs`, which read no label property;
+the nightly cases;
 `multiset-diff`, `index-canon`, `order-laws`.
 
 ## Acceptance
