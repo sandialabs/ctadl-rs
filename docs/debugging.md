@@ -249,14 +249,16 @@ ctadl diff-query A.sarif B.sarif --json
 
 The results of every run in a file are compared as one multiset, each by its content: its rule,
 kind and level (absent compares equal to SARIF's default), its locations, its code flows, and
-the properties ctadl writes (`taintLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
-`sinkFunctions`, `taintedFormals`, `import`). A logical location is compared by the name it
-resolves to, not by its index; a physical location by its `uriBaseId` name, `uri`, region and
-address. The order of results, of a result's locations and code flows, of a code flow's thread
-flows, of a location's logical locations and of the set- and map-valued properties does not
-matter. The steps of a thread flow are compared in order, each by its `kinds`, its location,
-and the `taintVertex`, `callee` and `summarized` in its `properties` (absent compares equal
-only to absent).
+the properties ctadl writes (`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`,
+`sourceFunctions`, `sinkFunctions`, `taintedFormals`, `import`). `taintLabels` on a `C0001`
+result holds source labels and `sinkLabels` sink labels; `taintVertices`, `taintLabels` on a
+`C0002` result and `taintedFormals` hold source and sink labels mixed. A logical location is
+compared by the name it resolves to, not by its index; a physical location by its `uriBaseId`
+name, `uri`, region and address. The order of results, of a result's locations and code flows,
+of a code flow's thread flows, of a location's logical locations and of the set- and map-valued
+properties does not matter. The steps of a thread flow are compared in order, each by its
+`kinds`, its location, and the `taintVertex`, `callee` and `summarized` in its `properties`
+(absent compares equal only to absent).
 
 `ctadl query` writes a step at each call the path passes through, and says in its
 `properties` what the step is:
@@ -298,13 +300,13 @@ compares two multisets are proved with Verus (`sarif-canon`, `multiset-diff`); t
 picks the fields out of a file is tested on real `ctadl query` output in every profile.
 
 `--endpoints-only` compares a `C0001.tainted-path` result by its rule, kind, level,
-`taintLabels`, `sourceFunctions`, `sinkFunctions`, and the first and last step of each thread
-flow, with their `taintVertex`, `callee` and `summarized`. Its primary location, its interior
-steps, and its own `taintVertex`, `taintVertices`, `taintedFormals` and `import` are left out,
-so two runs that pick different witness paths for one source/sink pair (see above) compare
-equal. Results with equal endpoints still count separately: two such flows in A and one in B is
-a difference. Other rules are compared in full, and notifications and invocations as without the
-flag. The flag changes what is compared, never whether a file is accepted.
+`taintLabels`, `sinkLabels`, `sourceFunctions`, `sinkFunctions`, and the first and last step of
+each thread flow, with their `taintVertex`, `callee` and `summarized`. Its primary location,
+its interior steps, and its own `taintVertex`, `taintVertices`, `taintedFormals` and `import`
+are left out, so two runs that pick different witness paths for one source/sink pair (see
+above) compare equal. Results with equal endpoints still count separately: two such flows in A
+and one in B is a difference. Other rules are compared in full, and notifications and
+invocations as without the flag. The flag changes what is compared, never whether a file is accepted.
 
 The first line is `IDENTICAL` or `DIFFERENT`. Then the two files, `flag: --endpoints-only` when
 it is given, and how many results each file holds. Then, for each side that holds some results

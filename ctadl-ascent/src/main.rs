@@ -968,7 +968,8 @@ const MODEL_TEMPLATE: &str = r#"// A Portcullis model file. The language referen
 // `ctadl index --models` for its propagations.
 
 // A source: the return value of every method named `readData` is untrusted. `kind` is a label
-// you choose; a flow is reported when a source's kind reaches a sink of the same kind.
+// you choose. A source's kind names what an adversary controls, a sink's kind the effect of
+// reaching the sink. A flow from any source to any sink is reported, whatever their kinds.
 source(F::return, kind = "input_data") :-
   fun(F, name = N), regex_match(N, "readData");
 
@@ -976,7 +977,7 @@ source(F::return, kind = "input_data") :-
 // `executeQuery` in the program. To pin down one method, test its full name instead:
 //   fun(F), F = "Lcom/example/Db;->executeQuery(Ljava/lang/String;)V"
 // On an instance method arg(0) is the receiver, so the first argument is arg(1).
-sink(F::arg(1), kind = "input_data") :-
+sink(F::arg(1), kind = "sql_injection") :-
   fun(F, name = "executeQuery");
 
 // A propagation: `canonicalize_url` returns what its first argument carries. This is a summary

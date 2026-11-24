@@ -31,7 +31,7 @@ source(F::return, kind = "UserInput") :-
   fun(F, name = "getParameter", parent = "Ljavax/servlet/ServletRequest;");
 
 // Whatever reaches the first argument of Runtime.exec is a command injection.
-sink(F::arg(1), kind = "UserInput") :-
+sink(F::arg(1), kind = "CommandInjection") :-
   fun(F, name = "exec", parent = "Ljava/lang/Runtime;");
 ```
 
@@ -41,9 +41,9 @@ ctadl index my-app
 ctadl query my-app --models first.ctadl --output results.sarif
 ```
 
-CTADL reports every flow from a value `getParameter` returns to the command `exec` runs. A flow is
-reported when a source's `kind` reaches a sink of the same `kind`. `ctadl init-model` writes a
-starter file with a source, a sink and a propagation to edit.
+CTADL reports every flow from a value `getParameter` returns to the command `exec` runs. A flow
+from any source to any sink is reported, whatever their kinds. A kind names what the source or the
+sink is. `ctadl init-model` writes a starter file with a source, a sink and a propagation to edit.
 
 ### Which command reads what
 
@@ -388,9 +388,13 @@ The point of a model file is to derive these.
 | `mem2reg_full(F)`, `mem2reg_window(F)` | a function | `priority` (default `0`) |
 | `frame_store(F)`, `frame_update(F)` | a function | `priority` (default `0`) |
 
-- **`kind`** is the taint label. A flow is reported when a source's kind reaches a sink of the
-  same kind. It defaults to `"taint"` for both directions, so the smallest useful pair of rules
-  works without inventing a vocabulary first.
+- **`kind`** is the taint label. It names what the source or the sink is; it does not choose
+  which flows are reported. A flow from any source to any sink is reported, and the result
+  carries the source's kind in `taintLabels` and the sink's in `sinkLabels`. By convention a
+  source's kind names what an adversary controls (`UserInput`), a sink's kind names the effect of
+  reaching the sink (`CommandInjection`), and a model should not use one kind for both. Nothing
+  checks this. `kind` defaults to `"taint"` for both directions, so the smallest useful pair of
+  rules works without inventing a vocabulary first.
 - **`saturating`** (source only): any path *extending* the source port's path is tainted too,
   recursively. Reach for it when callers index into the value. C's `argv` is the motivating
   case: `argv[1]` is read at an offset path (`[8].deref`) that is a sibling of the `.deref` the
@@ -838,8 +842,9 @@ looks exactly like a clean program.
   in one rule.
 - **Get the ports right for the language.** Java taints through `return` and `arg(N)`; C through
   `.deref` out-parameters.
-- **Kinds are your vocabulary.** A flow is reported when a source's `kind` reaches a sink of the
-  same `kind`; keep them consistent across files.
+- **Kinds are your vocabulary.** A flow from any source to any sink is reported; a `kind` names
+  what the source or the sink is. Keep source kinds and sink kinds apart, and consistent across
+  files.
 - **Do not name lua functions by `%anonN`.** A function with no name of its own is numbered by a
   counter that runs across the whole import, so adding a file renumbers the rest. Pin it by its
   module and a `uses_field` or `arity` test, or give it a name in the source.

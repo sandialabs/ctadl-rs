@@ -212,8 +212,11 @@ fn check_human_profile_paths(
 
     let paths = formatter::find_endpoint_paths(format_facts, taint_results);
 
-    // A declared source/sink pair shares a taint label, so only consider paths
-    // whose source and sink carry the same label. The taint graph itself is
+    // In the flowy test language `sink(x, L)` asserts that source label `L`
+    // reaches `x`, so a declared source/sink pair shares a label, and only
+    // paths whose source and sink carry the same label count. That rule is the
+    // test language's: `ctadl query` reports a path from any source to any
+    // sink, whatever their labels. The taint graph itself is
     // label-agnostic (its nodes are `(function, variable, path)`), so the
     // path-finder can connect, say, a `Hit` source to a node that is *also* an
     // `Extra` sink. Those cross-label paths are not the flow a declared pair

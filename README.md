@@ -30,7 +30,7 @@ source(F::return, kind = "UserInput") :-
   fun(F, name = "getParameter", parent = "Ljavax/servlet/ServletRequest;");
 
 // ...and must not reach the command Runtime.exec runs.
-sink(F::arg(1), kind = "UserInput") :-
+sink(F::arg(1), kind = "CommandInjection") :-
   fun(F, name = "exec", parent = "Ljava/lang/Runtime;");
 ```
 

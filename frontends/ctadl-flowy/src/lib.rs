@@ -64,7 +64,9 @@ s:
 
 The function `H` tests that data flows between source and sink. If the analyzer cannot conclude
 that data flows, the test will fail. If the label (`Data`) were different on either the source
-or sink, the test will fail.
+or sink, the test will fail: in this test language `sink(a, L)` asserts that source label `L`
+reaches `a`. `ctadl query` itself reports a flow from any source to any sink, whatever their
+labels.
 
 ```text
 def H(a, b) {
