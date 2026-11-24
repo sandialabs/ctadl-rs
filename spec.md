@@ -57,7 +57,8 @@ sink's label part of what `ctadl query` reports, and must stay consistent with
 - R3. **A `C0001` result carries its sink labels.** A new property,
   `sinkLabels`, holds the label of every sink endpoint at the result's sink
   vertex, as a sorted array of distinct strings. It is never absent or empty on
-  a `C0001` result.
+  a `C0001` result. `taintLabels` keeps its key; no property is renamed and
+  none holds explicit pairs.
 - R4. **A `C0001` result carries all its source labels.** `taintLabels` holds
   the label of every source endpoint at the result's source vertex, not only
   the first. Its shape and its meaning (source labels) do not change.
@@ -196,36 +197,29 @@ not change. The comments at `flowy.rs:215-221` and
 
 ## Concerns
 
-- C1. **How the result carries sink labels.** The spec assumes a new property
-  `sinkLabels`, with `taintLabels` left as source labels. That is exact because
-  one result has one source vertex and one sink vertex, so its pairs are a
-  product (R5). The alternatives are a property of explicit pairs, or renaming
-  `taintLabels` to `sourceLabels`; both change a shape or a key that
-  `diff-query`, `C0002` and `C0003`/`C0004` share, and break comparison against
-  older files. The name `sinkLabels` is also open.
-- C2. **Grouping sinks by label has no effect on the output.** With every pair
+- C1. **Grouping sinks by label has no effect on the output.** With every pair
   counting, the paths are the same whether or not the search groups sinks (R2).
   R9 and R10 are there because the intent asks for the partition and the later
   steps of `goal.md` need it; only the log shows it. The alternative is to drop
   R9–R11 and change the formatter alone, which is less code and leaves the
   search for the step that needs it.
-- C3. **`taintLabels` changes on some results.** R4 adds source labels that are
+- C2. **`taintLabels` changes on some results.** R4 adds source labels that are
   dropped today when two sources with different kinds share a vertex. It is
   needed for R5 to be exact, but it is a change the intent does not ask for, and
   `diff-query` will report it against older files.
-- C4. **A plain and a saturating source on one vertex.** The search tells them
+- C3. **A plain and a saturating source on one vertex.** The search tells them
   apart; the formatter's graph does not (`search.rs:694-709`). If only the
   saturating source reaches the sink, R4 also credits the plain source's label.
   Today's formatter has the same flaw: it credits whichever comes first. The
   spec assumes this stays; fixing it means the search hands the formatter the
   reached pairs.
-- C5. **Other properties still mix source and sink labels.** `taintLabels` on
+- C4. **Other properties still mix source and sink labels.** `taintLabels` on
   `C0002`, `taintVertices` on `C0001` and `taintedFormals` on `C0007` are built
   from tags of both directions (`search.rs:802-816`, `formatter.rs:3078-3093`,
   `formatter.rs:3215-3224`), so a label there may be either kind. The spec
   leaves them alone (R7). Splitting them is more work in the formatter and in
   the canonical form.
-- C6. **The verified canonical form grows a field.** R12 means re-proving the
+- C5. **The verified canonical form grows a field.** R12 means re-proving the
   order lemmas of `sarif-canon` for eight fields instead of seven. Leaving
   `sinkLabels` out of `diff-query` avoids that, but then two runs that differ
   only in sink labels compare IDENTICAL (`docs/debugging.md:377-378`).
