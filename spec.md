@@ -174,9 +174,12 @@ any other.
 
 A result keeps two sets, its source endpoints and its sink endpoints, in place
 of today's list of (source, sink) pairs (`formatter.rs:2604-2607`). The
-endpoints at a vertex come from the map the formatter already builds
-(`formatter.rs:2571-2582`), so recording them costs their number, once per
-result (R26).
+endpoints at a vertex come from a new index of the deduplicated endpoint list
+(`formatter.rs:2584-2587`), keyed by each endpoint's own vertex and split by
+direction. The map the formatter already builds (`formatter.rs:2571-2582`)
+will not do: it is keyed by tainted vertex, and holds every endpoint whose
+taint reached the vertex. Building the index costs the number of endpoints,
+once (R26).
 
 The formatter's graph has one node per vertex and no taint level, so it
 cannot tell a plain source from a saturating one on the same vertex
