@@ -127,6 +127,27 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
 - R20. **`docs/limitations.md` records the label false positive** of a plain
   and a saturating source on one vertex.
 
+**`docs/query.md`**
+
+- R21. **`docs/query.md` states the query's guarantee in set notation.** It
+  holds the sets, the live and witnessed label pairs, the three clauses of the
+  contract, its consequences and refinement by splitting labels, as in the
+  criterion section of `goal.md`, with every label pair counting.
+- R22. **It says how to read the guarantee off the output.** The witnessed
+  pairs of a SARIF file are the union, over its `C0001` results, of
+  `taintLabels × sinkLabels`.
+- R23. **It separates the promise from what the engine does.** The contract is
+  the promise. That the engine reports a path for each sink vertex a source
+  label reaches is described as current behaviour and marked as not promised.
+- R24. **It lists every known deviation from the contract.** At least:
+  - a label credited by vertex that no flow supports (R7);
+  - a path dropped for want of a location, reported by `CTADL0103`
+    (`formatter.rs:3197-3203`);
+  - the machine profile, which reports no paths (`formatter.rs:1034-1039`).
+- R25. **There is one copy.** `goal.md` and `docs/spec.md` point to
+  `docs/query.md` for the guarantee; `goal.md` does not keep its own statement
+  of it.
+
 ## Design
 
 Code, help text and documents never cite the requirement numbers of this spec.
@@ -186,9 +207,23 @@ returns every (source endpoint, sink endpoint) pair with both labels, and does
 not change. The comments at `flowy.rs:215-221` and
 `frontends/ctadl-flowy/src/lib.rs:65-66` say the rule is the test language's.
 
+### D5. `docs/query.md` (R21–R25)
+
+The criterion section of `goal.md` (`goal.md:19-91`) moves to `docs/query.md`
+and is made to describe the query as built: `P` is all pairs, and `Wit(R)` is
+defined on the SARIF properties of R3 and R4 as well as on paths. The rest of
+`goal.md` (what the engine does today, prerequisites, options, open questions)
+stays, and refers to the document for the definitions.
+
+The document has three parts, in this order: the contract; what the engine
+currently does beyond it; the deviations. A deviation names the clause it
+breaks. The contract is stated for the profiles that report paths.
+
 ## Concerns
 
 None open. Decided: sink labels go in a new `sinkLabels` property; the search
 is left alone; `taintLabels` becomes complete; labels are credited by vertex;
 the mixed-label properties stay; `diff-query` compares `sinkLabels` in this
-work; disjoint source and sink labels are a documented convention, not a check.
+work; disjoint source and sink labels are a documented convention, not a check;
+`docs/query.md` states the goal's contract as the promise, with current
+behaviour and deviations apart.
