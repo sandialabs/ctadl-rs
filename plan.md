@@ -213,7 +213,20 @@ Stubs, each marked `// STUB`:
   `endpoints_result`, `cmp_props`, `lemma_ord_props` and
   `lemma_props_permuted`. `sarif-canon` has no admitted body today.
 
-**Tests.** New proofs in `sarif-canon/src/smoke.rs`, using no admitted lemma:
+Nothing new is defined for the field. Each definition gains one line that
+calls what `labels` calls: `spec_canon_atoms`, `ord_opt_atoms`,
+`opt_atoms_permuted`. Phase 3 likewise calls `canon_opt_atoms`,
+`cmp_opt_atoms`, `lemma_opt_atoms_permuted` and `lemma_strict_pair`, and adds
+no lemma.
+
+**Tests.** New proofs in `sarif-canon/src/smoke.rs`, using no admitted lemma.
+No smoke proof there exercises a `Props` bag today: every example uses
+`no_props()` (`smoke.rs:71`). The new ones are built from the helpers the
+file has, and add none for bags or permutations: `calc_bag_sorted`
+(`smoke.rs:180`) and `calc_bag_one` (`smoke.rs:208`) for canonical forms,
+`calc_bag_rel_swap` (`smoke.rs:783`) and `calc_bag_rel_one` (`smoke.rs:766`)
+for permutations. The one new spec helper is a `PropsV` that is `no_props()`
+with `sink_labels` (and, for the last case, `labels`) set:
 - not vacuous: `props_permuted` holds between props with `sink_labels`
   `Some([1, 2])` and `Some([2, 1])`, the rest equal (the hypothesis of
   `lemma_props_permuted`);
