@@ -73,9 +73,10 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   sink, the result still carries both labels. This is a known false positive in
   the labels, not in the paths.
 - R8. **Nothing else changes.** The search is as today, with sinks keyed by
-  vertex. The other rules' results, their properties, the notifications, the
-  profiles are as today. The `C0001` message is built as today, from the labels
-in `taintLabels`, so its text gains a label where R4 adds one. In particular
+  vertex. The other rules' results, their properties, the notifications and
+  the profiles are as today. The `C0001` message is built as today, from the
+  labels in `taintLabels`, so its text gains a label where R4 adds one. In
+  particular
   `taintVertices` on `C0001`, `taintLabels` on `C0002` and `taintedFormals` on
   `C0007` still hold source and sink labels mixed.
 - R9. **The output stays deterministic.** The same build, index, models and
