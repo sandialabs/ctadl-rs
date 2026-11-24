@@ -378,6 +378,18 @@ without the property parses to `None`, as today.
     cargo test --workspace
     grep -rn STUB sarif-canon/src ctadl-query-diff/src    # nothing
 
+**As built.**
+- The parse fixture's path result gains `"sinkLabels": ["S"]`, so the parse
+  tests have a value to read and edit. The all-`None` props keeps `None`; the
+  two literals that ended in `..none.clone()` lose the field.
+- The parse cases join the existing tables (`kept_fields_matter`,
+  `bad_inputs_error`) and `absent_and_empty_differ` loops over both label
+  keys. The `tests.rs` cases are one test, `sink_labels_compared`, which also
+  checks the JSON report.
+- The JSON report reuses the printed rows, so `render.rs` changes once.
+  `--endpoints-only` needed nothing in `ctadl-query-diff`. The `diff-query`
+  help names no properties, so it does not change.
+
 ## Phase 5: `diff-query` on real output with `sinkLabels` (R10; D3)
 
 Depends on: 1, 4.
