@@ -156,8 +156,9 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   particular:
   - the formatter runs the same number of path searches, one per
     (source vertex, sink vertex) pair;
-  - a result holds its source endpoints and its sink endpoints as two sets,
-    whose sizes add, not as pairs, whose number is their product.
+  - a result holds its source vertex and its sink vertex, and no copy of an
+    endpoint. Its source endpoints and its sink endpoints are read as two
+    sets, whose sizes add, not as pairs, whose number is their product.
 
 ## Design
 
@@ -172,8 +173,10 @@ vertex, not only the pair that triggered the search (`formatter.rs:2654-2658`).
 Global sinks (`formatter.rs:2598-2602`) are sink endpoints of their vertex like
 any other.
 
-A result keeps two sets, its source endpoints and its sink endpoints, in place
-of today's list of (source, sink) pairs (`formatter.rs:2604-2607`). The
+A result keeps its source vertex and its sink vertex, in place of today's list
+of (source, sink) pairs (`formatter.rs:2604-2607`). Its two sets, the source
+endpoints and the sink endpoints, are borrowed from an index when the code flow
+and the properties are built; no endpoint is copied into a result. The
 endpoints at a vertex come from a new index of the deduplicated endpoint list
 (`formatter.rs:2584-2587`), keyed by each endpoint's own vertex and split by
 direction. The map the formatter already builds (`formatter.rs:2571-2582`)
