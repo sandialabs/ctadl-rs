@@ -2,17 +2,10 @@
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec, names the
 files each step changes and the tests that prove it. R* and D* numbers are the
-spec's; the spec wins where the two disagree, except for the corrections below.
+spec's; the spec wins where the two disagree.
 Each phase builds, passes the gate named in it, and is one commit.
 
 Code, help text and documents never cite the spec's or this plan's numbers.
-
-## Corrections to the spec
-
-- P1. **The message follows `taintLabels`.** R8 says the `C0001` message text
-  is as today; D2 says the message is built as today. It is built from the
-  labels in `taintLabels` (`formatter.rs:3226`), so where R4 adds a label the
-  text gains it. This plan keeps the construction, not the bytes.
 
 ## Order
 
@@ -66,7 +59,7 @@ All output goes to files outside the repo. Nothing is committed.
 **Gate.** `cargo test --workspace`, `cargo xtask regression` and
 `scripts/verus.sh .` pass on the unchanged tree.
 
-## Phase 1: a `C0001` result carries all its labels (R1–R9, R11, R12, R26; D1, D2; P1)
+## Phase 1: a `C0001` result carries all its labels (R1–R9, R11, R12, R26; D1, D2)
 
 Depends on: 0.
 
@@ -100,7 +93,7 @@ their code flows do not change.
   it), so this is one step, as today.
 - `formatter.rs:3206-3213` — `taintLabels` from the source endpoints at the
   source vertex; a new sorted, distinct `sinkLabels` from the sink endpoints
-  at the sink vertex. The message is built from `taintLabels` as today (P1).
+  at the sink vertex. The message is built from `taintLabels` as today (R8).
 - `formatter.rs:3238-3257` — `sourceFunctions` and `sinkFunctions` over the
   same endpoints; the comment at `formatter.rs:3240-3241` says what the two
   label properties hold.
@@ -443,4 +436,4 @@ the nightly cases and `xtask/src/regression.rs`, which read no label property;
   nothing.
 - `grep -rn 'same .\?kind' docs README.md ctadl-ascent/src/main.rs` finds no
   statement that kinds must match.
-- No code, help text or document cites an R, D or P number.
+- No code, help text or document cites an R or D number.
