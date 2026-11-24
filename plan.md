@@ -454,6 +454,23 @@ link in the new and changed text resolves, and that
 
 **Gate.** `cargo test --workspace` (unchanged code), and the checks above.
 
+**As built.**
+- `R` in `docs/query.md` is the `C0001` results of `kind: "fail"`; the no-path
+  `open` or `notApplicable` result has no labels and is not in it.
+- The label false positive is stated as breaking clause (1) read per label:
+  the sets take a source as a vertex, so in their terms the pair is live.
+- `goal.md` keeps a one-sentence gist of the guarantee before its pointer to
+  `docs/query.md`; no definition or clause stays. It drops its citation of
+  the "same kind" sentence that phase 7 removes; the controller fixed the two
+  further citations at `goal.md:133` and `goal.md:140` after phase 7 landed.
+- `docs/query.md` adds that absence is exact about the index, not the
+  program; that a model splits labels today by giving its endpoints different
+  kinds; and the separate-vocabulary convention.
+- The `CTADL0103` drop is now at `formatter.rs:3205-3212` and
+  `formatter.rs:3302-3306`, its notification at `formatter.rs:826-841`.
+- Not listed as a deviation: the one-bit call/return matching row of
+  `docs/limitations.md`, which may also break clause (1). Left for the user.
+
 ## Phase 7: model-facing text (R13–R16, R18; D4)
 
 Depends on: 1, 4.
@@ -496,6 +513,16 @@ string `ctadl init-model` writes.
     cargo fmt --all -- --check
     cargo clippy --workspace -- -Dwarnings
     cargo test --workspace
+
+**As built.**
+- The convention is stated in full once, in the `kind` bullet of
+  `docs/portcullis.md`; the tips bullet echoes it ("Keep source kinds and
+  sink kinds apart"), and the `init-model` template comment states it in one
+  line. The `kind` bullet also names `taintLabels` and `sinkLabels`.
+- The template's sink kind is `sql_injection`; the source stays `input_data`.
+- `docs/deprecated-json-model-generators.md:1048-1049` also said kinds must
+  match; the plan's grep pattern missed it. The controller fixed it, with the
+  `goal.md` citations, in a separate commit.
 
 ## Files that change
 
