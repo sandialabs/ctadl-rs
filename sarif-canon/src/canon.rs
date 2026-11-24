@@ -944,12 +944,9 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     ensures
         r@ == spec_canon_props(oa, p@),
 {
-    proof {
-        admit(); // STUB
-    }
     Props {
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
-        sink_labels: None, // STUB
+        sink_labels: canon_opt_atoms(&p.sink_labels, cmp, Ghost(oa)),
         vertex: p.vertex,
         vertices: canon_opt_keyeds(&p.vertices, cmp, Ghost(oa)),
         source_fns: canon_opt_atoms(&p.source_fns, cmp, Ghost(oa)),
@@ -1125,7 +1122,6 @@ fn endpoints_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
             code_flow_view(),
         ));
         assert(locations@.map_values(|l: CanonLocation<A>| l@) =~= Seq::<CanonLocationV<A>>::empty());
-        admit(); // STUB
     }
     Ok(
         CanonResult {
@@ -1136,7 +1132,7 @@ fn endpoints_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
             code_flows,
             props: Props {
                 labels: c.props.labels,
-                sink_labels: None, // STUB
+                sink_labels: c.props.sink_labels,
                 vertex: None,
                 vertices: None,
                 source_fns: c.props.source_fns,
@@ -1246,7 +1242,7 @@ mod tests {
     fn no_props() -> Props<u32> {
         Props {
             labels: None,
-            sink_labels: None, // STUB
+            sink_labels: None,
             vertex: None,
             vertices: None,
             source_fns: None,
@@ -1291,7 +1287,7 @@ mod tests {
             }],
             props: Props {
                 labels: Some(vec![12, 11]),
-                sink_labels: None, // STUB
+                sink_labels: Some(vec![22, 21]),
                 vertex: Some(13),
                 vertices: Some(vec![
                     Keyed {
@@ -1314,6 +1310,19 @@ mod tests {
         RawRun {
             logical: logical.iter().map(|&fqn| RawLogical { fqn }).collect(),
             results,
+        }
+    }
+
+    #[test]
+    fn label_bags_sorted_and_kept_for_endpoints() {
+        let r = run(&[], vec![result(RULE, vec![], vec![])]);
+        for endpoints_rule in [None, Some(RULE)] {
+            let c = canon_run(&r, endpoints_rule, &by_value, ghost()).unwrap();
+            assert_eq!(c.len(), 1);
+            // The endpoints rule drops `vertex`, so this tells which rule ran.
+            assert_eq!(c[0].props.vertex.is_some(), endpoints_rule.is_none());
+            assert_eq!(c[0].props.labels, Some(vec![11, 12]));
+            assert_eq!(c[0].props.sink_labels, Some(vec![21, 22]));
         }
     }
 

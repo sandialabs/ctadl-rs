@@ -687,11 +687,11 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
         spec_canon_props(oa, x) == spec_canon_props(oa, y),
 {
     lemma_opt_atoms_permuted(oa, x.labels, y.labels);
+    lemma_opt_atoms_permuted(oa, x.sink_labels, y.sink_labels);
     lemma_opt_atoms_permuted(oa, x.source_fns, y.source_fns);
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
     lemma_keyeds_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
-    admit(); // STUB
 }
 
 proof fn lemma_result_permuted<A>(

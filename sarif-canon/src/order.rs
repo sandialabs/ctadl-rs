@@ -520,13 +520,17 @@ pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_strict_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))));
     lemma_strict_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1)))));
     lemma_strict_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
-    let o = ord_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
+    let tail = ord_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
+    lemma_strict_pair(os, tail);
+    let o = ord_pair(os, tail);
     let key = |x: PropsV<A>|
         (
             x.labels,
-            (x.vertex, (x.vertices, (x.source_fns, (x.sink_fns, (x.tainted_formals, x.import))))),
+            (
+                x.sink_labels,
+                (x.vertex, (x.vertices, (x.source_fns, (x.sink_fns, (x.tainted_formals, x.import))))),
+            ),
         );
-    admit(); // STUB
     lemma_pull(o, key, ord_props(oa));
 }
 
@@ -1293,10 +1297,11 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     ensures
         o == ord_props(oa)(x@, y@),
 {
-    proof {
-        admit(); // STUB
-    }
     let c = cmp_opt_atoms(&x.labels, &y.labels, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_atoms(&x.sink_labels, &y.sink_labels, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
     }
@@ -1499,6 +1504,7 @@ mod tests {
     type MKeyed = (u32, Vec<u32>);
     type MProps = (
         Option<Vec<u32>>,
+        Option<Vec<u32>>,
         Option<u32>,
         Option<Vec<MKeyed>>,
         Option<Vec<u32>>,
@@ -1594,6 +1600,7 @@ mod tests {
             flows,
             (
                 p.labels.clone(),
+                p.sink_labels.clone(),
                 p.vertex,
                 m_keyeds(&p.vertices),
                 p.source_fns.clone(),
@@ -1708,7 +1715,7 @@ mod tests {
                 }),
                 props: Props {
                     labels: self.opt(Self::atoms),
-                    sink_labels: None, // STUB
+                    sink_labels: self.opt(Self::atoms),
                     vertex: self.opt(Self::atom),
                     vertices: self.keyeds(),
                     source_fns: self.opt(Self::atoms),
@@ -1747,19 +1754,20 @@ mod tests {
                 _ => {
                     // Change one top-level field, or a step's property, of a copy.
                     let mut y = x.clone();
-                    match g.next(9) {
+                    match g.next(10) {
                         0 => y.rule = g.opt(Gen::atom),
                         1 => y.kind = g.atom(),
                         2 => y.level = g.atom(),
                         3 => y.locations = g.vec(2, Gen::location),
                         4 => y.props.vertices = g.keyeds(),
                         5 => y.props.labels = g.opt(Gen::atoms),
-                        6 => {
+                        6 => y.props.sink_labels = g.opt(Gen::atoms),
+                        7 => {
                             if let Some(s) = last_step(&mut y) {
                                 s.vertex = g.opt(Gen::atom);
                             }
                         }
-                        7 => {
+                        8 => {
                             if let Some(s) = last_step(&mut y) {
                                 s.callee = g.opt(Gen::atom);
                             }
