@@ -8,9 +8,10 @@ criterion cannot be stated against the query output.
 - Every source label paired with every sink label counts as a threat, so a path
   from a source to a sink is reported whatever their labels are. This settles
   goal.md's open question 1.
-- Each `C0001` result carries the sink labels it witnesses, alongside the source
-  labels it carries today.
+- Each `C0001` result carries the sink labels it witnesses, in a new
+  `sinkLabels` property, alongside the source labels it carries today.
+- `ctadl diff-query` compares `sinkLabels` like the other label properties.
 
-Only the formatter changes. Grouping sinks by label in the search has no effect
+In the query, only the formatter changes. Grouping sinks by label in the search has no effect
 on the output while every pair counts, so it is left to the step of goal.md that
 needs it.

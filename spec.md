@@ -182,7 +182,7 @@ not change. The comments at `flowy.rs:215-221` and
 
 ## Concerns
 
-- C1. **The verified canonical form grows a field.** R10 means re-proving the
-  order lemmas of `sarif-canon` for eight fields instead of seven. Leaving
-  `sinkLabels` out of `diff-query` avoids that, but then two runs that differ
-  only in sink labels compare IDENTICAL (`docs/debugging.md:377-378`).
+None open. Decided: sink labels go in a new `sinkLabels` property; the search
+is left alone; `taintLabels` becomes complete; labels are credited by vertex;
+the mixed-label properties stay; `diff-query` compares `sinkLabels` in this
+work.
