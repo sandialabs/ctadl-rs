@@ -22,7 +22,8 @@ on which endpoints or paths it picks.
 
 - `V`: the taint vertices of the index.
 - `L`: the labels the models use.
-- `P ⊆ L × L`: the label pairs that count as a threat (see *Open questions*).
+- `P = L × L`: the label pairs that count as a threat. Every source label paired
+  with every sink label counts.
 - `Src(a) ⊆ V`: the vertices the models declare as sources with label `a`.
 - `Snk(b) ⊆ V`: the vertices the models declare as sinks with label `b`.
 - `Paths`: the valid taint paths of the index. A path `π` has a first vertex
@@ -195,9 +196,10 @@ Notes:
 
 ## Open questions
 
-1. **What is `P`?** All pairs `L × L` (a source label and a sink label are
-   independent threat-model halves), the diagonal `{ (a,a) }` (what
-   `docs/portcullis.md:391` documents), or a relation the model declares.
+1. **What is `P`?** Decided: all pairs `L × L`. A source label and a sink label
+   are independent threat-model halves. The diagonal `{ (a,a) }` that
+   `docs/portcullis.md:391` documents is wrong, and a relation the model
+   declares is not needed.
 2. **Does the speedup survive the other outputs?** The saving needs an early
    exit, but `C0002` tainted instructions and `C0007` absorbing functions are
    projections of everything the search reaches (`search.rs:628-630`). Either
