@@ -110,7 +110,7 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   `docs/portcullis.md` (`:30`, `:34`), `README.md` (`:29`, `:33`) and the
   `ctadl init-model` template (`ctadl-ascent/src/main.rs:972`, `:979`) use
   different labels for the source and the sink.
-- R16. **The `ctadl init-model` template says the same.** Its comment at
+- R16. **The `ctadl init-model` template does not say it either.** Its comment at
   `ctadl-ascent/src/main.rs:970-971` no longer says the kinds must match.
 - R17. **`docs/spec.md` names the labels a path result carries.** Section 4.5
   says a `C0001` result carries its source labels as `taintLabels` and its sink
