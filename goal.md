@@ -2,10 +2,9 @@
 
 ## Summary
 
-`ctadl query` should guarantee one thing by default: for every pair of a source
-label and a sink label, if any source with the first label reaches any sink with
-the second, the output holds a witness path between some such source and some
-such sink. It does not promise which source, which sink or which path.
+`ctadl query` should guarantee one thing by default: a witness path for every
+label pair that some source and sink connect, with no promise of which source,
+which sink or which path. [docs/query.md](docs/query.md) states the guarantee.
 
 Labels describe threat models. A source label might mean "data exposed to the
 Internet" and a sink label "information leak of kind K". A witness for the pair
@@ -18,78 +17,10 @@ on which endpoints or paths it picks.
 
 ## The criterion
 
-### Sets
-
-- `V`: the taint vertices of the index.
-- `L`: the labels the models use.
-- `P = L × L`: the label pairs that count as a threat. Every source label paired
-  with every sink label counts.
-- `Src(a) ⊆ V`: the vertices the models declare as sources with label `a`.
-- `Snk(b) ⊆ V`: the vertices the models declare as sinks with label `b`.
-- `Paths`: the valid taint paths of the index. A path `π` has a first vertex
-  `src(π)` and a last vertex `snk(π)`.
-- `ends(X) = { (src(π), snk(π)) | π ∈ X }` for a set of paths `X`.
-- `Reach = ends(Paths) ⊆ V × V`: the connected vertex pairs.
-- `R`: the set of paths the query reports (the `C0001` results).
-
-### Live and witnessed label pairs
-
-```
-Live   = { (a,b) ∈ P | Reach   ∩ (Src(a) × Snk(b)) ≠ ∅ }
-Wit(R) = { (a,b) ∈ P | ends(R) ∩ (Src(a) × Snk(b)) ≠ ∅ }
-```
-
-### The contract
-
-```
-(1) R ⊆ Paths                                   every reported path is real
-(2) ends(R) ⊆ ⋃ { Src(a) × Snk(b) | (a,b) ∈ P } every reported path witnesses a threat
-(3) Live ⊆ Wit(R)                               every live threat is witnessed
-```
-
-(1) gives `Wit(R) ⊆ Live`, so with (3) the contract is `Wit(R) = Live`. `R` may
-be any set of paths between those bounds: a smallest `R` has `|Live|` paths or
-fewer, and `R = Paths` restricted to labelled endpoints is the all-pairs answer.
-
-### Consequences
-
-- **Absence is exact.** `(a,b) ∉ Wit(R)` implies
-  `Reach ∩ (Src(a) × Snk(b)) = ∅`. Only enumeration is given up; the claim that
-  a threat is absent is as strong as under all-pairs.
-- **Equivalence of outputs.** Outputs `A` and `B` agree iff
-  `Wit(R_A) = Wit(R_B)`. Two engines that meet the contract on the same index
-  and models always agree.
-- **Determinism is separate.** For a fixed build, index, models and options, `R`
-  is a function of the input: the same SARIF every time
-  (`docs/debugging.md:175`). Only across builds may `R` move within the contract.
-- **Witness quality is not in the contract.** Shortest path, fewest summarized
-  steps and the like are best effort. Promising them would take back the freedom
-  the criterion gives.
-
-### Refinement by splitting labels
-
-A split is a new label set `L′` with a map `σ : L′ → L` and finer endpoint sets
-that partition the old ones:
-
-```
-Src(a) = ⋃ { Src′(a′) | σ(a′) = a }
-Snk(b) = ⋃ { Snk′(b′) | σ(b′) = b }
-P′     = { (a′,b′) | (σ(a′), σ(b′)) ∈ P }
-```
-
-Then `Live = { (σ(a′), σ(b′)) | (a′,b′) ∈ Live′ }`. Splitting never loses a
-threat; it only says more about where it is. The same contract, applied to the
-split labels, gives every stronger guarantee discussed:
-
-| Split | What the contract then guarantees |
-|---|---|
-| none | one witness per live label pair (the default) |
-| sinks, one label per vertex | every reached sink has a witness, per source label |
-| sources, one label per vertex | every source that reaches a sink has a witness, per sink label |
-| both, one label per vertex | a witness for every connected pair: `ends(R) = Reach` on labelled endpoints |
-
-So the client controls granularity through one dial, and pays for the resolution
-they ask for.
+The criterion is the contract of `ctadl query`, stated in
+[docs/query.md](docs/query.md): the sets, the live and witnessed label pairs
+`Live` and `Wit(R)`, the three clauses, their consequences and refinement by
+splitting labels. The rest of this document uses its definitions.
 
 ## What the engine does today
 
@@ -98,14 +29,19 @@ Read from the code at `a4c10c884`.
 - **Guarantee.** One forward breadth-first search per source label, all sources
   of the label as one start set. It reports one shortest path per reached sink
   vertex (`ctadl-ascent/src/query_engine/search.rs:692`, `search.rs:746-763`).
-  In the terms above: `P = L × L` with sinks split per vertex. It is already
-  weaker than all pairs, and a source whose flow merges into states first
-  reached from another source gets no path of its own.
-- **Sink labels are ignored.** Sources are grouped by label; sinks are keyed by
-  vertex alone and are targets of every label's search (`search.rs:637-656`,
-  `search.rs:711-713`). `docs/portcullis.md:391` says a flow needs the same kind
-  on both ends; the code does not enforce it. A `C0001` result's `taintLabels`
-  holds source labels only (`ctadl-ascent/src/query_engine/formatter.rs:3207`).
+  In the terms of `docs/query.md`: `P = L × L` with sinks split per vertex. It
+  is already weaker than all pairs, and a source whose flow merges into states
+  first reached from another source gets no path of its own.
+- **The search does not group sinks by label.** Sources are grouped by label;
+  sinks are keyed by vertex alone and are targets of every label's search
+  (`search.rs:637-656`, `search.rs:711-713`). While every pair counts this has
+  no effect on the output, so grouping sinks by label is left to the step that
+  needs it.
+- **A `C0001` result carries its sink labels.** This one is read from the
+  code after `a4c10c884`. A result carries the labels of every source on its
+  first vertex as `taintLabels` and of every sink on its last vertex as
+  `sinkLabels` (`ctadl-ascent/src/query_engine/formatter.rs:3214-3215`), so
+  `Wit(R)` can be read off the output.
 - **No early exit.** The search explores everything reachable and records every
   target (`ctadl-ir/src/graph/mod.rs:299-316`).
 - **Pairing is in the formatter.** It re-searches each distinct (source vertex,
@@ -127,9 +63,10 @@ Read from the code at `a4c10c884`.
 
 ## Prerequisites
 
-1. **Honour sink labels.** Partition sinks by label in the search, apply `P`,
-   and write the sink label on the `C0001` result. Without this the criterion
-   cannot be stated against the output.
+1. **Honour sink labels.** Done for the output: every pair counts, and a
+   `C0001` result carries its sink labels, so the criterion is stated against
+   the output. Partitioning sinks by label in the search is left to the step
+   that needs it, an early exit per label pair (open question 2).
 2. **Let a model pin one call site.** Today a call-site anchor keeps only callee
    and caller (`ctadl-ascent/src/models/portcullis/emit.rs:730-735`), and
    `EndpointMatch` has no site field (`ctadl-ascent/src/models/matches.rs:165`),
@@ -140,7 +77,8 @@ Read from the code at `a4c10c884`.
 
 ## Options for clients
 
-Ways a client makes a query finer or its results better. "Cheap" means the
+Ways a client makes a query finer or its results better. The splits are the
+refinement by splitting labels of `docs/query.md`. "Cheap" means the
 information or hook is already there.
 
 | Option | Status | Where |
@@ -174,7 +112,8 @@ Notes:
 
 ## What changes around the query
 
-- **`diff-query`.** The default comparison should be `Wit(R_A) = Wit(R_B)`, so
+- **`diff-query`.** The default comparison should be `Wit(R_A) = Wit(R_B)`
+  (`docs/query.md`), so
   nothing the contract leaves free is compared and nothing comes to depend on
   it. `--endpoints-only` stays for comparing witness-path changes only. The
   canonical form is proved with Verus; a label-pair mode means a mode parameter

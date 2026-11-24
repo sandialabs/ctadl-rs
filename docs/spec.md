@@ -202,7 +202,8 @@ more of these to a port of each match:
 - a **dispatch**: the targets a virtual call resolves to, replacing call resolution there.
 
 Propagation, bridge and dispatch models are consumed at index time; sources and sinks at query
-time. Per-language defaults ship in `ctadl-ascent/src/models/defaults`.
+time. Every source label pairs with every sink label: a path from any source to any sink is
+reported, whatever their kinds. Per-language defaults ship in `ctadl-ascent/src/models/defaults`.
 
 ### 4.4 Source info
 
@@ -222,11 +223,13 @@ One SARIF run, one rule per kind of result: `C0001` source-to-sink paths (a code
 step at each call the path passes through; each step carries its tainted vertex as
 `taintVertex`, and each step but the source's and the sink's carries either `callee`, the
 function entered or returned from, or `summarized`, where the path crosses the call by a
-summary or a model), `C0002` tainted instructions, `C0003`/`C0004` source and sink
-vertices, `C0005` tainted vertices, `C0006` functions holding both source- and sink-tainted
-data (an "almost" path), `C0007` external functions that absorb taint. `CTADL0xxx`
-notifications report on the run itself. `--sarif-profile` (`human`, `agent`, `machine`,
-`debug`) selects what is emitted.
+summary or a model; the result carries the labels of the sources on the path's first vertex
+as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`), `C0002` tainted
+instructions, `C0003`/`C0004` source and sink vertices, `C0005` tainted vertices, `C0006`
+functions holding both source- and sink-tainted data (an "almost" path), `C0007` external
+functions that absorb taint. `CTADL0xxx` notifications report on the run itself.
+`--sarif-profile` (`human`, `agent`, `machine`, `debug`) selects what is emitted.
+[query.md](query.md) states what the `C0001` results guarantee.
 
 ### 4.6 Storage
 
