@@ -74,7 +74,9 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   the labels, not in the paths.
 - R8. **Nothing else changes.** The search is as today, with sinks keyed by
   vertex. The other rules' results, their properties, the notifications, the
-  profiles and the `C0001` message text are as today.
+  profiles and the `C0001` message text are as today. In particular
+  `taintVertices` on `C0001`, `taintLabels` on `C0002` and `taintedFormals` on
+  `C0007` still hold source and sink labels mixed.
 - R9. **The output stays deterministic.** The same build, index, models and
   options give the same SARIF bytes.
 
@@ -107,9 +109,11 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   says a `C0001` result carries its source labels as `taintLabels` and its sink
   labels as `sinkLabels`, and section 4.3 says every source label pairs with
   every sink label.
-- R17. **`docs/debugging.md` lists `sinkLabels`** among the properties
-  `diff-query` compares (`docs/debugging.md:250-253`) and among those
-  `--endpoints-only` keeps (`docs/debugging.md:300-301`).
+- R17. **`docs/debugging.md` describes the label properties.** It lists
+  `sinkLabels` among the properties `diff-query` compares
+  (`docs/debugging.md:250-253`) and among those `--endpoints-only` keeps
+  (`docs/debugging.md:300-301`), and says which properties hold source labels,
+  which sink labels, and which a mixture.
 - R18. **`goal.md` describes the new state.** It says a `C0001` result carries
   its sink labels, and that grouping sinks by label in the search is left to the
   step that needs it.
@@ -121,7 +125,7 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
 
 Code, help text and documents never cite the requirement numbers of this spec.
 
-### D1. Pairing keeps every endpoint (R3–R6)
+### D1. Pairing keeps every endpoint (R3–R7)
 
 The formatter still searches each (source vertex, sink vertex) pair once
 (`formatter.rs:2610-2613`). When the search finds a path, the result records
@@ -178,13 +182,7 @@ not change. The comments at `flowy.rs:215-221` and
 
 ## Concerns
 
-- C1. **Other properties still mix source and sink labels.** `taintLabels` on
-  `C0002`, `taintVertices` on `C0001` and `taintedFormals` on `C0007` are built
-  from tags of both directions (`search.rs:802-816`, `formatter.rs:3078-3093`,
-  `formatter.rs:3215-3224`), so a label there may be a source label or a sink label. The spec
-  leaves them alone (R8). Splitting them is more work in the formatter and in
-  the canonical form.
-- C2. **The verified canonical form grows a field.** R10 means re-proving the
+- C1. **The verified canonical form grows a field.** R10 means re-proving the
   order lemmas of `sarif-canon` for eight fields instead of seven. Leaving
   `sinkLabels` out of `diff-query` avoids that, but then two runs that differ
   only in sink labels compare IDENTICAL (`docs/debugging.md:377-378`).
