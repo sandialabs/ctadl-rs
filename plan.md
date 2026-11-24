@@ -174,6 +174,34 @@ vertex plus those at the sink vertex, never their product; the regression's wall
 
 and the SARIF comparison above.
 
+**As built.**
+- The label check applies to `C0001` results of `kind: "fail"` only
+  (`ctadl-ascent/tests/integration/common.rs:187`,
+  `xtask/src/assertions.rs:269`). `C0001` also writes an `open` or
+  `notApplicable` result with no properties when no path is found; it has
+  no source or sink vertex, so it carries neither label property. The spec's
+  "never absent or empty on a `C0001` result" holds of the results that
+  report a path.
+- The xtask check is its own function, `check_label_properties`, called right
+  after each `check_step_properties`; it reads the SARIF a second time. An
+  extra unit test, `check_label_properties_ignores_other_results`, covers a
+  `C0002` result and a no-path `C0001` result.
+- `check_rejects_a_bad_step` also repeats a label in `taintLabels`, beside the
+  three `sinkLabels` edits.
+- The per-vertex index is a `BTreeMap<FlowNode, VertexEndpoints>`, read
+  through `sources_at` and `sinks_at`; new helpers `distinct_labels` and
+  `endpoint_sites_of`. A source or sink step is named by the first endpoint,
+  in content order, at its call site.
+- The SARIF comparison found no difference at all: no regression case has
+  several source labels on one vertex. Before comparing, the script rewrites
+  absolute `file://` URIs naming the phase 0 worktree to the phase 1 one;
+  without that, 13 `Cil_*` files differed in those URIs alone. Regression
+  wall time 3m46s against phase 0's 3m55s.
+- Checked by hand with phase 0's binary: a model with only the `Plain` source
+  of `labels.c` reports no `by_vertex` path, and with both reports
+  `taintLabels` `["Sat"]`. So the `["Plain", "Sat"]` of the new test is the
+  label false positive, not a new path.
+
 ## Phase 2: `sarif-canon` statements for `sinkLabels` (R10; D3)
 
 Depends on: 0.
