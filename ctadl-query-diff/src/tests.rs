@@ -820,3 +820,45 @@ fn errors_are_errors() {
         }
     }
 }
+
+/// `sinkLabels` is a bag: its order is no difference, a changed element is, and so is having
+/// it against lacking it. It is compared under `--endpoints-only` too, and printed.
+#[test]
+fn sink_labels_compared() {
+    let f = Files::new();
+    let ends = Options {
+        endpoints_only: true,
+        ..Options::default()
+    };
+    let with = |labels: Option<Value>| {
+        let mut r = flow(&[3, 5, 7]);
+        if let Some(l) = labels {
+            r["properties"]["sinkLabels"] = l;
+        }
+        doc(vec![r, source(3)])
+    };
+    let a = f.write("a.sarif", &with(Some(json!(["S", "T"]))));
+    let permuted = f.write("permuted.sarif", &with(Some(json!(["T", "S"]))));
+    for opts in [Options::default(), ends.clone()] {
+        assert!(diff_query(&a, &permuted, &opts).unwrap().identical());
+    }
+
+    let lacking = f.write("lacking.sarif", &with(None));
+    let lacking_too = f.write("lacking_too.sarif", &with(None));
+    assert!(diff(&lacking, &lacking_too).identical());
+
+    let changed = f.write("changed.sarif", &with(Some(json!(["S", "U"]))));
+    for (b, opts) in [
+        (&lacking, Options::default()),
+        (&changed, Options::default()),
+        (&changed, ends.clone()),
+    ] {
+        let r = diff_query(&a, b, &opts).unwrap();
+        let what = format!("{} {}", b.display(), opts.endpoints_only);
+        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
+        let j: Value = serde_json::from_str(&r.to_json()).unwrap();
+        let row = j["more_in_a"]["rows"][0]["row"].as_str().unwrap();
+        assert!(row.contains(r#""sinkLabels":["S","T"]"#), "{what}: {row}");
+        assert!(r.to_text().contains(r#""sinkLabels":["S","T"]"#), "{what}");
+    }
+}

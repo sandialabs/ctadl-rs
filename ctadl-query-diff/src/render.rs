@@ -159,6 +159,10 @@ impl Json<'_> {
             }
         };
         put("taintLabels", p.labels.as_deref().map(|xs| self.atoms(xs)));
+        put(
+            "sinkLabels",
+            p.sink_labels.as_deref().map(|xs| self.atoms(xs)),
+        );
         put("taintVertex", p.vertex.map(|a| self.atom(a)));
         put(
             "taintVertices",

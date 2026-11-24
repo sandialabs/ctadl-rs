@@ -341,7 +341,9 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
         labels: get("taintLabels")
             .map(|v| strings(v, "taintLabels", atoms, as_is))
             .transpose()?,
-        sink_labels: None, // STUB
+        sink_labels: get("sinkLabels")
+            .map(|v| strings(v, "sinkLabels", atoms, as_is))
+            .transpose()?,
         vertex: get("taintVertex")
             .map(|v| string(v, "taintVertex", atoms, without_call_site))
             .transpose()?,
@@ -581,6 +583,7 @@ mod tests {
                         }],
                         "properties": {
                             "taintLabels": ["L"],
+                            "sinkLabels": ["S"],
                             "taintVertices": {"L": ["call-arg(12, 0).f", "local(x)"]},
                             "sourceCallee": "src",
                             "sourceFunctions": ["src"],
@@ -687,7 +690,7 @@ mod tests {
         let a = |s: &str| atoms.get_id(s).unwrap_or_else(|| panic!("no atom {s}"));
         let none = Props {
             labels: None,
-            sink_labels: None, // STUB
+            sink_labels: None,
             vertex: None,
             vertices: None,
             source_fns: None,
@@ -777,7 +780,7 @@ mod tests {
                     }],
                     props: Props {
                         labels: Some(vec![a("L")]),
-                        sink_labels: None, // STUB
+                        sink_labels: Some(vec![a("S")]),
                         vertices: Some(vec![Keyed {
                             key: a("L"),
                             values: vec![a("call-arg(_, 0).f"), a("local(x)")],
@@ -796,7 +799,6 @@ mod tests {
                     code_flows: vec![],
                     props: Props {
                         labels: Some(vec![a("L")]),
-                        sink_labels: None, // STUB
                         vertex: Some(a("call-arg(_, -1)")),
                         ..none.clone()
                     },
@@ -808,7 +810,6 @@ mod tests {
                     locations: vec![logical_only(0)],
                     code_flows: vec![],
                     props: Props {
-                        sink_labels: None, // STUB
                         tainted_formals: Some(vec![Keyed {
                             key: a("0"),
                             values: vec![a("L"), a("M")],
@@ -911,6 +912,7 @@ mod tests {
             (format!("{tf}/1/properties/callee"), json!("snk3")),
             (format!("{tf}/1/properties/summarized"), json!(true)),
             (format!("{props}/taintLabels/0"), json!("M")),
+            (format!("{props}/sinkLabels/0"), json!("T")),
             (format!("{props}/taintVertices/L/1"), json!("local(y)")),
             (
                 format!("{props}/taintVertices/L/0"),
@@ -1114,15 +1116,12 @@ mod tests {
     #[test]
     fn absent_and_empty_differ() {
         let mut atoms = Atoms::new();
-        let empty = parse(
-            &edit(&[(&format!("{FIRST}/properties/taintLabels"), json!([]))]),
-            &mut atoms,
-        );
-        let absent = parse(
-            &remove(&[&format!("{FIRST}/properties/taintLabels")]),
-            &mut atoms,
-        );
-        assert_ne!(empty.unwrap(), absent.unwrap());
+        for key in ["taintLabels", "sinkLabels"] {
+            let ptr = format!("{FIRST}/properties/{key}");
+            let empty = parse(&edit(&[(&ptr, json!([]))]), &mut atoms);
+            let absent = parse(&remove(&[&ptr]), &mut atoms);
+            assert_ne!(empty.unwrap(), absent.unwrap(), "{key}");
+        }
     }
 
     #[test]
@@ -1142,6 +1141,8 @@ mod tests {
         for (key, value) in [
             ("taintLabels", json!("L")),
             ("taintLabels", json!([1])),
+            ("sinkLabels", json!("S")),
+            ("sinkLabels", json!([1])),
             ("taintVertex", json!(["x"])),
             ("taintVertices", json!(["x"])),
             ("taintVertices", json!({"L": "x"})),
