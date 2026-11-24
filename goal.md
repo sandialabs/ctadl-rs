@@ -130,14 +130,15 @@ Notes:
   and the nightly `expected_lines` cases (`xtask/src/regression.rs:1296`). Each
   either runs with sinks split by site or gets one label per expected flow.
   Nearly all test models use a single label today.
-- **Docs.** `docs/portcullis.md:391` (same kind), `docs/debugging.md:163-181`
-  (witness choice) and `docs/spec.md` section 4.5 state the old behaviour.
+- **Docs.** `docs/debugging.md:163-171` (witness choice) states the current
+  behaviour. `docs/portcullis.md` and `docs/spec.md` section 4.5 no longer say
+  a source's kind must match a sink's.
 
 ## Open questions
 
 1. **What is `P`?** Decided: all pairs `L × L`. A source label and a sink label
    are independent threat-model halves. The diagonal `{ (a,a) }` that
-   `docs/portcullis.md:391` documents is wrong, and a relation the model
+   `docs/portcullis.md` used to document was wrong, and a relation the model
    declares is not needed.
 2. **Does the speedup survive the other outputs?** The saving needs an early
    exit, but `C0002` tainted instructions and `C0007` absorbing functions are

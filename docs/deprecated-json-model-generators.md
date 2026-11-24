@@ -1045,8 +1045,9 @@ CTADL reports every flow where data returned by `source()` reaches
 - **Get the ports right for the language.** Java methods usually taint through
   `Return` / `Argument(n)`; C functions frequently work through `.deref`
   out-parameters.
-- **Kinds are your own vocabulary.** A flow is reported when a source's `kind`
-  reaches a sink of a matching `kind`. Keep them consistent across your models.
+- **Kinds are your own vocabulary.** A flow from any source to any sink is
+  reported, whatever their kinds; a `kind` names what the source or the sink is.
+  Keep source kinds and sink kinds apart, and consistent across your models.
 - **Reach for `saturating` when callers index into the source.** If taint should
   cover *every* element/offset/field of a value — `argv`, an array of untrusted
   strings, a struct that's wholly attacker-controlled — mark the source
