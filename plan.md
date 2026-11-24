@@ -335,6 +335,16 @@ unprovable it stops and reports; the change is the user's call.
 The controller diffs `types.rs`, `smoke.rs` and the `spec fn`s named in phase 2
 against phase 2's commit: no change.
 
+**As built.**
+- `canon.rs` has no example with an expected form: its one test compares two
+  canonicalizations. The shared `result()` helper gets `sink_labels`
+  `[22, 21]`, and a new test, `label_bags_sorted_and_kept_for_endpoints`,
+  checks both label bags come out sorted with and without the endpoints rule,
+  and that the endpoints rule did run.
+- `u32_atoms.rs` keeps `sink_labels: None` and loses only the marker: that
+  fixture sets every `Props` field, `labels` included, to `None`.
+- No helper lemma was needed.
+
 ## Phase 4: `diff-query` reads and prints `sinkLabels` (R10; D3)
 
 Depends on: 3.
