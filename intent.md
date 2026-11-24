@@ -19,6 +19,7 @@ criterion cannot be stated against the query output.
   contract of goal.md as the promise, what the engine does beyond it, marked as
   not promised, and the known deviations. It is the one copy; goal.md points to
   it.
+- Nothing gets asymptotically worse than it is now, in time or memory.
 
 In the query, only the formatter changes. Grouping sinks by label in the search has no effect
 on the output while every pair counts, so it is left to the step of goal.md that

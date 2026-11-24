@@ -148,11 +148,22 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   `docs/query.md` for the guarantee; `goal.md` does not keep its own statement
   of it.
 
+**Cost**
+
+- R26. **Nothing gets asymptotically worse.** The time and memory of
+  `ctadl query` and of `ctadl diff-query` grow no faster than today in the size
+  of the index, the number of endpoints and the number of results. In
+  particular:
+  - the formatter runs the same number of path searches, one per
+    (source vertex, sink vertex) pair;
+  - a result holds its source endpoints and its sink endpoints as two sets,
+    whose sizes add, not as pairs, whose number is their product.
+
 ## Design
 
 Code, help text and documents never cite the requirement numbers of this spec.
 
-### D1. Pairing keeps every endpoint (R3–R7)
+### D1. Pairing keeps every endpoint (R3–R7, R26)
 
 The formatter still searches each (source vertex, sink vertex) pair once
 (`formatter.rs:2610-2613`). When the search finds a path, the result records
@@ -160,6 +171,12 @@ every source endpoint at the source vertex and every sink endpoint at the sink
 vertex, not only the pair that triggered the search (`formatter.rs:2654-2658`).
 Global sinks (`formatter.rs:2598-2602`) are sink endpoints of their vertex like
 any other.
+
+A result keeps two sets, its source endpoints and its sink endpoints, in place
+of today's list of (source, sink) pairs (`formatter.rs:2604-2607`). The
+endpoints at a vertex come from the map the formatter already builds
+(`formatter.rs:2571-2582`), so recording them costs their number, once per
+result (R26).
 
 The formatter's graph has one node per vertex and no taint level, so it
 cannot tell a plain source from a saturating one on the same vertex
