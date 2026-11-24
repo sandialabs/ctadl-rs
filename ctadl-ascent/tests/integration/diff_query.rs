@@ -508,7 +508,12 @@ fn shuffle(doc: &mut Value, rng: &mut Rng) -> Reordered {
         }
         shuffle_array(result.get_mut("codeFlows"), "codeFlows", rng, &mut out);
         if let Some(props) = result.get_mut("properties") {
-            for key in ["taintLabels", "sourceFunctions", "sinkFunctions"] {
+            for key in [
+                "taintLabels",
+                "sinkLabels",
+                "sourceFunctions",
+                "sinkFunctions",
+            ] {
                 shuffle_array(props.get_mut(key), key, rng, &mut out);
             }
             shuffle_object(
@@ -748,9 +753,14 @@ fn shuffled_arrays() {
             );
         }
         assert!(
-            ["taintLabels", "taintVertices keys", "taintVertices values"]
-                .iter()
-                .any(|k| reordered.contains_key(k)),
+            [
+                "taintLabels",
+                "sinkLabels",
+                "taintVertices keys",
+                "taintVertices values"
+            ]
+            .iter()
+            .any(|k| reordered.contains_key(k)),
             "{what}: no property was reordered: {reordered:?}"
         );
         let (_tmp, b) = write(&doc);
@@ -1120,6 +1130,65 @@ fn changed_line() {
             moved += 1;
         }
         assert!(moved > 0, "{profile}: no result has a physical location");
+    }
+}
+
+/// `doc` without `sinkLabels` in any result.
+fn without_sink_labels(doc: &Value) -> Value {
+    let mut doc = doc.clone();
+    for result in results_mut(&mut doc) {
+        if let Some(props) = result.get_mut("properties").and_then(Value::as_object_mut) {
+            props.remove("sinkLabels");
+        }
+    }
+    doc
+}
+
+/// Replacing one of any path result's sink labels is reported as that result removed and
+/// added, with and without the endpoints rule. With `sinkLabels` removed from every result of
+/// both files, the two compare identical: the label was all that changed.
+#[test]
+fn changed_sink_labels_reported() {
+    for (_, profile) in PROFILES {
+        let Base {
+            name,
+            path: a,
+            doc: base,
+            ..
+        } = &base(profile);
+        let base_stripped = without_sink_labels(base);
+        if has_flows(profile) {
+            assert_changed(base, &base_stripped, &format!("{name}: sinkLabels removed"));
+        }
+        let (_tmp_a, a_stripped) = write(&base_stripped);
+        let mut replaced = 0;
+        for i in 0..results(base).len() {
+            if !rule(&results(base)[i]).starts_with("C0001") {
+                continue;
+            }
+            let what = format!("{name}: a sink label of result {i} replaced");
+            let mut doc = base.clone();
+            let labels = results_mut(&mut doc)[i]["properties"]["sinkLabels"]
+                .as_array_mut()
+                .unwrap_or_else(|| panic!("{what}: no sinkLabels"));
+            labels[0] = json!("omega");
+            assert_changed(base, &doc, &what);
+            let (_tmp, b) = write(&doc);
+            for endpoints_only in [false, true] {
+                let what = format!("{what} (endpoints only: {endpoints_only})");
+                assert_reported(&diff(a, &b, endpoints_only), 1, 1, &what);
+            }
+
+            let what = format!("{what}, then sinkLabels removed from both");
+            let (_tmp_b, b_stripped) = write(&without_sink_labels(&doc));
+            assert_identical(&a_stripped, &b_stripped, &what);
+            replaced += 1;
+        }
+        assert_eq!(
+            replaced > 0,
+            has_flows(profile),
+            "{name}: {replaced} path results"
+        );
     }
 }
 
