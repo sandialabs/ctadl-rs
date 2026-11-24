@@ -252,6 +252,21 @@ before).
 **Review.** The user checks the definitions and smoke tests against R10 and D3
 before phase 3 starts.
 
+**As built.**
+- `no_props()` (`smoke.rs:72`) gets `sink_labels: None` with no `// STUB`
+  marker: `None` is its final value, and phase 3 may not change `smoke.rs` yet
+  must leave no marker.
+- The literals at `canon.rs:1294` and `parse.rs:811` end in a struct update
+  (`..no_props()`, `..none.clone()`) and would build without the field; they
+  get an explicit `sink_labels: None, // STUB` anyway, so phases 3 and 4 find
+  them.
+- `smoke_sink_labels_sorted` also needs `reveal_with_fuel(insert_sorted, 2)`;
+  `calc_bag_one` alone does not sort a two-element bag. No helper was added.
+- The one spec helper is `label_props(labels, sink_labels)`, `no_props()` with
+  both label fields set.
+- The admitted bodies are exactly the five expected; each was checked to fail
+  without its `admit()`.
+
 ## Phase 3: `sarif-canon` proofs and code for `sinkLabels` (R10; D3)
 
 Depends on: 2.
