@@ -20,7 +20,7 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   endpoint and first sink endpoint it meets there (`formatter.rs:2610-2613`,
   `formatter.rs:2635`). A second label on the same source vertex or sink vertex
   never reaches a `C0001` result. `ctadl-ascent/tests/c/ties.json` has such a
-  sink: two kinds on one argument.
+  sink: two labels on one argument.
 - **Nothing pairs by label today.** A path from any source to any sink is
   reported. Most nightly models rely on it: their sources are `UserInput` and
   their sinks `TaintedData` or `Output`.
@@ -61,7 +61,8 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   none holds explicit pairs.
 - R4. **A `C0001` result carries all its source labels.** `taintLabels` holds
   the label of every source endpoint at the result's source vertex, not only
-  the first. Its shape and its meaning (source labels) do not change.
+  the first, which is all it holds today when several share the vertex. Its
+  shape and its meaning (source labels) do not change.
 - R5. **The two arrays are the pairs witnessed.** A `C0001` result witnesses
   exactly the label pairs `taintLabels × sinkLabels`.
 - R6. **`sourceFunctions` and `sinkFunctions` cover the same endpoints** as
@@ -82,10 +83,10 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
 **Tests**
 
 - R10. **A test shows a cross-label flow with both labels.** A model whose
-  source and sink have different kinds gives a `C0001` result with the source
-  kind in `taintLabels` and the sink kind in `sinkLabels`.
-- R11. **A test shows several labels on one vertex.** A sink with two kinds on
-  one vertex gives both in `sinkLabels`; two sources with different kinds on one
+  source and sink have different labels gives a `C0001` result with the source
+  label in `taintLabels` and the sink label in `sinkLabels`.
+- R11. **A test shows several labels on one vertex.** A sink with two labels on
+  one vertex gives both in `sinkLabels`; two sources with different labels on one
   vertex give both in `taintLabels`.
 - R12. **The flowy language does not change.** `sink(x, L)` still asserts that
   source label `L` reaches `x`, and its fixtures pass unchanged.
@@ -100,8 +101,8 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   `ctadl-ascent/src/main.rs:970-971` no longer says the kinds must match.
 - R15. **`docs/spec.md` names the labels a path result carries.** Section 4.5
   says a `C0001` result carries its source labels as `taintLabels` and its sink
-  labels as `sinkLabels`, and section 4.3 says every source kind pairs with
-  every sink kind.
+  labels as `sinkLabels`, and section 4.3 says every source label pairs with
+  every sink label.
 - R16. **`docs/debugging.md` lists `sinkLabels`** among the properties
   `diff-query` compares (`docs/debugging.md:250-253`) and among those
   `--endpoints-only` keeps (`docs/debugging.md:300-301`).
@@ -166,23 +167,19 @@ not change. The comments at `flowy.rs:215-221` and
 
 ## Concerns
 
-- C1. **`taintLabels` changes on some results.** R4 adds source labels that are
-  dropped today when two sources with different kinds share a vertex. It is
-  needed for R5 to be exact, but it is a change the intent does not ask for, and
-  `diff-query` will report it against older files.
-- C2. **A plain and a saturating source on one vertex.** The search tells them
+- C1. **A plain and a saturating source on one vertex.** The search tells them
   apart; the formatter's graph does not (`search.rs:694-709`). If only the
   saturating source reaches the sink, R4 also credits the plain source's label.
   Today's formatter has the same flaw: it credits whichever comes first. The
   spec assumes this stays; fixing it means the search hands the formatter the
   reached pairs.
-- C3. **Other properties still mix source and sink labels.** `taintLabels` on
+- C2. **Other properties still mix source and sink labels.** `taintLabels` on
   `C0002`, `taintVertices` on `C0001` and `taintedFormals` on `C0007` are built
   from tags of both directions (`search.rs:802-816`, `formatter.rs:3078-3093`,
-  `formatter.rs:3215-3224`), so a label there may be either kind. The spec
+  `formatter.rs:3215-3224`), so a label there may be a source label or a sink label. The spec
   leaves them alone (R7). Splitting them is more work in the formatter and in
   the canonical form.
-- C4. **The verified canonical form grows a field.** R9 means re-proving the
+- C3. **The verified canonical form grows a field.** R9 means re-proving the
   order lemmas of `sarif-canon` for eight fields instead of seven. Leaving
   `sinkLabels` out of `diff-query` avoids that, but then two runs that differ
   only in sink labels compare IDENTICAL (`docs/debugging.md:377-378`).
