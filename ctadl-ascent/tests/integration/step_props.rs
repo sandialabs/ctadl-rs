@@ -13,7 +13,7 @@ use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, S
 use ctadl_ascent::query_engine::formatter::SarifProfile;
 use serde_json::Value;
 
-use crate::common::{step_properties_problem, store_dir};
+use crate::common::{label_properties_problem, step_properties_problem, store_dir};
 
 /// The SARIF `ctadl query` writes in `profile` for the fixture `tests/tnt/<fixture>`, imported
 /// and indexed under names made from `name`, which no other test in this binary uses.
@@ -239,8 +239,8 @@ fn machine_profile_has_no_steps() {
     );
 }
 
-/// The check every query in this binary runs reports a step that says the wrong thing, and
-/// nothing on a file as `ctadl query` wrote it.
+/// The checks every query in this binary runs report a step that says the wrong thing and a
+/// path result whose labels are wrong, and nothing on a file as `ctadl query` wrote it.
 #[test]
 fn check_rejects_a_bad_step() {
     let doc = query_fixture(
@@ -319,6 +319,64 @@ fn check_rejects_a_bad_step() {
         assert_ne!(edited, doc, "{what}: the edit changed nothing");
         assert!(
             step_properties_problem(&edited).is_some(),
+            "{what}: not reported"
+        );
+    }
+
+    // The labels of the first path result, the rule's `fail`.
+    assert_eq!(label_properties_problem(&doc), None);
+    let (n, _) = doc["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find(|(_, r)| {
+            r["ruleId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("C0001"))
+                && r["kind"] == "fail"
+        })
+        .unwrap();
+    let result_props = format!("/runs/0/results/{n}/properties");
+    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 4] = [
+        (
+            "a result with its sinkLabels removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&result_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sinkLabels");
+            }),
+        ),
+        (
+            "a result whose sinkLabels is empty",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
+                    .unwrap() = serde_json::json!([]);
+            }),
+        ),
+        (
+            "a result whose sinkLabels is unsorted",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
+                    .unwrap() = serde_json::json!(["Width", "Height"]);
+            }),
+        ),
+        (
+            "a result whose taintLabels repeats a label",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/taintLabels"))
+                    .unwrap() = serde_json::json!(["Height", "Height"]);
+            }),
+        ),
+    ];
+    for (what, edit) in label_edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(edited, doc, "{what}: the edit changed nothing");
+        assert!(
+            label_properties_problem(&edited).is_some(),
             "{what}: not reported"
         );
     }

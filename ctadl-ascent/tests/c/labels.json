@@ -1,0 +1,34 @@
+{
+  "model_generators": [
+    {
+      "find": "methods",
+      "where": [{ "constraint": "signature_match", "names": ["src_net"] }],
+      "model": { "sources": [{ "kind": "Net", "port": "Return" }] }
+    },
+    {
+      "find": "methods",
+      "where": [{ "constraint": "signature_match", "names": ["src_net_file"] }],
+      "model": {
+        "sources": [
+          { "kind": "Net", "port": "Return" },
+          { "kind": "File", "port": "Return" }
+        ]
+      }
+    },
+    {
+      "find": "methods",
+      "where": [{ "constraint": "signature_match", "names": ["src_msg"] }],
+      "model": {
+        "sources": [
+          { "kind": "Plain", "port": "Return.deref" },
+          { "kind": "Sat", "port": "Return.deref", "saturating": true }
+        ]
+      }
+    },
+    {
+      "find": "methods",
+      "where": [{ "constraint": "signature_match", "names": ["sink_exec"] }],
+      "model": { "sinks": [{ "kind": "Exec", "port": "Argument(0)" }] }
+    }
+  ]
+}

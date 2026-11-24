@@ -76,6 +76,9 @@ pub fn check_sarif(spec: &CaseSpec, sarif: &Path) -> Result<Outcome> {
     if let Some(why) = assertions::check_step_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
+    if let Some(why) = assertions::check_label_properties(sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
     match (spec.expect_flow, has_flow) {
         (true, true) | (false, false) => Ok(Outcome::Pass),
         (true, false) => Ok(Outcome::Fail(

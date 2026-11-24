@@ -262,6 +262,61 @@ fn first_bad_step(doc: &Value) -> Option<String> {
     None
 }
 
+/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) of a SARIF
+/// document: what is wrong with the first result whose labels are not as they should be,
+/// naming it, or `None` when every one's are. A path result has `taintLabels`, its source labels, and `sinkLabels`,
+/// its sink labels, each a non-empty array of strings, sorted and distinct.
+pub fn check_label_properties(sarif: &Path) -> Result<Option<String>> {
+    Ok(first_bad_labels(&read_json(sarif)?))
+}
+
+/// [`check_label_properties`] on a parsed document.
+fn first_bad_labels(doc: &Value) -> Option<String> {
+    let all = |v: &Value, key: &str| -> Vec<Value> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (r, run) in all(doc, "runs").iter().enumerate() {
+        for (n, result) in all(run, "results").iter().enumerate() {
+            let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
+            // that no path was found, and carries no labels.
+            if !rule.starts_with("C0001") || result.get("kind") != Some(&Value::from("fail")) {
+                continue;
+            }
+            for key in ["taintLabels", "sinkLabels"] {
+                if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
+                {
+                    return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What is wrong with a label property whose value is `labels`, or `None`.
+fn labels_problem(labels: Option<&Value>) -> Option<String> {
+    let Some(labels) = labels else {
+        return Some("is absent".to_string());
+    };
+    let Some(items) = labels.as_array() else {
+        return Some(format!("{labels} is not an array"));
+    };
+    if items.is_empty() {
+        return Some("is empty".to_string());
+    }
+    let Some(strings) = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
+        return Some(format!("{labels} holds a non-string"));
+    };
+    if !strings.windows(2).all(|w| w[0] < w[1]) {
+        return Some(format!("{labels} is not sorted and distinct"));
+    }
+    None
+}
+
 /// What is wrong with one step whose message is `message`, or `None`.
 fn step_problem(step: &Value, message: &str) -> Option<String> {
     let props = step.get("properties");
@@ -488,15 +543,17 @@ fn read_config(path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_bad_step;
+    use super::{first_bad_labels, first_bad_step};
     use serde_json::{Value, json};
 
-    /// One flow: a call step, a summarized step and a sink step, each as `ctadl query` writes
-    /// it.
+    /// One path result, with its labels and one flow: a call step, a summarized step and a
+    /// sink step, each as `ctadl query` writes it.
     fn flow() -> Value {
         let step = |message: &str, props: Value| json!({ "location": { "message": { "text": message } }, "properties": props });
         json!({ "runs": [{ "results": [{
             "ruleId": "C0001.tainted-path",
+            "kind": "fail",
+            "properties": { "taintLabels": ["File", "Net"], "sinkLabels": ["Exec"] },
             "codeFlows": [{ "threadFlows": [{ "locations": [
                 step("call call-arg(3, 1) in get_a",
                      json!({ "taintVertex": "call-arg(3, 1)", "callee": "get_a" })),
@@ -545,5 +602,59 @@ mod tests {
             let problem = first_bad_step(&doc);
             assert!(problem.is_some(), "{what}: not reported");
         }
+    }
+    fn result_props(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+        doc.pointer_mut("/runs/0/results/0/properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+    }
+
+    #[test]
+    fn check_label_properties_accepts_what_query_writes() {
+        assert_eq!(first_bad_labels(&flow()), None);
+    }
+
+    #[test]
+    fn check_label_properties_rejects_bad_labels() {
+        let edits: [(&str, fn(&mut Value)); 6] = [
+            ("sinkLabels removed", |d| {
+                result_props(d).remove("sinkLabels");
+            }),
+            ("taintLabels removed", |d| {
+                result_props(d).remove("taintLabels");
+            }),
+            ("sinkLabels empty", |d| {
+                result_props(d).insert("sinkLabels".into(), json!([]));
+            }),
+            ("taintLabels unsorted", |d| {
+                result_props(d).insert("taintLabels".into(), json!(["Net", "File"]));
+            }),
+            ("sinkLabels repeating a label", |d| {
+                result_props(d).insert("sinkLabels".into(), json!(["Exec", "Exec"]));
+            }),
+            ("sinkLabels holding a non-string", |d| {
+                result_props(d).insert("sinkLabels".into(), json!([1]));
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = flow();
+            edit(&mut doc);
+            assert_ne!(doc, flow(), "{what}: the edit changed nothing");
+            assert!(first_bad_labels(&doc).is_some(), "{what}: not reported");
+        }
+    }
+
+    #[test]
+    fn check_label_properties_ignores_other_results() {
+        let mut doc = flow();
+        doc["runs"][0]["results"][0]["ruleId"] = json!("C0002.tainted-instruction");
+        result_props(&mut doc).remove("sinkLabels");
+        assert_eq!(first_bad_labels(&doc), None);
+        // The rule's result when it found no path.
+        let none_found = json!({ "runs": [{ "results": [
+            { "ruleId": "C0001.tainted-path", "kind": "open", "level": "none" },
+        ]}]});
+        assert_eq!(first_bad_labels(&none_found), None);
     }
 }

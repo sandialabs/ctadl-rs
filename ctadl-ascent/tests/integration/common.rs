@@ -115,8 +115,9 @@ pub fn without_context(e: ctadl_ascent::error::Error) -> ctadl_ascent::error::Er
 }
 
 /// [`cli::query`](ctadl_ascent::cli::query), then, when it wrote `output`, the check of every
-/// step of every code flow in it ([`step_properties_problem`]). Every test in this binary
-/// queries through this, so a step that says the wrong thing fails the test that wrote it.
+/// step of every code flow in it ([`step_properties_problem`]) and of the labels of every path
+/// result ([`label_properties_problem`]). Every test in this binary queries through this, so a
+/// step or a result that says the wrong thing fails the test that wrote it.
 pub fn query(
     project: &ctadl_ascent::project::AnalysisProject,
     models: &[PathBuf],
@@ -129,7 +130,7 @@ pub fn query(
         let text = std::fs::read_to_string(output).expect("reading the SARIF query wrote");
         let doc: serde_json::Value =
             serde_json::from_str(&text).expect("parsing the SARIF query wrote");
-        if let Some(problem) = step_properties_problem(&doc) {
+        if let Some(problem) = step_properties_problem(&doc).or(label_properties_problem(&doc)) {
             panic!("{}: {problem}", output.display());
         }
     }
@@ -172,6 +173,60 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
                 }
             }
         }
+    }
+    None
+}
+
+/// What is wrong with the labels of the first `C0001` path result (`kind: "fail"`) of `sarif`
+/// whose labels are not as they should be, or `None` when every one's are. A path result has `taintLabels`, its
+/// source labels, and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted
+/// and distinct.
+///
+/// `xtask`'s regression suite has the same check (`check_label_properties`), for the flows it
+/// queries.
+pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let items = |v: &Value, key: &str| -> Vec<Value> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (r, run) in items(sarif, "runs").iter().enumerate() {
+        for (n, result) in items(run, "results").iter().enumerate() {
+            let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
+            // that no path was found, and carries no labels.
+            if !rule.starts_with("C0001") || result.get("kind") != Some(&Value::from("fail")) {
+                continue;
+            }
+            for key in ["taintLabels", "sinkLabels"] {
+                if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
+                {
+                    return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// What is wrong with a label property whose value is `labels`, or `None`.
+fn labels_problem(labels: Option<&serde_json::Value>) -> Option<String> {
+    let Some(labels) = labels else {
+        return Some("is absent".to_string());
+    };
+    let Some(items) = labels.as_array() else {
+        return Some(format!("{labels} is not an array"));
+    };
+    if items.is_empty() {
+        return Some("is empty".to_string());
+    }
+    let Some(strings) = items.iter().map(|l| l.as_str()).collect::<Option<Vec<_>>>() else {
+        return Some(format!("{labels} holds a non-string"));
+    };
+    if !strings.windows(2).all(|w| w[0] < w[1]) {
+        return Some(format!("{labels} is not sorted and distinct"));
     }
     None
 }

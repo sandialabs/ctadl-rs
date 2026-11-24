@@ -682,6 +682,43 @@ fn profiles_have_expected_rules() {
     }
 }
 
+/// Every sink in `ties.c` has the labels `alpha` and `zeta` on one argument, and every source
+/// one of the two, so every path result carries both sink labels and one source label.
+#[test]
+fn ties_results_carry_both_sink_labels() {
+    let labels = |result: &Value, key: &str| -> Vec<String> {
+        result["properties"][key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key}: {result}"))
+            .iter()
+            .map(|l| l.as_str().unwrap().to_string())
+            .collect()
+    };
+    for (_, profile) in PROFILES {
+        if !has_flows(profile) {
+            continue;
+        }
+        let doc = read(&sarif(profile));
+        let paths: Vec<&Value> = results(&doc)
+            .iter()
+            .filter(|r| rule(r).starts_with("C0001"))
+            .collect();
+        assert!(!paths.is_empty(), "{profile}: no path results");
+        for result in paths {
+            assert_eq!(
+                labels(result, "sinkLabels"),
+                ["alpha", "zeta"],
+                "{profile}: {result}"
+            );
+            let taint = labels(result, "taintLabels");
+            assert!(
+                taint == ["alpha"] || taint == ["zeta"],
+                "{profile}: taintLabels {taint:?}: {result}"
+            );
+        }
+    }
+}
+
 #[test]
 fn self_identical() {
     for (_, profile) in PROFILES {

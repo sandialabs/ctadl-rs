@@ -1298,7 +1298,8 @@ fn run_jvm(case_name: &str, java: &Path, config: &Path, models: &Path) -> Result
 ///  3. *Unexpected lines*: no `unexpected_lines` entry is among the reached lines.
 ///
 /// Every step of every code flow must also say what it should
-/// ([`assertions::check_step_properties`]), in a negative case too.
+/// ([`assertions::check_step_properties`]), and every path result carry its labels
+/// ([`assertions::check_label_properties`]), in a negative case too.
 ///
 /// No DEX or JVM case uses `unexpected_lines` today. [`check_jni_case`] does, and
 /// narrows step 3 to the traced lines for the reason spelled out in [`ReachedLines`].
@@ -1312,6 +1313,9 @@ fn check_flow_case(
     let unexpected = assertions::read_unexpected_lines(config)?;
     let connects = assertions::codeflow_connects_source_and_sink(human_sarif)?;
     if let Some(why) = assertions::check_step_properties(human_sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    if let Some(why) = assertions::check_label_properties(human_sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1664,6 +1668,9 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
     if let Some(why) = assertions::check_step_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
+    if let Some(why) = assertions::check_label_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
 
     if expected.is_empty() {
         // Negative case: there must be no traced source -> sink flow.
@@ -1891,6 +1898,9 @@ fn check_pcode_case(
     // it: no such flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
     if let Some(why) = assertions::check_step_properties(sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    if let Some(why) = assertions::check_label_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {
@@ -2554,6 +2564,9 @@ fn check_jni_case(
     if let Some(why) = assertions::check_step_properties(human_sarif)? {
         return Ok(Outcome::Fail(why));
     }
+    if let Some(why) = assertions::check_label_properties(human_sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
 
     if expected.is_empty() {
         return Ok(if connects {
@@ -2682,6 +2695,9 @@ fn run_c(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outco
     // case inverts it -- no such flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
     if let Some(why) = assertions::check_step_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    if let Some(why) = assertions::check_label_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {

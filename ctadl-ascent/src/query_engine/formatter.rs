@@ -2585,6 +2585,25 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         node_to_endpoint.values().flat_map(|v| v.iter()).collect();
     endpoints.sort_unstable_by(|a, b| a.content_cmp(b));
     endpoints.dedup();
+    // Each endpoint's own vertex -> the source and sink endpoints on it, in content order. A
+    // result is credited with every endpoint on its source vertex and on its sink vertex.
+    // `node_to_endpoint` will not do: it is keyed by tainted vertex.
+    let mut endpoints_at: BTreeMap<FlowNode, VertexEndpoints<'_>> = BTreeMap::new();
+    for ep in &endpoints {
+        let at = endpoints_at
+            .entry((ep.infunc, ep.vertex.0, ep.vertex.1))
+            .or_default();
+        match ep.direction {
+            crate::facts::TaintDirection::Forward => at.sources.push(ep),
+            crate::facts::TaintDirection::Backward => at.sinks.push(ep),
+        }
+    }
+    let sources_at = |v: &FlowNode| -> &[&QueryEndpoint] {
+        endpoints_at.get(v).map_or(&[], |at| at.sources.as_slice())
+    };
+    let sinks_at = |v: &FlowNode| -> &[&QueryEndpoint] {
+        endpoints_at.get(v).map_or(&[], |at| at.sinks.as_slice())
+    };
 
     // 1. Find all paths
     let has_sinks = node_to_endpoint.iter().any(|(_, ends)| {
@@ -2601,10 +2620,9 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         .filter(|e| e.direction == crate::facts::TaintDirection::Backward && e.vertex.0.is_global())
         .collect();
 
-    let mut results_by_path: BTreeMap<
-        Vec<u32>,
-        (SpanKey, Vec<(QueryEndpoint, Option<QueryEndpoint>, Label)>),
-    > = BTreeMap::new();
+    // A path's span, source vertex and sink vertex. A path starts at its source vertex and ends
+    // at its sink vertex, and each vertex pair is searched once, so a path has one of each.
+    let mut results_by_path: BTreeMap<Vec<u32>, (SpanKey, FlowNode, FlowNode)> = BTreeMap::new();
     if let Some(ref g) = graph {
         // Each distinct (source vertex, sink vertex) pair is searched once.
         let mut tested_pairs: BTreeSet<(
@@ -2615,7 +2633,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             if !has_sinks {
                 break;
             }
-            for (lbl, func_id, var, pth) in details {
+            for (_lbl, func_id, var, pth) in details {
                 let node = (*func_id, *var, *pth);
                 let Some(sources) = node_to_endpoint.get(&node) else {
                     continue;
@@ -2651,11 +2669,11 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                             })
                         {
                             let nodes: Vec<u32> = path.into_iter().map(|(n, _s)| n).collect();
-                            results_by_path
-                                .entry(nodes)
-                                .or_insert((*span_key, Vec::new()))
-                                .1
-                                .push(((*src).clone(), Some((*sink).clone()), lbl.clone()));
+                            results_by_path.entry(nodes).or_insert((
+                                *span_key,
+                                start_vertex,
+                                end_vertex,
+                            ));
                         }
                     }
                 }
@@ -2682,7 +2700,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     };
 
     let mut path_sites = BTreeSet::new();
-    for (path, (_fs, details)) in &results_by_path {
+    for (path, (_fs, src_v, sink_v)) in &results_by_path {
         for window in path.windows(2) {
             if let Some(site) = site_by_edge.get(&(window[0], window[1]))
                 && seen_sites.insert((site.func_id.id, site.insn_id.id))
@@ -2709,13 +2727,11 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // walks the call-arg vertices via assign edges that carry no instruction. The
         // source/sink call instructions are therefore not on any path edge; pull them
         // from the endpoints so they are still loaded and reported as located sites.
-        for (src, sink, _lbl) in details {
-            for ep in std::iter::once(src).chain(sink.as_ref()) {
-                if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
-                    && seen_sites.insert((site.func_id.id, site.insn_id.id))
-                {
-                    path_sites.insert((site.func_id, site.insn_id));
-                }
+        for ep in sources_at(src_v).iter().chain(sinks_at(sink_v)) {
+            if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
+                && seen_sites.insert((site.func_id.id, site.insn_id.id))
+            {
+                path_sites.insert((site.func_id, site.insn_id));
             }
         }
     }
@@ -2769,7 +2785,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     // Each path's own code flow. A path is reported as one result, so it carries only its
     // flow, not those of other paths reported at the same span.
     let mut code_flow_by_path: BTreeMap<&Vec<u32>, CodeFlow> = BTreeMap::new();
-    for (path, (_span_key, details)) in &results_by_path {
+    for (path, (_span_key, src_v, sink_v)) in &results_by_path {
+        let (sources, sinks) = (sources_at(src_v), sinks_at(sink_v));
         let mut thread_flow_locations = Vec::new();
         // The previous step's location identity, and its instruction.
         let mut last_loc_id: Option<(String, Option<String>)> = None;
@@ -2882,26 +2899,25 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // Lead with the source endpoints' call sites: because the endpoints are
         // anchored at call sites, the source/sink call instructions are not on any
         // path edge (the path walks call-arg vertices via assign edges), so they
-        // would otherwise be absent from the code flow.
-        for (src, _sink, _lbl) in details {
-            if let Some(site) = src.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
-                push_site_step(
-                    &mut thread_flow_locations,
-                    &mut last_loc_id,
-                    &mut last_site,
-                    &mut exec_order,
-                    &site,
-                    true,
-                    vec!["taint".to_string()],
-                    "source",
-                    FlowStep {
-                        var: src.vertex.0,
-                        path: src.vertex.1,
-                        callee: StepCallee::Endpoint,
-                        named: endpoint_callee(src, &site_callees),
-                    },
-                );
-            }
+        // would otherwise be absent from the code flow. One step per call site, not per
+        // endpoint: a step at a site with no location is not deduplicated.
+        for (site, src) in endpoint_sites_of(sources) {
+            push_site_step(
+                &mut thread_flow_locations,
+                &mut last_loc_id,
+                &mut last_site,
+                &mut exec_order,
+                &site,
+                true,
+                vec!["taint".to_string()],
+                "source",
+                FlowStep {
+                    var: src.vertex.0,
+                    path: src.vertex.1,
+                    callee: StepCallee::Endpoint,
+                    named: endpoint_callee(src, &site_callees),
+                },
+            );
         }
         // The source and sink endpoints are reported by the leading/trailing steps
         // above and below; interior call-arg steps must not collide with them.
@@ -2914,18 +2930,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // call the sink is anchored on (e.g. `call-arg(43, -2)` when the sink is
         // `call-arg(43, 0)`), which shares the sink's location and would otherwise
         // swallow its step.
-        let endpoint_node_ids: BTreeSet<u32> = details
-            .iter()
-            .flat_map(|(src, sink, _)| std::iter::once(src).chain(sink.as_ref()))
-            .filter_map(|ep| {
-                node_to_id
-                    .get(&(ep.infunc, ep.vertex.0, ep.vertex.1))
-                    .copied()
-            })
+        let endpoint_node_ids: BTreeSet<u32> = [src_v, sink_v]
+            .into_iter()
+            .filter_map(|v| node_to_id.get(v).copied())
             .collect();
-        let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = details
+        let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = sources
             .iter()
-            .flat_map(|(src, sink, _)| std::iter::once(src).chain(sink.as_ref()))
+            .chain(sinks)
             .filter_map(|ep| ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()))
             .map(|s| (s.func_id, s.insn_id))
             .collect();
@@ -3024,27 +3035,23 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             }
         }
         // Close with the sink endpoints' call sites, for the same reason.
-        for (_src, sink, _lbl) in details {
-            if let Some(s) = sink.as_ref()
-                && let Some(site) = s.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
-            {
-                push_site_step(
-                    &mut thread_flow_locations,
-                    &mut last_loc_id,
-                    &mut last_site,
-                    &mut exec_order,
-                    &site,
-                    true,
-                    vec!["taint".to_string()],
-                    "sink",
-                    FlowStep {
-                        var: s.vertex.0,
-                        path: s.vertex.1,
-                        callee: StepCallee::Endpoint,
-                        named: endpoint_callee(s, &site_callees),
-                    },
-                );
-            }
+        for (site, s) in endpoint_sites_of(sinks) {
+            push_site_step(
+                &mut thread_flow_locations,
+                &mut last_loc_id,
+                &mut last_site,
+                &mut exec_order,
+                &site,
+                true,
+                vec!["taint".to_string()],
+                "sink",
+                FlowStep {
+                    var: s.vertex.0,
+                    path: s.vertex.1,
+                    callee: StepCallee::Endpoint,
+                    named: endpoint_callee(s, &site_callees),
+                },
+            );
         }
 
         if !thread_flow_locations.is_empty() {
@@ -3192,8 +3199,9 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     // Now build results for paths (for Human, Debug, or Agent profiles, one per path)
     let mut path_stats = PathStats::default();
     if profile_finds_paths(profile) {
-        for (path, (span_key, details)) in &results_by_path {
+        for (path, (span_key, src_v, sink_v)) in &results_by_path {
             let span_key = *span_key;
+            let (sources, sinks) = (sources_at(src_v), sinks_at(sink_v));
             let location = if let Some(loc) = span_to_location.get(&span_key) {
                 loc.clone()
             } else {
@@ -3203,14 +3211,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 continue;
             };
 
-            let mut labels_set = BTreeSet::new();
-
-            for (src, _sink, _) in details {
-                labels_set.insert(src.label.to_string());
-            }
-
-            let mut sorted_labels: Vec<String> = labels_set.into_iter().collect();
-            sorted_labels.sort();
+            let taint_labels = distinct_labels(sources);
+            let sink_labels = distinct_labels(sinks);
 
             let mut labels_to_vertices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             if let Some(details) = ctx.details_by_span.get(&span_key) {
@@ -3223,7 +3225,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 }
             }
 
-            let msg_text = format!("Taint flow labelled '{}'", sorted_labels.join("', '"));
+            let msg_text = format!("Taint flow labelled '{}'", taint_labels.join("', '"));
 
             let mut final_msg_text = msg_text;
             if matches!(profile, SarifProfile::Machine) {
@@ -3237,8 +3239,9 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
 
             // Name the source and sink functions so consumers can match on them directly
             // instead of reconstructing them from the taint statement vertex -- see
-            // `endpoint_callees`. `taintLabels` carries the source *kind*; these add the
-            // source/sink *function names*.
+            // `endpoint_callees`. `taintLabels` holds the labels of the sources on the path's
+            // first vertex and `sinkLabels` those of the sinks on its last; these add the
+            // *function names* of the same endpoints.
             let mut source_functions: BTreeSet<String> = BTreeSet::new();
             let mut sink_functions: BTreeSet<String> = BTreeSet::new();
             let names = |ep: &QueryEndpoint| -> Vec<String> {
@@ -3247,17 +3250,18 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     .filter_map(|f| source_data.id_to_name.get(&f.id).cloned())
                     .collect()
             };
-            for (src, sink_opt, _lbl) in details {
+            for src in sources {
                 source_functions.extend(names(src));
-                if let Some(sink) = sink_opt {
-                    sink_functions.extend(names(sink));
-                }
+            }
+            for sink in sinks {
+                sink_functions.extend(names(sink));
             }
             let source_functions: Vec<String> = source_functions.into_iter().collect();
             let sink_functions: Vec<String> = sink_functions.into_iter().collect();
 
             let mut additional_properties = BTreeMap::from([
-                ("taintLabels".to_string(), serde_json::json!(sorted_labels)),
+                ("taintLabels".to_string(), serde_json::json!(taint_labels)),
+                ("sinkLabels".to_string(), serde_json::json!(sink_labels)),
                 (
                     "taintVertices".to_string(),
                     serde_json::json!(labels_to_vertices),
@@ -3305,6 +3309,33 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     }
 
     Ok((results, path_stats))
+}
+
+/// The source endpoints and the sink endpoints on one vertex.
+#[derive(Default)]
+struct VertexEndpoints<'a> {
+    sources: Vec<&'a QueryEndpoint>,
+    sinks: Vec<&'a QueryEndpoint>,
+}
+
+/// The distinct labels of `endpoints`, sorted.
+fn distinct_labels(endpoints: &[&QueryEndpoint]) -> Vec<String> {
+    let labels: BTreeSet<String> = endpoints.iter().map(|ep| ep.label.to_string()).collect();
+    labels.into_iter().collect()
+}
+
+/// Each distinct call site of `endpoints`, in site order, with the first endpoint anchored
+/// at it.
+fn endpoint_sites_of<'a>(
+    endpoints: &[&'a QueryEndpoint],
+) -> BTreeMap<InsnSiteId, &'a QueryEndpoint> {
+    let mut sites = BTreeMap::new();
+    for ep in endpoints {
+        if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
+            sites.entry(site).or_insert(*ep);
+        }
+    }
+    sites
 }
 
 /// A vertex as it is written: its variable, then its access path (`call-arg(3, 0).foo`).
