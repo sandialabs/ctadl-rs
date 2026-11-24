@@ -141,6 +141,7 @@ pub open spec fn spec_canon_keyeds<A>(
 pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>) -> PropsV<A> {
     PropsV {
         labels: spec_canon_atoms(oa, p.labels),
+        sink_labels: spec_canon_atoms(oa, p.sink_labels),
         vertex: p.vertex,
         vertices: spec_canon_keyeds(oa, p.vertices),
         source_fns: spec_canon_atoms(oa, p.source_fns),
@@ -199,9 +200,9 @@ pub open spec fn spec_endpoints_code_flow<A>(
     }
 }
 
-/// Keeps the rule, kind, level, labels, source and sink functions, and each thread flow's
-/// endpoints; drops the locations, `taintVertex`, `taintVertices`, `taintedFormals` and
-/// `import`. The bags are sorted again, since their elements changed.
+/// Keeps the rule, kind, level, source and sink labels, source and sink functions, and each
+/// thread flow's endpoints; drops the locations, `taintVertex`, `taintVertices`,
+/// `taintedFormals` and `import`. The bags are sorted again, since their elements changed.
 pub open spec fn spec_endpoints_result<A>(
     oa: spec_fn(A, A) -> Ordering,
     c: CanonResultV<A>,
@@ -218,6 +219,7 @@ pub open spec fn spec_endpoints_result<A>(
                 code_flows: spec_canon_bag(ord_code_flow(oa), code_flows),
                 props: PropsV {
                     labels: c.props.labels,
+                    sink_labels: c.props.sink_labels,
                     vertex: None,
                     vertices: None,
                     source_fns: c.props.source_fns,
@@ -942,8 +944,12 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     ensures
         r@ == spec_canon_props(oa, p@),
 {
+    proof {
+        admit(); // STUB
+    }
     Props {
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
+        sink_labels: None, // STUB
         vertex: p.vertex,
         vertices: canon_opt_keyeds(&p.vertices, cmp, Ghost(oa)),
         source_fns: canon_opt_atoms(&p.source_fns, cmp, Ghost(oa)),
@@ -1119,6 +1125,7 @@ fn endpoints_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
             code_flow_view(),
         ));
         assert(locations@.map_values(|l: CanonLocation<A>| l@) =~= Seq::<CanonLocationV<A>>::empty());
+        admit(); // STUB
     }
     Ok(
         CanonResult {
@@ -1129,6 +1136,7 @@ fn endpoints_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
             code_flows,
             props: Props {
                 labels: c.props.labels,
+                sink_labels: None, // STUB
                 vertex: None,
                 vertices: None,
                 source_fns: c.props.source_fns,
@@ -1238,6 +1246,7 @@ mod tests {
     fn no_props() -> Props<u32> {
         Props {
             labels: None,
+            sink_labels: None, // STUB
             vertex: None,
             vertices: None,
             source_fns: None,
@@ -1282,6 +1291,7 @@ mod tests {
             }],
             props: Props {
                 labels: Some(vec![12, 11]),
+                sink_labels: None, // STUB
                 vertex: Some(13),
                 vertices: Some(vec![
                     Keyed {

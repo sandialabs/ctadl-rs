@@ -70,6 +70,8 @@ pub struct Keyed<A> {
 pub struct Props<A> {
     /// `taintLabels`, a bag.
     pub labels: Option<Vec<A>>,
+    /// `sinkLabels`, a bag.
+    pub sink_labels: Option<Vec<A>>,
     /// `taintVertex`, with the instruction id of a `call-arg` vertex already replaced.
     pub vertex: Option<A>,
     /// `taintVertices`, a bag of entries, each a label and a bag of vertices, the vertices
@@ -213,8 +215,8 @@ pub struct CanonResult<A> {
     pub locations: Vec<CanonLocation<A>>,
     /// A bag.
     pub code_flows: Vec<CanonCodeFlow<A>>,
-    /// Its bags sorted. When only endpoints are compared, only `labels`, `source_fns` and
-    /// `sink_fns` are kept; the rest are `None`.
+    /// Its bags sorted. When only endpoints are compared, only `labels`, `sink_labels`,
+    /// `source_fns` and `sink_fns` are kept; the rest are `None`.
     pub props: Props<A>,
 }
 
@@ -244,6 +246,7 @@ pub struct KeyedV<A> {
 
 pub struct PropsV<A> {
     pub labels: Option<Seq<A>>,
+    pub sink_labels: Option<Seq<A>>,
     pub vertex: Option<A>,
     pub vertices: Option<Seq<KeyedV<A>>>,
     pub source_fns: Option<Seq<A>>,
@@ -343,6 +346,7 @@ impl<A> Props<A> {
     pub open spec fn view(&self) -> PropsV<A> {
         PropsV {
             labels: opt_seq(self.labels),
+            sink_labels: opt_seq(self.sink_labels),
             vertex: self.vertex,
             vertices: opt_keyed(self.vertices),
             source_fns: opt_seq(self.source_fns),

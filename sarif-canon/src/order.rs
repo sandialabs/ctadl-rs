@@ -154,16 +154,19 @@ pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A
         then(
             ord_opt_atoms(oa, x.labels, y.labels),
             then(
-                ord_opt_atom(oa, x.vertex, y.vertex),
+                ord_opt_atoms(oa, x.sink_labels, y.sink_labels),
                 then(
-                    ord_opt_keyeds(oa, x.vertices, y.vertices),
+                    ord_opt_atom(oa, x.vertex, y.vertex),
                     then(
-                        ord_opt_atoms(oa, x.source_fns, y.source_fns),
+                        ord_opt_keyeds(oa, x.vertices, y.vertices),
                         then(
-                            ord_opt_atoms(oa, x.sink_fns, y.sink_fns),
+                            ord_opt_atoms(oa, x.source_fns, y.source_fns),
                             then(
-                                ord_opt_keyeds(oa, x.tainted_formals, y.tainted_formals),
-                                ord_opt_atom(oa, x.import, y.import),
+                                ord_opt_atoms(oa, x.sink_fns, y.sink_fns),
+                                then(
+                                    ord_opt_keyeds(oa, x.tainted_formals, y.tainted_formals),
+                                    ord_opt_atom(oa, x.import, y.import),
+                                ),
                             ),
                         ),
                     ),
@@ -523,6 +526,7 @@ pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
             x.labels,
             (x.vertex, (x.vertices, (x.source_fns, (x.sink_fns, (x.tainted_formals, x.import))))),
         );
+    admit(); // STUB
     lemma_pull(o, key, ord_props(oa));
 }
 
@@ -1289,6 +1293,9 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     ensures
         o == ord_props(oa)(x@, y@),
 {
+    proof {
+        admit(); // STUB
+    }
     let c = cmp_opt_atoms(&x.labels, &y.labels, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
@@ -1701,6 +1708,7 @@ mod tests {
                 }),
                 props: Props {
                     labels: self.opt(Self::atoms),
+                    sink_labels: None, // STUB
                     vertex: self.opt(Self::atom),
                     vertices: self.keyeds(),
                     source_fns: self.opt(Self::atoms),

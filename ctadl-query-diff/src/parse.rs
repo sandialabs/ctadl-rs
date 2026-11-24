@@ -341,6 +341,7 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
         labels: get("taintLabels")
             .map(|v| strings(v, "taintLabels", atoms, as_is))
             .transpose()?,
+        sink_labels: None, // STUB
         vertex: get("taintVertex")
             .map(|v| string(v, "taintVertex", atoms, without_call_site))
             .transpose()?,
@@ -686,6 +687,7 @@ mod tests {
         let a = |s: &str| atoms.get_id(s).unwrap_or_else(|| panic!("no atom {s}"));
         let none = Props {
             labels: None,
+            sink_labels: None, // STUB
             vertex: None,
             vertices: None,
             source_fns: None,
@@ -775,6 +777,7 @@ mod tests {
                     }],
                     props: Props {
                         labels: Some(vec![a("L")]),
+                        sink_labels: None, // STUB
                         vertices: Some(vec![Keyed {
                             key: a("L"),
                             values: vec![a("call-arg(_, 0).f"), a("local(x)")],
@@ -793,6 +796,7 @@ mod tests {
                     code_flows: vec![],
                     props: Props {
                         labels: Some(vec![a("L")]),
+                        sink_labels: None, // STUB
                         vertex: Some(a("call-arg(_, -1)")),
                         ..none.clone()
                     },
@@ -804,6 +808,7 @@ mod tests {
                     locations: vec![logical_only(0)],
                     code_flows: vec![],
                     props: Props {
+                        sink_labels: None, // STUB
                         tainted_formals: Some(vec![Keyed {
                             key: a("0"),
                             values: vec![a("L"), a("M")],

@@ -71,6 +71,7 @@ spec fn physical(line: i64) -> Physical<u32> {
 spec fn no_props() -> PropsV<u32> {
     PropsV {
         labels: None,
+        sink_labels: None,
         vertex: None,
         vertices: None,
         source_fns: None,
@@ -1426,6 +1427,95 @@ proof fn smoke_renumbered_holds_props()
     assert(location_renumbered(pi, 2, rx.locations[0], ry.locations[0]));
     assert(result_renumbered(pi, 2, rx, ry));
     assert(run_renumbered(pi, x, y));
+}
+
+// ---------------------------------------------------------------------------
+// Sink labels: `sinkLabels` is a bag of atoms, compared as `taintLabels` is.
+
+/// `no_props()` with these `taintLabels` and `sinkLabels`.
+spec fn label_props(labels: Option<Seq<u32>>, sink_labels: Option<Seq<u32>>) -> PropsV<u32> {
+    PropsV { labels, sink_labels, ..no_props() }
+}
+
+/// Not vacuous: `lemma_props_permuted`'s requirement holds of props whose `sinkLabels` are
+/// permutations of each other.
+proof fn smoke_sink_labels_permuted_holds()
+    ensures
+        props_permuted(label_props(None, Some(seq![1u32, 2])), label_props(None, Some(seq![2u32, 1]))),
+{
+    calc_bag_rel_swap(1u32, 2u32, same());
+}
+
+/// Passes: the canonical form sorts `sinkLabels`.
+proof fn smoke_sink_labels_sorted()
+    ensures
+        spec_canon_props(ou(), label_props(None, Some(seq![12u32, 11])))
+            == label_props(None, Some(seq![11u32, 12])),
+{
+    reveal_with_fuel(insert_sorted, 2);
+    calc_bag_one(ou(), 11u32);
+    assert(seq![12u32, 11].drop_first() =~= seq![11u32]);
+    assert(seq![11u32].drop_first() =~= Seq::<u32>::empty());
+    assert(seq![11u32] + seq![12u32] =~= seq![11u32, 12]);
+}
+
+/// Passes, endpoints: a result cut to its endpoints keeps its `sinkLabels`.
+proof fn smoke_endpoints_keep_sink_labels()
+    ensures
+        spec_endpoints_result(
+            ou(),
+            CanonResultV {
+                props: label_props(None, Some(seq![11u32, 12])),
+                ..canon_result(20, seq![30u32, 31, 33])
+            },
+        ) == Ok::<CanonResultV<u32>, Error>(
+            CanonResultV { props: label_props(None, Some(seq![11u32, 12])), ..canon_ends(30, 33) },
+        ),
+{
+    calc_result_ends(20, seq![30u32, 31, 33]);
+}
+
+/// Passes: props that differ only in `sinkLabels` are not `Equal`, and absent `sinkLabels` come
+/// before empty ones.
+proof fn smoke_sink_labels_ordered()
+    ensures
+        ord_props(ou())(label_props(None, Some(seq![1u32])), label_props(None, Some(seq![2u32])))
+            != Ordering::Equal,
+        ord_props(ou())(label_props(None, None), label_props(None, Some(Seq::<u32>::empty())))
+            == Ordering::Less,
+{
+    assert(lex(ou(), seq![1u32], seq![2u32]) == Ordering::Less);
+}
+
+/// Fails: props whose `sinkLabels` are different bags, or absent against empty, are not
+/// permutations of each other.
+proof fn smoke_sink_labels_permuted_needs_same_bag()
+    ensures
+        !props_permuted(label_props(None, Some(seq![1u32])), label_props(None, Some(seq![2u32]))),
+        !props_permuted(label_props(None, None), label_props(None, Some(Seq::<u32>::empty()))),
+{
+    let (x, y) = (seq![1u32], seq![2u32]);
+    if atoms_permuted(x, y) {
+        let pi = choose|pi: Seq<int>|
+            #[trigger] is_permutation(pi, x.len()) && y.len() == x.len() && forall|k: int|
+                0 <= k < x.len() ==> same()(x[k], y[#[trigger] pi[k]]);
+        assert(pi[0] == 0);
+        assert(same()(x[0], y[pi[0]]));
+    }
+}
+
+/// Fails: the canonical form keeps `taintLabels` and `sinkLabels` apart, so moving a label from
+/// one to the other changes it.
+proof fn smoke_sink_labels_apart()
+    ensures
+        spec_canon_props(ou(), label_props(Some(seq![1u32]), Some(seq![2u32])))
+            != spec_canon_props(ou(), label_props(Some(seq![2u32]), Some(seq![1u32]))),
+{
+    calc_bag_one(ou(), 1u32);
+    calc_bag_one(ou(), 2u32);
+    assert(seq![1u32] != seq![2u32]) by {
+        assert(seq![1u32][0] != seq![2u32][0]);
+    }
 }
 
 } // verus!

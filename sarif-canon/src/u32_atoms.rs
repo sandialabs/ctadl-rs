@@ -122,6 +122,7 @@ mod tests {
             code_flows: Vec::new(),
             props: Props {
                 labels: None,
+                sink_labels: None, // STUB
                 vertex: None,
                 vertices: None,
                 source_fns: None,

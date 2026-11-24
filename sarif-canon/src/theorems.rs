@@ -71,6 +71,7 @@ pub open spec fn opt_keyeds_permuted<A>(x: Option<Seq<KeyedV<A>>>, y: Option<Seq
 
 pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& opt_atoms_permuted(x.labels, y.labels)
+    &&& opt_atoms_permuted(x.sink_labels, y.sink_labels)
     &&& x.vertex == y.vertex
     &&& opt_keyeds_permuted(x.vertices, y.vertices)
     &&& opt_atoms_permuted(x.source_fns, y.source_fns)
@@ -690,6 +691,7 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
     lemma_keyeds_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
+    admit(); // STUB
 }
 
 proof fn lemma_result_permuted<A>(
