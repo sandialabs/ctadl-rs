@@ -9,13 +9,7 @@ Code, help text and documents never cite the spec's or this plan's numbers.
 
 ## Corrections to the spec
 
-- P1. **A result should borrow its endpoints, not hold copies.** D1 says a
-  result keeps two sets of endpoints. Cloning them into each result makes
-  memory grow with results × endpoints per vertex, where today it grows with
-  results. This plan has a result keep its source vertex and sink vertex, and
-  read the two endpoint slices from D1's index when it needs them. The sets
-  are the same; R26 holds with nothing copied.
-- P2. **The message follows `taintLabels`.** R8 says the `C0001` message text
+- P1. **The message follows `taintLabels`.** R8 says the `C0001` message text
   is as today; D2 says the message is built as today. It is built from the
   labels in `taintLabels` (`formatter.rs:3226`), so where R4 adds a label the
   text gains it. This plan keeps the construction, not the bytes.
@@ -72,7 +66,7 @@ All output goes to files outside the repo. Nothing is committed.
 **Gate.** `cargo test --workspace`, `cargo xtask regression` and
 `scripts/verus.sh .` pass on the unchanged tree.
 
-## Phase 1: a `C0001` result carries all its labels (R1–R9, R11, R12, R26; D1, D2; P1, P2)
+## Phase 1: a `C0001` result carries all its labels (R1–R9, R11, R12, R26; D1, D2; P1)
 
 Depends on: 0.
 
@@ -87,7 +81,7 @@ their code flows do not change.
   endpoints and its sink endpoints, as borrowed references in content order
   (D1).
 - `formatter.rs:2604-2607` — `results_by_path` maps a node sequence to its
-  span key, source vertex and sink vertex (P1). A path includes its start and
+  span key, source vertex and sink vertex (D1). A path includes its start and
   its target (`ctadl-ir/src/graph/mod.rs:172-174`), so an entry has one vertex
   pair today and still has one.
 - `formatter.rs:2614-2663` — the loop still tests each (source vertex,
@@ -106,7 +100,7 @@ their code flows do not change.
   it), so this is one step, as today.
 - `formatter.rs:3206-3213` — `taintLabels` from the source endpoints at the
   source vertex; a new sorted, distinct `sinkLabels` from the sink endpoints
-  at the sink vertex. The message is built from `taintLabels` as today (P2).
+  at the sink vertex. The message is built from `taintLabels` as today (P1).
 - `formatter.rs:3238-3257` — `sourceFunctions` and `sinkFunctions` over the
   same endpoints; the comment at `formatter.rs:3240-3241` says what the two
   label properties hold.
