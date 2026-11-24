@@ -87,7 +87,8 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 
 - F12. Inspect the store, print imported IR, report call-graph statistics, and dump the index
   and taint graphs (Graphviz). Compare two index runs table by table, by content
-  (`ctadl diff-index`), and the results of two SARIF files, by content (`ctadl diff-query`).
+  (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications
+  and invocation status (`ctadl diff-query`).
 - F13. Run import, index and query in one command (`ctadl go`).
 
 ### 3.2 Non-functional
@@ -217,8 +218,11 @@ front of them is the one that was analyzed.
 
 ### 4.5 Output
 
-One SARIF run, one rule per kind of result: `C0001` source-to-sink paths (a code flow with
-intra-/interprocedural steps), `C0002` tainted instructions, `C0003`/`C0004` source and sink
+One SARIF run, one rule per kind of result: `C0001` source-to-sink paths (a code flow with a
+step at each call the path passes through; each step carries its tainted vertex as
+`taintVertex`, and each step but the source's and the sink's carries either `callee`, the
+function entered or returned from, or `summarized`, where the path crosses the call by a
+summary or a model), `C0002` tainted instructions, `C0003`/`C0004` source and sink
 vertices, `C0005` tainted vertices, `C0006` functions holding both source- and sink-tainted
 data (an "almost" path), `C0007` external functions that absorb taint. `CTADL0xxx`
 notifications report on the run itself. `--sarif-profile` (`human`, `agent`, `machine`,
@@ -226,7 +230,7 @@ notifications report on the run itself. `--sarif-profile` (`human`, `agent`, `ma
 
 ### 4.6 Storage
 
-The store, under `$XDG_STATE_HOME` by default, holds `imports/` and `projects/`. An import is
+The store, `--store`, else `$CTADL_STORE`, else `$XDG_STATE_HOME/ctadl`, holds `imports/` and `projects/`. An import is
 IR and VMT (`bitcode`) plus source info (parquet), stamped with a format version. A project
 holds its import list, index configuration, and index facts and summaries (parquet,
 inspectable with DuckDB; see [debugging.md](debugging.md)).
@@ -253,9 +257,14 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   renumbered function, instruction, span and import ids, and opposite interning orders report
   no difference; a deleted row or two swapped call targets are reported as exactly that.
 - Metamorphic tests of `ctadl diff-query` on real `ctadl query` output in every SARIF profile:
-  shuffled arrays, renumbered logical locations, renumbered instruction and function ids, and
-  changed message text report no difference; a deleted or duplicated result, two swapped steps
-  of a flow and a changed line are reported as exactly that.
+  shuffled arrays (notifications included), renumbered logical locations, renumbered
+  instruction and function ids, and changed message text (notifications' included) report no
+  difference; a deleted or duplicated result, two swapped steps of a flow, a changed line, a
+  notification's changed level or property, and a changed `executionSuccessful` or `exitCode`
+  are reported as exactly that. In the step properties `ctadl query` writes, renumbered
+  instruction and function ids report no difference, also at a call site with several
+  callees, and a changed `taintVertex` or `callee` or a removed `summarized` is reported, at
+  an interior step only without `--endpoints-only`.
 
 ## 6. Known limitations
 
