@@ -103,22 +103,28 @@ must stay consistent with `docs/spec.md`. It does not sequence the work.
   statements at `docs/portcullis.md:44-45`, `:391-392` and `:841-842` are
   removed. In their place it says a flow from any source to any sink is
   reported, and that a kind names what the source or the sink is.
-- R15. **The `ctadl init-model` template says the same.** Its comment at
+- R15. **The documents treat the two label sets as separate vocabularies.**
+  They say that a source label names what an adversary controls, that a sink
+  label names the effect of reaching the sink, and that a model should not use
+  one label for both. This is a convention; nothing checks it. The examples in
+  `docs/portcullis.md` (`:30`, `:34`), `README.md` (`:29`, `:33`) and the
+  `ctadl init-model` template (`ctadl-ascent/src/main.rs:972`, `:979`) use
+  different labels for the source and the sink.
+- R16. **The `ctadl init-model` template says the same.** Its comment at
   `ctadl-ascent/src/main.rs:970-971` no longer says the kinds must match.
-- R16. **`docs/spec.md` names the labels a path result carries.** Section 4.5
+- R17. **`docs/spec.md` names the labels a path result carries.** Section 4.5
   says a `C0001` result carries its source labels as `taintLabels` and its sink
   labels as `sinkLabels`, and section 4.3 says every source label pairs with
   every sink label.
-- R17. **`docs/debugging.md` describes the label properties.** It lists
+- R18. **`docs/debugging.md` describes the label properties.** It lists
   `sinkLabels` among the properties `diff-query` compares
   (`docs/debugging.md:250-253`) and among those `--endpoints-only` keeps
   (`docs/debugging.md:300-301`), and says which properties hold source labels,
   which sink labels, and which a mixture.
-- R18. **`goal.md` describes the new state.** It says a `C0001` result carries
+- R19. **`goal.md` describes the new state.** It says a `C0001` result carries
   its sink labels, and that grouping sinks by label in the search is left to the
   step that needs it.
-
-- R19. **`docs/limitations.md` records the label false positive** of a plain
+- R20. **`docs/limitations.md` records the label false positive** of a plain
   and a saturating source on one vertex.
 
 ## Design
@@ -185,4 +191,4 @@ not change. The comments at `flowy.rs:215-221` and
 None open. Decided: sink labels go in a new `sinkLabels` property; the search
 is left alone; `taintLabels` becomes complete; labels are credited by vertex;
 the mixed-label properties stay; `diff-query` compares `sinkLabels` in this
-work.
+work; disjoint source and sink labels are a documented convention, not a check.

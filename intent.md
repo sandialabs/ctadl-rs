@@ -11,6 +11,10 @@ criterion cannot be stated against the query output.
 - Each `C0001` result carries the sink labels it witnesses, in a new
   `sinkLabels` property, alongside the source labels it carries today.
 - `ctadl diff-query` compares `sinkLabels` like the other label properties.
+- The documents treat source labels and sink labels as separate vocabularies: a
+  source label says what an adversary controls, a sink label says what effect
+  reaching the sink has. A model should not use one label for both. This is a
+  convention; the query does not check it.
 
 In the query, only the formatter changes. Grouping sinks by label in the search has no effect
 on the output while every pair counts, so it is left to the step of goal.md that
