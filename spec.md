@@ -23,8 +23,9 @@ metamorphic tests of §3.2). It does not sequence the work.
   (`formatter.rs:1034-1039`).
 - The parser tells an absent label property (`None`) from an empty one
   (`sarif-canon/src/types.rs:66-74`).
-- Nothing outside the tests runs `diff-query`. The tests and
-  `docs/debugging.md:244-245` use the bare command for the full comparison.
+- The default compares everything, and a flag makes the check looser:
+  `--endpoints-only` is the one such flag today
+  (`ctadl-ascent/src/main.rs:170-175`).
 
 ## Terms
 
@@ -38,8 +39,8 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 **The comparison**
 
-- R1. **Default mode.** `ctadl diff-query A B` with no mode flag compares
-  `Wit(A)` with `Wit(B)`. The files agree exactly when the two sets are equal.
+- R1. **The mode.** `ctadl diff-query A B --label-pairs` compares `Wit(A)`
+  with `Wit(B)`. The files agree exactly when the two sets are equal.
 - R2. **Nothing else is compared.** Paths, endpoints, result counts, results
   that are not path results, notifications and invocation statuses do not
   affect the report or the exit code.
@@ -58,12 +59,10 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 **The command**
 
-- R7. **Flags.** `--full` selects today's default comparison and
-  `--endpoints-only` today's endpoints comparison. Giving both is a usage
-  error.
-- R8. **Old modes unchanged.** Under `--full` and under `--endpoints-only`
-  the text output, the exit code and the errors are what they are today. Their
-  JSON gains one key, `mode`.
+- R7. **Flags.** The full comparison stays the default. `--label-pairs`
+  selects the new mode; giving it with `--endpoints-only` is a usage error.
+- R8. **Old modes unchanged.** Without `--label-pairs`, the text and JSON
+  output, the exit code and the errors are what they are today.
 - R9. **Report.** The first line is `IDENTICAL` or `DIFFERENT`, then `A:` and
   `B:`, then the number of pairs in each `Wit`, then the pairs only in A and
   the pairs only in B, at most `--limit` each, ordered by label text, with how
@@ -87,18 +86,18 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 - R14. **No search.** The mode reads only the two files. It never opens an
   index and never searches.
-- R15. **Memory.** The mode holds one parsed file at a time, as `--full`
-  holds two, plus the distinct label rows of both files and the pairs formed.
+- R15. **Memory.** The mode holds one parsed file at a time, as the full
+  comparison holds two, plus the distinct label rows of both files and the pairs formed.
 - R16. **Time.** Parsing costs what it costs the other modes. Forming pairs
   costs |`taintLabels`| × |`sinkLabels`| for each distinct label row, not for
   each result, plus sorting the pairs formed.
-- R17. **Nothing else worse.** `--full` and `--endpoints-only` keep their
-  asymptotic time and memory.
+- R17. **Nothing else worse.** The full and `--endpoints-only` comparisons
+  keep their asymptotic time and memory.
 
 **Tests and documents**
 
-- R18. **Existing tests.** Every existing `diff-query` test keeps its
-  assertions and runs under the mode it was written for.
+- R18. **Existing tests.** Every existing `diff-query` test passes with its
+  assertions unchanged.
 - R19. **New tests.** On real `ctadl query` output in each profile that writes
   path results: shuffled arrays, a duplicated result, a deleted result whose
   pairs another result witnesses, a changed step, a changed notification and a
@@ -108,7 +107,7 @@ metamorphic tests of §3.2). It does not sequence the work.
 - R20. **Documents.** `docs/spec.md` (F12, the proofs, the metamorphic tests),
   `docs/debugging.md` (*Comparing two query outputs*), `docs/query.md`
   (*Equivalence of outputs* names the command) and the subcommand's `--help`
-  describe the three modes and which is the default.
+  describe the new mode beside the two it joins.
 
 ## Design
 
@@ -159,8 +158,8 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 ### D3. Mode, report and errors
 
 - `Options.endpoints_only: bool` (`driver.rs:26`) becomes
-  `mode: Mode { LabelPairs, Full, EndpointsOnly }`, and `Default` is
-  `LabelPairs`.
+  `mode: Mode { Full, EndpointsOnly, LabelPairs }`, and `Default` stays the
+  full comparison.
 - `diff_query` returns one of two reports: today's `Report`
   (`report.rs:11-40`) for the old modes, and a label-pair report with the two
   files, the limit, the two set sizes and the samples of each side. Each has
@@ -172,31 +171,25 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
   same for B. Samples reuse `differing` (`driver.rs:105-126`).
 - `ErrorKind` (`lib.rs:40-46`) gains the refusal, which carries the missing
   property's name.
-- `DiffQueryArgs` (`ctadl-ascent/src/main.rs:151-176`) gains `--full`, which
-  conflicts with `--endpoints-only`.
+- `DiffQueryArgs` (`ctadl-ascent/src/main.rs:151-176`) gains
+  `--label-pairs`, which conflicts with `--endpoints-only`.
 
 ### D4. Tests and documents
 
-- The helpers that build `Options` take a mode:
-  `ctadl-query-diff/src/tests.rs:144-146` and
-  `ctadl-ascent/tests/integration/diff_query.rs:342-348`. Their existing
-  callers pass `Full` or `EndpointsOnly`. The unit fixture has no `sinkLabels`
-  (`tests.rs:54-58`) and stays as it is for them.
-- `ctadl-ascent/tests/integration/cli.rs:1617` passes `--full`, since it
-  expects a removed result and a changed notification level to differ.
-- The parse test at `main.rs:1564-1598` covers the new flag, the new default
-  and the conflict.
+- The two places that build `Options` as a struct literal name the mode:
+  `ctadl-ascent/src/main.rs:1024-1027` and
+  `ctadl-ascent/tests/integration/diff_query.rs:342-348`. Tests that use
+  `Options::default()` do not change.
+- The unit fixture has no `sinkLabels` (`ctadl-query-diff/src/tests.rs:54-58`);
+  the new mode's unit tests need one that does.
+- The parse test at `main.rs:1564-1598` covers the new flag and the conflict.
 
 ## Concerns
 
 - C1. **Files that cannot disagree.** A machine-profile file, or one from a
-  run with the path search disabled, has no path results, so it is
-  `IDENTICAL` to every file with `Wit = ∅`, including an `open` one. That
-  follows from the intent, but the default mode then says nothing about such
-  files and does not say so. Options: accept it; print a note when a file has
-  no `C0001.tainted-path` result at all; or refuse such a file. The spec
-  assumes accept.
-- C2. **The flag's name, and the sorting term.** The spec names the flag
-  `--full` and rejects it together with `--endpoints-only`. R16 adds a
-  sorting term the intent's "linear" does not have; the merge needs sorted
-  input, as in the other modes.
+  run with the path search disabled, has no `C0001.tainted-path` result of any
+  kind, so under `--label-pairs` it is `IDENTICAL` to every file with
+  `Wit = ∅`, including an `open` one. Options: accept it; print a note; or
+  refuse such a file, as one that does not say which pairs it witnesses. The
+  spec assumes accept.
+- C2. **The flag's name.** The spec names it `--label-pairs`.

@@ -139,15 +139,14 @@ Notes:
 
 ## What changes around the query
 
-- **`diff-query`.** The default comparison should be `Wit(R_A) = Wit(R_B)`
-  (`docs/query.md`), so
-  nothing the contract leaves free is compared and nothing comes to depend on
-  it. `--endpoints-only` stays for comparing witness-path changes only. The
-  canonical form is proved with Verus; a label-pair mode means a mode parameter
-  in place of `endpoints_rule: Option<A>` (`sarif-canon/src/canon.rs:1169`), a
-  new cut next to `spec_endpoints_result` (`canon.rs:206`), and set rather
-  than multiset comparison. `Props` already has the sink-label field
-  (`sarif-canon/src/types.rs:74`).
+- **`diff-query`.** A flag should compare `Wit(R_A) = Wit(R_B)`
+  (`docs/query.md`), so that a check of the contract compares nothing the
+  contract leaves free. The default stays the full comparison: it compares
+  everything, and a flag only makes the check looser, as `--endpoints-only`
+  does for witness-path changes. The label-pair mode is proved with Verus as a
+  separate function next to `canon_runs` (`sarif-canon/src/canon.rs:351`),
+  comparing sets rather than multisets. `Props` already has the sink-label
+  field (`sarif-canon/src/types.rs:74`).
 - **Record the guarantee in the run.** Write the criterion and any split keys
   into the SARIF so a diff can refuse, or drop to the weaker level, when two
   files were made under different guarantees. Nothing records this today.
