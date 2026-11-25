@@ -15,9 +15,8 @@ witness:
 - It compares sets, not bags: a pair witnessed twice is the same as once.
 - A difference names the label pairs witnessed in one file and not the other.
 - It is proved in Verus, as the other modes are, to report exactly the pairs
-  in one `Wit` set and not the other: a mode parameter in place of
-  `endpoints_rule` (`sarif-canon/src/canon.rs:1169`) and a new cut next to
-  `spec_endpoints_result` (`canon.rs:206`).
+  in one `Wit` set and not the other: a separate proved function next to
+  `canon_runs` (`sarif-canon/src/canon.rs:351`), which does not change.
 - It refuses a file whose path results lack `sinkLabels`, one written before
   they existed: such a file does not say which pairs it witnesses.
 - The full and `--endpoints-only` comparisons do not change, but the full one
