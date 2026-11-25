@@ -372,7 +372,9 @@ Satisfies R10, R17, R24 to R27.
 - `disabled_rules` (`formatter.rs:1044-1061`) follows R27, so the run's
   `ruleConfigurationOverrides` say which rules a profile does not evaluate.
 - Run properties gain `query`: `{ "text", "name", "results" }`, with `name` present only
-  when the query has one.
+  when the query has one. The run has no property bag today; the one that holds
+  `parquet_dir` is the log's (`formatter.rs:2091-2100`). The run gets its own,
+  `runs[0].properties`, and the log's is unchanged.
 - A new notification, level `warning`, for each side of the query that selects nothing,
   with the side and the query's text as properties, and a descriptor beside the others.
 
