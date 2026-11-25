@@ -86,9 +86,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
 - **Cost.** A form with `each source` runs one search per source, so its time
   grows with the number of sources. `each -> each` reports up to one path per
   pair. No form has a limit.
-- **A path with no location.** When the path found has no step that resolves
-  to a SARIF location, the search picks another path that has one. If there is
-  none, the path is reported without a code flow. It is never dropped.
+- **A path with no location.** The search reports the first path it finds,
+  whether or not any step of it resolves to a SARIF location. A path with no
+  such step is reported without a code flow. It is never dropped.
 - **The cover** is two runs: one of `each source -> sink` and one of
   `source -> each sink`.
 

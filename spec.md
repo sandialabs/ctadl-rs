@@ -140,11 +140,11 @@ say (R30). It does not sequence the work.
   endpoint, a notification says so and names the side. The `open` and `notApplicable`
   results, `CTADL0100` and the exit status keep their present rules, read over all matched
   endpoints and all path results.
-- R26. **A path with a location is preferred.** Where R9 gives a path and some path for
-  the same unit (the query, the source, the sink or the pair, by the form) has a step that resolves to
-  a SARIF location, the reported path has one, and is written with a code flow. Where no
-  such path exists, the path is still reported, without a code flow, and `CTADL0103`
-  counts it. A found path is never turned into "no flow".
+- R26. **A path with no location is still reported.** The path R9 gives is the first the
+  search finds, whether or not it is locatable. A locatable path is written with a code
+  flow. A path that is not locatable is reported without a code flow, and `CTADL0103` counts
+  it. A found path is never turned into "no flow", and the search does not look for another
+  path because the first has no location.
 - R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
   `C0002` and `C0007` report the reach projection, and do not depend on the query. No
   profile that reports paths writes them: `agent` no longer writes `C0007`. `machine`
@@ -304,23 +304,8 @@ are `O(E)` time, less when they stop early. `each -> any` and `each -> each` are
 output. The output of `each -> each` is up to `|S| · |T|` paths. No form has a limit on
 paths or on search effort.
 
-**Locatable paths (R26).** The engine takes a locator from its caller: a function from a
-step to whether that step resolves to a SARIF location, answering for exactly the steps
-the formatter writes into a code flow (`formatter.rs:2787-3069`). The engine does not read
-source info itself.
-
-- Each search first runs as in the table, without the locator. The locator is then asked about
-  the steps of the paths found, and nothing else.
-- If a search leaves a unit with a path that is not locatable, the search runs once more
-  for those units with one more bit in its state: whether a locatable step has been
-  passed. A state is a target only with the bit set. A path it finds replaces the unit's
-  first path. A unit it finds nothing for keeps its first path, which no path with a
-  location can replace.
-- The second run asks the locator about every step it explores, so the locator caches,
-  and may load an import's source info whole on first use. That memory, and the second
-  run's doubled state space, are paid only by a search that found a path with no location.
-- A search therefore runs at most twice. The order rules above hold for the second run,
-  and the locator is a function of the input, so R12 holds.
+**Locatable paths (R26).** The engine does not read source info and is not told which steps
+resolve. Each search runs once, as in the table.
 
 ### D5. The engine's result
 
@@ -358,12 +343,12 @@ Satisfies R10, R17, R24 to R27.
   `paths` instead.
 - The code flow is built from the path's own steps. The primary location is the location
   of the last step that resolves, which is the sink's when it has one.
-- The formatter supplies the locator of D4 from the source info it loads
-  (`formatter.rs:2208-2218`), so source info is resolved while the query is answered,
-  on demand.
+- In a profile that reports paths, the formatter loads source info for the sites of the
+  reported paths and of the matched endpoints, with the filtered load it has
+  (`formatter.rs:2747-2769`). It no longer loads the span of every tainted instruction
+  (`formatter.rs:1859`, `formatter.rs:2684`), which the reach projection supplied.
 - A path that is not locatable is still written: no `codeFlows`, and for `locations` the
-  logical location of the sink's function. By D4 this happens only when no path for its
-  unit is locatable. `CTADL0103` counts these and its text says the paths were reported
+  logical location of the sink's function. `CTADL0103` counts these and its text says the paths were reported
   without a code flow. `PathStats.reported` counts them, so the `open` result can no
   longer contradict a found path.
 - Result properties are those of today. `taintVertices` on a
