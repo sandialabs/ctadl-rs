@@ -16,7 +16,13 @@ witness:
   in place of `endpoints_rule` (`sarif-canon/src/canon.rs:1169`) and a new cut
   next to `spec_endpoints_result` (`canon.rs:206`).
 - The existing full and `--endpoints-only` comparisons do not change.
-- Nothing gets asymptotically worse in time or memory.
+- It never computes witnesses. It reads only the results each query wrote,
+  never searches the index, and never holds a path. Its cost is linear in the
+  two files plus the label pairs witnessed, which are at most
+  |source labels| × |sink labels| whatever the number of paths. Results with
+  the same `taintLabels` and `sinkLabels` count once, so a pair is not formed
+  again for every result that witnesses it.
+- Nothing else gets asymptotically worse in time or memory.
 
 Open:
 
