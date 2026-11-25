@@ -68,16 +68,6 @@ Each is what this plan assumes until it is settled with the user.
   (`ctadl-ascent/zed-portcullis/extension.toml:14`). Assumed: the phase regenerates the
   checked-in parser with `nix shell nixpkgs#tree-sitter`, its gate is the README's manual
   parse of every model file, and the `rev` bump is left for after the branch is pushed.
-- P13. **Searches that share what is dead.** D4 says searches share no state, and gives
-  `each` forms `O(|S| · E)`. `|S|` counts call sites times field paths
-  (`ctadl-index/src/facts/query_endpoint.rs:96-125`,
-  `ctadl-ascent/src/query_engine/endpoints.rs:251-275`), most sources reach no sink, and each
-  of those explores everything it reaches; today there is one search per kind
-  (`search.rs:691`). Assumed: the searches of one `each` query share one set, the states of
-  every earlier search that ran to its end and found no target. A later search does not
-  enter them. No target is reachable from such a state, so the answer and the path chosen
-  are the same, and the set is bounded by `V`. Also assumed: no second run is made when no
-  site of the project resolves at all.
 - P12. **Nightly and CIL query.** D8 leaves the query of the nightly cases open. Every case
   has one source kind and one sink kind and asserts over lines of several sinks. Assumed:
   `source -> each sink` everywhere: one line appended to each case's model (and to the shared
@@ -390,11 +380,14 @@ outside its tests.
   (`search.rs:332-361`), so a path does not depend on the selection (R16).
 
 Memory: one search at a time, its `visited` and `states` dropped before the next. Between
-the searches of an `each` form only the paths found and the dead set of P13 are kept; the
-dead set holds `(node, annotation)` and never exceeds the states reachable from `S`. The stop
-for the `each sink` forms counts distinct sink vertices seen, not target states, and in a
-second run only targets with the bit set. `Locator` has `any_resolves()`, asked once before
-a second run.
+the searches of an `each` form only the paths found are kept, as D4 says. The stop for the
+`each sink` forms counts distinct sink vertices seen, not target states, and in a second run
+only targets with the bit set.
+
+Decided with the user: searches share nothing in this phase. `|S|` counts call sites times
+field paths and most sources reach no sink, so phase 10 measures `each -> each`; sharing the
+states an earlier search proved dead is added as a phase of its own only if those numbers
+call for it (see Deferred).
 
 **Tests.** In `answer.rs`, on hand-built `QueryFacts` with the helpers of the search tests
 (`search.rs:886-915`: `field_path`, `source`, `sink`), made `pub(crate)`.
@@ -409,11 +402,9 @@ a second run.
 - *New* `a_path_with_a_location_is_preferred`: a stub locator; the first path found has no
   resolving step and another has; then no path has, and the first is kept.
 - *New* `the_answer_does_not_depend_on_endpoint_order`: endpoints reversed, same answer.
-- *New* `dead_states_do_not_change_the_answer`: many sources, most reaching no sink; the
-  answer of `each -> each` equals the answer computed with the dead set turned off, and the
-  number of states expanded is lower. Also a step at an endpoint's own site that resolves:
-  the path is written with a code flow by phase 10's rule (the bit may be set by a step the
-  formatter leaves out only when an endpoint step at the same site is written).
+- *Extends* `a_path_with_a_location_is_preferred`: an interior step at an endpoint's own
+  site that resolves. The bit may be set by a step the formatter leaves out only when it
+  writes an endpoint step at the same site, so the path still gets a code flow.
 - *Moved* from `formatter.rs:4036-4140`: `taint_state_blocks_unrealizable_call_return`,
   `finds_realizable_path_through_call`, `finds_realizable_return_path`, restated on
   `answer`, since phase 10 removes `find_endpoint_paths`.
@@ -524,8 +515,9 @@ Memory and time, measured against phase 0 on the same index, under a memory guar
 captured outside the repo: `human` under `source -> each sink` must not exceed the phase 0
 `human` run in time or peak footprint, since it does one search instead of one per kind plus
 a pairing pass. `human` under `each source -> each sink`, the temporary default, is measured
-too, with `|S|`, `|T|`, the number of paths and the size of the dead set; if it is more than
-a small multiple of phase 0, stop and report before committing. The `SourceLocator` set is
+too, with `|S|`, `|T|`, the number of paths, the number of searches that found no sink and
+the states they expanded. These numbers go to the user, who decides whether the deferred
+dead-state phase is added before phase 13. The `SourceLocator` set is
 bounded by the rows of `index_source_map` and exists only during a second run; report its
 size on that index when one happens.
 
@@ -704,6 +696,12 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
 - The Zed `rev` bump (P11) is listed as open in the pull request.
 
 ## Deferred
+
+- Sharing dead states between the searches of an `each` form: one set of the states of every
+  earlier search that ran to its end and found no target, which a later search does not
+  enter. The answer and the chosen path are unchanged and the set is bounded by `V`. It
+  changes D4's "searches do not share state". With it, skipping the second run when no site
+  of the project resolves. Decided after phase 10's measurements.
 
 - A `diff-query` mode that compares what each form fixes (`intent.md:119`).
 - Automated tree-sitter corpus tests, and bringing the tree-sitter grammar back in line with
