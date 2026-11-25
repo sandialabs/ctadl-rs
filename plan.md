@@ -1,20 +1,9 @@
 # A label-pair mode for `ctadl diff-query`: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec into phases.
-R* and D* numbers are the spec's, and the spec wins where the two disagree,
-except for the corrections below. Each phase builds, passes the gate named in
+R* and D* numbers are the spec's, and the spec wins where the two disagree. Each phase builds, passes the gate named in
 it, and is one commit. Code, help text and docs never cite R*, D* or phase
 numbers.
-
-## Corrections to the spec
-
-- P1. **More `Options` literals than D4 names.** D4 says two places build
-  `Options` as a struct literal. Four unit tests do too, with
-  `endpoints_only` and `..Options::default()`
-  (`ctadl-query-diff/src/tests.rs:514`, `661`, `786`, `829`), and one reads
-  the field (`tests.rs:857`). They stop compiling when the field becomes
-  `mode`. This plan changes those five lines to name the mode in Phase 4.
-  No assertion changes, so R19 holds.
 
 ## Order
 
@@ -248,7 +237,7 @@ and its JSON key stay (R9). Output, exit codes and errors do not change.
   `:61-64` and `:86` read the mode.
 - `ctadl-query-diff/src/lib.rs:25` — export `Mode`.
 - `ctadl-query-diff/src/tests.rs:514`, `661`, `786`, `829` — the literals
-  name the mode; `:857` prints it (P1).
+  name the mode; `:857` prints it.
 - `ctadl-ascent/src/main.rs:1024-1027` — the literal maps
   `args.endpoints_only` to the mode.
 - `ctadl-ascent/tests/integration/diff_query.rs:342-348` — `diff` keeps its
