@@ -399,11 +399,12 @@ Satisfies R32 to R34.
 - The nightly harness no longer runs a second, `machine` query for the DEX, JVM and JNI
   cases (`xtask/src/regression.rs:1137`, `:1268`, `:2332`). A case's expected lines are
   checked against the code flows of its one run only (`xtask/src/regression.rs:1380-1390`).
-  A case that then fails is given a wider query; a line that is on no reported path under
-  any query is removed from the case's expected lines.
-- The CIL case generator writes the query once (`xtask/src/cil/cases.rs:64`). Each nightly
-  case's model states its query, or the harness adds one shared query file to the cases
-  whose models hold none.
+  A line that is on no reported path under the case's query is removed from the case's
+  expected lines.
+- Every nightly case runs under `each source -> each sink`, the nearest to what the engine
+  reports today. Each case's model file states it, the shared `nightly/tests/c/query.ctadl`
+  included, and the CIL case generator writes it (`xtask/src/cil/cases.rs:64`). A CIL
+  `<name>-query.ctadl` therefore holds no query (R13).
 - The contract tests compute, for a fixture, which sources reach which sinks by answering
   `each -> each` and checking it against the reach projection, then check every other form
   against that table. The reach projection is per kind (`search.rs:695-724`), so the
