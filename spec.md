@@ -3,7 +3,7 @@
 Source: `intent.md`. This refines it into what must be true of `ctadl query`, the model
 language, the SARIF and the tests, and how the code is shaped to get there. It must stay
 consistent with `docs/spec.md`, and it changes what §4.3, §4.5, F12 and §5 of that document
-say (R31). It does not sequence the work.
+say (R30). It does not sequence the work.
 
 ## Background
 
@@ -48,9 +48,8 @@ say (R31). It does not sequence the work.
 | **A sink** | A vertex. Selected sink endpoints on one vertex are one sink. |
 | **`S`, `T`** | The sources and the sinks a query's two sides select. |
 | **Path** | A valid taint path of the index: it starts at a source, with that source's saturating flag, and ends at a sink vertex. |
-| **Answer** | The set of paths reported for one query. |
+| **Answer** | The set of paths reported for the run's query. |
 | **Locatable** | A path is locatable when at least one step of its code flow resolves to a SARIF location. |
-| **Credited** | A result is credited to each query whose answer holds its path. |
 | **Reach projection** | What `C0002` and `C0007` report: everything any matched source reaches. |
 
 ## Requirements
@@ -80,7 +79,7 @@ say (R31). It does not sequence the work.
 ### What is reported
 
 - R8. **Real paths.** Every reported `C0001` path result is a path from a source in `S` to
-  a sink in `T` of some query it is credited to.
+  a sink in `T` of the run's query.
 - R9. **The four forms.** For a query with sides `S` and `T`:
   - `any S -> any T`: the answer is one path if some source in `S` reaches some sink in
     `T`, and empty otherwise.
@@ -90,22 +89,22 @@ say (R31). It does not sequence the work.
     in `S` reaches, and nothing else.
   - `each S -> each T`: the answer holds exactly one path for each source in `S` and sink
     in `T` with a path between them, and nothing else.
-- R10. **No more than asked.** The `C0001` path results of a run are exactly the union of
-  its queries' answers. Nothing else adds a path result.
+- R10. **No more than asked.** The `C0001` path results of a run are exactly the answer of
+  its query. Nothing else adds a path result.
 - R11. **Absence is exact about the index.** Where R9 gives no path, the index has none.
   No form is cut short by a limit on paths or on search effort.
   The known exceptions are the ones `docs/query.md` lists as deviations after this work
-  (R28).
+  (R27).
 - R12. **Choice of path.** Which path answers a query is not promised. For a fixed build,
   index, models and options the SARIF is the same every time.
-- R13. **Several queries.** Every query of every loaded file is answered. A path in the
-  answers of several queries is one result, credited to all of them.
+- R13. **One query per run.** A run answers one query. A second `query` statement among
+  the loaded model files, in the same file or another, is a load-time error that names
+  both, whether or not the two are the same.
 - R14. **The default.** When no loaded model file holds a `query`, the run behaves exactly
-  as if `query(source -> sink);` had been written. When any loaded file holds one, the
-  default does not run.
+  as if `query(source -> sink);` had been written.
 - R15. **What a bare side covers.** `source` and `sink` cover every matched endpoint of the
   run, whichever file declared it, including the endpoints a Flowy import brings. A file
-  that holds only queries is a valid model file.
+  that holds only a query is a valid model file.
 - R16. **Kinds are selectors.** A `kind` affects which paths are reported only through a
   query that selects by it. `kind`, `taintLabels` and `sinkLabels` stay, with their
   defaults.
@@ -116,53 +115,53 @@ say (R31). It does not sequence the work.
 
 ### Phases and commands
 
-- R18. **`ctadl query` reads queries.** `ctadl go` reads them in its query step.
+- R18. **`ctadl query` reads the query.** `ctadl go` reads it in its query step.
 - R19. **`ctadl index` ignores queries.** A query changes nothing an index holds. `ctadl
   index` counts a query among the statements it ignores, and its message names `query`
   statements truthfully.
 - R20. **Queries are not rules.** A query is never reported as a rule that matched nothing,
   never numbered as a rule, and does not change the rule numbers diagnostics use.
 - R21. **Model check.** `ctadl query` without an index checks `query` statements with the
-  rest of the file and reports their errors as it reports a malformed rule (`CTADL0012`).
+  rest of the file and reports their errors, R13's included, as it reports a malformed rule
+  (`CTADL0012`).
 - R22. **CLI.** `ctadl query`, `ctadl go` and `ctadl index` gain no flag and lose none.
 - R23. **Profiles.** The `machine` profile still reports no paths and says so as today. It
   answers no query.
 
 ### The SARIF
 
-- R24. **Credit.** Every `C0001` path result names the queries it is credited to. Its
-  `ruleId` stays `C0001.tainted-path`. (C1)
-- R25. **The run records its queries.** The run lists each query answered: its name, its
-  text in a canonical form, and the number of path results credited to it. The default
-  query is listed like a written one. (C2)
-- R26. **A vacuous query is visible.** A query whose side selects no matched endpoint
-  raises a notification that names the query and the side. The run-wide `open` and
-  `notApplicable` results, `CTADL0100` and the exit status keep their present rules, read
-  over all matched endpoints and all path results.
-- R27. **A path with a location is preferred.** Where R9 gives a path and some path for
-  the same unit (the query, the source, the sink or the pair) has a step that resolves to
+- R24. **The run records its query.** The run states the query it answered: its text in a
+  canonical form, its `name` when it has one, and the number of path results. The default
+  query is recorded like a written one. A path result does not name the query, and its
+  `ruleId` stays `C0001.tainted-path`.
+- R25. **A vacuous query is visible.** When a side of the query selects no matched
+  endpoint, a notification says so and names the side. The `open` and `notApplicable`
+  results, `CTADL0100` and the exit status keep their present rules, read over all matched
+  endpoints and all path results.
+- R26. **A path with a location is preferred.** Where R9 gives a path and some path for
+  the same unit (the query, the source, the sink or the pair, by the form) has a step that resolves to
   a SARIF location, the reported path has one, and is written with a code flow. Where no
   such path exists, the path is still reported, without a code flow, and `CTADL0103`
   counts it. A found path is never turned into "no flow".
-- R28. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
-  `C0002` and `C0007` report the reach projection, and do not depend on the queries. No
+- R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
+  `C0002` and `C0007` report the reach projection, and do not depend on the query. No
   profile that reports paths writes them: `debug` no longer writes `C0002` and `agent` no
   longer writes `C0007`. `machine` writes `C0002` as today. `C0007` is then written by no
   profile, and the run marks it disabled as it marks `C0005` and `C0006`.
 
 ### Around the query
 
-- R29. **`diff-query`.** The full comparison reads the query credit of a path result and
-  the run's query list, so two files that differ only there are `DIFFERENT`.
-  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C4)
-- R30. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
+- R28. **`diff-query`.** Every comparison reads the run's recorded query, so two files that
+  answered different queries are `DIFFERENT`. `--label-pairs-only` and `--endpoints-only`
+  otherwise compare what they compare today. (C2)
+- R29. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
-  only as the account of one `any -> any` query per pair of kinds. Its sections on what the
+  only as the account of one `any -> any` run per pair of kinds. Its sections on what the
   engine does beyond the contract and on deviations describe the engine as built after
   this work.
-- R31. **Other documents.**
-  - `docs/portcullis.md` documents `query`, the default, several queries, the cover (`each
-    source -> sink` with `source -> each sink`) and the phase. It no longer says that a
+- R30. **Other documents.**
+  - `docs/portcullis.md` documents `query`, the default, one query per run, the cover (a
+    run of `each source -> sink` and a run of `source -> each sink`) and the phase. It no longer says that a
     flow from any source to any sink is reported (`docs/portcullis.md:45`, `:392`, `:845`).
   - `docs/spec.md` §4.3 (`docs/spec.md:207`), §4.5, F12 and §5 say what is true after this
     work.
@@ -171,21 +170,20 @@ say (R31). It does not sequence the work.
     the `ctadl init-model` template (`ctadl-ascent/src/main.rs:985`) make no claim this
     work makes false. The template shows a `query` statement.
   - `goal.md` is removed.
-- R32. **Editor grammars.** The tree-sitter grammar
+- R31. **Editor grammars.** The tree-sitter grammar
   (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) and the Zed extension parse and
   highlight `query`.
-- R33. **Tests state their query.** Every test that depends on how many path results there
+- R32. **Tests state their query.** Every test that depends on how many path results there
   are, or on which sinks or sources have one, runs under a written query that promises
   what it asserts. This covers the Flowy fixtures, the integration tests, the generated CIL
   models and the nightly cases. No test relies on the engine reporting more than a query
   asks.
-- R34. **Tests of the contract.** For each of the four forms, with and without `kind`
+- R33. **Tests of the contract.** For each of the four forms, with and without `kind`
   selection, tests check R8, R9 and R10 against an independent account of which sources
-  reach which sinks. Tests cover the default, several queries with a shared path, and each
-  load-time error of R3 to R5.
-- R35. **Reference parity is unchanged.** `tests/integration/reference_parity.rs` compares
+  reach which sinks. Tests cover the default, and each load-time error of R3 to R5 and R13.
+- R34. **Reference parity is unchanged.** `tests/integration/reference_parity.rs` compares
   the same observable, per-sink reachability, and passes without a change to its corpus.
-- R36. **No requirement numbers in the product.** Code, messages, help text and the
+- R35. **No requirement numbers in the product.** Code, messages, help text and the
   documents of `docs/` do not cite this spec's numbers.
 
 ## Design
@@ -217,24 +215,25 @@ Satisfies R1 to R7 and R20.
   parallel to `rules`. `HeadKind`, `Phase::wants`, `RuleEmitter` and the matcher do not
   learn about queries, so no exhaustive match changes.
 - `Query::canonical_text()` renders a query in one fixed spelling: `any` left out,
-  constraints in written order, set members sorted, no `name`. It is the text of R25.
+  constraints in written order, set members sorted, no `name`. It is the text of R24.
 
-### D2. From files to the query list
+### D2. From files to the run's query
 
 Satisfies R13 to R15, R18, R19, R21.
 
 - `PortcullisModelSet` gains `queries()`, every query of every file in file order then
-  statement order. `cli::query` builds the run's `Vec<QuerySpec>` from it after `scan`
-  (`cli/mod.rs:1017`); if it is empty, the list is the one default query. `QuerySpec` is
-  the name, the canonical text, and the two sides.
-- `QueryFacts` carries the list to the engine beside `endpoints`.
-- `ctadl index` reads `queries().count()` only, to add to its ignored count.
-  `phase_warning` (`ctadl-ascent/src/models/portcullis/mod.rs:780-795`) words the index
-  message to cover `query` statements.
-- The model check reports builder errors for queries through the path it uses for rules.
-  A query has no generator state and no match count.
+  statement order. `cli::query` reads it after `scan` (`cli/mod.rs:1017`): none gives the
+  default query, one gives that query, and more is the error of R13, raised with the
+  file's other load-time errors. The result is one `QuerySpec`: the optional name, the
+  canonical text, and the two sides.
+- `QueryFacts` carries the `QuerySpec` to the engine beside `endpoints`.
+- `ctadl index` reads `queries().count()` only, to add to its ignored count. It does not
+  raise R13's error. `phase_warning` (`ctadl-ascent/src/models/portcullis/mod.rs:780-795`)
+  words the index message to cover `query` statements.
+- The model check reports builder errors for queries, and R13's error, through the path
+  it uses for rules. A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C5)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C3)
 
 ### D3. Resolving a query
 
@@ -253,7 +252,7 @@ Satisfies R15 to R17.
 
 Satisfies R8 to R12.
 
-A new function in `query_engine` takes the search graph and one resolved query and returns
+A new function in `query_engine` takes the search graph and the resolved query and returns
 its answer as explicit paths. It builds on `find_annotated_paths_from_set`
 (`ctadl-ir/src/graph/mod.rs:317`), which gains a stop condition. A path is always the
 parent chain of a target state, as today.
@@ -272,7 +271,7 @@ Invariants:
 - An answer never holds two paths for the same unit of its form: the same query, the same
   source for `each -> any`, the same sink for `any -> each`, the same pair for
   `each -> each`.
-- Order is fixed: queries in list order, sources in endpoint content order, adjacency in
+- Order is fixed: sources in endpoint content order, adjacency in
   content order, queues first-in first-out.
 - Searches do not share state. Memory is that of one search at a time.
 
@@ -282,14 +281,12 @@ are `O(E)` time, less when they stop early. `each -> any` and `each -> each` are
 output. The output of `each -> each` is up to `|S| · |T|` paths. No form has a limit on
 paths or on search effort.
 
-Queries may share a search when they have the same `S`; nothing requires it.
-
-**Locatable paths (R27).** The engine takes a locator from its caller: a function from a
+**Locatable paths (R26).** The engine takes a locator from its caller: a function from a
 step to whether that step resolves to a SARIF location, answering for exactly the steps
 the formatter writes into a code flow (`formatter.rs:2787-3069`). The engine does not read
 source info itself.
 
-- Each search first runs as above, without the locator. The locator is then asked about
+- Each search first runs as in the table, without the locator. The locator is then asked about
   the steps of the paths found, and nothing else.
 - If a search leaves a unit with a path that is not locatable, the search runs once more
   for those units with one more bit in its state: whether a locatable step has been
@@ -304,12 +301,11 @@ source info itself.
 
 ### D5. The engine's result
 
-Satisfies R10, R13, R28.
+Satisfies R10 and R27.
 
 - `QueryResult` (`ctadl-ascent/src/query_engine/mod.rs:54-77`) gains `paths`: each path is
-  its start node, its sink vertex, its sequence of (edge, vertex) steps, and the set of
-  queries it is credited to. Paths are deduplicated across queries by start node and step
-  sequence, and sorted by content.
+  its start node, its sink vertex, and its sequence of (edge, vertex) steps. Paths are sorted by
+  content.
 - `taint_edge` becomes the union of the edges of `paths`. It remains what
   `--dump-taint-graph` draws.
 - The reach projection is today's per-kind exploration without its path reporting
@@ -317,12 +313,12 @@ Satisfies R10, R13, R28.
   rows the Flowy checks and `engine_observable` read
   (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` computes it only in the `machine`
   profile, the one profile that writes `C0002`; tests call it directly. A profile either
-  answers queries or computes the reach projection, never both.
-- Queries are answered only when the profile reports paths (`formatter.rs:1034-1039`).
+  answers the query or computes the reach projection, never both.
+- The query is answered only when the profile reports paths (`formatter.rs:1034-1039`).
 
 ### D6. The formatter
 
-Satisfies R10, R17, R24 to R28.
+Satisfies R10, R17, R24 to R27.
 
 - One `C0001` path result per entry of `paths`, in their order. The pairing loop and its
   second search go (`formatter.rs:2608-2682`), with `find_endpoint_paths`
@@ -331,79 +327,69 @@ Satisfies R10, R17, R24 to R28.
 - The code flow is built from the path's own steps. The primary location is the location
   of the last step that resolves, which is the sink's when it has one.
 - The formatter supplies the locator of D4 from the source info it loads
-  (`formatter.rs:2208-2218`), so source info is resolved before the queries are answered,
+  (`formatter.rs:2208-2218`), so source info is resolved while the query is answered,
   on demand.
 - A path that is not locatable is still written: no `codeFlows`, and for `locations` the
   logical location of the sink's function. By D4 this happens only when no path for its
   unit is locatable. `CTADL0103` counts these and its text says the paths were reported
   without a code flow. `PathStats.reported` counts them, so the `open` result can no
   longer contradict a found path.
-- Result properties: `queries`, the sorted names of the credited queries, beside
-  `taintLabels`, `sinkLabels`, `sourceFunctions` and `sinkFunctions`. `taintVertices` on a
+- Result properties are those of today. `taintVertices` on a
   `C0001` result lists the vertices of the path at the primary location, since the reach
   projection does not run in a profile that reports paths.
-- `disabled_rules` (`formatter.rs:1044-1061`) follows R28, so the run's
+- `disabled_rules` (`formatter.rs:1044-1061`) follows R27, so the run's
   `ruleConfigurationOverrides` say which rules a profile does not evaluate.
-- Run properties gain `queries`: an array of `{ "name", "text", "results" }` in list
-  order. A query's name is its `name` attribute, or its canonical text when it has none.
-  (C2)
-- A new notification, level `warning`, per query side that selects nothing, with the
-  query's name and the side as properties, and a descriptor beside the others.
+- Run properties gain `query`: `{ "text", "name", "results" }`, with `name` present only
+  when the query has one.
+- A new notification, level `warning`, for each side of the query that selects nothing,
+  with the side and the query's text as properties, and a descriptor beside the others.
 
 ### D7. `diff-query`
 
-Satisfies R29.
+Satisfies R28.
 
-- `ENDPOINTS_RULE` still matches, because the rule id does not change.
-- The parser reads `queries` on a result into the canonical result, as it reads
-  `sinkLabels`, and the run's `queries` list into a row compared like notifications and
-  invocation status. This changes the Verus-proved canonical form of `sarif-canon` the way
-  adding `sinkLabels` did.
+- `ENDPOINTS_RULE` still matches, because the rule id does not change. Results gain no
+  property, so the Verus-proved canonical form of `sarif-canon` does not change.
+- The parser reads the run's `query` property into a row compared like the invocation
+  status (`ctadl-query-diff/src/parse.rs:147-157`), in every mode. `results` is left out
+  of the row: the results themselves are compared.
 - `--label-pairs-only` keeps its definition. Its documentation says it is a check of the
-  contract only for runs whose queries are one `any -> any` per pair of kinds; under other
-  queries two correct outputs may differ in it.
+  contract only between runs of one `any -> any` query that selects a single pair of
+  kinds; under other queries two correct outputs may differ in it.
 
 ### D8. Tests
 
-Satisfies R33 to R35.
+Satisfies R32 to R34.
 
 - Integration tests reach `ctadl query` through one helper
   (`ctadl-ascent/tests/integration/common.rs:121`). A test that needs more than the default
   passes a model file holding its query; R15 makes that work for JSON models and Flowy
-  imports too.
+  imports too. A test that asserts on both sources and sinks runs once per query.
 - The Flowy check counts paths per endpoint (`flowy.rs:262-276`). It runs under a stated
   query, `each source -> each sink`, the nearest to what it checks today; its presence and
   absence checks read the reach projection or `paths` as each does now.
 - The CIL case generator writes the query once (`xtask/src/cil/cases.rs:64`). Each nightly
-  case's model states its query, or the harness adds one shared query file.
+  case's model states its query, or the harness adds one shared query file to the cases
+  whose models hold none.
 - The contract tests compute, for a fixture, which sources reach which sinks by answering
   `each -> each` and checking it against per-source reach from the reach projection, then
   check every other form against that table.
 
 ## Concerns
 
-- C1. **How the query name reaches SARIF.** Options: (a) a `queries`
-  property on the result; (b) a sub-rule id such as `C0001.tainted-path/injection`. A
-  result has one `ruleId`, so (b) cannot credit one path to two queries, and it breaks
-  every consumer that matches the rule id exactly, `diff-query` included. The spec assumes
-  (a).
-- C2. **A query with no name, and a name used twice.** Options for the
-  unnamed: (a) its canonical text, e.g. `source -> sink`; (b) its file and line; (c) a
-  counter. (a) is stable when files are reordered and the same in two runs with the same
-  queries. For two queries with one name: (d) allow it, and the name stands for both; (e)
-  a load-time error unless the two are the same query. The spec assumes (a) and (d).
-- C3. **Built-in queries.** The defaults declare no source or sink and
+- C1. **Built-in queries.** The defaults declare no source or sink and
   `ctadl query` loads no defaults, so a run with only the defaults has no endpoints and a
   built-in query would report nothing. The spec assumes the built-in models ship no query.
-- C4. **What `diff-query` compares.** Under an arbitrary
-  query, two correct outputs can witness different label pairs, so `--label-pairs-only` is
-  no longer a general check of the contract. Options: (a) read `queries` in the full
-  comparison and leave the two loose modes as they are; (b) also add a mode that compares,
-  per query, only what its form fixes (whether a path exists, or the set of sources, sinks
-  or pairs that have one), which needs a comparable identity for a source and a sink in
-  the SARIF and new Verus proofs; (c) change nothing, so `queries` is not compared. The
-  spec assumes (a), and leaves (b) for later; R34 checks the contract in tests instead.
-- C5. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C2. **What `diff-query` compares.** Under an arbitrary query, two correct outputs can
+  witness different label pairs, so `--label-pairs-only` is no longer a general check of
+  the contract. Options: (a) compare the run's recorded query in every mode and leave the
+  two loose modes otherwise as they are; (b) also add a mode that compares only what the
+  query's form fixes (whether a path exists, or the set of sources, sinks or pairs that
+  have one), which needs a comparable identity for a source and a sink in the SARIF and
+  new Verus proofs; (c) change nothing, so two files that answered different queries can
+  compare equal. The spec assumes (a), and leaves (b) for later; the contract is checked
+  in tests instead.
+- C3. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)

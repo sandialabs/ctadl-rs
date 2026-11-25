@@ -40,8 +40,9 @@ query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlI
 - A side may select by `kind` with the attribute operators of a body atom:
   `=`, `!=`, `in { … }` (`docs/portcullis.md:316-336`). `kind` is the only
   attribute a side takes.
-- `name` is an optional attribute of the query, a string. Each result says
-  which query it answers.
+- `name` is an optional attribute of the query, a string. The run's output
+  says which query it answered: its text, and its name when it has one. A
+  result does not name the query, and every path result stays `C0001`.
 
 ## What each form promises
 
@@ -70,24 +71,23 @@ Write `S` and `T` for the sources and sinks the two sides select.
 ## Rules around it
 
 - **The default is a single path.** When no loaded model file has a `query`,
-  `query(source -> sink);` runs. A written query replaces it; it does not add
-  to it.
-- **Several queries.** Each is answered and the output is their union. A path
-  that answers two queries is reported once and credited to both.
+  `query(source -> sink);` runs. A written query replaces it.
+- **One query per run.** A run answers one query. A second `query` among the
+  loaded model files is a load-time error.
 - **Phase.** `ctadl query` reads `query` statements. `ctadl index` treats them
   as it treats a rule that contributes nothing to its phase
   (`docs/portcullis.md:692-709`).
 - **Kinds are selectors.** A `kind` still names what a source or a sink is
   (`docs/portcullis.md:391-397`), and its only effect on what is reported is
   through a query that selects by it. The label-pair contract of
-  `docs/query.md` is one `any -> any` query per pair of kinds.
+  `docs/query.md` is one `any -> any` run per pair of kinds.
 - **Cost.** A form with `each source` runs one search per source, so its time
   grows with the number of sources. `each -> each` reports up to one path per
   pair. No form has a limit.
 - **A path with no location.** When the path found has no step that resolves
   to a SARIF location, the search picks another path that has one. If there is
   none, the path is reported without a code flow. It is never dropped.
-- **The cover** is two queries: `each source -> sink` and
+- **The cover** is two runs: one of `each source -> sink` and one of
   `source -> each sink`.
 
 ## What changes around it
@@ -120,10 +120,6 @@ Write `S` and `T` for the sources and sinks the two sides select.
 
 ## Open
 
-1. **How the query name reaches SARIF.** Every path result is `C0001` today. A
-   property on the result, or a sub-rule id such as `C0001/injection`.
-2. **A query with no name.** Whether it gets a generated one, and what a
-   result credited to it says.
-3. **The built-in models.** Whether they ship queries of their own
+1. **The built-in models.** Whether they ship a query of their own
    (`docs/portcullis.md:69`), so that a run with only the defaults reports
    more than one path.
