@@ -421,6 +421,17 @@ Depends on: 5.
 **Gate.** `cargo test -p ctadl-ascent --bin ctadl diff_query_parses`,
 `cargo test -p ctadl-ascent --test integration diff_query`, clippy, fmt.
 
+**As built.**
+- The step swap in `diff_query_label_pairs_exit_codes` also swaps the two
+  steps' `executionOrder` back, so the full comparison sees a real difference
+  (exit 1) rather than refusing non-increasing `executionOrder` (exit 2); the
+  test asserts that exit 1 first, then that the mode exits 0.
+- Every case runs with no flag, `--limit 0`, `--json` and both; the text
+  cases check for a `label pairs:` line and the JSON ones for
+  `label_pairs_differ`. The refusal is checked with the unlabelled file as A
+  and as B.
+- `--limit`'s help also names label pairs, to match `Options.limit`.
+
 ## Phase 7: metamorphic tests on real output (R20)
 
 Depends on: 5.
@@ -458,6 +469,21 @@ expected pairs from the JSON, independently of the library, and a helper
 **Gate.** `cargo test -p ctadl-ascent --test integration diff_query`,
 clippy, fmt.
 
+**As built.**
+- In every profile with path results, `ties` has 10 of them, all with
+  `sinkLabels` `[alpha, zeta]`, so each of the 4 pairs has at least 4
+  witnesses. So the deleted-result test deletes each path result in turn and
+  asserts at least one keeps `wit` unchanged, and the
+  per-result label edits only ever add pairs. `label_pairs_changed_labels`
+  therefore also applies the edits to every path result at once and asserts
+  that pairs are both gained and lost, so "only in A" is tested non-empty.
+- `label_pairs_changed_step_or_line` also moves the last step's location a
+  line, besides the result's.
+- The notification and status edits of `changed_notification` and
+  `changed_status` moved to `notification_edits` and `STATUS_EDITS` for
+  reuse; those tests' assertions are unchanged.
+- The file's module doc has a paragraph on the label-pair comparison.
+
 ## Phase 8: documents (R21)
 
 Depends on: 2, 3, 5.
@@ -478,6 +504,12 @@ Depends on: 2, 3, 5.
 `cargo doc -p sarif-canon -p ctadl-query-diff --no-deps` without warnings,
 `grep -n 'R[0-9]\+\b\|D[0-9]\b\|Phase [0-9]' docs/spec.md docs/debugging.md
 docs/query.md` shows no citation of this plan or spec.
+
+**As built.** `docs/debugging.md` also updates the exit-code paragraph (the
+label pairs must be equal for exit 0; the refusal is an exit-2 error) and
+the `--json` description, which were no longer true in the new mode.
+`ctadl-query-diff/src/lib.rs`'s module doc, written in Phase 5, needed no
+change.
 
 ## Files that change
 
@@ -522,3 +554,12 @@ engine.
 - `git diff main -- sarif-canon/src/canon.rs sarif-canon/src/sort.rs
   ctadl-query-diff/src/parse.rs` is empty (R9, R15, R18).
 - `--endpoints-only` is still accepted (R8).
+
+**As built.** All of the above hold on the merged tree. `cargo test
+--workspace`: 2167 pass, 0 fail, 4 ignored; the 58 tests of the Phase 0
+list all pass. The verus check verifies 8, 31, 30 and 264 (`sarif_canon`
+was 238). The branch held earlier `sinkLabels` work before this plan, so
+`canon.rs` and `parse.rs` differ from `main`; against the plan's starting
+commit (`4cec438c3`) they, `sort.rs`, `render.rs`, `multiset-diff`,
+`order-laws`, `diff-report`, `scripts/verus.sh` and `flake.nix` are
+unchanged.
