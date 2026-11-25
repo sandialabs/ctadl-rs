@@ -1,13 +1,13 @@
 //! Compares two SARIF files written by `ctadl query`, by content: their results, their
-//! execution notifications and their invocations' statuses.
+//! execution notifications, their invocations' statuses and the queries their runs answered.
 //!
 //! The parser reads each file into `sarif_canon`'s raw runs, over atoms that one [`Atoms`]
 //! table shares between both files, keeping only the fields the comparison uses.
 //! `sarif_canon` turns those into canonical results, sorted by its verified order, and
 //! [`multiset_diff`](multiset_diff::multiset_diff) compares the two sorted multisets under that
 //! same order. Only the sampled differences are ordered by their printed form. The same parse
-//! gives each notification and each status as one canonical JSON string, and those are
-//! compared as sorted multisets of strings.
+//! gives each notification, each status and each run's query as one canonical JSON string,
+//! and those are compared as sorted multisets of strings, under every mode.
 //!
 //! Under [`Mode::LabelPairs`] the path results, those of [`ENDPOINTS_RULE`] and kind `fail`,
 //! are taken out of the parsed runs before the rest is made canonical. Each gives up its
@@ -31,7 +31,7 @@ use std::path::PathBuf;
 pub use atoms::Atoms;
 pub use diff_report::{Sample, Samples};
 pub use driver::{ENDPOINTS_RULE, Mode, Options, diff_query};
-pub use parse::{Error as ParseError, Parsed, read_runs};
+pub use parse::{Error as ParseError, Owner as PropertyOwner, Parsed, read_runs};
 pub use report::{LabelPairs, Report};
 pub use sarif_canon::types::Error as CanonError;
 

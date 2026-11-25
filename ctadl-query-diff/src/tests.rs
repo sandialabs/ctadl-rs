@@ -94,6 +94,12 @@ fn invoked(mut d: Value, invocations: Vec<Value>) -> Value {
     d
 }
 
+/// `d` with `query` as its run's `query` property.
+fn queried(mut d: Value, query: Value) -> Value {
+    d["runs"][0]["properties"] = json!({ "query": query });
+    d
+}
+
 /// Step properties: a `call-arg` vertex at instruction `insn`, and a callee.
 fn step_props(insn: u32, callee: &str) -> Value {
     json!({"taintVertex": format!("call-arg({insn}, 0)"), "callee": callee})
@@ -276,13 +282,19 @@ fn small_diff_text() {
         Some(step_props(12, "snk")),
         Some(json!({"summarized": true})),
     ];
-    let a = invoked(
-        doc(vec![flow_with(&[3, 5, 7], &props), source(3)]),
-        invocations("warning", 0),
+    let a = queried(
+        invoked(
+            doc(vec![flow_with(&[3, 5, 7], &props), source(3)]),
+            invocations("warning", 0),
+        ),
+        json!({"text": "source -> sink", "name": "q", "results": 1}),
     );
-    let b = invoked(
-        doc(vec![flow_with(&[3, 6, 7], &props), source(3)]),
-        invocations("error", 1),
+    let b = queried(
+        invoked(
+            doc(vec![flow_with(&[3, 6, 7], &props), source(3)]),
+            invocations("error", 1),
+        ),
+        json!({"text": "each source -> sink", "name": "q", "results": 1}),
     );
     let a = f.write("a.sarif", &a);
     let b = f.write("b.sarif", &b);
@@ -318,7 +330,12 @@ fn small_diff_text() {
          more in A: 1 invocations, 0 not shown\n  \
          [A 1, B 0] {{\"executionSuccessful\":true,\"exitCode\":0}}\n\
          more in B: 1 invocations, 0 not shown\n  \
-         [A 0, B 1] {{\"executionSuccessful\":true,\"exitCode\":1}}\n",
+         [A 0, B 1] {{\"executionSuccessful\":true,\"exitCode\":1}}\n\
+         queries: A 1, B 1\n\
+         more in A: 1 queries, 0 not shown\n  \
+         [A 1, B 0] {{\"name\":\"q\",\"text\":\"source -> sink\"}}\n\
+         more in B: 1 queries, 0 not shown\n  \
+         [A 0, B 1] {{\"name\":\"q\",\"text\":\"each source -> sink\"}}\n",
         a.display(),
         b.display(),
         result(5),
@@ -456,13 +473,16 @@ fn limit_bounds_samples() {
 #[test]
 fn json_matches_text() {
     let f = Files::new();
-    let a = invoked(
-        doc(base()),
-        vec![invocation(
-            true,
-            Some(0),
-            vec![notification("N1", "warning", "f")],
-        )],
+    let a = queried(
+        invoked(
+            doc(base()),
+            vec![invocation(
+                true,
+                Some(0),
+                vec![notification("N1", "warning", "f")],
+            )],
+        ),
+        json!({"text": "source -> sink"}),
     );
     let a = f.write("a.sarif", &a);
     let mut fewer = base();
@@ -484,6 +504,15 @@ fn json_matches_text() {
         assert_eq!(j["results_differ"], json!(r.results_differ()));
         assert_eq!(j["notifications_differ"], json!(r.notifications_differ()));
         assert_eq!(j["invocations_differ"], json!(r.invocations_differ()));
+        assert_eq!(j["queries_differ"], json!(r.queries_differ()));
+        assert_eq!(
+            (j["queries_a"].clone(), j["queries_b"].clone()),
+            (json!(r.queries_a), json!(r.queries_b))
+        );
+        assert_eq!(
+            j["queries_more_in_a"]["rows"].as_array().unwrap().len(),
+            r.queries_more_in_a.rows.len()
+        );
         assert_eq!(
             j["notifications_more_in_b"]["rows"]
                 .as_array()
@@ -504,6 +533,12 @@ fn json_matches_text() {
     }
     let r = diff(&a, &b);
     assert_eq!((r.notifications_differ(), r.invocations_differ()), (2, 2));
+    assert_eq!(r.queries_differ(), 1);
+    let j: Value = serde_json::from_str(&r.to_json()).unwrap();
+    assert_eq!(
+        j["queries_more_in_a"]["rows"][0]["row"],
+        json!(r#"{"text":"source -> sink"}"#)
+    );
 }
 
 #[test]
@@ -744,6 +779,80 @@ fn status_compared() {
     let absent = f.write("absent_a.sarif", &status(true, None));
     let absent_too = f.write("absent_b.sarif", &status(true, None));
     assert!(diff(&absent, &absent_too).identical());
+}
+
+/// The query each run records is compared in every mode, by its text and name; the number of
+/// results it records is not, nor are other run properties.
+#[test]
+fn query_compared() {
+    let f = Files::new();
+    let results = || vec![flow_labelled(&[3, 5, 7], &["L"], &["S"]), source(3)];
+    let with = |query: Value| queried(doc(results()), query);
+    let q = || json!({"text": "source -> sink", "name": "q", "results": 1});
+    let a = f.write("a.sarif", &with(q()));
+    let mut two_runs = with(q());
+    let run = two_runs["runs"][0].clone();
+    two_runs["runs"].as_array_mut().unwrap().push(run);
+    let mut second_differs = two_runs.clone();
+    second_differs["runs"][1]["properties"]["query"]["text"] = json!("source -> each sink");
+    let two_runs = f.write("two.sarif", &two_runs);
+    // Each B against its A, and the query rows A and B each have more of.
+    let differing = [
+        (
+            &a,
+            "text.sarif",
+            with(json!({"text": "each source -> sink", "name": "q", "results": 1})),
+            (1, 1),
+        ),
+        (
+            &a,
+            "name.sarif",
+            with(json!({"text": "source -> sink", "name": "r", "results": 1})),
+            (1, 1),
+        ),
+        (
+            &a,
+            "unnamed.sarif",
+            with(json!({"text": "source -> sink", "results": 1})),
+            (1, 1),
+        ),
+        (&a, "none.sarif", doc(results()), (1, 0)),
+        (&two_runs, "second.sarif", second_differs, (1, 1)),
+    ]
+    .map(|(x, name, b, want)| (x, name, f.write(name, &b), want));
+    let mut same = with(json!({"text": "source -> sink", "name": "q", "results": 7}));
+    same["runs"][0]["properties"]["other"] = json!(1);
+    let same = f.write("same.sarif", &same);
+    for mode in [Mode::Full, Mode::EndpointsOnly, Mode::LabelPairs] {
+        let opts = Options {
+            mode,
+            ..Options::default()
+        };
+        let diff = |x: &Path, y: &Path| diff_query(x, y, &opts).unwrap();
+        for (x, name, b, want) in &differing {
+            let what = format!("{mode:?} {name}");
+            let r = diff(x, b);
+            assert!(!r.identical(), "{what}");
+            assert_eq!(r.results_differ(), 0, "{what}");
+            assert_eq!(r.label_pairs_differ(), 0, "{what}");
+            assert_eq!(r.notifications_differ(), 0, "{what}");
+            assert_eq!(r.invocations_differ(), 0, "{what}");
+            assert_eq!(
+                (r.queries_more_in_a.total(), r.queries_more_in_b.total()),
+                *want,
+                "{what}"
+            );
+            assert!(r.to_text().starts_with("DIFFERENT\n"), "{what}");
+            let j: Value = serde_json::from_str(&r.to_json()).unwrap();
+            assert_eq!(j["queries_differ"], json!(want.0 + want.1), "{what}");
+        }
+        let r = diff(&a, &same);
+        assert!(r.identical(), "{mode:?}: {}", r.to_text());
+        assert_eq!((r.queries_a, r.queries_b), (1, 1), "{mode:?}");
+        let r = diff(&two_runs, &two_runs);
+        assert!(r.identical(), "{mode:?}");
+        assert_eq!((r.queries_a, r.queries_b), (2, 2), "{mode:?}");
+    }
 }
 
 #[test]
@@ -1250,20 +1359,27 @@ fn label_pairs_errors() {
 #[test]
 fn label_pairs_text() {
     let f = Files::new();
+    let query = || json!({"text": "source -> sink", "results": 1});
     let a = f.write(
         "a.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["b", "a"], &["x"]),
-            source(3),
-        ]),
+        &queried(
+            doc(vec![
+                flow_labelled(&[3, 5, 7], &["b", "a"], &["x"]),
+                source(3),
+            ]),
+            query(),
+        ),
     );
     let b = f.write(
         "b.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 6], &["a"], &["y", "x"]),
-            source(3),
-            source(4),
-        ]),
+        &queried(
+            doc(vec![
+                flow_labelled(&[3, 6], &["a"], &["y", "x"]),
+                source(3),
+                source(4),
+            ]),
+            query(),
+        ),
     );
     let r = diff_pairs(&a, &b);
     let source4 = r#"{"ruleId":"C0003.taint-source","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"SRC0","uri":"a.c"},"region":{"startLine":4}},"logicalLocations":["main"]}],"properties":{"taintLabels":["L"],"taintVertex":"call-arg(_, 0)"}}"#;
@@ -1274,7 +1390,8 @@ fn label_pairs_text() {
          only in A: 1 label pairs, 0 not shown\n  {{\"taintLabel\":\"b\",\"sinkLabel\":\"x\"}}\n\
          only in B: 1 label pairs, 0 not shown\n  {{\"taintLabel\":\"a\",\"sinkLabel\":\"y\"}}\n\
          notifications: A 0, B 0\n\
-         invocations: A 0, B 0\n",
+         invocations: A 0, B 0\n\
+         queries: A 1, B 1\n",
         a.display(),
         b.display(),
     );
@@ -1285,7 +1402,8 @@ fn label_pairs_text() {
         "IDENTICAL\nA: {0}\nB: {0}\nflag: --label-pairs-only\nresults: A 1, B 1\n\
          label pairs: A 2, B 2\n\
          notifications: A 0, B 0\n\
-         invocations: A 0, B 0\n",
+         invocations: A 0, B 0\n\
+         queries: A 1, B 1\n",
         a.display(),
     );
     assert_eq!(r.to_text(), want);

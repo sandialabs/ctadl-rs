@@ -4,7 +4,8 @@
 //! the comparison uses are taken out of it; every other field is never looked at, whatever it
 //! holds. Strings of results are interned into the caller's [`Atoms`]. Logical location
 //! references stay numbers: resolving them, and checking their range, is the canonical form's
-//! job. Notifications and statuses become one canonical JSON string each, with no atoms.
+//! job. Notifications, statuses and run queries become one canonical JSON string each, with no
+//! atoms.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -27,12 +28,11 @@ pub enum Error {
     /// The file is not JSON, or not SARIF as `serde-sarif` reads it (an unknown `kind` or
     /// `level` is one way).
     Sarif(serde_json::Error),
-    /// A result or step property ctadl writes in one shape holds another.
+    /// A result, step or run property ctadl writes in one shape holds another.
     Property {
         key: &'static str,
         expected: &'static str,
-        /// The property is a step's, not a result's.
-        on_step: bool,
+        owner: Owner,
     },
     /// A logical location reference whose `index` is negative.
     NegativeIndex(i64),
@@ -48,11 +48,8 @@ impl fmt::Display for Error {
             Error::Property {
                 key,
                 expected,
-                on_step,
-            } => {
-                let owner = if *on_step { "step" } else { "result" };
-                write!(f, "{owner} property `{key}` is not {expected}")
-            }
+                owner,
+            } => write!(f, "{owner} property `{key}` is not {expected}"),
             Error::NegativeIndex(i) => write!(f, "logical location index {i} is negative"),
             Error::UnnamedLogical => {
                 write!(
@@ -61,6 +58,24 @@ impl fmt::Display for Error {
                 )
             }
         }
+    }
+}
+
+/// What holds a property: a result, a thread flow step, or a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Result,
+    Step,
+    Run,
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Owner::Result => "result",
+            Owner::Step => "step",
+            Owner::Run => "run",
+        })
     }
 }
 
@@ -84,10 +99,12 @@ pub struct Parsed {
     pub notifications: Vec<String>,
     /// The status of every invocation of every run, each as its [`status_row`], sorted.
     pub statuses: Vec<String>,
+    /// The query of every run that records one, each as its [`query_row`], sorted.
+    pub queries: Vec<String>,
 }
 
 /// The raw runs of the SARIF file at `path`, their strings interned into `atoms`, and its
-/// notifications and statuses.
+/// notifications, statuses and queries.
 ///
 /// Only the [`Parsed`] outlives the call: the file's bytes and its parsed document are dropped
 /// before it returns.
@@ -111,10 +128,17 @@ fn parse_runs(bytes: &[u8], atoms: &mut Atoms) -> Result<Parsed, Error> {
     notifications.sort_unstable();
     let mut statuses: Vec<String> = invocations().map(status_row).collect();
     statuses.sort_unstable();
+    let mut queries: Vec<String> = log
+        .runs
+        .iter()
+        .filter_map(|r| query_row(r).transpose())
+        .collect::<Result<_, Error>>()?;
+    queries.sort_unstable();
     Ok(Parsed {
         runs,
         notifications,
         statuses,
+        queries,
     })
 }
 
@@ -154,6 +178,39 @@ fn status_row(i: &sarif::Invocation) -> String {
         m.insert("exitCode".into(), Value::from(code));
     }
     Value::Object(m).to_string()
+}
+
+/// The run's `query` property as compact JSON: its `text`, and its `name` when present. The
+/// number of `results` it records is left out, since the results themselves are compared.
+/// `None` when the run records no query.
+fn query_row(run: &sarif::Run) -> Result<Option<String>, Error> {
+    let Some(q) = run
+        .properties
+        .as_ref()
+        .and_then(|b| b.additional_properties.get("query"))
+    else {
+        return Ok(None);
+    };
+    let err = |key, expected| Error::Property {
+        key,
+        expected,
+        owner: Owner::Run,
+    };
+    let Value::Object(q) = q else {
+        return Err(err("query", "an object"));
+    };
+    let string = |key, field| match q.get(field) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(err(key, "a string")),
+    };
+    let text = string("query.text", "text")?.ok_or(err("query.text", "a string"))?;
+    let mut m = serde_json::Map::new();
+    if let Some(name) = string("query.name", "name")? {
+        m.insert("name".into(), Value::String(name));
+    }
+    m.insert("text".into(), Value::String(text));
+    Ok(Some(sorted_keys(Value::Object(m)).to_string()))
 }
 
 fn raw_run(run: &sarif::Run, atoms: &mut Atoms) -> Result<RawRun<u32>, Error> {
@@ -243,7 +300,7 @@ fn step_flag(s: &sarif::ThreadFlowLocation, key: &'static str) -> Result<Option<
     v.as_bool().map(Some).ok_or(Error::Property {
         key,
         expected: "a boolean",
-        on_step: true,
+        owner: Owner::Step,
     })
 }
 
@@ -267,7 +324,7 @@ fn step_prop(
         .ok_or(Error::Property {
             key,
             expected: "a string",
-            on_step: true,
+            owner: Owner::Step,
         })
 }
 
@@ -377,7 +434,7 @@ fn string(v: &Value, key: &'static str, atoms: &mut Atoms, rw: Rewrite) -> Resul
         .ok_or(Error::Property {
             key,
             expected: "a string",
-            on_step: false,
+            owner: Owner::Result,
         })
 }
 
@@ -390,7 +447,7 @@ fn strings(
     let err = Error::Property {
         key,
         expected: "an array of strings",
-        on_step: false,
+        owner: Owner::Result,
     };
     let Value::Array(xs) = v else {
         return Err(err);
@@ -412,7 +469,7 @@ fn keyed(
     let err = || Error::Property {
         key,
         expected: "an object of arrays of strings",
-        on_step: false,
+        owner: Owner::Result,
     };
     let Value::Object(m) = v else {
         return Err(err());
@@ -508,7 +565,14 @@ mod tests {
                     ]
                 }],
                 "originalUriBaseIds": {"SRC0": {"uri": "file:///a/src/"}},
-                "properties": {"parquet_dir": "/a/b"},
+                "properties": {
+                    "parquet_dir": "/a/b",
+                    "query": {
+                        "text": "source(kind = \"L\") -> each sink",
+                        "name": "q",
+                        "results": 1
+                    }
+                },
                 "logicalLocations": [
                     {"kind": "member", "name": "main", "fullyQualifiedName": "main"},
                     {"kind": "function", "name": "sink_fn"}
@@ -659,6 +723,10 @@ mod tests {
         r#"{"descriptor":{"id":"CTADL0111"},"level":"warning","message":{"id":"call-without-body"},"properties":{"calls":3,"function":"sink_fn"}}"#,
     ];
     const STATUS_ROW: &str = r#"{"executionSuccessful":true,"exitCode":0}"#;
+    /// `doc()`'s query row.
+    const QUERY_ROW: &str = r#"{"name":"q","text":"source(kind = \"L\") -> each sink"}"#;
+    /// `doc()`'s run query.
+    const QUERY: &str = "/runs/0/properties/query";
 
     #[test]
     fn call_arg_rewrite() {
@@ -686,6 +754,7 @@ mod tests {
         let parsed = parse(&doc(), &mut atoms).unwrap();
         assert_eq!(parsed.notifications, NOTIFICATION_ROWS);
         assert_eq!(parsed.statuses, [STATUS_ROW]);
+        assert_eq!(parsed.queries, [QUERY_ROW]);
         let runs = parsed.runs;
         let a = |s: &str| atoms.get_id(s).unwrap_or_else(|| panic!("no atom {s}"));
         let none = Props {
@@ -846,6 +915,8 @@ mod tests {
             "call-without-body",
             "sink_fn has no body, called 3 times",
             "CFG1",
+            "q",
+            "source(kind = \"L\") -> each sink",
         ] {
             assert_eq!(atoms.get_id(s), None, "{s}");
         }
@@ -940,6 +1011,8 @@ mod tests {
             (format!("{NOTE}/descriptor/id"), json!("CTADL0112")),
             (format!("{NOTE}/message/id"), json!("other")),
             (format!("{NOTE}/properties/calls"), json!(4)),
+            (format!("{QUERY}/text"), json!("source -> sink")),
+            (format!("{QUERY}/name"), json!("r")),
         ];
         let mut atoms = Atoms::new();
         let base = parse(&doc(), &mut atoms).unwrap();
@@ -953,6 +1026,8 @@ mod tests {
             format!("{tf}/0/properties/taintVertex"),
             format!("{tf}/0/properties/callee"),
             format!("{tf}/1/properties/callee"),
+            format!("{QUERY}/name"),
+            QUERY.into(),
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
             assert_ne!(parse(&removed, &mut atoms).unwrap(), base, "{ptr}");
@@ -1038,7 +1113,14 @@ mod tests {
                 json!("file:///c/src/"),
             ),
             ("/runs/0/properties/parquet_dir".into(), json!("/c")),
+            ("/runs/0/properties/other".into(), json!(1)),
+            (format!("{QUERY}/results"), json!(2)),
+            (format!("{QUERY}/other"), json!("x")),
             ("/properties/parquet_dirs".into(), json!(["/c"])),
+            (
+                "/properties/query".into(),
+                json!({"text": "source -> sink"}),
+            ),
         ];
         let mut atoms = Atoms::new();
         let base = parse(&doc(), &mut atoms).unwrap();
@@ -1063,7 +1145,8 @@ mod tests {
             format!("{INV}/ruleConfigurationOverrides"),
             format!("{INV}/commandLine"),
             "/runs/0/originalUriBaseIds".into(),
-            "/runs/0/properties".into(),
+            "/runs/0/properties/parquet_dir".into(),
+            format!("{QUERY}/results"),
         ]);
         assert_eq!(parse(&removed, &mut atoms).unwrap(), base);
     }
@@ -1153,13 +1236,9 @@ mod tests {
         ] {
             let bad = edit(&[(&format!("{FIRST}/properties/{key}"), value)]);
             match parse(&bad, &mut atoms) {
-                Err(
-                    e @ Error::Property {
-                        key: k, on_step, ..
-                    },
-                ) => {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
                     assert_eq!(k, key);
-                    assert!(!on_step, "{key}");
+                    assert_eq!(owner, Owner::Result, "{key}");
                     assert!(e.to_string().starts_with("result property"), "{e}");
                 }
                 other => panic!("{key}: {other:?}"),
@@ -1176,16 +1255,53 @@ mod tests {
             let what = format!("step {key} {value}");
             let bad = edit(&[(&format!("{tf}/0/properties/{key}"), value)]);
             match parse(&bad, &mut atoms) {
-                Err(
-                    e @ Error::Property {
-                        key: k, on_step, ..
-                    },
-                ) => {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
                     assert_eq!(k, key, "{what}");
-                    assert!(on_step, "{what}");
+                    assert_eq!(owner, Owner::Step, "{what}");
                     assert_eq!(
                         e.to_string(),
                         format!("step property `{key}` is not {expected}")
+                    );
+                }
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+        for (ptr, value, key, expected) in [
+            (
+                QUERY.to_string(),
+                json!("source -> sink"),
+                "query",
+                "an object",
+            ),
+            (QUERY.to_string(), json!(null), "query", "an object"),
+            (
+                QUERY.to_string(),
+                json!({"name": "q"}),
+                "query.text",
+                "a string",
+            ),
+            (format!("{QUERY}/text"), json!(3), "query.text", "a string"),
+            (
+                format!("{QUERY}/name"),
+                json!(null),
+                "query.name",
+                "a string",
+            ),
+            (
+                format!("{QUERY}/name"),
+                json!(["q"]),
+                "query.name",
+                "a string",
+            ),
+        ] {
+            let what = format!("{ptr} {value}");
+            match parse(&edit(&[(ptr, value)]), &mut atoms) {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
+                    assert_eq!(k, key, "{what}");
+                    assert_eq!(owner, Owner::Run, "{what}");
+                    assert_eq!(
+                        e.to_string(),
+                        format!("run property `{key}` is not {expected}")
                     );
                 }
                 other => panic!("{what}: {other:?}"),
@@ -1264,8 +1380,18 @@ mod tests {
         };
         assert_eq!(parsed.notifications, twice(&one.notifications));
         assert_eq!(parsed.statuses, twice(&one.statuses));
+        assert_eq!(parsed.queries, twice(&one.queries));
         assert_eq!(parsed.notifications.len(), 4);
         assert_eq!(parsed.statuses.len(), 2);
+        assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW]);
+        // A run that records no query adds no row; the other run's stays.
+        let mut one_without = two_runs.clone();
+        one_without["runs"][1]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("query");
+        let parsed = parse(&one_without, &mut atoms).unwrap();
+        assert_eq!(parsed.queries, [QUERY_ROW]);
     }
 
     fn notification(v: Value) -> sarif::Notification {

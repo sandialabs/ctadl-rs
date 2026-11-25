@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use diff_report::{Samples, write_samples};
 use serde::Serialize;
 
-/// What two SARIF files differ in: results, label pairs when compared, execution notifications
-/// and invocation statuses.
+/// What two SARIF files differ in: results, label pairs when compared, execution notifications,
+/// invocation statuses and run queries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
     /// The two files, as given.
@@ -15,8 +15,8 @@ pub struct Report {
     pub b: String,
     /// Whether results of the endpoints rule were compared by their endpoints only.
     pub endpoints_only: bool,
-    /// The most rows printed per side, for each of results, label pairs, notifications and
-    /// invocations.
+    /// The most rows printed per side, for each of results, label pairs, notifications,
+    /// invocations and queries.
     pub limit: usize,
     /// The results of every run of each file; when label pairs are compared, all but the path
     /// results.
@@ -40,6 +40,13 @@ pub struct Report {
     pub invocations_more_in_a: Samples,
     /// Invocation statuses B has more of than A, the first by their printed form.
     pub invocations_more_in_b: Samples,
+    /// The runs of each file that record the query they answered.
+    pub queries_a: usize,
+    pub queries_b: usize,
+    /// Queries A has more of than B, the first by their printed form.
+    pub queries_more_in_a: Samples,
+    /// Queries B has more of than A, the first by their printed form.
+    pub queries_more_in_b: Samples,
     /// The label pairs the path results witness, when they are compared by those; absent
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,14 +67,15 @@ pub struct LabelPairs {
 }
 
 impl Report {
-    /// Whether the two files' canonical results, notifications and statuses are each equal as
-    /// multisets, and their label pairs, when compared, as sets. Independent of `limit`, since
-    /// a side's total counts the rows not shown.
+    /// Whether the two files' canonical results, notifications, statuses and queries are each
+    /// equal as multisets, and their label pairs, when compared, as sets. Independent of
+    /// `limit`, since a side's total counts the rows not shown.
     pub fn identical(&self) -> bool {
         self.results_differ() == 0
             && self.label_pairs_differ() == 0
             && self.notifications_differ() == 0
             && self.invocations_differ() == 0
+            && self.queries_differ() == 0
     }
 
     /// How many distinct canonical results the two files hold a different number of times.
@@ -93,6 +101,11 @@ impl Report {
         self.invocations_more_in_a.total() + self.invocations_more_in_b.total()
     }
 
+    /// How many distinct run queries the two files hold a different number of times.
+    pub fn queries_differ(&self) -> usize {
+        self.queries_more_in_a.total() + self.queries_more_in_b.total()
+    }
+
     fn first_line(&self) -> &'static str {
         if self.identical() {
             "IDENTICAL"
@@ -103,8 +116,8 @@ impl Report {
 
     /// The report as text: the first line, the sides, the flag in force and the result
     /// counts, then the results each side has more of; then, when compared, the label pair
-    /// counts and the pairs only in each side; then the same as for results for notifications
-    /// and for invocation statuses.
+    /// counts and the pairs only in each side; then the same as for results for notifications,
+    /// for invocation statuses and for run queries.
     pub fn write_text(&self, w: &mut impl Write) -> io::Result<()> {
         writeln!(w, "{}", self.first_line())?;
         writeln!(w, "A: {}", self.a)?;
@@ -136,12 +149,15 @@ impl Report {
             self.invocations_a, self.invocations_b
         )?;
         write_samples(w, "A", &self.invocations_more_in_a, "invocations", "")?;
-        write_samples(w, "B", &self.invocations_more_in_b, "invocations", "")
+        write_samples(w, "B", &self.invocations_more_in_b, "invocations", "")?;
+        writeln!(w, "queries: A {}, B {}", self.queries_a, self.queries_b)?;
+        write_samples(w, "A", &self.queries_more_in_a, "queries", "")?;
+        write_samples(w, "B", &self.queries_more_in_b, "queries", "")
     }
 
     /// The report as one JSON document: its fields, after `result` (`IDENTICAL` or
-    /// `DIFFERENT`), `results_differ`, `notifications_differ`, `invocations_differ` and, when
-    /// label pairs are compared, `label_pairs_differ`.
+    /// `DIFFERENT`), `results_differ`, `notifications_differ`, `invocations_differ`,
+    /// `queries_differ` and, when label pairs are compared, `label_pairs_differ`.
     pub fn write_json(&self, w: &mut impl Write) -> serde_json::Result<()> {
         #[derive(Serialize)]
         struct Json<'a> {
@@ -149,6 +165,7 @@ impl Report {
             results_differ: usize,
             notifications_differ: usize,
             invocations_differ: usize,
+            queries_differ: usize,
             #[serde(skip_serializing_if = "Option::is_none")]
             label_pairs_differ: Option<usize>,
             #[serde(flatten)]
@@ -161,6 +178,7 @@ impl Report {
                 results_differ: self.results_differ(),
                 notifications_differ: self.notifications_differ(),
                 invocations_differ: self.invocations_differ(),
+                queries_differ: self.queries_differ(),
                 label_pairs_differ: self.label_pairs.as_ref().map(|_| self.label_pairs_differ()),
                 report: self,
             },

@@ -84,16 +84,19 @@ pub enum Command {
     /// or unreadable index, or an index in a format other than the one this build reads.
     DiffIndex(DiffIndexArgs),
 
-    /// Compare the results, notifications and invocation status of two SARIF files written by
-    /// `ctadl query`, by content.
+    /// Compare the results, notifications, invocation status and query of two SARIF files
+    /// written by `ctadl query`, by content.
     ///
     /// Use this to check whether two query runs found the same things. The results of every run
     /// in a file are compared as one multiset. The steps of a thread flow are compared in order,
     /// each by its kinds, its location, and its `taintVertex`, `callee` and `summarized`
     /// properties. The execution notifications of every invocation are compared as one
     /// multiset, each by all it holds but its message text and arguments; so are the
-    /// invocations, each by `executionSuccessful` and `exitCode`. Run metadata, tool,
-    /// rules, configuration notifications, the rest of an invocation and message text are not
+    /// invocations, each by `executionSuccessful` and `exitCode`; and so are the queries the
+    /// runs answered, each by the `text` and `name` of its run's `query` property. Files that
+    /// answered different queries differ, whatever the flags, and so do a run that records no
+    /// query and one that does. The rest of the run's properties, run metadata, tool, rules,
+    /// configuration notifications, the rest of an invocation and message text are not
     /// compared, nor the order of anything SARIF leaves unordered (results, notifications,
     /// locations, code flows, thread flows, set- and map-valued properties), nor numbers that are
     /// local to a run (logical location indexes, `executionOrder`, instruction, function and span
@@ -103,25 +106,28 @@ pub enum Command {
     /// The first line of output is `IDENTICAL` or `DIFFERENT`. Then how many results each file
     /// holds, and at most `--limit` results per side that occur more often there, ordered by
     /// content, each with how many times A and B hold it, and how many were not shown. Then the
-    /// same for notifications, and for invocations.
+    /// same for notifications, for invocations, and for queries.
     ///
     /// With `--label-pairs-only`, the path results (those of `C0001.tainted-path` of kind
     /// `fail`) are compared only as the set of label pairs they witness: each pair of a label in
     /// a path result's `taintLabels` and one in its `sinkLabels`, pooled over the file. Nothing
     /// else of a path result is compared, nor how many there are, and a pair witnessed twice
-    /// counts once. Every other result, the notifications and the invocations are compared as
-    /// above. The report says `flag: --label-pairs-only`, its result counts leave out the path
-    /// results, and after the results come how many label pairs each file witnesses, then at
-    /// most `--limit` pairs per side that only that file witnesses, ordered by their labels,
-    /// and how many were not shown.
+    /// counts once. Every other result, the notifications, the invocations and the queries are
+    /// compared as above. The report says `flag: --label-pairs-only`, its result counts leave
+    /// out the path results, and after the results come how many label pairs each file
+    /// witnesses, then at most `--limit` pairs per side that only that file witnesses, ordered
+    /// by their labels, and how many were not shown. This checks the contract only between runs
+    /// of one `any -> any` query that selects a single pair of kinds; under other queries two
+    /// correct outputs may differ in their label pairs.
     ///
-    /// Exits 0 when results, label pairs (when compared), notifications and invocations are all
-    /// the same, 1 when any differ, and 2 on an error: an unreadable file, malformed SARIF, a
-    /// step `taintVertex` or `callee` that is not a string, a step `summarized` that is not a
-    /// boolean, a result with no canonical form (a logical location index out of range, a
-    /// thread flow with no steps, or `executionOrder` values that do not increase; with
-    /// `--label-pairs-only`, only in a result that is not a path result), or, with
-    /// `--label-pairs-only`, a path result with no `taintLabels` or no `sinkLabels`.
+    /// Exits 0 when results, label pairs (when compared), notifications, invocations and
+    /// queries are all the same, 1 when any differ, and 2 on an error: an unreadable file,
+    /// malformed SARIF, a step `taintVertex` or `callee` that is not a string, a step
+    /// `summarized` that is not a boolean, a run `query` that is not an object or whose `text`,
+    /// or `name` when present, is not a string, a result with no canonical form (a logical
+    /// location index out of range, a thread flow with no steps, or `executionOrder` values that
+    /// do not increase; with `--label-pairs-only`, only in a result that is not a path result),
+    /// or, with `--label-pairs-only`, a path result with no `taintLabels` or no `sinkLabels`.
     /// Neither `--limit` nor `--json` changes the exit code.
     DiffQuery(DiffQueryArgs),
 
@@ -171,7 +177,7 @@ pub struct DiffQueryArgs {
     pub b: PathBuf,
 
     /// The most differing rows printed per side, for each of results, label pairs when
-    /// compared, notifications and invocations.
+    /// compared, notifications, invocations and queries.
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub limit: usize,
 
@@ -182,14 +188,16 @@ pub struct DiffQueryArgs {
     /// Compare `C0001.tainted-path` results by the first and last step of their thread flows
     /// only, with those steps' `taintVertex` and `callee`, ignoring interior steps, primary
     /// locations and the result's taint vertices. Other rules are compared in full, and
-    /// notifications and invocations as without the flag.
+    /// notifications, invocations and queries as without the flag.
     #[arg(long)]
     pub endpoints_only: bool,
 
     /// Compare `C0001.tainted-path` results of kind `fail` only by the set of label pairs they
     /// witness, each a label in a result's `taintLabels` with one in its `sinkLabels`,
     /// ignoring their paths, endpoints and how many there are. Other results are compared in
-    /// full, and notifications and invocations as without the flag. Refuses a file with such a
+    /// full, and notifications, invocations and queries as without the flag. This checks the
+    /// contract only between runs of one `any -> any` query that selects a single pair of
+    /// kinds. Refuses a file with such a
     /// result that lacks `taintLabels` or `sinkLabels`, since it does not say which pairs it
     /// witnesses. Cannot be given with `--endpoints-only`.
     #[arg(long, conflicts_with = "endpoints_only")]

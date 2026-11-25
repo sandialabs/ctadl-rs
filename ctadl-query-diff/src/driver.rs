@@ -40,7 +40,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     /// The most differing rows printed per side, for each of results, label pairs,
-    /// notifications and invocations.
+    /// notifications, invocations and queries.
     pub limit: usize,
     /// What to compare.
     pub mode: Mode,
@@ -56,9 +56,9 @@ impl Default for Options {
 }
 
 /// Compares the SARIF files `a` and `b`, each pooled over its runs: their results as multisets
-/// of canonical results, and their execution notifications and invocation statuses as
-/// multisets of rows. Under [`Mode::LabelPairs`], their path results instead as sets of label
-/// pairs. An error names the file it is about.
+/// of canonical results, and their execution notifications, invocation statuses and run
+/// queries as multisets of rows. Under [`Mode::LabelPairs`], their path results instead as
+/// sets of label pairs. An error names the file it is about.
 pub fn diff_query(a: &Path, b: &Path, opts: &Options) -> Result<Report, Error> {
     diff_with(a, b, opts, Atoms::new())
 }
@@ -115,6 +115,7 @@ pub(crate) fn diff_with(
     let (notifications_more_in_a, notifications_more_in_b) =
         rows(&pa.notifications, &pb.notifications);
     let (invocations_more_in_a, invocations_more_in_b) = rows(&pa.statuses, &pb.statuses);
+    let (queries_more_in_a, queries_more_in_b) = rows(&pa.queries, &pb.queries);
     let label_pairs = pairs.map(|(pairs_a, pairs_b)| {
         let labels = |p: &(u32, u32)| (atoms.get(p.0), atoms.get(p.1));
         let by_text = |x: &(u32, u32), y: &(u32, u32)| labels(x).cmp(&labels(y));
@@ -154,6 +155,10 @@ pub(crate) fn diff_with(
         invocations_b: pb.statuses.len(),
         invocations_more_in_a,
         invocations_more_in_b,
+        queries_a: pa.queries.len(),
+        queries_b: pb.queries.len(),
+        queries_more_in_a,
+        queries_more_in_b,
         label_pairs,
     })
 }
