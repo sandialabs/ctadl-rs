@@ -61,19 +61,46 @@ Read from the code at `a4c10c884`.
   where the pair was tested, usually but not necessarily the sink call
   (`formatter.rs:2611-2659`).
 
-## Prerequisites
+## What each step needs
 
-1. **Honour sink labels.** Done for the output: every pair counts, and a
-   `C0001` result carries its sink labels, so the criterion is stated against
-   the output. Partitioning sinks by label in the search is left to the step
-   that needs it, an early exit per label pair (open question 2).
-2. **Let a model pin one call site.** Today a call-site anchor keeps only callee
-   and caller (`ctadl-ascent/src/models/portcullis/emit.rs:730-735`), and
-   `EndpointMatch` has no site field (`ctadl-ascent/src/models/matches.rs:165`),
-   so the finest sink is (callee, caller, argument, path). "Is this particular
-   sink reachable with label X" needs the site carried through.
-3. **Give results a stable identity.** Exclusion, drill-down and baselines all
-   need to name a result or an endpoint from a previous run.
+The goal is to change the default: report a witness per live label pair and no
+more, so the search can stop early. Some of what is needed is for that change;
+the rest is for particular client options, and blocks only those options.
+
+**To state the criterion against the output.** Done.
+
+1. **Sink labels in the output.** Every pair counts, and a `C0001` result
+   carries its sink labels, so `Wit(R)` is read off the output
+   (`docs/query.md`).
+
+**To change the default.** Today the engine does more than the contract asks.
+Doing less needs:
+
+2. **A label-pair `diff-query` mode** comparing `Wit(R_A) = Wit(R_B)` (see
+   *What changes around the query*). It is how a change to the search is
+   checked against the contract, since every other comparison flags paths the
+   contract leaves free.
+3. **An early exit per label pair.** The search stops for a pair once it has
+   a witness. That needs the search to group sinks by label, and an answer to
+   open question 2, since `C0002` and `C0007` read everything the search
+   reaches.
+4. **Tests that do not assume one result per sink** (see *What changes around
+   the query*). Each runs with sinks split by site, or gets one label per
+   expected flow.
+
+**For particular options.** Neither blocks the default.
+
+5. **Let a model pin one call site.** Needed by *pin a sink to one call
+   site*. Today a call-site anchor keeps only callee and caller
+   (`ctadl-ascent/src/models/portcullis/emit.rs:730-735`), so it fans out to
+   every call of the callee in the caller, and `EndpointMatch` has no site
+   field (`ctadl-ascent/src/models/matches.rs:165`). *Split sinks by site*
+   does not need it: the search already has one vertex per call site.
+6. **Give results and endpoints a stable identity.** Needed by every option
+   that names something from an earlier run: *exclude known endpoints and
+   witness again*, *drill down* on a finding the client has looked at, and
+   baselines and suppressions. Results carry no `fingerprints` or
+   `partialFingerprints` today.
 
 ## Options for clients
 
@@ -91,8 +118,8 @@ information or hook is already there.
 | Reached-sink count per label; a "reached" flag on `C0004` | cheap; computed and only logged | `search.rs:785` |
 | Drill down: all sinks one source reaches | cheap | a single-start search |
 | `k` witnesses with distinct sinks | cheap | target list at `search.rs:757` |
-| Exclude known endpoints and witness again | cheap after prerequisite 3 | start set `search.rs:697`, target test `search.rs:711` |
-| Pin a sink to one call site | medium (prerequisite 2) | `emit.rs:730` |
+| Exclude known endpoints and witness again | cheap after a stable identity (step 6) | start set `search.rs:697`, target test `search.rs:711` |
+| Pin a sink to one call site | medium (step 5) | `emit.rs:730` |
 | Time or count budget, with a truncation notification | medium | the search loop has no cancel (`ctadl-ir/src/graph/mod.rs:354`); breadth-first order makes a partial answer well defined |
 | Split by file | medium | source info is loaded only in the formatter (`formatter.rs:2738`) |
 | Drill down: all sources reaching one sink; exact reached-source count | hard | there is no backward search |
@@ -117,10 +144,10 @@ Notes:
   nothing the contract leaves free is compared and nothing comes to depend on
   it. `--endpoints-only` stays for comparing witness-path changes only. The
   canonical form is proved with Verus; a label-pair mode means a mode parameter
-  in place of `endpoints_rule: Option<A>` (`sarif-canon/src/canon.rs:1162`), a
-  new cut next to `spec_endpoints_result` (`canon.rs:205`), a sink-label field
-  in `Props` (`sarif-canon/src/types.rs:70`), and set rather than multiset
-  comparison.
+  in place of `endpoints_rule: Option<A>` (`sarif-canon/src/canon.rs:1169`), a
+  new cut next to `spec_endpoints_result` (`canon.rs:206`), and set rather
+  than multiset comparison. `Props` already has the sink-label field
+  (`sarif-canon/src/types.rs:74`).
 - **Record the guarantee in the run.** Write the criterion and any split keys
   into the SARIF so a diff can refuse, or drop to the weaker level, when two
   files were made under different guarantees. Nothing records this today.
