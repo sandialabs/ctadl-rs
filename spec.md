@@ -351,9 +351,10 @@ Satisfies R10, R17, R24 to R27.
   logical location of the sink's function. `CTADL0103` counts these and its text says the paths were reported
   without a code flow. `PathStats.reported` counts them, so the `open` result can no
   longer contradict a found path.
-- Result properties are those of today. `taintVertices` on a
-  `C0001` result lists the vertices of the path at the primary location, since the reach
-  projection does not run.
+- Result properties are those of today. `taintVertices` on a `C0001` result keeps its shape,
+  a map from kind to vertices (`formatter.rs:3217-3226`). Each kind in the result's
+  `taintLabels` keys the vertices of the path at the primary location, since the reach
+  projection does not run. A result with no code flow has no `taintVertices`.
 - `SarifProfile` (`formatter.rs:68-75`) and every branch on it go, with the code that
   writes `C0002` (`formatter.rs:3071-3153`) and `C0007` (`formatter.rs:3551-3625`),
   `PathOutcome::Disabled` and `CTADL0101`. `disabled_rules` (`formatter.rs:1044-1061`)
