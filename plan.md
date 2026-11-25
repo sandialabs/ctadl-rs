@@ -16,20 +16,6 @@ Each is what this plan assumes until it is settled with the user.
   written by `ctadl-import/src/sarif.rs:187-192`); the `Run` has none
   (`formatter.rs:2118-2131`). Assumed: the run gets a property bag of its own,
   `runs[0].properties.query`, and the log-level bag is unchanged.
-- P2. **`QueryResult.taint` has readers D5 does not name.** `C0003`/`C0004` list endpoints
-  from its seed rows (`formatter.rs:2571-2587`), `--dump-taint-graph` colours cones from it
-  (`ctadl-ascent/src/cli/mod.rs:1303`), and `cli::query` runs the Flowy check on it in every
-  profile (`cli/mod.rs:1149-1154`), though D5 says a profile computes the query or the reach
-  projection, never both. Assumed:
-  - `taint` stays. In `machine` it is the reach projection. In a profile that reports paths
-    it is one seed row per matched endpoint, plus at most one forward-tagged and one
-    backward-tagged row per distinct state on a reported path, which is all the dot dump
-    reads (`cli/mod.rs:1316-1331`). It is bounded by the graph, not by the number of paths.
-    `C0003`/`C0004` and the dot dump then read it unchanged; results are credited from
-    `paths`, not from these rows.
-  - The Flowy check leaves `cli::query`. Its counts are discarded there today, and under a
-    one-path query its warnings would be false. `flowy_tests` keeps checking fixtures.
-  - `--dump-taint-graph` in `machine` draws cones and no edges, since no path is found.
 - P3. **Path profiles read the reach projection for source spans.** `find_source_ids` loads
   the span of every tainted instruction (`formatter.rs:1859`, seeding `needed_spans` at
   `formatter.rs:2684`), and the pairing span is the primary location. Assumed: in a profile
@@ -40,7 +26,7 @@ Each is what this plan assumes until it is settled with the user.
   as today's loads are filtered (`formatter.rs:3743-3769`). Only a second run loads every
   resolving site, as `(function, instruction)` keys and nothing else. A site resolves when
   the joins the formatter makes keep it; a source file that will not open stays the hard
-  error it is today (`docs/spec.md:291-292`).
+  error it is today (`docs/spec.md:292-293`).
 - P4. **`debug` becomes `human`.** The only things `debug` adds are `C0002` and the ids on it,
   `fileSpanId`, `import`, `funcId`, `insnId` (`formatter.rs:3125-3136`). R27 removes `C0002`
   from `debug`, and `machine`'s `C0002` has no ids. Three tests read those ids
@@ -502,12 +488,12 @@ says so in a comment.
 - `ctadl-ascent/src/query_engine/search.rs:631-866`: `taint_search` splits into
   `reach_projection(facts)`, which is today's loop without `:755-784`, and a path that
   resolves and answers the query. `QueryResult` (`query_engine/mod.rs:54-77`) gains
-  `paths: Vec<QueryPath>`; `taint_edge` is the union of their edges; `taint` is as P2 says;
+  `paths: Vec<QueryPath>`; `taint_edge` is the union of their edges; `taint` is as D5 says;
   `tainted_insn` and `absorbing_functions` are filled only by the projection. `taint_analysis`
   (`query_engine/mod.rs:208-210`) takes which of the two to compute and the locator.
   `QueryResult::new` (`mod.rs:80-87`), never called, goes.
 - `ctadl-ascent/src/cli/mod.rs:1144-1177`: the projection in `machine`, the answer
-  otherwise; the Flowy check at `:1149-1154` goes (P2).
+  otherwise; the Flowy check at `:1149-1154` goes (D5).
 - `ctadl-ascent/src/query_engine/formatter.rs`:
   - `:2544-2682`: the pairing loop, `results_by_path`, and `find_endpoint_paths`
     (`:1623-1691`) go, with `LabeledTaintGraph`, `build_taint_flow_graph` and their tests
