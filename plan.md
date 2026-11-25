@@ -1,27 +1,17 @@
 # Explicit queries in Portcullis: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec into phases. R* and D*
-numbers are the spec's, and the spec wins where the two disagree, except for the corrections
-listed below. Each phase builds, passes the gate named in it, and is one commit.
+numbers are the spec's, and the spec wins where the two disagree, with no correction open. Each phase builds, passes the gate named in it, and is one commit.
 
 Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or phase numbers
 (R35).
 
-## Corrections to the spec
-
-Each is what this plan assumes until it is settled with the user.
-
-- P11. **Editor grammar gate.** No tree-sitter test exists and `tree-sitter` is not in the
-  dev shell. The Zed extension pins a pushed `rev`
-  (`ctadl-ascent/zed-portcullis/extension.toml:14`). Assumed: the phase regenerates the
-  checked-in parser with `nix shell nixpkgs#tree-sitter`, its gate is the README's manual
-  parse of every model file, and the `rev` bump is left for after the branch is pushed.
 ## Order
 
 | Wave | Phases | Why |
 | --- | --- | --- |
 | 0 | 0 | baseline on the unchanged tree |
-| 1 | 1, 2, 3, 4, 5 | language, graph stop, `diff-query` row, editor grammars, one output; see shared files |
+| 1 | 1, 2, 3, 4, 5 | language, graph stop, `diff-query` row, editor grammar, one output; see shared files |
 | 2 | 6, 7 | 6 carries the query from files to the engine, unused; 7 answers a query, uncalled |
 | 3 | 8, 9 | tests and nightly models state their query, while it still changes nothing |
 | 4 | 10 | the switch: the engine answers the query and the formatter writes its answer |
@@ -205,31 +195,34 @@ mode. No SARIF has the property yet, so no comparison changes.
 
 **Gate.** The gate. `scripts/verus.sh .` is not needed: no verified file changes.
 
-## Phase 4: editor grammars (R31)
+## Phase 4: editor grammar (R31)
 
 Depends on: nothing.
 
-**What.** The tree-sitter grammar and the Zed extension parse and highlight `query`. See P11.
+**What.** The tree-sitter grammar parses and highlights `query`, and the Zed extension is
+deleted.
 
 **Files.**
 - `ctadl-ascent/tree-sitter-portcullis/grammar.js:40`: `query`, `each`, `any` join
   `NAME_KEYWORDS`. The query's `name =` uses the generic attribute rule, never the literal
   `'name'`, which would stop `fun(F, name = …)` parsing everywhere. A `query` statement node
   with two `side` children.
-- `ctadl-ascent/tree-sitter-portcullis/src/`: regenerated.
-- `ctadl-ascent/tree-sitter-portcullis/queries/highlights.scm` and the copies under
-  `ctadl-ascent/zed-portcullis/languages/portcullis/` (`highlights.scm`, `outline.scm`,
-  `indents.scm`, `textobjects.scm`).
-- `ctadl-ascent/tree-sitter-portcullis/README.md`: a model file with the five examples of
-  `intent.md` added to the files the manual check parses, under
-  `ctadl-ascent/tests/tnt/` or beside the grammar.
+- `ctadl-ascent/tree-sitter-portcullis/src/`: regenerated. `tree-sitter` is not in the dev
+  shell; get it with `nix shell nixpkgs#tree-sitter`.
+- `ctadl-ascent/tree-sitter-portcullis/queries/highlights.scm`.
+- `ctadl-ascent/zed-portcullis/`: deleted, whole.
+- `ctadl-ascent/tree-sitter-portcullis/README.md:6-7`: no longer names the Zed extension. A
+  model file with the five examples of `intent.md` is added to the files its manual check
+  parses, beside the grammar.
+- Not touched: `frontends/ctadl-flowy/zed-flowy/`, the Flowy language's extension.
 
 **Tests.** No automated test exists. The gate is the manual check.
 
 **Gate.** In `ctadl-ascent/tree-sitter-portcullis`, under `nix shell nixpkgs#tree-sitter`:
 `tree-sitter generate`, then `tree-sitter parse -q --stat` over
 `../src/models/defaults/*.ctadl`, `../tests/tnt/*.models.ctadl` and the new example file,
-with no `(ERROR` in the output. Then the gate.
+with no `(ERROR` in the output. Then the gate. `grep -rn 'zed-portcullis' .` outside
+`target` finds nothing but `spec.md` and this plan.
 
 ## Phase 5: one output (R22, R23, R27, D8)
 
@@ -652,7 +645,8 @@ shows no citation of this spec or plan.
 | `ctadl-ir/src/graph/mod.rs`, `tests.rs` | stop condition | 2 |
 | `ctadl-query-diff/src/parse.rs`, `driver.rs`, `report.rs`, `lib.rs`, `tests.rs` | query row | 3 |
 | `ctadl-ascent/src/main.rs` | `diff-query` help; `--sarif-profile` goes; template | 3, 5, 14 |
-| `ctadl-ascent/tree-sitter-portcullis/`, `ctadl-ascent/zed-portcullis/` | grammar, highlights | 4 |
+| `ctadl-ascent/tree-sitter-portcullis/` | grammar, highlights | 4 |
+| `ctadl-ascent/zed-portcullis/` | deleted | 4 |
 | `ctadl-ascent/src/query_engine/formatter.rs` | one output; results from paths; query property | 5, 10, 11 |
 | `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | query from files; projection or answer | 6, 10, 11 |
 | `ctadl-ascent/src/query_engine/mod.rs` | `QueryFacts.query`; `QueryResult.paths` | 6, 7, 10 |
@@ -684,7 +678,7 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
   finds nothing. `goal.md` is gone.
 - `grep -rn 'any source to any sink' docs README.md ctadl-ascent/src` finds nothing.
 - The citation grep of phase 14 is clean.
-- The Zed `rev` bump (P11) is listed as open in the pull request.
+- `ctadl-ascent/zed-portcullis/` is gone.
 
 ## Deferred
 
