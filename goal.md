@@ -76,10 +76,12 @@ the rest is for particular client options, and blocks only those options.
 **To change the default.** Today the engine does more than the contract asks.
 Doing less needs:
 
-2. **A label-pair `diff-query` mode** comparing `Wit(R_A) = Wit(R_B)` (see
-   *What changes around the query*). It is how a change to the search is
-   checked against the contract, since every other comparison flags paths the
-   contract leaves free.
+2. **A label-pair `diff-query` mode.** Done: `ctadl diff-query A B
+   --label-pairs-only` compares `Wit(R_A) = Wit(R_B)` (see *What changes
+   around the query*). It is how a change to the search is checked against
+   the contract, since every other comparison flags paths the contract leaves
+   free. It compares `C0002` and `C0007` in full, so until open question 2 is
+   answered it reports a search that stops early as `DIFFERENT` there.
 3. **An early exit per label pair.** The search stops for a pair once it has
    a witness. That needs the search to group sinks by label, and an answer to
    open question 2, since `C0002` and `C0007` read everything the search
@@ -139,14 +141,17 @@ Notes:
 
 ## What changes around the query
 
-- **`diff-query`.** A flag should compare `Wit(R_A) = Wit(R_B)`
-  (`docs/query.md`), so that a check of the contract compares nothing the
-  contract leaves free. The default stays the full comparison: it compares
-  everything, and a flag only makes the check looser, as `--endpoints-only`
-  does for witness-path changes. The label-pair mode is proved with Verus as a
-  separate function next to `canon_runs` (`sarif-canon/src/canon.rs:351`),
-  comparing sets rather than multisets. `Props` already has the sink-label
-  field (`sarif-canon/src/types.rs:74`).
+- **`diff-query`.** Done: `--label-pairs-only` compares the `C0001` path
+  results as `Wit(R_A) = Wit(R_B)` (`docs/query.md`) and everything else in
+  full, so a check of the contract compares nothing the contract leaves free.
+  The default stays the full comparison: it compares everything, and a flag
+  only makes the check looser. The label pairs are computed and compared by
+  `label_pairs` (`sarif-canon/src/label_pairs.rs`) and
+  `theorem_label_pairs_diff` (`sarif-canon/src/theorems.rs`), proved with
+  Verus next to `canon_runs`, which did not change. A file with a path result
+  lacking `taintLabels` or `sinkLabels` is refused (`docs/debugging.md`,
+  *Comparing two query outputs*). Left for later: the label-pair mode is to
+  replace `--endpoints-only`.
 - **Record the guarantee in the run.** Write the criterion and any split keys
   into the SARIF so a diff can refuse, or drop to the weaker level, when two
   files were made under different guarantees. Nothing records this today.
