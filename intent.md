@@ -111,7 +111,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
 - SARIF profiles are removed. `ctadl query` writes one output, today's `human`
   profile, and `--sarif-profile` goes from `ctadl query` and `ctadl go`.
 - `C0002` and `C0007` read everything a full search reaches, so nothing writes
-  them any more. Every run can then stop a search early.
+  them any more, and every run can stop a search early. They are removed as
+  rules, with `C0005` and `C0006`, which nothing ever wrote. The rules are
+  `C0001`, `C0003` and `C0004`.
 - `ctadl diff-query` compares the query two files answered, in every mode, so
   files that answered different queries differ. `--label-pairs-only`
   (`docs/query.md:78-82`) is otherwise unchanged; it checks the contract only

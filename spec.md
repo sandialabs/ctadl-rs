@@ -50,7 +50,7 @@ say (R30). It does not sequence the work.
 | **Path** | A valid taint path of the index: it starts at a source, with that source's saturating flag, and ends at a sink vertex. |
 | **Answer** | The set of paths reported for the run's query. |
 | **Locatable** | A path is locatable when at least one step of its code flow resolves to a SARIF location. |
-| **Reach projection** | What `C0002` and `C0007` report: everything any matched source reaches. |
+| **Reach projection** | Everything any matched source reaches, per kind: one search per kind that never stops early. `C0002` and `C0007` reported it. After this work only tests compute it. |
 
 ## Requirements
 
@@ -93,8 +93,7 @@ say (R30). It does not sequence the work.
   its query. Nothing else adds a path result.
 - R11. **Absence is exact about the index.** Where R9 gives no path, the index has none.
   No form is cut short by a limit on paths or on search effort.
-  The known exceptions are the ones `docs/query.md` lists as deviations after this work
-  (R27).
+  `docs/query.md` lists no deviation from this after this work (R29).
 - R12. **Choice of path.** Which path answers a query is not promised. For a fixed build,
   index, models and options the SARIF is the same every time.
 - R13. **One query per run.** A run answers one query. A second `query` statement among
@@ -151,9 +150,10 @@ say (R30). It does not sequence the work.
   it. A found path is never turned into "no flow", and the search does not look for another
   path because the first has no location.
 - R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
-  `C0002` and `C0007` report the reach projection, which a run that answers a query does
-  not compute. No run writes them, and every run marks them disabled as it marks `C0005`
-  and `C0006`.
+  `C0002` and `C0007` reported the reach projection, which no run computes any more.
+  `C0002`, `C0005`, `C0006` and `C0007` are removed: no result, no rule descriptor. The
+  run's rules are `C0001`, `C0003` and `C0004`, none is ever disabled, and the run writes
+  no `ruleConfigurationOverrides`.
 
 ### Around the query
 
@@ -179,7 +179,8 @@ say (R30). It does not sequence the work.
   - The deviation "a path dropped for want of a location" is removed; the document states
     R26 in its place, including that a path may be reported without a code flow.
   - The deviation "the `machine` profile reports no paths" is removed with the profile
-    (R23), and the contract is no longer stated "for the profiles that report paths".
+    (R23), and the contract is no longer stated "for the profiles that report paths". No
+    deviation is left to list.
   - Its `path:line` citations point at the code as built.
 - R30. **Other documents.**
   - `docs/portcullis.md` documents `query`, the default, one query per run, the cover (a
@@ -187,12 +188,13 @@ say (R30). It does not sequence the work.
     keeping the query in a file of its own, and says why: the re-index warning. It no longer says that a
     flow from any source to any sink is reported (`docs/portcullis.md:45`, `:392`, `:845`).
   - `docs/spec.md` §4.3 (`docs/spec.md:207`), §4.5, F12 and §5 say what is true after this
-    work.
+    work, including which rules exist (R27) and that there is one output (R23).
   - `docs/debugging.md` (witness choice, *Comparing two query outputs*),
     `docs/deprecated-json-model-generators.md:1048`, `README.md`, `nightly/README.md` and
     the `ctadl init-model` template (`ctadl-ascent/src/main.rs:985`) make no claim this
-    work makes false, and no document names a SARIF profile or `--sarif-profile`. The template shows a `query`
-    statement in a comment, saying what runs when none is written and that a query belongs
+    work makes false, and no document names a SARIF profile, `--sarif-profile` or a removed
+    rule except to say that a file written before this work may hold them. The template
+    shows a `query` statement in a comment, saying what runs when none is written and that a query belongs
     in a file of its own; a live one would collide with a separate query file (R13).
   - `goal.md` is removed.
 - R31. **Editor grammar.** The tree-sitter grammar
@@ -208,7 +210,8 @@ say (R30). It does not sequence the work.
   selection, tests check R8, R9 and R10 against an independent account of which sources
   reach which sinks. Tests cover the default, and each load-time error of R3 to R5 and R13.
 - R34. **Reference parity is unchanged.** `tests/integration/reference_parity.rs` compares
-  the same observable, per-sink reachability, and passes without a change to its corpus.
+  the same observable, per-sink reachability read from the reach projection, and passes
+  without a change to its corpus.
 - R35. **No requirement numbers in the product.** Code, messages, help text and the
   documents of `docs/` do not cite this spec's numbers.
 
@@ -218,16 +221,18 @@ say (R30). It does not sequence the work.
 
 Satisfies R1 to R7 and R20.
 
-- A query is its own statement, not a head. The grammar's `program` becomes a list of
-  statements, each a rule (`parse.rs:169-172`) or a query. `query` is tried first, as the
-  word `query` followed by `(`, so it cannot be mistaken for an identifier that starts
-  with it. It is not added to `out_rel` (`parse.rs:184-190`): its argument is not a
-  `head_arg`.
-- The side grammar is `(("each" / "any") !name_char)? lname ("(" constraints ")")?`. The
-  relation is parsed as any lowercase name and checked afterwards, which is the room the
-  intent asks for. Constraints reuse the body's `attr_op` and `rhs` rules.
-- To give R5's errors instead of a bare syntax error, the grammar accepts a wider shape
-  (an optional anchor, further heads, a body) and the builder rejects it with a message.
+- A query is its own statement in the AST, not a head. `query` is matched as the word
+  `query` followed by `(`, so it cannot be mistaken for an identifier that starts with it.
+  It is not added to `out_rel` (`parse.rs:184-190`): its argument is not a `head_arg`.
+- The side grammar is `(("each" / "any") !name_char _ &lname)? lname ("(" constraints ")")?`.
+  The lookahead keeps `each` or `any` written alone from being taken as a quantifier with
+  no relation, so R3's error names the side. The relation is parsed as any lowercase name
+  and checked afterwards, which is the room the intent asks for. Constraints reuse the
+  body's `rel_arg`, `attr_op` and `rhs` rules (`parse.rs:280-297`).
+- To give R5's errors instead of a bare syntax error, the grammar accepts a wider shape and
+  the builder rejects it with a message: a query-shaped head anywhere in a statement's head
+  list (`parse.rs:169-181`), an optional anchor, a body, and any attribute or term the
+  body's rules accept.
 - AST, beside `Program.rules` (`ctadl-ascent/src/models/portcullis/ast.rs:41-45`):
 
   ```rust
@@ -322,10 +327,13 @@ Satisfies R10 and R27.
 - `taint_edge` becomes the union of the edges of `paths`. It remains what
   `--dump-taint-graph` draws.
 - The reach projection is today's per-kind exploration without its path reporting
-  (`search.rs:692-744`). It produces `tainted_insn` and `absorbing_functions`, and the
-  rows the Flowy checks and `engine_observable` read
-  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` never computes it. It stays in the engine for the tests that call it
-  directly: reference parity, the contract tests and `absorbing_functions.rs`.
+  (`search.rs:692-744`). It produces the `taint` rows `engine_observable` reads
+  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` never computes it. It stays in the
+  engine for the tests that call it: reference parity and the contract tests.
+- `tainted_insn` and `absorbing_functions` are removed from `QueryResult`, with the code
+  that derives them (`search.rs:796-816`), `QueryFacts.external_function`, which only that
+  code reads (`search.rs:798`), and `tests/integration/absorbing_functions.rs`. They fed
+  `C0002` and `C0007` only.
 - `cli::query` always answers the query.
 - `taint` stays. From the reach projection it is today's rows. From a run that answers a
   query it is one seed row per matched endpoint, plus at most one forward-tagged and one
@@ -362,8 +370,9 @@ Satisfies R10, R17, R24 to R27.
   projection does not run. A result with no code flow has no `taintVertices`.
 - `SarifProfile` (`formatter.rs:68-75`) and every branch on it go, with the code that
   writes `C0002` (`formatter.rs:3071-3153`) and `C0007` (`formatter.rs:3551-3625`),
-  `PathOutcome::Disabled` and `CTADL0101`. `disabled_rules` (`formatter.rs:1044-1061`)
-  always names `C0002`, `C0005`, `C0006` and `C0007`, and never `C0001`.
+  `PathOutcome::Disabled` and `CTADL0101`. The descriptors of `C0002`, `C0005`, `C0006`
+  and `C0007` leave the rules array (`formatter.rs:1954-2065`), and `disabled_rules`
+  (`formatter.rs:1044-1061`) goes with the overrides it fed (`formatter.rs:856-868`).
 - Run properties gain `query`: `{ "text", "name", "results" }`, with `name` present only
   when the query has one. The run has no property bag today; the one that holds
   `parquet_dir` is the log's (`formatter.rs:2091-2100`). The run gets its own,
@@ -382,6 +391,8 @@ Satisfies R28.
   status (`ctadl-query-diff/src/parse.rs:147-157`), in every mode. `results` is left out
   of the row: the results themselves are compared. A file with no `query` property, written
   before this work, has no such row, and differs from a file that has one.
+- No reader is removed: `diff-query` still reads the properties and rules a file written
+  before this work may hold.
 - `--label-pairs-only` keeps its definition. Its documentation says it is a check of the
   contract only between runs of one `any -> any` query that selects a single pair of
   kinds; under other queries two correct outputs may differ in it.
