@@ -1,7 +1,8 @@
 # Explicit queries in Portcullis: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec into phases. R* and D*
-numbers are the spec's, and the spec wins where the two disagree, with no correction open. Each phase builds, passes the gate named in it, and is one commit.
+numbers are the spec's, and the spec wins where the two disagree. No correction to the spec
+is open. Each phase builds, passes the gate named in it, and is one commit.
 
 Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or phase numbers
 (R35).
@@ -380,7 +381,7 @@ call for it (see Deferred).
 
 ## Phase 8: integration tests state their query (R32, D8)
 
-Depends on: 6.
+Depends on: 5, 6. Phase 5 changed the signature of `common::query` and its callers.
 
 **What.** Every integration test that counts path results, or asserts which sources or sinks
 have one, passes a query. The engine ignores it until phase 10, so every test passes
@@ -410,7 +411,7 @@ unchanged.
 
 ## Phase 9: CIL and nightly models state their query (R32, D8)
 
-Depends on: 6.
+Depends on: 5, 6. Phase 5 edited the same nightly configs.
 
 **What.** Every nightly case states `each source -> each sink` (D8). The regression suite passes unchanged, since the engine ignores the query
 until phase 10. This covers the DEX, JVM and JNI cases too.
