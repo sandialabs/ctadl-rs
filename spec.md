@@ -130,24 +130,27 @@ say (R31). It does not sequence the work.
 ### The SARIF
 
 - R24. **Credit.** Every `C0001` path result names the queries it is credited to. Its
-  `ruleId` stays `C0001.tainted-path`. (C3)
+  `ruleId` stays `C0001.tainted-path`. (C2)
 - R25. **The run records its queries.** The run lists each query answered: its name, its
   text in a canonical form, and the number of path results credited to it. The default
-  query is listed like a written one. (C4)
+  query is listed like a written one. (C3)
 - R26. **A vacuous query is visible.** A query whose side selects no matched endpoint
   raises a notification that names the query and the side. The run-wide `open` and
   `notApplicable` results, `CTADL0100` and the exit status keep their present rules, read
   over all matched endpoints and all path results.
 - R27. **No flow turned into "no flow" by formatting.** A path in an answer is reported
-  even when no location resolves for it. (C2)
+  even when no location resolves for it. (C1)
 - R28. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
-  `C0002` and `C0007` report the reach projection, and do not depend on the queries. (C1)
+  `C0002` and `C0007` report the reach projection, and do not depend on the queries. No
+  profile that reports paths writes them: `debug` no longer writes `C0002` and `agent` no
+  longer writes `C0007`. `machine` writes `C0002` as today. `C0007` is then written by no
+  profile, and the run marks it disabled as it marks `C0005` and `C0006`.
 
 ### Around the query
 
 - R29. **`diff-query`.** The full comparison reads the query credit of a path result and
   the run's query list, so two files that differ only there are `DIFFERENT`.
-  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C6)
+  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C5)
 - R30. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
   only as the account of one `any -> any` query per pair of kinds. Its sections on what the
@@ -227,7 +230,7 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries through the path it uses for rules.
   A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C7)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C6)
 
 ### D3. Resolving a query
 
@@ -290,8 +293,9 @@ Satisfies R10, R13, R28.
 - The reach projection is today's per-kind exploration without its path reporting
   (`search.rs:692-744`). It produces `tainted_insn` and `absorbing_functions`, and the
   rows the Flowy checks and `engine_observable` read
-  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` computes it only when the profile
-  writes `C0002` or `C0007`; tests call it directly. (C1)
+  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` computes it only in the `machine`
+  profile, the one profile that writes `C0002`; tests call it directly. A profile either
+  answers queries or computes the reach projection, never both.
 - Queries are answered only when the profile reports paths (`formatter.rs:1034-1039`).
 
 ### D6. The formatter
@@ -307,14 +311,16 @@ Satisfies R10, R17, R24 to R28.
 - When no step resolves, the result is still written: no `codeFlows`, and for `locations`
   the logical location of the sink's function. `CTADL0103` counts these and its text says
   the paths were reported without a code flow. `PathStats.reported` counts them, so the
-  `open` result can no longer contradict a found path. (C2)
+  `open` result can no longer contradict a found path. (C1)
 - Result properties: `queries`, the sorted names of the credited queries, beside
   `taintLabels`, `sinkLabels`, `sourceFunctions` and `sinkFunctions`. `taintVertices` on a
   `C0001` result lists the vertices of the path at the primary location, since the reach
-  projection may not have run. (C1)
+  projection does not run in a profile that reports paths.
+- `disabled_rules` (`formatter.rs:1044-1061`) follows R28, so the run's
+  `ruleConfigurationOverrides` say which rules a profile does not evaluate.
 - Run properties gain `queries`: an array of `{ "name", "text", "results" }` in list
   order. A query's name is its `name` attribute, or its canonical text when it has none.
-  (C4)
+  (C3)
 - A new notification, level `warning`, per query side that selects nothing, with the
   query's name and the side as properties, and a descriptor beside the others.
 
@@ -350,32 +356,25 @@ Satisfies R33 to R35.
 
 ## Concerns
 
-- C1. **`C0002`, `C0007` and `taintVertices`.** They read everything the
-  search reaches, so they cannot come from a search that stops at one path. Options: (a)
-  they stay the reach of every matched source, independent of the queries, computed only
-  in the profiles that write them (`machine`, `debug`, `agent`), so only `human` gets the
-  early exit; (b) they follow the queries' selected sources; (c) they are dropped from the
-  profiles that report paths. The spec assumes (a), and that `taintVertices` on a path
-  result narrows to the path's own vertices at its primary location.
-- C2. **A path with no location.** Options: (a) report the result with
+- C1. **A path with no location.** Options: (a) report the result with
   no code flow and a logical location; (b) have the search pick another path, which needs
   source info in the search and may find none; (c) keep dropping, which breaks R11. The
   spec assumes (a). SARIF allows it; `diff-query` and SARIF viewers must accept a path
   result with no `codeFlows`.
-- C3. **How the query name reaches SARIF.** Options: (a) a `queries`
+- C2. **How the query name reaches SARIF.** Options: (a) a `queries`
   property on the result; (b) a sub-rule id such as `C0001.tainted-path/injection`. A
   result has one `ruleId`, so (b) cannot credit one path to two queries, and it breaks
   every consumer that matches the rule id exactly, `diff-query` included. The spec assumes
   (a).
-- C4. **A query with no name, and a name used twice.** Options for the
+- C3. **A query with no name, and a name used twice.** Options for the
   unnamed: (a) its canonical text, e.g. `source -> sink`; (b) its file and line; (c) a
   counter. (a) is stable when files are reordered and the same in two runs with the same
   queries. For two queries with one name: (d) allow it, and the name stands for both; (e)
   a load-time error unless the two are the same query. The spec assumes (a) and (d).
-- C5. **Built-in queries.** The defaults declare no source or sink and
+- C4. **Built-in queries.** The defaults declare no source or sink and
   `ctadl query` loads no defaults, so a run with only the defaults has no endpoints and a
   built-in query would report nothing. The spec assumes the built-in models ship no query.
-- C6. **What `diff-query` compares.** Under an arbitrary
+- C5. **What `diff-query` compares.** Under an arbitrary
   query, two correct outputs can witness different label pairs, so `--label-pairs-only` is
   no longer a general check of the contract. Options: (a) read `queries` in the full
   comparison and leave the two loose modes as they are; (b) also add a mode that compares,
@@ -383,7 +382,7 @@ Satisfies R33 to R35.
   or pairs that have one), which needs a comparable identity for a source and a sink in
   the SARIF and new Verus proofs; (c) change nothing, so `queries` is not compared. The
   spec assumes (a), and leaves (b) for later; R34 checks the contract in tests instead.
-- C7. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C6. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)

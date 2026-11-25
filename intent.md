@@ -100,6 +100,10 @@ Write `S` and `T` for the sources and sinks the two sides select.
 - The default output shrinks to one path. Tests that count results state the
   query they mean. A test that wants a result per sink writes
   `source -> each sink`; it no longer needs a kind per sink.
+- `C0002` and `C0007` read everything a full search reaches, so no profile
+  that reports paths writes them. `debug` loses `C0002` and `agent` loses
+  `C0007`; `machine` keeps `C0002`. Every profile that reports paths can then
+  stop a search early.
 - `ctadl diff-query --label-pairs-only` compares label pairs
   (`docs/query.md:78-82`). What it compares under explicit queries is for the
   spec.
@@ -124,6 +128,3 @@ Write `S` and `T` for the sources and sinks the two sides select.
 4. **The built-in models.** Whether they ship queries of their own
    (`docs/portcullis.md:69`), so that a run with only the defaults reports
    more than one path.
-5. **`C0002`, `C0007` and the endpoint results.** They read everything the
-   search reaches (goal.md, open question 2). What they report when a query
-   stops at one path.
