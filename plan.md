@@ -11,10 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P9. **The template's query.** R30 says the `init-model` template shows a `query`. A live one
-  contradicts the advice to keep the query in its own file and collides with any other query
-  file (R13). Assumed: the template shows it commented out, with one line saying what runs
-  without it.
 - P10. **`CTADL0103`.** Its id is `CTADL0103.path-dropped-no-location`
   (`formatter.rs:204`) and its property is `droppedPaths`. Assumed: the id stays, so
   consumers keep matching; the text changes as D6 says; the property becomes
@@ -643,7 +639,9 @@ Depends on: 13.
   example outputs, the sentence "Not compared: run metadata" (`:292`), `taintVertices`
   (`:252-256`).
 - `docs/deprecated-json-model-generators.md:1048`, `README.md`.
-- `ctadl-ascent/src/main.rs:985-1008`: the template, as P9; fix the sentence at `:994`.
+- `ctadl-ascent/src/main.rs:985-1008`: the template shows a `query` in a comment: what runs
+  when none is written, and that a query belongs in a file of its own (R30). Fix the
+  sentence at `:994`.
 - `goal.md`: removed.
 
 **Tests.**
