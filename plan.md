@@ -21,13 +21,6 @@ Each is what this plan assumes until it is settled with the user.
   (`ctadl-ascent/zed-portcullis/extension.toml:14`). Assumed: the phase regenerates the
   checked-in parser with `nix shell nixpkgs#tree-sitter`, its gate is the README's manual
   parse of every model file, and the `rev` bump is left for after the branch is pushed.
-- P12. **Nightly and CIL query.** D8 leaves the query of the nightly cases open. Every case
-  has one source kind and one sink kind and asserts over lines of several sinks. Assumed:
-  `source -> each sink` everywhere: one line appended to each case's model (and to the shared
-  `nightly/tests/c/query.ctadl`), and the CIL generator writes it. A CIL
-  `<name>-query.ctadl` must then hold no query; none exists today. A case whose expected
-  lines are not all on a code flow under that query gets `each source -> each sink` (D8).
-
 ## Order
 
 | Wave | Phases | Why |
@@ -431,11 +424,13 @@ unchanged.
 
 Depends on: 6.
 
-**What.** See P12. The regression suite passes unchanged, since the engine ignores the query
+**What.** Every nightly case states `each source -> each sink` (D8). The regression suite passes unchanged, since the engine ignores the query
 until phase 10. This covers the DEX, JVM and JNI cases too.
 
 **Files.**
-- `xtask/src/cil/cases.rs:64-82`: `query_model` ends with `query(source -> each sink);`.
+- `xtask/src/cil/cases.rs:64-82`: `query_model` ends with
+  `query(each source -> each sink);`. A CIL `<name>-query.ctadl` must then hold no query;
+  none exists today.
 - `xtask/src/regression.rs:970-1017`: unchanged; it already passes the generated file.
 - `nightly/tests/**/*.ctadl` that hold a `source` or `sink` head, and
   `nightly/tests/android-icc/models/`: one appended line each. Not the `.bridge.ctadl`
@@ -497,8 +492,8 @@ says so in a comment.
   `reach_projection`. `query_check` (`:184`) goes with its caller.
 
 Memory and time, measured against phase 0 on the same index, under a memory guard, output
-captured outside the repo: a run under `source -> each sink` must not exceed the phase 0
-run in time or peak footprint, since it does one search instead of one per kind plus
+captured outside the repo, on an index with one source kind: a run under
+`source -> each sink` must not exceed the phase 0 run in time or peak footprint, since it does one search instead of one per kind plus
 a pairing pass, and loads fewer spans. A run under `each source -> each sink`, the
 temporary default, is measured too, with `|S|`, `|T|`, the number of paths, the number of searches that found no sink and
 the states they expanded. These numbers go to the user, who decides whether the deferred
@@ -527,10 +522,10 @@ dead-state phase is added before phase 13.
 - Regression: against phase 0, every sink function and source function that had a path
   result under the stated form still has one; counts may differ and are reported with the
   reason.
-- Nightly: a case that fails under `source -> each sink` because an expected line is on no
-  reported path gets `each source -> each sink` in its model. If the line is still on no
-  path, it is removed from the case's `expected_lines` and listed in the commit message, by
-  case (D8).
+- Nightly: every case runs under `each source -> each sink`. An expected line that is on
+  no reported path is removed from the case's `expected_lines` and listed in the commit
+  message, by case (D8). A case that fails because a flow visits an `unexpected_line` is
+  not edited: stop and report it.
 
 **Gate.** The gate; `cargo xtask regression --frontend lua,c`; in the Nix dev shell,
 `cargo xtask regression` for every front end. The measurements above, captured outside the
