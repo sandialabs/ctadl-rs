@@ -1023,7 +1023,11 @@ fn diff_query(args: &DiffQueryArgs) -> i32 {
 
     let opts = ctadl_query_diff::Options {
         limit: args.limit,
-        endpoints_only: args.endpoints_only,
+        mode: if args.endpoints_only {
+            ctadl_query_diff::Mode::EndpointsOnly
+        } else {
+            ctadl_query_diff::Mode::Full
+        },
     };
     let report = match ctadl_query_diff::diff_query(&args.a, &args.b, &opts) {
         Ok(report) => report,

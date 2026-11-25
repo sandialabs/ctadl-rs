@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
 use ctadl_ascent::query_engine::formatter::SarifProfile;
-use ctadl_query_diff::{ENDPOINTS_RULE, Options, Report, diff_query};
+use ctadl_query_diff::{ENDPOINTS_RULE, Mode, Options, Report, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -342,7 +342,11 @@ fn renumber_steps(steps: &mut [Value]) {
 fn diff(a: &Path, b: &Path, endpoints_only: bool) -> Report {
     let opts = Options {
         limit: usize::MAX,
-        endpoints_only,
+        mode: if endpoints_only {
+            Mode::EndpointsOnly
+        } else {
+            Mode::Full
+        },
     };
     diff_query(a, b, &opts).unwrap_or_else(|e| panic!("{e}"))
 }
