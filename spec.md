@@ -101,7 +101,8 @@ say (R30). It does not sequence the work.
   the loaded model files, in the same file or another, is a load-time error that names
   both, whether or not the two are the same.
 - R14. **The default.** When no loaded model file holds a `query`, the run behaves exactly
-  as if `query(source -> sink);` had been written.
+  as if `query(source -> sink);` had been written. The built-in model files hold no
+  query.
 - R15. **What a bare side covers.** `source` and `sink` cover every matched endpoint of the
   run, whichever file declared it, including the endpoints a Flowy import brings. A file
   that holds only a query is a valid model file.
@@ -153,7 +154,7 @@ say (R30). It does not sequence the work.
 
 - R28. **`diff-query`.** Every comparison reads the run's recorded query, so two files that
   answered different queries are `DIFFERENT`. `--label-pairs-only` and `--endpoints-only`
-  otherwise compare what they compare today. (C2)
+  otherwise compare what they compare today. (C1)
 - R29. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
   only as the account of one `any -> any` run per pair of kinds. Its sections on what the
@@ -233,7 +234,7 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries, and R13's error, through the path
   it uses for rules. A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C3)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C2)
 
 ### D3. Resolving a query
 
@@ -377,10 +378,7 @@ Satisfies R32 to R34.
 
 ## Concerns
 
-- C1. **Built-in queries.** The defaults declare no source or sink and
-  `ctadl query` loads no defaults, so a run with only the defaults has no endpoints and a
-  built-in query would report nothing. The spec assumes the built-in models ship no query.
-- C2. **What `diff-query` compares.** Under an arbitrary query, two correct outputs can
+- C1. **What `diff-query` compares.** Under an arbitrary query, two correct outputs can
   witness different label pairs, so `--label-pairs-only` is no longer a general check of
   the contract. Options: (a) compare the run's recorded query in every mode and leave the
   two loose modes otherwise as they are; (b) also add a mode that compares only what the
@@ -389,7 +387,7 @@ Satisfies R32 to R34.
   new Verus proofs; (c) change nothing, so two files that answered different queries can
   compare equal. The spec assumes (a), and leaves (b) for later; the contract is checked
   in tests instead.
-- C3. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C2. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)

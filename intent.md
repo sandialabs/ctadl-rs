@@ -71,7 +71,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
 ## Rules around it
 
 - **The default is a single path.** When no loaded model file has a `query`,
-  `query(source -> sink);` runs. A written query replaces it.
+  `query(source -> sink);` runs. A written query replaces it. The built-in
+  models ship no query: they declare no source or sink, and `ctadl query`
+  does not load them.
 - **One query per run.** A run answers one query. A second `query` among the
   loaded model files is a load-time error.
 - **Phase.** `ctadl query` reads `query` statements. `ctadl index` treats them
@@ -117,9 +119,3 @@ Write `S` and `T` for the sources and sinks the two sides select.
   The grammar leaves room for another relation name in the same place.
 - Kinds that change which paths are valid, such as a sanitizer for one kind.
 - Removing `kind`, `taintLabels` or `sinkLabels`.
-
-## Open
-
-1. **The built-in models.** Whether they ship a query of their own
-   (`docs/portcullis.md:69`), so that a run with only the defaults reports
-   more than one path.
