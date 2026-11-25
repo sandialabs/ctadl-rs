@@ -56,6 +56,9 @@ impl fmt::Display for Error {
                 f.write_str("a thread flow's `executionOrder` values do not increase")
             }
             ErrorKind::Canon(CanonError::EmptyFlow) => f.write_str("a thread flow has no steps"),
+            ErrorKind::Canon(CanonError::NoLabels) => {
+                f.write_str("a path result has no `taintLabels` or no `sinkLabels`")
+            }
         }
     }
 }

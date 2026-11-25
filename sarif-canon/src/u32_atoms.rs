@@ -1,5 +1,5 @@
-//! `canon_runs` and `cmp_result` with `u32` atoms under `u32`'s usual order, for unverified
-//! callers, which cannot supply the ghost atom order the generic forms take.
+//! `canon_runs`, `cmp_result` and `label_pairs` with `u32` atoms under `u32`'s usual order, for
+//! unverified callers, which cannot supply the ghost atom order the generic forms take.
 //!
 //! `canon_runs_u32`'s output is sorted by exactly the order `cmp_result_u32` computes, so a
 //! caller that hands both to `multiset_diff` meets its precondition.
@@ -16,9 +16,12 @@ use order_laws::{computes, total_order};
 use crate::canon::canon_runs;
 #[cfg(verus_keep_ghost)]
 use crate::canon::{result_view, spec_canon_runs};
+use crate::label_pairs::LabelRow;
+#[cfg(verus_keep_ghost)]
+use crate::label_pairs::{spec_lacks_labels, spec_wit, strictly_sorted};
 use crate::order::cmp_result;
 #[cfg(verus_keep_ghost)]
-use crate::order::{equal_means_eq, lemma_ord_result_exec, ord_result_exec};
+use crate::order::{equal_means_eq, lemma_ord_result_exec, ord_pair, ord_result_exec};
 #[cfg(verus_keep_ghost)]
 use crate::prims::lift_vec;
 use crate::types::{CanonResult, Error, RawRun};
@@ -105,6 +108,37 @@ pub fn cmp_result_u32(x: &CanonResult<u32>, y: &CanonResult<u32>) -> (o: Orderin
         assert(computes(cmp, ord_u32()));
     }
     cmp_result(x, y, &cmp, Ghost(ord_u32()))
+}
+
+/// The label pairs the path rows of `rows` witness, each once, sorted by `cmp_pair_u32`; or
+/// `NoLabels` if some path row lacks either list.
+#[verifier::external_body]
+pub fn label_pairs_u32(rows: &[LabelRow<u32>], rule: u32, fail: u32) -> (r: Result<
+    Vec<(u32, u32)>,
+    Error,
+>)
+    ensures
+        r is Err <==> spec_lacks_labels(rule, fail, rows@.map_values(|x: LabelRow<u32>| x@)),
+        r is Err ==> r->Err_0 == Error::NoLabels,
+        r is Ok ==> strictly_sorted(ord_pair(ord_u32(), ord_u32()), r->Ok_0@),
+        r is Ok ==> r->Ok_0@.to_iset() == spec_wit(
+            rule,
+            fail,
+            rows@.map_values(|x: LabelRow<u32>| x@),
+        ),
+{
+    let _ = (rows, rule, fail);
+    unimplemented!()
+}
+
+/// The order `label_pairs_u32` sorts by.
+#[verifier::external_body]
+pub fn cmp_pair_u32(x: &(u32, u32), y: &(u32, u32)) -> (o: Ordering)
+    ensures
+        o == ord_pair(ord_u32(), ord_u32())(*x, *y),
+{
+    let _ = (x, y);
+    unimplemented!()
 }
 
 } // verus!

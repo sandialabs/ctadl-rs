@@ -10,7 +10,9 @@ use std::cmp::Ordering;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use crate::order::{by_view, equal_means_eq};
+use crate::label_pairs::strictly_sorted;
+#[cfg(verus_keep_ghost)]
+use crate::order::{by_view, equal_means_eq, strict};
 use crate::sort::sort_by;
 #[cfg(verus_keep_ghost)]
 use crate::sort::{lemma_le_total, lemma_sorted_unique};
@@ -251,6 +253,26 @@ pub fn canon_bag<C, V, F: Fn(&C, &C) -> Ordering>(
         lemma_sorted_unique(ord, rv, spec_canon_bag(ord, xv));
     }
     r
+}
+
+/// Sorted `v` with each run of equal elements cut to one: strictly sorted, with the same
+/// elements.
+#[verifier::external_body]
+pub fn dedup_sorted<T: Copy, F: Fn(&T, &T) -> Ordering>(
+    v: Vec<T>,
+    cmp: &F,
+    Ghost(ord): Ghost<spec_fn(T, T) -> Ordering>,
+) -> (r: Vec<T>)
+    requires
+        strict(ord),
+        computes(*cmp, ord),
+        sorted(ord, v@),
+    ensures
+        strictly_sorted(ord, r@),
+        r@.to_set() == v@.to_set(),
+{
+    let _ = (v, cmp);
+    unimplemented!()
 }
 
 /// A thread flow's first and last steps.

@@ -1,7 +1,8 @@
-//! What the canonical form is for, end to end: `theorem_canon_invariant` and
-//! `theorem_diff_empty_iff_equal`.
+//! What the canonical form and the label pairs are for, end to end: `theorem_canon_invariant`,
+//! `theorem_diff_empty_iff_equal` and `theorem_label_pairs_diff`.
 
 use crate::canon::*;
+use crate::label_pairs::strictly_sorted;
 use crate::order::*;
 use crate::prims::*;
 use crate::sort::lemma_sorted_unique;
@@ -1161,6 +1162,9 @@ pub open spec fn views<A>(s: Seq<CanonResult<A>>) -> Seq<CanonResultV<A>> {
 /// On two sorted sequences of canonical results, such as `canon_runs` returns, `multiset_diff`
 /// reports exactly the results whose numbers of occurrences differ, with those numbers, so it
 /// reports nothing exactly when the two multisets are equal.
+// In its own solver, so the proofs before it in this module cannot push it past its resource
+// limit.
+#[verifier::spinoff_prover]
 pub proof fn theorem_diff_empty_iff_equal<'a, A>(
     oa: spec_fn(A, A) -> Ordering,
     a: &'a [CanonResult<A>],
@@ -1295,6 +1299,54 @@ proof fn lemma_count_views<A>(
         assert(views(s.take(hi)) =~= views(s.take(hi - 1)).push(s[hi - 1]@));
         assert(eqv(ord_result_exec(oa), s[hi - 1], c) <==> s[hi - 1]@ == c@);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The label-pair diff.
+
+/// On two strictly sorted sequences of label pairs, such as `label_pairs` returns,
+/// `multiset_diff` reports each pair in one and not the other once, with counts 1 and 0, and
+/// nothing else, so it reports nothing exactly when the two sets are equal.
+pub proof fn theorem_label_pairs_diff<'a, A>(
+    oa: spec_fn(A, A) -> Ordering,
+    a: &'a [(A, A)],
+    b: &'a [(A, A)],
+)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        strictly_sorted(ord_pair(oa, oa), a@),
+        strictly_sorted(ord_pair(oa, oa), b@),
+        a@.len() <= usize::MAX,
+        b@.len() <= usize::MAX,
+    ensures
+        ({
+            let d = diff_from(ord_pair(oa, oa), a, b, 0, 0);
+            &&& forall|k: int| 0 <= k < d.len() ==> {
+                ||| {
+                    &&& (#[trigger] d[k]).count_a == 1
+                    &&& d[k].count_b == 0
+                    &&& a@.contains(*d[k].row)
+                    &&& !b@.contains(*d[k].row)
+                }
+                ||| {
+                    &&& d[k].count_a == 0
+                    &&& d[k].count_b == 1
+                    &&& !a@.contains(*d[k].row)
+                    &&& b@.contains(*d[k].row)
+                }
+            }
+            &&& forall|p: (A, A)|
+                #![trigger a@.contains(p)]
+                #![trigger b@.contains(p)]
+                a@.contains(p) != b@.contains(p) ==> exists|k: int|
+                    0 <= k < d.len() && *(#[trigger] d[k]).row == p
+            &&& forall|k1: int, k2: int|
+                0 <= k1 < k2 < d.len() ==> *(#[trigger] d[k1]).row != *(#[trigger] d[k2]).row
+            &&& d.len() == 0 <==> a@.to_set() == b@.to_set()
+        }),
+{
+    admit();
 }
 
 } // verus!

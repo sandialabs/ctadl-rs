@@ -229,6 +229,9 @@ pub enum Error {
     NotIncreasing,
     /// A thread flow with no steps, which SARIF does not allow.
     EmptyFlow,
+    /// A path result with no `taintLabels` or no `sinkLabels`, which does not say which label
+    /// pairs it witnesses.
+    NoLabels,
 }
 
 // ---------------------------------------------------------------------------

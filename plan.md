@@ -162,6 +162,23 @@ crates), `cargo test -p sarif-canon -p ctadl-query-diff`,
 **Review.** The user reads the statements above against R12, R13 and D1
 before wave 2 starts.
 
+**As built.**
+- `spec_wit` returns an `ISet<(A, A)>`, not a `Set`: in the pinned vstd a
+  `Set` is finite and `Set::new` returns an `Option`. So the last `ensures` of
+  `label_pairs` and `label_pairs_u32` reads `r->Ok_0@.to_iset() ==
+  spec_wit(..)`, and the smoke checks use `iset![..]` and `ISet::empty()`.
+  `dedup_sorted` and the theorem keep `to_set()`.
+- `theorem_diff_empty_iff_equal` (`sarif-canon/src/theorems.rs`) gained
+  `#[verifier::spinoff_prover]`, statement and proof unchanged: the new
+  `ensures` of `label_pairs` pushed it past its resource limit when it shared
+  the module's solver.
+- Stub bodies are `let _ = (params..); unimplemented!()`, so clippy does not
+  flag parameters used only in specs.
+- `theorem_label_pairs_diff` is at the end of `theorems.rs`, after the
+  helpers of `theorem_diff_empty_iff_equal`.
+- `sarif_canon` verifies 249 (baseline 238); the other three crates' counts
+  are unchanged.
+
 ## Phase 2: prove the core (R12, D1)
 
 Depends on: 1.

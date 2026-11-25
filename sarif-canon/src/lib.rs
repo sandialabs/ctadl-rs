@@ -45,6 +45,7 @@ use multiset_diff::sorted;
 use order_laws::{computes, eqv, le, lt, total_order};
 
 pub mod canon;
+pub mod label_pairs;
 pub mod order;
 pub mod prims;
 pub mod sort;

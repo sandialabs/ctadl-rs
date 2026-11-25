@@ -339,7 +339,7 @@ proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
     }
 }
 
-proof fn lemma_strict_pair<U, V>(o1: spec_fn(U, U) -> Ordering, o2: spec_fn(V, V) -> Ordering)
+pub(crate) proof fn lemma_strict_pair<U, V>(o1: spec_fn(U, U) -> Ordering, o2: spec_fn(V, V) -> Ordering)
     requires
         strict(o1),
         strict(o2),
