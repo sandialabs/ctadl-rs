@@ -195,9 +195,10 @@ say (R30). It does not sequence the work.
     statement in a comment, saying what runs when none is written and that a query belongs
     in a file of its own; a live one would collide with a separate query file (R13).
   - `goal.md` is removed.
-- R31. **Editor grammars.** The tree-sitter grammar
-  (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) and the Zed extension parse and
-  highlight `query`.
+- R31. **Editor grammar.** The tree-sitter grammar
+  (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) parses and highlights `query`, and its
+  checked-in parser is regenerated. The Zed extension, `ctadl-ascent/zed-portcullis/`, is
+  deleted, and the grammar's README no longer names it.
 - R32. **Tests state their query.** Every test that depends on how many path results there
   are, or on which sinks or sources have one, runs under a written query that promises
   what it asserts. This covers the Flowy fixtures, the integration tests, the generated CIL
