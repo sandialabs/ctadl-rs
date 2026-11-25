@@ -250,6 +250,16 @@ deleted.
 with no `(ERROR` in the output. Then the gate. `grep -rn 'zed-portcullis' .` outside
 `target` finds nothing but `spec.md` and this plan.
 
+**As built.** The `query` node is a statement of `program`, beside `rule`, with `source` and
+`sink` fields of type `side` (an optional `quantifier`, a `relation` that is any name, and
+optional body arguments). It accepts only the shape that loads: unlike the peg grammar, it
+does not take a query inside a head list, with an anchor or with a body, so those are
+syntax errors in the editor rather than the builder's messages; the header of `grammar.js`
+says so. The query's attributes are body arguments (`attr`), so `name = "..."` is the generic
+attribute. The example file is `tree-sitter-portcullis/query-examples.ctadl`; besides the five
+examples it holds a rule using `query`, `each` and `any` as names. tree-sitter 0.27.1
+regenerates a few unrelated lines of `parser.c` too.
+
 ## Phase 5a: the nightly harness reads one run (D8)
 
 Depends on: nothing.

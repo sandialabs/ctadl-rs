@@ -1,0 +1,22 @@
+// The query statement in each of its forms. A parse sample for the editor
+// grammar: a run loads at most one query, so this file is not a model to use.
+
+// One path from some source to some sink. Also what runs when no query is written.
+query(source -> sink);
+
+// One path for each source that reaches a sink.
+query(each source -> sink);
+
+// One path for each sink that is reached.
+query(source -> each sink);
+
+// One path for each connected pair.
+query(each source -> each sink);
+
+// Restricted by kind, and named.
+query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
+      name = "injection");
+
+// The words of a query stay names elsewhere.
+query(any source(kind != "Test") -> any sink);
+source(F::return, kind = "each") :- fun(F, name = "query"), name_of(F, "any");

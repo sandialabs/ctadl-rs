@@ -4,6 +4,9 @@
 (out_rel) @keyword
 (port_base ["return" "arg" "param" "local"] @keyword)
 (attr_op "in" @keyword)
+(query "query" @keyword)
+(quantifier) @keyword
+(side relation: (name) @keyword)
 
 (rel_atom name: (name) @function)
 (closure) @operator
@@ -20,6 +23,7 @@
 (comment) @comment
 
 (flow_op) @operator
+(query "->" @operator)
 (attr_op ["<=" ">=" "!=" "<-" "<" ">" "="] @operator)
 ["&&" "||" "!" "=" ":-"] @operator
 ["." "," ";" "::"] @punctuation.delimiter

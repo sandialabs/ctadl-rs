@@ -11,6 +11,11 @@
  * operands. Attributes in heads (`name = literal`) and in body atoms (`name op rhs`) are both
  * `attr`; the body ones carry an `op` field.
  *
+ * A `query` statement is its own node, `query`, with a `source` and a `sink` field, each a
+ * `side`. Its constraints and its `name = "..."` are body attributes, as in peg. peg also parses
+ * a query with a body, an anchor or another head in its statement, so that the builder can
+ * reject each with a message; here those are syntax errors.
+ *
  * Names are not reserved by the grammar: `return`, `arg`, `true`, `source`, `_`, etc. are all
  * valid `lname`s (the checker, not the parser, rejects most of them), so `name` admits each
  * keyword. peg's `!name_char()` after a keyword (`returnx` is a name, never `return x`) is what
@@ -37,7 +42,9 @@ const OUT_RELS = [
 ];
 
 // Every keyword that is also an `lname` in peg.
-const NAME_KEYWORDS = [...OUT_RELS, 'return', 'arg', 'param', 'local', 'true', 'false', 'in', '_'];
+const NAME_KEYWORDS = [
+  ...OUT_RELS, 'return', 'arg', 'param', 'local', 'true', 'false', 'in', '_', 'query', 'each', 'any',
+];
 
 /** `rule ++ ","` */
 const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)));
@@ -50,12 +57,37 @@ module.exports = grammar({
   word: $ => $._word,
 
   rules: {
-    program: $ => repeat($.rule),
+    program: $ => repeat(choice($.rule, $.query)),
 
     // peg: `rule_stmt`.
     rule: $ => seq(commaSep1(field('head', $.head_atom)), optional($.body), ';'),
 
     body: $ => seq(':-', commaSep1($._or_expr)),
+
+    // -----------------------------------------------------------------------
+    // Queries
+    // -----------------------------------------------------------------------
+
+    // `query(each source(kind = "A") -> sink, name = "q");`. The relations are any name, and a
+    // side's constraints and the query's attributes any body argument; the builder checks them.
+    query: $ => seq(
+      'query',
+      '(',
+      field('source', $.side),
+      '->',
+      field('sink', $.side),
+      repeat(seq(',', $._rel_arg)),
+      ')',
+      ';',
+    ),
+
+    side: $ => seq(
+      optional(field('quantifier', $.quantifier)),
+      field('relation', $.name),
+      optional(seq('(', optional(commaSep1($._rel_arg)), ')')),
+    ),
+
+    quantifier: _ => choice('each', 'any'),
 
     // -----------------------------------------------------------------------
     // Heads
