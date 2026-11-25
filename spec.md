@@ -191,7 +191,9 @@ say (R30). It does not sequence the work.
   - `docs/debugging.md` (witness choice, *Comparing two query outputs*),
     `docs/deprecated-json-model-generators.md:1048`, `README.md`, `nightly/README.md` and
     the `ctadl init-model` template (`ctadl-ascent/src/main.rs:985`) make no claim this
-    work makes false, and no document names a SARIF profile or `--sarif-profile`. The template shows a `query` statement.
+    work makes false, and no document names a SARIF profile or `--sarif-profile`. The template shows a `query`
+    statement in a comment, saying what runs when none is written and that a query belongs
+    in a file of its own; a live one would collide with a separate query file (R13).
   - `goal.md` is removed.
 - R31. **Editor grammars.** The tree-sitter grammar
   (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) and the Zed extension parse and
