@@ -105,11 +105,23 @@ pub enum Command {
     /// content, each with how many times A and B hold it, and how many were not shown. Then the
     /// same for notifications, and for invocations.
     ///
-    /// Exits 0 when results, notifications and invocations are all the same, 1 when any differ,
-    /// and 2 on an error: an unreadable file, malformed SARIF, a step `taintVertex` or `callee`
-    /// that is not a string, a step `summarized` that is not a boolean, or a result with no
-    /// canonical form (a logical location index out of range, a thread flow with no steps, or
-    /// `executionOrder` values that do not increase).
+    /// With `--label-pairs-only`, the path results (those of `C0001.tainted-path` of kind
+    /// `fail`) are compared only as the set of label pairs they witness: each pair of a label in
+    /// a path result's `taintLabels` and one in its `sinkLabels`, pooled over the file. Nothing
+    /// else of a path result is compared, nor how many there are, and a pair witnessed twice
+    /// counts once. Every other result, the notifications and the invocations are compared as
+    /// above. The report says `flag: --label-pairs-only`, its result counts leave out the path
+    /// results, and after the results come how many label pairs each file witnesses, then at
+    /// most `--limit` pairs per side that only that file witnesses, ordered by their labels,
+    /// and how many were not shown.
+    ///
+    /// Exits 0 when results, label pairs (when compared), notifications and invocations are all
+    /// the same, 1 when any differ, and 2 on an error: an unreadable file, malformed SARIF, a
+    /// step `taintVertex` or `callee` that is not a string, a step `summarized` that is not a
+    /// boolean, a result with no canonical form (a logical location index out of range, a
+    /// thread flow with no steps, or `executionOrder` values that do not increase; with
+    /// `--label-pairs-only`, only in a result that is not a path result), or, with
+    /// `--label-pairs-only`, a path result with no `taintLabels` or no `sinkLabels`.
     /// Neither `--limit` nor `--json` changes the exit code.
     DiffQuery(DiffQueryArgs),
 
@@ -158,8 +170,8 @@ pub struct DiffQueryArgs {
     #[arg(value_name = "B")]
     pub b: PathBuf,
 
-    /// The most differing rows printed per side, for each of results, notifications and
-    /// invocations.
+    /// The most differing rows printed per side, for each of results, label pairs when
+    /// compared, notifications and invocations.
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub limit: usize,
 
@@ -173,6 +185,15 @@ pub struct DiffQueryArgs {
     /// notifications and invocations as without the flag.
     #[arg(long)]
     pub endpoints_only: bool,
+
+    /// Compare `C0001.tainted-path` results of kind `fail` only by the set of label pairs they
+    /// witness, each a label in a result's `taintLabels` with one in its `sinkLabels`,
+    /// ignoring their paths, endpoints and how many there are. Other results are compared in
+    /// full, and notifications and invocations as without the flag. Refuses a file with such a
+    /// result that lacks `taintLabels` or `sinkLabels`, since it does not say which pairs it
+    /// witnesses. Cannot be given with `--endpoints-only`.
+    #[arg(long, conflicts_with = "endpoints_only")]
+    pub label_pairs_only: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1023,7 +1044,9 @@ fn diff_query(args: &DiffQueryArgs) -> i32 {
 
     let opts = ctadl_query_diff::Options {
         limit: args.limit,
-        mode: if args.endpoints_only {
+        mode: if args.label_pairs_only {
+            ctadl_query_diff::Mode::LabelPairs
+        } else if args.endpoints_only {
             ctadl_query_diff::Mode::EndpointsOnly
         } else {
             ctadl_query_diff::Mode::Full
@@ -1594,6 +1617,25 @@ mod tests {
         };
         assert_eq!(args.limit, 20);
         assert!(!args.json && !args.endpoints_only);
+        assert!(!args.label_pairs_only);
+
+        let cli = Cli::try_parse_from(["ctadl", "diff-query", "a", "b", "--label-pairs-only"])
+            .expect("must parse");
+        let Command::DiffQuery(args) = cli.cmd else {
+            panic!("expected the diff-query subcommand");
+        };
+        assert!(args.label_pairs_only && !args.endpoints_only);
+
+        let err = Cli::try_parse_from([
+            "ctadl",
+            "diff-query",
+            "a",
+            "b",
+            "--label-pairs-only",
+            "--endpoints-only",
+        ])
+        .expect_err("the two modes conflict");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
 
         assert!(
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),

@@ -1661,6 +1661,112 @@ fn diff_query_exit_independent_of_limit_and_json() {
     }
 }
 
+/// The path results of a `diff-query` SARIF: `C0001.tainted-path` results of kind `fail` with a
+/// thread flow.
+fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    doc["runs"][0]["results"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|r| {
+            r["ruleId"] == "C0001.tainted-path"
+                && r.get("kind").is_none_or(|k| k == "fail")
+                && r.pointer("/codeFlows/0/threadFlows/0/locations").is_some()
+        })
+        .collect()
+}
+
+/// `--label-pairs-only` answers 0 when only a path differs, 1 when a label pair does, whatever
+/// `--limit` and `--json`, and 2 when a path result lacks `sinkLabels` or when given with
+/// `--endpoints-only`.
+#[test]
+fn diff_query_label_pairs_exit_codes() {
+    let (_tmp_swapped, swapped) = sarif_edited(|doc| {
+        let path = path_results_mut(doc)
+            .into_iter()
+            .find_map(|r| {
+                r.pointer_mut("/codeFlows/0/threadFlows/0/locations")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .filter(|steps| steps.len() > 1 && steps[0] != steps[steps.len() - 1])
+            })
+            .expect("the fixture has a path result with two different steps");
+        let last = path.len() - 1;
+        path.swap(0, last);
+        // Each step keeps its place in the order, so the flow stays well formed.
+        let order = path[0]["executionOrder"].take();
+        path[0]["executionOrder"] = path[last]["executionOrder"].take();
+        path[last]["executionOrder"] = order;
+    });
+    let (_tmp_relabelled, relabelled) = sarif_edited(|doc| {
+        let sinks = path_results_mut(doc)
+            .into_iter()
+            .find_map(|r| r.pointer_mut("/properties/sinkLabels"))
+            .expect("the fixture has a path result with `sinkLabels`");
+        *sinks = serde_json::json!(["no-such-sink-label"]);
+    });
+    let (_tmp_unlabelled, unlabelled) = sarif_edited(|doc| {
+        let props = path_results_mut(doc)
+            .into_iter()
+            .find_map(|r| r["properties"].as_object_mut())
+            .expect("the fixture has a path result with properties");
+        assert!(props.remove("sinkLabels").is_some(), "it has `sinkLabels`");
+    });
+    let sarif = diff_query_file().to_str().unwrap();
+    let swapped = swapped.to_str().unwrap();
+    let relabelled = relabelled.to_str().unwrap();
+    let unlabelled = unlabelled.to_str().unwrap();
+
+    // Without the flag the swapped steps are a difference, so the edit is one the mode ignores.
+    let (code, out, err) = run_diff_query([sarif, swapped]);
+    assert_eq!(code, 1, "{out}{err}");
+
+    for (b, expected, first) in [
+        (sarif, 0, "IDENTICAL"),
+        (swapped, 0, "IDENTICAL"),
+        (relabelled, 1, "DIFFERENT"),
+    ] {
+        for flags in [
+            &[][..],
+            &["--limit", "0"],
+            &["--json"],
+            &["--limit", "0", "--json"],
+        ] {
+            let args: Vec<&str> = [sarif, b, "--label-pairs-only"]
+                .into_iter()
+                .chain(flags.iter().copied())
+                .collect();
+            let (code, out, err) = run_diff_query(&args);
+            assert_eq!(code, expected, "{args:?}: {out}{err}");
+            if flags.contains(&"--json") {
+                let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(doc["result"], first, "{out}");
+                assert_eq!(doc["label_pairs_differ"] == 0, expected == 0, "{out}");
+            } else {
+                assert_eq!(out.lines().next(), Some(first), "{out}");
+                assert!(out.contains("\nlabel pairs: A "), "{out}");
+            }
+        }
+    }
+
+    for (a, b) in [(sarif, unlabelled), (unlabelled, sarif)] {
+        let (code, out, err) = run_diff_query([a, b, "--label-pairs-only"]);
+        assert_eq!(code, 2, "{out}{err}");
+        assert!(out.is_empty(), "no report is printed: {out}");
+        assert!(
+            err.contains(unlabelled) && err.contains("sinkLabels"),
+            "the error names the file and the property: {err}"
+        );
+    }
+
+    let (code, out, err) = run_diff_query([sarif, sarif, "--label-pairs-only", "--endpoints-only"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(out.is_empty(), "no report is printed: {out}");
+    assert!(
+        err.contains("--label-pairs-only") && err.contains("--endpoints-only"),
+        "the usage error names both flags: {err}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // `inspect --dump-index-graph`: rendering the index graph from a finished index.
 //
