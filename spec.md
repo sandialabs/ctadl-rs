@@ -351,7 +351,9 @@ Satisfies R10, R17, R24 to R27.
   (`formatter.rs:1859`, `formatter.rs:2684`), which the reach projection supplied.
 - A path that is not locatable is still written: no `codeFlows`, and for `locations` the
   logical location of the sink's function. `CTADL0103` counts these and its text says the paths were reported
-  without a code flow. `PathStats.reported` counts them, so the `open` result can no
+  without a code flow. Its id becomes `CTADL0103.path-without-code-flow` (it was
+  `CTADL0103.path-dropped-no-location`, `formatter.rs:204`) and its property
+  `pathsWithoutCodeFlow` (it was `droppedPaths`). `PathStats.reported` counts them, so the `open` result can no
   longer contradict a found path.
 - Result properties are those of today. `taintVertices` on a `C0001` result keeps its shape,
   a map from kind to vertices (`formatter.rs:3217-3226`). Each kind in the result's
@@ -365,8 +367,9 @@ Satisfies R10, R17, R24 to R27.
   when the query has one. The run has no property bag today; the one that holds
   `parquet_dir` is the log's (`formatter.rs:2091-2100`). The run gets its own,
   `runs[0].properties`, and the log's is unchanged.
-- A new notification, level `warning`, for each side of the query that selects nothing,
-  with the side and the query's text as properties, and a descriptor beside the others.
+- A new notification, `CTADL0013.query-side-selects-nothing`, level `warning`, for each
+  side of the query that selects nothing, with properties `side` (`source` or `sink`) and
+  `query` (the query's text), and a descriptor beside the others.
 
 ### D7. `diff-query`
 
