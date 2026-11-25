@@ -39,28 +39,27 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 **The comparison**
 
-- R1. **The mode.** `ctadl diff-query A B --label-pairs-only` compares `Wit(A)`
-  with `Wit(B)`. The files agree exactly when the two sets are equal.
-- R2. **Nothing else is compared.** Paths, endpoints, result counts, results
-  that are not path results, notifications and invocation statuses do not
-  affect the report or the exit code.
-- R3. **Sets.** A pair counts once however many results, runs or repeated
+- R1. **The mode.** `ctadl diff-query A B --label-pairs-only` compares the
+  path results of the two files as `Wit(A)` and `Wit(B)`, and everything else
+  as the full comparison does. The files agree exactly when the two sets are
+  equal and the full comparison finds no difference in the rest.
+- R2. **Path results.** Of the path results only `Wit` is compared: not their
+  paths, endpoints, locations, other properties or number.
+- R3. **The rest.** Results that are not path results, the `open` and
+  `notApplicable` `C0001.tainted-path` results among them, notifications and
+  invocation statuses are compared exactly as without the flag.
+- R4. **Sets.** A pair counts once however many results, runs or repeated
   labels witness it.
-- R4. **Empty is not an error.** A path result with an empty `taintLabels` or
-  `sinkLabels` adds no pairs. A file whose only `C0001.tainted-path` results
-  are `open` or `notApplicable` has `Wit = ∅`.
-- R5. **Refusal.** A file with a path result that lacks `sinkLabels` or
+- R5. **Empty is not an error.** A path result with an empty `taintLabels` or
+  `sinkLabels` adds no pairs. A file with no path results has `Wit = ∅`.
+- R6. **Refusal.** A file with a path result that lacks `sinkLabels` or
   `taintLabels` is refused: exit 2, with a message that names the file and the
   missing property. The other file's contents do not matter.
-- R6. **No path search.** A file with no `C0001.tainted-path` result of any
-  kind is refused the same way, with a message that the path search did not
-  run. `ctadl query` writes such a file exactly when the profile does not
-  search for paths (`ctadl-ascent/src/query_engine/formatter.rs:1924-1932`).
-- R7. **Other errors.** The mode reads a file with the parser the other
-  modes use, so it exits 2 on every parse error they do
-  (`ctadl-query-diff/src/parse.rs:24-41`). It does not build canonical
-  results, so it does not report the three errors of the canonical form
-  (`sarif-canon/src/types.rs:225-232`).
+- R7. **Other errors.** The mode exits 2 on every parse error the full
+  comparison does (`ctadl-query-diff/src/parse.rs:24-41`), and on the errors
+  of the canonical form (`sarif-canon/src/types.rs:225-232`) in a result that
+  is not a path result. A path result is not made canonical, so those errors
+  are not reported for it.
 
 **The command**
 
@@ -70,19 +69,20 @@ metamorphic tests of §3.2). It does not sequence the work.
   later change.
 - R9. **Old modes unchanged.** Without `--label-pairs-only`, the text and JSON
   output, the exit code and the errors are what they are today.
-- R10. **Report.** The first line is `IDENTICAL` or `DIFFERENT`, then `A:` and
-  `B:`, then the number of pairs in each `Wit`, then the pairs only in A and
-  the pairs only in B, at most `--limit` each, ordered by label text, with how
-  many were not shown. `--json` gives the same as one document with
-  `"mode": "label-pairs"`.
-- R11. **Exit code.** 0 when the sets are equal, 1 when they differ, 2 on an
-  error. Neither `--limit` nor `--json` changes it.
+- R10. **Report.** The report is the full comparison's, with a
+  `flag: --label-pairs-only` line, a results section that covers the results
+  that are not path results, and after it a label-pairs section: the number
+  of pairs in each `Wit`, then the pairs only in A and the pairs only in B, at
+  most `--limit` each, ordered by label text, with how many were not shown.
+  `--json` carries the same.
+- R11. **Exit code.** 0 when the first line is `IDENTICAL`, 1 when it is
+  `DIFFERENT`, 2 on an error. Neither `--limit` nor `--json` changes it.
 
 **Proof**
 
 - R12. **Proved core.** Verus proves that the pairs computed for a file are
   exactly `Wit` of its label rows, sorted and without duplicates, or the
-  refusals of R5 and R6 exactly when they say so.
+  refusal of R6 exactly when R6 says so.
 - R13. **Proved difference.** Verus proves that the merge of two such
   sequences reports exactly the pairs in one set and not the other, each once,
   and reports nothing exactly when the sets are equal.
@@ -93,11 +93,12 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 - R15. **No search.** The mode reads only the two files. It never opens an
   index and never searches.
-- R16. **Memory.** The mode holds one parsed file at a time, as the full
-  comparison holds two, plus the distinct label rows of both files and the pairs formed.
-- R17. **Time.** Parsing costs what it costs the other modes. Forming pairs
-  costs |`taintLabels`| × |`sinkLabels`| for each distinct label row, not for
-  each result, plus sorting the pairs formed.
+- R16. **Memory.** No more than the full comparison holds, plus the distinct
+  label rows and the pairs formed.
+- R17. **Time.** Parsing, and comparing what is not a path result, cost what
+  they cost the full comparison. Forming pairs costs
+  |`taintLabels`| × |`sinkLabels`| for each distinct label row, not for each
+  path result, plus sorting the pairs formed.
 - R18. **Nothing else worse.** The full and `--endpoints-only` comparisons
   keep their asymptotic time and memory.
 
@@ -106,11 +107,12 @@ metamorphic tests of §3.2). It does not sequence the work.
 - R19. **Existing tests.** Every existing `diff-query` test passes with its
   assertions unchanged.
 - R20. **New tests.** On real `ctadl query` output in each profile that writes
-  path results: shuffled arrays, a duplicated result, a deleted result whose
-  pairs another result witnesses, a changed step, a changed notification and a
-  changed status report no difference. A changed sink or source label is
-  reported as exactly the pairs it changes. A path result with `sinkLabels`
-  removed is refused, and so is a machine-profile file.
+  path results: shuffled arrays, a duplicated path result, a deleted path
+  result whose pairs another witnesses, and a changed step or line of a path
+  result report no difference. A changed sink or source label is reported as
+  exactly the pairs it changes. A changed notification, a changed status, and
+  a deleted result of another rule are reported as the full comparison
+  reports them. A path result with `sinkLabels` removed is refused.
 - R21. **Documents.** `docs/spec.md` (F12, the proofs, the metamorphic tests),
   `docs/debugging.md` (*Comparing two query outputs*), `docs/query.md`
   (*Equivalence of outputs* names the command) and the subcommand's `--help`
@@ -134,10 +136,8 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
   `a` and `sink_labels` holds `b`. Being a set, it cannot depend on the order
   of rows or labels or on repeats.
 - `label_pairs(rows, rule, fail, cmp) -> Result<Vec<(A, A)>, Error>`. It
-  returns `Err(Error::NoPathSearch)` exactly when no row has the rule, and
-  `Err(Error::NoLabels)` exactly when one does and some row of the rule and
-  kind has `labels` or `sink_labels` absent; both variants are new. Otherwise
-  the result is
+  returns `Err(Error::NoLabels)`, a new variant, exactly when some row of the
+  rule and kind has `labels` or `sink_labels` absent. Otherwise the result is
   strictly increasing under `ord_pair(oa, oa)`
   (`sarif-canon/src/order.rs:277`) and its elements are exactly `spec_wit`.
 - It forms each selected row's product, sorts with the crate's verified sort
@@ -152,33 +152,37 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
   (`sarif-canon/src/u32_atoms.rs:72`).
 - `canon_runs` and `endpoints_rule` keep their signatures (R9, R14).
 
-### D2. From parsed runs to label rows, in `ctadl-query-diff`
+### D2. Splitting a parsed file, in `ctadl-query-diff`
 
 - Each file is read by `read_runs` (`parse.rs:94`), as in the other modes.
-- Every result of the parsed runs is projected to a label row, with each
-  label list sorted and deduplicated, and the rows go into a hash set. So what
-  reaches the proved core is the distinct rows (R17). The projection and the
-  dropping of repeated rows are outside the proof; neither changes `spec_wit`.
-- File A's parsed runs are dropped before file B is read (R16).
-- The rule and kind atoms are interned before the core is called, so a file
-  without them gets atoms no row holds.
+- In the new mode the driver takes the path results out of each parsed run.
+  What is left goes to `canon_runs_u32` with no endpoints rule, and from there
+  through the code path of the full comparison (`driver.rs:65-82`).
+- Each path result taken out is projected to a label row, with each label
+  list sorted and deduplicated, and the rows go into a hash set. So what
+  reaches the proved core is the distinct rows (R17), and a path result's
+  steps are dropped once its row is taken (R16).
+- The split, the projection and the dropping of repeated rows are outside the
+  proofs. Dropping repeats does not change `spec_wit`.
+- The rule and kind atoms are interned before the split, so a file without
+  them gets atoms no result holds.
 
 ### D3. Mode, report and errors
 
 - `Options.endpoints_only: bool` (`driver.rs:26`) becomes
   `mode: Mode { Full, EndpointsOnly, LabelPairs }`, and `Default` stays the
   full comparison.
-- `diff_query` returns one of two reports: today's `Report`
-  (`report.rs:11-40`) for the old modes, and a label-pair report with the two
-  files, the limit, the two set sizes and the samples of each side. Each has
-  `identical()`, `write_text` and `write_json`, so `main.rs:1036-1045` stays
-  one code path.
-- The label-pair text follows the shape of `report.rs:77-101`:
+- `Report` (`report.rs:11-40`) gains an optional label-pairs section: the two
+  set sizes and the samples of each side. It is absent in the old modes and
+  left out of their JSON, so their output does not change (R9).
+- `identical()` (`report.rs:45-49`) also requires the two sets to be equal
+  when the section is present.
+- In the text the section follows the results (`report.rs:84-86`):
   `label pairs: A n, B m`, then `only in A: k label pairs, j not shown` and a
   line per pair, rendered as `{"taintLabel":"a","sinkLabel":"b"}`; then the
   same for B. Samples reuse `differing` (`driver.rs:105-126`).
-- `ErrorKind` (`lib.rs:40-46`) gains the two refusals; the one for a missing
-  property carries its name.
+- `ErrorKind` (`lib.rs:40-46`) gains the refusal, which carries the missing
+  property's name.
 - `DiffQueryArgs` (`ctadl-ascent/src/main.rs:151-176`) gains
   `--label-pairs-only`, which conflicts with `--endpoints-only`.
 
@@ -194,4 +198,8 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 
 ## Concerns
 
-None open.
+- C1. **Other rules under an early exit.** `goal.md` says `C0002` and `C0007`
+  read everything the search reaches, so a search that stops early may change
+  them, and this mode would then report `DIFFERENT` for a change that keeps
+  the contract. That is `goal.md`'s open question 2, not this work's. The
+  spec assumes the mode compares those rules in full until it is answered.
