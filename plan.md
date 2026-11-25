@@ -11,17 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P3. **Path profiles read the reach projection for source spans.** `find_source_ids` loads
-  the span of every tainted instruction (`formatter.rs:1859`, seeding `needed_spans` at
-  `formatter.rs:2684`), and the pairing span is the primary location. Assumed: in a profile
-  that reports paths, spans are loaded for the sites of the reported paths and of the matched
-  endpoints only (the second load at `formatter.rs:2747-2769` already does this), and the
-  locator of D4 is a new type the formatter owns, with a synchronous "does this site
-  resolve". It answers for the paths a first run found with a load filtered to their sites,
-  as today's loads are filtered (`formatter.rs:3743-3769`). Only a second run loads every
-  resolving site, as `(function, instruction)` keys and nothing else. A site resolves when
-  the joins the formatter makes keep it; a source file that will not open stays the hard
-  error it is today (`docs/spec.md:292-293`).
 - P5. **`machine` and the model check answer no query.** R23 says `machine` answers none; R24
   says the run states the query it answered; D6 gives no profile condition. Assumed: a
   `machine` run and a model-check run write no `query` property and no notification for a
@@ -346,7 +335,7 @@ reports query errors. Results do not change.
 
 **Gate.** The gate.
 
-## Phase 7: answering a query (R8-R12, R15-R17, R26, D3, D4)
+## Phase 7: answering a query (R8-R12, R15-R17, D3, D4)
 
 Depends on: 1, 2.
 
@@ -364,22 +353,16 @@ outside its tests.
     `index_vertex_cmp` (`ctadl-ascent/src/graphviz.rs:249`) then level. Today's start order
     is endpoint order (`search.rs:698`), which for a Flowy import is hash order; the sort is
     what makes R12 hold.
-  - `answer(graph, resolved, locator) -> Vec<QueryPath>`: the four rows of D4's table over
+  - `answer(graph, resolved) -> Vec<QueryPath>`: the four rows of D4's table over
     `find_annotated_paths_from_set` with phase 2's stop, sorted by content.
-  - `Locator`, a trait with `resolves(site) -> bool`. The second run of D4 wraps the graph so
-    its node carries the bit, since `LazyAnnotation::start` takes no node. The bit means a
-    step before the current state's own vertex resolved; a start has it when a call site of
-    its source endpoints resolves, and a target counts when the bit is set or a call site of
-    a sink endpoint on it resolves. This matches the steps the formatter writes
-    (`formatter.rs:2904-3055`), including its exclusion of endpoint vertices.
 - `ctadl-ascent/src/query_engine/search.rs:112-188`: `TaintSearchGraph`, `TaintNode`,
   `TaintVertex` become `pub(crate)`. The graph is still built from every matched endpoint
   (`search.rs:332-361`), so a path does not depend on the selection (R16).
 
 Memory: one search at a time, its `visited` and `states` dropped before the next. Between
 the searches of an `each` form only the paths found are kept, as D4 says. The stop for the
-`each sink` forms counts distinct sink vertices seen, not target states, and in a second run
-only targets with the bit set.
+`each sink` forms counts distinct sink vertices seen, not target states. Each search runs
+once: the engine is not told which steps have a location (R26).
 
 Decided with the user: searches share nothing in this phase. `|S|` counts call sites times
 field paths and most sources reach no sink, so phase 10 measures `each -> each`; sharing the
@@ -396,12 +379,7 @@ call for it (see Deferred).
   on a selected start node is still listed on it.
 - *New* `a_plain_and_a_saturating_source_are_two_sources`: reuses the facts of
   `saturating_source_reaches_offset_read` (`search.rs:923`).
-- *New* `a_path_with_a_location_is_preferred`: a stub locator; the first path found has no
-  resolving step and another has; then no path has, and the first is kept.
 - *New* `the_answer_does_not_depend_on_endpoint_order`: endpoints reversed, same answer.
-- *Extends* `a_path_with_a_location_is_preferred`: an interior step at an endpoint's own
-  site that resolves. The bit may be set by a step the formatter leaves out only when it
-  writes an endpoint step at the same site, so the path still gets a code flow.
 - *Moved* from `formatter.rs:4036-4140`: `taint_state_blocks_unrealizable_call_return`,
   `finds_realizable_path_through_call`, `finds_realizable_return_path`, restated on
   `answer`, since phase 10 removes `find_endpoint_paths`.
@@ -478,7 +456,7 @@ says so in a comment.
   resolves and answers the query. `QueryResult` (`query_engine/mod.rs:54-77`) gains
   `paths: Vec<QueryPath>`; `taint_edge` is the union of their edges; `taint` is as D5 says;
   `tainted_insn` and `absorbing_functions` are filled only by the projection. `taint_analysis`
-  (`query_engine/mod.rs:208-210`) takes which of the two to compute and the locator.
+  (`query_engine/mod.rs:208-210`) takes which of the two to compute.
   `QueryResult::new` (`mod.rs:80-87`), never called, goes.
 - `ctadl-ascent/src/cli/mod.rs:1144-1177`: the projection in `machine`, the answer
   otherwise; the Flowy check at `:1149-1154` goes (D5).
@@ -495,14 +473,11 @@ says so in a comment.
     `:3487-3507` and `:3594-3612` becomes one helper. `PathStats.dropped_no_location`
     becomes a count of these, and `reported` includes them. `taintVertices` as P6.
   - `:826-841`, `:1350-1356`: `CTADL0103` as P10.
-  - `:1859`, `:2684-2769`: span loading as P3; the load at `:1859` runs only in `machine`.
-    A `SourceLocator` type implements phase 7's `Locator` as P3 says: a filtered load for
-    the sites of first-run paths; for a second run, one load of every resolving site of the
-    project as sorted `u64` site keys, through `index_source_map` and the joins of
-    `:2208-2218` including `function_id`, selecting two columns. `cli::query` makes it
-    lazily, so `machine` loads nothing, calls the engine outside any runtime, and drops it
-    before `format_sarif` (`:1754`), which keeps its own filtered loads and never calls the
-    locator inside its runtime (`:1763`).
+  - `:1859`, `:2684-2769`: the load of every tainted instruction's span at `:1859` runs
+    only in `machine`. A path profile loads spans for the sites of the reported paths and of
+    the matched endpoints, which the second load at `:2747-2769` already does; `needed_spans`
+    no longer starts from `source_spans` (`:2684`). `C0003`/`C0004` keep their locations
+    through the endpoint sites (`:2730-2745`, `:3155-3177`).
 - `ctadl-ascent/src/codegen/flowy.rs:205-301`, `:435-463`: `check_with_config` sets
   `each source -> each sink` and reads `paths` (P8). `query_check_endpoints` (`:123-179`)
   reads `paths` for both directions. `engine_observable` (`:484-556`) calls
@@ -511,12 +486,10 @@ says so in a comment.
 Memory and time, measured against phase 0 on the same index, under a memory guard, output
 captured outside the repo: `human` under `source -> each sink` must not exceed the phase 0
 `human` run in time or peak footprint, since it does one search instead of one per kind plus
-a pairing pass. `human` under `each source -> each sink`, the temporary default, is measured
-too, with `|S|`, `|T|`, the number of paths, the number of searches that found no sink and
+a pairing pass, and loads fewer spans. `human` under `each source -> each sink`, the
+temporary default, is measured too, with `|S|`, `|T|`, the number of paths, the number of searches that found no sink and
 the states they expanded. These numbers go to the user, who decides whether the deferred
-dead-state phase is added before phase 13. The `SourceLocator` set is
-bounded by the rows of `index_source_map` and exists only during a second run; report its
-size on that index when one happens.
+dead-state phase is added before phase 13.
 
 **Tests.**
 - *Extends* `common::label_properties_problem`
@@ -699,8 +672,7 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
 - Sharing dead states between the searches of an `each` form: one set of the states of every
   earlier search that ran to its end and found no target, which a later search does not
   enter. The answer and the chosen path are unchanged and the set is bounded by `V`. It
-  changes D4's "searches do not share state". With it, skipping the second run when no site
-  of the project resolves. Decided after phase 10's measurements.
+  changes D4's "searches do not share state". Decided after phase 10's measurements.
 
 - A `diff-query` mode that compares what each form fixes (`intent.md:119`).
 - Automated tree-sitter corpus tests, and bringing the tree-sitter grammar back in line with
