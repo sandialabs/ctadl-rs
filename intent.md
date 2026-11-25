@@ -6,7 +6,7 @@ search still keeps the contract of `docs/query.md`.
 `ctadl diff-query` should compare two query outputs by the label pairs they
 witness:
 
-- A new mode, behind a flag, compares `Wit(R_A)` with `Wit(R_B)`, each the
+- A new mode, `--label-pairs-only`, compares `Wit(R_A)` with `Wit(R_B)`, each the
   union over a file's `C0001` path results of `taintLabels × sinkLabels`. Two
   outputs agree when the two sets are equal.
 - Nothing else is compared: not paths, endpoints or result counts, and not
@@ -20,8 +20,9 @@ witness:
 - It refuses a file with a path result that lacks `sinkLabels`, as one
   written before they existed does, or `taintLabels`: such a file does not say
   which pairs it witnesses.
-- The full comparison stays the default and `--endpoints-only` does not
-  change. The default compares everything; a flag only makes the check looser.
+- The full comparison stays the default: it compares everything, and a flag
+  only makes the check looser. `--endpoints-only` does not change in this
+  work; the new mode replaces it later.
 - It never computes witnesses: it reads only the results each query wrote,
   with the parser the other modes use, and never searches the index. Past
   parsing, its cost is |`taintLabels`| × |`sinkLabels`| for each distinct

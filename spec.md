@@ -39,7 +39,7 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 **The comparison**
 
-- R1. **The mode.** `ctadl diff-query A B --label-pairs` compares `Wit(A)`
+- R1. **The mode.** `ctadl diff-query A B --label-pairs-only` compares `Wit(A)`
   with `Wit(B)`. The files agree exactly when the two sets are equal.
 - R2. **Nothing else is compared.** Paths, endpoints, result counts, results
   that are not path results, notifications and invocation statuses do not
@@ -59,9 +59,11 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 **The command**
 
-- R7. **Flags.** The full comparison stays the default. `--label-pairs`
+- R7. **Flags.** The full comparison stays the default. `--label-pairs-only`
   selects the new mode; giving it with `--endpoints-only` is a usage error.
-- R8. **Old modes unchanged.** Without `--label-pairs`, the text and JSON
+  `--endpoints-only` stays in this work; the new mode is to replace it in a
+  later change.
+- R8. **Old modes unchanged.** Without `--label-pairs-only`, the text and JSON
   output, the exit code and the errors are what they are today.
 - R9. **Report.** The first line is `IDENTICAL` or `DIFFERENT`, then `A:` and
   `B:`, then the number of pairs in each `Wit`, then the pairs only in A and
@@ -172,7 +174,7 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 - `ErrorKind` (`lib.rs:40-46`) gains the refusal, which carries the missing
   property's name.
 - `DiffQueryArgs` (`ctadl-ascent/src/main.rs:151-176`) gains
-  `--label-pairs`, which conflicts with `--endpoints-only`.
+  `--label-pairs-only`, which conflicts with `--endpoints-only`.
 
 ### D4. Tests and documents
 
@@ -188,8 +190,7 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 
 - C1. **Files that cannot disagree.** A machine-profile file, or one from a
   run with the path search disabled, has no `C0001.tainted-path` result of any
-  kind, so under `--label-pairs` it is `IDENTICAL` to every file with
+  kind, so under `--label-pairs-only` it is `IDENTICAL` to every file with
   `Wit = ∅`, including an `open` one. Options: accept it; print a note; or
   refuse such a file, as one that does not say which pairs it witnesses. The
   spec assumes accept.
-- C2. **The flag's name.** The spec names it `--label-pairs`.
