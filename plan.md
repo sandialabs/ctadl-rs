@@ -11,11 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P10. **`CTADL0103`.** Its id is `CTADL0103.path-dropped-no-location`
-  (`formatter.rs:204`) and its property is `droppedPaths`. Assumed: the id stays, so
-  consumers keep matching; the text changes as D6 says; the property becomes
-  `pathsWithoutCodeFlow`. The new notification of R25 is `CTADL0013.query-side-selects-nothing`
-  (no `CTADL0013` exists; ids from `CTADL0104` on are the index's, `formatter.rs:187-188`).
 - P11. **Editor grammar gate.** No tree-sitter test exists and `tree-sitter` is not in the
   dev shell. The Zed extension pins a pushed `rev`
   (`ctadl-ascent/zed-portcullis/extension.toml:14`). Assumed: the phase regenerates the
@@ -479,7 +474,9 @@ says so in a comment.
     `:3487-3507` and `:3594-3612` becomes one helper. `PathStats.dropped_no_location`
     becomes a count of these, and `reported` includes them. `taintVertices` keeps its
     map shape, keyed by each of the result's `taintLabels` (D6).
-  - `:826-841`, `:1350-1356`: `CTADL0103` as P10.
+  - `:204`, `:826-841`, `:1350-1356`: `CTADL0103` becomes
+    `CTADL0103.path-without-code-flow`, with the text of D6 and the property
+    `pathsWithoutCodeFlow`.
   - `:1859`, `:2684-2769`: the load of every tainted instruction's span at `:1859` goes,
     with `details_by_span` and `TaintAnalysisResults.tainted_insns`. Spans are loaded for
     the sites of the reported paths and of the matched endpoints, which the second load at `:2747-2769` already does; `needed_spans`
@@ -543,8 +540,8 @@ Depends on: 3, 10.
 - `formatter.rs:2118-2131`: `runs[0].properties.query = { text, name?, results }` in
   every run on an index; a model-check run has none (R24). The run has no property bag today; this adds one and
   leaves the log-level bag (`formatter.rs:2091-2100`) alone. `results` is `PathStats.reported`.
-- `formatter.rs:189-204`, `:1197-1358`, `build_invocation` (`:346-887`): the notification of
-  P10, level `warning`, properties `side` and `query`, with its descriptor, built with
+- `formatter.rs:189-204`, `:1197-1358`, `build_invocation` (`:346-887`): the notification
+  `CTADL0013.query-side-selects-nothing`, level `warning`, properties `side` and `query`, with its descriptor, built with
   `ctadl_import::sarif::notification` (`ctadl-import/src/sarif.rs:64`).
 - `ctadl-ascent/src/cli/mod.rs:1101-1123`: fills the two flags from phase 7's `resolve`.
 
@@ -683,7 +680,7 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
 - `grep -rn 'SarifProfile\|sarif-profile\|CTADL0101' .` outside `target` finds nothing but
   `spec.md` and this plan.
 - Every expected line removed from a nightly case is listed in a commit message.
-- `grep -rn 'find_endpoint_paths\|format_absorbing_function_results\|EndpointPath' ctadl-ascent`
+- `grep -rn 'find_endpoint_paths\|format_absorbing_function_results\|EndpointPath\|path-dropped-no-location\|droppedPaths' ctadl-ascent docs`
   finds nothing. `goal.md` is gone.
 - `grep -rn 'any source to any sink' docs README.md ctadl-ascent/src` finds nothing.
 - The citation grep of phase 14 is clean.
