@@ -22,7 +22,7 @@ witness:
 - The full and `--endpoints-only` comparisons do not change, but the full one
   now needs a flag. Tests and docs that rely on it pass the flag.
 - It never computes witnesses: it reads only the results each query wrote,
-  never searches the index, and never holds a path. Its cost is linear in the
-  two files plus |`taintLabels`| × |`sinkLabels`| for each distinct
+  with the parser the other modes use, and never searches the index. Past
+  parsing, its cost is |`taintLabels`| × |`sinkLabels`| for each distinct
   combination of the two, whatever the number of paths.
 - Nothing else gets asymptotically worse in time or memory.

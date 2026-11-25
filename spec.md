@@ -50,9 +50,11 @@ metamorphic tests of §3.2). It does not sequence the work.
 - R5. **Refusal.** A file with a path result that lacks `sinkLabels` or
   `taintLabels` is refused: exit 2, with a message that names the file and the
   missing property. The other file's contents do not matter.
-- R6. **Other errors.** The mode also exits 2 on an unreadable file, on
-  malformed JSON, and on a `ruleId`, `kind`, `taintLabels` or `sinkLabels` of
-  the wrong shape. It reports no error about anything else in the file.
+- R6. **Other errors.** The mode reads a file with the parser the other
+  modes use, so it exits 2 on every parse error they do
+  (`ctadl-query-diff/src/parse.rs:24-41`). It does not build canonical
+  results, so it does not report the three errors of the canonical form
+  (`sarif-canon/src/types.rs:225-232`).
 
 **The command**
 
@@ -85,13 +87,11 @@ metamorphic tests of §3.2). It does not sequence the work.
 
 - R14. **No search.** The mode reads only the two files. It never opens an
   index and never searches.
-- R15. **No path held.** No step, location or code flow of any result is kept
-  in memory, and neither file's bytes are held whole. Peak memory is bounded
-  by the distinct label rows and the pairs formed, whatever the number or
-  length of paths.
-- R16. **Time.** Reading is linear in the two files. Forming pairs costs
-  |`taintLabels`| × |`sinkLabels`| for each distinct label row, not for each
-  result, plus sorting the pairs formed.
+- R15. **Memory.** The mode holds one parsed file at a time, as `--full`
+  holds two, plus the distinct label rows of both files and the pairs formed.
+- R16. **Time.** Parsing costs what it costs the other modes. Forming pairs
+  costs |`taintLabels`| × |`sinkLabels`| for each distinct label row, not for
+  each result, plus sorting the pairs formed.
 - R17. **Nothing else worse.** `--full` and `--endpoints-only` keep their
   asymptotic time and memory.
 
@@ -144,20 +144,17 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
   (`sarif-canon/src/u32_atoms.rs:72`).
 - `canon_runs` and `endpoints_rule` keep their signatures (R8, R13).
 
-### D2. The label-only read, in `ctadl-query-diff`
+### D2. From parsed runs to label rows, in `ctadl-query-diff`
 
-A second reader beside `read_runs` (`parse.rs:94`), used only by the new mode.
-
-- It deserializes from a buffered reader into a document type that declares
-  only `runs[].results[]` with `ruleId`, `kind` and the two label properties.
-  serde skips every other field without building it.
-- Results are visited one at a time. Each becomes a label row of atoms, with
-  each label list sorted and deduplicated, and goes into a hash set. So what
-  is kept is the distinct rows (R15, R16). Dropping repeated rows is outside
-  the proof and does not change `spec_wit`.
-- An absent `kind` is `fail`, as in `parse.rs:185`.
-- The rule and kind atoms are interned before the call, so a file with no
-  path result gives the empty set, not a missing atom.
+- Each file is read by `read_runs` (`parse.rs:94`), as in the other modes.
+- Every result of the parsed runs is projected to a label row, with each
+  label list sorted and deduplicated, and the rows go into a hash set. So what
+  reaches the proved core is the distinct rows (R16). The projection and the
+  dropping of repeated rows are outside the proof; neither changes `spec_wit`.
+- File A's parsed runs are dropped before file B is read (R15).
+- The rule and kind atoms are looked up as the endpoints rule is
+  (`driver.rs:60-64`). If either is absent, no result is a path result and
+  both sets are empty.
 
 ### D3. Mode, report and errors
 
@@ -192,25 +189,18 @@ A second reader beside `read_runs` (`parse.rs:94`), used only by the new mode.
 
 ## Concerns
 
-- C1. **A label-only read sees fewer errors.** "Never holds a path" rules out
-  today's parser, which keeps every step. The reader of D2 meets it, but a
-  file with a malformed step or an out-of-range logical location, which
-  `--full` refuses, compares cleanly in the default mode (R6). The other
-  option is to reuse the parser: one reader and the same errors in every mode,
-  but memory linear in every path of both files. The spec assumes the
-  label-only read.
-- C2. **Absent `taintLabels`.** The intent refuses only a missing
+- C1. **Absent `taintLabels`.** The intent refuses only a missing
   `sinkLabels`. A path result with no `taintLabels` says as little about its
   pairs. The spec refuses both (R5); the alternative reads an absent
   `taintLabels` as empty.
-- C3. **Files that cannot disagree.** A machine-profile file, or one from a
+- C2. **Files that cannot disagree.** A machine-profile file, or one from a
   run with the path search disabled, has no path results, so it is
   `IDENTICAL` to every file with `Wit = ∅`, including an `open` one. That
   follows from the intent, but the default mode then says nothing about such
   files and does not say so. Options: accept it; print a note when a file has
   no `C0001.tainted-path` result at all; or refuse such a file. The spec
   assumes accept.
-- C4. **The flag's name, and the sorting term.** The spec names the flag
+- C3. **The flag's name, and the sorting term.** The spec names the flag
   `--full` and rejects it together with `--endpoints-only`. R16 adds a
   sorting term the intent's "linear" does not have; the merge needs sorted
   input, as in the other modes.
