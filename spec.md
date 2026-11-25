@@ -125,10 +125,13 @@ say (R30). It does not sequence the work.
 - R21. **Model check.** `ctadl query` without an index checks `query` statements with the
   rest of the file and reports their errors, R13's included, as it reports a malformed rule
   (`CTADL0012`).
-- R22. **CLI.** `ctadl query`, `ctadl go` and `ctadl index` gain no flag and lose none.
-  `--sarif-profile` loses the value `debug` (R27); naming it is a usage error.
-- R23. **Profiles.** The `machine` profile still reports no paths and says so as today. It
-  answers no query.
+- R22. **CLI.** `ctadl query` and `ctadl go` lose `--sarif-profile` (R23); passing it is a
+  usage error. No other flag is gained or lost.
+- R23. **No profiles.** `ctadl query` writes one output, what the `human` profile writes
+  today as changed by this spec. The `agent`, `machine` and `debug` profiles are removed.
+  Every run on an index answers its query. What goes with them: compact JSON and truncated
+  messages (`machine`), the ids `fileSpanId`, `import`, `funcId` and `insnId` (`debug`),
+  and the `CTADL0101` notification, since paths are never disabled.
 
 ### The SARIF
 
@@ -146,13 +149,9 @@ say (R30). It does not sequence the work.
   it. A found path is never turned into "no flow", and the search does not look for another
   path because the first has no location.
 - R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
-  `C0002` and `C0007` report the reach projection, and do not depend on the query. No
-  profile that reports paths writes them: `agent` no longer writes `C0007`. `machine`
-  writes `C0002` as today. `C0007` is then written by no profile, and the run marks it
-  disabled as it marks `C0005` and `C0006`.
-  The `debug` profile is removed: all it added was `C0002` and the ids on it (`fileSpanId`,
-  `import`, `funcId`, `insnId`; `formatter.rs:3125-3136`). The profiles are `human`, `agent`
-  and `machine`, and no result carries those ids.
+  `C0002` and `C0007` report the reach projection, which a run that answers a query does
+  not compute. No run writes them, and every run marks them disabled as it marks `C0005`
+  and `C0006`.
 
 ### Around the query
 
@@ -177,7 +176,8 @@ say (R30). It does not sequence the work.
   - The deviation "a label credited by vertex that no flow supports" is removed (R17).
   - The deviation "a path dropped for want of a location" is removed; the document states
     R26 in its place, including that a path may be reported without a code flow.
-  - The deviation "the `machine` profile reports no paths" stays.
+  - The deviation "the `machine` profile reports no paths" is removed with the profile
+    (R23), and the contract is no longer stated "for the profiles that report paths".
   - Its `path:line` citations point at the code as built.
 - R30. **Other documents.**
   - `docs/portcullis.md` documents `query`, the default, one query per run, the cover (a
@@ -189,7 +189,7 @@ say (R30). It does not sequence the work.
   - `docs/debugging.md` (witness choice, *Comparing two query outputs*),
     `docs/deprecated-json-model-generators.md:1048`, `README.md`, `nightly/README.md` and
     the `ctadl init-model` template (`ctadl-ascent/src/main.rs:985`) make no claim this
-    work makes false, and no document names a `debug` profile. The template shows a `query` statement.
+    work makes false, and no document names a SARIF profile or `--sarif-profile`. The template shows a `query` statement.
   - `goal.md` is removed.
 - R31. **Editor grammars.** The tree-sitter grammar
   (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) and the Zed extension parse and
@@ -319,16 +319,14 @@ Satisfies R10 and R27.
 - The reach projection is today's per-kind exploration without its path reporting
   (`search.rs:692-744`). It produces `tainted_insn` and `absorbing_functions`, and the
   rows the Flowy checks and `engine_observable` read
-  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` computes it only in the `machine`
-  profile, the one profile that writes `C0002`; tests call it directly. A profile either
-  answers the query or computes the reach projection, never both.
-- The query is answered only when the profile reports paths (`formatter.rs:1034-1039`).
-- `taint` stays. In `machine` it is the reach projection. In a profile that reports paths it
-  is one seed row per matched endpoint, plus at most one forward-tagged and one
+  (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` never computes it. It stays in the engine for the tests that call it
+  directly: reference parity, the contract tests and `absorbing_functions.rs`.
+- `cli::query` always answers the query.
+- `taint` stays. From the reach projection it is today's rows. From a run that answers a
+  query it is one seed row per matched endpoint, plus at most one forward-tagged and one
   backward-tagged row per distinct state on a reported path. That is what `C0003`, `C0004`
   (`formatter.rs:2571-2587`) and `--dump-taint-graph` (`cli/mod.rs:1303`) read, and it is
   bounded by the graph, not by the number of paths. Results are credited from `paths`.
-- `--dump-taint-graph` in the `machine` profile draws cones and no edges: no path is found.
 - `cli::query` no longer runs the Flowy check (`cli/mod.rs:1149-1154`). It only logged, and
   under a query that asks for one path its warnings would be false. The Flowy fixtures are
   checked by their own tests (D8).
@@ -343,7 +341,7 @@ Satisfies R10, R17, R24 to R27.
   `paths` instead.
 - The code flow is built from the path's own steps. The primary location is the location
   of the last step that resolves, which is the sink's when it has one.
-- In a profile that reports paths, the formatter loads source info for the sites of the
+- The formatter loads source info for the sites of the
   reported paths and of the matched endpoints, with the filtered load it has
   (`formatter.rs:2747-2769`). It no longer loads the span of every tainted instruction
   (`formatter.rs:1859`, `formatter.rs:2684`), which the reach projection supplied.
@@ -353,9 +351,11 @@ Satisfies R10, R17, R24 to R27.
   longer contradict a found path.
 - Result properties are those of today. `taintVertices` on a
   `C0001` result lists the vertices of the path at the primary location, since the reach
-  projection does not run in a profile that reports paths.
-- `disabled_rules` (`formatter.rs:1044-1061`) follows R27, so the run's
-  `ruleConfigurationOverrides` say which rules a profile does not evaluate.
+  projection does not run.
+- `SarifProfile` (`formatter.rs:68-75`) and every branch on it go, with the code that
+  writes `C0002` (`formatter.rs:3071-3153`) and `C0007` (`formatter.rs:3551-3625`),
+  `PathOutcome::Disabled` and `CTADL0101`. `disabled_rules` (`formatter.rs:1044-1061`)
+  always names `C0002`, `C0005`, `C0006` and `C0007`, and never `C0001`.
 - Run properties gain `query`: `{ "text", "name", "results" }`, with `name` present only
   when the query has one. The run has no property bag today; the one that holds
   `parquet_dir` is the log's (`formatter.rs:2091-2100`). The run gets its own,
@@ -388,6 +388,11 @@ Satisfies R32 to R34.
 - The Flowy check counts paths per endpoint (`flowy.rs:262-276`). It runs under a stated
   query, `each source -> each sink`, the nearest to what it checks today; its presence and
   absence checks read the reach projection or `paths` as each does now.
+- The nightly harness no longer runs a second, `machine` query for the DEX, JVM and JNI
+  cases (`xtask/src/regression.rs:1137`, `:1268`, `:2332`). A case's expected lines are
+  checked against the code flows of its one run only (`xtask/src/regression.rs:1380-1390`).
+  A case that then fails is given a wider query; a line that is on no reported path under
+  any query is removed from the case's expected lines.
 - The CIL case generator writes the query once (`xtask/src/cil/cases.rs:64`). Each nightly
   case's model states its query, or the harness adds one shared query file to the cases
   whose models hold none.
