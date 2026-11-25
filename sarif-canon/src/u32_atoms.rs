@@ -16,7 +16,7 @@ use order_laws::{computes, total_order};
 use crate::canon::canon_runs;
 #[cfg(verus_keep_ghost)]
 use crate::canon::{result_view, spec_canon_runs};
-use crate::label_pairs::LabelRow;
+use crate::label_pairs::{LabelRow, cmp_pair, label_pairs};
 #[cfg(verus_keep_ghost)]
 use crate::label_pairs::{spec_lacks_labels, spec_wit, strictly_sorted};
 use crate::order::cmp_result;
@@ -112,7 +112,6 @@ pub fn cmp_result_u32(x: &CanonResult<u32>, y: &CanonResult<u32>) -> (o: Orderin
 
 /// The label pairs the path rows of `rows` witness, each once, sorted by `cmp_pair_u32`; or
 /// `NoLabels` if some path row lacks either list.
-#[verifier::external_body]
 pub fn label_pairs_u32(rows: &[LabelRow<u32>], rule: u32, fail: u32) -> (r: Result<
     Vec<(u32, u32)>,
     Error,
@@ -127,18 +126,30 @@ pub fn label_pairs_u32(rows: &[LabelRow<u32>], rule: u32, fail: u32) -> (r: Resu
             rows@.map_values(|x: LabelRow<u32>| x@),
         ),
 {
-    let _ = (rows, rule, fail);
-    unimplemented!()
+    let cmp = |x: &u32, y: &u32| -> (o: Ordering)
+        ensures
+            o == ord_u32()(*x, *y),
+        { cmp_u32(x, y) };
+    proof {
+        lemma_ord_u32();
+        assert(computes(cmp, ord_u32()));
+    }
+    label_pairs(rows, rule, fail, &cmp, Ghost(ord_u32()))
 }
 
 /// The order `label_pairs_u32` sorts by.
-#[verifier::external_body]
 pub fn cmp_pair_u32(x: &(u32, u32), y: &(u32, u32)) -> (o: Ordering)
     ensures
         o == ord_pair(ord_u32(), ord_u32())(*x, *y),
 {
-    let _ = (x, y);
-    unimplemented!()
+    let cmp = |x: &u32, y: &u32| -> (o: Ordering)
+        ensures
+            o == ord_u32()(*x, *y),
+        { cmp_u32(x, y) };
+    proof {
+        assert(computes(cmp, ord_u32()));
+    }
+    cmp_pair(x, y, &cmp, Ghost(ord_u32()))
 }
 
 } // verus!
@@ -178,5 +189,24 @@ mod tests {
         assert_eq!(rules, [Some(1), Some(1), Some(2), Some(3)]);
         assert!(r.windows(2).all(|w| cmp_result_u32(&w[0], &w[1]).is_le()));
         assert_eq!(cmp_result_u32(&r[0], &r[1]), Ordering::Equal);
+    }
+
+    #[test]
+    fn label_pairs_sorted_by_cmp_pair_u32() {
+        let row = |labels: Vec<u32>, sinks: Vec<u32>| LabelRow {
+            rule: Some(10),
+            kind: 1,
+            labels: Some(labels),
+            sink_labels: Some(sinks),
+        };
+        let rows = [row(vec![7, 3], vec![5, 2, 5]), row(vec![3], vec![9, 2])];
+        let r = label_pairs_u32(&rows, 10, 1).unwrap();
+        assert_eq!(r, [(3, 2), (3, 5), (3, 9), (7, 2), (7, 5)]);
+        assert!(
+            r.windows(2)
+                .all(|w| cmp_pair_u32(&w[0], &w[1]) == Ordering::Less)
+        );
+        assert_eq!(cmp_pair_u32(&(3, 9), &(3, 9)), Ordering::Equal);
+        assert_eq!(cmp_pair_u32(&(7, 2), &(3, 9)), Ordering::Greater);
     }
 }

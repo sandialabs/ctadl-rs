@@ -19,7 +19,7 @@ use crate::sort::{lemma_le_total, lemma_sorted_unique};
 #[cfg(verus_keep_ghost)]
 use multiset_diff::sorted;
 #[cfg(verus_keep_ghost)]
-use order_laws::{computes, le, total_order};
+use order_laws::{computes, le, lemma_trans, lt, total_order};
 
 verus! {
 
@@ -257,7 +257,6 @@ pub fn canon_bag<C, V, F: Fn(&C, &C) -> Ordering>(
 
 /// Sorted `v` with each run of equal elements cut to one: strictly sorted, with the same
 /// elements.
-#[verifier::external_body]
 pub fn dedup_sorted<T: Copy, F: Fn(&T, &T) -> Ordering>(
     v: Vec<T>,
     cmp: &F,
@@ -271,8 +270,117 @@ pub fn dedup_sorted<T: Copy, F: Fn(&T, &T) -> Ordering>(
         strictly_sorted(ord, r@),
         r@.to_set() == v@.to_set(),
 {
-    let _ = (v, cmp);
-    unimplemented!()
+    let ghost v0 = v@;
+    let mut out: Vec<T> = Vec::new();
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant
+            v@ == v0,
+            i <= v0.len(),
+            strict(ord),
+            computes(*cmp, ord),
+            sorted(ord, v0),
+            strictly_sorted(ord, out@),
+            i == 0 ==> out@.len() == 0,
+            i > 0 ==> out@.len() > 0 && out@.last() == v0[i - 1],
+            forall|x: T| #[trigger] out@.contains(x) <==> exists|k: int| 0 <= k < i && v0[k] == x,
+        decreases v0.len() - i,
+    {
+        let x = v[i];
+        let keep = out.is_empty() || !matches!(cmp(&out[out.len() - 1], &x), Ordering::Equal);
+        let ghost o0 = out@;
+        if keep {
+            proof {
+                if o0.len() > 0 {
+                    // The last kept element is `v0[i - 1]`, at most `x` and not equal to it.
+                    assert(le(ord, v0[i - 1], v0[i as int]));
+                    assert(lt(ord, o0.last(), x));
+                    assert forall|k: int| 0 <= k < o0.len() implies lt(
+                        ord,
+                        #[trigger] o0[k],
+                        x,
+                    ) by {
+                        if k < o0.len() - 1 {
+                            assert(lt(ord, o0[k], o0[o0.len() - 1]));
+                            lemma_trans(ord, o0[k], o0.last(), x);
+                        }
+                    }
+                }
+            }
+            out.push(x);
+            proof {
+                lemma_push_contains(o0, x);
+                assert(out@ == o0.push(x));
+                assert(strictly_sorted(ord, out@)) by {
+                    assert forall|p: int, q: int| 0 <= p < q < out@.len() implies lt(
+                        ord,
+                        #[trigger] out@[p],
+                        #[trigger] out@[q],
+                    ) by {
+                        if q < o0.len() {
+                            assert(lt(ord, o0[p], o0[q]));
+                        } else {
+                            assert(lt(ord, o0[p], x));
+                        }
+                    }
+                }
+            }
+        } else {
+            proof {
+                // `x` equals the last kept element, so it is already in `out`.
+                assert(ord(o0.last(), x) == Ordering::Equal);
+                assert(o0.last() == x);
+                assert(o0.contains(o0[o0.len() - 1]));
+            }
+        }
+        proof {
+            assert forall|y: T| #[trigger] out@.contains(y) <==> exists|k: int|
+                0 <= k < i + 1 && v0[k] == y by {
+                if y == x {
+                    assert(v0[i as int] == y);
+                    if !keep {
+                        assert(o0.contains(o0[o0.len() - 1]));
+                    }
+                } else if exists|k: int| 0 <= k < i + 1 && v0[k] == y {
+                    let k = choose|k: int| 0 <= k < i + 1 && v0[k] == y;
+                    assert(k < i);
+                }
+            }
+        }
+        i += 1;
+    }
+    proof {
+        broadcast use Seq::to_set_ensures;
+
+        assert forall|x: T| #[trigger] out@.to_set().contains(x) == v0.to_set().contains(x) by {
+            if v0.contains(x) {
+                let k = choose|k: int| 0 <= k < v0.len() && v0[k] == x;
+                assert(v0[k] == x);
+            }
+        }
+        assert(out@.to_set() =~= v0.to_set());
+    }
+    out
+}
+
+/// `s` with `x` pushed contains exactly what `s` does, and `x`.
+pub proof fn lemma_push_contains<T>(s: Seq<T>, x: T)
+    ensures
+        forall|y: T| #[trigger] s.push(x).contains(y) <==> s.contains(y) || y == x,
+{
+    assert forall|y: T| #[trigger] s.push(x).contains(y) <==> s.contains(y) || y == x by {
+        if s.contains(y) {
+            let k = choose|k: int| 0 <= k < s.len() && s[k] == y;
+            assert(s.push(x)[k] == y);
+        }
+        if y == x {
+            assert(s.push(x)[s.len() as int] == y);
+        }
+        if s.push(x).contains(y) && y != x {
+            let k = choose|k: int| 0 <= k < s.push(x).len() && s.push(x)[k] == y;
+            assert(s[k] == y);
+        }
+    }
 }
 
 /// A thread flow's first and last steps.
