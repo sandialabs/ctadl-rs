@@ -155,11 +155,26 @@ say (R30). It does not sequence the work.
 - R28. **`diff-query`.** Every comparison reads the run's recorded query, so two files that
   answered different queries are `DIFFERENT`. `--label-pairs-only` and `--endpoints-only`
   otherwise compare what they compare today. No mode is added.
-- R29. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
-  and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
-  only as the account of one `any -> any` run per pair of kinds. Its sections on what the
-  engine does beyond the contract and on deviations describe the engine as built after
-  this work.
+- R29. **`docs/query.md`** states the contract of this spec and describes the engine as
+  built after this work:
+  - The contract is the four forms of R9 with R8, R10, R11 and R12, in the document's set
+    notation, over `S` and `T` with a source and a sink as the Terms define them.
+  - It says that a run answers one query, what the default is, and that the run's `query`
+    property is where the output states the query (R24).
+  - `Live`, `Wit(R)`, reading `Wit(R)` off the output and refinement by splitting labels
+    remain only as the account of one `any -> any` run per pair of kinds. The equivalence
+    of outputs through `--label-pairs-only` is claimed only between such runs.
+  - Determinism and "the quality of the path is not promised" stay as consequences.
+  - The section on what the engine does beyond the contract no longer says the engine
+    reports a path per sink vertex per source label, or one result per distinct path of a
+    second search. It says the run reports exactly the query's answer, and keeps only what
+    is true and unpromised, such as that a path is breadth-first shortest when it is the
+    first found.
+  - The deviation "a label credited by vertex that no flow supports" is removed (R17).
+  - The deviation "a path dropped for want of a location" is removed; the document states
+    R26 in its place, including that a path may be reported without a code flow.
+  - The deviation "the `machine` profile reports no paths" stays.
+  - Its `path:line` citations point at the code as built.
 - R30. **Other documents.**
   - `docs/portcullis.md` documents `query`, the default, one query per run, the cover (a
     run of `each source -> sink` and a run of `source -> each sink`) and the phase. It advises
