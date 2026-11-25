@@ -400,8 +400,11 @@ Satisfies R32 to R34.
   case's model states its query, or the harness adds one shared query file to the cases
   whose models hold none.
 - The contract tests compute, for a fixture, which sources reach which sinks by answering
-  `each -> each` and checking it against per-source reach from the reach projection, then
-  check every other form against that table.
+  `each -> each` and checking it against the reach projection, then check every other form
+  against that table. The reach projection is per kind (`search.rs:695-724`), so the
+  fixtures are ones where every source has its own kind; reach per kind is then reach per
+  source. The Flowy fixtures among them are also checked against the reference evaluator of
+  `reference_parity.rs`.
 
 ## Concerns
 
