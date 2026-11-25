@@ -11,9 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P5. **The model check answers no query.** R24 says the run states the query it answered.
-  `ctadl query` with no index only checks the models (R21). Assumed: that run writes no
-  `query` property and no notification for a side that selects nothing.
 - P6. **`taintVertices` has no key under D6.** Today it is `{label: [vertex]}` from the reach
   projection (`formatter.rs:3217-3226`). Assumed: each label of the result's `taintLabels`
   keys the path's vertices at the primary location; the property is absent when the result
@@ -567,7 +564,7 @@ Depends on: 3, 10.
 - `ctadl-ascent/src/query_engine/formatter.rs:214-236`: `QueryDiagnostics` carries the
   `QuerySpec` and, per side, whether it selected a matched endpoint.
 - `formatter.rs:2118-2131`: `runs[0].properties.query = { text, name?, results }` in
-  every run on an index (P5). The run has no property bag today; this adds one and
+  every run on an index; a model-check run has none (R24). The run has no property bag today; this adds one and
   leaves the log-level bag (`formatter.rs:2091-2100`) alone. `results` is `PathStats.reported`.
 - `formatter.rs:189-204`, `:1197-1358`, `build_invocation` (`:346-887`): the notification of
   P10, level `warning`, properties `side` and `query`, with its descriptor, built with
