@@ -49,6 +49,7 @@ say (R31). It does not sequence the work.
 | **`S`, `T`** | The sources and the sinks a query's two sides select. |
 | **Path** | A valid taint path of the index: it starts at a source, with that source's saturating flag, and ends at a sink vertex. |
 | **Answer** | The set of paths reported for one query. |
+| **Locatable** | A path is locatable when at least one step of its code flow resolves to a SARIF location. |
 | **Credited** | A result is credited to each query whose answer holds its path. |
 | **Reach projection** | What `C0002` and `C0007` report: everything any matched source reaches. |
 
@@ -130,16 +131,19 @@ say (R31). It does not sequence the work.
 ### The SARIF
 
 - R24. **Credit.** Every `C0001` path result names the queries it is credited to. Its
-  `ruleId` stays `C0001.tainted-path`. (C2)
+  `ruleId` stays `C0001.tainted-path`. (C1)
 - R25. **The run records its queries.** The run lists each query answered: its name, its
   text in a canonical form, and the number of path results credited to it. The default
-  query is listed like a written one. (C3)
+  query is listed like a written one. (C2)
 - R26. **A vacuous query is visible.** A query whose side selects no matched endpoint
   raises a notification that names the query and the side. The run-wide `open` and
   `notApplicable` results, `CTADL0100` and the exit status keep their present rules, read
   over all matched endpoints and all path results.
-- R27. **No flow turned into "no flow" by formatting.** A path in an answer is reported
-  even when no location resolves for it. (C1)
+- R27. **A path with a location is preferred.** Where R9 gives a path and some path for
+  the same unit (the query, the source, the sink or the pair) has a step that resolves to
+  a SARIF location, the reported path has one, and is written with a code flow. Where no
+  such path exists, the path is still reported, without a code flow, and `CTADL0103`
+  counts it. A found path is never turned into "no flow".
 - R28. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
   `C0002` and `C0007` report the reach projection, and do not depend on the queries. No
   profile that reports paths writes them: `debug` no longer writes `C0002` and `agent` no
@@ -150,7 +154,7 @@ say (R31). It does not sequence the work.
 
 - R29. **`diff-query`.** The full comparison reads the query credit of a path result and
   the run's query list, so two files that differ only there are `DIFFERENT`.
-  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C5)
+  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C4)
 - R30. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
   only as the account of one `any -> any` query per pair of kinds. Its sections on what the
@@ -230,7 +234,7 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries through the path it uses for rules.
   A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C6)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C5)
 
 ### D3. Resolving a query
 
@@ -280,6 +284,24 @@ paths or on search effort.
 
 Queries may share a search when they have the same `S`; nothing requires it.
 
+**Locatable paths (R27).** The engine takes a locator from its caller: a function from a
+step to whether that step resolves to a SARIF location, answering for exactly the steps
+the formatter writes into a code flow (`formatter.rs:2787-3069`). The engine does not read
+source info itself.
+
+- Each search first runs as above, without the locator. The locator is then asked about
+  the steps of the paths found, and nothing else.
+- If a search leaves a unit with a path that is not locatable, the search runs once more
+  for those units with one more bit in its state: whether a locatable step has been
+  passed. A state is a target only with the bit set. A path it finds replaces the unit's
+  first path. A unit it finds nothing for keeps its first path, which no path with a
+  location can replace.
+- The second run asks the locator about every step it explores, so the locator caches,
+  and may load an import's source info whole on first use. That memory, and the second
+  run's doubled state space, are paid only by a search that found a path with no location.
+- A search therefore runs at most twice. The order rules above hold for the second run,
+  and the locator is a function of the input, so R12 holds.
+
 ### D5. The engine's result
 
 Satisfies R10, R13, R28.
@@ -308,10 +330,14 @@ Satisfies R10, R17, R24 to R28.
   `paths` instead.
 - The code flow is built from the path's own steps. The primary location is the location
   of the last step that resolves, which is the sink's when it has one.
-- When no step resolves, the result is still written: no `codeFlows`, and for `locations`
-  the logical location of the sink's function. `CTADL0103` counts these and its text says
-  the paths were reported without a code flow. `PathStats.reported` counts them, so the
-  `open` result can no longer contradict a found path. (C1)
+- The formatter supplies the locator of D4 from the source info it loads
+  (`formatter.rs:2208-2218`), so source info is resolved before the queries are answered,
+  on demand.
+- A path that is not locatable is still written: no `codeFlows`, and for `locations` the
+  logical location of the sink's function. By D4 this happens only when no path for its
+  unit is locatable. `CTADL0103` counts these and its text says the paths were reported
+  without a code flow. `PathStats.reported` counts them, so the `open` result can no
+  longer contradict a found path.
 - Result properties: `queries`, the sorted names of the credited queries, beside
   `taintLabels`, `sinkLabels`, `sourceFunctions` and `sinkFunctions`. `taintVertices` on a
   `C0001` result lists the vertices of the path at the primary location, since the reach
@@ -320,7 +346,7 @@ Satisfies R10, R17, R24 to R28.
   `ruleConfigurationOverrides` say which rules a profile does not evaluate.
 - Run properties gain `queries`: an array of `{ "name", "text", "results" }` in list
   order. A query's name is its `name` attribute, or its canonical text when it has none.
-  (C3)
+  (C2)
 - A new notification, level `warning`, per query side that selects nothing, with the
   query's name and the side as properties, and a descriptor beside the others.
 
@@ -356,25 +382,20 @@ Satisfies R33 to R35.
 
 ## Concerns
 
-- C1. **A path with no location.** Options: (a) report the result with
-  no code flow and a logical location; (b) have the search pick another path, which needs
-  source info in the search and may find none; (c) keep dropping, which breaks R11. The
-  spec assumes (a). SARIF allows it; `diff-query` and SARIF viewers must accept a path
-  result with no `codeFlows`.
-- C2. **How the query name reaches SARIF.** Options: (a) a `queries`
+- C1. **How the query name reaches SARIF.** Options: (a) a `queries`
   property on the result; (b) a sub-rule id such as `C0001.tainted-path/injection`. A
   result has one `ruleId`, so (b) cannot credit one path to two queries, and it breaks
   every consumer that matches the rule id exactly, `diff-query` included. The spec assumes
   (a).
-- C3. **A query with no name, and a name used twice.** Options for the
+- C2. **A query with no name, and a name used twice.** Options for the
   unnamed: (a) its canonical text, e.g. `source -> sink`; (b) its file and line; (c) a
   counter. (a) is stable when files are reordered and the same in two runs with the same
   queries. For two queries with one name: (d) allow it, and the name stands for both; (e)
   a load-time error unless the two are the same query. The spec assumes (a) and (d).
-- C4. **Built-in queries.** The defaults declare no source or sink and
+- C3. **Built-in queries.** The defaults declare no source or sink and
   `ctadl query` loads no defaults, so a run with only the defaults has no endpoints and a
   built-in query would report nothing. The spec assumes the built-in models ship no query.
-- C5. **What `diff-query` compares.** Under an arbitrary
+- C4. **What `diff-query` compares.** Under an arbitrary
   query, two correct outputs can witness different label pairs, so `--label-pairs-only` is
   no longer a general check of the contract. Options: (a) read `queries` in the full
   comparison and leave the two loose modes as they are; (b) also add a mode that compares,
@@ -382,7 +403,7 @@ Satisfies R33 to R35.
   or pairs that have one), which needs a comparable identity for a source and a sink in
   the SARIF and new Verus proofs; (c) change nothing, so `queries` is not compared. The
   spec assumes (a), and leaves (b) for later; R34 checks the contract in tests instead.
-- C6. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C5. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)

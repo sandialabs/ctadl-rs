@@ -84,6 +84,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
 - **Cost.** A form with `each source` runs one search per source, so its time
   grows with the number of sources. `each -> each` reports up to one path per
   pair. No form has a limit.
+- **A path with no location.** When the path found has no step that resolves
+  to a SARIF location, the search picks another path that has one. If there is
+  none, the path is reported without a code flow. It is never dropped.
 - **The cover** is two queries: `each source -> sink` and
   `source -> each sink`.
 
@@ -117,14 +120,10 @@ Write `S` and `T` for the sources and sinks the two sides select.
 
 ## Open
 
-1. **A path with no location.** A path is dropped when no SARIF location
-   resolves for it (`docs/query.md:143-147`). Under the default that turns a
-   flow into "no flow". Either the search picks another path or the result is
-   reported without a code flow.
-2. **How the query name reaches SARIF.** Every path result is `C0001` today. A
+1. **How the query name reaches SARIF.** Every path result is `C0001` today. A
    property on the result, or a sub-rule id such as `C0001/injection`.
-3. **A query with no name.** Whether it gets a generated one, and what a
+2. **A query with no name.** Whether it gets a generated one, and what a
    result credited to it says.
-4. **The built-in models.** Whether they ship queries of their own
+3. **The built-in models.** Whether they ship queries of their own
    (`docs/portcullis.md:69`), so that a run with only the defaults reports
    more than one path.
