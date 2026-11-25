@@ -139,6 +139,8 @@ say (R30). It does not sequence the work.
   canonical form, its `name` when it has one, and the number of path results. The default
   query is recorded like a written one. A path result does not name the query, and its
   `ruleId` stays `C0001.tainted-path`.
+  A run with no index, which only checks the models (R21), answers no query: it records
+  none, and writes no notification of R25.
 - R25. **A vacuous query is visible.** When a side of the query selects no matched
   endpoint, a notification says so and names the side. The `open` and `notApplicable`
   results, `CTADL0100` and the exit status keep their present rules, read over all matched
