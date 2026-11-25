@@ -11,11 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P8. **The Flowy check's query is in code.** `check_with_config` calls the engine directly
-  with no model file (`ctadl-ascent/src/codegen/flowy.rs:435`), so R32's "written query" is a
-  `QuerySpec` built in code there. The test language is per label (`flowy.rs:214-228`): the
-  check keeps a path only when an endpoint on its start node and one on its sink vertex share
-  a label.
 - P9. **The template's query.** R30 says the `init-model` template shows a `query`. A live one
   contradicts the advice to keep the query in its own file and collides with any other query
   file (R13). Assumed: the template shows it commented out, with one line saying what runs
@@ -500,7 +495,8 @@ says so in a comment.
     no longer starts from `source_spans` (`:2684`). `C0003`/`C0004` keep their locations
     through the endpoint sites (`:2730-2745`, `:3155-3177`).
 - `ctadl-ascent/src/codegen/flowy.rs:205-301`, `:435-463`: `check_with_config` sets
-  `each source -> each sink` and reads `paths` (P8). `query_check_endpoints` (`:123-179`)
+  `each source -> each sink`, built in code, and reads `paths`, counting a path only when
+  an endpoint on its start node and one on its sink vertex share a kind (D8). `query_check_endpoints` (`:123-179`)
   reads `paths` for both directions. `engine_observable` (`:484-556`) calls
   `reach_projection`. `query_check` (`:184`) goes with its caller.
 
@@ -592,7 +588,8 @@ Depends on: 10.
   (sources `Net`, `Net`+`File`, `Plain`, `Sat`; known table), and the Flowy fixtures where
   every source has its own kind: `taint2.tnt`, `taint3.tnt`, `extra_actuals.tnt`.
   Decided with the user: only fixtures where every source has its own kind, so the per-kind
-  reach projection is per source (D8). No hand-written table for sources that share a kind.
+  reach projection is per source (D8). No new fixture with a hand-written table for sources
+  that share a kind; where `labels.c` has two sources of one kind, its known table is used.
 
 **Tests.**
 - `each_each_is_the_reach_table`: for each fixture, the pairs of `each source -> each sink`
