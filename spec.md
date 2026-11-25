@@ -126,6 +126,7 @@ say (R30). It does not sequence the work.
   rest of the file and reports their errors, R13's included, as it reports a malformed rule
   (`CTADL0012`).
 - R22. **CLI.** `ctadl query`, `ctadl go` and `ctadl index` gain no flag and lose none.
+  `--sarif-profile` loses the value `debug` (R27); naming it is a usage error.
 - R23. **Profiles.** The `machine` profile still reports no paths and says so as today. It
   answers no query.
 
@@ -146,9 +147,12 @@ say (R30). It does not sequence the work.
   counts it. A found path is never turned into "no flow".
 - R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
   `C0002` and `C0007` report the reach projection, and do not depend on the query. No
-  profile that reports paths writes them: `debug` no longer writes `C0002` and `agent` no
-  longer writes `C0007`. `machine` writes `C0002` as today. `C0007` is then written by no
-  profile, and the run marks it disabled as it marks `C0005` and `C0006`.
+  profile that reports paths writes them: `agent` no longer writes `C0007`. `machine`
+  writes `C0002` as today. `C0007` is then written by no profile, and the run marks it
+  disabled as it marks `C0005` and `C0006`.
+  The `debug` profile is removed: all it added was `C0002` and the ids on it (`fileSpanId`,
+  `import`, `funcId`, `insnId`; `formatter.rs:3125-3136`). The profiles are `human`, `agent`
+  and `machine`, and no result carries those ids.
 
 ### Around the query
 
@@ -185,7 +189,7 @@ say (R30). It does not sequence the work.
   - `docs/debugging.md` (witness choice, *Comparing two query outputs*),
     `docs/deprecated-json-model-generators.md:1048`, `README.md`, `nightly/README.md` and
     the `ctadl init-model` template (`ctadl-ascent/src/main.rs:985`) make no claim this
-    work makes false. The template shows a `query` statement.
+    work makes false, and no document names a `debug` profile. The template shows a `query` statement.
   - `goal.md` is removed.
 - R31. **Editor grammars.** The tree-sitter grammar
   (`ctadl-ascent/tree-sitter-portcullis/grammar.js`) and the Zed extension parse and
