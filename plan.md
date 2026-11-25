@@ -27,13 +27,6 @@ Each is what this plan assumes until it is settled with the user.
   resolving site, as `(function, instruction)` keys and nothing else. A site resolves when
   the joins the formatter makes keep it; a source file that will not open stays the hard
   error it is today (`docs/spec.md:292-293`).
-- P4. **`debug` becomes `human`.** The only things `debug` adds are `C0002` and the ids on it,
-  `fileSpanId`, `import`, `funcId`, `insnId` (`formatter.rs:3125-3136`). R27 removes `C0002`
-  from `debug`, and `machine`'s `C0002` has no ids. Three tests read those ids
-  (`ctadl-ascent/tests/integration/diff_query.rs:853`, `:894`,
-  `ctadl-ascent/tests/integration/multi_import_sarif.rs:198`). Assumed: in `debug`, each
-  `C0003` and `C0004` result that has a call site carries the four ids, and the three tests
-  read them there.
 - P5. **`machine` and the model check answer no query.** R23 says `machine` answers none; R24
   says the run states the query it answered; D6 gives no profile condition. Assumed: a
   `machine` run and a model-check run write no `query` property and no notification for a
@@ -93,7 +86,7 @@ results are still today's. Phase 10 is then the one commit where results change,
 with a temporary default of `each source -> each sink`, the nearest to today's output. A
 failure in phase 10 is the engine, the formatter or a wrong form in a stated query; a failure
 in phase 13, where only the default changes, is a test that states no query. Phase 5 is split
-out because it changes output for a reason of its own.
+out because it changes output for a reason of its own: it removes the `debug` profile.
 
 Shared files between parallel phases:
 
@@ -281,37 +274,46 @@ Depends on: nothing.
 `../src/models/defaults/*.ctadl`, `../tests/tnt/*.models.ctadl` and the new example file,
 with no `(ERROR` in the output. Then the gate.
 
-## Phase 5: profiles (R27)
+## Phase 5: profiles (R22, R27)
 
 Depends on: nothing.
 
-**What.** `debug` stops writing `C0002` and `agent` stops writing `C0007`. This changes
-output. See P4 for the ids.
+**What.** The `debug` profile is removed and `agent` stops writing `C0007`. This changes
+output and the values `--sarif-profile` takes.
 
 **Files.**
-- `ctadl-ascent/src/query_engine/formatter.rs:1044-1061`: `C0002` disabled unless `machine`;
-  `C0007` always disabled, with `C0005` and `C0006`.
-- `formatter.rs:3071-3153`: `C0002` only in `machine`; the `debug` id block
-  (`formatter.rs:3125-3136`) moves to the `C0003`/`C0004` results
-  (`format_source_sink_results`).
+- `ctadl-ascent/src/query_engine/formatter.rs:68-75`: `SarifProfile::Debug` goes, and with
+  it every arm that names it (`:1034-1039`, `:1049`, `:2555-2558`, `:3071`).
+- `formatter.rs:1044-1061`: `C0002` disabled unless `machine`; `C0007` always disabled, with
+  `C0005` and `C0006`.
+- `formatter.rs:3071-3153`: `C0002` only in `machine`; the id block (`:3125-3136`) goes.
 - `formatter.rs:3191-3197`, `:3551-3625`: `format_absorbing_function_results` and its call
   go. `QueryResult.absorbing_functions` stays; `absorbing_functions.rs` reads it.
 - `formatter.rs:10-24`: the module doc.
+- `ctadl-ascent/src/main.rs:709-711`, `:754-756`: the help of `--sarif-profile`, if it names
+  the values.
 
 **Tests.**
 - *Extends* `profiles_have_expected_rules`
-  (`ctadl-ascent/tests/integration/diff_query.rs:681`, table at `:665-673`): agent
-  `C0001/3/4`, debug `C0001/3/4`; and the overrides name `C0007` in every profile.
-- *Extends* `renumbered_ids` (`diff_query.rs:866`) and `renumbered_callee_ids` (`:942`):
-  `function_ids` (`:891-910`) reads `funcId` from `C0003`/`C0004` results.
+  (`ctadl-ascent/tests/integration/diff_query.rs:681`, table at `:665-673`, `PROFILES` at
+  `:37-42`): three profiles; agent `C0001/3/4`; the overrides name `C0007` in every profile.
+- *Extends* `renumbered_ids` (`diff_query.rs:866`): the `debug_ids` half (`:853-860`) goes;
+  the `call-arg` ids half stays.
+- *Extends* `renumbered_callee_ids` (`diff_query.rs:942`): `function_ids` (`:891-910`) read
+  `funcId` from `debug` `C0002`. It reads the function ids another way that survives, such as
+  the `callee` step property it already renumbers; if none does, stop and report rather than
+  drop the test.
 - *Extends* `each_tainted_instruction_is_rendered_once`
-  (`ctadl-ascent/tests/integration/multi_import_sarif.rs:198`): `machine` for "each `C0002`
-  once", `debug` endpoints for `import`.
+  (`ctadl-ascent/tests/integration/multi_import_sarif.rs:198`): `machine`, asserting each
+  `C0002` location once; the `funcId`, `insnId` and `import` assertions go.
 - *Extends* `determinism` (`ctadl-ascent/tests/integration/determinism.rs:177-196`):
-  `machine` joins its profiles, so `C0002` stays covered.
-- Regression: `C0001`, `C0003`, `C0004` results are those of phase 0.
+  `debug` leaves its profiles and `machine` joins, so `C0002` stays covered.
+- *Extends* the clap test beside `diff_query_parses` (`ctadl-ascent/src/main.rs:1592`), or
+  the nearest test that parses `query` arguments: `--sarif-profile debug` is refused.
+- Regression: `human` and `agent` `C0001`, `C0003`, `C0004` results are those of phase 0.
 
 **Gate.** The gate, and `cargo xtask regression --frontend lua,c`.
+`grep -rn 'SarifProfile::Debug' .` finds nothing.
 
 ## Phase 6: from the model files to the engine (R13, R18, R19, R21, R22, D2)
 
@@ -567,7 +569,7 @@ Depends on: 3, 10.
 **Tests.**
 - *Extends* `the_check_is_reported_as_sarif`
   (`ctadl-ascent/tests/integration/model_check.rs:316`): a model-check run has no `query`.
-- *Extends* `profiles_have_expected_rules` (`diff_query.rs:681`): `human`, `agent`, `debug`
+- *Extends* `profiles_have_expected_rules` (`diff_query.rs:681`): `human` and `agent`
   carry `query.text` equal to the canonical text of the stated query and `results` equal to
   the number of `fail` results; `machine` carries none.
 - *Extends* `diff_query.rs`: `totals` (`:377-386`) and `assert_reported` (`:394-398`) count
@@ -640,7 +642,8 @@ Depends on: 13.
 - `docs/portcullis.md:45`, `:392`, `:845`, and a new section on `query`: the forms, the
   default, one query per run, the cover, the phase (`:692-709`), and keeping the query in a
   file of its own because of the re-index warning.
-- `docs/spec.md:91-93`, `:207`, `:222-234`, `:243-283`.
+- `docs/spec.md:91-93`, `:207`, `:222-234`, `:243-283`; no document names a `debug` profile
+  (`docs/spec.md:233`, `docs/query.md:7`).
 - `docs/debugging.md:165-176`, `:236-430`: witness choice, the `queries:` section of both
   example outputs, the sentence "Not compared: run metadata" (`:292`), `taintVertices`
   (`:252-256`).
