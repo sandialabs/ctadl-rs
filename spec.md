@@ -191,10 +191,13 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 
 ### D4. Tests and documents
 
-- The two places that build `Options` as a struct literal name the mode:
-  `ctadl-ascent/src/main.rs:1024-1027` and
-  `ctadl-ascent/tests/integration/diff_query.rs:342-348`. Tests that use
-  `Options::default()` do not change.
+- The places that build `Options` as a struct literal name the mode:
+  `ctadl-ascent/src/main.rs:1024-1027`,
+  `ctadl-ascent/tests/integration/diff_query.rs:342-348`, and the unit tests
+  that set `endpoints_only` (`ctadl-query-diff/src/tests.rs:514`, `661`,
+  `786`, `829`); `tests.rs:857` reads the field and prints the mode instead.
+  No assertion changes. Tests that use only `Options::default()` or set only
+  `limit` do not change.
 - The unit fixture has no `sinkLabels` (`ctadl-query-diff/src/tests.rs:54-58`);
   the new mode's unit tests need one that does.
 - The parse test at `main.rs:1564-1598` covers the new flag and the conflict.
