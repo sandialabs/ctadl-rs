@@ -467,9 +467,9 @@ fn java_collection_generators_name_the_real_array_element() {
     );
 }
 
-/// The defaults are propagation only: CTADL ships no default sources or sinks, and shipping any
-/// would report the cross product of every default source and sink in every program (source and
-/// sink `kind`s do not have to pair).
+/// The defaults are propagation only: CTADL ships no default sources, sinks or queries, and
+/// shipping an endpoint would report the cross product of every default source and sink in
+/// every program (source and sink `kind`s do not have to pair).
 #[test]
 fn no_shipped_default_declares_an_endpoint() {
     use ctadl_ascent::models::portcullis::{self, ast::HeadKind};
@@ -485,6 +485,11 @@ fn no_shipped_default_declares_an_endpoint() {
                 );
             }
         }
+        assert!(
+            file.program.queries.is_empty(),
+            "{name} holds a query, which `ctadl query` never loads: {:?}",
+            file.program.queries
+        );
     }
 }
 

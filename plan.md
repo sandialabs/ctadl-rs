@@ -163,6 +163,15 @@ a run answers. Nothing reads the answer yet, so no behavior changes except that
 
 **Gate.** The gate.
 
+**As built.** The query count reaches `phase_warning` through a new
+`PortcullisFileReport.queries`, filled in `finish_each` from the file, so `cli/mod.rs` does not
+change. `QuerySpec` implements `Default` as `default_query()`, ready for phase 6's
+`#[builder(default)]`, and `default_query()` writes the default once, as the text
+`query(source -> sink);`, which it parses. The sides may be joined by any flow arrow in the
+grammar, so `query(sink <- source)` gets a message rather than a syntax error. Canonical text
+also drops a repeated set member. `PortcullisFile::location` (`path:line:col` of a span) is new,
+for the error naming two queries.
+
 ## Phase 2: a search that can stop (D4)
 
 Depends on: nothing.

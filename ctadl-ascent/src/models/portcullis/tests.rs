@@ -46,12 +46,267 @@ fn parses_example_rules() {
 
         sink(F::arg(I)) :- fun(F), param(F, I);
 
+        // One path from some source to some sink.
+        query(source -> sink);
+        // One path for each source that reaches a sink.
+        query(each source -> sink);
+
         access_paths(".next.next.next");
+
+        // One path for each sink that is reached.
+        query(source -> each sink);
+        // One path for each connected pair.
+        query(each source -> each sink);
+        // Restricted by kind, and named.
+        query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
+              name = "injection");
         "#,
     );
     assert_eq!(program.rules.len(), 4);
     assert_eq!(program.rules[0].heads.len(), 2);
     assert!(program.rules[3].body.is_empty(), "a bare head is a fact");
+    assert_eq!(program.rules[3].index, 3, "a query takes no rule position");
+
+    let forms: Vec<(bool, bool)> = program
+        .queries
+        .iter()
+        .map(|q| (q.source.each, q.sink.each))
+        .collect();
+    assert_eq!(
+        forms,
+        vec![
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+            (true, false)
+        ]
+    );
+    for q in &program.queries[..4] {
+        assert!(q.name.is_none());
+        assert!(q.source.kinds.is_empty() && q.sink.kinds.is_empty());
+    }
+    let named = &program.queries[4];
+    assert_eq!(named.name.as_deref(), Some("injection"));
+    assert_eq!(
+        named.source.kinds,
+        vec![KindConstraint::Eq("UserInput".to_string())]
+    );
+    assert_eq!(
+        named.sink.kinds,
+        vec![KindConstraint::In(vec![
+            "CommandInjection".to_string(),
+            "SqlInjection".to_string()
+        ])]
+    );
+    assert!(named.source.selects("UserInput") && !named.source.selects("Other"));
+    assert!(named.sink.selects("SqlInjection") && !named.sink.selects("UserInput"));
+}
+
+/// A query has one spelling: `any` left out, constraints in written order, set members sorted,
+/// no `name`. The spelling parses back to a query that selects the same.
+#[test]
+fn a_query_has_one_canonical_text() {
+    let text = r#"query(any source(kind in {"b", "a", "b"}, kind != "c") ->
+                        each sink(kind = "x\"y"), name = "n");"#;
+    let query = parse(text).queries.remove(0);
+    let canonical = query.canonical_text();
+    assert_eq!(
+        canonical,
+        r#"query(source(kind in {"a", "b"}, kind != "c") -> each sink(kind = "x\"y"));"#
+    );
+    let again = parse(&canonical).queries.remove(0);
+    assert_eq!(again.canonical_text(), canonical);
+    assert_eq!(again.name, None);
+    assert_eq!(
+        (again.source.each, again.sink.each),
+        (query.source.each, query.sink.each)
+    );
+    for kind in ["a", "b", "c", "x\"y", "z"] {
+        assert_eq!(
+            again.source.selects(kind),
+            query.source.selects(kind),
+            "{kind}"
+        );
+        assert_eq!(again.sink.selects(kind), query.sink.selects(kind), "{kind}");
+    }
+
+    assert_eq!(
+        parse("query(source -> sink);").queries[0].canonical_text(),
+        "query(source -> sink);"
+    );
+    assert_eq!(QuerySpec::default_query().text, "query(source -> sink);");
+}
+
+/// Each way a query can be malformed is an error at the part that is wrong, with a message that
+/// names it, rather than a syntax error. One row per error: the text, where the error starts,
+/// and a piece of its message.
+#[test]
+fn a_malformed_query_is_named() {
+    let rows: &[(&str, &str, &str)] = &[
+        // The relation a side names.
+        (
+            "query(sorce -> sink);",
+            "sorce",
+            "the source side of a query names 'source', not 'sorce'",
+        ),
+        (
+            "query(source -> source);",
+            "source);",
+            "the sink side of a query names 'sink', not 'source'",
+        ),
+        (
+            "query(each -> sink);",
+            "each",
+            "not 'each'; 'each' is a quantifier",
+        ),
+        (
+            "query(any source -> each);",
+            "each",
+            "the sink side of a query names 'sink', not 'each'",
+        ),
+        ("query(sink <- source);", "<-", "joins its sides with '->'"),
+        // What a side selects by.
+        (
+            r#"query(source(label = "A") -> sink);"#,
+            "label",
+            "selects by 'kind' only, not by 'label'",
+        ),
+        (
+            r#"query(source(kind < "A") -> sink);"#,
+            "kind",
+            "with '=', '!=' or 'in', not '<'",
+        ),
+        (
+            r#"query(source(kind <- "A") -> sink);"#,
+            "<-",
+            "'<-' is a flow arrow",
+        ),
+        (
+            "query(source(kind = K) -> sink);",
+            "kind",
+            "compared with a string; found the variable 'K'",
+        ),
+        (
+            "query(source -> sink(kind != _));",
+            "kind",
+            "compared with a string; found '_'",
+        ),
+        (
+            "query(source(kind = 1) -> sink);",
+            "kind",
+            "compared with a string; found 1",
+        ),
+        (
+            r#"query(source(kind = {"A"}) -> sink);"#,
+            "kind",
+            "compared with a string; found a set",
+        ),
+        (
+            r#"query(source(kind in "A") -> sink);"#,
+            "kind",
+            "'in' takes a set of strings",
+        ),
+        (
+            r#"query(source(kind in {"A", 2}) -> sink);"#,
+            "kind",
+            "found 2 in the set",
+        ),
+        (
+            r#"query(source("A") -> sink);"#,
+            "\"A\"",
+            "not a positional term",
+        ),
+        // The statement's shape.
+        (
+            "query(source -> sink) :- fun(F);",
+            "query",
+            "a 'query' has no body",
+        ),
+        (
+            "F::query(source -> sink);",
+            "F::",
+            "a 'query' takes no anchor",
+        ),
+        (
+            "source(F::return), query(source -> sink);",
+            "query",
+            "a 'query' is a statement of its own",
+        ),
+        (
+            "query(source -> sink), source(F::return) :- fun(F);",
+            "query",
+            "a 'query' is a statement of its own",
+        ),
+        (
+            r#"query(source -> sink, label = "x");"#,
+            "label",
+            "'label' is not an attribute of 'query'",
+        ),
+        (
+            "query(source -> sink, name = 3);",
+            "name",
+            "'name' must be a string; found 3",
+        ),
+        (
+            "query(source -> sink, name = N);",
+            "name",
+            "'name' must be a string; found the variable 'N'",
+        ),
+        (
+            r#"query(source -> sink, name != "x");"#,
+            "name",
+            "'name' is given with '=', not '!='",
+        ),
+        (
+            r#"query(source -> sink, name = "a", name = "b");"#,
+            r#"name = "b""#,
+            "a query takes one 'name'",
+        ),
+        (r#"query(source -> sink, "x");"#, "\"x\"", "nothing else"),
+    ];
+    for (text, at, message) in rows {
+        let err = check_err(text);
+        let col = text.find(at).expect("the row's position is in its text") + 1;
+        let prefix = format!("test.ctadl:1:{col}: ");
+        assert!(
+            err.lines()
+                .any(|line| line.contains(&prefix) && line.contains(message)),
+            "{text}: expected {message:?} at {prefix:?}, got:\n{err}"
+        );
+        assert!(!err.contains("expected"), "{text}: a syntax error:\n{err}");
+    }
+}
+
+/// `each`, `any`, `query` and `name` mean what they meant before there was a `query` statement
+/// wherever one is not written: as strings, as fields, and as an attribute.
+#[test]
+fn words_of_a_query_stay_names() {
+    let file = check_ok(
+        r#"
+        source(F::return) :- fun(F, name = "query");
+        sink(F::arg(0).each.any) :- fun(F, name in {"each", "any", "name"});
+        sink(F::local(L)) :- fun(F), local(F, L, name = "query");
+        propagation(F::return.query <- F::arg(0).name) :- fun(F, name = "each");
+        access_paths(".query.each.any.name");
+        "#,
+    );
+    assert_eq!(file.program.rules.len(), 5);
+    assert!(file.program.queries.is_empty());
+    let HeadKind::Sink { port, .. } = &file.program.rules[1].heads[0].kind else {
+        panic!("expected a sink");
+    };
+    assert_eq!(
+        port.port.path,
+        vec![
+            ctadl_ir::cir::PathSegment::field("each"),
+            ctadl_ir::cir::PathSegment::field("any")
+        ]
+    );
+    // A body atom named `query` is still an unknown relation, not a query.
+    let err = check_err("source(F::return) :- fun(F), query(F);");
+    assert!(err.contains("query"), "{err}");
+    assert!(!err.contains("statement of its own"), "{err}");
 }
 
 #[test]
@@ -133,7 +388,8 @@ fn an_out_of_range_integer_literal_is_an_error() {
     let text = "sink(F::arg(0)) :- fun(F, arity = 99999999999999999999);\n\
                 sink(F::arg(0)) :- fun(F, arity in {1, -99999999999999999999});\n\
                 sink(F::arg(0)) :- fun(F, arity = 9223372036854775807);\n\
-                source(F::return <- F::arg(0)) :- fun(F);\n";
+                source(F::return <- F::arg(0)) :- fun(F);\n\
+                query(source(kind = 88888888888888888888) -> sink);\n";
     let errors = match parse::parse_program(text) {
         Ok(_) => panic!("expected errors"),
         Err(e) => e,
@@ -142,13 +398,22 @@ fn an_out_of_range_integer_literal_is_an_error() {
         .iter()
         .map(|e| (e.span().start, e.message()))
         .collect();
-    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert_eq!(errors.len(), 5, "{errors:?}");
     assert_eq!(errors[0].0, text.find("99999").unwrap(), "{errors:?}");
     assert_eq!(errors[1].0, text.find("-99999").unwrap(), "{errors:?}");
     for (_, message) in &errors[..2] {
         assert!(message.starts_with("integer out of range:"), "{errors:?}");
     }
     assert!(errors[2].0 >= text.find("source").unwrap(), "{errors:?}");
+    // A trailing query's literal is reported in file order with the rules': its overflow, then
+    // the constraint it leaves without a string.
+    let in_query = text.find("88888").unwrap();
+    assert_eq!(errors[3].0, in_query, "{errors:?}");
+    assert!(
+        errors[3].1.starts_with("integer out of range:"),
+        "{errors:?}"
+    );
+    assert!(errors[4].0 > text.find("query").unwrap(), "{errors:?}");
 }
 
 /// `#value` is the reserved, terminal value field: a port may end in it, and a segment after it
@@ -1675,6 +1940,10 @@ fn a_migrated_file_names_generators_not_rules() {
     let path = file.path();
     let portcullis = PortcullisFile::read(path).expect("loads");
     assert_eq!(portcullis.program.rules.len(), 3);
+    assert!(
+        portcullis.program.queries.is_empty(),
+        "the JSON format cannot write a query"
+    );
     assert_eq!(
         portcullis.origin.as_ref().unwrap().rule_generators,
         vec![0, 0, 1]
