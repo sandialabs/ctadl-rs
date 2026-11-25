@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::driver::diff_with;
-use crate::{Atoms, CanonError, ErrorKind, Options, Report, diff_query, read_runs};
+use crate::{Atoms, CanonError, ErrorKind, Mode, Options, Report, diff_query, read_runs};
 
 /// A step at `line` of `a.c`, in the function at `index` of the run's table, with `props` as
 /// its property bag when given.
@@ -512,7 +512,7 @@ fn endpoints_only() {
     let a = f.write("a.sarif", &doc(vec![flow(&[3, 5, 6, 7])]));
     let b = f.write("b.sarif", &doc(vec![flow(&[3, 6, 5, 7])]));
     let ends = Options {
-        endpoints_only: true,
+        mode: Mode::EndpointsOnly,
         ..Options::default()
     };
     assert!(!diff(&a, &b).identical());
@@ -659,7 +659,7 @@ fn summarized_compared() {
 fn endpoints_only_reads_first_and_last() {
     let f = Files::new();
     let ends = Options {
-        endpoints_only: true,
+        mode: Mode::EndpointsOnly,
         ..Options::default()
     };
     let vertex = |k: u32| format!("call-arg({k}, 0)");
@@ -782,9 +782,9 @@ fn errors_are_errors() {
         bad_step("summarized_null.sarif", json!({"summarized": null})),
     ];
 
-    for endpoints_only in [false, true] {
+    for mode in [Mode::Full, Mode::EndpointsOnly] {
         let opts = Options {
-            endpoints_only,
+            mode,
             ..Options::default()
         };
         for (bad, canon) in [
@@ -827,7 +827,7 @@ fn errors_are_errors() {
 fn sink_labels_compared() {
     let f = Files::new();
     let ends = Options {
-        endpoints_only: true,
+        mode: Mode::EndpointsOnly,
         ..Options::default()
     };
     let with = |labels: Option<Value>| {
@@ -854,7 +854,7 @@ fn sink_labels_compared() {
         (&changed, ends.clone()),
     ] {
         let r = diff_query(&a, b, &opts).unwrap();
-        let what = format!("{} {}", b.display(), opts.endpoints_only);
+        let what = format!("{} {:?}", b.display(), opts.mode);
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
         let row = j["more_in_a"]["rows"][0]["row"].as_str().unwrap();

@@ -14,23 +14,33 @@ use crate::{Atoms, Error, ErrorKind, read_runs, render};
 /// The rule whose results `--endpoints-only` compares by their thread flows' endpoints.
 pub const ENDPOINTS_RULE: &str = "C0001.tainted-path";
 
+/// What a comparison compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Every result whole.
+    #[default]
+    Full,
+    /// Results of [`ENDPOINTS_RULE`] by the endpoints of their thread flows, leaving out their
+    /// interior steps, primary locations and result taint vertices. Each endpoint is compared
+    /// whole, its step properties included.
+    EndpointsOnly,
+}
+
 /// How to compare and how much to print.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     /// The most differing rows printed per side, for each of results, notifications and
     /// invocations.
     pub limit: usize,
-    /// Compare results of [`ENDPOINTS_RULE`] by the endpoints of their thread flows, leaving
-    /// out their interior steps, primary locations and result taint vertices. Each endpoint
-    /// is compared whole, its step properties included.
-    pub endpoints_only: bool,
+    /// What to compare.
+    pub mode: Mode,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
             limit: 20,
-            endpoints_only: false,
+            mode: Mode::Full,
         }
     }
 }
@@ -58,10 +68,10 @@ pub(crate) fn diff_with(
     let pb = parse(b, &mut atoms)?;
 
     // An absent atom means neither file has a result of the rule, so there is nothing to cut.
-    let endpoints_rule = opts
-        .endpoints_only
-        .then(|| atoms.get_id(ENDPOINTS_RULE))
-        .flatten();
+    let endpoints_rule = match opts.mode {
+        Mode::Full => None,
+        Mode::EndpointsOnly => atoms.get_id(ENDPOINTS_RULE),
+    };
     let canon = |file: &Path, runs: Vec<RawRun<u32>>| {
         canon_runs_u32(&runs, endpoints_rule).map_err(|e| error(file, ErrorKind::Canon(e)))
     };
@@ -83,7 +93,7 @@ pub(crate) fn diff_with(
     Ok(Report {
         a: a.display().to_string(),
         b: b.display().to_string(),
-        endpoints_only: opts.endpoints_only,
+        endpoints_only: opts.mode == Mode::EndpointsOnly,
         limit: opts.limit,
         results_a: ca.len(),
         results_b: cb.len(),

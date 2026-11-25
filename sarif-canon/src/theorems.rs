@@ -7,9 +7,9 @@ use crate::order::*;
 use crate::prims::*;
 use crate::sort::lemma_sorted_unique;
 use crate::types::*;
-use multiset_diff::proofs::theorem_reports_exactly_count_differences;
+use multiset_diff::proofs::{theorem_no_value_twice, theorem_reports_exactly_count_differences};
 use multiset_diff::{count, count_all, diff_from, sorted};
-use order_laws::{eqv, le, total_order};
+use order_laws::{eqv, le, lt, total_order};
 use std::cmp::Ordering;
 use vstd::prelude::*;
 
@@ -1346,7 +1346,126 @@ pub proof fn theorem_label_pairs_diff<'a, A>(
             &&& d.len() == 0 <==> a@.to_set() == b@.to_set()
         }),
 {
-    admit();
+    let o = ord_pair(oa, oa);
+    lemma_strict_pair(oa, oa);
+    lemma_strictly_sorted_sorted(o, a@);
+    lemma_strictly_sorted_sorted(o, b@);
+    theorem_reports_exactly_count_differences(o, a, b);
+    theorem_no_value_twice(o, a, b);
+    let d = diff_from(o, a, b, 0, 0);
+    assert forall|p: (A, A)|
+        #![trigger count_all(o, a@, p)]
+        #![trigger count_all(o, b@, p)]
+        count_all(o, a@, p) == (if a@.contains(p) {
+            1nat
+        } else {
+            0nat
+        }) && count_all(o, b@, p) == (if b@.contains(p) {
+            1nat
+        } else {
+            0nat
+        }) by {
+        lemma_count_all_strictly_sorted(o, a@, p);
+        lemma_count_all_strictly_sorted(o, b@, p);
+    }
+    assert forall|k: int| 0 <= k < d.len() implies {
+        ||| {
+            &&& (#[trigger] d[k]).count_a == 1
+            &&& d[k].count_b == 0
+            &&& a@.contains(*d[k].row)
+            &&& !b@.contains(*d[k].row)
+        }
+        ||| {
+            &&& d[k].count_a == 0
+            &&& d[k].count_b == 1
+            &&& !a@.contains(*d[k].row)
+            &&& b@.contains(*d[k].row)
+        }
+    } by {
+        assert(d[k].count_a == count_all(o, a@, *d[k].row));
+        assert(d[k].count_b == count_all(o, b@, *d[k].row));
+    }
+    assert forall|p: (A, A)| #[trigger] a@.contains(p) != b@.contains(p) implies exists|k: int|
+        0 <= k < d.len() && *(#[trigger] d[k]).row == p by {
+        assert(count_all(o, a@, p) != count_all(o, b@, p));
+        let k = choose|k: int| 0 <= k < d.len() && eqv(o, *(#[trigger] d[k]).row, p);
+        assert(*d[k].row == p);
+    }
+    assert forall|k1: int, k2: int|
+        0 <= k1 < k2 < d.len() implies *(#[trigger] d[k1]).row != *(#[trigger] d[k2]).row by {
+        assert(lt(o, *d[k1].row, *d[k2].row));
+    }
+    if d.len() == 0 {
+        assert forall|p: (A, A)| a@.to_set().contains(p) == b@.to_set().contains(p) by {
+            if a@.contains(p) != b@.contains(p) {
+                let k = choose|k: int| 0 <= k < d.len() && *(#[trigger] d[k]).row == p;
+            }
+        }
+        assert(a@.to_set() =~= b@.to_set());
+    }
+    if a@.to_set() == b@.to_set() && d.len() > 0 {
+        let r = *d[0].row;
+        assert(a@.to_set().contains(r) == a@.contains(r));
+        assert(b@.to_set().contains(r) == b@.contains(r));
+    }
+}
+
+/// A strictly sorted sequence is sorted.
+proof fn lemma_strictly_sorted_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>)
+    requires
+        strictly_sorted(ord, s),
+    ensures
+        sorted(ord, s),
+{
+    assert forall|p: int, q: int| 0 <= p < q < s.len() implies le(ord, #[trigger] s[p], #[trigger] s[q]) by {
+        assert(lt(ord, s[p], s[q]));
+    }
+}
+
+/// In a strictly sorted sequence, under an order whose `Equal` is equality, a value occurs once
+/// if it is a member and not at all otherwise.
+proof fn lemma_count_all_strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>, v: T)
+    requires
+        strict(ord),
+        strictly_sorted(ord, s),
+    ensures
+        count_all(ord, s, v) == (if s.contains(v) {
+            1nat
+        } else {
+            0nat
+        }),
+{
+    lemma_count_strictly_sorted(ord, s, s.len() as int, v);
+}
+
+proof fn lemma_count_strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>, hi: int, v: T)
+    requires
+        strict(ord),
+        strictly_sorted(ord, s),
+        0 <= hi <= s.len(),
+    ensures
+        count(ord, s, 0, hi, v) == (if exists|i: int| 0 <= i < hi && s[i] == v {
+            1nat
+        } else {
+            0nat
+        }),
+    decreases hi,
+{
+    if hi > 0 {
+        lemma_count_strictly_sorted(ord, s, hi - 1, v);
+        assert(eqv(ord, s[hi - 1], v) <==> s[hi - 1] == v);
+        if s[hi - 1] == v {
+            assert forall|i: int| 0 <= i < hi - 1 implies s[i] != v by {
+                assert(lt(ord, s[i], s[hi - 1]));
+                assert(ord(v, v) == Ordering::Equal);
+            }
+        } else {
+            if exists|i: int| 0 <= i < hi && s[i] == v {
+                let i = choose|i: int| 0 <= i < hi && s[i] == v;
+                assert(0 <= i < hi - 1);
+            }
+        }
+    }
 }
 
 } // verus!
