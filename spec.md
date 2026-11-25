@@ -162,7 +162,8 @@ say (R30). It does not sequence the work.
   this work.
 - R30. **Other documents.**
   - `docs/portcullis.md` documents `query`, the default, one query per run, the cover (a
-    run of `each source -> sink` and a run of `source -> each sink`) and the phase. It no longer says that a
+    run of `each source -> sink` and a run of `source -> each sink`) and the phase. It advises
+    keeping the query in a file of its own, and says why: the re-index warning. It no longer says that a
     flow from any source to any sink is reported (`docs/portcullis.md:45`, `:392`, `:845`).
   - `docs/spec.md` §4.3 (`docs/spec.md:207`), §4.5, F12 and §5 say what is true after this
     work.
@@ -234,7 +235,9 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries, and R13's error, through the path
   it uses for rules. A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C1)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). An edit to a query in such a file therefore
+  raises the re-index warning though the index does not depend on it. A file that holds
+  only a query is never hashed.
 
 ### D3. Resolving a query
 
@@ -379,8 +382,4 @@ Satisfies R32 to R34.
 
 ## Concerns
 
-- C1. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
-  endpoints differ from those the index was built with, by a hash of the whole files. An
-  edit to a query in such a file changes nothing the index depends on and still raises the
-  warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)
-  hash those files without their `query` statements. The spec assumes (a).
+None open. Each was settled with the user and folded into the requirements and design.

@@ -97,6 +97,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
 - `docs/query.md` states the contract as the four forms. `Live`, `Wit(R)` and
   refinement by splitting labels go, or stay only as the account of a query
   per pair of kinds.
+- The re-index warning of `ctadl query` still hashes whole files that declare
+  a source or sink, so editing a query in one raises it. The documents advise
+  keeping the query in a file of its own.
 - `docs/portcullis.md` documents `query`, and stops saying that a flow from
   any source to any sink is reported (`docs/portcullis.md:45`,
   `docs/portcullis.md:392`, `docs/portcullis.md:845`).
