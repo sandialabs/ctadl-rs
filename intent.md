@@ -109,9 +109,10 @@ Write `S` and `T` for the sources and sinks the two sides select.
   query they mean. A test that wants a result per sink writes
   `source -> each sink`; it no longer needs a kind per sink.
 - `C0002` and `C0007` read everything a full search reaches, so no profile
-  that reports paths writes them. `debug` loses `C0002` and `agent` loses
-  `C0007`; `machine` keeps `C0002`. Every profile that reports paths can then
-  stop a search early.
+  that reports paths writes them. `agent` loses `C0007`; `machine` keeps
+  `C0002`. Every profile that reports paths can then stop a search early.
+- The `debug` profile is removed. All it added was `C0002` and the ids on it,
+  so without `C0002` it would write what `human` writes.
 - `ctadl diff-query` compares the query two files answered, in every mode, so
   files that answered different queries differ. `--label-pairs-only`
   (`docs/query.md:78-82`) is otherwise unchanged; it checks the contract only
