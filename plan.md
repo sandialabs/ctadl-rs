@@ -11,10 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P6. **`taintVertices` has no key under D6.** Today it is `{label: [vertex]}` from the reach
-  projection (`formatter.rs:3217-3226`). Assumed: each label of the result's `taintLabels`
-  keys the path's vertices at the primary location; the property is absent when the result
-  has no code flow.
 - P7. **The reach projection is per kind, not per source.** D8 checks `each -> each` against
   "per-source reach from the reach projection", but the projection runs one search per kind
   and credits a state to the first source that reaches it
@@ -502,7 +498,8 @@ says so in a comment.
     node for sources. A path with no step that resolves is written with no `codeFlows` and
     the logical location of the sink's function; the logical-location code duplicated at
     `:3487-3507` and `:3594-3612` becomes one helper. `PathStats.dropped_no_location`
-    becomes a count of these, and `reported` includes them. `taintVertices` as P6.
+    becomes a count of these, and `reported` includes them. `taintVertices` keeps its
+    map shape, keyed by each of the result's `taintLabels` (D6).
   - `:826-841`, `:1350-1356`: `CTADL0103` as P10.
   - `:1859`, `:2684-2769`: the load of every tainted instruction's span at `:1859` goes,
     with `details_by_span` and `TaintAnalysisResults.tainted_insns`. Spans are loaded for
