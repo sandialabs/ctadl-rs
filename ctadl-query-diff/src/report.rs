@@ -6,7 +6,8 @@ use std::io::{self, Write};
 use diff_report::{Samples, write_samples};
 use serde::Serialize;
 
-/// What two SARIF files differ in: results, execution notifications and invocation statuses.
+/// What two SARIF files differ in: results, label pairs when compared, execution notifications
+/// and invocation statuses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
     /// The two files, as given.
@@ -14,9 +15,11 @@ pub struct Report {
     pub b: String,
     /// Whether results of the endpoints rule were compared by their endpoints only.
     pub endpoints_only: bool,
-    /// The most rows printed per side, for each of results, notifications and invocations.
+    /// The most rows printed per side, for each of results, label pairs, notifications and
+    /// invocations.
     pub limit: usize,
-    /// The results of every run of each file.
+    /// The results of every run of each file; when label pairs are compared, all but the path
+    /// results.
     pub results_a: usize,
     pub results_b: usize,
     /// Results A has more of than B, the first by their printed form.
@@ -37,13 +40,32 @@ pub struct Report {
     pub invocations_more_in_a: Samples,
     /// Invocation statuses B has more of than A, the first by their printed form.
     pub invocations_more_in_b: Samples,
+    /// The label pairs the path results witness, when they are compared by those; absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_pairs: Option<LabelPairs>,
+}
+
+/// The label pairs each file's path results witness, compared as sets. A pair is printed as
+/// `{"taintLabel":"a","sinkLabel":"b"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LabelPairs {
+    /// How many distinct pairs each file witnesses.
+    pub pairs_a: usize,
+    pub pairs_b: usize,
+    /// Pairs A witnesses and B does not, the first by their two labels, taint label first.
+    pub only_in_a: Samples,
+    /// Pairs B witnesses and A does not, the first by their two labels, taint label first.
+    pub only_in_b: Samples,
 }
 
 impl Report {
     /// Whether the two files' canonical results, notifications and statuses are each equal as
-    /// multisets. Independent of `limit`, since a side's total counts the rows not shown.
+    /// multisets, and their label pairs, when compared, as sets. Independent of `limit`, since
+    /// a side's total counts the rows not shown.
     pub fn identical(&self) -> bool {
         self.results_differ() == 0
+            && self.label_pairs_differ() == 0
             && self.notifications_differ() == 0
             && self.invocations_differ() == 0
     }
@@ -51,6 +73,14 @@ impl Report {
     /// How many distinct canonical results the two files hold a different number of times.
     pub fn results_differ(&self) -> usize {
         self.more_in_a.total() + self.more_in_b.total()
+    }
+
+    /// How many label pairs one file witnesses and the other does not; 0 when label pairs are
+    /// not compared.
+    pub fn label_pairs_differ(&self) -> usize {
+        self.label_pairs
+            .as_ref()
+            .map_or(0, |l| l.only_in_a.total() + l.only_in_b.total())
     }
 
     /// How many distinct notifications the two files hold a different number of times.
@@ -72,8 +102,9 @@ impl Report {
     }
 
     /// The report as text: the first line, the sides, the flag in force and the result
-    /// counts, then the results each side has more of; then the same for notifications and
-    /// for invocation statuses.
+    /// counts, then the results each side has more of; then, when compared, the label pair
+    /// counts and the pairs only in each side; then the same as for results for notifications
+    /// and for invocation statuses.
     pub fn write_text(&self, w: &mut impl Write) -> io::Result<()> {
         writeln!(w, "{}", self.first_line())?;
         writeln!(w, "A: {}", self.a)?;
@@ -81,9 +112,17 @@ impl Report {
         if self.endpoints_only {
             writeln!(w, "flag: --endpoints-only")?;
         }
+        if self.label_pairs.is_some() {
+            writeln!(w, "flag: --label-pairs-only")?;
+        }
         writeln!(w, "results: A {}, B {}", self.results_a, self.results_b)?;
         write_samples(w, "A", &self.more_in_a, "results", "")?;
         write_samples(w, "B", &self.more_in_b, "results", "")?;
+        if let Some(l) = &self.label_pairs {
+            writeln!(w, "label pairs: A {}, B {}", l.pairs_a, l.pairs_b)?;
+            write_only_in(w, "A", &l.only_in_a)?;
+            write_only_in(w, "B", &l.only_in_b)?;
+        }
         writeln!(
             w,
             "notifications: A {}, B {}",
@@ -101,7 +140,8 @@ impl Report {
     }
 
     /// The report as one JSON document: its fields, after `result` (`IDENTICAL` or
-    /// `DIFFERENT`), `results_differ`, `notifications_differ` and `invocations_differ`.
+    /// `DIFFERENT`), `results_differ`, `notifications_differ`, `invocations_differ` and, when
+    /// label pairs are compared, `label_pairs_differ`.
     pub fn write_json(&self, w: &mut impl Write) -> serde_json::Result<()> {
         #[derive(Serialize)]
         struct Json<'a> {
@@ -109,6 +149,8 @@ impl Report {
             results_differ: usize,
             notifications_differ: usize,
             invocations_differ: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            label_pairs_differ: Option<usize>,
             #[serde(flatten)]
             report: &'a Report,
         }
@@ -119,6 +161,7 @@ impl Report {
                 results_differ: self.results_differ(),
                 notifications_differ: self.notifications_differ(),
                 invocations_differ: self.invocations_differ(),
+                label_pairs_differ: self.label_pairs.as_ref().map(|_| self.label_pairs_differ()),
                 report: self,
             },
         )?;
@@ -138,4 +181,23 @@ impl Report {
         self.write_json(&mut out).expect("writing to a Vec");
         String::from_utf8(out).expect("the report is UTF-8")
     }
+}
+
+/// Writes the label pairs only `side` witnesses: a line `only in <side>: <total> label pairs,
+/// <n> not shown`, then one line per sample, two spaces in. Writes nothing when there are
+/// none.
+fn write_only_in(w: &mut impl Write, side: &str, samples: &Samples) -> io::Result<()> {
+    if samples.total() == 0 {
+        return Ok(());
+    }
+    writeln!(
+        w,
+        "only in {side}: {} label pairs, {} not shown",
+        samples.total(),
+        samples.not_shown
+    )?;
+    for s in &samples.rows {
+        writeln!(w, "  {}", s.row)?;
+    }
+    Ok(())
 }

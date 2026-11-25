@@ -380,6 +380,23 @@ report, and the refusal. New behavior, reachable only through the library.
 **Gate.** `cargo test -p ctadl-query-diff`,
 `cargo test -p ctadl-ascent --test integration diff_query`, clippy, fmt.
 
+**As built.**
+- The split is `Vec::extract_if` on each run's results, not `mem::take` and a
+  partition: still a move, and the other results stay in place and in order
+  with no second vector.
+- The rule is `ENDPOINTS_RULE`; its doc now says its `fail` results are the
+  path results. No new constant.
+- Each label list is sorted and deduplicated by atom id, only to normalize
+  the hash-set key; samples are still ordered by label text.
+- `label_pairs_rest_in_full` compares the whole `Report` with that of the
+  full comparison on the files with path results removed, overwriting only
+  `a`, `b` and `label_pairs`.
+- The tests also check the refusal's message, that a file lacking both lists
+  names `sinkLabels` whatever the order, that a path result with no `kind`
+  counts, and that a pair repeated in one result counts once.
+- `ctadl-ascent` needed no change. `cargo test -p ctadl-query-diff`: 40 pass
+  (29 + 11).
+
 ## Phase 6: the flag (R8, R11, R21's `--help`, D3, D4)
 
 Depends on: 5.
