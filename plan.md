@@ -219,6 +219,14 @@ Not `theorems.rs`, `smoke.rs`, `order.rs`, `canon.rs`, `sort.rs`.
 sarif-canon/src/prims.rs sarif-canon/src/u32_atoms.rs` prints nothing; the
 controller diffs the Phase 1 statements against this commit.
 
+**As built.** As planned. Helpers added: the spec fn `witnesses` (names the
+loop invariant), the crate-visible exec `cmp_pair` (computes `ord_pair(oa,
+oa)` from `cmp`; `cmp_pair_u32` calls it), private `push_product` and
+`push_row`, and `lemma_push_contains` in `prims.rs`. A row is a path row when
+`cmp` calls its rule and kind `Equal` to `rule` and `fail`. The unit tests
+also cover a row with no rule, no rows at all, and a repeated sink label.
+`sarif_canon` verifies 261 on this phase alone; with Phase 3, 264.
+
 ## Phase 3: prove the difference theorem (R13, D1)
 
 Depends on: 1.
@@ -240,6 +248,10 @@ changes; stop and report if the theorem is false.
 **Gate.** `scripts/verus.sh .`; `grep -n 'admit()\|assume('
 sarif-canon/src/theorems.rs` prints nothing; the controller diffs the
 theorem's signature against Phase 1.
+
+**As built.** As planned, with three private lemmas:
+`lemma_strictly_sorted_sorted`, `lemma_count_all_strictly_sorted` and the
+induction behind it, `lemma_count_strictly_sorted`.
 
 ## Phase 4: `Options.mode` (D3, D4; no behavior change)
 
@@ -267,6 +279,10 @@ unchanged (R19), against the Phase 0 list.
 **Gate.** `cargo test -p ctadl-query-diff`,
 `cargo test -p ctadl-ascent --bin ctadl diff_query_parses`,
 `cargo test -p ctadl-ascent --test integration diff_query`, clippy, fmt.
+
+**As built.** `Mode` derives `Default`, with `Full` the default. The error
+test at `tests.rs:786` looped over `[false, true]`; it now loops over
+`[Mode::Full, Mode::EndpointsOnly]`, the same two cases.
 
 ## Phase 5: the mode in `ctadl-query-diff` (R1–R7, R9–R11, R15–R18, D2, D3)
 
