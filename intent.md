@@ -81,6 +81,9 @@ Write `S` and `T` for the sources and sinks the two sides select.
   (`docs/portcullis.md:391-397`), and its only effect on what is reported is
   through a query that selects by it. The label-pair contract of
   `docs/query.md` is one `any -> any` query per pair of kinds.
+- **Cost.** A form with `each source` runs one search per source, so its time
+  grows with the number of sources. `each -> each` reports up to one path per
+  pair. No form has a limit.
 - **The cover** is two queries: `each source -> sink` and
   `source -> each sink`.
 
@@ -124,6 +127,3 @@ Write `S` and `T` for the sources and sinks the two sides select.
 5. **`C0002`, `C0007` and the endpoint results.** They read everything the
    search reaches (goal.md, open question 2). What they report when a query
    stops at one path.
-6. **Cost.** `each -> each` may need a search per source and its output is
-   quadratic. `each source -> any sink` is not what the forward search gives
-   today (`docs/query.md:125-126`). Whether any form gets a limit.
