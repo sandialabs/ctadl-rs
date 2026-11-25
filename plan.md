@@ -57,6 +57,18 @@ means all three. The fourth needs no external toolchain. `cargo xtask regression
 flag, and `scripts/verus.sh .`, are run at acceptance in the Nix dev shell. Before building,
 check that no test run is using the target directory.
 
+The TaintBench check, used in phases 0, 10 and 13, runs `ctadl` on the 38 TaintBench apps.
+It needs two directories from a ctadl checkout that carries the suite, named by two
+environment variables so no path is written here:
+
+- `TAINTBENCH_APPS`: its `taintbench/apps`, one directory per app with a `model.json`.
+- `TAINTBENCH_APKS`: the APKs, `<app>.apk`, as that checkout's `bench/flake.nix` pins them
+  (`taintbench-apks`).
+
+Only the APKs and the models are used. That checkout's runner, scorer and `expected.json`
+baselines are not: the suite is red against them today, so the check compares with phase 0.
+The script that drives it is a measurement tool kept outside the repo, with its outputs.
+
 ## Phase 0: baseline (no code change)
 
 Depends on: nothing.
@@ -76,7 +88,12 @@ Depends on: nothing.
   `machine` SARIF (`xtask/src/regression.rs:1380-1390`);
 - the wall time of `cargo xtask regression`, per front end, and of
   `cargo test -p ctadl-ascent --test integration flowy_tests`. After phase 10 every one of
-  these cases runs one search per source.
+  these cases runs one search per source;
+- TaintBench, for each app, under a memory guard, one store per app kept for phases 10 and
+  13: `ctadl import -l apk`, `ctadl index -m model.json`, `ctadl query -m model.json`, with
+  the wall time and peak footprint of each step. From each SARIF: the number of `C0001`
+  `fail` results, and the source kinds, sink kinds and kind pairs that have a path, read
+  from `taintLabels` and `sinkLabels`. An app with at least one path is a live app.
 
 **Gate.** The commands pass. Nothing is committed.
 
@@ -524,8 +541,12 @@ under `each source -> each sink`, the temporary default, is measured too, with `
 the number of paths, the number of searches that found no sink and the states they
 expanded. So is the wall time of `cargo xtask regression`, per front end, and of
 `flowy_tests`, against phase 0: every one of those cases now runs one search per source.
-These numbers go to the user, who decides whether the deferred dead-state phase is added
-before phase 13.
+TaintBench is measured too: on the stores phase 0 kept, `ctadl query` with `model.json` and
+a second model file holding `query(each source -> each sink);`, with wall time, peak
+footprint, `|S|`, `|T|` and the number of paths per app, against phase 0's query step. These
+apps have many sources per call site, so they are the measurement the dead-state decision
+rests on. These numbers go to the user, who decides whether the deferred dead-state phase is
+added before phase 13.
 
 **Tests.**
 - *Extends* `common::label_properties_problem`
@@ -551,14 +572,23 @@ before phase 13.
 - Regression: against phase 0, every sink function and source function that had a path
   result under the stated form still has one; counts may differ and are reported with the
   reason.
+- TaintBench: for every live app of phase 0, under `each source -> each sink`, every source
+  kind, sink kind and kind pair that had a path in phase 0 has one. The pairs are compared
+  with `ctadl diff-query --label-pairs-only --json` on the two SARIFs, reading only the
+  pairs in phase 0's file and not in the new one; that count must be 0. Its other
+  differences (the query row, results, notifications) are expected and not read. A lost
+  pair is not explained away: stop and report it with the app, the pair and the endpoints.
+  The one known way to lose a pair rightly is R17: phase 0 credits every source on a
+  vertex, so a plain source sharing a vertex with a saturating one could be credited with a
+  flow only the other has.
 - Nightly: every case runs under `each source -> each sink`. An expected line that is on
   no reported path is removed from the case's `expected_lines` and listed in the commit
   message, by case (D8). A case that fails because a flow visits an `unexpected_line` is
   not edited: stop and report it.
 
 **Gate.** The gate; `cargo xtask regression --frontend lua,c`; in the Nix dev shell,
-`cargo xtask regression` for every front end. The measurements above, captured outside the
-repo.
+`cargo xtask regression` for every front end; the TaintBench check. The measurements above,
+captured outside the repo.
 
 ## Phase 11: the SARIF records the query (R24, R25, R28, D6, D7)
 
@@ -643,8 +673,11 @@ Depends on: 11, 12.
   `query.text` is `query(source -> sink);`.
 - *Extends* `test_cli_query_c_sources_and_sinks`
   (`ctadl-ascent/tests/integration/cli.rs:108`): still exactly one path, now by contract.
+- TaintBench: the check of phase 10 again, with the same query file, gives the same SARIFs
+  as phase 10 byte for byte. And with no query file, every live app of phase 0 has exactly
+  one path result.
 
-**Gate.** The gate, and `cargo xtask regression --frontend lua,c`.
+**Gate.** The gate; `cargo xtask regression --frontend lua,c`; the TaintBench check.
 
 ## Phase 14: documents (R29, R30, R35)
 
@@ -720,6 +753,9 @@ written before this work may hold.
 - `grep -rn 'SarifProfile\|sarif-profile\|CTADL0101' .` outside `target` finds nothing but
   `spec.md` and this plan.
 - Every expected line removed from a nightly case is listed in a commit message.
+- TaintBench: on the final tree, under `each source -> each sink`, every kind and kind pair
+  that had a path in phase 0 has one, for all 38 apps, or each exception was reported to
+  the user and accepted.
 - `grep -rn 'find_endpoint_paths\|format_absorbing_function_results\|EndpointPath\|path-dropped-no-location\|droppedPaths' ctadl-ascent docs`
   finds nothing. `goal.md` is gone.
 - `grep -rn 'any source to any sink' docs README.md ctadl-ascent/src` finds nothing.
