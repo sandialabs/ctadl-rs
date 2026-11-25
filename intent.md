@@ -54,6 +54,10 @@ Write `S` and `T` for the sources and sinks the two sides select.
 | `any S -> each T` | for each sink in `T` that a source in `S` reaches, one path to it | no source in `S` reaches that sink |
 | `each S -> each T` | for each source in `S` and sink in `T` with a flow, one path between them | that pair has no flow |
 
+- One source is a vertex together with whether the source on it is saturating.
+  A saturating and a plain source on one vertex are two sources, since they can
+  reach different sinks. A source declared on a function is one source per call
+  site. One sink is a vertex.
 - Every reported path is a real path of the index from a source in `S` to a
   sink in `T`.
 - Which path is reported is not promised beyond that. The output stays a
@@ -106,23 +110,20 @@ Write `S` and `T` for the sources and sinks the two sides select.
 
 ## Open
 
-1. **What one source is.** `each source` counts sources. A port is the obvious
-   unit, but a saturating and a plain source can share a port and reach
-   different sinks (`docs/query.md:135-142`).
-2. **A path with no location.** A path is dropped when no SARIF location
+1. **A path with no location.** A path is dropped when no SARIF location
    resolves for it (`docs/query.md:143-147`). Under the default that turns a
    flow into "no flow". Either the search picks another path or the result is
    reported without a code flow.
-3. **How the query name reaches SARIF.** Every path result is `C0001` today. A
+2. **How the query name reaches SARIF.** Every path result is `C0001` today. A
    property on the result, or a sub-rule id such as `C0001/injection`.
-4. **A query with no name.** Whether it gets a generated one, and what a
+3. **A query with no name.** Whether it gets a generated one, and what a
    result credited to it says.
-5. **The built-in models.** Whether they ship queries of their own
+4. **The built-in models.** Whether they ship queries of their own
    (`docs/portcullis.md:69`), so that a run with only the defaults reports
    more than one path.
-6. **`C0002`, `C0007` and the endpoint results.** They read everything the
+5. **`C0002`, `C0007` and the endpoint results.** They read everything the
    search reaches (goal.md, open question 2). What they report when a query
    stops at one path.
-7. **Cost.** `each -> each` may need a search per source and its output is
+6. **Cost.** `each -> each` may need a search per source and its output is
    quadratic. `each source -> any sink` is not what the forward search gives
    today (`docs/query.md:125-126`). Whether any form gets a limit.

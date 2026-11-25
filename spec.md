@@ -44,7 +44,7 @@ say (R31). It does not sequence the work.
 |---|---|
 | **Side** | One end of a query: a quantifier, a relation name, and an optional selection by `kind`. |
 | **Selected** | A matched source or sink endpoint is selected by a side when its kind satisfies every `kind` constraint of the side. A bare side selects every matched endpoint of its direction. |
-| **A source** | A search start: a vertex together with whether the source on it is saturating. Selected endpoints with the same vertex and the same saturating flag are one source. (C1) |
+| **A source** | A search start: a vertex together with whether the source on it is saturating. Selected endpoints with the same vertex and the same saturating flag are one source. A source declared on a function is one source per call site of the function. |
 | **A sink** | A vertex. Selected sink endpoints on one vertex are one sink. |
 | **`S`, `T`** | The sources and the sinks a query's two sides select. |
 | **Path** | A valid taint path of the index: it starts at a source, with that source's saturating flag, and ends at a sink vertex. |
@@ -129,24 +129,24 @@ say (R31). It does not sequence the work.
 ### The SARIF
 
 - R24. **Credit.** Every `C0001` path result names the queries it is credited to. Its
-  `ruleId` stays `C0001.tainted-path`. (C5)
+  `ruleId` stays `C0001.tainted-path`. (C4)
 - R25. **The run records its queries.** The run lists each query answered: its name, its
   text in a canonical form, and the number of path results credited to it. The default
-  query is listed like a written one. (C6)
+  query is listed like a written one. (C5)
 - R26. **A vacuous query is visible.** A query whose side selects no matched endpoint
   raises a notification that names the query and the side. The run-wide `open` and
   `notApplicable` results, `CTADL0100` and the exit status keep their present rules, read
   over all matched endpoints and all path results.
 - R27. **No flow turned into "no flow" by formatting.** A path in an answer is reported
-  even when no location resolves for it. (C4)
+  even when no location resolves for it. (C3)
 - R28. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
-  `C0002` and `C0007` report the reach projection, and do not depend on the queries. (C3)
+  `C0002` and `C0007` report the reach projection, and do not depend on the queries. (C2)
 
 ### Around the query
 
 - R29. **`diff-query`.** The full comparison reads the query credit of a path result and
   the run's query list, so two files that differ only there are `DIFFERENT`.
-  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C8)
+  `--label-pairs-only` and `--endpoints-only` compare what they compare today. (C7)
 - R30. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
   only as the account of one `any -> any` query per pair of kinds. Its sections on what the
@@ -226,7 +226,7 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries through the path it uses for rules.
   A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C9)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C8)
 
 ### D3. Resolving a query
 
@@ -275,7 +275,7 @@ Invariants:
 Cost, for `V` states and `E` transitions reached from `S`: `any -> any` and `any -> each`
 are `O(E)` time and `O(V)` memory, less when they stop early. `each -> any` is `O(E)` time
 and `O(E)` memory. `each -> each` is `O(|T| · E)` time and its output is up to `|S| · |T|`
-paths. (C2)
+paths. (C1)
 
 Queries may share an exploration when they have the same `S`; nothing requires it.
 
@@ -293,7 +293,7 @@ Satisfies R10, R13, R28.
   (`search.rs:692-744`). It produces `tainted_insn` and `absorbing_functions`, and the
   rows the Flowy checks and `engine_observable` read
   (`ctadl-ascent/src/codegen/flowy.rs:484`). `cli::query` computes it only when the profile
-  writes `C0002` or `C0007`; tests call it directly. (C3)
+  writes `C0002` or `C0007`; tests call it directly. (C2)
 - Queries are answered only when the profile reports paths (`formatter.rs:1034-1039`).
 
 ### D6. The formatter
@@ -309,14 +309,14 @@ Satisfies R10, R17, R24 to R28.
 - When no step resolves, the result is still written: no `codeFlows`, and for `locations`
   the logical location of the sink's function. `CTADL0103` counts these and its text says
   the paths were reported without a code flow. `PathStats.reported` counts them, so the
-  `open` result can no longer contradict a found path. (C4)
+  `open` result can no longer contradict a found path. (C3)
 - Result properties: `queries`, the sorted names of the credited queries, beside
   `taintLabels`, `sinkLabels`, `sourceFunctions` and `sinkFunctions`. `taintVertices` on a
   `C0001` result lists the vertices of the path at the primary location, since the reach
-  projection may not have run. (C3)
+  projection may not have run. (C2)
 - Run properties gain `queries`: an array of `{ "name", "text", "results" }` in list
   order. A query's name is its `name` attribute, or its canonical text when it has none.
-  (C6)
+  (C5)
 - A new notification, level `warning`, per query side that selects nothing, with the
   query's name and the side as properties, and a descriptor beside the others.
 
@@ -352,15 +352,7 @@ Satisfies R33 to R35.
 
 ## Concerns
 
-- C1. **What one source is.** `each source` counts sources (intent, open 1). A model port
-  fans out to a vertex per call site, and a saturating and a plain source can share a
-  vertex and reach different sinks. Options: (a) vertex plus saturating flag, the finest
-  unit with its own reachability; (b) vertex, which mixes the two and keeps today's wrong
-  credit; (c) the model's port or function, coarser, which the engine cannot recover today
-  because an endpoint does not record the rule it came from. The spec assumes (a), which
-  also removes the label-credit deviation of `docs/query.md`. Under it `each source` on a
-  function-anchored source means each call site.
-- C2. **Cost of the `each source` forms, and limits.** (Intent, open 7.) The forward search
+- C1. **Cost of the `each source` forms, and limits.** (Intent, open 7.) The forward search
   cannot answer `each source -> any sink`: a source whose flow joins states first reached
   from another gets no path. Options: (a) record every explored transition and walk back
   from the targets, `O(E)` time but `O(E)` memory where today is `O(V)`; (b) one forward
@@ -369,32 +361,32 @@ Satisfies R33 to R35.
   saturating reads. `each -> each` is `O(|T| · E)` with quadratic output under any of them.
   The spec assumes (a), and no limit on any form: a model that writes `each -> each` asks
   for it, and can narrow it by kind. The risk is memory on firmware-sized indexes.
-- C3. **`C0002`, `C0007` and `taintVertices`.** (Intent, open 6.) They read everything the
+- C2. **`C0002`, `C0007` and `taintVertices`.** (Intent, open 6.) They read everything the
   search reaches, so they cannot come from a search that stops at one path. Options: (a)
   they stay the reach of every matched source, independent of the queries, computed only
   in the profiles that write them (`machine`, `debug`, `agent`), so only `human` gets the
   early exit; (b) they follow the queries' selected sources; (c) they are dropped from the
   profiles that report paths. The spec assumes (a), and that `taintVertices` on a path
   result narrows to the path's own vertices at its primary location.
-- C4. **A path with no location.** (Intent, open 2.) Options: (a) report the result with
+- C3. **A path with no location.** (Intent, open 2.) Options: (a) report the result with
   no code flow and a logical location; (b) have the search pick another path, which needs
   source info in the search and may find none; (c) keep dropping, which breaks R11. The
   spec assumes (a). SARIF allows it; `diff-query` and SARIF viewers must accept a path
   result with no `codeFlows`.
-- C5. **How the query name reaches SARIF.** (Intent, open 3.) Options: (a) a `queries`
+- C4. **How the query name reaches SARIF.** (Intent, open 3.) Options: (a) a `queries`
   property on the result; (b) a sub-rule id such as `C0001.tainted-path/injection`. A
   result has one `ruleId`, so (b) cannot credit one path to two queries, and it breaks
   every consumer that matches the rule id exactly, `diff-query` included. The spec assumes
   (a).
-- C6. **A query with no name, and a name used twice.** (Intent, open 4.) Options for the
+- C5. **A query with no name, and a name used twice.** (Intent, open 4.) Options for the
   unnamed: (a) its canonical text, e.g. `source -> sink`; (b) its file and line; (c) a
   counter. (a) is stable when files are reordered and the same in two runs with the same
   queries. For two queries with one name: (d) allow it, and the name stands for both; (e)
   a load-time error unless the two are the same query. The spec assumes (a) and (d).
-- C7. **Built-in queries.** (Intent, open 5.) The defaults declare no source or sink and
+- C6. **Built-in queries.** (Intent, open 5.) The defaults declare no source or sink and
   `ctadl query` loads no defaults, so a run with only the defaults has no endpoints and a
   built-in query would report nothing. The spec assumes the built-in models ship no query.
-- C8. **What `diff-query` compares.** (Intent, *What changes around it*.) Under an arbitrary
+- C7. **What `diff-query` compares.** (Intent, *What changes around it*.) Under an arbitrary
   query, two correct outputs can witness different label pairs, so `--label-pairs-only` is
   no longer a general check of the contract. Options: (a) read `queries` in the full
   comparison and leave the two loose modes as they are; (b) also add a mode that compares,
@@ -402,7 +394,7 @@ Satisfies R33 to R35.
   or pairs that have one), which needs a comparable identity for a source and a sink in
   the SARIF and new Verus proofs; (c) change nothing, so `queries` is not compared. The
   spec assumes (a), and leaves (b) for later; R34 checks the contract in tests instead.
-- C9. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C8. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)
