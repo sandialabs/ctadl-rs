@@ -189,18 +189,14 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 
 ## Concerns
 
-- C1. **Absent `taintLabels`.** The intent refuses only a missing
-  `sinkLabels`. A path result with no `taintLabels` says as little about its
-  pairs. The spec refuses both (R5); the alternative reads an absent
-  `taintLabels` as empty.
-- C2. **Files that cannot disagree.** A machine-profile file, or one from a
+- C1. **Files that cannot disagree.** A machine-profile file, or one from a
   run with the path search disabled, has no path results, so it is
   `IDENTICAL` to every file with `Wit = ∅`, including an `open` one. That
   follows from the intent, but the default mode then says nothing about such
   files and does not say so. Options: accept it; print a note when a file has
   no `C0001.tainted-path` result at all; or refuse such a file. The spec
   assumes accept.
-- C3. **The flag's name, and the sorting term.** The spec names the flag
+- C2. **The flag's name, and the sorting term.** The spec names the flag
   `--full` and rejects it together with `--endpoints-only`. R16 adds a
   sorting term the intent's "linear" does not have; the merge needs sorted
   input, as in the other modes.

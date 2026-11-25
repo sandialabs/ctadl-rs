@@ -17,8 +17,9 @@ witness:
 - It is proved in Verus, as the other modes are, to report exactly the pairs
   in one `Wit` set and not the other: a separate proved function next to
   `canon_runs` (`sarif-canon/src/canon.rs:351`), which does not change.
-- It refuses a file whose path results lack `sinkLabels`, one written before
-  they existed: such a file does not say which pairs it witnesses.
+- It refuses a file with a path result that lacks `sinkLabels`, as one
+  written before they existed does, or `taintLabels`: such a file does not say
+  which pairs it witnesses.
 - The full and `--endpoints-only` comparisons do not change, but the full one
   now needs a flag. Tests and docs that rely on it pass the flag.
 - It never computes witnesses: it reads only the results each query wrote,
