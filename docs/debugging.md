@@ -244,6 +244,7 @@ so a result that moves is no change.
 ctadl diff-query before.sarif after.sarif
 ctadl diff-query A.sarif B.sarif --limit 50
 ctadl diff-query A.sarif B.sarif --endpoints-only
+ctadl diff-query A.sarif B.sarif --label-pairs-only
 ctadl diff-query A.sarif B.sarif --json
 ```
 
@@ -308,8 +309,27 @@ above) compare equal. Results with equal endpoints still count separately: two s
 and one in B is a difference. Other rules are compared in full, and notifications and
 invocations as without the flag. The flag changes what is compared, never whether a file is accepted.
 
-The first line is `IDENTICAL` or `DIFFERENT`. Then the two files, `flag: --endpoints-only` when
-it is given, and how many results each file holds. Then, for each side that holds some results
+`--label-pairs-only` compares the path results, the `C0001.tainted-path` results of kind
+`fail` (an absent kind is `fail`), only by the label pairs they witness: each pair of a label
+in a path result's `taintLabels` and one in its `sinkLabels`, pooled over the path results of
+every run as a set. This is the equivalence of outputs of [query.md](query.md): two engines
+that meet its contract may report different paths and still compare equal. Nothing else of a
+path result is compared, not its steps, endpoints, locations or other properties, nor how many
+path results there are; a pair witnessed twice counts once. Every other result, the `open` or
+`notApplicable` `C0001.tainted-path` result among them, and the notifications and invocations
+are compared as without the flag, so `IDENTICAL` says a change to path finding kept the
+contract and moved nothing else. A path result is not made canonical, so an out-of-range
+logical location index, an empty thread flow or a non-increasing `executionOrder` in one is
+not an error. A file with a path result that lacks `taintLabels` or `sinkLabels`, as one
+written before `ctadl query` wrote `sinkLabels` does, does not say which pairs it witnesses:
+the command exits 2 with a message that names the file and the missing property, `sinkLabels`
+if some path result lacks it, else `taintLabels`. The flag cannot be given with
+`--endpoints-only`. The pairs are computed, and the two sets compared, by code proved with
+Verus (`sarif-canon`).
+
+The first line is `IDENTICAL` or `DIFFERENT`. Then the two files, `flag: --endpoints-only` or
+`flag: --label-pairs-only` when one is given, and how many results each file holds (with
+`--label-pairs-only`, results other than path results). Then, for each side that holds some results
 more often than the other, `more in A: N results, K not shown` (N distinct results) and at most
 `--limit` of them (20 by default), first by their printed form, each as `[A n, B m]` followed by
 the result as one line of JSON: SARIF's key names, logical locations as their names, absent
@@ -362,15 +382,46 @@ message is dropped, hence `[A 2, B 1]`.
  "invocations_more_in_b":{"rows":[],"not_shown":0}}
 ```
 
-`results_differ`, `notifications_differ` and `invocations_differ` count the distinct rows that
-differ in each, shown or not. The exit code is 0 when results, notifications and invocations are
-all equal as multisets, 1 when any differ, and 2 on an error, which goes to stderr with nothing
-on stdout: a missing or unreadable file; a file that is not SARIF 2.1.0 (an unknown `kind` or
+With `--label-pairs-only`, a section follows the results: `label pairs: A n, B m`, the number
+of distinct pairs each file witnesses, then, for each side that witnesses pairs the other does
+not, `only in A: k label pairs, j not shown` and at most `--limit` of those pairs, first by their
+taint label and then their sink label, each as `{"taintLabel":"a","sinkLabel":"b"}`. For
+example, with A holding one path result with taint labels `a` and `b` and sink label `x`, and B
+one with taint label `a` and sink labels `x` and `y`, and an extra `C0003.taint-source`
+result:
+
+```
+DIFFERENT
+A: a.sarif
+B: b.sarif
+flag: --label-pairs-only
+results: A 1, B 2
+more in B: 1 results, 0 not shown
+  [A 0, B 1] {"ruleId":"C0003.taint-source",...}
+label pairs: A 2, B 2
+only in A: 1 label pairs, 0 not shown
+  {"taintLabel":"b","sinkLabel":"x"}
+only in B: 1 label pairs, 0 not shown
+  {"taintLabel":"a","sinkLabel":"y"}
+notifications: A 0, B 0
+invocations: A 0, B 0
+```
+
+Its `--json` adds `label_pairs_differ` after `invocations_differ`, and at the end
+`"label_pairs":{"pairs_a":…,"pairs_b":…,"only_in_a":…,"only_in_b":…}`, each side's samples
+in the form of `more_in_a`. Without the flag neither key is written.
+
+`results_differ`, `notifications_differ`, `invocations_differ` and `label_pairs_differ` count
+the distinct rows that differ in each, shown or not. The exit code is 0 when results,
+notifications and invocations are all equal as multisets and, with `--label-pairs-only`, the
+label pairs as sets, 1 when any differ, and 2 on an error, which goes to stderr with nothing on
+stdout: a missing or unreadable file; a file that is not SARIF 2.1.0 (an unknown `kind` or
 `level` included); a result property of a shape ctadl does not write; a step `taintVertex` or
 `callee` that is not a string, or a step `summarized` that is not a boolean; a logical location
 with neither `fullyQualifiedName` nor `name`; a logical location `index` that is negative or
-past the end of the run's `logicalLocations`; a thread flow with no steps; or `executionOrder`
-values that do not increase. Neither `--limit`, even 0, nor `--json` changes the exit code.
+past the end of the run's `logicalLocations`; a thread flow with no steps; `executionOrder`
+values that do not increase; or, with `--label-pairs-only`, a path result without `taintLabels`
+or `sinkLabels`. Neither `--limit`, even 0, nor `--json` changes the exit code.
 
 A result is compared by the locations ctadl writes. Where ctadl writes a source or sink result
 (`C0003.taint-source`, `C0004.taint-sink`) with only a logical location, naming the function,

@@ -77,7 +77,9 @@ With `P` all pairs, (2) says only that every reported path runs from a source to
   say the program has no flow.
 - **Equivalence of outputs.** Outputs `A` and `B` agree iff
   `Wit(R_A) = Wit(R_B)`. Two engines that meet the contract on the same index
-  and models always agree.
+  and models always agree. `ctadl diff-query A B --label-pairs-only` checks it,
+  and that the outputs agree in everything but their paths
+  ([debugging.md](debugging.md), *Comparing two query outputs*).
 - **Determinism is separate.** For a fixed build, index, models and options, `R`
   is a function of the input: the same SARIF every time
   (`docs/debugging.md:175-176`). Only across builds may `R` move within the contract.

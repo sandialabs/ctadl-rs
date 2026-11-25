@@ -14,6 +14,10 @@
 //! queries a program indexed with other ids, and first checks that the edit changed something,
 //! so an edit that is a no-op cannot pass. A program whose one call site has two callees is
 //! indexed twice with the two callees' ids in opposite orders.
+//!
+//! Compared by label pairs, the same files differ only in the pairs their path results witness,
+//! which the tests compute from the JSON on their own, and in everything that is not a path
+//! result, as in the full comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,7 +26,9 @@ use std::sync::OnceLock;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
 use ctadl_ascent::query_engine::formatter::SarifProfile;
-use ctadl_query_diff::{ENDPOINTS_RULE, Mode, Options, Report, diff_query};
+use ctadl_query_diff::{
+    ENDPOINTS_RULE, ErrorKind, LabelPairs, Mode, Options, Report, Samples, diff_query,
+};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -1356,6 +1362,33 @@ fn assert_one_row_each_side(report: &Report, at: usize, what: &str) -> [(usize, 
     [counts(in_a)[0], counts(in_b)[0]]
 }
 
+/// `base` with notification `j`'s level changed, and, if it has a number property, `base` with
+/// the first such increased instead, each with what the edit was.
+fn notification_edits(base: &Value, profile: &str, j: usize) -> Vec<(String, Value)> {
+    let mut edits: Vec<(String, Value)> = Vec::new();
+
+    let mut doc = base.clone();
+    let n = &mut notifications_mut(&mut doc)[j];
+    let level = if n["level"] == "warning" {
+        "note"
+    } else {
+        "warning"
+    };
+    n["level"] = json!(level);
+    edits.push((format!("{profile}: notification {j} level {level}"), doc));
+
+    let mut doc = base.clone();
+    let props = notifications_mut(&mut doc)[j]
+        .get_mut("properties")
+        .and_then(Value::as_object_mut);
+    if let Some((key, value)) = props.and_then(|p| p.iter_mut().find(|(_, v)| v.is_u64())) {
+        let what = format!("{profile}: notification {j} property {key} increased");
+        *value = json!(value.as_u64().unwrap() + 1);
+        edits.push((what, doc));
+    }
+    edits
+}
+
 /// Changing any execution notification's level, or a number in its properties, is reported as
 /// that notification changed. Some notifications are equal once their message is dropped, so
 /// the changed one may be held more than once by A.
@@ -1366,29 +1399,8 @@ fn changed_notification() {
         let base = read(&a);
         let mut with_number = 0;
         for j in 0..notifications(&base).len() {
-            let mut edits: Vec<(String, Value)> = Vec::new();
-
-            let mut doc = base.clone();
-            let n = &mut notifications_mut(&mut doc)[j];
-            let level = if n["level"] == "warning" {
-                "note"
-            } else {
-                "warning"
-            };
-            n["level"] = json!(level);
-            edits.push((format!("{profile}: notification {j} level {level}"), doc));
-
-            let mut doc = base.clone();
-            let props = notifications_mut(&mut doc)[j]
-                .get_mut("properties")
-                .and_then(Value::as_object_mut);
-            if let Some((key, value)) = props.and_then(|p| p.iter_mut().find(|(_, v)| v.is_u64())) {
-                let what = format!("{profile}: notification {j} property {key} increased");
-                *value = json!(value.as_u64().unwrap() + 1);
-                edits.push((what, doc));
-                with_number += 1;
-            }
-
+            let edits = notification_edits(&base, profile, j);
+            with_number += edits.len() - 1;
             for (what, doc) in edits {
                 assert_changed(&base, &doc, &what);
                 let (_tmp, b) = write(&doc);
@@ -1407,6 +1419,20 @@ fn changed_notification() {
     }
 }
 
+/// Edits of the invocation that change its status: `executionSuccessful` or `exitCode`
+/// changed, or `exitCode` removed.
+const STATUS_EDITS: [(&str, fn(&mut Map<String, Value>)); 3] = [
+    ("executionSuccessful false", |inv| {
+        inv.insert("executionSuccessful".into(), json!(false));
+    }),
+    ("exitCode 1", |inv| {
+        inv.insert("exitCode".into(), json!(1));
+    }),
+    ("exitCode removed", |inv| {
+        inv.remove("exitCode");
+    }),
+];
+
 /// Changing the invocation's `executionSuccessful` or `exitCode`, or removing `exitCode`, is
 /// reported as that status changed.
 #[test]
@@ -1414,18 +1440,7 @@ fn changed_status() {
     for (_, profile) in PROFILES {
         let a = sarif(profile);
         let base = read(&a);
-        let edits: [(&str, fn(&mut Map<String, Value>)); 3] = [
-            ("executionSuccessful false", |inv| {
-                inv.insert("executionSuccessful".into(), json!(false));
-            }),
-            ("exitCode 1", |inv| {
-                inv.insert("exitCode".into(), json!(1));
-            }),
-            ("exitCode removed", |inv| {
-                inv.remove("exitCode");
-            }),
-        ];
-        for (edit, f) in edits {
+        for (edit, f) in STATUS_EDITS {
             let what = format!("{profile}: {edit}");
             let mut doc = base.clone();
             f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
@@ -1499,4 +1514,449 @@ fn changed_step_property() {
         }
     }
     assert_every_property_edited(&edited);
+}
+
+/// The rule of the results that, of kind `fail` or with no kind, are path results.
+const PATH_RULE: &str = "C0001.tainted-path";
+
+fn is_path_result(result: &Value) -> bool {
+    result["ruleId"] == PATH_RULE
+        && matches!(
+            result.get("kind").and_then(Value::as_str),
+            None | Some("fail")
+        )
+}
+
+/// A label pair, taint label first.
+type Pairs = BTreeSet<(String, String)>;
+
+/// The label pairs `doc`'s path results witness: over every run, each path result's
+/// `taintLabels` × `sinkLabels`, read from the JSON as written.
+fn wit(doc: &Value) -> Pairs {
+    let labels = |result: &Value, key: &str| -> Vec<String> {
+        result["properties"][key]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {key}: {result}"))
+            .iter()
+            .map(|l| l.as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut pairs = Pairs::new();
+    for run in doc["runs"].as_array().unwrap() {
+        for result in run["results"].as_array().into_iter().flatten() {
+            if !is_path_result(result) {
+                continue;
+            }
+            for taint in labels(result, "taintLabels") {
+                for sink in labels(result, "sinkLabels") {
+                    pairs.insert((taint.clone(), sink));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// The indices of `doc`'s path results.
+fn path_results(doc: &Value) -> Vec<usize> {
+    (0..results(doc).len())
+        .filter(|&i| is_path_result(&results(doc)[i]))
+        .collect()
+}
+
+/// [`wit`] of `base`, asserted to be empty exactly when its profile has no path results.
+fn base_wit(base: &Base) -> Pairs {
+    let pairs = wit(&base.doc);
+    assert_eq!(
+        !pairs.is_empty(),
+        has_flows(base.profile),
+        "{}: {} label pairs",
+        base.name,
+        pairs.len()
+    );
+    pairs
+}
+
+fn try_diff_pairs(a: &Path, b: &Path) -> Result<Report, ctadl_query_diff::Error> {
+    let opts = Options {
+        limit: usize::MAX,
+        mode: Mode::LabelPairs,
+    };
+    diff_query(a, b, &opts)
+}
+
+/// `a` and `b` compared by the label pairs of their path results.
+fn diff_pairs(a: &Path, b: &Path) -> Report {
+    try_diff_pairs(a, b).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// `pairs` as the label-pair comparison prints them, in order.
+fn pair_rows<'p>(pairs: impl IntoIterator<Item = &'p (String, String)>) -> Vec<String> {
+    pairs
+        .into_iter()
+        .map(|(taint, sink)| {
+            format!(
+                r#"{{"taintLabel":{},"sinkLabel":{}}}"#,
+                json!(taint),
+                json!(sink)
+            )
+        })
+        .collect()
+}
+
+/// Asserts that `report`, of a file witnessing `wit_a` against one witnessing `wit_b`, shows
+/// exactly the pairs in one and not the other, and that nothing else differs.
+fn assert_pairs_reported(report: &Report, wit_a: &Pairs, wit_b: &Pairs, what: &str) {
+    let text = report.to_text();
+    assert_eq!(totals(report), [0; 6], "{what}:\n{text}");
+    let pairs = report
+        .label_pairs
+        .as_ref()
+        .unwrap_or_else(|| panic!("{what}: no label pairs:\n{text}"));
+    assert_eq!(
+        (pairs.pairs_a, pairs.pairs_b),
+        (wit_a.len(), wit_b.len()),
+        "{what}:\n{text}"
+    );
+    for (side, samples, expected) in [
+        ("A", &pairs.only_in_a, wit_a.difference(wit_b)),
+        ("B", &pairs.only_in_b, wit_b.difference(wit_a)),
+    ] {
+        let rows: Vec<String> = samples.rows.iter().map(|s| s.row.clone()).collect();
+        assert_eq!(rows, pair_rows(expected), "{what}: only in {side}:\n{text}");
+        assert_eq!(samples.not_shown, 0, "{what}:\n{text}");
+    }
+}
+
+/// Asserts that the label-pair comparison of `a` and `b`, two files each witnessing `wit`,
+/// reports nothing.
+fn assert_pairs_identical(a: &Path, b: &Path, wit: &Pairs, what: &str) {
+    let report = diff_pairs(a, b);
+    assert!(report.identical(), "{what}:\n{}", report.to_text());
+    assert_pairs_reported(&report, wit, wit, what);
+}
+
+#[test]
+fn label_pairs_self_identical() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+    }
+}
+
+#[test]
+fn label_pairs_shuffled_arrays() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let what = format!("{}: shuffled", base.name);
+        let mut doc = base.doc.clone();
+        let reordered = shuffle(&mut doc, &mut rng);
+        assert_changed(&base.doc, &doc, &what);
+        assert!(
+            reordered.contains_key("results"),
+            "{what}: no results reordered: {reordered:?}"
+        );
+        if has_flows(profile) {
+            assert!(
+                reordered.contains_key("sinkLabels"),
+                "{what}: no sinkLabels reordered: {reordered:?}"
+            );
+        }
+        assert_eq!(wit(&doc), pairs, "{what}");
+        let (_tmp, b) = write(&doc);
+        assert_pairs_identical(&base.path, &b, &pairs, &what);
+    }
+}
+
+/// Duplicating any path result, whose pairs its copy witnesses, reports nothing; the full
+/// comparison reports the copy.
+#[test]
+fn label_pairs_duplicated_path_result() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let paths = path_results(&base.doc);
+        assert_eq!(!paths.is_empty(), has_flows(profile), "{}", base.name);
+        for i in paths {
+            let what = format!("{}: path result {i} duplicated", base.name);
+            let mut doc = base.doc.clone();
+            let copy = results(&doc)[i].clone();
+            results_mut(&mut doc).push(copy);
+            assert_eq!(wit(&doc), pairs, "{what}");
+            let (_tmp, b) = write(&doc);
+            assert_pairs_identical(&base.path, &b, &pairs, &what);
+            assert_reported(&diff(&base.path, &b, false), 0, 1, &what);
+        }
+        if !has_flows(profile) {
+            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+        }
+    }
+}
+
+/// Deleting a path result whose pairs the others witness reports nothing; the full comparison
+/// reports it.
+#[test]
+fn label_pairs_deleted_path_result() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let mut covered = 0;
+        for i in path_results(&base.doc) {
+            let what = format!("{}: path result {i} deleted", base.name);
+            let mut doc = base.doc.clone();
+            results_mut(&mut doc).remove(i);
+            if wit(&doc) != pairs {
+                continue;
+            }
+            let (_tmp, b) = write(&doc);
+            assert_pairs_identical(&base.path, &b, &pairs, &what);
+            assert_reported(&diff(&base.path, &b, false), 1, 0, &what);
+            covered += 1;
+        }
+        assert_eq!(
+            covered > 0,
+            has_flows(profile),
+            "{}: {covered} path results whose pairs others witness",
+            base.name
+        );
+        if !has_flows(profile) {
+            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+        }
+    }
+}
+
+/// Swapping the first and last steps of a path result, or moving its location or a step's
+/// down a line, reports nothing; the full comparison reports the result changed.
+#[test]
+fn label_pairs_changed_step_or_line() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let mut edits: Vec<(String, Value)> = Vec::new();
+        for i in path_results(&base.doc) {
+            let mut doc = base.doc.clone();
+            let steps = steps_mut(&mut results_mut(&mut doc)[i])
+                .unwrap_or_else(|| panic!("{}: path result {i} has no steps", base.name));
+            let last = steps.len() - 1;
+            assert_ne!(
+                step_key(&steps[0]),
+                step_key(&steps[last]),
+                "{}: result {i}",
+                base.name
+            );
+            steps.swap(0, last);
+            renumber_steps(steps);
+            edits.push((format!("{}: steps of result {i} swapped", base.name), doc));
+
+            for (at, pointer) in [
+                (
+                    "location",
+                    "/locations/0/physicalLocation/region/startLine".to_string(),
+                ),
+                (
+                    "last step",
+                    format!(
+                        "/codeFlows/0/threadFlows/0/locations/{last}/location/physicalLocation/region/startLine"
+                    ),
+                ),
+            ] {
+                let mut doc = base.doc.clone();
+                let Some(line) = results_mut(&mut doc)[i].pointer_mut(&pointer) else {
+                    continue;
+                };
+                *line = json!(line.as_u64().unwrap() + 1);
+                edits.push((
+                    format!("{}: line of {at} of result {i} changed", base.name),
+                    doc,
+                ));
+            }
+        }
+        // Each path result has a swap and at least one changed line.
+        assert!(
+            edits.len() >= 2 * path_results(&base.doc).len(),
+            "{}: {} edits",
+            base.name,
+            edits.len()
+        );
+        assert_eq!(!edits.is_empty(), has_flows(profile), "{}", base.name);
+        for (what, doc) in edits {
+            assert_changed(&base.doc, &doc, &what);
+            assert_eq!(wit(&doc), pairs, "{what}");
+            let (_tmp, b) = write(&doc);
+            assert_pairs_identical(&base.path, &b, &pairs, &what);
+            assert_reported(&diff(&base.path, &b, false), 1, 1, &what);
+        }
+        if !has_flows(profile) {
+            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+        }
+    }
+}
+
+/// `doc` with the first of `key`, `sinkLabels` or `taintLabels`, of result `i` replaced by
+/// `omega`.
+fn replace_first_label(doc: &mut Value, i: usize, key: &str, what: &str) {
+    let labels = results_mut(doc)[i]["properties"][key]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("{what}: no {key}"));
+    assert!(!labels.is_empty(), "{what}: no {key}");
+    labels[0] = json!("omega");
+}
+
+/// Replacing one sink label of any path result with `omega`, and then one of its source labels
+/// too, is reported as exactly the pairs that changed, and nothing else. Every pair of the
+/// fixture is witnessed by several path results, so an edit of one only adds pairs; the same
+/// edits in every path result at once also remove some.
+#[test]
+fn label_pairs_changed_labels() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let paths = path_results(&base.doc);
+        assert_eq!(!paths.is_empty(), has_flows(profile), "{}", base.name);
+        let check = |doc: &Value, what: &str| -> Pairs {
+            assert_changed(&base.doc, doc, what);
+            let after = wit(doc);
+            assert!(
+                after.difference(&pairs).next().is_some(),
+                "{what}: no pair added"
+            );
+            let (_tmp, b) = write(doc);
+            assert_pairs_reported(&diff_pairs(&base.path, &b), &pairs, &after, what);
+            after
+        };
+        for &i in &paths {
+            let mut doc = base.doc.clone();
+            for key in ["sinkLabels", "taintLabels"] {
+                let what = format!("{}: {key} of path result {i} replaced", base.name);
+                replace_first_label(&mut doc, i, key, &what);
+                check(&doc, &what);
+            }
+        }
+        if has_flows(profile) {
+            let mut doc = base.doc.clone();
+            for key in ["sinkLabels", "taintLabels"] {
+                let what = format!("{}: {key} of every path result replaced", base.name);
+                for &i in &paths {
+                    replace_first_label(&mut doc, i, key, &what);
+                }
+                let after = check(&doc, &what);
+                assert!(
+                    pairs.difference(&after).next().is_some(),
+                    "{what}: no pair removed"
+                );
+            }
+        } else {
+            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+        }
+    }
+}
+
+/// A changed notification, a changed status and a deleted result that is not a path result are
+/// reported as the full comparison reports them, which counts the path results among the
+/// results, and no label pair differs.
+#[test]
+fn label_pairs_rest_as_full() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let mut edits: Vec<(String, Value)> = Vec::new();
+        for j in 0..notifications(&base.doc).len() {
+            edits.extend(notification_edits(&base.doc, &base.name, j));
+        }
+        for (edit, f) in STATUS_EDITS {
+            let mut doc = base.doc.clone();
+            f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
+            edits.push((format!("{}: {edit}", base.name), doc));
+        }
+        let mut deleted = 0;
+        for i in 0..results(&base.doc).len() {
+            if is_path_result(&results(&base.doc)[i]) {
+                continue;
+            }
+            let mut doc = base.doc.clone();
+            results_mut(&mut doc).remove(i);
+            edits.push((format!("{}: result {i} deleted", base.name), doc));
+            deleted += 1;
+        }
+        assert!(deleted > 0, "{}: every result is a path result", base.name);
+        let paths = path_results(&base.doc).len();
+        for (what, doc) in edits {
+            assert_changed(&base.doc, &doc, &what);
+            assert_eq!(wit(&doc), pairs, "{what}");
+            let (_tmp, b) = write(&doc);
+            let report = diff_pairs(&base.path, &b);
+            let full = diff(&base.path, &b, false);
+            assert!(!full.identical(), "{what}");
+            assert!(!report.identical(), "{what}");
+            let none_differ = LabelPairs {
+                pairs_a: pairs.len(),
+                pairs_b: pairs.len(),
+                only_in_a: Samples::default(),
+                only_in_b: Samples::default(),
+            };
+            assert_eq!(report.label_pairs, Some(none_differ), "{what}");
+            assert_eq!(
+                (report.results_a + paths, report.results_b + paths),
+                (full.results_a, full.results_b),
+                "{what}"
+            );
+            let rest = Report {
+                results_a: full.results_a,
+                results_b: full.results_b,
+                label_pairs: None,
+                ..report
+            };
+            assert_eq!(rest, full, "{what}");
+        }
+    }
+}
+
+/// A file whose path results have no `sinkLabels` is refused, as A and as B, with an error
+/// that names it and `sinkLabels`. Where there are no path results there is nothing to refuse.
+#[test]
+fn label_pairs_refuses_missing_sink_labels() {
+    for (_, profile) in PROFILES {
+        let base = base(profile);
+        let pairs = base_wit(&base);
+        let doc = without_sink_labels(&base.doc);
+        let (_tmp, b) = write(&doc);
+        if !has_flows(profile) {
+            let what = format!("{}: sinkLabels removed", base.name);
+            let report = diff_pairs(&base.path, &b);
+            let labels = report.label_pairs.as_ref().unwrap();
+            assert_eq!((labels.pairs_a, labels.pairs_b), (0, 0), "{what}");
+            assert_eq!(report.label_pairs_differ(), 0, "{what}");
+            assert!(pairs.is_empty(), "{what}");
+            continue;
+        }
+        assert_changed(
+            &base.doc,
+            &doc,
+            &format!("{}: sinkLabels removed", base.name),
+        );
+        for (side, x, y) in [("A", &b, &base.path), ("B", &base.path, &b)] {
+            let what = format!("{}: sinkLabels removed, as {side}", base.name);
+            let e = try_diff_pairs(x, y)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: not refused"));
+            assert_eq!(e.file, b, "{what}: {e}");
+            assert!(
+                matches!(
+                    e.kind,
+                    ErrorKind::NoLabels {
+                        property: "sinkLabels"
+                    }
+                ),
+                "{what}: {e}"
+            );
+            let message = e.to_string();
+            assert!(
+                message.contains(&b.display().to_string()) && message.contains("`sinkLabels`"),
+                "{what}: {message}"
+            );
+        }
+    }
 }
