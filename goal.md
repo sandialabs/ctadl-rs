@@ -156,3 +156,7 @@ Notes:
 - All-pairs enumeration by default.
 - Stable choice of source, sink or path across builds.
 - A promise about witness quality.
+
+## Note
+
+Remember to merge all the design docs to the design branch when this hits main.
