@@ -11,13 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P7. **The reach projection is per kind, not per source.** D8 checks `each -> each` against
-  "per-source reach from the reach projection", but the projection runs one search per kind
-  and credits a state to the first source that reaches it
-  (`ctadl-ascent/src/query_engine/search.rs:695-724`). Assumed: the contract fixtures give
-  every source its own kind, so reach per kind is reach per source there, and the Flowy
-  fixtures among them are also checked against the reference evaluator that
-  `reference_parity.rs` uses.
 - P8. **The Flowy check's query is in code.** `check_with_config` calls the engine directly
   with no model file (`ctadl-ascent/src/codegen/flowy.rs:435`), so R32's "written query" is a
   `QuerySpec` built in code there. The test language is per label (`flowy.rs:214-228`): the
@@ -598,6 +591,8 @@ Depends on: 10.
 - Fixtures, existing, read-only: `ctadl-ascent/tests/c/labels.c` with `labels.json`
   (sources `Net`, `Net`+`File`, `Plain`, `Sat`; known table), and the Flowy fixtures where
   every source has its own kind: `taint2.tnt`, `taint3.tnt`, `extra_actuals.tnt`.
+  Decided with the user: only fixtures where every source has its own kind, so the per-kind
+  reach projection is per source (D8). No hand-written table for sources that share a kind.
 
 **Tests.**
 - `each_each_is_the_reach_table`: for each fixture, the pairs of `each source -> each sink`
