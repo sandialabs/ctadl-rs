@@ -6,9 +6,9 @@ search still keeps the contract of `docs/query.md`.
 `ctadl diff-query` should compare two query outputs by the label pairs they
 witness:
 
-- A new mode, `--label-pairs-only`, compares `Wit(R_A)` with `Wit(R_B)`, each the
-  union over a file's `C0001` path results of `taintLabels × sinkLabels`. Two
-  outputs agree when the two sets are equal.
+- A new mode, `--label-pairs-only`, compares `Wit(R_A)` with `Wit(R_B)`, each
+  the union over a file's `C0001` path results of `taintLabels × sinkLabels`.
+  Two outputs agree when the two sets are equal.
 - Nothing else is compared: not paths, endpoints or result counts, and not
   the `open` or `notApplicable` result, notifications, invocation status or
   other rules.
@@ -19,7 +19,8 @@ witness:
   `canon_runs` (`sarif-canon/src/canon.rs:351`), which does not change.
 - It refuses a file with a path result that lacks `sinkLabels`, as one
   written before they existed does, or `taintLabels`: such a file does not say
-  which pairs it witnesses.
+  which pairs it witnesses. It refuses a file with no `C0001` result at all
+  for the same reason: the path search did not run.
 - The full comparison stays the default: it compares everything, and a flag
   only makes the check looser. `--endpoints-only` does not change in this
   work; the new mode replaces it later.
