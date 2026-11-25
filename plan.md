@@ -11,11 +11,6 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 
 Each is what this plan assumes until it is settled with the user.
 
-- P1. **There are no run properties today.** D6 says "run properties gain `query`". The only
-  property bag is at the log level (`ctadl-ascent/src/query_engine/formatter.rs:2091-2100`,
-  written by `ctadl-import/src/sarif.rs:187-192`); the `Run` has none
-  (`formatter.rs:2118-2131`). Assumed: the run gets a property bag of its own,
-  `runs[0].properties.query`, and the log-level bag is unchanged.
 - P3. **Path profiles read the reach projection for source spans.** `find_source_ids` loads
   the span of every tainted instruction (`formatter.rs:1859`, seeding `needed_spans` at
   `formatter.rs:2684`), and the pairing span is the primary location. Assumed: in a profile
@@ -560,7 +555,8 @@ Depends on: 3, 10.
 - `ctadl-ascent/src/query_engine/formatter.rs:214-236`: `QueryDiagnostics` carries the
   `QuerySpec` and, per side, whether it selected a matched endpoint.
 - `formatter.rs:2118-2131`: `runs[0].properties.query = { text, name?, results }` in
-  profiles that report paths (P1, P5). `results` is `PathStats.reported`.
+  profiles that report paths (P5). The run has no property bag today; this adds one and
+  leaves the log-level bag (`formatter.rs:2091-2100`) alone. `results` is `PathStats.reported`.
 - `formatter.rs:189-204`, `:1197-1358`, `build_invocation` (`:346-887`): the notification of
   P10, level `warning`, properties `side` and `query`, with its descriptor, built with
   `ctadl_import::sarif::notification` (`ctadl-import/src/sarif.rs:64`).
