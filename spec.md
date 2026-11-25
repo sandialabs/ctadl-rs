@@ -389,8 +389,11 @@ Satisfies R32 to R34.
   passes a model file holding its query; R15 makes that work for JSON models and Flowy
   imports too. A test that asserts on both sources and sinks runs once per query.
 - The Flowy check counts paths per endpoint (`flowy.rs:262-276`). It runs under a stated
-  query, `each source -> each sink`, the nearest to what it checks today; its presence and
-  absence checks read the reach projection or `paths` as each does now.
+  query, `each source -> each sink`, the nearest to what it checks today. It calls the
+  engine with no model file (`flowy.rs:435`), so it builds that query in code. Its presence,
+  absence and count checks read `paths`. The test language is per kind (`flowy.rs:214-228`),
+  so the check counts a path only when an endpoint on its start node and one on its sink
+  vertex share a kind. `engine_observable` reads the reach projection.
 - The nightly harness no longer runs a second, `machine` query for the DEX, JVM and JNI
   cases (`xtask/src/regression.rs:1137`, `:1268`, `:2332`). A case's expected lines are
   checked against the code flows of its one run only (`xtask/src/regression.rs:1380-1390`).
