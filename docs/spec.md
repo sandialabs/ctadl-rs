@@ -88,7 +88,9 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 - F12. Inspect the store, print imported IR, report call-graph statistics, and dump the index
   and taint graphs (Graphviz). Compare two index runs table by table, by content
   (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications
-  and invocation status (`ctadl diff-query`).
+  and invocation status (`ctadl diff-query`). `C0001` path results are compared whole, by
+  their endpoints only (`--endpoints-only`), or as the set of label pairs they witness
+  (`--label-pairs-only`), the equivalence of outputs of [query.md](query.md).
 - F13. Run import, index and query in one command (`ctadl go`).
 
 ### 3.2 Non-functional
@@ -252,10 +254,14 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   `ctadl diff-index` and `ctadl diff-query`, for inputs of any length: the merge that compares
   two sorted sequences as multisets reports exactly the values whose counts differ, with those
   counts, once each (`multiset-diff`); two instructions, on either side, get one name exactly
-  when they have one set of input facts (`index-canon`); and a SARIF run's canonical
+  when they have one set of input facts (`index-canon`); a SARIF run's canonical
   results are unchanged by reordering what SARIF leaves unordered or renumbering its logical
   locations, and are sorted by a total order, so the merge reports nothing exactly when two
-  files hold the same canonical results (`sarif-canon`).
+  files hold the same canonical results (`sarif-canon`); and the label pairs computed for a
+  file are exactly those its `C0001` path results witness, sorted and without repeats, or the
+  file is refused exactly when a path result lacks `taintLabels` or `sinkLabels`, and the merge
+  of two such sequences reports exactly the pairs in one and not the other, each once, so
+  nothing exactly when the two sets are equal (`sarif-canon`).
 - Metamorphic tests of `ctadl diff-index` on real indexes: shuffled rows, split row groups,
   renumbered function, instruction, span and import ids, and opposite interning orders report
   no difference; a deleted row or two swapped call targets are reported as exactly that.
@@ -267,7 +273,14 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   are reported as exactly that. In the step properties `ctadl query` writes, renumbered
   instruction and function ids report no difference, also at a call site with several
   callees, and a changed `taintVertex` or `callee` or a removed `summarized` is reported, at
-  an interior step only without `--endpoints-only`.
+  an interior step only without `--endpoints-only`. With `--label-pairs-only`, in the same
+  profiles: a file against itself reports as many pairs as an independent reading of its
+  `taintLabels` and `sinkLabels` gives; shuffled arrays, a duplicated path result, a deleted
+  path result whose pairs another witnesses, two swapped steps and a changed line report no
+  difference; a source or sink label replaced is reported as exactly the pairs it adds and
+  removes; a changed notification, a changed status and a deleted result of another rule are
+  reported as the full comparison reports them; and a file with `sinkLabels` removed is
+  refused. The `machine` profile, which writes no path results, witnesses no pairs.
 
 ## 6. Known limitations
 

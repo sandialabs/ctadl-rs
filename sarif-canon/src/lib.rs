@@ -27,12 +27,20 @@
 //! - End to end (`theorems`), `theorem_diff_empty_iff_equal`: on sorted canonical results,
 //!   `multiset_diff` reports exactly the results whose numbers of occurrences differ, so
 //!   nothing exactly when the two multisets are equal.
+//! - [`label_pairs`] returns exactly the label pairs `spec_wit` says a file's path results
+//!   witness, sorted by the order on pairs and without repeats, or refuses the file exactly
+//!   when a path result lacks `taintLabels` or `sinkLabels`.
+//! - End to end (`theorems`), `theorem_label_pairs_diff`: on two such sequences,
+//!   `multiset_diff` reports exactly the pairs in one and not the other, each once, so nothing
+//!   exactly when the two sets are equal.
 //!
-//! `smoke` checks the statements against concrete runs. Every proof is complete.
+//! `smoke` checks the statements against concrete runs and label rows. Every proof is
+//! complete.
 //!
 //! [`multiset-diff`]: ::multiset_diff
 //! [`canon_run`]: canon::canon_run
 //! [`canon_runs`]: canon::canon_runs
+//! [`label_pairs`]: label_pairs::label_pairs
 
 use vstd::prelude::*;
 
