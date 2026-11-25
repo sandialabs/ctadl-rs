@@ -334,6 +334,15 @@ Satisfies R10 and R27.
   profile, the one profile that writes `C0002`; tests call it directly. A profile either
   answers the query or computes the reach projection, never both.
 - The query is answered only when the profile reports paths (`formatter.rs:1034-1039`).
+- `taint` stays. In `machine` it is the reach projection. In a profile that reports paths it
+  is one seed row per matched endpoint, plus at most one forward-tagged and one
+  backward-tagged row per distinct state on a reported path. That is what `C0003`, `C0004`
+  (`formatter.rs:2571-2587`) and `--dump-taint-graph` (`cli/mod.rs:1303`) read, and it is
+  bounded by the graph, not by the number of paths. Results are credited from `paths`.
+- `--dump-taint-graph` in the `machine` profile draws cones and no edges: no path is found.
+- `cli::query` no longer runs the Flowy check (`cli/mod.rs:1149-1154`). It only logged, and
+  under a query that asks for one path its warnings would be false. The Flowy fixtures are
+  checked by their own tests (D8).
 
 ### D6. The formatter
 
