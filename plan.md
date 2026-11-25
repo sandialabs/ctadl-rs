@@ -12,33 +12,38 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 | Wave | Phases | Why |
 | --- | --- | --- |
 | 0 | 0 | baseline on the unchanged tree |
-| 1 | 1, 2, 3, 4, 5 | language, graph stop, `diff-query` row, editor grammar, one output; see shared files |
-| 2 | 6, 7 | 6 carries the query from files to the engine, unused; 7 answers a query, uncalled |
-| 3 | 8, 9 | tests and nightly models state their query, while it still changes nothing |
-| 4 | 10 | the switch: the engine answers the query and the formatter writes its answer |
-| 5 | 11, 12 | 11 records the query in the SARIF; 12 is the contract tests |
-| 6 | 13 | the default becomes `source -> sink` |
-| 7 | 14 | documents, template, `goal.md` |
+| 1 | 1, 2, 3, 4, 5a | language, graph stop, `diff-query` row, editor grammar, nightly harness on one run; disjoint files |
+| 2 | 5b, 7 | 5b removes the profiles and the dead rules; 7 answers a query, uncalled; disjoint files |
+| 3 | 6 | carries the query from files to the engine, unused; shares files with 5b |
+| 4 | 8, 9 | tests and nightly models state their query, while it still changes nothing |
+| 5 | 10 | the switch: the engine answers the query and the formatter writes its answer |
+| 6 | 11, 12 | 11 records the query in the SARIF; 12 is the contract tests |
+| 7 | 13 | the default becomes `source -> sink` |
+| 8 | 14 | documents, template, `goal.md` |
 
 The order puts everything additive first. Phase 6 makes a written query legal and visible to
 the engine before the engine reads it, so phases 8 and 9 can state queries in every test while
 results are still today's. Phase 10 is then the one commit where results change, and it runs
 with a temporary default of `each source -> each sink`, the nearest to today's output. A
 failure in phase 10 is the engine, the formatter or a wrong form in a stated query; a failure
-in phase 13, where only the default changes, is a test that states no query. Phase 5 is split
-out because it changes output for a reason of its own: it removes the SARIF profiles.
+in phase 13, where only the default changes, is a test that states no query.
 
-Shared files between parallel phases:
+Removing the profiles is two phases, so a nightly failure has one cause. Phase 5a changes
+only the harness and the cases: it stops reading the `machine` output. Phase 5b changes only
+the product and its tests: it removes the profiles, the flag and the dead rules.
 
-- `ctadl-ascent/src/query_engine/mod.rs`: phase 6 owns it; phase 7 adds one `mod` line.
+Shared files:
+
+- `ctadl-ascent/src/query_engine/mod.rs`: phase 7 adds one `mod` line in wave 2; phase 6
+  owns the rest in wave 3.
+- `ctadl-ascent/src/cli/mod.rs` and `ctadl-ascent/tests/integration/*.rs`: phase 5b drops
+  the profile argument everywhere in wave 2. Phase 6, which edits both, waits for it.
+- `ctadl-ascent/src/main.rs`: phase 3 edits the help of `diff-query` in wave 1; phase 5b
+  the arguments of `query` and `go` in wave 2.
 - `ctadl-ascent/tests/integration/main.rs`: phase 12 adds one `mod` line; phase 11 does not
   touch it.
-- `ctadl-ascent/src/main.rs`: phase 5 owns the arguments of `query` and `go`; phase 3 edits
-  only the help of `diff-query`.
-- `ctadl-ascent/tests/integration/*.rs`: phase 5 owns them in wave 1, for the dropped
-  profile argument. Phase 1 adds one assertion to `default_models.rs`, which does not query.
-- `ctadl-ascent/src/query_engine/formatter.rs`: phase 5 in wave 1, phase 10 in wave 4,
-  phase 11 in wave 5. Phase 12 does not touch it.
+- `ctadl-ascent/src/query_engine/formatter.rs`: phase 5b in wave 2, phase 10 in wave 5,
+  phase 11 in wave 6. Phases 7 and 12 do not touch it.
 
 Test commands used throughout:
 
@@ -68,7 +73,10 @@ Depends on: nothing.
 - in the Nix dev shell, the pass and fail lists of
   `cargo xtask regression --frontend dex,jvm,jni`, and for each of those cases which
   `expected_lines` are on a code flow of the `human` SARIF and which are matched only by the
-  `machine` SARIF (`xtask/src/regression.rs:1380-1390`).
+  `machine` SARIF (`xtask/src/regression.rs:1380-1390`);
+- the wall time of `cargo xtask regression`, per front end, and of
+  `cargo test -p ctadl-ascent --test integration flowy_tests`. After phase 10 every one of
+  these cases runs one search per source.
 
 **Gate.** The commands pass. Nothing is committed.
 
@@ -225,24 +233,52 @@ deleted.
 with no `(ERROR` in the output. Then the gate. `grep -rn 'zed-portcullis' .` outside
 `target` finds nothing but `spec.md` and this plan.
 
-## Phase 5: one output (R22, R23, R27, D8)
+## Phase 5a: the nightly harness reads one run (D8)
 
 Depends on: nothing.
 
+**What.** The DEX, JVM and JNI cases stop making a second, `machine` run, and their expected
+lines are checked against code flows only. The product is untouched.
+
+**Files.**
+- `xtask/src/regression.rs:1105-1154`, `:1236-1286`, `:2192-2379`: one run per case, with no
+  `--sarif-profile` argument (`:1136`, `:1267`, `:2331`), so phase 5b need not touch the
+  harness. `reached_lines` (`:1380-1390`) and `check_flow_case` (`:1309`) read the one SARIF.
+- `xtask/src/assertions.rs:120-134`: the reader of tainted-instruction results goes if
+  nothing else calls it.
+- `nightly/tests/java`, `nightly/tests/jni` configs: an expected line that phase 0 found
+  matched only by the `machine` SARIF is removed from `expected_lines`. Each removed line is
+  listed in the commit message, by case.
+- `nightly/README.md:285`, and wherever it describes the two runs.
+
+**Tests.**
+- Existing: the unit tests of `xtask` (`cargo test -p xtask`). No new test; the suite is the
+  test.
+- Regression: every case that passed in phase 0 passes, with only the listed lines removed.
+
+**Gate.** The gate; `cargo xtask regression --frontend lua,c`; and, in the Nix dev shell,
+`cargo xtask regression --frontend dex,jvm,jni`. `grep -n 'machine' xtask/src/regression.rs`
+finds no SARIF profile.
+
+## Phase 5b: one output (R22, R23, R27)
+
+Depends on: 5a.
+
 **What.** The SARIF profiles are removed. `ctadl query` writes what `human` writes today,
-and `--sarif-profile` goes. `C0002` and `C0007` are written by nothing. The nightly harness
-stops making a second, `machine` run. This changes output and the command line; the search
-itself is untouched.
+and `--sarif-profile` goes. `C0002`, `C0005`, `C0006` and `C0007` are removed as rules. This
+changes output and the command line; the search itself is untouched.
 
 **Files.**
 - `ctadl-ascent/src/query_engine/formatter.rs:68-75`: `SarifProfile` goes, with every branch
   on it: `:1034-1039`, `:1820`, `:2476`, `:2555-2558`, `:3109`, `:3231`. Each keeps what
   `Human` did.
-- `formatter.rs:1044-1061`: `disabled_rules` always names `C0002`, `C0005`, `C0006`, `C0007`
-  and never `C0001`.
 - `formatter.rs:3071-3153`: the code that writes `C0002` goes, with the id block
   (`:3125-3136`). `formatter.rs:3191-3197`, `:3551-3625`:
   `format_absorbing_function_results` and its call go.
+- `formatter.rs:151-181`, `:1954-2065`: the rule ids and descriptors of `C0002`, `C0005`,
+  `C0006` and `C0007` go. The rules array is `C0001`, `C0003`, `C0004`.
+- `formatter.rs:1044-1061`, `:856-868`: `disabled_rules` and the
+  `ruleConfigurationOverrides` it fed go; nothing is ever disabled.
 - `formatter.rs:202`, `:318-329`, `:794-806`, `:1925`: `CTADL0101`, its descriptor and
   `PathOutcome::Disabled` go.
 - `formatter.rs:1754`, `:1778`: `format_sarif` and `format_model_check_sarif` lose the
@@ -250,25 +286,17 @@ itself is untouched.
 - `ctadl-ascent/src/cli/mod.rs:971`: `query` loses the parameter;
   `ctadl-ascent/src/main.rs:709-711`, `:754-756`, `:908-914`, `:1229-1235`: the flag goes
   from `query` and `go`.
-- `QueryResult.tainted_insn` and `absorbing_functions` stay until phase 10; the formatter
-  stops reading them for results.
+- `QueryResult.tainted_insn` and `absorbing_functions` stay until phase 10: the formatter
+  still loads spans from `tainted_insn` (`formatter.rs:1859`).
 - `ctadl-ascent/tests/integration/common.rs:121`: `query` loses the parameter, and every
   caller in `tests/integration/` follows.
-- `xtask/src/regression.rs:1105-1154`, `:1236-1286`, `:2192-2379`: one run per case, no
-  `--sarif-profile`. `reached_lines` (`:1380-1390`) and `check_flow_case` (`:1309`) read the
-  one SARIF. `xtask/src/assertions.rs:120-134`: the reader of tainted-instruction results
-  goes if nothing else calls it.
-- `nightly/tests/java`, `nightly/tests/jni` configs: an expected line that phase 0 found
-  matched only by the `machine` SARIF is removed from `expected_lines`. Each removed line is
-  listed in the commit message, by case. `nightly/README.md:285` and wherever it describes
-  the two runs.
 
 **Tests.**
 - *Extends* `profiles_have_expected_rules`
   (`ctadl-ascent/tests/integration/diff_query.rs:681`), renamed: the one output has
-  `C0001`, `C0003`, `C0004` results and overrides for `C0002`, `C0005`, `C0006`, `C0007`.
-  `PROFILES` (`:37-42`), `query_all` (`:54-62`) and every loop over profiles collapse to one
-  file.
+  `C0001`, `C0003`, `C0004` results; the tool's rules are exactly those three; the
+  invocation has no `ruleConfigurationOverrides`. `PROFILES` (`:37-42`), `query_all`
+  (`:54-62`) and every loop over profiles collapse to one file.
 - *Extends* `renumbered_ids` (`diff_query.rs:866`): the `debug_ids` half (`:853-860`) goes;
   the `call-arg` ids half stays.
 - *Extends* `renumbered_callee_ids` (`diff_query.rs:942`): `function_ids` (`:891-910`) read
@@ -283,17 +311,18 @@ itself is untouched.
 - *Extends* the clap test beside `diff_query_parses` (`ctadl-ascent/src/main.rs:1592`), or
   the nearest test that parses `query` arguments: `--sarif-profile human` is refused for
   `query` and `go`.
-- Unchanged: `absorbing_functions.rs`, which reads the engine, not the SARIF.
-- Regression: `C0001`, `C0003`, `C0004` results are those of the phase 0 `human` SARIF,
-  byte for byte apart from the overrides.
+- Unchanged: `absorbing_functions.rs`, which reads the engine, not the SARIF. Phase 10
+  removes it.
+- Regression: `C0001`, `C0003`, `C0004` results are those of the phase 0 `human` SARIF.
 
 **Gate.** The gate; `cargo xtask regression --frontend lua,c`; and, in the Nix dev shell,
-`cargo xtask regression --frontend dex,jvm,jni`. `grep -rn 'SarifProfile\|sarif-profile' .`
-outside `target` finds nothing but this plan, the spec and the documents phase 14 rewrites.
+`cargo xtask regression --frontend dex,jvm,jni`.
+`grep -rn 'SarifProfile\|sarif-profile\|CTADL0101' .` outside `target` finds nothing but
+this plan, the spec and the documents phase 14 rewrites.
 
-## Phase 6: from the model files to the engine (R13, R18, R19, R21, R22, D2)
+## Phase 6: from the model files to the engine (R13, R18, R19, R21, D2)
 
-Depends on: 1.
+Depends on: 1, 5b. Phase 5b changed the signature of `cli::query` and the test call sites.
 
 **What.** `ctadl query` and `ctadl go` resolve the run's query and hand it to the engine,
 which does not read it yet. A second query is now a load-time error, and the model check
@@ -381,7 +410,7 @@ call for it (see Deferred).
 
 ## Phase 8: integration tests state their query (R32, D8)
 
-Depends on: 5, 6. Phase 5 changed the signature of `common::query` and its callers.
+Depends on: 5b, 6. Phase 5b changed the signature of `common::query` and its callers.
 
 **What.** Every integration test that counts path results, or asserts which sources or sinks
 have one, passes a query. The engine ignores it until phase 10, so every test passes
@@ -411,10 +440,10 @@ unchanged.
 
 ## Phase 9: CIL and nightly models state their query (R32, D8)
 
-Depends on: 5, 6. Phase 5 edited the same nightly configs.
+Depends on: 5a, 6. Phase 5a edited the same nightly configs.
 
-**What.** Every nightly case states `each source -> each sink` (D8). The regression suite passes unchanged, since the engine ignores the query
-until phase 10. This covers the DEX, JVM and JNI cases too.
+**What.** Every nightly case states `each source -> each sink` (D8). The regression suite
+passes unchanged, since the engine ignores the query until phase 10. This covers the DEX, JVM and JNI cases too.
 
 **Files.**
 - `xtask/src/cil/cases.rs:64-82`: `query_model` ends with
@@ -437,7 +466,7 @@ until phase 10. This covers the DEX, JVM and JNI cases too.
 
 ## Phase 10: the switch (R8-R12, R15-R17, R23, R26, D5, D6)
 
-Depends on: 5, 6, 7, 8, 9.
+Depends on: 5b, 6, 7, 8, 9.
 
 **What.** The engine answers the run's query and the formatter writes one result per path of
 the answer. This is the phase where results change. Until phase 13 the query used when none
@@ -448,10 +477,14 @@ says so in a comment.
 - `ctadl-ascent/src/query_engine/search.rs:631-866`: `taint_search` splits into
   `reach_projection(facts)`, which is today's loop without `:755-784`, and a path that
   resolves and answers the query. `QueryResult` (`query_engine/mod.rs:54-77`) gains
-  `paths: Vec<QueryPath>`; `taint_edge` is the union of their edges; `taint` is as D5 says;
-  `tainted_insn` and `absorbing_functions` are filled only by the projection. `taint_analysis`
-  (`query_engine/mod.rs:208-210`) takes which of the two to compute.
+  `paths: Vec<QueryPath>`; `taint_edge` is the union of their edges; `taint` is as D5 says.
+  `taint_analysis` (`query_engine/mod.rs:208-210`) answers the query; `reach_projection`
+  is a second entry point that returns `taint` rows only.
   `QueryResult::new` (`mod.rs:80-87`), never called, goes.
+- `QueryResult.tainted_insn` and `absorbing_functions` go, with the code that derives them
+  (`search.rs:796-816`), `QueryFacts.external_function` if nothing but `search.rs:798` reads
+  it, its fillers (`cli/mod.rs:1135-1143`, `flowy.rs:424`, `:530`), and
+  `ctadl-ascent/tests/integration/absorbing_functions.rs` with its `mod` line (D5).
 - `ctadl-ascent/src/cli/mod.rs:1144-1177`: always the answer, never the projection; the
   Flowy check at `:1149-1154` goes (D5). `reach_projection` is called only by tests and by
   `engine_observable`.
@@ -472,23 +505,27 @@ says so in a comment.
     `CTADL0103.path-without-code-flow`, with the text of D6 and the property
     `pathsWithoutCodeFlow`.
   - `:1859`, `:2684-2769`: the load of every tainted instruction's span at `:1859` goes,
-    with `details_by_span` and `TaintAnalysisResults.tainted_insns`. Spans are loaded for
-    the sites of the reported paths and of the matched endpoints, which the second load at `:2747-2769` already does; `needed_spans`
-    no longer starts from `source_spans` (`:2684`). `C0003`/`C0004` keep their locations
+    with `details_by_span` and `TaintAnalysisResults` (`:1395-1445`), which held only what
+    is now gone or carried by `paths`. Spans are loaded for the sites of the reported paths
+    and of the matched endpoints, which the second load at `:2747-2769` already does;
+    `needed_spans` no longer starts from `source_spans` (`:2684`). `C0003`/`C0004` keep their locations
     through the endpoint sites (`:2730-2745`, `:3155-3177`).
 - `ctadl-ascent/src/codegen/flowy.rs:205-301`, `:435-463`: `check_with_config` sets
   `each source -> each sink`, built in code, and reads `paths`, counting a path only when
-  an endpoint on its start node and one on its sink vertex share a kind (D8). `query_check_endpoints` (`:123-179`)
-  reads `paths` for both directions. `engine_observable` (`:484-556`) calls
+  an endpoint on its start node and one on its sink vertex share a kind (D8).
+  `query_check_endpoints` (`:123-179`) reads `paths` for both directions. `engine_observable` (`:484-556`) calls
   `reach_projection`. `query_check` (`:184`) goes with its caller.
 
 Memory and time, measured against phase 0 on the same index, under a memory guard, output
 captured outside the repo, on an index with one source kind: a run under
-`source -> each sink` must not exceed the phase 0 run in time or peak footprint, since it does one search instead of one per kind plus
-a pairing pass, and loads fewer spans. A run under `each source -> each sink`, the
-temporary default, is measured too, with `|S|`, `|T|`, the number of paths, the number of searches that found no sink and
-the states they expanded. These numbers go to the user, who decides whether the deferred
-dead-state phase is added before phase 13.
+`source -> each sink` must not exceed the phase 0 run in time or peak footprint, since it
+does one search instead of one per kind plus a pairing pass, and loads fewer spans. A run
+under `each source -> each sink`, the temporary default, is measured too, with `|S|`, `|T|`,
+the number of paths, the number of searches that found no sink and the states they
+expanded. So is the wall time of `cargo xtask regression`, per front end, and of
+`flowy_tests`, against phase 0: every one of those cases now runs one search per source.
+These numbers go to the user, who decides whether the deferred dead-state phase is added
+before phase 13.
 
 **Tests.**
 - *Extends* `common::label_properties_problem`
@@ -507,9 +544,10 @@ dead-state phase is added before phase 13.
   one exists; otherwise a new one. New: nothing covers `CTADL0103` today.
 - Existing, changed only where phase 8 stated a query: the integration tests. If one fails,
   the fix is the engine, the formatter, or the form phase 8 chose, never a looser assertion.
-- Unchanged: `reference_parity` and its corpus (R34);
-  `absorbing_functions.rs`, `codegen/tests.rs:188`, `index_engine_tests.rs:1074` call
-  `reach_projection` or read `paths` in place of `taint_edge` as each needs.
+- Unchanged: `reference_parity` and its corpus (R34). `codegen/tests.rs:188` and
+  `index_engine_tests.rs:1074` call `reach_projection` or read `paths` in place of
+  `taint_edge` as each needs.
+- Removed, with its subject: `absorbing_functions.rs`.
 - Regression: against phase 0, every sink function and source function that had a path
   result under the stated form still has one; counts may differ and are reported with the
   reason.
@@ -532,17 +570,19 @@ Depends on: 3, 10.
 - `ctadl-ascent/src/query_engine/formatter.rs:214-236`: `QueryDiagnostics` carries the
   `QuerySpec` and, per side, whether it selected a matched endpoint.
 - `formatter.rs:2118-2131`: `runs[0].properties.query = { text, name?, results }` in
-  every run on an index; a model-check run has none (R24). The run has no property bag today; this adds one and
-  leaves the log-level bag (`formatter.rs:2091-2100`) alone. `results` is `PathStats.reported`.
+  every run on an index; a model-check run has none (R24). The run has no property bag
+  today; this adds one and leaves the log-level bag (`formatter.rs:2091-2100`) alone.
+  `results` is `PathStats.reported`.
 - `formatter.rs:189-204`, `:1197-1358`, `build_invocation` (`:346-887`): the notification
-  `CTADL0013.query-side-selects-nothing`, level `warning`, properties `side` and `query`, with its descriptor, built with
+  `CTADL0013.query-side-selects-nothing`, level `warning`, properties `side` and `query`,
+  with its descriptor, built with
   `ctadl_import::sarif::notification` (`ctadl-import/src/sarif.rs:64`).
 - `ctadl-ascent/src/cli/mod.rs:1101-1123`: fills the two flags from phase 7's `resolve`.
 
 **Tests.**
 - *Extends* `the_check_is_reported_as_sarif`
   (`ctadl-ascent/tests/integration/model_check.rs:316`): a model-check run has no `query`.
-- *Extends* the test phase 5 made of `profiles_have_expected_rules` (`diff_query.rs:681`):
+- *Extends* the test phase 5b made of `profiles_have_expected_rules` (`diff_query.rs:681`):
   the run carries `query.text` equal to the canonical text of the stated query and `results`
   equal to the number of `fail` results.
 - *Extends* `diff_query.rs`: `totals` (`:377-386`) and `assert_reported` (`:394-398`) count
@@ -618,9 +658,10 @@ Depends on: 13.
 - `docs/portcullis.md:45`, `:392`, `:845`, and a new section on `query`: the forms, the
   default, one query per run, the cover, the phase (`:692-709`), and keeping the query in a
   file of its own because of the re-index warning.
-- `docs/spec.md:91-93`, `:207`, `:222-234`, `:243-283`; no document names a SARIF profile or
-  `--sarif-profile` (`docs/spec.md:233`, `docs/spec.md:268-283`, `docs/query.md:7`,
-  `docs/debugging.md`, `README.md`).
+- `docs/spec.md:91-93`, `:207`, `:222-234`, `:243-283`. No document names a SARIF profile,
+  `--sarif-profile` or a removed rule, except to say a file written before this work may
+  hold them (`docs/spec.md:229-233`, `:268-283`, `docs/query.md:7`, `docs/debugging.md`,
+  `README.md`).
 - `docs/debugging.md:165-176`, `:236-430`: witness choice, the `queries:` section of both
   example outputs, the sentence "Not compared: run metadata" (`:292`), `taintVertices`
   (`:252-256`).
@@ -645,23 +686,25 @@ shows no citation of this spec or plan.
 | `ctadl-ascent/tests/portcullis.rs` | phase and one-query tests | 1 |
 | `ctadl-ir/src/graph/mod.rs`, `tests.rs` | stop condition | 2 |
 | `ctadl-query-diff/src/parse.rs`, `driver.rs`, `report.rs`, `lib.rs`, `tests.rs` | query row | 3 |
-| `ctadl-ascent/src/main.rs` | `diff-query` help; `--sarif-profile` goes; template | 3, 5, 14 |
+| `ctadl-ascent/src/main.rs` | `diff-query` help; `--sarif-profile` goes; template | 3, 5b, 14 |
 | `ctadl-ascent/tree-sitter-portcullis/` | grammar, highlights | 4 |
 | `ctadl-ascent/zed-portcullis/` | deleted | 4 |
-| `ctadl-ascent/src/query_engine/formatter.rs` | one output; results from paths; query property | 5, 10, 11 |
-| `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | query from files; projection or answer | 6, 10, 11 |
-| `ctadl-ascent/src/query_engine/mod.rs` | `QueryFacts.query`; `QueryResult.paths` | 6, 7, 10 |
+| `ctadl-ascent/src/query_engine/formatter.rs` | one output, three rules; results from paths; query property | 5b, 10, 11 |
+| `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | no profile; query from files; always the answer | 5b, 6, 10, 11 |
+| `ctadl-ascent/src/query_engine/mod.rs` | `QueryFacts.query`; `QueryResult.paths`; dead fields go | 6, 7, 10 |
 | `ctadl-ascent/src/query_engine/answer.rs` | new | 7 |
 | `ctadl-ascent/src/query_engine/search.rs` | caller of the stop; visibility; split | 2, 7, 10 |
 | `ctadl-ascent/src/codegen/flowy.rs` | field; check on `paths` | 6, 10 |
-| `ctadl-ascent/tests/integration/*.rs` | stated queries; new assertions; `query_contract.rs` | 5, 6, 8, 10, 11, 12, 13 |
-| `xtask/src/regression.rs`, `xtask/src/assertions.rs` | one run per case | 5 |
-| `xtask/src/cil/cases.rs`, `xtask/src/discovery.rs`, `nightly/` | stated query; pruned lines | 5, 9, 10 |
+| `ctadl-ascent/tests/integration/*.rs` | no profile; stated queries; new assertions; `query_contract.rs`; `absorbing_functions.rs` goes | 5b, 6, 8, 10, 11, 12, 13 |
+| `xtask/src/regression.rs`, `xtask/src/assertions.rs` | one run per case | 5a |
+| `xtask/src/cil/cases.rs`, `xtask/src/discovery.rs`, `nightly/` | stated query; pruned lines | 5a, 9, 10 |
 | `docs/`, `README.md`, `goal.md` | documents | 14 |
 
 Not touched: `sarif-canon` and the other Verus crates; `Phase::wants`, `RuleEmitter` and the
 matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint digest
-(`mod.rs:469-483`, `cli/mod.rs:894-910`); every CLI flag but `--sarif-profile`; the corpus of `reference_parity.rs`.
+(`mod.rs:469-483`, `cli/mod.rs:894-910`); every CLI flag but `--sarif-profile`; the corpus
+of `reference_parity.rs`; the readers of `ctadl-query-diff`, which still read what a file
+written before this work may hold.
 
 ## Acceptance
 
@@ -671,7 +714,9 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
 - `reference_parity` passes with no change under `frontends/ctadl-flowy/tests/semantics/` or
   to the `.tnt` files it reads.
 - Against phase 0: time and peak footprint under `source -> each sink` and under the default
-  are no worse than the phase 0 run.
+  are no worse than the phase 0 run. The suite timings of phase 10 were shown to the user.
+- `grep -rn 'tainted_insn\|absorbing_functions\|external_function\|disabled_rules' ctadl-ascent/src`
+  finds nothing, and no rule id but `C0001`, `C0003`, `C0004` is declared.
 - `grep -rn 'SarifProfile\|sarif-profile\|CTADL0101' .` outside `target` finds nothing but
   `spec.md` and this plan.
 - Every expected line removed from a nightly case is listed in a commit message.
@@ -687,7 +732,6 @@ matcher (`ctadl-ascent/src/models/portcullis/emit.rs:155-173`); the endpoint dig
   earlier search that ran to its end and found no target, which a later search does not
   enter. The answer and the chosen path are unchanged and the set is bounded by `V`. It
   changes D4's "searches do not share state". Decided after phase 10's measurements.
-
 - A `diff-query` mode that compares what each form fixes (`intent.md:119`).
 - Automated tree-sitter corpus tests, and bringing the tree-sitter grammar back in line with
   the PEG grammar where they already differ (`frame_store`, `frame_update`, `self`).
