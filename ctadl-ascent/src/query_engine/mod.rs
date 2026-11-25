@@ -209,6 +209,7 @@ pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult 
     search::taint_search(facts, id_map)
 }
 
+mod answer;
 mod endpoints;
 pub mod formatter;
 pub mod search;

@@ -444,6 +444,17 @@ call for it (see Deferred).
 
 **Gate.** The gate.
 
+**As built.** `resolve` returns a `ResolvedQuery`: the two quantifiers, `S` as `QuerySource`s
+(start node and its endpoints) and `T` as vertices. A state is reported as a target only on
+the first visit of its vertex, so `targets` holds one state per sink vertex and the stop of
+the `each sink` forms is `seen.len() == |T|`. Since nothing outside the tests calls the module
+yet, `answer.rs` allows dead code outside test builds; phase 10 drops that line when it calls
+`answer`. The search tests' `mod tests` becomes `pub(crate)` so `answer.rs` can reach the
+helpers. In the restated `taint_state_blocks_unrealizable_call_return`, the caller calls the
+callee at two sites, with the source on one call's actual and the sink on the other's: a
+`Return` edge of the search graph leads back to the call's own actual vertex, so one site
+cannot express "returned to another vertex" as the formatter's hand-built edges did.
+
 ## Phase 8: integration tests state their query (R32, D8)
 
 Depends on: 5b, 6. Phase 5b changed the signature of `common::query` and its callers.

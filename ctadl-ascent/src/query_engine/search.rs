@@ -109,12 +109,12 @@ pub enum ObjectScope {
 /// `All`-scoped vertex generates the backward copy hop a `Fixed` one does not.
 /// The [`TaintState`] call/return discipline stays the annotation — the three
 /// are orthogonal.
-pub type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectScope);
+pub(crate) type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectScope);
 
 /// The level-agnostic vertex identity `(function, variable, path)`, used
 /// for sink matching and emission — where the taint magnitude is invisible (the
 /// lattice "collapses" to a plain reached state).
-type TaintVertex = (FunctionId, FlowVariable, Path);
+pub(crate) type TaintVertex = (FunctionId, FlowVariable, Path);
 
 /// The implicit taint dataflow graph: edges are computed on demand from indexed
 /// program tables, never materialized. Edge expansion covers direct assigns
@@ -125,7 +125,7 @@ type TaintVertex = (FunctionId, FlowVariable, Path);
 ///
 /// Every adjacency list is in content order: the search tries successors in list order, so it
 /// breaks ties between equal-length paths by it, and the index's row order depends on handles.
-pub struct TaintSearchGraph {
+pub(crate) struct TaintSearchGraph {
     /// `assign_like` edges indexed by source variable:
     /// `(home(f, src), src) -> [(f, dst, dst_path, src_path)]`. A global's are its loads in every
     /// function.
@@ -878,19 +878,19 @@ fn taint_row_cmp(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::facts::{FlowVertex, FormalIndex, InsnId, Label, PackedCallArg};
 
     /// A single-field path `.field`.
-    fn field_path(field: &str) -> Path {
+    pub(crate) fn field_path(field: &str) -> Path {
         Path::from_accesses([ctadl_ir::cir::PathSegment::Field(
             internment::ArcIntern::from(field),
         )])
     }
 
     /// A forward (source) endpoint on `(func, var)` at the empty path.
-    fn source(func: u32, var: FlowVariable, saturating: bool) -> QueryEndpoint {
+    pub(crate) fn source(func: u32, var: FlowVariable, saturating: bool) -> QueryEndpoint {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
@@ -902,7 +902,7 @@ mod tests {
     }
 
     /// A backward (sink) endpoint on `(func, var)` at the empty path.
-    fn sink(func: u32, var: FlowVariable) -> QueryEndpoint {
+    pub(crate) fn sink(func: u32, var: FlowVariable) -> QueryEndpoint {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
