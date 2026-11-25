@@ -47,7 +47,10 @@ metamorphic tests of §3.2). It does not sequence the work.
   paths, endpoints, locations, other properties or number.
 - R3. **The rest.** Results that are not path results, the `open` and
   `notApplicable` `C0001.tainted-path` results among them, notifications and
-  invocation statuses are compared exactly as without the flag.
+  invocation statuses are compared exactly as without the flag. That
+  includes `C0002` and `C0007`, which read everything the search reaches: a
+  search that stops early and changes them is reported as `DIFFERENT`, until
+  `goal.md`'s open question 2 says whether they may change.
 - R4. **Sets.** A pair counts once however many results, runs or repeated
   labels witness it.
 - R5. **Empty is not an error.** A path result with an empty `taintLabels` or
@@ -198,8 +201,4 @@ combinations, and call `{a}×{x,y}` different from `{a}×{x}` plus `{a}×{y}`.
 
 ## Concerns
 
-- C1. **Other rules under an early exit.** `goal.md` says `C0002` and `C0007`
-  read everything the search reaches, so a search that stops early may change
-  them, and this mode would then report `DIFFERENT` for a change that keeps
-  the contract. That is `goal.md`'s open question 2, not this work's. The
-  spec assumes the mode compares those rules in full until it is answered.
+None open.
