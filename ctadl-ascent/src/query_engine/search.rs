@@ -43,7 +43,7 @@ use std::hash::BuildHasherDefault;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, find_annotated_paths_from_set};
+use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit, find_annotated_paths_from_set};
 
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
@@ -709,7 +709,7 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         }
 
         let search = find_annotated_paths_from_set(&graph, starts, |n, _s: &TaintState| {
-            sink_nodes.contains_key(&(n.0, n.1, n.2))
+            Visit::target_if(sink_nodes.contains_key(&(n.0, n.1, n.2)))
         });
         states_total += search.states.len();
 
