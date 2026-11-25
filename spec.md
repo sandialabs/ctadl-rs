@@ -154,7 +154,7 @@ say (R30). It does not sequence the work.
 
 - R28. **`diff-query`.** Every comparison reads the run's recorded query, so two files that
   answered different queries are `DIFFERENT`. `--label-pairs-only` and `--endpoints-only`
-  otherwise compare what they compare today. (C1)
+  otherwise compare what they compare today. No mode is added.
 - R29. **`docs/query.md`** states the contract as the four forms of R9 with R8, R10, R11
   and R12, in its set notation. `Live`, `Wit(R)` and refinement by splitting labels remain
   only as the account of one `any -> any` run per pair of kinds. Its sections on what the
@@ -234,7 +234,7 @@ Satisfies R13 to R15, R18, R19, R21.
 - The model check reports builder errors for queries, and R13's error, through the path
   it uses for rules. A query has no generator state and no match count.
 - The endpoint digest is unchanged: the files with a `source` or `sink` head, hashed whole
-  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C2)
+  (`mod.rs:469-483`, `cli/mod.rs:894-910`). (C1)
 
 ### D3. Resolving a query
 
@@ -353,7 +353,8 @@ Satisfies R28.
   property, so the Verus-proved canonical form of `sarif-canon` does not change.
 - The parser reads the run's `query` property into a row compared like the invocation
   status (`ctadl-query-diff/src/parse.rs:147-157`), in every mode. `results` is left out
-  of the row: the results themselves are compared.
+  of the row: the results themselves are compared. A file with no `query` property, written
+  before this work, has no such row, and differs from a file that has one.
 - `--label-pairs-only` keeps its definition. Its documentation says it is a check of the
   contract only between runs of one `any -> any` query that selects a single pair of
   kinds; under other queries two correct outputs may differ in it.
@@ -378,16 +379,7 @@ Satisfies R32 to R34.
 
 ## Concerns
 
-- C1. **What `diff-query` compares.** Under an arbitrary query, two correct outputs can
-  witness different label pairs, so `--label-pairs-only` is no longer a general check of
-  the contract. Options: (a) compare the run's recorded query in every mode and leave the
-  two loose modes otherwise as they are; (b) also add a mode that compares only what the
-  query's form fixes (whether a path exists, or the set of sources, sinks or pairs that
-  have one), which needs a comparable identity for a source and a sink in the SARIF and
-  new Verus proofs; (c) change nothing, so two files that answered different queries can
-  compare equal. The spec assumes (a), and leaves (b) for later; the contract is checked
-  in tests instead.
-- C2. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
+- C1. **The endpoint digest.** `ctadl query` warns to re-index when the files that declare
   endpoints differ from those the index was built with, by a hash of the whole files. An
   edit to a query in such a file changes nothing the index depends on and still raises the
   warning. Options: (a) leave it, and document keeping queries in a file of their own; (b)

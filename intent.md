@@ -109,9 +109,11 @@ Write `S` and `T` for the sources and sinks the two sides select.
   that reports paths writes them. `debug` loses `C0002` and `agent` loses
   `C0007`; `machine` keeps `C0002`. Every profile that reports paths can then
   stop a search early.
-- `ctadl diff-query --label-pairs-only` compares label pairs
-  (`docs/query.md:78-82`). What it compares under explicit queries is for the
-  spec.
+- `ctadl diff-query` compares the query two files answered, in every mode, so
+  files that answered different queries differ. `--label-pairs-only`
+  (`docs/query.md:78-82`) is otherwise unchanged; it checks the contract only
+  between runs of one `any -> any` query over a single pair of kinds. A mode
+  that compares what each form fixes is left for later.
 
 ## Not in this work
 
