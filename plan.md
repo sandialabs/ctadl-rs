@@ -299,6 +299,10 @@ lines are checked against code flows only. The product is untouched.
 `cargo xtask regression --frontend dex,jvm,jni`. `grep -n 'machine' xtask/src/regression.rs`
 finds no SARIF profile.
 
+**As built.** `nightly/README.md`'s DEX pass criterion also said a case passes when *at least
+one* expected line is reached; the harness requires every one, and the README now says so.
+No `nightly/tests/jni` config had a machine-only line, so none changed.
+
 ## Phase 5n: native steps in code flows (R26a, D6)
 
 Depends on: nothing.

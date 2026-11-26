@@ -116,21 +116,9 @@ fn line_array(array: &Value, key: &str, config: &Path) -> Result<Vec<i64>> {
         .collect()
 }
 
-/// Collect every `byteOffset` value anywhere in a SARIF document's results. Meant for
-/// the machine profile, whose results are the tainted *instructions* (there are no code
-/// flows to scope to).
-///
-/// Endpoint results (`C0003.taint-source` / `C0004.taint-sink`) are excluded. They are
-/// emitted in every profile, and their locations are the *declared* source and sink lines
-/// rather than lines a flow reached -- counting them would make a sink's own line satisfy
-/// `expected_lines`, and would let it trip `unexpected_lines` for a case whose point is
-/// that a modeled endpoint stays clean.
-pub fn collect_byte_offsets(sarif: &Path) -> Result<BTreeSet<i64>> {
-    collect_non_endpoint_ints(sarif, "byteOffset")
-}
-
-/// Every integer `key` in a SARIF document's results other than the endpoint results, for
-/// the reason [`collect_byte_offsets`] gives.
+/// Every integer `key` in a SARIF document's results other than the endpoint results
+/// (`C0003.taint-source` / `C0004.taint-sink`). Their locations are the *declared* source and
+/// sink lines rather than lines a flow reached.
 fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     let value = read_json(sarif)?;
     let mut out = BTreeSet::new();
@@ -156,7 +144,7 @@ fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
-/// Whether some human-profile code flow connects a source to a sink: a single thread
+/// Whether some code flow connects a source to a sink: a single thread
 /// flow that carries both a `source ...` step and a `sink ...` step (the step messages
 /// the formatter emits for the two endpoints). This is the code-flow *integrity* check,
 /// distinct from `expected_lines` coverage: a flow collapsed to its lone source step has

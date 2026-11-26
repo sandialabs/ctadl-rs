@@ -199,19 +199,19 @@ store paths they assert on are spelled out in `xtask/src/apk.rs` rather than imp
      fun(F, name = "sink", parent = "LFoo;");
    ```
 
-**Pass criterion (DEX):** the runner compiles to DEX, analyzes, and maps each
-reported byte offset back to a source line via the dex linemap. A positive test
-**passes if at least one** `expected_lines` entry is among the mapped lines. An
-**empty** `expected_lines` makes it a *negative* test: it passes only if **no**
+**Pass criterion (DEX):** the runner compiles to DEX, runs one query, and maps
+each byte offset on a code flow back to a source line via the dex linemap. A
+positive test passes if a code flow connects a source to a sink and **every**
+`expected_lines` entry is among the mapped lines. An **empty** `expected_lines` makes it a *negative* test: it passes only if **no**
 flow is reported (see `Reassignment.java` / `reassignment.json`).
 
 **Pure copies drop out of the code flow.** The query collapses each pure copy
 (`local = obj.data`, `local = arr[1]`, the body of a getter, setter or other
 callee that only passes its argument through) onto what it copies, through the
 `copy_alias` union-find (`compute_copy_alias` in
-`ctadl-ascent/src/query_engine/mod.rs`). The copy's line then appears in neither
-the human code flow nor the machine tainted-instructions, though the taint still
-reaches the sink, so it does not belong in `expected_lines`. A spec that leaves
+`ctadl-ascent/src/query_engine/mod.rs`). The copy's line then does not appear in
+the code flow, though the taint still reaches the sink, so it does not belong in
+`expected_lines`. A spec that leaves
 such a line out says which one and points here.
 
 ## Adding a pcode/C test
@@ -281,10 +281,8 @@ a later regression is caught. One case is quarantined today:
 
 **Pass criterion (JNI):** the DEX criterion above — a code flow connecting a
 source to a sink, plus `expected_lines` and `unexpected_lines` through the dex
-linemap — with one difference: `unexpected_lines` is checked against the lines the
-code flows actually visited, not the wider set that includes the machine profile.
-For these cases the connected flow *is* the assertion that the bridge fired, since
-the Java half alone cannot carry the taint from the source to the sink. There is
+linemap, both checked against the lines the code flows visit. For these cases the
+connected flow *is* the assertion that the bridge fired, since the Java half alone cannot carry the taint from the source to the sink. There is
 no macOS self-skip: every criterion, native lines included, is satisfied on Darwin
 today.
 
