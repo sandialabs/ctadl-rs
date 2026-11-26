@@ -4,7 +4,7 @@
 //! Each test queries a `.tnt` fixture under `tests/tnt` and reads the steps of its flows. A `.tnt` `source(...)` statement is anchored at no call, so it gives no
 //! source step; the endpoint steps these tests see are sinks'.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::CallResolutionStrategy;
@@ -17,12 +17,17 @@ use crate::common::{label_properties_problem, step_properties_problem, store_dir
 /// and indexed under names made from `name`, which no other test in this binary uses. The query
 /// asks for a path to each sink a source reaches: the tests pick a result by its sink.
 fn query_fixture(fixture: &str, name: &str) -> Value {
-    store_dir();
     let tnt: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", fixture]
         .iter()
         .collect();
+    query_tnt(&tnt, name)
+}
+
+/// [`query_fixture`] for the program in the file `tnt`.
+fn query_tnt(tnt: &Path, name: &str) -> Value {
+    store_dir();
     let import_name = format!("step_props_{name}");
-    let import = ArtifactImport::try_create(&import_name, ArtifactLanguage::Flowy, &tnt).unwrap();
+    let import = ArtifactImport::try_create(&import_name, ArtifactLanguage::Flowy, tnt).unwrap();
     cli::import(&import, cli::ImportOptions::default()).unwrap();
     let project = AnalysisProject::try_create(
         &format!("step_props_{name}_proj"),
@@ -352,4 +357,55 @@ fn check_rejects_a_bad_step() {
             "{what}: not reported"
         );
     }
+}
+
+/// A source in `put` is stored to a global that `take` reads into a sink. No call carries the
+/// flow and neither end is anchored at a call, so no step of the path resolves to a location.
+/// The path is still reported: a `fail` result with no code flow, located at its sink's function
+/// by name, counted by `CTADL0103`, and no `open` result says no flow was found.
+///
+/// The program is written here rather than under `tests/tnt`, whose every file is also a program
+/// of the reference parity corpus.
+#[test]
+fn a_path_with_no_location_is_reported() {
+    const PROGRAM: &str = "\
+var g;
+
+def put() {
+start:
+  x = source(Secret);
+  g.deref = x;
+  return;
+}
+
+def take() {
+start:
+  sink(g.deref, Secret);
+  return;
+}
+";
+    let dir = tempfile::tempdir().unwrap();
+    let tnt = dir.path().join("no_location.tnt");
+    std::fs::write(&tnt, PROGRAM).unwrap();
+    let doc = query_tnt(&tnt, "no_location");
+    let results = path_results(&doc);
+    assert_eq!(results.len(), 1, "{doc}");
+    let result = results[0];
+    assert_eq!(result["kind"], "fail", "{result}");
+    assert!(result.get("codeFlows").is_none(), "{result}");
+    assert!(
+        result.pointer("/locations/0/logicalLocations/0").is_some(),
+        "{result}"
+    );
+    assert_eq!(sink_functions(result), ["take"], "{result}");
+    let counted: Vec<&Value> = doc["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["descriptor"]["id"] == "CTADL0103.path-without-code-flow")
+        .collect();
+    assert_eq!(counted.len(), 1, "{doc}");
+    assert_eq!(counted[0]["properties"]["pathsWithoutCodeFlow"], 1, "{doc}");
+    assert_eq!(label_properties_problem(&doc), None);
+    assert_eq!(step_properties_problem(&doc), None);
 }

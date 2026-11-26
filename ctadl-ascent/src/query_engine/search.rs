@@ -3,8 +3,8 @@
 This is the query engine's search regime: instead of materializing the taint
 closure with a datalog fixpoint (whose intermediate relations — all-pairs
 aliases, the 7-wide `taint_edge` — blow up on firmware-sized copy groups), it
-runs one annotated graph search per source *label* directly over the program
-tables. Nothing is materialized beyond the states the search actually reaches.
+runs annotated graph searches directly over the program tables. Nothing is
+materialized beyond the states a search actually reaches.
 
 The regime:
 
@@ -16,10 +16,10 @@ The regime:
    A one-bit [`ObjectScope`] on every node keeps that hop from leaking
    transitively (see its docs). Field loads are indexed by destination for
    demand-driven field-alias back-flow. No alias closure is materialized.
-2. Sources are partitioned by label: all source endpoints sharing a label form
-   one start *set* and participate in the same search, sharing a visited set.
-3. Each set runs [`find_annotated_paths_from_set`] — the multi-start variant of
-   the formatter's realizable-path search — over the implicit graph whose edges
+2. The run's query says which searches run ([`answer_query`], see
+   [`super::answer`]): one from every selected source, or one per source.
+3. Each search is [`find_annotated_paths_from_set`], a multi-start
+   realizable-path search, over the implicit graph whose edges
    are expanded on demand from `assign_like`, `formal_param`, and `call`
    ([`TaintSearchGraph`]). Expansion reaches the aliases of a node (the copy
    sources holding the same object, when its scope allows the hop; the bases
@@ -31,11 +31,13 @@ The regime:
    `(GLOBAL_FRAME, $g, p)`, entered from any function's store to it and left
    into any function's load of it, by a `Global` edge, which resets the
    annotation to `Free`.
-4. Sink endpoints are the search targets. Every sink reached gets a
-   (breadth-first shortest) path from the source set, and found paths are
-   reported through the existing means: the returned [`QueryResult`] carries
-   the reached states as `taint` rows and the found paths as `taint_edge`
-   rows, which the SARIF formatter walks (see [`taint_search`]).
+4. The selected sinks are the search targets. A path is the parent chain of
+   the first state a search reaches at a target vertex, so it is breadth-first
+   shortest from its start set. The returned [`QueryResult`] carries the paths,
+   which the SARIF formatter writes one result each.
+
+[`reach_projection`] is the other entry point: one search per source label, run
+to its end, reporting what each reaches rather than paths. Only tests use it.
 */
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +58,7 @@ use crate::facts::{
     Label, PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
 };
 
-use super::{QueryEndpoint, QueryFacts, QueryResult};
+use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 
 /// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
@@ -605,71 +607,83 @@ impl LazyAnnotation<TaintSearchGraph> for TaintState {
     }
 }
 
-/// Runs the demand-driven taint search and packages the outcome as a
-/// [`QueryResult`], so all downstream reporting (the SARIF, flowy checks)
-/// works unchanged.
-///
-/// Only what downstream consumers actually read is materialized — the search
-/// visits its states and drops them, rather than persisting the whole closure
-/// the way the fixpoint engine does:
-///
-/// - `taint` holds a seed row per endpoint; a row per reached *call-arg* state
-///   (tagged with the source endpoint the state descends from) — these drive
-///   the `tainted_insn`/`absorbing_functions` projections and the formatter's
-///   source/sink pairing, whose detail nodes are always call-arg vertices; a
-///   row per reached *sink-vertex* state (a flow arrived at the sink); and, for
-///   every node on a found source -> sink path, a row tagged with the sink
-///   endpoint — the backward-direction tag that marks the flow's source end.
-/// - `taint_edge` holds the found source -> sink paths (one breadth-first
-///   shortest path per sink vertex per label search). Interior search-forest
-///   edges are not emitted: a directed source -> sink walk over forest edges
-///   can only descend a sink's unique root-path, so path-union edges carry
-///   exactly the same source/sink connectivity the full forest would.
-/// - `tainted_insn` / `absorbing_functions` are the same projections of `taint`
-///   the closure engine derives (call-arg rows are all retained, so these are
-///   identical to a full-closure emission).
-pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
-    let graph = TaintSearchGraph::new(&facts);
+/// A `taint` row: a vertex reached in a call/return state, tagged with the endpoint it is about.
+pub(crate) type TaintRow = (FunctionId, TaintState, FlowVariable, Path, QueryEndpoint);
 
-    // Partition the sources by label: endpoints sharing a label participate in
-    // the same search. Sinks (backward endpoints) are the targets of every
-    // search, keyed by the exact vertex they name.
-    let mut source_sets: BTreeMap<Label, Vec<QueryEndpoint>> = BTreeMap::new();
-    // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
-    // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let mut sink_nodes: HashMap<TaintVertex, Vec<QueryEndpoint>> = HashMap::default();
+/// A seed row for every endpoint, both directions.
+fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
+    facts
+        .endpoints
+        .iter()
+        .map(|(ep,)| {
+            (
+                ep.infunc,
+                TaintState::Free,
+                ep.vertex.0,
+                ep.vertex.1,
+                ep.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Answers the run's query ([`QueryFacts::query`]) and packages the answer as a
+/// [`QueryResult`]:
+///
+/// - `paths` is the answer (see [`super::answer`]), sorted by content.
+/// - `taint_edge` is the union of the paths' edges.
+/// - `taint` holds a seed row per endpoint, and for every state on a reported path one row tagged
+///   with a source of the path and one tagged with a sink of it: what the source and sink results
+///   and `--dump-taint-graph` read. It is bounded by the graph, not by the number of paths.
+/// - `native_steps` holds, per path, the steps inside native code each of its summarized calls
+///   hides (see [`super::native_steps`]).
+pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
+    let graph = TaintSearchGraph::new(&facts);
+    let resolved = answer::resolve(&facts.endpoints, &facts.query);
+    let mut stats = answer::AnswerStats::default();
+    let paths = answer::answer_counted(&graph, &resolved, &mut stats);
+    log::debug!(
+        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={}",
+        facts.query.text,
+        resolved.sources.len(),
+        resolved.sinks.len(),
+        stats.searches,
+        paths.len(),
+        stats.searches_without_sink,
+        stats.states_without_sink,
+        stats.states,
+    );
+
+    let mut native = super::native_steps::NativeSteps::new(&graph, &facts.native_function);
+    let native_steps: Vec<Vec<(usize, Vec<TaintVertex>)>> = paths
+        .iter()
+        .map(|p| native.expand_path((p.start.0, p.start.1, p.start.2), &p.steps))
+        .collect();
+
+    // A path's rows are tagged with the first source on its start node and the first sink on its
+    // sink vertex, in content order.
+    let source_tag: HashMap<TaintNode, &QueryEndpoint> = resolved
+        .sources
+        .iter()
+        .filter_map(|s| s.endpoints.first().map(|ep| (s.node, ep)))
+        .collect();
+    let mut sink_tag: HashMap<TaintVertex, &QueryEndpoint> = HashMap::default();
     for (ep,) in &facts.endpoints {
-        match ep.direction {
-            TaintDirection::Forward => {
-                source_sets
-                    .entry(ep.label.clone())
-                    .or_default()
-                    .push(ep.clone());
-            }
-            TaintDirection::Backward => {
-                sink_nodes
-                    .entry((ep.infunc, ep.vertex.0, ep.vertex.1))
-                    .or_default()
-                    .push(ep.clone());
-            }
+        if ep.direction == TaintDirection::Backward {
+            sink_tag
+                .entry((ep.infunc, ep.vertex.0, ep.vertex.1))
+                .and_modify(|t| {
+                    if ep.content_cmp(t) == std::cmp::Ordering::Less {
+                        *t = ep;
+                    }
+                })
+                .or_insert(ep);
         }
     }
 
-    let mut taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)> = Vec::new();
-    // Seed rows for every endpoint (both directions), as the closure engine's
-    // seed rule emits.
-    for (ep,) in &facts.endpoints {
-        taint.push((
-            ep.infunc,
-            TaintState::Free,
-            ep.vertex.0,
-            ep.vertex.1,
-            ep.clone(),
-        ));
-    }
-
-    // The edges of the found source -> sink paths, deduped (paths share
-    // prefixes) and ordered for deterministic downstream node interning.
+    let mut taint = seed_rows(&facts);
+    let mut path_rows: Vec<TaintRow> = Vec::new();
+    let mut tagged: HashSet<(TaintVertex, TaintState, TaintDirection)> = HashSet::default();
     let mut taint_edge: BTreeSet<(
         FlowEdge,
         FunctionId,
@@ -679,20 +693,105 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         FlowVariable,
         Path,
     )> = BTreeSet::new();
-    // Sink-endpoint tags for on-path nodes; a set because paths to different
-    // sinks share prefixes.
-    let mut sink_tags: BTreeSet<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)> =
-        BTreeSet::new();
+    for path in &paths {
+        let tags = [source_tag[&path.start], sink_tag[&path.sink]];
+        // The call/return state of each vertex of the path, as the search carried it.
+        let mut state = TaintState::Free;
+        let mut prev: Option<TaintVertex> = None;
+        let start = std::iter::once((None, (path.start.0, path.start.1, path.start.2)));
+        for (edge, v) in start.chain(path.steps.iter().map(|(e, v)| (Some(*e), *v))) {
+            if let (Some(edge), Some(from)) = (edge, prev) {
+                state = match edge {
+                    FlowEdge::Intra => state,
+                    FlowEdge::Call(_) => TaintState::Restricted,
+                    FlowEdge::Return(_) | FlowEdge::Global => TaintState::Free,
+                };
+                taint_edge.insert((edge, from.0, from.1, from.2, v.0, v.1, v.2));
+            }
+            for tag in tags {
+                if tagged.insert((v, state, tag.direction)) {
+                    path_rows.push((v.0, state, v.1, v.2, tag.clone()));
+                }
+            }
+            prev = Some(v);
+        }
+    }
+    path_rows.sort_unstable_by(taint_row_cmp);
+    taint.extend(path_rows);
+
+    if std::env::var("CTADL_QUERY_SIZES").is_ok() {
+        log::info!(
+            "QUERY_SIZES taint={} taint_edge={} states={} searches={} assign_like={} paths={} sources={}",
+            taint.len(),
+            taint_edge.len(),
+            stats.states,
+            stats.searches,
+            facts.assign.len(),
+            facts.paths.len(),
+            facts.endpoints.len(),
+        );
+    }
+
+    log::trace!(
+        "query result: {}",
+        super::DisplayTaint {
+            taint: &taint,
+            id_map,
+        }
+    );
+
+    // The set iterates in handle order; the result is in content order (see `QueryResult`).
+    let mut taint_edge: Vec<_> = taint_edge.into_iter().collect();
+    taint_edge.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| index_vertex_cmp(&(a.1, a.2, a.3), &(b.1, b.2, b.3)))
+            .then_with(|| index_vertex_cmp(&(a.4, a.5, a.6), &(b.4, b.5, b.6)))
+    });
+    QueryResult {
+        taint,
+        taint_edge,
+        paths,
+        native_steps,
+    }
+}
+
+/// Everything the matched sources reach, per kind: one search per source kind, from every
+/// source of the kind as one start set, with every sink as a target, run to its end. No path is
+/// reported. The rows are a seed row per endpoint, and a row per reached call-argument or sink
+/// vertex, tagged with the source endpoint the state descends from.
+///
+/// No run of `ctadl query` computes this; it is the observable the reference evaluator is
+/// compared with.
+pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
+    let graph = TaintSearchGraph::new(facts);
+
+    // Partition the sources by label: endpoints sharing a label participate in
+    // the same search. Sinks (backward endpoints) are the targets of every
+    // search, keyed by the exact vertex they name.
+    let mut source_sets: BTreeMap<Label, Vec<QueryEndpoint>> = BTreeMap::new();
+    // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
+    // sink matching (a saturating flow arriving at a sink is just a flow arriving).
+    let mut sink_nodes: HashSet<TaintVertex> = HashSet::default();
+    for (ep,) in &facts.endpoints {
+        match ep.direction {
+            TaintDirection::Forward => {
+                source_sets
+                    .entry(ep.label.clone())
+                    .or_default()
+                    .push(ep.clone());
+            }
+            TaintDirection::Backward => {
+                sink_nodes.insert((ep.infunc, ep.vertex.0, ep.vertex.1));
+            }
+        }
+    }
+
+    let mut taint = seed_rows(facts);
 
     // One search per label, in content order: it is the order of their `taint` rows.
     let mut source_sets: Vec<_> = source_sets.into_iter().collect();
     source_sets.sort_unstable_by(|(a, _), (b, _)| a.content_cmp(b));
 
-    // The native steps of each summarized call into native code on a reported path.
-    let mut native = super::native_steps::NativeSteps::new(&graph, &facts.native_function);
-    let mut native_steps: BTreeMap<(TaintVertex, TaintVertex), Vec<TaintVertex>> = BTreeMap::new();
-
-    let mut states_total = 0usize;
     for (label, endpoints) in &source_sets {
         // The start set: each distinct vertex once, attributed to the first
         // endpoint that names it. A saturating source seeds its start node at
@@ -700,12 +799,7 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         let mut start_origin: HashMap<TaintNode, u32> = HashMap::default();
         let mut starts: Vec<TaintNode> = Vec::new();
         for (i, ep) in endpoints.iter().enumerate() {
-            let level = if ep.saturating {
-                TaintLevel::Saturating
-            } else {
-                TaintLevel::Plain
-            };
-            let node = (ep.infunc, ep.vertex.0, ep.vertex.1, level, ObjectScope::All);
+            let node = answer::start_node(ep);
             if let hashbrown::hash_map::Entry::Vacant(e) = start_origin.entry(node) {
                 e.insert(i as u32);
                 starts.push(node);
@@ -713,9 +807,8 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         }
 
         let search = find_annotated_paths_from_set(&graph, starts, |n, _s: &TaintState| {
-            Visit::target_if(sink_nodes.contains_key(&(n.0, n.1, n.2)))
+            Visit::target_if(sink_nodes.contains(&(n.0, n.1, n.2)))
         });
-        states_total += search.states.len();
 
         // Which source endpoint each state descends from: parents precede their
         // children in discovery order, so one forward pass propagates it.
@@ -732,12 +825,10 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
                 // Start states are already covered by the endpoint seed rows.
                 continue;
             }
-            // Emit only the states downstream consumers read: call-arg vertices
-            // (instruction-level projections and the formatter's pairing nodes)
-            // and sink vertices (a flow arrived). Interior states are search
-            // bookkeeping, not results.
+            // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
+            // are search bookkeeping, not results.
             if st.node.1.as_call_arg().is_none()
-                && !sink_nodes.contains_key(&(st.node.0, st.node.1, st.node.2))
+                && !sink_nodes.contains(&(st.node.0, st.node.1, st.node.2))
             {
                 continue;
             }
@@ -746,160 +837,18 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             let ep = &endpoints[origin[i] as usize];
             taint.push((st.node.0, st.annot, st.node.1, st.node.2, ep.clone()));
         }
-
-        // One (breadth-first shortest) path per sink vertex reached: the
-        // targets come back in discovery order, so the first state per node
-        // wins. Report the path: its edges become the `taint_edge` graph the
-        // formatter walks, and every node on it is tagged with the sink's
-        // endpoint — the backward-direction tag that marks the flow's source
-        // end as completing a source -> sink flow.
-        // Dedup by the level- and scope-agnostic vertex: one path per sink
-        // vertex, even if the vertex is reached as both `Saturating` and `Plain`,
-        // or as both `All` and `Fixed`.
-        let mut reported: HashSet<TaintVertex> = HashSet::default();
-        let mut paths_found = 0usize;
-        for &t in &search.targets {
-            let node = search.states[t as usize].node;
-            let vertex = (node.0, node.1, node.2);
-            if !reported.insert(vertex) {
-                continue;
-            }
-            paths_found += 1;
-            let path = search.path_to(t);
-            if !facts.native_function.is_empty() {
-                let vertex_at = |i: u32| {
-                    let n = &search.states[i as usize].node;
-                    (n.0, n.1, n.2)
-                };
-                let steps: Vec<(FlowEdge, TaintVertex)> = path[1..]
-                    .iter()
-                    .map(|&i| (search.states[i as usize].edge.unwrap(), vertex_at(i)))
-                    .collect();
-                for (i, body) in native.expand_path(vertex_at(path[0]), &steps) {
-                    let from = if i == 0 {
-                        vertex_at(path[0])
-                    } else {
-                        steps[i - 1].1
-                    };
-                    native_steps.insert((from, steps[i].1), body);
-                }
-            }
-            for w in path.windows(2) {
-                let from = &search.states[w[0] as usize].node;
-                let st = &search.states[w[1] as usize];
-                taint_edge.insert((
-                    st.edge.unwrap(),
-                    from.0,
-                    from.1,
-                    from.2,
-                    st.node.0,
-                    st.node.1,
-                    st.node.2,
-                ));
-            }
-            for i in path {
-                let st = &search.states[i as usize];
-                for sink in &sink_nodes[&vertex] {
-                    sink_tags.insert((st.node.0, st.annot, st.node.1, st.node.2, sink.clone()));
-                }
-            }
-        }
         log::debug!(
-            "taint search: label '{label}' with {} source endpoint(s): {} states, {} sink vertices reached",
+            "reach projection: label '{label}' with {} source endpoint(s): {} states, {} sink states reached",
             endpoints.len(),
             search.states.len(),
-            paths_found,
+            search.targets.len(),
         );
     }
-    let mut sink_tags: Vec<_> = sink_tags.into_iter().collect();
-    sink_tags.sort_unstable_by(taint_row_cmp);
-    taint.extend(sink_tags);
-
-    // Instruction-level projections of the taint rows, mirroring the closure
-    // engine's `tainted_var_at_insn` and `absorbing_functions` rules.
-    let external: HashSet<FunctionId> = facts.external_function.iter().map(|(f,)| *f).collect();
-    let mut tainted_insn: BTreeSet<(PackedInsnSiteId, Label, FlowVariable, Path)> = BTreeSet::new();
-    let mut absorbing: BTreeSet<(FunctionId, QueryEndpoint, crate::facts::FormalIndex)> =
-        BTreeSet::new();
-    for (f, _ts, v, p, src) in &taint {
-        let Some(packed) = v.as_call_arg() else {
-            continue;
-        };
-        let call_arg_id = CallArgId::try_from(packed).unwrap();
-        let site = PackedInsnSiteId::try_from_parts(*f, call_arg_id.insn_id).unwrap();
-        if *call_arg_id.formal() >= 0 {
-            tainted_insn.insert((site, src.label.clone(), *v, *p));
-        }
-        for target in graph.callee_by_site.get(&site).into_iter().flatten() {
-            if external.contains(target) {
-                absorbing.insert((*target, src.clone(), call_arg_id.formal()));
-            }
-        }
-    }
-
-    if std::env::var("CTADL_QUERY_SIZES").is_ok() {
-        log::info!(
-            "QUERY_SIZES taint={} taint_edge={} states={} searches={} tainted_var_at_insn={} assign_like={} paths={} sources={}",
-            taint.len(),
-            taint_edge.len(),
-            states_total,
-            source_sets.len(),
-            tainted_insn.len(),
-            facts.assign.len(),
-            facts.paths.len(),
-            facts.endpoints.len(),
-        );
-    }
-
-    log::trace!(
-        "query result: {}",
-        super::DisplayTaint {
-            taint: &taint,
-            id_map,
-        }
-    );
-
-    // The sets iterate in handle order; the result is in content order (see `QueryResult`).
-    let mut taint_edge: Vec<_> = taint_edge.into_iter().collect();
-    taint_edge.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| index_vertex_cmp(&(a.1, a.2, a.3), &(b.1, b.2, b.3)))
-            .then_with(|| index_vertex_cmp(&(a.4, a.5, a.6), &(b.4, b.5, b.6)))
-    });
-    let mut tainted_insn: Vec<_> = tainted_insn.into_iter().collect();
-    tainted_insn.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.content_cmp(&b.1))
-            .then_with(|| a.2.content_cmp(&b.2))
-            .then_with(|| a.3.content_cmp(&b.3))
-    });
-    let mut absorbing_functions: Vec<_> = absorbing.into_iter().collect();
-    absorbing_functions.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.content_cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    let mut native_steps: Vec<_> = native_steps
-        .into_iter()
-        .map(|((from, to), body)| (from, to, body))
-        .collect();
-    native_steps.sort_unstable_by(|a, b| {
-        index_vertex_cmp(&a.0, &b.0).then_with(|| index_vertex_cmp(&a.1, &b.1))
-    });
-    QueryResult {
-        taint,
-        taint_edge,
-        tainted_insn,
-        absorbing_functions,
-        native_steps,
-    }
+    taint
 }
 
 /// Orders `taint` rows by content.
-fn taint_row_cmp(
-    a: &(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint),
-    b: &(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint),
-) -> std::cmp::Ordering {
+fn taint_row_cmp(a: &TaintRow, b: &TaintRow) -> std::cmp::Ordering {
     a.0.cmp(&b.0)
         .then_with(|| a.1.cmp(&b.1))
         .then_with(|| a.2.content_cmp(&b.2))
@@ -969,7 +918,7 @@ pub(crate) mod tests {
                 endpoints: vec![(source(f, base, saturating),), (sink_ep.clone(),)],
                 ..Default::default()
             };
-            taint_search(facts, None)
+            answer_query(facts, None)
         };
 
         // Saturating: the base saturates, so reading `.field` off it taints
@@ -1016,7 +965,7 @@ pub(crate) mod tests {
                 endpoints: vec![(src,), (sink_ep,)],
                 ..Default::default()
             };
-            taint_search(facts, None)
+            answer_query(facts, None)
         };
 
         let sat = run(true);
@@ -1056,7 +1005,7 @@ pub(crate) mod tests {
     fn plain_source_value_reaches_offset_address() {
         let (facts, _, _) = plain_source_through(".[8]");
         assert!(
-            !taint_search(facts, None).taint_edge.is_empty(),
+            !answer_query(facts, None).taint_edge.is_empty(),
             "search: a tainted value must reach an address computed from it"
         );
     }
@@ -1068,7 +1017,7 @@ pub(crate) mod tests {
     fn plain_source_value_does_not_reach_offset_pointee() {
         let (facts, _, _) = plain_source_through(".[8].deref");
         assert!(
-            taint_search(facts, None).taint_edge.is_empty(),
+            answer_query(facts, None).taint_edge.is_empty(),
             "search: a tainted pointer value must not taint the memory it points at"
         );
     }
@@ -1141,7 +1090,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
 
-        let result = taint_search(facts, None);
+        let result = answer_query(facts, None);
         assert!(
             !result.taint_edge.is_empty(),
             "activity getIntent lifecycle bridge should reach the sink"

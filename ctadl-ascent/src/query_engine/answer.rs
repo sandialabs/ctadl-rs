@@ -16,9 +16,6 @@ breadth-first shortest from its start set. Searches share nothing: each search's
 dropped before the next one starts, and only the paths found are kept.
 */
 
-// Nothing outside the tests asks the engine for an answer yet.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::cmp::Ordering;
 use std::hash::BuildHasherDefault;
 
@@ -38,10 +35,41 @@ type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 /// taken and the vertex it reaches. `steps` is empty when the start node is itself on a target
 /// vertex.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct QueryPath {
+pub struct QueryPath {
     pub start: TaintNode,
     pub sink: TaintVertex,
     pub steps: Vec<(FlowEdge, TaintVertex)>,
+}
+
+impl QueryPath {
+    /// The vertices the path visits, from its start to its sink: one more than its steps.
+    pub fn vertices(&self) -> impl Iterator<Item = TaintVertex> + '_ {
+        std::iter::once(vertex_of(&self.start)).chain(self.steps.iter().map(|(_, v)| *v))
+    }
+
+    /// Whether `ep` is a source of this path: a source endpoint whose start node is the path's.
+    pub fn starts_at(&self, ep: &QueryEndpoint) -> bool {
+        ep.direction == TaintDirection::Forward && start_node(ep) == self.start
+    }
+
+    /// Whether `ep` is a sink of this path: a sink endpoint on the path's last vertex.
+    pub fn ends_at(&self, ep: &QueryEndpoint) -> bool {
+        ep.direction == TaintDirection::Backward
+            && (ep.infunc, ep.vertex.0, ep.vertex.1) == self.sink
+    }
+}
+
+/// What answering a query cost, for the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AnswerStats {
+    /// Searches run: one, or one per source for an `each source` form.
+    pub searches: usize,
+    /// Searches that reached no target, and so explored everything their start set reaches.
+    pub searches_without_sink: usize,
+    /// The states those searches discovered.
+    pub states_without_sink: usize,
+    /// The states every search discovered.
+    pub states: usize,
 }
 
 /// One source of a query: a start node, with every source endpoint on it.
@@ -66,7 +94,7 @@ pub(crate) struct ResolvedQuery {
 }
 
 /// The start node a source endpoint seeds: its vertex, at the level its saturating flag gives.
-fn start_node(ep: &QueryEndpoint) -> TaintNode {
+pub(crate) fn start_node(ep: &QueryEndpoint) -> TaintNode {
     let level = if ep.saturating {
         TaintLevel::Saturating
     } else {
@@ -142,7 +170,17 @@ pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> Resol
 ///
 /// No search is cut short by a limit: one that finds no path has explored everything its start
 /// set reaches.
+#[cfg(test)]
 pub(crate) fn answer(graph: &TaintSearchGraph, query: &ResolvedQuery) -> Vec<QueryPath> {
+    answer_counted(graph, query, &mut AnswerStats::default())
+}
+
+/// [`answer`], adding what it cost to `stats`.
+pub(crate) fn answer_counted(
+    graph: &TaintSearchGraph,
+    query: &ResolvedQuery,
+    stats: &mut AnswerStats,
+) -> Vec<QueryPath> {
     let mut paths = Vec::new();
     if query.sources.is_empty() || query.sinks.is_empty() {
         return paths;
@@ -150,7 +188,14 @@ pub(crate) fn answer(graph: &TaintSearchGraph, query: &ResolvedQuery) -> Vec<Que
     let targets: HashSet<TaintVertex> = query.sinks.iter().copied().collect();
     if query.each_source {
         for source in &query.sources {
-            search(graph, [source.node], &targets, query.each_sink, &mut paths);
+            search(
+                graph,
+                [source.node],
+                &targets,
+                query.each_sink,
+                &mut paths,
+                stats,
+            );
         }
     } else {
         search(
@@ -159,6 +204,7 @@ pub(crate) fn answer(graph: &TaintSearchGraph, query: &ResolvedQuery) -> Vec<Que
             &targets,
             query.each_sink,
             &mut paths,
+            stats,
         );
     }
     paths.sort_by(|a, b| {
@@ -175,6 +221,7 @@ fn search(
     targets: &HashSet<TaintVertex>,
     each_sink: bool,
     paths: &mut Vec<QueryPath>,
+    stats: &mut AnswerStats,
 ) {
     // A state is a target only on the first visit of its vertex, whatever its level, scope or
     // call/return state, so the targets come back one per vertex.
@@ -185,6 +232,12 @@ fn search(
         let stop = target && (!each_sink || seen.len() == targets.len());
         Visit { target, stop }
     });
+    stats.searches += 1;
+    stats.states += found.states.len();
+    if found.targets.is_empty() {
+        stats.searches_without_sink += 1;
+        stats.states_without_sink += found.states.len();
+    }
     for &t in &found.targets {
         let chain = found.path_to(t);
         let start = found.states[chain[0] as usize].node;

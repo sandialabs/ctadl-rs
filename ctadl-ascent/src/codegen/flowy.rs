@@ -11,8 +11,8 @@ use crate::facts as fx;
 use crate::index_engine::{
     IndexConfig, IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
 };
+use crate::models::portcullis::QuerySpec;
 use crate::project::ArtifactImport;
-use crate::query_engine::formatter;
 use crate::query_engine::{QueryEndpoint, QueryFacts, QueryResult, taint_analysis};
 use ctadl_flowy as flowy;
 use ctadl_flowy::{EndpointRequires, FlowSpec, Port, PortBase, SummaryRequires, SummarySpec};
@@ -120,15 +120,56 @@ pub fn get_endpoints(
     Ok(endpoints)
 }
 
+/// The query a flowy check runs: one path for each connected source and sink, the nearest to
+/// what its declarations assert.
+fn check_query() -> QuerySpec {
+    let program =
+        crate::models::portcullis::parse::parse_program("query(each source -> each sink);")
+            .expect("the check's query parses");
+    QuerySpec::from_query(&program.queries[0])
+}
+
+/// How many paths of `result` the declared endpoint `endpoint`, resolved to `qes`, is on.
+///
+/// In the flowy test language `sink(x, L)` asserts that source kind `L` reaches `x`, so a
+/// declared source and sink pair shares a kind, and a path counts only when the other end has an
+/// endpoint of the declared one's kind. That rule is the test language's: a query reports a path
+/// from any source to any sink it selects, whatever their kinds. The taint graph is
+/// kind-agnostic, so a path from a `Hit` source can end on a vertex that is *also* an `Extra`
+/// sink; such a path is not the flow a declared pair names, and leaving it out is what lets an
+/// `errsink` on a variable that rightly sinks *another* kind still read as absent.
+fn paths_on(result: &QueryResult, endpoint: &fx::TaintEndpoint, qes: &[QueryEndpoint]) -> usize {
+    // Every endpoint has a seed row.
+    let endpoints: Vec<&QueryEndpoint> = result
+        .taint
+        .iter()
+        .map(|r| &r.4)
+        .filter(|ep| ep.label == endpoint.label)
+        .collect();
+    result
+        .paths
+        .iter()
+        .filter(|p| match endpoint.direction {
+            fx::TaintDirection::Forward => {
+                qes.iter().any(|qe| p.starts_at(qe)) && endpoints.iter().any(|ep| p.ends_at(ep))
+            }
+            fx::TaintDirection::Backward => {
+                qes.iter().any(|qe| p.ends_at(qe)) && endpoints.iter().any(|ep| p.starts_at(ep))
+            }
+        })
+        .count()
+}
+
+/// Checks that each declared endpoint is on a path, or on none, as its declaration says.
 fn query_check_endpoints(
     query_result: &QueryResult,
-    endpoint_requires: EndpointRequires,
+    endpoint_requires: &EndpointRequires,
     sites: &fx::IdMap,
     call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
-) -> Result<(usize, usize), Error> {
+) -> (usize, usize) {
     let mut pass_count = 0;
     let mut fail_count = 0;
-    for (func_name, flow_specs) in endpoint_requires.requires {
+    for (func_name, flow_specs) in &endpoint_requires.requires {
         for (endpoint, flow_spec) in flow_specs.iter() {
             let fx_endpoint = taint_endpoint(endpoint);
             let func_id = sites.get_function_id(func_name.clone().into());
@@ -138,22 +179,11 @@ fn query_check_endpoints(
                 continue;
             };
 
-            // Resolve the declaration to the same call-site-anchored endpoints
-            // the query seeded (a declaration on a callee's formal fans out to
-            // one endpoint per call site) — the vertices taint is actually
-            // discovered at. The flow is present when taint of the *reversed*
-            // direction reached any of them: a source's vertex reached by
-            // sink-seeded (backward) taint, or a sink's vertex reached by
-            // source-seeded (forward) taint, is an endpoint participating in a
-            // completed flow.
+            // Resolve the declaration to the same call-site-anchored endpoints the query
+            // seeded: a declaration on a callee's formal fans out to one endpoint per call
+            // site.
             let qes = from_flowy_endpoint(sites, call, endpoint);
-            let present = query_result.taint.iter().any(|r| {
-                r.4.label == fx_endpoint.label
-                    && r.4.direction == fx_endpoint.direction.reversed()
-                    && qes
-                        .iter()
-                        .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
-            });
+            let present = paths_on(query_result, &fx_endpoint, &qes) > 0;
 
             match flow_spec {
                 FlowSpec::FlowPresent => {
@@ -175,64 +205,29 @@ fn query_check_endpoints(
             }
         }
     }
-    Ok((pass_count, fail_count))
+    (pass_count, fail_count)
 }
 
-/// Checks endpoint requirements for a flowy import. `call` is the static call
-/// graph, needed to resolve declared endpoints to the call-site-anchored
-/// endpoints the query seeded.
-pub fn query_check(
-    import: &ArtifactImport,
-    query_result: &QueryResult,
-    sites: &fx::IdMap,
-    call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
-) -> Result<(usize, usize), Error> {
-    let (_, endpoint_requires) = load_requirements(import)?;
-    query_check_endpoints(query_result, endpoint_requires, sites, call)
-}
-
-/// Checks the SARIF paths: every declared source/sink pair must agree
-/// with the formatter's path output.
+/// Checks the number of paths each declared endpoint is on.
 ///
-/// A flow that is required to be present (`FlowSpec::FlowPresent`, i.e.
-/// `source`/`sink`) must surface as a source -> sink path: every such sink must
-/// be the terminus of at least one SARIF path, and every such source
-/// must begin one. A flow that is forbidden (`FlowSpec::FlowAbsent`, i.e.
-/// `errsource`/`errsink`) must *not* appear in any path. This runs the very
-/// path-finding that `format_sarif` uses to build the
-/// `tainted-path` results (`find_endpoint_paths`), so the formatter is exercised
-/// directly.
+/// A flow that is required to be present (`FlowSpec::FlowPresent`, i.e. `source`/`sink`) must
+/// be on a path, on exactly as many as it declares when it declares a count (the trailing
+/// integer on `source`/`sink`). A flow that is forbidden (`FlowSpec::FlowAbsent`, i.e.
+/// `errsource`/`errsink`) must be on none. These are the paths `format_sarif` writes one
+/// result each.
 fn check_sarif_paths(
-    format_facts: &crate::query_engine::formatter::FormatFacts,
-    taint_results: &crate::query_engine::formatter::TaintAnalysisResults,
+    query_result: &QueryResult,
     endpoint_requires: &EndpointRequires,
     sites: &fx::IdMap,
+    call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
 ) -> (usize, usize) {
     use flowy::EndpointDirection;
-
-    let paths = formatter::find_endpoint_paths(format_facts, taint_results);
-
-    // In the flowy test language `sink(x, L)` asserts that source label `L`
-    // reaches `x`, so a declared source/sink pair shares a label, and only
-    // paths whose source and sink carry the same label count. That rule is the
-    // test language's: `ctadl query` reports a path from any source to any
-    // sink, whatever their labels. The taint graph itself is
-    // label-agnostic (its nodes are `(function, variable, path)`), so the
-    // path-finder can connect, say, a `Hit` source to a node that is *also* an
-    // `Extra` sink. Those cross-label paths are not the flow a declared pair
-    // names, and filtering them here is what lets an `errsink` on a variable
-    // that legitimately sinks a *different* label still read as "absent".
-    let labeled: Vec<&formatter::EndpointPath> = paths
-        .iter()
-        .filter(|p| p.source.label == p.sink.label)
-        .collect();
 
     let mut pass_count = 0;
     let mut fail_count = 0;
     for flow_specs in endpoint_requires.requires.values() {
         for (endpoint, flow_spec) in flow_specs {
-            // Resolve the declared endpoint to the same QueryEndpoint the query
-            // ran with. Skip if its function never made it into the index --
+            // Skip a declaration whose function never made it into the index --
             // `query_check_endpoints` already reports that as a failure.
             if sites
                 .get_function_id(endpoint.infunc.clone().into())
@@ -240,26 +235,13 @@ fn check_sarif_paths(
             {
                 continue;
             }
-            // Resolve the declaration to the same call-site-anchored endpoints the
-            // query seeded: a declaration on a callee's formal fans out to one
-            // endpoint per call site. Count how many distinct SARIF paths
-            // touch *any* of them -- that is what a declared `path_count` (the
-            // trailing integer on `source`/`sink`) asserts. Two flows that differ
-            // only in their call site land on distinct call-arg endpoints, not on
-            // the shared formal vertex.
-            let qes: std::collections::HashSet<QueryEndpoint> =
-                from_flowy_endpoint(sites, &format_facts.call, endpoint)
-                    .into_iter()
-                    .collect();
-            let (kind, path_hits) = match endpoint.direction {
-                EndpointDirection::Source => (
-                    "source",
-                    labeled.iter().filter(|p| qes.contains(&p.source)).count(),
-                ),
-                EndpointDirection::Sink => (
-                    "sink",
-                    labeled.iter().filter(|p| qes.contains(&p.sink)).count(),
-                ),
+            // Two flows that differ only in their call site land on distinct call-arg
+            // endpoints, not on the shared formal vertex, so they are two paths.
+            let qes = from_flowy_endpoint(sites, call, endpoint);
+            let path_hits = paths_on(query_result, &taint_endpoint(endpoint), &qes);
+            let kind = match endpoint.direction {
+                EndpointDirection::Source => "source",
+                EndpointDirection::Sink => "sink",
             };
             let on_path = path_hits > 0;
             match flow_spec {
@@ -412,15 +394,6 @@ pub fn check_with_config<P: AsRef<Path>>(
     pass_count += ipass;
     fail_count += ifail;
 
-    // Build the format facts now, cloning the index-derived facts before the
-    // query consumes them. These feed the SARIF path check below, which
-    // runs the same formatter path-finding `format_sarif` uses.
-    let mut format_facts_builder = formatter::FormatFactsBuilder::default();
-    format_facts_builder
-        .index_actual_param(index_facts.actual_param.clone())
-        .call(final_call.clone())
-        .id_to_name(source_info.sites.get_id_to_name_map());
-
     let query_facts = QueryFacts {
         formal_param: index_facts.formal_param,
         actual_param: index_facts.actual_param,
@@ -429,38 +402,29 @@ pub fn check_with_config<P: AsRef<Path>>(
         call: final_call.clone(),
         assign: index_result.assign_like,
         paths: index_result.paths,
-        external_function: index_result.external_function,
         endpoints,
         native_function: Vec::new(),
-        query: Default::default(),
+        query: check_query(),
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 
-    // The SARIF path check needs the declared endpoints; clone them
-    // before `query_check_endpoints` consumes the requirements.
-    let endpoint_requires = program.requirements.endpoint_requires.clone();
+    let endpoint_requires = &program.requirements.endpoint_requires;
     let (ipass, ifail) = query_check_endpoints(
         &query_result,
-        program.requirements.endpoint_requires,
+        endpoint_requires,
         &source_info.sites,
         &final_call,
-    )?;
+    );
     pass_count += ipass;
     fail_count += ifail;
 
-    // Formatter check: every declared source/sink pair that is required to
-    // flow must surface as a source -> sink path in the SARIF.
-    let taint_results = formatter::TaintAnalysisResults::from_query_result(&query_result);
-    let format_facts = format_facts_builder
-        .taint(query_result.taint.clone())
-        .taint_edge(query_result.taint_edge.clone())
-        .build()
-        .expect("building format facts");
+    // Every declared source/sink pair that is required to flow must be on a path the SARIF
+    // reports, as many times as it declares.
     let (hpass, hfail) = check_sarif_paths(
-        &format_facts,
-        &taint_results,
-        &endpoint_requires,
+        &query_result,
+        endpoint_requires,
         &source_info.sites,
+        &final_call,
     );
     pass_count += hpass;
     fail_count += hfail;
@@ -534,17 +498,15 @@ pub fn engine_observable<P: AsRef<Path>>(
         call: final_call.clone(),
         assign: index_result.assign_like,
         paths: index_result.paths,
-        external_function: index_result.external_function,
         endpoints,
-        native_function: Vec::new(),
-        query: Default::default(),
+        ..Default::default()
     };
-    let query_result = taint_analysis(query_facts, Some(&source_info.sites));
+    let reach = crate::query_engine::reach_projection(&query_facts);
     let mut out = std::collections::BTreeSet::new();
     for (function, name, endpoint) in sinks {
         let label = fx::Label(endpoint.label.clone().into());
         let qes = from_flowy_endpoint(&source_info.sites, &final_call, &endpoint);
-        let reached = query_result.taint.iter().any(|r| {
+        let reached = reach.iter().any(|r| {
             r.4.label == label
                 && r.4.direction == fx::TaintDirection::Forward
                 && qes

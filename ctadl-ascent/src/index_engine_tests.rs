@@ -1059,7 +1059,6 @@ mod globals {
             call: facts.call,
             assign: result.assign_like,
             paths: result.paths,
-            external_function: result.external_function,
             native_function: Vec::new(),
             query: Default::default(),
             endpoints: vec![

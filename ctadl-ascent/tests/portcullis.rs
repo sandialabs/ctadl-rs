@@ -705,9 +705,9 @@ fn one_query_per_set() {
     let rules = r#"source(F::return) :- fun(F, name = "emit");"#;
 
     let none = set(&[("a.ctadl", rules)]).query_spec().expect("no query");
-    assert_eq!(none.text, "query(source -> sink);");
+    assert_eq!(none.text, "query(each source -> each sink);");
     assert_eq!(none.name, None);
-    assert!(!none.source.each && !none.sink.each);
+    assert!(none.source.each && none.sink.each);
 
     let one = set(&[
         ("a.ctadl", rules),

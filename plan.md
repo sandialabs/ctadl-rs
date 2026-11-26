@@ -713,6 +713,31 @@ added before phase 13.
 `cargo xtask regression` for every front end; the TaintBench check. The measurements above,
 captured outside the repo.
 
+**As built.** The formatter holds no search graph, so the engine calls
+`NativeSteps::expand_path` on each answered path's steps as soon as it has the answer, and
+`QueryResult.native_steps` holds the result per path, parallel to `paths`; the formatter writes
+a path's native steps after the step that hides them. `QueryPath` is public, re-exported from
+`query_engine`, with `vertices`, `starts_at` and `ends_at`, which the formatter and the Flowy
+check use to find a path's sources and sinks. `answer` is test-only; the engine calls
+`answer_counted`, which also counts searches and states for a debug log line, `QUERY_STATS`.
+The Flowy check's two passes, `query_check_endpoints` and `check_sarif_paths`, share one count
+of the paths a declared endpoint is on. `taintVertices` is keyed by the result's `taintLabels`
+only, each holding the call-argument vertices of the path (native steps included) located at
+the primary location; phase 0 also keyed it by the sink labels. Only one copy of the
+logical-location code was left after phase 5b; it became `endpoint_logical_location`, which the
+path without a code flow uses with its first sink. `find_source_ids` takes the sites to locate
+instead of tainted instructions. `CTADL0103` keeps level `warning`. `QueryFacts.external_function`
+went; the index's own `external_function` stays, since `ctadl index` reads it for its
+diagnostics, so the acceptance grep for `external_function` in `ctadl-ascent/src` still finds
+those. The test of a path with no location writes its program to a temporary file: every
+`.tnt` under `tests/tnt` is also in the reference parity corpus, and no existing one has a path
+through `ctadl query` that passes no call (`loop_taint.tnt` and the other one-function flows
+find no path when imported with `ctadl import -l flowy`, as in phase 0). The two tests that pin
+the default's text say `each source -> each sink` until phase 13.
+`Cil:delegates`, an expected failure in phase 0, passes: `Handler`'s source now gets its own
+search, so its line is on its own path; its entry in `CIL_KNOWN_FAILURES` is deleted, as the list
+asks. No nightly expected line had to be removed.
+
 ## Phase 11: the SARIF records the query (R24, R25, R28, D6, D7)
 
 Depends on: 3, 10.

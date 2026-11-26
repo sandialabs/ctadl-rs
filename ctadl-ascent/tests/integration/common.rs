@@ -196,13 +196,15 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// What is wrong with the labels of the first `C0001` path result (`kind: "fail"`) of `sarif`
-/// whose labels are not as they should be, or `None` when every one's are. A path result has `taintLabels`, its
-/// source labels, and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted
-/// and distinct.
+/// What is wrong with the first `C0001` path result (`kind: "fail"`) of `sarif` that is not as it
+/// should be, or `None` when every one is. A path result has `taintLabels`, its source labels,
+/// and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted and distinct. A
+/// path result with no `codeFlows` has a logical location, and a run's
+/// `CTADL0103.path-without-code-flow` notification counts exactly those results in
+/// `pathsWithoutCodeFlow`, and is absent when there are none.
 ///
-/// `xtask`'s regression suite has the same check (`check_label_properties`), for the flows it
-/// queries.
+/// `xtask`'s regression suite has the same check of labels (`check_label_properties`), for the
+/// flows it queries.
 pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     let items = |v: &Value, key: &str| -> Vec<Value> {
@@ -212,6 +214,7 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
             .unwrap_or_default()
     };
     for (r, run) in items(sarif, "runs").iter().enumerate() {
+        let mut without_code_flow = 0u64;
         for (n, result) in items(run, "results").iter().enumerate() {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
             // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
@@ -225,6 +228,41 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
                     return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
                 }
             }
+            if result.get("codeFlows").is_none() {
+                without_code_flow += 1;
+                let logical = result
+                    .pointer("/locations/0/logicalLocations")
+                    .and_then(Value::as_array)
+                    .is_some_and(|l| !l.is_empty());
+                if !logical {
+                    return Some(format!(
+                        "run {r}, result {n} ({rule}): no code flow and no logical location"
+                    ));
+                }
+            }
+        }
+        let counted: Vec<Option<u64>> = items(run, "invocations")
+            .iter()
+            .flat_map(|inv| items(inv, "toolExecutionNotifications"))
+            .filter(|n| {
+                n.pointer("/descriptor/id").and_then(Value::as_str)
+                    == Some("CTADL0103.path-without-code-flow")
+            })
+            .map(|n| {
+                n.pointer("/properties/pathsWithoutCodeFlow")
+                    .and_then(Value::as_u64)
+            })
+            .collect();
+        let expected: Vec<Option<u64>> = if without_code_flow == 0 {
+            vec![]
+        } else {
+            vec![Some(without_code_flow)]
+        };
+        if counted != expected {
+            return Some(format!(
+                "run {r}: {without_code_flow} path result(s) without a code flow, but \
+                 CTADL0103 counts {counted:?}"
+            ));
         }
     }
     None

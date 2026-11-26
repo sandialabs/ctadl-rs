@@ -1128,9 +1128,8 @@ pub fn query(
         }
 
         // `actual_param` and `call` are also needed by `FormatFacts` below, so the
-        // query facts take clones and the originals feed the formatter. `assign`,
-        // `paths`, and `external_function` are consumed only by the query engine, so
-        // they are moved.
+        // query facts take clones and the originals feed the formatter. `assign` and
+        // `paths` are consumed only by the query engine, so they are moved.
         builder
             .query(query)
             .endpoints(endpoints)
@@ -1139,39 +1138,26 @@ pub fn query(
             .call(final_call.clone())
             .assign(index_result.assign_like)
             .paths(index_result.paths)
-            .external_function(index_result.external_function)
             .native_function(query_engine::formatter::native_functions(&index_path)?);
         builder.build().unwrap()
     };
 
-    // A single taint pass computes the closure, the taint graph, and the
-    // instruction-level facts the formatter needs.
+    // The answer to the run's query, and what the formatter reads beside it.
     let result = taint_analysis(facts, Some(&ids));
-    for import in project.iter_imports() {
-        let import = import?;
-        if import.language == ArtifactLanguage::Flowy {
-            crate::codegen::flowy::query_check(&import, &result, &ids, &final_call)?;
-        }
-    }
 
-    let taint_results = query_engine::formatter::TaintAnalysisResults::from_query_result(&result);
     let mut b = query_engine::formatter::FormatFactsBuilder::default();
     b.taint(result.taint)
         .taint_edge(result.taint_edge)
+        .paths(result.paths)
         .index_actual_param(index_facts.actual_param)
         .call(final_call)
         .id_to_name(ids.get_id_to_name_map())
         .native_steps(result.native_steps);
     let facts = b.build().unwrap();
 
-    let execution_successful = query_engine::formatter::format_sarif(
-        project,
-        &facts,
-        &taint_results,
-        output,
-        &diagnostics,
-    )
-    .err_context(|| "formatting sarif")?;
+    let execution_successful =
+        query_engine::formatter::format_sarif(project, &facts, output, &diagnostics)
+            .err_context(|| "formatting sarif")?;
 
     if let Some(dot_path) = dump_taint_graph {
         dump_taint_graph_dot(&facts, &index_path, dot_path)?;

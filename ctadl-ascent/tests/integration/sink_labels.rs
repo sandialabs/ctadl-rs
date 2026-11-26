@@ -1,6 +1,6 @@
-//! The labels a `C0001` path result carries: `taintLabels`, the labels of every source on the
-//! path's first vertex, and `sinkLabels`, those of every sink on its last. A path is reported
-//! whatever the two labels are.
+//! The labels a `C0001` path result carries: `taintLabels`, the labels of the sources the path
+//! starts from (its first vertex, with the same saturating flag), and `sinkLabels`, those of
+//! every sink on its last vertex. A path is reported whatever the two labels are.
 //!
 //! The fixture is `labels.c` indexed with `labels.json` and queried for a path from each source.
 //! Every flow in it ends at the one sink, `sink_exec`, labelled `Exec`; the tests tell the
@@ -94,12 +94,11 @@ fn two_source_labels_on_one_vertex() {
 }
 
 /// A plain source `Plain` and a saturating source `Sat` on the bytes behind one returned
-/// pointer. Only `Sat` taints the field the sink reads, yet the result carries both labels:
-/// labels are credited by the vertex a path starts at, which cannot tell the two apart. This is
-/// a known false positive in the labels, not in the paths.
+/// pointer are two sources. Only `Sat` taints the field the sink reads, so the one path from
+/// `src_msg` is `Sat`'s, and only `Sat` is credited with it.
 #[test]
-fn labels_are_credited_by_vertex() {
+fn labels_are_credited_by_source() {
     let result = result_from("src_msg");
-    assert_eq!(strings(result, "taintLabels"), ["Plain", "Sat"], "{result}");
+    assert_eq!(strings(result, "taintLabels"), ["Sat"], "{result}");
     assert_eq!(strings(result, "sinkLabels"), ["Exec"], "{result}");
 }

@@ -1,11 +1,12 @@
 /*! Format taint results
 
-The taint engine produces taint information for each vertex in the target program. The goal of
-this module is to compute location information for each tainted vertex and instruction. Since
-most frontends only store instruction location information (as opposed to locations for each
-variable access), we focus on instruction locations.
+The query engine answers the run's query with paths through the taint graph. The goal of this
+module is to locate the steps of each path, and each source and sink. Since most frontends only
+store instruction location information (as opposed to locations for each variable access), a step
+is located at an instruction: a call the path enters or returns from, or the call an actual
+argument on the path belongs to.
 
-The main entry point is [`format_sarif`]. It reads the last query and formats its results in SARIF.
+The main entry point is [`format_sarif`]. It formats the answer in SARIF.
 
 The output is meant both for loading into a visualizer for a human to look at and for reading
 by a program: each path is a `C0001` result with a code flow of the steps that explain it, and
@@ -16,7 +17,6 @@ use std::fs::File;
 use std::path;
 use std::sync::Arc;
 
-use ctadl_ir::graph::{Annotation, DirectedGraph, LabeledSuccessors, find_annotated_path_to_set};
 use datafusion::arrow::array::{StringViewArray, UInt8Array, UInt32Array, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
@@ -24,7 +24,6 @@ use datafusion::datasource::MemTable;
 use datafusion::prelude::*;
 use derive_builder::Builder;
 use memmap::MmapOptions;
-use packed_struct::prelude::*;
 use serde_sarif::sarif::{
     Address, ArtifactLocation, CodeFlow, Invocation, Location, LogicalLocation, Message,
     MultiformatMessageString, Notification, PhysicalLocation, PropertyBag, Region,
@@ -46,11 +45,11 @@ use crate::error::{Error, ErrorContext};
 use crate::facts::schema;
 use crate::facts::{
     CallArgId, FlowEdge, FlowVariable, FlowVertex, FormalIndex, FunctionId, ImportId, InsnId,
-    InsnSiteId, Label, PackedInsnSiteId, Path, TaintDirection, TaintState,
+    InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintState,
 };
 use crate::models::{EndpointStats, UnmatchedReason};
 use crate::project::{AnalysisProject, ArtifactLanguage};
-use crate::query_engine::QueryEndpoint;
+use crate::query_engine::{QueryEndpoint, QueryPath};
 
 /// One instruction's source location, as the index recorded it.
 ///
@@ -116,14 +115,11 @@ impl ImportSource {
 }
 
 pub struct ProjectContext<'a, P: AsRef<path::Path>> {
-    pub source_spans: &'a [SourceSpan],
     pub index_dir: P,
     /// Every import of the project, each holding the source-info database its own spans are
     /// numbered in. Results are rendered once, against the right one.
     pub imports: &'a [ImportSource],
-    pub details_by_span: &'a BTreeMap<SpanKey, Vec<(Label, FunctionId, FlowVariable, Path)>>,
     pub facts: &'a FormatFacts,
-    pub taint_results: &'a TaintAnalysisResults,
 }
 
 // SARIF rule identifier for any tainted path result
@@ -160,7 +156,7 @@ const NOTIF_GENERATOR_MATCHED: &str = "CTADL0011.generator-matched";
 const NOTIF_MODEL_FILE_ERROR: &str = "CTADL0012.model-file-error";
 const NOTIF_MATCH_SUMMARY: &str = "CTADL0100.endpoint-match-summary";
 const NOTIF_NO_PATHS: &str = "CTADL0102.no-paths-found";
-const NOTIF_PATH_DROPPED: &str = "CTADL0103.path-dropped-no-location";
+const NOTIF_PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
 
 /// Everything the SARIF writer needs to explain what the query *did*, independent of what
 /// it *found*. Assembled in `cli::query`, which is the only place that sees both the model
@@ -288,10 +284,11 @@ enum PathOutcome {
 /// Counts collected while assembling path results, for the `CTADL01xx` notifications.
 #[derive(Debug, Default, Clone, Copy)]
 struct PathStats {
-    /// `C0001` results actually emitted.
+    /// `C0001` path results emitted: one per path found.
     reported: usize,
-    /// Paths that were found but discarded for want of a resolvable reporting location.
-    dropped_no_location: usize,
+    /// Of those, the ones with no code flow, because no step of the path resolves to a
+    /// location.
+    without_code_flow: usize,
 }
 
 /// Assemble `run.invocations[0]`: the configuration and execution notifications and the
@@ -766,19 +763,19 @@ fn build_invocation(
         PathOutcome::NotApplicable(_) | PathOutcome::Found(_) => {}
     }
 
-    if path_stats.dropped_no_location > 0 {
+    if path_stats.without_code_flow > 0 {
         exec_notifications.push(notification(
-            NOTIF_PATH_DROPPED,
+            NOTIF_PATH_WITHOUT_CODE_FLOW,
             "warning",
-            vec![path_stats.dropped_no_location.to_string()],
+            vec![path_stats.without_code_flow.to_string()],
             format!(
-                "{} source-to-sink path(s) were found but discarded because no reporting \
-                 location could be resolved for them.",
-                path_stats.dropped_no_location
+                "{} source-to-sink path(s) were reported without a code flow, because no step \
+                 of them resolves to a source location.",
+                path_stats.without_code_flow
             ),
             BTreeMap::from([(
-                "droppedPaths".to_string(),
-                serde_json::json!(path_stats.dropped_no_location),
+                "pathsWithoutCodeFlow".to_string(),
+                serde_json::json!(path_stats.without_code_flow),
             )]),
         ));
     }
@@ -1236,11 +1233,11 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
              source-to-sink flow.",
         ),
         notification_descriptor(
-            NOTIF_PATH_DROPPED,
-            "Path dropped for want of a location",
-            "A path was found but could not be reported",
-            "{0} source-to-sink path(s) were found but discarded because no reporting location \
-             could be resolved for them.",
+            NOTIF_PATH_WITHOUT_CODE_FLOW,
+            "Path without a code flow",
+            "A path was reported without a code flow",
+            "{0} source-to-sink path(s) were reported without a code flow, because no step of \
+             them resolves to a source location.",
         ),
     ]
 }
@@ -1250,13 +1247,10 @@ pub struct FormatFacts {
     /// Taint results on variables
     #[builder(default)]
     pub taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)>,
-    /// Taint-graph edges in execution / data-flow order, exactly as the query
-    /// engine produced and persisted them (`schema::taint_edge`): the source
-    /// vertex `(src_func, src_var, src_path)` flows to the destination vertex
-    /// `(dst_func, dst_var, dst_path)`, and `edge` is the [`FlowEdge`]
-    /// classifying the step (`Intra`/`Call`/`Return`). The formatter loads these
-    /// rather than recomputing them, and drives its realizable-path search off
-    /// them (see [`build_taint_flow_graph`]).
+    /// Taint-graph edges in execution / data-flow order, as the query engine produced them: the
+    /// source vertex `(src_func, src_var, src_path)` flows to the destination vertex
+    /// `(dst_func, dst_var, dst_path)`, and `edge` is the [`FlowEdge`] classifying the step. The
+    /// union of the edges of `paths`, which `--dump-taint-graph` draws.
     #[builder(default)]
     pub taint_edge: Vec<(
         FlowEdge,
@@ -1273,33 +1267,13 @@ pub struct FormatFacts {
     pub call: Vec<(PackedInsnSiteId, FunctionId)>,
     #[builder(default)]
     pub id_to_name: BTreeMap<u32, String>,
-    /// The steps inside native code that an edge of `taint_edge` crosses on a summary: `(src
-    /// vertex, dst vertex, steps)`, as [`QueryResult::native_steps`](super::QueryResult) has them.
+    /// The answer to the run's query: one `C0001` result per path, in this order.
     #[builder(default)]
-    pub native_steps: Vec<(FlowNode, FlowNode, Vec<FlowNode>)>,
-}
-
-pub struct TaintedInstructions {
-    // (site id, label, variable, path)
-    pub tainted_insn: Vec<(PackedInsnSiteId, Label, FlowVariable, Path)>,
-}
-
-pub struct TaintAnalysisResults {
-    /// Taint-graph edges in execution / data-flow order, as loaded from the query
-    /// engine's persisted `taint_edge` (see [`FormatFacts::taint_edge`]).
-    /// Call/return matching is *not* baked into the vertices (they carry no taint
-    /// state); it is recovered on the fly by the realizable-path search, which
-    /// carries a [`TaintState`] annotation that evolves along these edge labels.
-    pub edges: Vec<(
-        FlowEdge,
-        FunctionId,
-        FlowVariable,
-        Path,
-        FunctionId,
-        FlowVariable,
-        Path,
-    )>,
-    pub tainted_insns: TaintedInstructions,
+    pub paths: Vec<QueryPath>,
+    /// Per path of `paths`, the steps inside native code its summarized calls hide, as
+    /// [`QueryResult::native_steps`](super::QueryResult) has them.
+    #[builder(default)]
+    pub native_steps: Vec<Vec<(usize, Vec<FlowNode>)>>,
 }
 
 impl FormatFactsBuilder {
@@ -1320,265 +1294,8 @@ impl FormatFactsBuilder {
     }
 }
 
-impl TaintAnalysisResults {
-    /// Repackages the taint pass's output for the formatter. The taint closure,
-    /// taint graph, and instruction-level facts are all computed in a single
-    /// [`taint_analysis`](crate::query_engine::taint_analysis) pass; this just
-    /// borrows the pieces the formatter reads. No taint is (re)computed here.
-    pub fn from_query_result(result: &crate::query_engine::QueryResult) -> Self {
-        TaintAnalysisResults {
-            edges: result.taint_edge.clone(),
-            tainted_insns: TaintedInstructions {
-                tainted_insn: result.tainted_insn.clone(),
-            },
-        }
-    }
-}
-
-/// A taint dataflow graph whose edges are labeled with a [`FlowEdge`]. The
-/// labels are what a realizable-path search inspects: it carries a [`TaintState`]
-/// annotation that evolves across `Intra`/`Call`/`Return` edges (see the
-/// [`Annotation`] impl for [`TaintState`]) to keep call/return matching, so the
-/// graph nodes themselves need not be taint-state-qualified.
-pub struct LabeledTaintGraph {
-    num_nodes: usize,
-    successors: Vec<Vec<(u32, FlowEdge)>>,
-}
-
-impl LabeledTaintGraph {
-    pub fn new(num_nodes: usize, edges: Vec<(u32, u32, FlowEdge)>) -> Self {
-        let mut successors = vec![Vec::new(); num_nodes];
-        for (src, dst, label) in edges {
-            successors[src as usize].push((dst, label));
-        }
-        Self {
-            num_nodes,
-            successors,
-        }
-    }
-}
-
-impl DirectedGraph for LabeledTaintGraph {
-    type Node = u32;
-
-    fn num_nodes(&self) -> usize {
-        self.num_nodes
-    }
-}
-
-impl LabeledSuccessors for LabeledTaintGraph {
-    type Label = FlowEdge;
-
-    fn labeled_successors(&self, node: Self::Node) -> impl Iterator<Item = (Self::Node, FlowEdge)> {
-        self.successors[node as usize].iter().copied()
-    }
-}
-
-/// A [`TaintState`] carried along a search path to enforce call/return matching.
-///
-/// The search starts `Free` at a source. Along an edge it evolves per the query
-/// engine's realizability rules: an `Intra` step preserves the state; a `Call`
-/// step (descending into a callee) enters `Restricted`; and a `Return` step
-/// (leaving a callee) is only traversable while `Free` — a `Restricted` return
-/// would leave the call it descended through unmatched, so that edge is pruned —
-/// and keeps the state `Free`. This one-bit discipline admits exactly the paths
-/// that ascend to callers before descending into callees, i.e. the realizable
-/// (call/return-balanced) ones.
-impl Annotation<LabeledTaintGraph> for TaintState {
-    fn start() -> Self {
-        TaintState::Free
-    }
-
-    fn expand(
-        &self,
-        _graph: &LabeledTaintGraph,
-        _from: u32,
-        label: &FlowEdge,
-        _to: u32,
-    ) -> Option<Self> {
-        match label {
-            FlowEdge::Intra => Some(*self),
-            FlowEdge::Call(_) => Some(TaintState::Restricted),
-            FlowEdge::Return(_) => match self {
-                TaintState::Free => Some(TaintState::Free),
-                TaintState::Restricted => None,
-            },
-            FlowEdge::Global => Some(TaintState::Free),
-        }
-    }
-}
-
-/// A node in the taint dataflow graph: a function-local vertex (a variable
-/// together with its path: an access path). The node carries no taint state —
-/// call/return matching is enforced by the [`TaintState`] annotation the
-/// realizable-path search threads along the [`FlowEdge`] labels, not by
-/// splitting a vertex into per-state copies.
+/// A vertex of the taint graph: a variable of a function together with its access path.
 pub type FlowNode = (FunctionId, FlowVariable, Path);
-
-/// The taint dataflow graph the formatter walks to emit path (code-flow)
-/// results, together with the maps needed to translate between interned node
-/// ids and the `(function, variable, path)` vertices they stand for.
-pub struct TaintFlowGraph {
-    /// Labeled reachability graph over interned nodes, oriented source -> derived,
-    /// each edge tagged with its [`FlowEdge`].
-    pub graph: LabeledTaintGraph,
-    /// Vertex -> node id. Because nodes are bare vertices, this is exactly how a
-    /// source/sink endpoint vertex resolves to its (single) graph node.
-    pub node_to_id: BTreeMap<FlowNode, u32>,
-    /// Node id -> vertex (the id indexes this vector).
-    pub id_to_node: Vec<FlowNode>,
-    /// Call instruction anchoring each `(src_id, dst_id)` edge, when the edge is
-    /// a call/return propagation. Assign/alias edges contribute nothing.
-    pub site_by_edge: BTreeMap<(u32, u32), InsnSiteId>,
-    /// [`FlowEdge`] label for every `(src_id, dst_id)` edge, so a code-flow step
-    /// can report whether taint crossed a call, returned, or stayed intra-procedural.
-    pub edge_by_edge: BTreeMap<(u32, u32), FlowEdge>,
-}
-
-/// Builds the taint dataflow graph from the format facts and the computed taint
-/// results. This is the core that both the SARIF path formatter
-/// and the flowy path check build on; it performs no source-info
-/// I/O.
-pub fn build_taint_flow_graph(
-    facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
-) -> TaintFlowGraph {
-    use std::collections::btree_map::Entry;
-
-    let mut node_to_id: BTreeMap<FlowNode, u32> = BTreeMap::new();
-    let mut id_to_node: Vec<FlowNode> = Vec::new();
-    let mut site_by_edge: BTreeMap<(u32, u32), InsnSiteId> = BTreeMap::new();
-    let mut edge_by_edge: BTreeMap<(u32, u32), FlowEdge> = BTreeMap::new();
-
-    let intern =
-        |n: FlowNode, node_to_id: &mut BTreeMap<FlowNode, u32>, id_to_node: &mut Vec<FlowNode>| {
-            if let Entry::Vacant(e) = node_to_id.entry(n) {
-                e.insert(id_to_node.len() as u32);
-                id_to_node.push(n);
-            }
-        };
-
-    let taint_edge = &taint_results.edges;
-    // Collect all nodes into node_to_id first: every tainted vertex and the
-    // endpoint that tainted it (so an endpoint always resolves to a node even if
-    // it has no incident edge), then both ends of every propagation edge. Nodes
-    // are bare vertices; the taint state is not part of node identity.
-    for (f, _ts, v, p, src) in &facts.taint {
-        intern((*f, *v, *p), &mut node_to_id, &mut id_to_node);
-        intern(
-            (src.infunc, src.vertex.0, src.vertex.1),
-            &mut node_to_id,
-            &mut id_to_node,
-        );
-    }
-    for (_edge, sf, sv, sp, df, dv, dp) in taint_edge {
-        intern((*sf, *sv, *sp), &mut node_to_id, &mut id_to_node);
-        intern((*df, *dv, *dp), &mut node_to_id, &mut id_to_node);
-    }
-
-    // The persisted edges are already in execution / data-flow order
-    // (source -> derived), so every edge is walked as-is. Realizability is
-    // enforced during the search by the taint-state annotation evolving along the
-    // edge labels, not by pre-filtering edges here.
-    let mut edges: Vec<(u32, u32, FlowEdge)> = Vec::with_capacity(taint_edge.len());
-    for (edge, sf, sv, sp, df, dv, dp) in taint_edge {
-        let src_id = *node_to_id.get(&(*sf, *sv, *sp)).unwrap();
-        let dst_id = *node_to_id.get(&(*df, *dv, *dp)).unwrap();
-        edges.push((src_id, dst_id, *edge));
-        edge_by_edge.insert((src_id, dst_id), *edge);
-        // Anchor this edge to its call instruction so the code-flow step walking
-        // src_id -> dst_id resolves to *this* call site rather than whatever site
-        // happened to be recorded first for the variable. Only Call/Return edges
-        // carry a site; Intra edges contribute nothing.
-        if let Some(packed) = edge.site()
-            && let Ok(s) = InsnSiteId::try_from(packed)
-        {
-            site_by_edge.insert((src_id, dst_id), s);
-        }
-    }
-
-    TaintFlowGraph {
-        graph: LabeledTaintGraph::new(id_to_node.len(), edges),
-        node_to_id,
-        id_to_node,
-        site_by_edge,
-        edge_by_edge,
-    }
-}
-
-/// A source -> sink taint path discovered in the dataflow graph: the source and
-/// sink endpoints it connects, and the interned graph node ids from source to
-/// sink.
-#[derive(Debug, Clone)]
-pub struct EndpointPath {
-    pub source: QueryEndpoint,
-    pub sink: QueryEndpoint,
-    /// Graph node ids walked from source to sink (see [`TaintFlowGraph`]).
-    pub nodes: Vec<u32>,
-}
-
-/// Finds the source -> sink taint paths the SARIF reports.
-///
-/// It pairs every forward-source endpoint with every backward-sink endpoint that
-/// taint actually reached, and keeps the pairs connected in the dataflow graph.
-/// This is the path-existence core behind the SARIF `tainted-path`
-/// results, exposed so the flowy checker can assert a path exists for each
-/// declared source/sink pair.
-pub fn find_endpoint_paths(
-    facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
-) -> Vec<EndpointPath> {
-    let fg = build_taint_flow_graph(facts, taint_results);
-
-    // The source/sink endpoints actually present on tainted nodes -- the same
-    // endpoint set the SARIF formatter draws on. Forward endpoints are sources,
-    // backward endpoints are sinks.
-    let mut sources: Vec<&QueryEndpoint> = Vec::new();
-    let mut sinks: Vec<&QueryEndpoint> = Vec::new();
-    for (_, _, _, _, ep) in &facts.taint {
-        match ep.direction {
-            TaintDirection::Forward => sources.push(ep),
-            TaintDirection::Backward => sinks.push(ep),
-        }
-    }
-    // In content order, the order of the paths returned.
-    for eps in [&mut sources, &mut sinks] {
-        eps.sort_unstable_by(|a, b| a.content_cmp(b));
-        eps.dedup();
-    }
-
-    let mut paths = Vec::new();
-    for sink in &sinks {
-        let end_vertex = (sink.infunc, sink.vertex.0, sink.vertex.1);
-        // Nodes are bare vertices, so a sink endpoint resolves to a single node.
-        let Some(&target_id) = fg.node_to_id.get(&end_vertex) else {
-            continue;
-        };
-        for src in &sources {
-            let start_vertex = (src.infunc, src.vertex.0, src.vertex.1);
-            let Some(&start_id) = fg.node_to_id.get(&start_vertex) else {
-                continue;
-            };
-            // Endpoints are anchored at their call sites: a sink on a callee's
-            // formal becomes one endpoint per caller call site, each on the
-            // distinct call-arg vertex that call passes. Two flows that differ
-            // only in their call site are therefore distinct (source, sink) pairs
-            // already, so a single search per pair suffices. The search carries a
-            // `TaintState` annotation that evolves along the edge labels, so only
-            // realizable (call/return-balanced) walks reach the target.
-            if let Some(path) =
-                find_annotated_path_to_set(&fg.graph, start_id, |n, _s: &TaintState| n == target_id)
-            {
-                paths.push(EndpointPath {
-                    source: (*src).clone(),
-                    sink: (*sink).clone(),
-                    nodes: path.into_iter().map(|(n, _s)| n).collect(),
-                });
-            }
-        }
-    }
-    paths
-}
 
 /// Path string for DataFusion / object_store local parquet reads.
 ///
@@ -1644,14 +1361,13 @@ async fn register_parquet_checked(
 pub fn format_sarif(
     project: &AnalysisProject,
     facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
     output: &path::Path,
     diagnostics: &QueryDiagnostics,
 ) -> Result<bool, Error> {
     log::trace!("format_sarif entry");
     let rt = tokio::runtime::Runtime::new()?;
-    let (final_sarif, execution_successful) = rt
-        .block_on(async { async_format_sarif(project, taint_results, facts, diagnostics).await })?;
+    let (final_sarif, execution_successful) =
+        rt.block_on(async { async_format_sarif(project, facts, diagnostics).await })?;
     write_sarif(&final_sarif, output)?;
     Ok(execution_successful)
 }
@@ -1722,51 +1438,9 @@ pub struct SourceLocationData {
 
 async fn async_format_sarif(
     project: &AnalysisProject,
-    taint_results: &TaintAnalysisResults,
     facts: &FormatFacts,
     diagnostics: &QueryDiagnostics,
 ) -> Result<(serde_json::Value, bool), Error> {
-    let path = project
-        .index_path()?
-        .join(schema::index_source_map::FILENAME);
-    // Find mapping from (function, insn) -> source span and collect details per instruction.
-    let source_spans = find_source_ids(&path, &taint_results.tainted_insns)
-        .await
-        .err_context(|| "finding source ids")?;
-    // Map (function ID, instruction ID) -> list of taint details.
-    let mut instr_to_details: BTreeMap<(u32, u64), Vec<(Label, FlowVariable, Path)>> =
-        BTreeMap::new();
-    for (site_id, label, var, pth) in &taint_results.tainted_insns.tainted_insn {
-        let site = InsnSiteId::unpack(site_id).expect("unpack error");
-        let key = (site.func_id.id, site.insn_id.id);
-        instr_to_details
-            .entry(key)
-            .or_default()
-            .push((label.clone(), *var, *pth));
-    }
-    // Build a map from each file span to its associated taint details.
-    let mut details_by_span: BTreeMap<SpanKey, Vec<(Label, FunctionId, FlowVariable, Path)>> =
-        BTreeMap::new();
-    for span in source_spans.iter() {
-        let key = (span.func.id, span.insn.id);
-        if let Some(details) = instr_to_details.get(&key) {
-            for (label, var, pth) in details {
-                details_by_span.entry(span.key()).or_default().push((
-                    label.clone(),
-                    span.func,
-                    *var,
-                    *pth,
-                ));
-            }
-        }
-    }
-    // In content order, since the pairing in `format_source_info_results` walks them in this order.
-    for details in details_by_span.values_mut() {
-        details.sort_by(|a, b| {
-            a.0.content_cmp(&b.0)
-                .then_with(|| crate::graphviz::index_vertex_cmp(&(a.1, a.2, a.3), &(b.1, b.2, b.3)))
-        });
-    }
     let mut sarif_data = SarifData::default();
     let index_dir = project.index_path()?;
     let imports = load_import_sources(&index_dir)?;
@@ -1781,12 +1455,9 @@ async fn async_format_sarif(
     // would emit every result once per import, each copy carrying whatever line the other
     // artifact happened to have at that span id.
     let ctx = ProjectContext {
-        source_spans: &source_spans,
         index_dir: index_dir.clone(),
         imports: &imports,
-        details_by_span: &details_by_span,
         facts,
-        taint_results,
     };
     let (mut results, path_stats) = format_source_info_results(&ctx, &mut sarif_data)
         .await
@@ -2341,132 +2012,51 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     ctx: &ProjectContext<'_, P>,
     sarif_data: &mut SarifData,
 ) -> Result<(Vec<SarifResult>, PathStats), Error> {
-    // The same graph the flowy path check uses; see `build_taint_flow_graph`.
-    let TaintFlowGraph {
-        graph,
-        node_to_id,
-        id_to_node,
-        site_by_edge,
-        edge_by_edge,
-    } = build_taint_flow_graph(ctx.facts, ctx.taint_results);
-
-    // Map each node to its endpoints
-    let mut node_to_endpoint: BTreeMap<(FunctionId, FlowVariable, Path), Vec<QueryEndpoint>> =
-        BTreeMap::new();
-    for (f, _, v, p, src) in &ctx.facts.taint {
-        node_to_endpoint
-            .entry((*f, *v, *p))
-            .or_default()
-            .push(src.clone());
-    }
-    // A node's endpoints in content order, since the pairing below walks them in this order.
-    for eps in node_to_endpoint.values_mut() {
-        eps.sort_by(|a, b| a.content_cmp(b));
-    }
-    // All unique endpoints, in content order: the order of their results.
-    let mut endpoints: Vec<&QueryEndpoint> =
-        node_to_endpoint.values().flat_map(|v| v.iter()).collect();
+    let paths = &ctx.facts.paths;
+    // Every endpoint, in content order: the order of their results. Each has a seed row in
+    // `taint`.
+    let mut endpoints: Vec<&QueryEndpoint> = ctx.facts.taint.iter().map(|r| &r.4).collect();
     endpoints.sort_unstable_by(|a, b| a.content_cmp(b));
     endpoints.dedup();
-    // Each endpoint's own vertex -> the source and sink endpoints on it, in content order. A
-    // result is credited with every endpoint on its source vertex and on its sink vertex.
-    // `node_to_endpoint` will not do: it is keyed by tainted vertex.
-    let mut endpoints_at: BTreeMap<FlowNode, VertexEndpoints<'_>> = BTreeMap::new();
+    // The endpoints on each vertex, in content order.
+    let mut endpoints_at: BTreeMap<FlowNode, Vec<&QueryEndpoint>> = BTreeMap::new();
     for ep in &endpoints {
-        let at = endpoints_at
+        endpoints_at
             .entry((ep.infunc, ep.vertex.0, ep.vertex.1))
-            .or_default();
-        match ep.direction {
-            crate::facts::TaintDirection::Forward => at.sources.push(ep),
-            crate::facts::TaintDirection::Backward => at.sinks.push(ep),
-        }
+            .or_default()
+            .push(ep);
     }
-    let sources_at = |v: &FlowNode| -> &[&QueryEndpoint] {
-        endpoints_at.get(v).map_or(&[], |at| at.sources.as_slice())
-    };
-    let sinks_at = |v: &FlowNode| -> &[&QueryEndpoint] {
-        endpoints_at.get(v).map_or(&[], |at| at.sinks.as_slice())
-    };
-
-    // 1. Find all paths
-    let has_sinks = node_to_endpoint.iter().any(|(_, ends)| {
-        ends.iter()
-            .any(|src| src.direction == crate::facts::TaintDirection::Backward)
-    });
-
-    // A sink on a global is anchored at no instruction, so no tainted instruction's
-    // details name it; every source an instruction's details name is paired with it too, and
-    // the path is reported at that instruction.
-    let global_sinks: Vec<&QueryEndpoint> = endpoints
+    // A path's sources are the source endpoints on its start node: its vertex, with the same
+    // saturating flag. Its sinks are the sink endpoints on its last vertex.
+    let path_ends: Vec<(Vec<&QueryEndpoint>, Vec<&QueryEndpoint>)> = paths
         .iter()
-        .copied()
-        .filter(|e| e.direction == crate::facts::TaintDirection::Backward && e.vertex.0.is_global())
-        .collect();
-
-    // A path's span, source vertex and sink vertex. A path starts at its source vertex and ends
-    // at its sink vertex, and each vertex pair is searched once, so a path has one of each.
-    let mut results_by_path: BTreeMap<Vec<u32>, (SpanKey, FlowNode, FlowNode)> = BTreeMap::new();
-    // Each distinct (source vertex, sink vertex) pair is searched once.
-    let mut tested_pairs: BTreeSet<(
-        (FunctionId, FlowVariable, Path),
-        (FunctionId, FlowVariable, Path),
-    )> = BTreeSet::new();
-    for (span_key, details) in ctx.details_by_span {
-        if !has_sinks {
-            break;
-        }
-        for (_lbl, func_id, var, pth) in details {
-            let node = (*func_id, *var, *pth);
-            let Some(sources) = node_to_endpoint.get(&node) else {
-                continue;
-            };
-            let (fwd_sources, bwd_sinks): (Vec<_>, Vec<_>) = sources
+        .map(|path| {
+            let on = |v: &FlowNode| endpoints_at.get(v).map_or(&[][..], Vec::as_slice);
+            let start = (path.start.0, path.start.1, path.start.2);
+            let sources = on(&start)
                 .iter()
-                .partition(|s| s.direction == crate::facts::TaintDirection::Forward);
-
-            for sink in bwd_sinks.iter().chain(&global_sinks) {
-                let end_vertex = (sink.infunc, sink.vertex.0, sink.vertex.1);
-                // Nodes are bare vertices, so a sink resolves to one node.
-                let Some(&target_id) = node_to_id.get(&end_vertex) else {
-                    continue;
-                };
-                for src in &fwd_sources {
-                    let start_vertex = (src.infunc, src.vertex.0, src.vertex.1);
-                    if !tested_pairs.insert((start_vertex, end_vertex)) {
-                        continue;
-                    }
-                    let Some(&start_id) = node_to_id.get(&start_vertex) else {
-                        continue;
-                    };
-                    // A real source -> sink flow is a realizable walk from the
-                    // source seed to the node the sink names (its call-arg).
-                    // The `TaintState` annotation threaded along the edge
-                    // labels prunes unrealizable (call/return-mismatched)
-                    // walks, and pinning the target to this sink's call-arg
-                    // keeps a call into the sink's function on an unrelated
-                    // argument from being mistaken for this flow.
-                    if let Some(path) =
-                        find_annotated_path_to_set(&graph, start_id, |n, _s: &TaintState| {
-                            n == target_id
-                        })
-                    {
-                        let nodes: Vec<u32> = path.into_iter().map(|(n, _s)| n).collect();
-                        results_by_path.entry(nodes).or_insert((
-                            *span_key,
-                            start_vertex,
-                            end_vertex,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    let mut needed_spans = ctx.source_spans.to_vec();
-    let mut seen_sites: BTreeSet<(u32, u64)> = ctx
-        .source_spans
-        .iter()
-        .map(|s| (s.func.id, s.insn.id))
+                .copied()
+                .filter(|ep| path.starts_at(ep))
+                .collect();
+            let sinks = on(&path.sink)
+                .iter()
+                .copied()
+                .filter(|ep| path.ends_at(ep))
+                .collect();
+            (sources, sinks)
+        })
+        .collect();
+    // The native steps of each path, by the position of the step that hides them.
+    let native_steps: Vec<BTreeMap<usize, &[FlowNode]>> = (0..paths.len())
+        .map(|i| {
+            ctx.facts
+                .native_steps
+                .get(i)
+                .into_iter()
+                .flatten()
+                .map(|(at, body)| (*at, body.as_slice()))
+                .collect()
+        })
         .collect();
 
     // The call instruction a *call-arg* vertex belongs to. A call-arg vertex is an
@@ -2480,13 +2070,19 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         Some(InsnSiteId::new(node.0, insn_id))
     };
 
-    let mut path_sites = BTreeSet::new();
-    for (path, (_fs, src_v, sink_v)) in &results_by_path {
-        for window in path.windows(2) {
-            if let Some(site) = site_by_edge.get(&(window[0], window[1]))
-                && seen_sites.insert((site.func_id.id, site.insn_id.id))
+    // The instructions whose locations are read: those a path's code flow can step on, and
+    // the call of every source and sink.
+    let mut sites: BTreeSet<(u32, u64)> = BTreeSet::new();
+    let mut add = |site: InsnSiteId| {
+        sites.insert((site.func_id.id, site.insn_id.id));
+    };
+    for ((path, (sources, sinks)), native) in paths.iter().zip(&path_ends).zip(&native_steps) {
+        // The call or return each interprocedural step takes.
+        for (edge, _) in &path.steps {
+            if let Some(packed) = edge.site()
+                && let Ok(site) = InsnSiteId::try_from(packed)
             {
-                path_sites.insert((site.func_id, site.insn_id));
+                add(site);
             }
         }
         // An interprocedural transfer whose callee was summarized (not descended
@@ -2494,83 +2090,45 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // vertices -- e.g. `transfer(&x.b, y)` links `call-arg(3, 1)` (the tainted
         // input) to `call-arg(3, 0).d` (the tainted output) with no Call/Return edge
         // to anchor. The call instruction is therefore on no path *edge*, but each
-        // such call-arg *node* encodes it (see `call_arg_site`). Load those sites so
-        // the summarized call line is reported rather than silently elided.
-        for &n in path {
-            let node = &id_to_node[n as usize];
-            if let Some(site) = call_arg_site(node)
-                && seen_sites.insert((site.func_id.id, site.insn_id.id))
-            {
-                path_sites.insert((site.func_id, site.insn_id));
+        // such call-arg *vertex* encodes it (see `call_arg_site`).
+        for v in path.vertices() {
+            if let Some(site) = call_arg_site(&v) {
+                add(site);
             }
         }
-        // The endpoints are anchored at their call sites, and a source -> sink path
-        // walks the call-arg vertices via assign edges that carry no instruction. The
-        // source/sink call instructions are therefore not on any path edge; pull them
-        // from the endpoints so they are still loaded and reported as located sites.
-        for ep in sources_at(src_v).iter().chain(sinks_at(sink_v)) {
-            if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
-                && seen_sites.insert((site.func_id.id, site.insn_id.id))
-            {
-                path_sites.insert((site.func_id, site.insn_id));
+        // The endpoints are anchored at their call sites, which a path that walks the
+        // call-arg vertices by assign edges carries on no edge.
+        for ep in sources.iter().chain(sinks) {
+            if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
+                add(site);
             }
         }
-    }
-    // The native steps of the edges the paths take, which `site_by_edge` and the path's own
-    // call-arg nodes do not cover. Only the ones located by address are written.
-    let native_steps: BTreeMap<(FlowNode, FlowNode), &[FlowNode]> = ctx
-        .facts
-        .native_steps
-        .iter()
-        .map(|(from, to, body)| ((*from, *to), body.as_slice()))
-        .collect();
-    for path in results_by_path.keys() {
-        for window in path.windows(2) {
-            let edge = (
-                id_to_node[window[0] as usize],
-                id_to_node[window[1] as usize],
-            );
-            for node in native_steps.get(&edge).copied().unwrap_or_default() {
-                if let Some(site) = call_arg_site(node)
-                    && seen_sites.insert((site.func_id.id, site.insn_id.id))
-                {
-                    path_sites.insert((site.func_id, site.insn_id));
-                }
+        // The native steps, which neither the edges nor the path's own vertices cover.
+        for node in native.values().flat_map(|body| body.iter()) {
+            if let Some(site) = call_arg_site(node) {
+                add(site);
             }
         }
     }
     // Every source and sink result is located at its call, on a path or not.
     for ep in &endpoints {
-        if let Some(site) = call_arg_site(&(ep.infunc, ep.vertex.0, ep.vertex.1))
-            && seen_sites.insert((site.func_id.id, site.insn_id.id))
-        {
-            path_sites.insert((site.func_id, site.insn_id));
+        if let Some(site) = call_arg_site(&(ep.infunc, ep.vertex.0, ep.vertex.1)) {
+            add(site);
         }
     }
 
-    if !path_sites.is_empty() {
-        let tainted = TaintedInstructions {
-            tainted_insn: path_sites
-                .into_iter()
-                .map(|(f, i)| {
-                    (
-                        InsnSiteId::new(f, i).try_into().unwrap(),
-                        Label(*crate::facts::EMPTY_STR),
-                        FlowVariable::default(),
-                        Path::default(),
-                    )
-                })
-                .collect(),
-        };
-        let path_spans = find_source_ids(
+    let needed_spans = if sites.is_empty() {
+        Vec::new()
+    } else {
+        let sites: Vec<(u32, u64)> = sites.into_iter().collect();
+        find_source_ids(
             &ctx.index_dir
                 .as_ref()
                 .join(schema::index_source_map::FILENAME),
-            &tainted,
+            &sites,
         )
-        .await?;
-        needed_spans.extend(path_spans);
-    }
+        .await?
+    };
 
     let mut results: Vec<SarifResult> = Vec::new();
     let mut source_data = SourceLocationData::default();
@@ -2581,16 +2139,11 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     populate_source_info(ctx, sarif_data, &mut source_data, &needed_spans).await?;
     let site_callees = site_callees(&ctx.facts.call, &source_data.id_to_name);
 
-    let mut span_to_location: BTreeMap<SpanKey, Location> = BTreeMap::new();
-    for (span_key, _, _, location) in &source_data.batch_data {
-        span_to_location.insert(*span_key, location.clone());
-    }
-
-    // Each path's own code flow. A path is reported as one result, so it carries only its
-    // flow, not those of other paths reported at the same span.
-    let mut code_flow_by_path: BTreeMap<&Vec<u32>, CodeFlow> = BTreeMap::new();
-    for (path, (_span_key, src_v, sink_v)) in &results_by_path {
-        let (sources, sinks) = (sources_at(src_v), sinks_at(sink_v));
+    // Each path's own code flow, and the instruction of its last step: the result's primary
+    // location. A path no step of which resolves has neither.
+    let mut code_flows: Vec<Option<(CodeFlow, (u32, u64))>> = Vec::with_capacity(paths.len());
+    for ((path, (sources, sinks)), native) in paths.iter().zip(&path_ends).zip(&native_steps) {
+        let nodes: Vec<FlowNode> = path.vertices().collect();
         let mut thread_flow_locations = Vec::new();
         // The previous step's location identity, and its instruction.
         let mut last_loc_id: Option<(String, Option<String>)> = None;
@@ -2726,7 +2279,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // The source and sink endpoints are reported by the leading/trailing steps
         // above and below; interior call-arg steps must not collide with them.
         // `push_site_step` dedups by *location*, so an interior step must be skipped
-        // whenever it lands on a source/sink endpoint's node OR its call *instruction*
+        // whenever it lands on a source/sink endpoint's vertex OR its call *instruction*
         // -- otherwise, emitted first, its `call ...` message pre-empts the endpoint's
         // `source ...`/`sink ...` step (the code-flow integrity check keys on those).
         // The instruction guard matters because a call passes several actual-arg
@@ -2734,10 +2287,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // call the sink is anchored on (e.g. `call-arg(43, -2)` when the sink is
         // `call-arg(43, 0)`), which shares the sink's location and would otherwise
         // swallow its step.
-        let endpoint_node_ids: BTreeSet<u32> = [src_v, sink_v]
-            .into_iter()
-            .filter_map(|v| node_to_id.get(v).copied())
-            .collect();
+        let endpoint_vertices = [nodes[0], path.sink];
         let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = sources
             .iter()
             .chain(sinks)
@@ -2745,23 +2295,16 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             .map(|s| (s.func_id, s.insn_id))
             .collect();
 
-        // Walk the path edge-by-edge: each consecutive `(src_id, dst_id)` pair is
-        // a graph edge, and `site_by_edge` gives the call instruction that edge
-        // flowed through. Attributing per edge keeps each call site distinct even
-        // when the same variable participates in several calls.
-        for (i, window) in path.windows(2).enumerate() {
-            let (src_id, dst_id) = (window[0], window[1]);
-            if let Some(site) = site_by_edge.get(&(src_id, dst_id)) {
-                let dst_node = &id_to_node[dst_id as usize];
-                // Only a call or a return edge has a site. Another edge with the same two ends
-                // would replace its kind here only by coming later in the edge list, which is
-                // sorted by kind: an intra edge comes before it, a global edge has a global at
-                // one end, and a call edge (call-arg to formal) and a return edge (formal to
-                // call-arg) never share both.
-                let (kind, callee) = match edge_by_edge.get(&(src_id, dst_id)) {
-                    Some(FlowEdge::Call(_)) => ("call", dst_node.0),
+        // Walk the path step by step: each step takes one edge, and a call or return edge
+        // carries the call instruction it flowed through. Attributing per edge keeps each
+        // call site distinct even when the same variable participates in several calls.
+        for (i, (edge, dst_node)) in path.steps.iter().enumerate() {
+            let src_node = &nodes[i];
+            if let Some(site) = edge.site().and_then(|p| InsnSiteId::try_from(p).ok()) {
+                let (kind, callee) = match edge {
+                    FlowEdge::Call(_) => ("call", dst_node.0),
                     // The function returned from; the message names the one returned into.
-                    Some(FlowEdge::Return(_)) => ("return", id_to_node[src_id as usize].0),
+                    FlowEdge::Return(_) => ("return", src_node.0),
                     other => unreachable!("an edge with a call site is {other:?}"),
                 };
                 push_site_step(
@@ -2769,7 +2312,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     &mut last_loc_id,
                     &mut last_site,
                     &mut exec_order,
-                    site,
+                    &site,
                     false,
                     vec![kind.to_string()],
                     kind,
@@ -2782,12 +2325,12 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 );
             }
             // A summarized callee contributes no Call/Return edge, so its call line
-            // would be skipped by the `site_by_edge` walk above. Surface it from the
-            // destination *node* instead: an interior *call-arg* vertex is an actual
-            // argument at a call and encodes that call's instruction, so emitting a
-            // step there reports the summarized call (e.g. `transfer(&x.b, y)`) that
-            // the taint flowed through. Deduping by location collapses the call's
-            // several actual-arg vertices to one step.
+            // would be skipped by the edge walk above. Surface it from the destination
+            // *vertex* instead: an interior *call-arg* vertex is an actual argument at a
+            // call and encodes that call's instruction, so emitting a step there reports
+            // the summarized call (e.g. `transfer(&x.b, y)`) that the taint flowed
+            // through. Deduping by location collapses the call's several actual-arg
+            // vertices to one step.
             //
             // Restricting to call-arg vertices is what keeps this precise: the locals
             // and formals a summary threads through include ones that merely feed the
@@ -2798,17 +2341,14 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             // The path leaves the call-arg vertex either by a call edge, entering that edge's
             // callee, or by an edge that stands for the call's effect (a summary or a model,
             // to another argument of the call or to a global), entering none.
-            let dst_node = &id_to_node[dst_id as usize];
-            if !endpoint_node_ids.contains(&dst_id)
+            if !endpoint_vertices.contains(dst_node)
                 && let Some(site) = call_arg_site(dst_node)
                 && !endpoint_sites.contains(&(site.func_id, site.insn_id))
             {
-                let entered =
-                    path.get(i + 2)
-                        .and_then(|&next| match edge_by_edge.get(&(dst_id, next)) {
-                            Some(FlowEdge::Call(_)) => Some(id_to_node[next as usize].0),
-                            _ => None,
-                        });
+                let entered = path.steps.get(i + 1).and_then(|(next, to)| match next {
+                    FlowEdge::Call(_) => Some(to.0),
+                    _ => None,
+                });
                 let (callee, named) = match entered {
                     Some(f) => (StepCallee::Named(f), f),
                     None => (
@@ -2840,8 +2380,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             // A call the path crosses on a summary hides the native code below it: write the
             // calls inside it that a flow through the callee passes, each crossed in turn by its
             // own callee's effect. Only steps located by address are native code.
-            let edge = (id_to_node[src_id as usize], id_to_node[dst_id as usize]);
-            for node in native_steps.get(&edge).copied().unwrap_or_default() {
+            for node in native.get(&i).copied().unwrap_or_default() {
                 let Some(site) = call_arg_site(node) else {
                     continue;
                 };
@@ -2896,18 +2435,16 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             );
         }
 
-        if !thread_flow_locations.is_empty() {
-            code_flow_by_path.insert(
-                path,
-                CodeFlow::builder()
-                    .thread_flows(vec![
-                        ThreadFlow::builder()
-                            .locations(thread_flow_locations)
-                            .build(),
-                    ])
-                    .build(),
-            );
-        }
+        code_flows.push(last_site.map(|site| {
+            let code_flow = CodeFlow::builder()
+                .thread_flows(vec![
+                    ThreadFlow::builder()
+                        .locations(thread_flow_locations)
+                        .build(),
+                ])
+                .build();
+            (code_flow, site)
+        }));
     }
 
     // Each global's declaring imports, for naming a source or sink on one. An index
@@ -2933,66 +2470,48 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         .cloned()
         .collect();
     let global_declarations = global_declarations(ctx, sarif_data, &located).await?;
+    let names = EndpointNames {
+        global_programs: &global_programs,
+        id_to_name: &source_data.id_to_name,
+        site_callees: &site_callees,
+    };
     // Which sources and sinks actually matched is part of what the run *did*, so it is
     // reported beside the paths. These stay `kind: "informational"` / `level: "none"`: they are context, not findings.
     results.extend(format_source_sink_results(
         sarif_data,
         &endpoints,
-        &global_programs,
+        &names,
         &global_declarations,
-        &source_data.id_to_name,
-        &site_callees,
         &source_data.all_locations,
     ));
 
-    // Now build results for paths, one per path
+    // One result per path, in the answer's order.
     let mut path_stats = PathStats::default();
-    for (path, (span_key, src_v, sink_v)) in &results_by_path {
-        let span_key = *span_key;
-        let (sources, sinks) = (sources_at(src_v), sinks_at(sink_v));
-        let location = if let Some(loc) = span_to_location.get(&span_key) {
-            loc.clone()
-        } else {
-            // A path was found but has nowhere to be reported. Counted so the run can
-            // say so via `CTADL0103` instead of dropping it in silence.
-            path_stats.dropped_no_location += 1;
-            continue;
-        };
-
+    for (i, ((path, (sources, sinks)), code_flow)) in
+        paths.iter().zip(&path_ends).zip(code_flows).enumerate()
+    {
         let taint_labels = distinct_labels(sources);
         let sink_labels = distinct_labels(sinks);
-
-        let mut labels_to_vertices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        if let Some(details) = ctx.details_by_span.get(&span_key) {
-            for (lbl, _func_id, var, pth) in details {
-                let vertex = vertex_text(var, pth);
-                labels_to_vertices
-                    .entry(lbl.to_string())
-                    .or_default()
-                    .insert(vertex);
-            }
-        }
-
         let final_msg_text = format!("Taint flow labelled '{}'", taint_labels.join("', '"));
 
         // Name the source and sink functions so consumers can match on them directly
         // instead of reconstructing them from the taint statement vertex -- see
-        // `endpoint_callees`. `taintLabels` holds the labels of the sources on the path's
-        // first vertex and `sinkLabels` those of the sinks on its last; these add the
-        // *function names* of the same endpoints.
+        // `endpoint_callees`. `taintLabels` holds the labels of the path's sources and
+        // `sinkLabels` those of its sinks; these add the *function names* of the same
+        // endpoints.
         let mut source_functions: BTreeSet<String> = BTreeSet::new();
         let mut sink_functions: BTreeSet<String> = BTreeSet::new();
-        let names = |ep: &QueryEndpoint| -> Vec<String> {
+        let function_names = |ep: &QueryEndpoint| -> Vec<String> {
             endpoint_callees(ep, &site_callees)
                 .iter()
                 .filter_map(|f| source_data.id_to_name.get(&f.id).cloned())
                 .collect()
         };
         for src in sources {
-            source_functions.extend(names(src));
+            source_functions.extend(function_names(src));
         }
         for sink in sinks {
-            sink_functions.extend(names(sink));
+            sink_functions.extend(function_names(sink));
         }
         let source_functions: Vec<String> = source_functions.into_iter().collect();
         let sink_functions: Vec<String> = sink_functions.into_iter().collect();
@@ -3000,10 +2519,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         let mut additional_properties = BTreeMap::from([
             ("taintLabels".to_string(), serde_json::json!(taint_labels)),
             ("sinkLabels".to_string(), serde_json::json!(sink_labels)),
-            (
-                "taintVertices".to_string(),
-                serde_json::json!(labels_to_vertices),
-            ),
         ]);
         if !source_functions.is_empty() {
             additional_properties.insert(
@@ -3017,42 +2532,66 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 serde_json::json!(sink_functions),
             );
         }
-        let properties = PropertyBag::builder()
-            .additional_properties(additional_properties)
+
+        let mut result = SarifResult::builder()
+            .rule_id(TAINTED_PATH_RULE_ID.to_string())
+            // A reported taint path is a finding, not a note: `kind: "fail"` puts
+            // it on the same axis as the `open`/`notApplicable` states the rule
+            // reports when it finds nothing (§3.27.9). `informational` there and
+            // `open` here would be incoherent.
+            .kind(ResultKind::Fail)
+            .level(ResultLevel::Warning)
+            .message(Message::builder().text(final_msg_text).build())
             .build();
-
-        if let Some(code_flow) = code_flow_by_path.get(path) {
-            let result = SarifResult::builder()
-                .rule_id(TAINTED_PATH_RULE_ID.to_string())
-                // A reported taint path is a finding, not a note: `kind: "fail"` puts
-                // it on the same axis as the `open`/`notApplicable` states the rule
-                // reports when it finds nothing (§3.27.9). `informational` there and
-                // `open` here would be incoherent.
-                .kind(ResultKind::Fail)
-                .level(ResultLevel::Warning)
-                .message(Message::builder().text(final_msg_text).build())
-                .locations(vec![location])
-                .properties(properties)
-                .code_flows(vec![code_flow.clone()])
-                .build();
-
-            results.push(result);
-            path_stats.reported += 1;
-        } else {
-            // Same silent drop as above, one step later: located, but no code flow
-            // survived to describe it.
-            path_stats.dropped_no_location += 1;
+        match code_flow {
+            Some((code_flow, site)) => {
+                // The primary location is the last step's.
+                let location = source_data.all_locations[&site].clone();
+                // The path's vertices at that location, under each of the result's kinds.
+                let mut at_location: BTreeSet<String> = BTreeSet::new();
+                let native = native_steps[i]
+                    .values()
+                    .flat_map(|body| body.iter().copied());
+                for v in path.vertices().chain(native) {
+                    if let Some(s) = call_arg_site(&v)
+                        && source_data
+                            .all_locations
+                            .get(&(s.func_id.id, s.insn_id.id))
+                            .is_some_and(|l| l.physical_location == location.physical_location)
+                    {
+                        at_location.insert(vertex_text(&v.1, &v.2));
+                    }
+                }
+                let taint_vertices: BTreeMap<&String, &BTreeSet<String>> =
+                    taint_labels.iter().map(|k| (k, &at_location)).collect();
+                additional_properties.insert(
+                    "taintVertices".to_string(),
+                    serde_json::json!(taint_vertices),
+                );
+                result.locations = Some(vec![location]);
+                result.code_flows = Some(vec![code_flow]);
+            }
+            None => {
+                // No step of the path resolves: it is reported where its sink is named.
+                let (_, logical_location) = endpoint_logical_location(sarif_data, sinks[0], &names);
+                result.locations = Some(vec![
+                    Location::builder()
+                        .logical_locations(vec![logical_location])
+                        .build(),
+                ]);
+                path_stats.without_code_flow += 1;
+            }
         }
+        result.properties = Some(
+            PropertyBag::builder()
+                .additional_properties(additional_properties)
+                .build(),
+        );
+        results.push(result);
+        path_stats.reported += 1;
     }
 
     Ok((results, path_stats))
-}
-
-/// The source endpoints and the sink endpoints on one vertex.
-#[derive(Default)]
-struct VertexEndpoints<'a> {
-    sources: Vec<&'a QueryEndpoint>,
-    sinks: Vec<&'a QueryEndpoint>,
 }
 
 /// The distinct labels of `endpoints`, sorted.
@@ -3157,130 +2696,147 @@ fn endpoint_callee(
     endpoint_callees(ep, site_callees)[0]
 }
 
+/// What names a source or sink: the programs declaring each global, function names, and each
+/// call site's callees.
+struct EndpointNames<'a> {
+    global_programs: &'a BTreeMap<crate::facts::GlobalId, Vec<String>>,
+    id_to_name: &'a BTreeMap<u32, String>,
+    site_callees: &'a BTreeMap<PackedInsnSiteId, Vec<FunctionId>>,
+}
+
+/// The logical location naming `endpoint`, added to the run's logical locations if it is new,
+/// and the owner its message names: `function <name>`, or `global <programs>::<name>`.
+///
+/// A global is anchored at no function. It is named by a logical location naming the programs
+/// that declare it and the global, `<import>::$name`; a global several imports declare is one
+/// variable, named by each. Any other endpoint is named by the function it denotes (see
+/// [`endpoint_callee`]).
+fn endpoint_logical_location(
+    sarif_data: &mut SarifData,
+    endpoint: &QueryEndpoint,
+    names: &EndpointNames<'_>,
+) -> (String, LogicalLocation) {
+    let (owner, fully_qualified_name, kind) = match endpoint.vertex.0.as_global() {
+        Some(g) => {
+            let programs = names
+                .global_programs
+                .get(&g)
+                .map(|p| p.join(", "))
+                .unwrap_or_default();
+            let fq = if programs.is_empty() {
+                g.to_string()
+            } else {
+                format!("{programs}::{g}")
+            };
+            (format!("global {fq}"), fq, "variable")
+        }
+        None => {
+            let callee_id = endpoint_callee(endpoint, names.site_callees);
+            let name = names
+                .id_to_name
+                .get(&callee_id.id)
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string());
+            (format!("function {name}"), name, "member")
+        }
+    };
+    let loc_idx = *sarif_data
+        .global_logical_locations_map
+        .entry(fully_qualified_name.clone())
+        .or_insert_with(|| {
+            let idx = sarif_data.global_logical_locations.len();
+            sarif_data.global_logical_locations.push(
+                LogicalLocation::builder()
+                    .kind(kind)
+                    .name(fully_qualified_name.clone())
+                    .fully_qualified_name(fully_qualified_name)
+                    .build(),
+            );
+            idx
+        });
+    (
+        owner,
+        LogicalLocation::builder().index(loc_idx as i64).build(),
+    )
+}
+
+/// A `C0003` result for each source and a `C0004` result for each sink.
 fn format_source_sink_results(
     sarif_data: &mut SarifData,
     endpoints: &[&QueryEndpoint],
-    global_programs: &BTreeMap<crate::facts::GlobalId, Vec<String>>,
+    names: &EndpointNames<'_>,
     global_declarations: &BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>,
-    id_to_name: &BTreeMap<u32, String>,
-    site_callees: &BTreeMap<PackedInsnSiteId, Vec<FunctionId>>,
     all_locations: &BTreeMap<(u32, u64), Location>,
 ) -> Vec<SarifResult> {
     let mut source_sink_results = Vec::new();
 
-    // Collect all source and sink nodes with their endpoints
     for endpoint in endpoints {
         let is_source = endpoint.direction == crate::facts::TaintDirection::Forward;
-        let is_sink = endpoint.direction == crate::facts::TaintDirection::Backward;
-
         let node = (endpoint.infunc, endpoint.vertex.0, endpoint.vertex.1);
-        // Use the logical location of the source, and use the physical location additionally if it's available
-        if is_source || is_sink {
-            let rule_id = if is_source {
-                TAINT_SOURCE_RULE_ID
-            } else {
-                TAINT_SINK_RULE_ID
-            };
-            // Render the full vertex (variable *and* path) so distinct
-            // endpoints on the same variable -- e.g. a model that taints both
-            // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
-            // separate sources they are, instead of collapsing to identical
-            // "formal(1) in function main" lines. The label (taint kind) is the
-            // other distinguishing field; carry it in `properties` below.
-            let vertex = vertex_text(&node.1, &node.2);
-            let callee_id = endpoint_callee(endpoint, site_callees);
-            let label = endpoint.label.0.to_string();
-            // A global is anchored at no function. It is named by a logical location
-            // naming the programs that declare it and the global, `<import>::$name`, and located
-            // at its declaration in each import that recorded one; a global several
-            // imports declare is one variable (G3), named by each.
-            let (owner, fully_qualified_name, kind) = match node.1.as_global() {
-                Some(g) => {
-                    let programs = global_programs
-                        .get(&g)
-                        .map(|p| p.join(", "))
-                        .unwrap_or_default();
-                    let fq = if programs.is_empty() {
-                        g.to_string()
-                    } else {
-                        format!("{programs}::{g}")
-                    };
-                    (format!("global {fq}"), fq, "variable")
-                }
-                None => {
-                    let name = id_to_name
-                        .get(&callee_id.id)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".to_string());
-                    (format!("function {name}"), name, "member")
-                }
-            };
-            let msg_text = if is_source {
-                format!("Source of tainted data: {vertex} in {owner} (kind '{label}')")
-            } else {
-                format!("Sink of tainted data: {vertex} in {owner} (kind '{label}')")
-            };
+        let rule_id = if is_source {
+            TAINT_SOURCE_RULE_ID
+        } else {
+            TAINT_SINK_RULE_ID
+        };
+        // Render the full vertex (variable *and* path) so distinct
+        // endpoints on the same variable -- e.g. a model that taints both
+        // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
+        // separate sources they are, instead of collapsing to identical
+        // "formal(1) in function main" lines. The label (taint kind) is the
+        // other distinguishing field; carry it in `properties` below.
+        let vertex = vertex_text(&node.1, &node.2);
+        let label = endpoint.label.0.to_string();
+        let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
+        let msg_text = if is_source {
+            format!("Source of tainted data: {vertex} in {owner} (kind '{label}')")
+        } else {
+            format!("Sink of tainted data: {vertex} in {owner} (kind '{label}')")
+        };
 
-            let loc_idx = *sarif_data
-                .global_logical_locations_map
-                .entry(fully_qualified_name.clone())
-                .or_insert_with(|| {
-                    let idx = sarif_data.global_logical_locations.len();
-                    sarif_data.global_logical_locations.push(
-                        LogicalLocation::builder()
-                            .kind(kind)
-                            .name(fully_qualified_name.clone())
-                            .fully_qualified_name(fully_qualified_name)
-                            .build(),
-                    );
-                    idx
-                });
+        // Use the logical location, and the physical location as well when there is one: a
+        // global's declaration in each import that recorded one, or a call-arg vertex's call.
+        let mut locations = vec![
+            Location::builder()
+                .logical_locations(vec![logical_location.clone()])
+                .build(),
+        ];
+        if let Some(declared) = node.1.as_global().and_then(|g| global_declarations.get(&g)) {
+            locations = declared
+                .iter()
+                .map(|physical| {
+                    Location::builder()
+                        .physical_location(physical.clone())
+                        .logical_locations(vec![logical_location.clone()])
+                        .build()
+                })
+                .collect();
+        } else if let Some(packed) = node.1.as_call_arg()
+            && let Ok(CallArgId { insn_id, .. }) = CallArgId::try_from(packed)
+            && let Some(physical_loc) = all_locations.get(&(node.0.id, insn_id.id))
+        {
+            // A call-arg vertex is at its call, an instruction of the vertex's function.
+            let mut loc_with_phys = physical_loc.clone();
+            loc_with_phys.logical_locations = Some(vec![logical_location]);
+            locations = vec![loc_with_phys];
+        }
 
-            let logical_location = LogicalLocation::builder().index(loc_idx as i64).build();
-            let mut locations = vec![
-                Location::builder()
-                    .logical_locations(vec![logical_location.clone()])
-                    .build(),
-            ];
+        let properties = PropertyBag::builder()
+            .additional_properties(BTreeMap::from([
+                ("taintLabels".to_string(), serde_json::json!([label])),
+                ("taintVertex".to_string(), serde_json::json!(vertex)),
+            ]))
+            .build();
 
-            if let Some(declared) = node.1.as_global().and_then(|g| global_declarations.get(&g)) {
-                locations = declared
-                    .iter()
-                    .map(|physical| {
-                        Location::builder()
-                            .physical_location(physical.clone())
-                            .logical_locations(vec![logical_location.clone()])
-                            .build()
-                    })
-                    .collect();
-            } else if let Some(packed) = node.1.as_call_arg()
-                && let Ok(CallArgId { insn_id, .. }) = CallArgId::try_from(packed)
-                && let Some(physical_loc) = all_locations.get(&(node.0.id, insn_id.id))
-            {
-                // A call-arg vertex is at its call, an instruction of the vertex's function.
-                let mut loc_with_phys = physical_loc.clone();
-                loc_with_phys.logical_locations = Some(vec![logical_location]);
-                locations = vec![loc_with_phys];
-            }
-
-            let properties = PropertyBag::builder()
-                .additional_properties(BTreeMap::from([
-                    ("taintLabels".to_string(), serde_json::json!([label])),
-                    ("taintVertex".to_string(), serde_json::json!(vertex)),
-                ]))
-                .build();
-
-            let result = SarifResult::builder()
+        source_sink_results.push(
+            SarifResult::builder()
                 .rule_id(rule_id.to_string())
                 .kind(ResultKind::Informational)
                 .level(ResultLevel::None)
                 .message(Message::builder().text(msg_text).build())
                 .locations(locations)
                 .properties(properties)
-                .build();
-
-            source_sink_results.push(result);
-        }
+                .build(),
+        );
     }
     source_sink_results
 }
@@ -3291,12 +2847,12 @@ fn format_source_sink_results(
 /// project-wide (see [`SourceSpan`]).
 pub async fn find_source_ids(
     source_map: &path::Path,
-    tainted: &TaintedInstructions,
+    sites: &[(u32, u64)],
 ) -> Result<Vec<SourceSpan>, Error> {
     let mut ctx = SessionContext::new();
     register_parquet_checked(&ctx, "index_source_map", object_store_path(source_map)).await?;
 
-    build_selector_table(&mut ctx, tainted)
+    build_selector_table(&mut ctx, sites)
         .await
         .err_context(|| "building selector tables")?;
 
@@ -3438,18 +2994,12 @@ fn import_name(imports: &[ImportSource], id: ImportId) -> String {
         .unwrap_or_else(|| format!("import#{}", id.0))
 }
 
-/// Creates and registers a selector table 'site_id' with two columns: 'function_id' and 'insn_id'.
-/// There's one row per tainted instruction.
+/// Creates and registers a selector table 'site_id' with two columns: 'function_id' and 'insn_id',
+/// one row per instruction of `sites`, which are distinct.
 async fn build_selector_table(
     ctx: &mut SessionContext,
-    tainted: &TaintedInstructions,
+    tuples: &[(u32, u64)],
 ) -> Result<(), Error> {
-    let mut sites = BTreeSet::new();
-    for (site_id, _, _, _) in &tainted.tainted_insn {
-        let site_id = InsnSiteId::unpack(site_id).expect("unpack error");
-        sites.insert((site_id.func_id.id, site_id.insn_id.id));
-    }
-    let tuples: Vec<_> = sites.into_iter().collect();
     let function_id_array =
         UInt32Array::from(tuples.iter().copied().map(|(id, _)| id).collect::<Vec<_>>());
     let insn_id_array =
@@ -3471,7 +3021,7 @@ async fn build_selector_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::FormalIndex;
+    use crate::facts::{FormalIndex, Label};
 
     /// `CTADL0004` speaks Portcullis: a rule, its body, a local. A JSON file reaches the engine
     /// as its migration, so these are the words for it too.
@@ -3599,231 +3149,6 @@ mod tests {
             call_site: None,
             saturating: false,
         }
-    }
-
-    /// A taint fact placing endpoint `ep` on the vertex `(func, var)`. The taint
-    /// state is incidental (the graph nodes are bare vertices), so it is always
-    /// `Free`.
-    fn taint_fact(
-        func: u32,
-        var: FlowVariable,
-        ep: QueryEndpoint,
-    ) -> (FunctionId, TaintState, FlowVariable, Path, QueryEndpoint) {
-        (
-            FunctionId::new(func),
-            TaintState::Free,
-            var,
-            Path::empty(),
-            ep,
-        )
-    }
-
-    /// A graph vertex `(func, var)` (with the empty path).
-    fn node(func: u32, var: FlowVariable) -> FlowNode {
-        (FunctionId::new(func), var, Path::empty())
-    }
-
-    /// An arbitrary call instruction to anchor `Call`/`Return` edges in tests.
-    fn a_site() -> crate::facts::PackedInsnSiteId {
-        crate::facts::PackedInsnSiteId::try_from_parts(FunctionId::new(9), InsnId::new(1)).unwrap()
-    }
-
-    fn taint_results(
-        edges: Vec<(
-            FlowEdge,
-            FunctionId,
-            FlowVariable,
-            Path,
-            FunctionId,
-            FlowVariable,
-            Path,
-        )>,
-    ) -> TaintAnalysisResults {
-        TaintAnalysisResults {
-            edges,
-            tainted_insns: TaintedInstructions {
-                tainted_insn: vec![],
-            },
-        }
-    }
-
-    /// A `label`-classified edge along which data flows `src -> dst`, in the same
-    /// execution / data-flow order the query engine persists.
-    #[allow(clippy::type_complexity)]
-    fn edge(
-        label: FlowEdge,
-        src: FlowNode,
-        dst: FlowNode,
-    ) -> (
-        FlowEdge,
-        FunctionId,
-        FlowVariable,
-        Path,
-        FunctionId,
-        FlowVariable,
-        Path,
-    ) {
-        (label, src.0, src.1, src.2, dst.0, dst.1, dst.2)
-    }
-
-    /// A source in function 1 connected by one propagation edge to a sink in
-    /// function 2 yields exactly one source -> sink path, anchored at the right
-    /// nodes.
-    #[test]
-    fn finds_path_for_connected_source_and_sink() {
-        let source = endpoint(1, "X", TaintDirection::Forward);
-        let sink = endpoint(2, "X", TaintDirection::Backward);
-        let src_node = node(1, formal(0));
-        let sink_node = node(2, formal(0));
-
-        let facts = FormatFacts {
-            taint: vec![
-                // sink node is forward-tainted by the source endpoint
-                taint_fact(2, formal(0), source.clone()),
-                // source node is backward-tainted by the sink endpoint
-                taint_fact(1, formal(0), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // One edge, oriented as data flows: source node -> sink node.
-        let results = taint_results(vec![edge(FlowEdge::Intra, src_node, sink_node)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected exactly one source->sink path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.first(), Some(&fg.node_to_id[&src_node]));
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&sink_node]));
-    }
-
-    /// With no propagation edge, the source cannot reach the sink, so no path is
-    /// reported.
-    #[test]
-    fn finds_no_path_when_disconnected() {
-        let source = endpoint(1, "X", TaintDirection::Forward);
-        let sink = endpoint(2, "X", TaintDirection::Backward);
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(2, formal(0), source),
-                taint_fact(1, formal(0), sink),
-            ],
-            ..Default::default()
-        };
-        let results = taint_results(vec![]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert!(
-            paths.is_empty(),
-            "disconnected endpoints must not yield a path"
-        );
-    }
-
-    /// Taint that enters a callee through a `Call` edge (moving the search's
-    /// [`TaintState`] annotation to `Restricted`) must not then be spliced onto a
-    /// `Return` edge: a `Restricted` return is exactly the unrealizable
-    /// call/return mismatch the annotation prunes.
-    ///
-    /// Layout (forward analysis): source `S` in func 1 flows through a `Call`
-    /// into callee formal `F` in func 2 (so the annotation becomes `Restricted`).
-    /// From `F` a `Return` edge leads to `T` in func 1, where the sink lives.
-    /// Because the annotation is `Restricted` at `F`, `TaintState::expand` prunes
-    /// the `Return`, so no source -> sink path exists.
-    #[test]
-    fn taint_state_blocks_unrealizable_call_return() {
-        let source = endpoint_on(1, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(1, formal(1), "X", TaintDirection::Backward);
-
-        // s: source in caller; f: callee formal; t: returned-to vertex in caller.
-        let s = node(1, formal(0));
-        let f = node(2, formal(0));
-        let t = node(1, formal(1));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(1, formal(0), source.clone()),
-                taint_fact(1, formal(1), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        let results = taint_results(vec![
-            // call: S flows into the callee formal (annotation -> Restricted).
-            edge(FlowEdge::Call(a_site()), s, f),
-            // return: F flows back out to T, but a Restricted return is pruned.
-            edge(FlowEdge::Return(a_site()), f, t),
-        ]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert!(
-            paths.is_empty(),
-            "call/return mismatch must not surface as a realizable path"
-        );
-    }
-
-    /// The realizable counterpart: a source in the caller flows through a `Call`
-    /// into a callee, where the sink lives. The `Call` moves the annotation to
-    /// `Restricted` but the sink is right there, so the path is found.
-    #[test]
-    fn finds_realizable_path_through_call() {
-        let source = endpoint_on(1, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(2, formal(0), "X", TaintDirection::Backward);
-
-        let s = node(1, formal(0));
-        let f = node(2, formal(0));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(1, formal(0), source.clone()),
-                // The sink endpoint sits on the callee formal.
-                taint_fact(2, formal(0), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // call: S flows into the callee formal.
-        let results = taint_results(vec![edge(FlowEdge::Call(a_site()), s, f)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected the realizable call path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        // The path ends on the callee formal F.
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&f]));
-    }
-
-    /// A `Return` taken while still `Free` (the search has not descended through
-    /// a `Call`) is realizable: entering a callee's returned value and flowing
-    /// back to an unknown caller is allowed, and keeps the annotation `Free`.
-    #[test]
-    fn finds_realizable_return_path() {
-        let source = endpoint_on(2, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(1, formal(1), "X", TaintDirection::Backward);
-
-        // f: source on a callee vertex; t: returned-to vertex in the caller.
-        let f = node(2, formal(0));
-        let t = node(1, formal(1));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(2, formal(0), source.clone()),
-                taint_fact(1, formal(1), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // return: F flows out to T while the annotation is still Free.
-        let results = taint_results(vec![edge(FlowEdge::Return(a_site()), f, t)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected the realizable return path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.first(), Some(&fg.node_to_id[&f]));
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&t]));
     }
 
     fn site(insn: u64) -> PackedInsnSiteId {
