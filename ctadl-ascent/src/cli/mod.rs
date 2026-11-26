@@ -1013,6 +1013,7 @@ pub fn query(
         // `facts::Path`, so accumulation is an append and there is nothing to renumber.
         let mut model_matches = crate::models::ProgramModelMatches::default();
         let portcullis_models = crate::models::PortcullisModelSet::scan(models)?;
+        let query = portcullis_models.query_spec()?;
         let mut portcullis_matcher = crate::models::PortcullisMatcher::new(
             &portcullis_models,
             crate::models::PortcullisPhase::Query,
@@ -1131,6 +1132,7 @@ pub fn query(
         // `paths`, and `external_function` are consumed only by the query engine, so
         // they are moved.
         builder
+            .query(query)
             .endpoints(endpoints)
             .formal_param(formal_params)
             .actual_param(index_facts.actual_param.clone())

@@ -23,6 +23,7 @@ use crate::facts::{
     PackedInsnSiteId, Path, TaintState,
 };
 use crate::index_engine::{func_name, vertex_str};
+use crate::models::portcullis::QuerySpec;
 
 pub use crate::facts::{QueryEndpoint, QueryEndpointDisplay};
 
@@ -51,6 +52,9 @@ pub struct QueryFacts {
     /// from them (see [`native_steps`]).
     #[builder(default)]
     pub native_function: Vec<(FunctionId,)>,
+    /// The query the run answers: which of `endpoints` are its sources and sinks.
+    #[builder(default)]
+    pub query: QuerySpec,
 }
 
 /// Every relation is in content order, never handle order: the formatter numbers graph nodes

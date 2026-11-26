@@ -1061,6 +1061,7 @@ mod globals {
             paths: result.paths,
             external_function: result.external_function,
             native_function: Vec::new(),
+            query: Default::default(),
             endpoints: vec![
                 (endpoint(
                     FlowVariable::formal_index(0i16.into()),
