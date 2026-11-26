@@ -7,13 +7,13 @@
 //! notification's level or property, an invocation's `executionSuccessful` or `exitCode`) is
 //! reported as exactly what it changed, and nothing else.
 //!
-//! The fixture is `ties.c` indexed with `ties.json` and queried. Its interior
-//! steps are all summarized, so the tests of step properties also run on a Flowy fixture whose
-//! interior steps have a `callee`. The step properties are the ones `ctadl query` wrote. Each
-//! test edits that SARIF as JSON, or
-//! queries a program indexed with other ids, and first checks that the edit changed something,
-//! so an edit that is a no-op cannot pass. A program whose one call site has two callees is
-//! indexed twice with the two callees' ids in opposite orders.
+//! The fixture is `ties.c` indexed with `ties.json` and queried for a path per connected pair.
+//! Its interior steps are all summarized, so the tests of step properties also run on a Flowy
+//! fixture whose interior steps have a `callee`. The step properties are the ones `ctadl query`
+//! wrote. Each test edits that SARIF as JSON, or queries a program indexed with other ids, and
+//! first checks that the edit changed something, so an edit that is a no-op cannot pass. A
+//! program whose one call site has two callees is indexed twice with the two callees' ids in
+//! opposite orders.
 //!
 //! Compared by label pairs, the same files differ only in the pairs their path results witness,
 //! which the tests compute from the JSON on their own, and in everything that is not a path
@@ -41,10 +41,20 @@ fn fixture(name: &str) -> PathBuf {
         .collect()
 }
 
-/// Queries `project` with `models`, writing `<out>.sarif` in the store, and returns its path.
-fn query_one(project: &AnalysisProject, models: &[PathBuf], out: &str) -> PathBuf {
+/// The query of `ties.c`'s SARIF and of [`renumbered`]'s, which the tests compare with each
+/// other: the tests of label pairs read every pair that has a flow.
+const TIES_QUERY: &str = "each source -> each sink";
+
+/// The query of the Flowy fixtures: their tests read the flow into each sink.
+const FLOWY_QUERY: &str = "source -> each sink";
+
+/// Queries `project` with `models` and a file holding `query`, writing `<out>.sarif` in the
+/// store, and returns its path.
+fn query_one(project: &AnalysisProject, models: &[PathBuf], query: &str, out: &str) -> PathBuf {
     let sarif = store_dir().join(format!("{out}.sarif"));
-    common::query(project, models, &sarif, None).unwrap();
+    let mut models = models.to_vec();
+    models.push(common::query_file(store_dir(), query));
+    common::query(project, &models, &sarif, None).unwrap();
     sarif
 }
 
@@ -61,7 +71,7 @@ fn ties() -> &'static Path {
                 .unwrap();
         let models = [fixture("ties.json")];
         cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_one(&project, &models, "diff_query_ties")
+        query_one(&project, &models, TIES_QUERY, "diff_query_ties")
     })
 }
 
@@ -99,7 +109,7 @@ fn renumbered() -> &'static Path {
         .unwrap();
         let models = [fixture("ties.json")];
         cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_one(&project, &models, "diff_query_ties_renumbered")
+        query_one(&project, &models, TIES_QUERY, "diff_query_ties_renumbered")
     })
 }
 
@@ -116,7 +126,7 @@ fn index_flowy(name: &str, imports: &[&str]) -> PathBuf {
     let project =
         AnalysisProject::try_create(&format!("{name}_proj"), imports, SubImports::All).unwrap();
     cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
-    query_one(&project, &[], name)
+    query_one(&project, &[], FLOWY_QUERY, name)
 }
 
 fn tnt_fixture(name: &str) -> PathBuf {

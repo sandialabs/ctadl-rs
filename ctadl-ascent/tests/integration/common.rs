@@ -136,6 +136,26 @@ pub fn query(
     status
 }
 
+/// A model file in `dir` holding only the statement `query(<form>);`, for a test whose
+/// assertions need a query of its own: the caller adds it to the model files it passes to
+/// [`query`]. The file is named after `form`, so tests that share `dir` and a form share the
+/// file; it is written whole by a rename, so one test never reads another's half-written copy.
+pub fn query_file(dir: &Path, form: &str) -> PathBuf {
+    let mut stem = String::from("query-");
+    for c in form.chars() {
+        if c.is_ascii_alphanumeric() {
+            stem.push(c);
+        } else if !stem.ends_with('-') {
+            stem.push('-');
+        }
+    }
+    let path = dir.join(format!("{}.ctadl", stem.trim_end_matches('-')));
+    let tmp = tempfile::NamedTempFile::new_in(dir).expect("a temporary query file");
+    std::fs::write(tmp.path(), format!("query({form});\n")).expect("writing the query file");
+    tmp.persist(&path).expect("naming the query file");
+    path
+}
+
 /// What is wrong with the first code-flow step of `sarif` that does not say what it should,
 /// or `None` when every step does. A step has a string `taintVertex`, and its message is
 /// `<word> <taintVertex> in <function>`. A source or sink step, told by its message's first

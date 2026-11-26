@@ -549,6 +549,23 @@ unchanged.
 
 **Gate.** The gate.
 
+**As built.** `query_file(dir, form)` takes the query's argument text and writes
+`query(<form>);` to a file named after the form, by a rename, since tests that share the
+store share the file. `renumbered` runs under `each source -> each sink`, as `ties` does, not
+`source -> each sink`: `renumbered_ids` asserts the two SARIFs compare identical, which holds
+once the query is answered only if both answer the same query. In `step_props.rs` the query
+is stated in `query_fixture`, so all six tests run under `source -> each sink`: the two the
+list leaves out are `summarized_step_into_global`, which picks its result by its sink, and
+`summarized_step_between_arguments`, one source and one sink. Tests the list misses that
+assert on paths and need no query: `global_ports.rs` (several sources or sinks in some cases,
+but each test asserts only whether a path exists, which every form, the default included,
+answers), the ICC cases of `cli.rs` (`run_android_icc_flow_case`, at least one path),
+`bridging_end_to_end.rs` (one source, one sink), `models_loading.rs`'s
+`a_second_query_fails_the_load` (an error). Three do not go through `ctadl query`:
+`absorbing_functions.rs` reads the engine and phase 10 removes it, `flowy_tests.rs` runs the
+Flowy check, which phase 10 gives its query, and `reference_parity.rs` reads the reach
+projection.
+
 ## Phase 9: CIL and nightly models state their query (R32, D8)
 
 Depends on: 5a, 6. Phase 5a edited the same nightly configs.

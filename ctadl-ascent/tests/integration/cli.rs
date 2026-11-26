@@ -256,7 +256,8 @@ fn test_cli_query_each_path_result_carries_only_its_flow() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &[], &sarif, None).unwrap();
+        let query = crate::common::query_file(out_dir.path(), "source -> each sink");
+        crate::common::query(&project, &[query], &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1042,7 +1043,7 @@ fn test_cli_query_c_no_callsite_smear() {
             SubImports::All,
         )
         .unwrap();
-        let models = vec![c_fixture("callsmear.json")];
+        let mut models = vec![c_fixture("callsmear.json")];
         cli::index(
             &project,
             &[],
@@ -1057,6 +1058,10 @@ fn test_cli_query_c_no_callsite_smear() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
+        models.push(crate::common::query_file(
+            out_dir.path(),
+            "source -> each sink",
+        ));
         crate::common::query(&project, &models, &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
@@ -1105,7 +1110,7 @@ fn c_sinks_reached(stem: &str, index_models: &[PathBuf]) -> std::collections::BT
         SubImports::All,
     )
     .unwrap();
-    let models = vec![c_fixture(&format!("{stem}.json"))];
+    let mut models = vec![c_fixture(&format!("{stem}.json"))];
     let all_index_models: Vec<PathBuf> = models.iter().chain(index_models).cloned().collect();
     cli::index(
         &project,
@@ -1121,6 +1126,10 @@ fn c_sinks_reached(stem: &str, index_models: &[PathBuf]) -> std::collections::BT
 
     let out_dir = tempdir().unwrap();
     let sarif = out_dir.path().join("out.sarif");
+    models.push(crate::common::query_file(
+        out_dir.path(),
+        "source -> each sink",
+    ));
     crate::common::query(&project, &models, &sarif, None).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
@@ -2150,7 +2159,7 @@ fn test_cli_query_c_pointer_field_without_models() {
         .unwrap();
         // `ptrfield.json` declares sources and sinks only: no propagation entry, so nothing
         // mentions `.deref` at index time and no model path is available to concatenate.
-        let models = vec![c_fixture("ptrfield.json")];
+        let mut models = vec![c_fixture("ptrfield.json")];
         cli::index(
             &project,
             &[],
@@ -2165,6 +2174,10 @@ fn test_cli_query_c_pointer_field_without_models() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
+        models.push(crate::common::query_file(
+            out_dir.path(),
+            "source -> each sink",
+        ));
         crate::common::query(&project, &models, &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();

@@ -2,7 +2,8 @@
 //! path's first vertex, and `sinkLabels`, those of every sink on its last. A path is reported
 //! whatever the two labels are.
 //!
-//! The fixture is `labels.c` indexed with `labels.json` and queried. Every flow in it ends at the one sink, `sink_exec`, labelled `Exec`; the tests tell the
+//! The fixture is `labels.c` indexed with `labels.json` and queried for a path from each source.
+//! Every flow in it ends at the one sink, `sink_exec`, labelled `Exec`; the tests tell the
 //! results apart by their `sourceFunctions`.
 
 use std::path::{Path, PathBuf};
@@ -34,7 +35,11 @@ fn labels() -> &'static Value {
         let models = [fixture("labels.json")];
         cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
         let sarif: &Path = &store_dir().join("sink_labels.sarif");
-        common::query(&project, &models, sarif, None).unwrap();
+        let query = [
+            models[0].clone(),
+            common::query_file(store_dir(), "each source -> sink"),
+        ];
+        common::query(&project, &query, sarif, None).unwrap();
         serde_json::from_slice(&std::fs::read(sarif).unwrap()).unwrap()
     })
 }

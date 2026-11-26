@@ -14,7 +14,8 @@ use serde_json::Value;
 use crate::common::{label_properties_problem, step_properties_problem, store_dir};
 
 /// The SARIF `ctadl query` writes for the fixture `tests/tnt/<fixture>`, imported
-/// and indexed under names made from `name`, which no other test in this binary uses.
+/// and indexed under names made from `name`, which no other test in this binary uses. The query
+/// asks for a path to each sink a source reaches: the tests pick a result by its sink.
 fn query_fixture(fixture: &str, name: &str) -> Value {
     store_dir();
     let tnt: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", fixture]
@@ -42,7 +43,8 @@ fn query_fixture(fixture: &str, name: &str) -> Value {
     .unwrap();
     let out = tempfile::tempdir().unwrap();
     let sarif = out.path().join("out.sarif");
-    crate::common::query(&project, &[], &sarif, None).unwrap();
+    let models = [crate::common::query_file(out.path(), "source -> each sink")];
+    crate::common::query(&project, &models, &sarif, None).unwrap();
     serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap()
 }
 

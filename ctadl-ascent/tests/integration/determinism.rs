@@ -175,9 +175,11 @@ fn run_pipeline(out: &Path) {
         ArtifactImport::try_create("ties", ArtifactLanguage::C, &fixture("ties.c")).unwrap();
     cli::import(&import, cli::ImportOptions::default()).unwrap();
     let project = AnalysisProject::try_create("ties_proj", &["ties"], SubImports::All).unwrap();
-    let models = vec![fixture("ties.json")];
+    let mut models = vec![fixture("ties.json")];
     cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
     cli::inspect_index_graph(&project, &out.join("index.dot")).unwrap();
+    // A path per connected pair, so the SARIF compared holds every pair's.
+    models.push(crate::common::query_file(out, "each source -> each sink"));
     crate::common::query(
         &project,
         &models,
