@@ -148,12 +148,12 @@ pub(crate) struct TaintSearchGraph {
     /// `assign_by_src` step only carries taint that lies under the offset.
     addrs_by_src: HashMap<(FunctionId, FlowVariable), Vec<(Path, FunctionId, FlowVariable, Path)>>,
     /// `formal_param`, keyed by `(function, formal variable)`.
-    formal_ty: HashMap<(FunctionId, FlowVariable), FormalType>,
+    pub(super) formal_ty: HashMap<(FunctionId, FlowVariable), FormalType>,
     /// Call sites indexed by callee, for formal-to-actual (function exit) steps.
-    callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>>,
+    pub(super) callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>>,
     /// Callees of each call site, for actual-to-formal (call entry) steps. Several when the
     /// index resolved an indirect or virtual call to more than one target.
-    callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>>,
+    pub(super) callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>>,
     /// The materialized paths; a step producing a non-materialized path
     /// is dropped, the same gate the closure engine's `paths(p)` premises apply.
     paths: HashSet<Path>,
@@ -688,6 +688,10 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let mut source_sets: Vec<_> = source_sets.into_iter().collect();
     source_sets.sort_unstable_by(|(a, _), (b, _)| a.content_cmp(b));
 
+    // The native steps of each summarized call into native code on a reported path.
+    let mut native = super::native_steps::NativeSteps::new(&graph, &facts.native_function);
+    let mut native_steps: BTreeMap<(TaintVertex, TaintVertex), Vec<TaintVertex>> = BTreeMap::new();
+
     let mut states_total = 0usize;
     for (label, endpoints) in &source_sets {
         // The start set: each distinct vertex once, attributed to the first
@@ -762,6 +766,24 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             }
             paths_found += 1;
             let path = search.path_to(t);
+            if !facts.native_function.is_empty() {
+                let vertex_at = |i: u32| {
+                    let n = &search.states[i as usize].node;
+                    (n.0, n.1, n.2)
+                };
+                let steps: Vec<(FlowEdge, TaintVertex)> = path[1..]
+                    .iter()
+                    .map(|&i| (search.states[i as usize].edge.unwrap(), vertex_at(i)))
+                    .collect();
+                for (i, body) in native.expand_path(vertex_at(path[0]), &steps) {
+                    let from = if i == 0 {
+                        vertex_at(path[0])
+                    } else {
+                        steps[i - 1].1
+                    };
+                    native_steps.insert((from, steps[i].1), body);
+                }
+            }
             for w in path.windows(2) {
                 let from = &search.states[w[0] as usize].node;
                 let st = &search.states[w[1] as usize];
@@ -857,11 +879,19 @@ pub fn taint_search(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             .then_with(|| a.1.content_cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
     });
+    let mut native_steps: Vec<_> = native_steps
+        .into_iter()
+        .map(|((from, to), body)| (from, to, body))
+        .collect();
+    native_steps.sort_unstable_by(|a, b| {
+        index_vertex_cmp(&a.0, &b.0).then_with(|| index_vertex_cmp(&a.1, &b.1))
+    });
     QueryResult {
         taint,
         taint_edge,
         tainted_insn,
         absorbing_functions,
+        native_steps,
     }
 }
 

@@ -46,6 +46,11 @@ pub struct QueryFacts {
     /// sinks
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
+    /// The functions of native code: those whose instructions are located by address. A path
+    /// that crosses a summarized call into native code gets the native steps of its code flow
+    /// from them (see [`native_steps`]).
+    #[builder(default)]
+    pub native_function: Vec<(FunctionId,)>,
 }
 
 /// Every relation is in content order, never handle order: the formatter numbers graph nodes
@@ -74,6 +79,15 @@ pub struct QueryResult {
     /// the taint): `(function, tainting endpoint, formal index)`. Derived from the
     /// taint closure in the same pass.
     pub absorbing_functions: Vec<(FunctionId, QueryEndpoint, FormalIndex)>,
+    /// For each edge of `taint_edge` that crosses a call on a summary into native code, the
+    /// call-argument vertices inside the callee that a flow through its body passes, in order:
+    /// `(src vertex, dst vertex, steps)`, in content order of the edge. A code flow shows them
+    /// where the path takes the edge.
+    pub native_steps: Vec<(
+        formatter::FlowNode,
+        formatter::FlowNode,
+        Vec<formatter::FlowNode>,
+    )>,
 }
 
 impl QueryResult {
@@ -83,6 +97,7 @@ impl QueryResult {
             taint_edge: Default::default(),
             tainted_insn: Default::default(),
             absorbing_functions: Default::default(),
+            native_steps: Default::default(),
         }
     }
 
@@ -212,6 +227,7 @@ pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult 
 mod answer;
 mod endpoints;
 pub mod formatter;
+mod native_steps;
 pub mod search;
 
 pub use endpoints::{BuiltEndpoints, build_query_endpoints};

@@ -431,6 +431,7 @@ pub fn check_with_config<P: AsRef<Path>>(
         paths: index_result.paths,
         external_function: index_result.external_function,
         endpoints,
+        native_function: Vec::new(),
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 
@@ -535,6 +536,7 @@ pub fn engine_observable<P: AsRef<Path>>(
         paths: index_result.paths,
         external_function: index_result.external_function,
         endpoints,
+        native_function: Vec::new(),
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
     let mut out = std::collections::BTreeSet::new();

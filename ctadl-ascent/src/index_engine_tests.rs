@@ -1060,6 +1060,7 @@ mod globals {
             assign: result.assign_like,
             paths: result.paths,
             external_function: result.external_function,
+            native_function: Vec::new(),
             endpoints: vec![
                 (endpoint(
                     FlowVariable::formal_index(0i16.into()),

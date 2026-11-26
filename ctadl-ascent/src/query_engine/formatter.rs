@@ -1385,6 +1385,10 @@ pub struct FormatFacts {
     pub call: Vec<(PackedInsnSiteId, FunctionId)>,
     #[builder(default)]
     pub id_to_name: BTreeMap<u32, String>,
+    /// The steps inside native code that an edge of `taint_edge` crosses on a summary: `(src
+    /// vertex, dst vertex, steps)`, as [`QueryResult::native_steps`](super::QueryResult) has them.
+    #[builder(default)]
+    pub native_steps: Vec<(FlowNode, FlowNode, Vec<FlowNode>)>,
 }
 
 pub struct TaintedInstructions {
@@ -2735,6 +2739,29 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             }
         }
     }
+    // The native steps of the edges the paths take, which `site_by_edge` and the path's own
+    // call-arg nodes do not cover. Only the ones located by address are written.
+    let native_steps: BTreeMap<(FlowNode, FlowNode), &[FlowNode]> = ctx
+        .facts
+        .native_steps
+        .iter()
+        .map(|(from, to, body)| ((*from, *to), body.as_slice()))
+        .collect();
+    for path in results_by_path.keys() {
+        for window in path.windows(2) {
+            let edge = (
+                id_to_node[window[0] as usize],
+                id_to_node[window[1] as usize],
+            );
+            for node in native_steps.get(&edge).copied().unwrap_or_default() {
+                if let Some(site) = call_arg_site(node)
+                    && seen_sites.insert((site.func_id.id, site.insn_id.id))
+                {
+                    path_sites.insert((site.func_id, site.insn_id));
+                }
+            }
+        }
+    }
     // Every source and sink result is located at its call, on a path or not.
     for ep in &endpoints {
         if let Some(site) = call_arg_site(&(ep.infunc, ep.vertex.0, ep.vertex.1))
@@ -3029,6 +3056,44 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                         var: dst_node.1,
                         path: dst_node.2,
                         callee,
+                        named,
+                    },
+                );
+            }
+            // A call the path crosses on a summary hides the native code below it: write the
+            // calls inside it that a flow through the callee passes, each crossed in turn by its
+            // own callee's effect. Only steps located by address are native code.
+            let edge = (id_to_node[src_id as usize], id_to_node[dst_id as usize]);
+            for node in native_steps.get(&edge).copied().unwrap_or_default() {
+                let Some(site) = call_arg_site(node) else {
+                    continue;
+                };
+                let by_address = source_data
+                    .all_locations
+                    .get(&(site.func_id.id, site.insn_id.id))
+                    .and_then(|loc| loc.physical_location.as_ref())
+                    .is_some_and(|p| p.address.is_some());
+                if !by_address {
+                    continue;
+                }
+                let named = PackedInsnSiteId::try_from(site)
+                    .ok()
+                    .and_then(|packed| site_callees.get(&packed))
+                    .and_then(|callees| callees.first().copied())
+                    .unwrap_or(node.0);
+                push_site_step(
+                    &mut thread_flow_locations,
+                    &mut last_loc_id,
+                    &mut last_site,
+                    &mut exec_order,
+                    &site,
+                    false,
+                    vec!["call".to_string()],
+                    "call",
+                    FlowStep {
+                        var: node.1,
+                        path: node.2,
+                        callee: StepCallee::Summarized,
                         named,
                     },
                 );
@@ -3685,6 +3750,45 @@ pub async fn find_source_ids(
         }
     }
     Ok(result)
+}
+
+/// The functions of native code in the index at `index_dir`: those with an instruction from a
+/// pcode import, whose locations are addresses. Empty, without reading the source map, when no
+/// import is pcode.
+pub fn native_functions(index_dir: &path::Path) -> Result<Vec<(FunctionId,)>, Error> {
+    let pcode: Vec<u32> = load_import_sources(index_dir)?
+        .iter()
+        .filter(|i| i.language == ArtifactLanguage::Pcode)
+        .map(|i| i.id.0)
+        .collect();
+    if pcode.is_empty() {
+        return Ok(Vec::new());
+    }
+    let source_map = index_dir.join(schema::index_source_map::FILENAME);
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let ctx = SessionContext::new();
+        register_parquet_checked(&ctx, "index_source_map", object_store_path(&source_map)).await?;
+        let ids = pcode
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT DISTINCT func_id FROM index_source_map WHERE import_id IN ({ids}) \
+             ORDER BY func_id"
+        );
+        let mut out = Vec::new();
+        for batch in ctx.sql(&sql).await?.collect().await? {
+            let func_ids = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<UInt32Array>()
+                .unwrap();
+            out.extend(func_ids.iter().flatten().map(|f| (FunctionId::new(f),)));
+        }
+        Ok(out)
+    })
 }
 
 /// The imports an index was built from, in the order it walked them, each paired with the

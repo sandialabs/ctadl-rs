@@ -12,7 +12,7 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 | Wave | Phases | Why |
 | --- | --- | --- |
 | 0 | 0 | baseline on the unchanged tree |
-| 1 | 1, 2, 3, 4, 5a | language, graph stop, `diff-query` row, editor grammar, nightly harness on one run; disjoint files |
+| 1 | 1, 2, 3, 4, 5n, 5a | language, graph stop, `diff-query` row, editor grammar, native steps in code flows, nightly harness on one run; disjoint files but 5a after 5n |
 | 2 | 5b, 7 | 5b removes the profiles and the dead rules; 7 answers a query, uncalled; disjoint files |
 | 3 | 6 | carries the query from files to the engine, unused; shares files with 5b |
 | 4 | 8, 9 | tests and nightly models state their query, while it still changes nothing |
@@ -34,16 +34,18 @@ the product and its tests: it removes the profiles, the flag and the dead rules.
 
 Shared files:
 
-- `ctadl-ascent/src/query_engine/mod.rs`: phase 7 adds one `mod` line in wave 2; phase 6
+- `ctadl-ascent/src/query_engine/mod.rs`: phase 5n adds a field to `QueryFacts` and to
+  `QueryResult` and one `mod` line in wave 1; phase 7 adds one `mod` line in wave 2; phase 6
   owns the rest in wave 3.
+- `ctadl-ascent/src/cli/mod.rs`: phase 5n passes two values in wave 1, before phase 5b.
 - `ctadl-ascent/src/cli/mod.rs` and `ctadl-ascent/tests/integration/*.rs`: phase 5b drops
   the profile argument everywhere in wave 2. Phase 6, which edits both, waits for it.
 - `ctadl-ascent/src/main.rs`: phase 3 edits the help of `diff-query` in wave 1; phase 5b
   the arguments of `query` and `go` in wave 2.
 - `ctadl-ascent/tests/integration/main.rs`: phase 12 adds one `mod` line; phase 11 does not
   touch it.
-- `ctadl-ascent/src/query_engine/formatter.rs`: phase 5b in wave 2, phase 10 in wave 5,
-  phase 11 in wave 6. Phases 7 and 12 do not touch it.
+- `ctadl-ascent/src/query_engine/formatter.rs`: phase 5n in wave 1, phase 5b in wave 2,
+  phase 10 in wave 5, phase 11 in wave 6. Phases 7 and 12 do not touch it.
 
 Test commands used throughout:
 
@@ -271,7 +273,8 @@ regenerates a few unrelated lines of `parser.c` too.
 
 ## Phase 5a: the nightly harness reads one run (D8)
 
-Depends on: nothing.
+Depends on: 5n. Without it the JNI cases' `expected_native_lines` are on no code flow: phase 0
+read them only from the `machine` run's tainted instructions.
 
 **What.** The DEX, JVM and JNI cases stop making a second, `machine` run, and their expected
 lines are checked against code flows only. The product is untouched.
@@ -295,6 +298,53 @@ lines are checked against code flows only. The product is untouched.
 **Gate.** The gate; `cargo xtask regression --frontend lua,c`; and, in the Nix dev shell,
 `cargo xtask regression --frontend dex,jvm,jni`. `grep -n 'machine' xtask/src/regression.rs`
 finds no SARIF profile.
+
+## Phase 5n: native steps in code flows (R26a, D6)
+
+Depends on: nothing.
+
+**Why.** The JNI cases claim a line of their C source (`expected_native_lines`). Phase 0 got
+it only from a `C0002` tainted instruction in the `machine` SARIF; once phase 5a reads only
+the code flows, 11 cases fail (JniArgShift, JniFlow, each base/+apk/+bridge/+split-apks;
+JniRegister base/+apk/+split-apks). The path never enters the library: it crosses the JNI
+method's call on that method's summary, so its code flow is the Java calls only. The search
+cannot be made to enter the body instead: its one-bit call/return state forbids a return
+after a call, so a flow that enters and leaves a native function by its argument and return
+(JniArgShift) exists only as a summary.
+
+**What.** After a path is chosen, each step that crosses a call on a summary edge, from
+outside native code into a callee that leads into native code, is expanded by a search
+through the callee's body, and the code flow gains the located `call` steps of that flow.
+Paths, reach and results are unchanged.
+
+**Files.**
+- `ctadl-ascent/src/query_engine/native_steps.rs` (new): `NativeSteps::expand_path(start,
+  steps)` over the `TaintSearchGraph`, taking the path as (edge, vertex) steps, the shape of
+  answer.rs's `QueryPath`, and returning the extra call-argument vertices per step position.
+- `ctadl-ascent/src/query_engine/search.rs`: `taint_search` expands each reported path and
+  returns the steps per edge; three graph fields become `pub(super)`.
+- `ctadl-ascent/src/query_engine/mod.rs`: `QueryFacts.native_function`,
+  `QueryResult.native_steps`.
+- `ctadl-ascent/src/query_engine/formatter.rs`: `native_functions` (the functions with an
+  instruction from a pcode import, read from `index_source_map` only when an import is
+  pcode); `FormatFacts.native_steps`; the code-flow loop loads the native steps' spans and
+  writes those located by address after the step that takes the edge.
+- `ctadl-ascent/src/cli/mod.rs`: passes the native functions in and the steps on.
+- `ctadl-ascent/src/codegen/flowy.rs`, `codegen/tests.rs`, `index_engine_tests.rs`: the new
+  field, empty.
+
+**Tests.**
+- *New*, `native_steps.rs`: a summarized call into a JNI method whose body calls native code
+  gives the native steps, nested calls included; the same call with no native code below it
+  gives none; a body with no flow gives none; a call made from native code is not expanded;
+  a summary into a global is expanded to the global.
+- Regression: the JNI cases' code flows gain the native `call` step at the address phase 0
+  read from `C0002`; every other case's code flows are unchanged.
+
+**Gate.** The gate; `cargo xtask regression --frontend lua,c`; in the Nix dev shell,
+`cargo xtask regression --frontend dex,jvm,jni`, and the same with phase 5a's diff applied,
+where the 11 cases pass on code flows alone. The phase 0 C fixtures' code flows are
+unchanged.
 
 ## Phase 5b: one output (R22, R23, R27)
 
@@ -540,7 +590,8 @@ says so in a comment.
     (`:1623-1691`) go, with `LabeledTaintGraph`, `build_taint_flow_graph` and their tests
     (`:3974-4140`) where nothing else uses them.
   - `:2787-3069`: the code flow is built from a `QueryPath`'s steps with the same
-    `push_site_step`. The primary location is the last step that resolves.
+    `push_site_step`. The primary location is the last step that resolves. It keeps the
+    native steps of phase 5n by calling `NativeSteps::expand_path` on the `QueryPath`'s steps.
   - `:3199-3309`: one result per path. Labels are those of the endpoints on the path's start
     node and on its sink vertex (R17), so `endpoints_at` (`:2591-2606`) is keyed by start
     node for sources. A path with no step that resolves is written with no `codeFlows` and
@@ -752,12 +803,13 @@ shows no citation of this spec or plan.
 | `ctadl-ascent/src/main.rs` | `diff-query` help; `--sarif-profile` goes; template | 3, 5b, 14 |
 | `ctadl-ascent/tree-sitter-portcullis/` | grammar, highlights | 4 |
 | `ctadl-ascent/zed-portcullis/` | deleted | 4 |
-| `ctadl-ascent/src/query_engine/formatter.rs` | one output, three rules; results from paths; query property | 5b, 10, 11 |
-| `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | no profile; query from files; always the answer | 5b, 6, 10, 11 |
-| `ctadl-ascent/src/query_engine/mod.rs` | `QueryFacts.query`; `QueryResult.paths`; dead fields go | 6, 7, 10 |
+| `ctadl-ascent/src/query_engine/formatter.rs` | native steps; one output, three rules; results from paths; query property | 5n, 5b, 10, 11 |
+| `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | native functions in; no profile; query from files; always the answer | 5n, 5b, 6, 10, 11 |
+| `ctadl-ascent/src/query_engine/mod.rs` | `QueryFacts.native_function`, `QueryResult.native_steps`; `QueryFacts.query`; `QueryResult.paths`; dead fields go | 5n, 6, 7, 10 |
+| `ctadl-ascent/src/query_engine/native_steps.rs` | new | 5n |
 | `ctadl-ascent/src/query_engine/answer.rs` | new | 7 |
-| `ctadl-ascent/src/query_engine/search.rs` | caller of the stop; visibility; split | 2, 7, 10 |
-| `ctadl-ascent/src/codegen/flowy.rs` | field; check on `paths` | 6, 10 |
+| `ctadl-ascent/src/query_engine/search.rs` | native steps per edge; caller of the stop; visibility; split | 5n, 2, 7, 10 |
+| `ctadl-ascent/src/codegen/flowy.rs`, `codegen/tests.rs`, `index_engine_tests.rs` | fields; check on `paths` | 5n, 6, 10 |
 | `ctadl-ascent/tests/integration/*.rs` | no profile; stated queries; new assertions; `query_contract.rs`; `absorbing_functions.rs` goes | 5b, 6, 8, 10, 11, 12, 13 |
 | `xtask/src/regression.rs`, `xtask/src/assertions.rs` | one run per case | 5a |
 | `xtask/src/cil/cases.rs`, `xtask/src/discovery.rs`, `nightly/` | stated query; pruned lines | 5a, 9, 10 |

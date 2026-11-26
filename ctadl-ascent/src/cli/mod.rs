@@ -1139,7 +1139,8 @@ pub fn query(
             .call(final_call.clone())
             .assign(index_result.assign_like)
             .paths(index_result.paths)
-            .external_function(index_result.external_function);
+            .external_function(index_result.external_function)
+            .native_function(query_engine::formatter::native_functions(&index_path)?);
         builder.build().unwrap()
     };
 
@@ -1159,7 +1160,8 @@ pub fn query(
         .taint_edge(result.taint_edge)
         .index_actual_param(index_facts.actual_param)
         .call(final_call)
-        .id_to_name(ids.get_id_to_name_map());
+        .id_to_name(ids.get_id_to_name_map())
+        .native_steps(result.native_steps);
     let facts = b.build().unwrap();
 
     let execution_successful = query_engine::formatter::format_sarif(
