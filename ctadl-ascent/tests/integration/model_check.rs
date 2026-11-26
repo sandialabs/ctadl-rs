@@ -333,7 +333,10 @@ fn the_check_is_reported_as_sarif() {
              "model": {"sources": [{"kind": "k", "port": "Return"}]}}
         ]}"#,
     );
-    let outcome = check(&["sink"], &[&file]);
+    // A query whose source side selects nothing: a run with no index answers no query, so the
+    // file records none and does not warn about its side.
+    let query = model_file(".ctadl", r#"query(source(kind = "Nope") -> sink);"#);
+    let outcome = check(&["sink"], &[&file, &query]);
     let diagnostics = outcome.into_diagnostics();
     let out = NamedTempFile::with_suffix(".sarif").unwrap();
 
@@ -375,7 +378,19 @@ fn the_check_is_reported_as_sarif() {
         ids.iter().any(|id| id.starts_with("CTADL0011")),
         "the live sink generator: {ids:?}"
     );
+    assert!(
+        !ids.iter().any(|id| id.starts_with("CTADL0013")),
+        "no query was answered: {ids:?}"
+    );
     assert_eq!(invocation["executionSuccessful"], false);
+    assert!(
+        sarif["runs"][0]
+            .get("properties")
+            .and_then(|p| p.get("query"))
+            .is_none(),
+        "a run with no index records no query: {}",
+        sarif["runs"][0]
+    );
 
     // Path search did not run, and the file says which of the two reasons that is: not
     // applicable, rather than "ran to completion and found nothing".

@@ -358,8 +358,8 @@ fn assert_identical(a: &Path, b: &Path, what: &str) {
 type Counts = Vec<(usize, usize)>;
 
 /// How many differing rows `report` has, more in A then more in B, for results, then
-/// notifications, then invocation statuses.
-fn totals(report: &Report) -> [usize; 6] {
+/// notifications, then invocation statuses, then queries.
+fn totals(report: &Report) -> [usize; 8] {
     [
         report.more_in_a.total(),
         report.more_in_b.total(),
@@ -367,6 +367,8 @@ fn totals(report: &Report) -> [usize; 6] {
         report.notifications_more_in_b.total(),
         report.invocations_more_in_a.total(),
         report.invocations_more_in_b.total(),
+        report.queries_more_in_a.total(),
+        report.queries_more_in_b.total(),
     ]
 }
 
@@ -375,10 +377,14 @@ fn counts(s: &ctadl_query_diff::Samples) -> Counts {
 }
 
 /// Asserts that `report` has `in_a` results more often in A and `in_b` more often in B, and
-/// no differing notification or invocation status, and returns each side's counts.
+/// no differing notification, invocation status or query, and returns each side's counts.
 fn assert_reported(report: &Report, in_a: usize, in_b: usize, what: &str) -> (Counts, Counts) {
     let text = report.to_text();
-    assert_eq!(totals(report), [in_a, in_b, 0, 0, 0, 0], "{what}:\n{text}");
+    assert_eq!(
+        totals(report),
+        [in_a, in_b, 0, 0, 0, 0, 0, 0],
+        "{what}:\n{text}"
+    );
     (counts(&report.more_in_a), counts(&report.more_in_b))
 }
 
@@ -682,6 +688,19 @@ fn one_output_has_expected_rules() {
     }
     let flows = results(&doc).iter().filter(|r| steps(r).is_some()).count();
     assert!(flows > 0, "{flows} thread flows");
+    let query = &doc["runs"][0]["properties"]["query"];
+    assert_eq!(
+        query["text"],
+        json!(format!("query({TIES_QUERY});")),
+        "{query}"
+    );
+    assert!(query.get("name").is_none(), "{query}");
+    let fails = results(&doc)
+        .iter()
+        .filter(|r| r["kind"].as_str() == Some("fail"))
+        .count();
+    assert!(fails > 0, "{fails} fail results");
+    assert_eq!(query["results"], json!(fails), "{query}");
 }
 
 /// Every sink in `ties.c` has the labels `alpha` and `zeta` on one argument, and every source
@@ -1266,7 +1285,7 @@ fn assert_identical_endpoints(a: &Path, b: &Path, what: &str) {
 /// Asserts that `report` differs in one row more in A and one more in B of the section whose
 /// totals start at `at` in [`totals`], and in nothing else, and returns the two rows' counts.
 fn assert_one_row_each_side(report: &Report, at: usize, what: &str) -> [(usize, usize); 2] {
-    let mut expected = [0; 6];
+    let mut expected = [0; 8];
     expected[at] = 1;
     expected[at + 1] = 1;
     assert_eq!(totals(report), expected, "{what}:\n{}", report.to_text());
@@ -1276,6 +1295,7 @@ fn assert_one_row_each_side(report: &Report, at: usize, what: &str) -> [(usize, 
             &report.notifications_more_in_b,
         ),
         4 => (&report.invocations_more_in_a, &report.invocations_more_in_b),
+        6 => (&report.queries_more_in_a, &report.queries_more_in_b),
         _ => (&report.more_in_a, &report.more_in_b),
     };
     [counts(in_a)[0], counts(in_b)[0]]
@@ -1367,6 +1387,62 @@ fn changed_status() {
             assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
         }
     }
+}
+
+/// Edits of the run's recorded query: its `text` changed, a `name` given, or the whole of it
+/// removed.
+const QUERY_EDITS: [(&str, fn(&mut Map<String, Value>)); 3] = [
+    ("query text changed", |run| {
+        run["properties"]["query"]["text"] = json!("query(source -> sink);");
+    }),
+    ("query name given", |run| {
+        run["properties"]["query"]["name"] = json!("renamed");
+    }),
+    ("query removed", |run| {
+        run["properties"]
+            .as_object_mut()
+            .expect("the run's properties")
+            .remove("query")
+            .expect("the run's query");
+    }),
+];
+
+/// Each edit of [`QUERY_EDITS`] is reported as the query changed, in every mode; changing only
+/// the recorded number of results is not reported at all.
+#[test]
+fn changed_query() {
+    let a = sarif();
+    let base = read(&a);
+    for (edit, f) in QUERY_EDITS {
+        let what = format!("ties.c: {edit}");
+        let mut doc = base.clone();
+        f(doc["runs"][0].as_object_mut().unwrap());
+        assert_changed(&base, &doc, &what);
+        let (_tmp, b) = write(&doc);
+        let removed = doc["runs"][0]["properties"].get("query").is_none();
+        let reports = [diff(&a, &b, false), diff(&a, &b, true), diff_pairs(&a, &b)];
+        for report in &reports {
+            if removed {
+                let text = report.to_text();
+                assert_eq!(totals(report), [0, 0, 0, 0, 0, 0, 1, 0], "{what}:\n{text}");
+                assert_eq!(counts(&report.queries_more_in_a), [(1, 0)], "{what}");
+                assert_eq!((report.queries_a, report.queries_b), (1, 0), "{what}");
+            } else {
+                let rows = assert_one_row_each_side(report, 6, &what);
+                assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
+            }
+        }
+    }
+
+    let what = "ties.c: query results changed";
+    let mut doc = base.clone();
+    let recorded = &mut doc["runs"][0]["properties"]["query"]["results"];
+    *recorded = json!(recorded.as_u64().expect("a count of results") + 1);
+    assert_changed(&base, &doc, what);
+    let (_tmp, b) = write(&doc);
+    assert_identical(&a, &b, what);
+    let report = diff_pairs(&a, &b);
+    assert!(report.identical(), "{what}:\n{}", report.to_text());
 }
 
 /// Changing the formal of a flow's first `taintVertex` or the name of its first `callee`, or
@@ -1514,7 +1590,7 @@ fn pair_rows<'p>(pairs: impl IntoIterator<Item = &'p (String, String)>) -> Vec<S
 /// exactly the pairs in one and not the other, and that nothing else differs.
 fn assert_pairs_reported(report: &Report, wit_a: &Pairs, wit_b: &Pairs, what: &str) {
     let text = report.to_text();
-    assert_eq!(totals(report), [0; 6], "{what}:\n{text}");
+    assert_eq!(totals(report), [0; 8], "{what}:\n{text}");
     let pairs = report
         .label_pairs
         .as_ref()
@@ -1732,8 +1808,8 @@ fn label_pairs_changed_labels() {
     }
 }
 
-/// A changed notification, a changed status and a deleted result that is not a path result are
-/// reported as the full comparison reports them, which counts the path results among the
+/// A changed notification, a changed status, a changed query and a deleted result that is not a
+/// path result are reported as the full comparison reports them, which counts the path results among the
 /// results, and no label pair differs.
 #[test]
 fn label_pairs_rest_as_full() {
@@ -1746,6 +1822,11 @@ fn label_pairs_rest_as_full() {
     for (edit, f) in STATUS_EDITS {
         let mut doc = base.doc.clone();
         f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
+        edits.push((format!("{}: {edit}", base.name), doc));
+    }
+    for (edit, f) in QUERY_EDITS {
+        let mut doc = base.doc.clone();
+        f(doc["runs"][0].as_object_mut().unwrap());
         edits.push((format!("{}: {edit}", base.name), doc));
     }
     let mut deleted = 0;

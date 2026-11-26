@@ -47,6 +47,7 @@ use crate::facts::{
     CallArgId, FlowEdge, FlowVariable, FlowVertex, FormalIndex, FunctionId, ImportId, InsnId,
     InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintState,
 };
+use crate::models::portcullis::QuerySpec;
 use crate::models::{EndpointStats, UnmatchedReason};
 use crate::project::{AnalysisProject, ArtifactLanguage};
 use crate::query_engine::{QueryEndpoint, QueryPath};
@@ -154,6 +155,7 @@ const NOTIF_SCOPE_EXCLUDED: &str = "CTADL0009.generator-scope-excluded";
 const NOTIF_BRIDGE_DIAGNOSIS: &str = "CTADL0010.bridge-model-diagnosis";
 const NOTIF_GENERATOR_MATCHED: &str = "CTADL0011.generator-matched";
 const NOTIF_MODEL_FILE_ERROR: &str = "CTADL0012.model-file-error";
+const NOTIF_QUERY_SIDE_SELECTS_NOTHING: &str = "CTADL0013.query-side-selects-nothing";
 const NOTIF_MATCH_SUMMARY: &str = "CTADL0100.endpoint-match-summary";
 const NOTIF_NO_PATHS: &str = "CTADL0102.no-paths-found";
 const NOTIF_PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
@@ -188,6 +190,17 @@ pub struct QueryDiagnostics {
     /// Set only when the project had no index and the run checked the model files against the
     /// imported programs instead. See [`ModelCheck`], and `cli::query` for when that happens.
     pub model_check: Option<ModelCheck>,
+    /// The query the run answered. `None` for a run that answers none, which only checks the
+    /// model files.
+    pub query: Option<RunQuery>,
+}
+
+/// The query a run answered, and whether each of its sides selected a matched endpoint.
+#[derive(Debug, Clone)]
+pub struct RunQuery {
+    pub spec: QuerySpec,
+    pub source_selects: bool,
+    pub sink_selects: bool,
 }
 
 /// What Stage 1 alone could say about the model files, when there was no index to run Stage 2
@@ -662,6 +675,32 @@ fn build_invocation(
                 serde_json::json!(diagnostics.sinks_declared),
             )]),
         )));
+    }
+
+    // CTADL0013: a side of the query that selects nothing makes the query vacuous, though
+    // every endpoint matched.
+    if let Some(query) = &diagnostics.query {
+        for (side, selects) in [
+            ("source", query.source_selects),
+            ("sink", query.sink_selects),
+        ] {
+            if !selects {
+                config_notifications.push(notification(
+                    NOTIF_QUERY_SIDE_SELECTS_NOTHING,
+                    "warning",
+                    vec![side.to_string(), query.spec.text.clone()],
+                    format!(
+                        "The {side} side of {} selects no matched {side} endpoint, so the \
+                         query reports no path.",
+                        query.spec.text
+                    ),
+                    BTreeMap::from([
+                        ("side".to_string(), serde_json::json!(side)),
+                        ("query".to_string(), serde_json::json!(query.spec.text)),
+                    ]),
+                ));
+            }
+        }
     }
 
     // --- Execution: what running the query did (§3.20.21). ---
@@ -1206,6 +1245,12 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
             "A model file could not be read, or a rule in it is malformed",
             "Model file '{0}': {1}",
         ),
+        notification_descriptor(
+            NOTIF_QUERY_SIDE_SELECTS_NOTHING,
+            "Query side selects nothing",
+            "A side of the run's query selects no matched endpoint",
+            "The {0} side of {1} selects no matched {0} endpoint, so the query reports no path.",
+        ),
         notification_descriptor_multi(
             NOTIF_MATCH_SUMMARY,
             "Endpoint match summary",
@@ -1397,6 +1442,7 @@ pub fn format_model_check_sarif(
         SarifData::default(),
         Vec::new(),
         &diagnostics.index_notifications,
+        None,
     );
     write_sarif(&sarif, output)?;
     Ok(execution_successful)
@@ -1486,6 +1532,10 @@ async fn async_format_sarif(
             sarif_data,
             parquet_dirs,
             &diagnostics.index_notifications,
+            diagnostics
+                .query
+                .as_ref()
+                .map(|q| (&q.spec, path_stats.reported)),
         ),
         execution_successful,
     ))
@@ -1548,7 +1598,8 @@ fn ctadl_tool() -> Tool {
 }
 
 /// Assembles the run, and the document around it, out of what a run produced. The tool declares
-/// `index_notifications`' descriptors beside its own.
+/// `index_notifications`' descriptors beside its own. `query` is the query the run answered, with
+/// its number of path results; the run's `query` property records it.
 ///
 /// Shared by the indexed path and the model-check one so that the two files differ only in what
 /// they *say* -- same tool, same key order, same shape.
@@ -1559,6 +1610,7 @@ fn sarif_document(
     sarif_data: SarifData,
     parquet_dirs: Vec<String>,
     index_notifications: &ctadl_import::notifications::Notifications,
+    query: Option<(&QuerySpec, usize)>,
 ) -> serde_json::Value {
     let mut tool = ctadl_tool();
     let declared = tool.driver.notifications.get_or_insert_with(Vec::new);
@@ -1614,6 +1666,22 @@ fn sarif_document(
     };
     if !original_uri_base_ids.is_empty() {
         run.original_uri_base_ids = Some(original_uri_base_ids);
+    }
+    if let Some((spec, results)) = query {
+        let mut recorded = serde_json::Map::new();
+        recorded.insert("text".to_string(), serde_json::json!(spec.text));
+        if let Some(name) = &spec.name {
+            recorded.insert("name".to_string(), serde_json::json!(name));
+        }
+        recorded.insert("results".to_string(), serde_json::json!(results));
+        run.properties = Some(
+            PropertyBag::builder()
+                .additional_properties(BTreeMap::from([(
+                    "query".to_string(),
+                    serde_json::Value::Object(recorded),
+                )]))
+                .build(),
+        );
     }
     ctadl_import::sarif::document(Some(properties), &run)
 }

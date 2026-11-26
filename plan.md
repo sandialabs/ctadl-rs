@@ -775,6 +775,20 @@ Depends on: 3, 10.
 
 **Gate.** The gate.
 
+**As built.** `QueryDiagnostics.query` is an `Option<RunQuery>`: the `QuerySpec` and a flag per
+side, `None` in a model-check run, which is what keeps both the `query` property and
+`CTADL0013` out of it. `cli::query` fills the flags with `Side::selects` over the matched
+endpoints, the test `resolve` applies, rather than calling `resolve`: a side selects something
+exactly when `resolve`'s list for it is non-empty, and this does not sort and clone the
+endpoints a second time. `CTADL0013` is a configuration notification, written whenever a side
+selects nothing, also when no endpoint of that direction matched at all (beside `CTADL0006` or
+`CTADL0007`). The base SARIF of `diff_query.rs` answers an unnamed query, so the name edit of
+`QUERY_EDITS` gives it a name; the edits are checked in `changed_query`, in all three modes,
+and `assert_pairs_reported` now also requires that no query differs. `the_check_is_reported_as_sarif`
+loads a query whose source side selects nothing, so its absence of `query` and of
+`CTADL0013` is not vacuous. `sink_labels.rs` gained a shared indexed project and a `query`
+helper so the new test runs its own query on the same index.
+
 ## Phase 12: tests of the contract (R33, D8)
 
 Depends on: 10.

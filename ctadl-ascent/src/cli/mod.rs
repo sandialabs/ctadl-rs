@@ -1127,6 +1127,17 @@ pub fn query(
             log::warn!("{reason}; see the SARIF invocation for details");
         }
 
+        let side_selects = |direction, side: &crate::models::portcullis::ast::Side| {
+            endpoints
+                .iter()
+                .any(|(ep,)| ep.direction == direction && side.selects(&ep.label.0))
+        };
+        diagnostics.query = Some(query_engine::formatter::RunQuery {
+            source_selects: side_selects(crate::facts::TaintDirection::Forward, &query.source),
+            sink_selects: side_selects(crate::facts::TaintDirection::Backward, &query.sink),
+            spec: query.clone(),
+        });
+
         // `actual_param` and `call` are also needed by `FormatFacts` below, so the
         // query facts take clones and the originals feed the formatter. `assign` and
         // `paths` are consumed only by the query engine, so they are moved.
