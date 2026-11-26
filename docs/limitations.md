@@ -10,8 +10,7 @@
   the lowered program, calling any such delegate may call any of the class's non-capturing
   lambdas, and taint passed to one reaches what another does with its argument, a false
   positive. The imprecision is the lowering's: the index carries a call target held in a global
-  between functions no call chain connects, as G2 requires. The nightly `Cil:delegates` case is an
-  XFAIL for it.
+  between functions no call chain connects, as G2 requires.
 - **The address of a C struct member is not nameable.** The C frontend has no struct layout,
   so `&s.f` has no address in the IR and falls back to a copy of `s.f`: a callee that writes
   through that pointer (`init(&s.f)`) does not taint `s.f` in the caller, a false negative.
@@ -76,7 +75,6 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 | `copied formals` | index | `Copied` formals: no field write-back through a parameter | loses | no (doc comment on the rule) |
 | `object hop` | query | Object hop at the empty path | adds | no |
 |  | query | Saturating sources read below the port; wildcard sinks match below the port | adds (model opt-in) | model text |
-|  | query | A path result carries the labels of every source on its first vertex, so a plain source lends its label to a result only a saturating source on the same vertex reaches ([query.md](query.md)) | adds (labels only) | no |
 | `mem2reg window` | passes | `mem2reg window:N` (and `exact`, a window of one slot): an escape reaching past the window | loses | no; `above` avoids it |
 | `mem2reg full` | passes | `mem2reg full` | loses | per function |
 | `copy_prop` | passes | `copy_prop` rewrites a store through a copy `t = v` onto `v`: a store at `t.#value` lands on `v.#value`, and stores through `t` and `v` merge as S9's do | adds | no |

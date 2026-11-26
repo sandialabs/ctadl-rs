@@ -41,9 +41,11 @@ ctadl index my-app
 ctadl query my-app --models first.ctadl --output results.sarif
 ```
 
-CTADL reports every flow from a value `getParameter` returns to the command `exec` runs. A flow
-from any source to any sink is reported, whatever their kinds. A kind names what the source or the
-sink is. `ctadl init-model` writes a starter file with a source, a sink and a propagation to edit.
+CTADL reports a flow from a value `getParameter` returns to the command `exec` runs, if there is
+one. With no `query` statement, a run reports one path from some source to some sink; a `query`
+statement asks for more, such as one path per sink, or selects sources and sinks by kind (see
+[Queries](#queries)). A kind names what the source or the sink is. `ctadl init-model` writes a
+starter file with a source, a sink and a propagation to edit.
 
 ### Which command reads what
 
@@ -54,6 +56,7 @@ commands, so a model given only to the wrong one does nothing:
 | heads | consumed by | why |
 | --- | --- | --- |
 | `source`, `sink` | `ctadl query` | they define the search, which runs over a finished index |
+| `query` | `ctadl query` | it says which paths of that search to report |
 | `propagation`, `bridge`, `access_paths`, `dispatch`, the mode heads | `ctadl index` | they become facts the index fixpoint consumes, and it is fixed by the time a query runs |
 
 Passing one file to both commands is normal, and each says what it is ignoring rather than
@@ -65,6 +68,93 @@ ctadl index my-app --models libc-propagations.ctadl
 ctadl query my-app --models sources-and-sinks.ctadl --output results.sarif
 ctadl go /path/to/app.apk --name my-app --models my-models.ctadl   # all three steps
 ```
+
+### Queries
+
+A run of `ctadl query` answers one query: which of the flows from the sources to the sinks it
+reports a path for. A model file states it with a `query` statement:
+
+```
+// One path from some source to some sink. Also what runs when no query is written.
+query(source -> sink);
+
+// One path for each source that reaches a sink.
+query(each source -> sink);
+
+// One path for each sink that is reached.
+query(source -> each sink);
+
+// One path for each connected pair.
+query(each source -> each sink);
+
+// Restricted by kind, and named.
+query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
+      name = "injection");
+```
+
+A query is a statement with no body, ended by `;` like a fact. Its argument is two sides joined
+by `->`, the source side on the left. Each side has a quantifier, `each` or `any`, and leaving it
+off means `any`. Each side names a relation, `source` on the left and `sink` on the right. Bare,
+a side is every source or every sink the run matched, from any model file and from the import (a
+Flowy program declares its own). A side may select by `kind`, with the attribute operators of a
+body atom: `=`, `!=` and `in { … }` over strings, several constraints all holding. `kind` is the
+only attribute a side takes. `name` is an optional attribute of the query, a string.
+
+Write `S` and `T` for the sources and sinks the two sides select:
+
+| query | reports | nothing reported means |
+| --- | --- | --- |
+| `any S -> any T` | one path, if any source in `S` reaches any sink in `T` | no source in `S` reaches a sink in `T` |
+| `each S -> any T` | for each source in `S` that reaches a sink in `T`, one path from it | that source reaches no sink in `T` |
+| `any S -> each T` | for each sink in `T` that a source in `S` reaches, one path to it | no source in `S` reaches that sink |
+| `each S -> each T` | for each source in `S` and sink in `T` with a flow, one path between them | that pair has no flow |
+
+One source is a vertex together with whether the source on it is saturating: a saturating and a
+plain source on one vertex are two sources, since they can reach different sinks. A source
+declared on a function is one source per call site. One sink is a vertex. Every reported path is
+a real path of the index from a source in `S` to a sink in `T`; which path is reported is not
+promised, and the output is the same every time. [query.md](query.md) states this contract.
+
+- **The default is one path.** When no loaded model file holds a `query`, `query(source ->
+  sink);` runs. A written query replaces it. The built-in defaults hold no query.
+- **One query per run.** A second `query` among the files one `ctadl query` loads, in the same
+  file or another, is a load-time error that names both, even when the two say the same.
+- **The cover.** For a path from every source that reaches a sink and a path to every sink that
+  is reached, run twice: once with `query(each source -> sink);` and once with
+  `query(source -> each sink);`.
+- **Cost.** An `each source` form runs one search per source, so its time grows with the number
+  of sources, and a source on a function counts once per call site. `each source -> each sink`
+  reports up to one path per pair. No form has a limit.
+- **Keep the query in a file of its own.** `ctadl index` records a digest of the model files that
+  declare a source or a sink, hashed whole, and `ctadl query` warns that the index should be
+  rebuilt when its own such files differ: the index's dispatch models were checked against those
+  endpoints. A query edited in a file that also declares a source or a sink raises that warning,
+  though the index does not depend on the query. A file that holds only a query is never hashed,
+  so one set of sources and sinks can be asked several questions:
+
+  ```bash
+  echo 'query(source -> each sink);' > per-sink.ctadl
+  ctadl query my-app --models sources-and-sinks.ctadl --models per-sink.ctadl --output per-sink.sarif
+  ```
+
+- **Phase.** `ctadl query` and the query step of `ctadl go` read `query` statements. `ctadl index`
+  ignores them, as it ignores a rule with only `source` and `sink` heads, and counts them in its
+  message (see [Phases](#phases)).
+- **Errors.** A `query` with a body (`:-`), with an anchor (`F::query(…)`), sharing a statement
+  with another head, with a side that names another relation, with a side attribute other than
+  `kind` or an operator other than `=`, `!=` and `in`, with a variable or `_`, or with an
+  attribute other than `name` is a load-time error. The model check reports them, and a second
+  query, as `CTADL0012`.
+- **Not in JSON.** The JSON model format cannot state a query. A query in a `.ctadl` file applies
+  to the endpoints of JSON files loaded beside it.
+
+`query`, `each`, `any` and `name` are not reserved: elsewhere in a file they mean what they
+meant before, such as a function named `query` or a `name = …` attribute.
+
+The SARIF says which query the run answered, in `runs[0].properties.query`: `text`, the query in
+one canonical spelling (`any` left out, set members sorted, no name), `name` when the query has
+one, and `results`, the number of path results. A result does not name the query, and every path
+result is a `C0001.tainted-path` result. A model check (below) answers no query and records none.
 
 ### The built-in defaults
 
@@ -108,7 +198,8 @@ The output is ordinary SARIF, and its notifications say what the rules selected:
 | `CTADL0004` | A rule declared a source, sink or propagation and matched nothing, and why: its body matched no function, or its `local` atom matched no local of the functions it did. |
 | `CTADL0010` | A bridge rule paired no functions in the programs checked. |
 | `CTADL0011` | What each live rule matched: the count, and a few of the names. |
-| `CTADL0012` | A model file that could not be read, or a malformed rule. The rest of the file is still checked. |
+| `CTADL0012` | A model file that could not be read, a malformed rule or `query`, or a second `query`. The rest of the file is still checked. |
+| `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. Only a run on an index writes it: a model check answers no query. |
 | `CTADL0100` | The totals. |
 
 Rules are numbered from 0 in file order. The run exits non-zero, because the query asked for
@@ -136,6 +227,9 @@ query`. What a model check cannot tell you:
 ```
 access_paths(".next.next.next");
 ```
+
+A `query` statement has the same shape as a fact, but is not a rule: it derives nothing, and is
+not numbered among the rules. See [Queries](#queries).
 
 Comments are `//` to end of line, or `/* … */`.
 
@@ -388,9 +482,10 @@ The point of a model file is to derive these.
 | `mem2reg_full(F)`, `mem2reg_window(F)` | a function | `priority` (default `0`) |
 | `frame_store(F)`, `frame_update(F)` | a function | `priority` (default `0`) |
 
-- **`kind`** is the taint label. It names what the source or the sink is; it does not choose
-  which flows are reported. A flow from any source to any sink is reported, and the result
-  carries the source's kind in `taintLabels` and the sink's in `sinkLabels`. By convention a
+- **`kind`** is the taint label. It names what the source or the sink is. It changes which
+  paths are reported only through a query that selects by it (see [Queries](#queries)). A path
+  result carries the kinds of its source in `taintLabels` and those of its sink in `sinkLabels`.
+  By convention a
   source's kind names what an adversary controls (`UserInput`), a sink's kind names the effect of
   reaching the sink (`CommandInjection`), and a model should not use one kind for both. Nothing
   checks this. `kind` defaults to `"taint"` for both directions, so the smallest useful pair of
@@ -692,14 +787,16 @@ dropped with it, which is what keeps a multi-artifact index streaming rather tha
 ### Phases
 
 The engine is phased. `ctadl index` keeps the `propagation` / `bridge` / `access_paths` /
-`dispatch` / mode heads; `ctadl query` keeps the `source` / `sink` ones. Each says how many rules contributed nothing to
-it, and a rule contributing at least one head to the running phase is never counted:
+`dispatch` / mode heads; `ctadl query` keeps the `source` / `sink` ones and the `query`
+statement. Each says how many rules contributed nothing to it, and a rule contributing at least
+one head to the running phase is never counted:
 
 ```
 source(F::return), propagation(F::return <- F::arg(0)) :- fun(F, name = "openConnection");
 ```
 
-is live in both phases and warned about in neither.
+is live in both phases and warned about in neither. `ctadl index` also counts the `query`
+statements it ignores, in the same message.
 
 `ctadl index` does match the `source` / `sink` heads too, without reporting on them: a matched
 endpoint in a call signature's targets refuses that signature's `dispatch` model, so a file with
@@ -842,9 +939,10 @@ looks exactly like a clean program.
   in one rule.
 - **Get the ports right for the language.** Java taints through `return` and `arg(N)`; C through
   `.deref` out-parameters.
-- **Kinds are your vocabulary.** A flow from any source to any sink is reported; a `kind` names
-  what the source or the sink is. Keep source kinds and sink kinds apart, and consistent across
-  files.
+- **Kinds are your vocabulary.** A `kind` names what the source or the sink is, and a query
+  can select by it. Keep source kinds and sink kinds apart, and consistent across files.
+- **Ask for what you want reported.** The default is one path. Write `query(source -> each
+  sink);` for a path to every reached sink, and keep the query in a file of its own.
 - **Do not name lua functions by `%anonN`.** A function with no name of its own is numbered by a
   counter that runs across the whole import, so adding a file renumbers the rest. Pin it by its
   module and a `uses_field` or `arity` test, or give it a name in the source.

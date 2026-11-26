@@ -1030,8 +1030,10 @@ Run it:
 ctadl query my-app --models source-sink-example.json --output results.sarif
 ```
 
-CTADL reports every flow where data returned by `source()` reaches
-`Argument(0)` of `sink()`.
+CTADL reports a path where data returned by `source()` reaches `Argument(0)`
+of `sink()`, if there is one. A run reports one path unless a `query` statement,
+which only a Portcullis file can state, asks for more
+([portcullis.md](portcullis.md#queries)).
 
 ---
 
@@ -1045,9 +1047,9 @@ CTADL reports every flow where data returned by `source()` reaches
 - **Get the ports right for the language.** Java methods usually taint through
   `Return` / `Argument(n)`; C functions frequently work through `.deref`
   out-parameters.
-- **Kinds are your own vocabulary.** A flow from any source to any sink is
-  reported, whatever their kinds; a `kind` names what the source or the sink is.
-  Keep source kinds and sink kinds apart, and consistent across your models.
+- **Kinds are your own vocabulary.** A `kind` names what the source or the sink
+  is, and a Portcullis `query` can select by it. Keep source kinds and sink kinds
+  apart, and consistent across your models.
 - **Reach for `saturating` when callers index into the source.** If taint should
   cover *every* element/offset/field of a value — `argv`, an array of untrusted
   strings, a struct that's wholly attacker-controlled — mark the source

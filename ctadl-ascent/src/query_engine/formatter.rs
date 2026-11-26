@@ -677,8 +677,9 @@ fn build_invocation(
         )));
     }
 
-    // CTADL0013: a side of the query that selects nothing makes the query vacuous, though
-    // every endpoint matched.
+    // CTADL0013: a side of the query that selects no matched endpoint makes the query
+    // vacuous, whether some endpoint of that side matched and none has a selected kind, or
+    // none matched at all.
     if let Some(query) = &diagnostics.query {
         for (side, selects) in [
             ("source", query.source_selects),

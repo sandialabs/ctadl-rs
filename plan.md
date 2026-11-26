@@ -896,6 +896,24 @@ Depends on: 13.
 **Gate.** The gate. `grep -rnE '\b(R|D|P)[0-9]+\b' docs ctadl-ascent/src ctadl-query-diff/src`
 shows no citation of this spec or plan.
 
+**As built.** `docs/portcullis.md` documents `query` in a subsection, *Queries*, of "Using model
+files", not a numbered section, so the anchors of §7 to §12 stay; its CTADL0013 row joins the
+notification table of the model check and says only a run on an index writes it. In
+`docs/query.md` the label-pair equivalence is stated for one `any -> any` run over a pair `(a,b)`
+as agreement on `(a,b)`: the other pairs a correct output witnesses come from second kinds on its
+chosen path's source and sink, so two correct outputs agree on every pair only when no source and
+no sink carries a second kind. The `diff-query` example of `docs/debugging.md` was rerun on
+`xfer.c` under `query(source -> each sink);`, so it shows two paths in B as before.
+`docs/limitations.md` loses the row of a label lent by a plain source and the `Cil:delegates` XFAIL
+sentence; the delegate limitation itself stays. Besides the template, the one code comment changed
+is the one above CTADL0013 in `formatter.rs`, which now also covers a side with no matched
+endpoint at all. The comment at `ctadl-ascent/src/codegen/flowy.rs:137`, true but matched by the
+`any source to any sink` acceptance grep, is reworded to "paths between the sources and sinks it
+selects". Left as they are: the comment of `nightly/tests/cil/delegates-query.json5` that still calls the case an XFAIL;
+`sarif-canon/src/types.rs:68`, `:86`, which name the debug profile; and the clap test
+`query_and_go_refuse_sarif_profile` in `ctadl-ascent/src/main.rs`, which the
+`SarifProfile\|sarif-profile\|CTADL0101` grep finds.
+
 ## Files that change
 
 | File | Change | Phase |
@@ -954,6 +972,9 @@ written before this work may hold.
   earlier search that ran to its end and found no target, which a later search does not
   enter. The answer and the chosen path are unchanged and the set is bounded by `V`. It
   changes D4's "searches do not share state". Decided after phase 10's measurements.
+- Measuring the cost of native steps on large APKs whose native libraries are imported. No
+  measurement so far covers it: the JNI regression cases are small, and of the TaintBench apps
+  only `remote_control_smack` imports native libraries (three, for one ABI).
 - A `diff-query` mode that compares what each form fixes (`intent.md:119`).
 - Automated tree-sitter corpus tests, and bringing the tree-sitter grammar back in line with
   the PEG grammar where they already differ (`frame_store`, `frame_update`, `self`).

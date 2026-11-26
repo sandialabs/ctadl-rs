@@ -133,8 +133,8 @@ fn check_query() -> QuerySpec {
 ///
 /// In the flowy test language `sink(x, L)` asserts that source kind `L` reaches `x`, so a
 /// declared source and sink pair shares a kind, and a path counts only when the other end has an
-/// endpoint of the declared one's kind. That rule is the test language's: a query reports a path
-/// from any source to any sink it selects, whatever their kinds. The taint graph is
+/// endpoint of the declared one's kind. That rule is the test language's: a query reports paths
+/// between the sources and sinks it selects, whatever their kinds. The taint graph is
 /// kind-agnostic, so a path from a `Hit` source can end on a vertex that is *also* an `Extra`
 /// sink; such a path is not the flow a declared pair names, and leaving it out is what lets an
 /// `errsink` on a variable that rightly sinks *another* kind still read as absent.

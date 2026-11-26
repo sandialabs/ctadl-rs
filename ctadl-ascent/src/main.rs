@@ -988,7 +988,7 @@ const MODEL_TEMPLATE: &str = r#"// A Portcullis model file. The language referen
 
 // A source: the return value of every method named `readData` is untrusted. `kind` is a label
 // you choose. A source's kind names what an adversary controls, a sink's kind the effect of
-// reaching the sink. A flow from any source to any sink is reported, whatever their kinds.
+// reaching the sink. A query can select sources and sinks by kind.
 source(F::return, kind = "input_data") :-
   fun(F, name = N), regex_match(N, "readData");
 
@@ -1003,6 +1003,15 @@ sink(F::arg(1), kind = "sql_injection") :-
 // for code CTADL cannot see, and takes effect at `ctadl index`.
 propagation(F::return <- F::arg(0)) :-
   fun(F, name = "canonicalize_url");
+
+// A query says which paths `ctadl query` reports. With none, it reports one path from some
+// source to some sink, as if this were written:
+//   query(source -> sink);
+// For one path to each sink that a source reaches instead:
+//   query(source -> each sink);
+// A run answers one query. Keep it in a file of its own, passed beside this one to
+// `ctadl query --models`: `ctadl query` asks to re-index when a file that declares sources or
+// sinks differs from the one `ctadl index` saw, even when only a query in it changed.
 "#;
 
 /// Runs `ctadl diff-index` and returns its exit code, as [`Command::DiffIndex`] documents it.
@@ -1501,6 +1510,21 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(file.program.rules.len(), 3);
+        assert!(file.program.queries.is_empty());
+
+        // Each commented query parses, uncommented.
+        let queries: Vec<&str> = MODEL_TEMPLATE
+            .lines()
+            .filter_map(|l| l.strip_prefix("//   query("))
+            .collect();
+        assert_eq!(queries.len(), 2);
+        for q in queries {
+            let text = format!("query({q}");
+            let program = ctadl_ascent::models::portcullis::parse::parse_program(&text)
+                .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(program.queries.len(), 1, "{text}");
+            assert!(program.rules.is_empty(), "{text}");
+        }
     }
 
     #[test]
