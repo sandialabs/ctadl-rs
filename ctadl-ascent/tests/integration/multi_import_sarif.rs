@@ -17,7 +17,6 @@
 use crate::common::store_dir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -76,8 +75,8 @@ const QUERY_MODEL: &str = r#"{"model_generators":[
  "model":{"sinks":[{"port":"Argument(0)","kind":"UserInput"}]}}
 ]}"#;
 
-/// Import both programs, index them as one project, and write the SARIF for `profile`.
-fn query_two_import_project(case: &str, profile: SarifProfile) -> Value {
+/// Import both programs, index them as one project, and write the SARIF.
+fn query_two_import_project(case: &str) -> Value {
     let dir = store_dir();
     let imports: Vec<String> = [("a", PROGRAM_A), ("b", PROGRAM_B)]
         .into_iter()
@@ -97,8 +96,8 @@ fn query_two_import_project(case: &str, profile: SarifProfile) -> Value {
 
     let query_models = dir.join(format!("{case}-query.json"));
     std::fs::write(&query_models, QUERY_MODEL).expect("writing query model");
-    let sarif: PathBuf = dir.join(format!("{case}-{profile:?}.sarif"));
-    crate::common::query(&project, &[query_models], &sarif, profile, None).expect("querying");
+    let sarif: PathBuf = dir.join(format!("{case}.sarif"));
+    crate::common::query(&project, &[query_models], &sarif, None).expect("querying");
 
     let text = std::fs::read_to_string(&sarif).expect("reading sarif");
     serde_json::from_str(&text).expect("parsing sarif")
@@ -147,7 +146,7 @@ fn code_flow_steps(result: &Value) -> Vec<String> {
 /// two real flows a second time with its lines read out of the other file.
 #[test]
 fn each_flow_is_reported_once_in_its_own_artifact() {
-    let sarif = query_two_import_project("multi_import_human", SarifProfile::Human);
+    let sarif = query_two_import_project("multi_import_human");
     let paths: Vec<&Value> = results(&sarif)
         .into_iter()
         .filter(|r| r["ruleId"] == "C0001.tainted-path" && r["kind"] == "fail")
@@ -186,46 +185,5 @@ fn each_flow_is_reported_once_in_its_own_artifact() {
                  flow (allowed {allowed:?})"
             );
         }
-    }
-}
-
-/// No instruction is rendered twice.
-///
-/// The debug profile carries each tainted instruction's `funcId`/`insnId`, which identify it
-/// project-wide, and the `import` its location was resolved in. One result per instruction, in
-/// the import that instruction belongs to, is what rendering per import would break.
-#[test]
-fn each_tainted_instruction_is_rendered_once() {
-    let sarif = query_two_import_project("multi_import_debug", SarifProfile::Debug);
-    let instructions: Vec<&Value> = results(&sarif)
-        .into_iter()
-        .filter(|r| r["ruleId"] == "C0002.tainted-instruction")
-        .collect();
-    assert!(
-        !instructions.is_empty(),
-        "the debug profile reports tainted instructions"
-    );
-
-    let mut seen: BTreeSet<(i64, i64)> = BTreeSet::new();
-    for result in &instructions {
-        let properties = &result["properties"];
-        let site = (
-            properties["funcId"].as_i64().expect("funcId"),
-            properties["insnId"].as_i64().expect("insnId"),
-        );
-        assert!(
-            seen.insert(site),
-            "instruction {site:?} is reported more than once, at {}",
-            located(&result["locations"][0])
-        );
-
-        // The location must come from the import the span was numbered in, not another one.
-        let import = properties["import"].as_str().expect("import");
-        let where_reported = located(&result["locations"][0]);
-        assert!(
-            where_reported.starts_with(import),
-            "instruction {site:?} was resolved in import {import} but located at \
-             {where_reported}"
-        );
     }
 }

@@ -19,7 +19,6 @@
 use crate::common::store_dir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -110,14 +109,7 @@ fn index_and_query(
 ) -> Vec<Value> {
     cli::index(project, &[], models, false, cli::IndexOptions::default()).expect("indexing");
     let sarif: PathBuf = store_dir().join(format!("{}.sarif", project.name));
-    crate::common::query(
-        project,
-        &[query_models.to_path_buf()],
-        &sarif,
-        SarifProfile::Human,
-        None,
-    )
-    .expect("querying");
+    crate::common::query(project, &[query_models.to_path_buf()], &sarif, None).expect("querying");
     let text = std::fs::read_to_string(&sarif).expect("reading sarif");
     let sarif: Value = serde_json::from_str(&text).expect("parsing sarif");
     sarif["runs"]

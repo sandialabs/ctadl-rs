@@ -108,7 +108,6 @@ fn c_fixture(name: &str) -> PathBuf {
 fn test_cli_query_c_sources_and_sinks() {
     use ctadl_ascent::cli;
     use ctadl_ascent::codegen::CallResolutionStrategy;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     run_store_test(|| {
         let import =
@@ -134,13 +133,13 @@ fn test_cli_query_c_sources_and_sinks() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &models, &sarif, SarifProfile::default(), None).unwrap();
+        crate::common::query(&project, &models, &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
         let results = doc["runs"][0]["results"].as_array().unwrap();
 
-        // Every profile also emits informational `taint-source`/`taint-sink` results
+        // The SARIF also holds informational `taint-source`/`taint-sink` results
         // describing which endpoints matched, and `tainted-path` itself reports a non-`fail`
         // result when the query ran but found nothing. Those are context, not findings, so
         // the flow assertions look only at the `fail` `tainted-path` results.
@@ -223,7 +222,6 @@ fn test_cli_query_c_sources_and_sinks() {
 fn test_cli_query_each_path_result_carries_only_its_flow() {
     use ctadl_ascent::cli;
     use ctadl_ascent::codegen::CallResolutionStrategy;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     run_store_test(|| {
         let tnt: PathBuf = [
@@ -258,7 +256,7 @@ fn test_cli_query_each_path_result_carries_only_its_flow() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &[], &sarif, SarifProfile::default(), None).unwrap();
+        crate::common::query(&project, &[], &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -763,7 +761,6 @@ fn run_android_icc_link_case(name: &str, manifest: &str, app_source: &str, expec
 
 fn run_android_icc_flow_case(name: &str, manifest: &str, app_source: &str, sink_parent: &str) {
     use ctadl_ascent::facts::schema;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     let (project, dir) = import_index_android_icc_case(
         name,
@@ -808,7 +805,7 @@ fn run_android_icc_flow_case(name: &str, manifest: &str, app_source: &str, sink_
     );
 
     let sarif = dir.path().join("out.sarif");
-    crate::common::query(&project, &[model], &sarif, SarifProfile::default(), None).unwrap();
+    crate::common::query(&project, &[model], &sarif, None).unwrap();
 
     let text = std::fs::read_to_string(&sarif).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1029,7 +1026,6 @@ const ANDROID_SERVICE_CONNECTION: &str =
 fn test_cli_query_c_no_callsite_smear() {
     use ctadl_ascent::cli;
     use ctadl_ascent::codegen::CallResolutionStrategy;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     run_store_test(|| {
         let import = ArtifactImport::try_create(
@@ -1061,7 +1057,7 @@ fn test_cli_query_c_no_callsite_smear() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &models, &sarif, SarifProfile::default(), None).unwrap();
+        crate::common::query(&project, &models, &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1094,7 +1090,6 @@ fn test_cli_query_c_no_callsite_smear() {
 /// Imports, indexes (`<stem>.json` + `index_models`) and queries `<stem>.c`; returns the sinks reached.
 fn c_sinks_reached(stem: &str, index_models: &[PathBuf]) -> std::collections::BTreeSet<String> {
     use ctadl_ascent::codegen::CallResolutionStrategy;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     let import_name = format!("test_{stem}_c");
     let import = ArtifactImport::try_create(
@@ -1126,7 +1121,7 @@ fn c_sinks_reached(stem: &str, index_models: &[PathBuf]) -> std::collections::BT
 
     let out_dir = tempdir().unwrap();
     let sarif = out_dir.path().join("out.sarif");
-    crate::common::query(&project, &models, &sarif, SarifProfile::default(), None).unwrap();
+    crate::common::query(&project, &models, &sarif, None).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
     doc["runs"][0]["results"]
@@ -1538,21 +1533,12 @@ fn unreadable_table() {
 
 /// The SARIF `ctadl query` writes for `xfer.c`, once, for the `diff-query` tests.
 fn diff_query_file() -> &'static PathBuf {
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
-
     static SARIF: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     SARIF.get_or_init(|| {
         crate::common::store_dir();
         let project = index_xfer_project("diff_query_xfer", "diff_query_xfer_proj");
         let sarif = project.dir().join("diff_query.sarif");
-        crate::common::query(
-            &project,
-            &[c_fixture("xfer.json")],
-            &sarif,
-            SarifProfile::default(),
-            None,
-        )
-        .unwrap();
+        crate::common::query(&project, &[c_fixture("xfer.json")], &sarif, None).unwrap();
         sarif
     })
 }
@@ -2146,7 +2132,6 @@ fn inspect_project_lists_the_tables_of_a_readable_index() {
 fn test_cli_query_c_pointer_field_without_models() {
     use ctadl_ascent::cli;
     use ctadl_ascent::codegen::CallResolutionStrategy;
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
 
     run_store_test(|| {
         let import = ArtifactImport::try_create(
@@ -2180,7 +2165,7 @@ fn test_cli_query_c_pointer_field_without_models() {
 
         let out_dir = tempdir().unwrap();
         let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &models, &sarif, SarifProfile::default(), None).unwrap();
+        crate::common::query(&project, &models, &sarif, None).unwrap();
 
         let text = std::fs::read_to_string(&sarif).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&text).unwrap();

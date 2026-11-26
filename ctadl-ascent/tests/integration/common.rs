@@ -122,10 +122,9 @@ pub fn query(
     project: &ctadl_ascent::project::AnalysisProject,
     models: &[PathBuf],
     output: &Path,
-    profile: ctadl_ascent::query_engine::formatter::SarifProfile,
     dump_taint_graph: Option<&Path>,
 ) -> Result<ctadl_ascent::cli::QueryStatus, ctadl_ascent::error::Error> {
-    let status = ctadl_ascent::cli::query(project, models, output, profile, dump_taint_graph);
+    let status = ctadl_ascent::cli::query(project, models, output, dump_taint_graph);
     if output.is_file() {
         let text = std::fs::read_to_string(output).expect("reading the SARIF query wrote");
         let doc: serde_json::Value =

@@ -191,18 +191,18 @@ pub fn query_check(
     query_check_endpoints(query_result, endpoint_requires, sites, call)
 }
 
-/// Checks the human SARIF profile: every declared source/sink pair must agree
+/// Checks the SARIF paths: every declared source/sink pair must agree
 /// with the formatter's path output.
 ///
 /// A flow that is required to be present (`FlowSpec::FlowPresent`, i.e.
 /// `source`/`sink`) must surface as a source -> sink path: every such sink must
-/// be the terminus of at least one human-profile path, and every such source
+/// be the terminus of at least one SARIF path, and every such source
 /// must begin one. A flow that is forbidden (`FlowSpec::FlowAbsent`, i.e.
 /// `errsource`/`errsink`) must *not* appear in any path. This runs the very
-/// path-finding that `format_sarif` uses to build the human-profile
+/// path-finding that `format_sarif` uses to build the
 /// `tainted-path` results (`find_endpoint_paths`), so the formatter is exercised
 /// directly.
-fn check_human_profile_paths(
+fn check_sarif_paths(
     format_facts: &crate::query_engine::formatter::FormatFacts,
     taint_results: &crate::query_engine::formatter::TaintAnalysisResults,
     endpoint_requires: &EndpointRequires,
@@ -242,7 +242,7 @@ fn check_human_profile_paths(
             }
             // Resolve the declaration to the same call-site-anchored endpoints the
             // query seeded: a declaration on a callee's formal fans out to one
-            // endpoint per call site. Count how many distinct human-profile paths
+            // endpoint per call site. Count how many distinct SARIF paths
             // touch *any* of them -- that is what a declared `path_count` (the
             // trailing integer on `source`/`sink`) asserts. Two flows that differ
             // only in their call site land on distinct call-arg endpoints, not on
@@ -271,7 +271,7 @@ fn check_human_profile_paths(
                         } else {
                             fail_count += 1;
                             log::warn!(
-                                "Human profile: expected {expected} path(s) for {kind} endpoint \
+                                "SARIF paths: expected {expected} path(s) for {kind} endpoint \
                                  but found {path_hits}: {endpoint}"
                             );
                         }
@@ -280,7 +280,7 @@ fn check_human_profile_paths(
                     } else {
                         fail_count += 1;
                         log::warn!(
-                            "Human profile: no path found for required {kind} endpoint: {endpoint}"
+                            "SARIF paths: no path found for required {kind} endpoint: {endpoint}"
                         );
                     }
                 }
@@ -288,7 +288,7 @@ fn check_human_profile_paths(
                     if on_path {
                         fail_count += 1;
                         log::warn!(
-                            "Human profile: forbidden {kind} endpoint appears on a path: {endpoint}"
+                            "SARIF paths: forbidden {kind} endpoint appears on a path: {endpoint}"
                         );
                     } else {
                         pass_count += 1;
@@ -413,7 +413,7 @@ pub fn check_with_config<P: AsRef<Path>>(
     fail_count += ifail;
 
     // Build the format facts now, cloning the index-derived facts before the
-    // query consumes them. These feed the human-profile path check below, which
+    // query consumes them. These feed the SARIF path check below, which
     // runs the same formatter path-finding `format_sarif` uses.
     let mut format_facts_builder = formatter::FormatFactsBuilder::default();
     format_facts_builder
@@ -435,7 +435,7 @@ pub fn check_with_config<P: AsRef<Path>>(
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 
-    // The human-profile path check needs the declared endpoints; clone them
+    // The SARIF path check needs the declared endpoints; clone them
     // before `query_check_endpoints` consumes the requirements.
     let endpoint_requires = program.requirements.endpoint_requires.clone();
     let (ipass, ifail) = query_check_endpoints(
@@ -447,16 +447,15 @@ pub fn check_with_config<P: AsRef<Path>>(
     pass_count += ipass;
     fail_count += ifail;
 
-    // Human-profile formatter check: every declared source/sink pair that is
-    // required to flow must surface as a source -> sink path in the human SARIF
-    // profile.
+    // Formatter check: every declared source/sink pair that is required to
+    // flow must surface as a source -> sink path in the SARIF.
     let taint_results = formatter::TaintAnalysisResults::from_query_result(&query_result);
     let format_facts = format_facts_builder
         .taint(query_result.taint.clone())
         .taint_edge(query_result.taint_edge.clone())
         .build()
         .expect("building format facts");
-    let (hpass, hfail) = check_human_profile_paths(
+    let (hpass, hfail) = check_sarif_paths(
         &format_facts,
         &taint_results,
         &endpoint_requires,

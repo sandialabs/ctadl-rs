@@ -956,8 +956,7 @@ pub struct QueryStatus {
 /// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
-/// not persisted. The `profile` selects what the SARIF reports: path profiles enumerate
-/// source -> sink paths, closure profiles list every tainted instruction (see
+/// not persisted. The SARIF reports the source -> sink paths and the matched endpoints (see
 /// [`query_engine::formatter`]).
 ///
 /// # Without an index
@@ -972,7 +971,6 @@ pub fn query(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
     output: &Path,
-    profile: query_engine::formatter::SarifProfile,
     dump_taint_graph: Option<&Path>,
 ) -> Result<QueryStatus, Error> {
     let start_time_utc = query_engine::formatter::utc_timestamp();
@@ -983,7 +981,7 @@ pub fn query(
                 project: project.name.clone(),
             }));
         }
-        return query_model_check(project, models, output, profile, start_time_utc);
+        return query_model_check(project, models, output, start_time_utc);
     }
     // Before touching a table: the parquet decoders panic on an encoding they cannot read, and
     // this is what turns that into an actionable "re-run `ctadl index`".
@@ -1169,7 +1167,6 @@ pub fn query(
         &facts,
         &taint_results,
         output,
-        profile,
         &diagnostics,
     )
     .err_context(|| "formatting sarif")?;
@@ -1198,7 +1195,6 @@ fn query_model_check(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
     output: &Path,
-    profile: query_engine::formatter::SarifProfile,
     start_time_utc: String,
 ) -> Result<QueryStatus, Error> {
     log::warn!(
@@ -1227,7 +1223,7 @@ fn query_model_check(
     diagnostics.start_time_utc = start_time_utc;
 
     let execution_successful =
-        query_engine::formatter::format_model_check_sarif(project, output, profile, &diagnostics)
+        query_engine::formatter::format_model_check_sarif(project, output, &diagnostics)
             .err_context(|| "formatting sarif")?;
     if output.to_str() != Some("-") {
         log::info!("wrote {}", output.display());

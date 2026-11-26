@@ -12,7 +12,7 @@ use ctadl_ascent::facts::TaintDirection;
 use ctadl_ascent::models::ImportScope;
 use ctadl_ascent::models::test_vmt;
 use ctadl_ascent::project::{AnalysisProject, SubImports};
-use ctadl_ascent::query_engine::formatter::{SarifProfile, format_model_check_sarif};
+use ctadl_ascent::query_engine::formatter::format_model_check_sarif;
 use ctadl_ir::cir::ProgramInfo;
 use tempfile::NamedTempFile;
 
@@ -334,9 +334,7 @@ fn the_check_is_reported_as_sarif() {
     let project_name = "test_project";
     let project = AnalysisProject::ephemeral(project_name, &[] as &[&str], SubImports::All);
 
-    let successful =
-        format_model_check_sarif(&project, out.path(), SarifProfile::Machine, &diagnostics)
-            .unwrap();
+    let successful = format_model_check_sarif(&project, out.path(), &diagnostics).unwrap();
     assert!(
         !successful,
         "a run that could not answer the query is not a success"

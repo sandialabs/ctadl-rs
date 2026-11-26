@@ -7,7 +7,7 @@
 //! notification's level or property, an invocation's `executionSuccessful` or `exitCode`) is
 //! reported as exactly what it changed, and nothing else.
 //!
-//! The fixture is `ties.c` indexed with `ties.json` and queried in every profile. Its interior
+//! The fixture is `ties.c` indexed with `ties.json` and queried. Its interior
 //! steps are all summarized, so the tests of step properties also run on a Flowy fixture whose
 //! interior steps have a `callee`. The step properties are the ones `ctadl query` wrote. Each
 //! test edits that SARIF as JSON, or
@@ -25,7 +25,6 @@ use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use ctadl_query_diff::{
     ENDPOINTS_RULE, ErrorKind, LabelPairs, Mode, Options, Report, Samples, diff_query,
 };
@@ -33,13 +32,6 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use crate::common::{self, store_dir};
-
-const PROFILES: [(SarifProfile, &str); 4] = [
-    (SarifProfile::Human, "human"),
-    (SarifProfile::Agent, "agent"),
-    (SarifProfile::Machine, "machine"),
-    (SarifProfile::Debug, "debug"),
-];
 
 const IMPORT: &str = "diff_query_ties";
 
@@ -49,19 +41,14 @@ fn fixture(name: &str) -> PathBuf {
         .collect()
 }
 
-/// Queries `project` with `models` in every profile, writing `<profile>.sarif` into a new
-/// directory `out` in the store.
-fn query_all(project: &AnalysisProject, models: &[PathBuf], out: &str) -> PathBuf {
-    let dir = store_dir().join(out);
-    std::fs::create_dir_all(&dir).unwrap();
-    for (profile, name) in PROFILES {
-        let sarif = dir.join(format!("{name}.sarif"));
-        common::query(project, models, &sarif, profile, None).unwrap();
-    }
-    dir
+/// Queries `project` with `models`, writing `<out>.sarif` in the store, and returns its path.
+fn query_one(project: &AnalysisProject, models: &[PathBuf], out: &str) -> PathBuf {
+    let sarif = store_dir().join(format!("{out}.sarif"));
+    common::query(project, models, &sarif, None).unwrap();
+    sarif
 }
 
-/// The directory of `ties.c`'s SARIF in every profile.
+/// `ties.c`'s SARIF.
 fn ties() -> &'static Path {
     static TIES: OnceLock<PathBuf> = OnceLock::new();
     TIES.get_or_init(|| {
@@ -74,20 +61,20 @@ fn ties() -> &'static Path {
                 .unwrap();
         let models = [fixture("ties.json")];
         cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_all(&project, &models, "diff_query_ties")
+        query_one(&project, &models, "diff_query_ties")
     })
 }
 
-/// The SARIF of `ties.c` in `profile`.
-fn sarif(profile: &str) -> PathBuf {
-    ties().join(format!("{profile}.sarif"))
+/// `ties.c`'s SARIF.
+fn sarif() -> PathBuf {
+    ties().to_path_buf()
 }
 
 /// A program with no sources or sinks, imported before `ties.c` in [`renumbered`].
 const PAD_C: &str =
     "int pad_one(int v) { return v + 1; }\nint pad_two(int v) { return pad_one(v) * 2; }\n";
 
-/// The directory of the SARIF, in every profile, of `ties.c` indexed after an import that
+/// The SARIF of `ties.c` indexed after an import that
 /// takes the first function and instruction ids, so `ties.c`'s are all different.
 ///
 /// It is a new index rather than `ties.c`'s with its ids rewritten: `query` resolves an
@@ -112,7 +99,7 @@ fn renumbered() -> &'static Path {
         .unwrap();
         let models = [fixture("ties.json")];
         cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_all(&project, &models, "diff_query_ties_renumbered")
+        query_one(&project, &models, "diff_query_ties_renumbered")
     })
 }
 
@@ -124,12 +111,12 @@ fn import_flowy(name: &str, src: &Path) {
 }
 
 /// Indexes the project `<name>_proj` of `imports`, which hold their own sources and sinks, and
-/// queries it in every profile into the directory `name` in the store.
+/// queries it into `<name>.sarif` in the store.
 fn index_flowy(name: &str, imports: &[&str]) -> PathBuf {
     let project =
         AnalysisProject::try_create(&format!("{name}_proj"), imports, SubImports::All).unwrap();
     cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
-    query_all(&project, &[], name)
+    query_one(&project, &[], name)
 }
 
 fn tnt_fixture(name: &str) -> PathBuf {
@@ -143,7 +130,7 @@ fn tnt_fixture(name: &str) -> PathBuf {
 /// its interior step has a `callee`.
 const ONE_FRAME_DOWN: &str = "funcptr_one_frame_down.tnt";
 
-/// The directory of the SARIF of [`ONE_FRAME_DOWN`] in every profile.
+/// The SARIF of [`ONE_FRAME_DOWN`].
 fn one_frame_down() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -163,7 +150,7 @@ const TWO_CALLEES: &str = "diff_query_two_callees";
 const PAD_TNT: &str =
     "def pad(o) {\nstart:\n  o.x = ptr<get_b>;\n  o.y = ptr<get_a>;\n  return;\n}\n";
 
-/// The directories of the SARIF, in every profile, of [`TWO_CALLEES`] indexed alone and
+/// The SARIF of [`TWO_CALLEES`] indexed alone and
 /// indexed after [`PAD_TNT`], so that `get_a` and `get_b` take ids in opposite orders. The
 /// fixture and its import are the same in both, so every location and name is too.
 fn two_callees() -> &'static (PathBuf, PathBuf) {
@@ -270,43 +257,31 @@ fn for_each_step(doc: &mut Value, f: &mut dyn FnMut(&mut Value)) {
 
 /// A SARIF file a test edits, and its contents.
 struct Base {
-    /// What the file is: its program and profile.
+    /// What the file is: its program.
     name: String,
-    /// Its profile.
-    profile: &'static str,
     path: PathBuf,
     doc: Value,
 }
 
 impl Base {
-    /// The SARIF in `profile` in `dir`, one of the directories [`query_all`] writes, of the
-    /// program `program`.
-    fn new(dir: &Path, program: &str, profile: &'static str) -> Self {
-        let path = dir.join(format!("{profile}.sarif"));
-        let doc = read(&path);
+    /// The SARIF at `path`, one of the files [`query_one`] writes, of the program `program`.
+    fn new(path: &Path, program: &str) -> Self {
         Base {
-            name: format!("{program} {profile}"),
-            profile,
-            path,
-            doc,
+            name: program.to_string(),
+            path: path.to_path_buf(),
+            doc: read(path),
         }
     }
 }
 
-/// The SARIF of `ties.c` in `profile`.
-fn base(profile: &'static str) -> Base {
-    Base::new(ties(), "ties.c", profile)
+/// The SARIF of `ties.c`.
+fn base() -> Base {
+    Base::new(ties(), "ties.c")
 }
 
-/// The files the tests of step properties edit, in every profile: `ties.c`'s and
-/// [`one_frame_down`]'s.
+/// The files the tests of step properties edit: `ties.c`'s and [`one_frame_down`]'s.
 fn step_bases() -> Vec<Base> {
-    let mut bases = Vec::new();
-    for (_, profile) in PROFILES {
-        bases.push(base(profile));
-        bases.push(Base::new(one_frame_down(), ONE_FRAME_DOWN, profile));
-    }
-    bases
+    vec![base(), Base::new(one_frame_down(), ONE_FRAME_DOWN)]
 }
 
 /// `vertex`, a `call-arg(<id>, <formal>)...` vertex, with the next formal, where the return
@@ -661,40 +636,42 @@ fn widened(doc: &Value) -> Value {
     doc
 }
 
-/// The rules each profile's SARIF is expected to hold results of, by the rule id's prefix.
-fn expected_rules(profile: &str) -> &'static [&'static str] {
-    match profile {
-        "human" => &["C0001", "C0003", "C0004"],
-        "agent" => &["C0001", "C0003", "C0004", "C0007"],
-        "machine" => &["C0002", "C0003", "C0004"],
-        "debug" => &["C0001", "C0002", "C0003", "C0004"],
-        other => panic!("no profile {other}"),
-    }
-}
-
-/// Whether `profile`'s results have thread flows: the profiles with `C0001`.
-fn has_flows(profile: &str) -> bool {
-    expected_rules(profile).contains(&"C0001")
-}
-
+/// The one output holds results of `C0001`, `C0003` and `C0004`, the rules the tool declares are
+/// exactly those, and nothing is configured off.
 #[test]
-fn profiles_have_expected_rules() {
-    for (_, profile) in PROFILES {
-        let doc = read(&sarif(profile));
-        assert_eq!(doc["runs"].as_array().unwrap().len(), 1, "{profile}");
-        let rules: BTreeSet<&str> = results(&doc)
-            .iter()
-            .map(|r| rule(r).split('.').next().unwrap())
-            .collect();
-        let expected: BTreeSet<&str> = expected_rules(profile).iter().copied().collect();
-        assert_eq!(rules, expected, "{profile}");
-        let flows = results(&doc).iter().filter(|r| steps(r).is_some()).count();
-        assert_eq!(
-            flows > 0,
-            has_flows(profile),
-            "{profile}: {flows} thread flows"
+fn one_output_has_expected_rules() {
+    let expected = BTreeSet::from(["C0001", "C0003", "C0004"]);
+    let doc = read(&sarif());
+    assert_eq!(doc["runs"].as_array().unwrap().len(), 1);
+    let rules: BTreeSet<&str> = results(&doc)
+        .iter()
+        .map(|r| rule(r).split('.').next().unwrap())
+        .collect();
+    assert_eq!(rules, expected);
+    let declared: BTreeSet<&str> = doc["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().split('.').next().unwrap())
+        .collect();
+    assert_eq!(declared, expected);
+    assert_eq!(
+        doc["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        expected.len()
+    );
+    let invocations = doc["runs"][0]["invocations"].as_array().unwrap();
+    assert!(!invocations.is_empty());
+    for invocation in invocations {
+        assert!(
+            invocation.get("ruleConfigurationOverrides").is_none(),
+            "{invocation}"
         );
     }
+    let flows = results(&doc).iter().filter(|r| steps(r).is_some()).count();
+    assert!(flows > 0, "{flows} thread flows");
 }
 
 /// Every sink in `ties.c` has the labels `alpha` and `zeta` on one argument, and every source
@@ -709,128 +686,115 @@ fn ties_results_carry_both_sink_labels() {
             .map(|l| l.as_str().unwrap().to_string())
             .collect()
     };
-    for (_, profile) in PROFILES {
-        if !has_flows(profile) {
-            continue;
-        }
-        let doc = read(&sarif(profile));
-        let paths: Vec<&Value> = results(&doc)
-            .iter()
-            .filter(|r| rule(r).starts_with("C0001"))
-            .collect();
-        assert!(!paths.is_empty(), "{profile}: no path results");
-        for result in paths {
-            assert_eq!(
-                labels(result, "sinkLabels"),
-                ["alpha", "zeta"],
-                "{profile}: {result}"
-            );
-            let taint = labels(result, "taintLabels");
-            assert!(
-                taint == ["alpha"] || taint == ["zeta"],
-                "{profile}: taintLabels {taint:?}: {result}"
-            );
-        }
+    let doc = read(&sarif());
+    let paths: Vec<&Value> = results(&doc)
+        .iter()
+        .filter(|r| rule(r).starts_with("C0001"))
+        .collect();
+    assert!(!paths.is_empty(), "ties.c: no path results");
+    for result in paths {
+        assert_eq!(
+            labels(result, "sinkLabels"),
+            ["alpha", "zeta"],
+            "ties.c: {result}"
+        );
+        let taint = labels(result, "taintLabels");
+        assert!(
+            taint == ["alpha"] || taint == ["zeta"],
+            "ties.c: taintLabels {taint:?}: {result}"
+        );
     }
 }
 
 #[test]
 fn self_identical() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        assert_identical(&a, &a, profile);
-    }
+    let a = sarif();
+    assert_identical(&a, &a, "ties.c");
 }
 
 #[test]
 fn shuffled_arrays() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    for (_, profile) in PROFILES {
-        let Base {
-            name,
-            path: a,
-            doc: base,
-            ..
-        } = &base(profile);
-        let what = format!("{name}: shuffled");
-        let mut doc = base.clone();
-        let reordered = shuffle(&mut doc, &mut rng);
-        assert_changed(base, &doc, &what);
-        for k in ["results", "notifications"] {
-            assert!(
-                reordered.contains_key(k),
-                "{what}: no {k} reordered: {reordered:?}"
-            );
-        }
+    let Base {
+        name,
+        path: a,
+        doc: base,
+        ..
+    } = &base();
+    let what = format!("{name}: shuffled");
+    let mut doc = base.clone();
+    let reordered = shuffle(&mut doc, &mut rng);
+    assert_changed(base, &doc, &what);
+    for k in ["results", "notifications"] {
         assert!(
-            [
-                "taintLabels",
-                "sinkLabels",
-                "taintVertices keys",
-                "taintVertices values"
-            ]
-            .iter()
-            .any(|k| reordered.contains_key(k)),
-            "{what}: no property was reordered: {reordered:?}"
+            reordered.contains_key(k),
+            "{what}: no {k} reordered: {reordered:?}"
         );
-        let (_tmp, b) = write(&doc);
-        assert_identical(a, &b, &what);
-
-        // The real SARIF has one location per result, one flow and so on, so the same
-        // with a second element everywhere.
-        let what = format!("{name}: widened, shuffled");
-        let wide = widened(base);
-        let mut doc = wide.clone();
-        let reordered = shuffle(&mut doc, &mut rng);
-        assert_changed(&wide, &doc, &what);
-        let mut expected = vec![
-            "results",
-            "result.locations",
-            "location.logicalLocations",
-            "notifications",
-        ];
-        if has_flows(profile) {
-            expected.extend(["codeFlows", "threadFlows", "step.kinds"]);
-        }
-        for k in expected {
-            assert!(
-                reordered.contains_key(k),
-                "{what}: no {k} reordered: {reordered:?}"
-            );
-        }
-        let (_tmp_a, a) = write(&wide);
-        let (_tmp_b, b) = write(&doc);
-        assert_identical(&a, &b, &what);
     }
+    assert!(
+        [
+            "taintLabels",
+            "sinkLabels",
+            "taintVertices keys",
+            "taintVertices values"
+        ]
+        .iter()
+        .any(|k| reordered.contains_key(k)),
+        "{what}: no property was reordered: {reordered:?}"
+    );
+    let (_tmp, b) = write(&doc);
+    assert_identical(a, &b, &what);
+
+    // The real SARIF has one location per result, one flow and so on, so the same
+    // with a second element everywhere.
+    let what = format!("{name}: widened, shuffled");
+    let wide = widened(base);
+    let mut doc = wide.clone();
+    let reordered = shuffle(&mut doc, &mut rng);
+    assert_changed(&wide, &doc, &what);
+    let mut expected = vec![
+        "results",
+        "result.locations",
+        "location.logicalLocations",
+        "notifications",
+    ];
+    expected.extend(["codeFlows", "threadFlows", "step.kinds"]);
+    for k in expected {
+        assert!(
+            reordered.contains_key(k),
+            "{what}: no {k} reordered: {reordered:?}"
+        );
+    }
+    let (_tmp_a, a) = write(&wide);
+    let (_tmp_b, b) = write(&doc);
+    assert_identical(&a, &b, &what);
 }
 
 #[test]
 fn renumbered_logical_locations() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    for (_, profile) in PROFILES {
-        let Base {
-            name,
-            path: a,
-            doc: base,
-            ..
-        } = &base(profile);
-        let what = format!("{name}: logicalLocations renumbered");
-        let mut doc = base.clone();
-        let table = doc["runs"][0]["logicalLocations"].as_array_mut().unwrap();
-        assert!(table.len() >= 2, "{what}: {} entries", table.len());
-        let p = rng.permutation(table.len());
-        let old = std::mem::take(table);
-        *table = p.iter().map(|&i| old[i].clone()).collect();
-        let mut new_of = vec![0; p.len()];
-        for (j, &i) in p.iter().enumerate() {
-            new_of[i] = j as u64;
-        }
-        let changed = map_logical_refs(&mut doc["runs"][0]["results"], &|i| new_of[i as usize]);
-        assert!(changed > 0, "{what}: no reference changed");
-        assert_changed(base, &doc, &what);
-        let (_tmp, b) = write(&doc);
-        assert_identical(a, &b, &what);
+    let Base {
+        name,
+        path: a,
+        doc: base,
+        ..
+    } = &base();
+    let what = format!("{name}: logicalLocations renumbered");
+    let mut doc = base.clone();
+    let table = doc["runs"][0]["logicalLocations"].as_array_mut().unwrap();
+    assert!(table.len() >= 2, "{what}: {} entries", table.len());
+    let p = rng.permutation(table.len());
+    let old = std::mem::take(table);
+    *table = p.iter().map(|&i| old[i].clone()).collect();
+    let mut new_of = vec![0; p.len()];
+    for (j, &i) in p.iter().enumerate() {
+        new_of[i] = j as u64;
     }
+    let changed = map_logical_refs(&mut doc["runs"][0]["results"], &|i| new_of[i as usize]);
+    assert!(changed > 0, "{what}: no reference changed");
+    assert_changed(base, &doc, &what);
+    let (_tmp, b) = write(&doc);
+    assert_identical(a, &b, &what);
 }
 
 /// The instruction ids in the `call-arg` vertices of `doc`'s result properties.
@@ -849,61 +813,31 @@ fn call_arg_ids(doc: &Value) -> BTreeSet<u64> {
     ids
 }
 
-/// Each debug id property's values over `doc`'s results.
-fn debug_ids(doc: &Value) -> BTreeMap<&'static str, BTreeSet<u64>> {
-    let mut ids: BTreeMap<&'static str, BTreeSet<u64>> = BTreeMap::new();
-    for result in results(doc) {
-        for key in ["fileSpanId", "funcId", "insnId"] {
-            if let Some(id) = result["properties"].get(key).and_then(Value::as_u64) {
-                ids.entry(key).or_default().insert(id);
-            }
-        }
-    }
-    ids
-}
-
 #[test]
 fn renumbered_ids() {
-    for (_, profile) in PROFILES {
-        let what = format!("{profile}: functions and instructions renumbered");
-        let a = sarif(profile);
-        let b = renumbered().join(format!("{profile}.sarif"));
-        let (da, db) = (read(&a), read(&b));
-        assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], &what);
-        let ids_a = call_arg_ids(&da);
-        assert!(!ids_a.is_empty(), "{what}: no call-arg vertex");
-        assert_ne!(
-            ids_a,
-            call_arg_ids(&db),
-            "{what}: call-arg ids not renumbered"
-        );
-        let (debug_a, debug_b) = (debug_ids(&da), debug_ids(&db));
-        if profile == "debug" {
-            for key in ["funcId", "insnId"] {
-                assert_ne!(debug_a[key], debug_b[key], "{what}: {key} not renumbered");
-            }
-        } else {
-            assert!(debug_a.is_empty(), "{what}: debug ids outside debug");
-        }
-        assert_identical(&a, &b, &what);
-    }
+    let what = "ties.c: functions and instructions renumbered";
+    let a = sarif();
+    let b = renumbered().to_path_buf();
+    let (da, db) = (read(&a), read(&b));
+    assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], what);
+    let ids_a = call_arg_ids(&da);
+    assert!(!ids_a.is_empty(), "{what}: no call-arg vertex");
+    assert_ne!(
+        ids_a,
+        call_arg_ids(&db),
+        "{what}: call-arg ids not renumbered"
+    );
+    assert_identical(&a, &b, what);
 }
 
-/// The function ids `doc`, a `debug` profile file, gives each function that has a
-/// `C0002` result, by the function's name.
-fn function_ids(doc: &Value) -> BTreeMap<String, BTreeSet<u64>> {
-    let names = doc["runs"][0]["logicalLocations"].as_array().unwrap();
+/// The function ids the index of the project `project` gives each function, by the
+/// function's name.
+fn function_ids(project: &str) -> BTreeMap<String, BTreeSet<u64>> {
+    let project = AnalysisProject::try_load_name(project).unwrap();
+    let id_map = ctadl_ascent::facts::IdMap::try_load(project.index_path().unwrap()).unwrap();
     let mut ids: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    for result in results(doc) {
-        if !rule(result).starts_with("C0002") {
-            continue;
-        }
-        let index = result["locations"][0]["logicalLocations"][0]["index"]
-            .as_u64()
-            .unwrap();
-        let name = names[index as usize]["name"].as_str().unwrap();
-        let id = result["properties"]["funcId"].as_u64().unwrap();
-        ids.entry(name.to_string()).or_default().insert(id);
+    for (id, name) in id_map.get_id_to_name_map() {
+        ids.entry(name).or_default().insert(id.into());
     }
     ids
 }
@@ -936,14 +870,14 @@ fn result_functions(doc: &Value) -> Vec<String> {
 }
 
 /// The program of [`TWO_CALLEES`], whose one indirect call resolves to two functions, indexed
-/// with the two in opposite orders of id, compares identical in every profile, and each result
+/// with the two in opposite orders of id, compares identical, and each result
 /// names the same functions.
 #[test]
 fn renumbered_callee_ids() {
     let (alone, padded) = two_callees();
     let what = "two callees renumbered";
-    let ids_a = function_ids(&read(&alone.join("debug.sarif")));
-    let ids_b = function_ids(&read(&padded.join("debug.sarif")));
+    let ids_a = function_ids("diff_query_two_callees_alone_proj");
+    let ids_b = function_ids("diff_query_two_callees_padded_proj");
     let order = |ids| function_id(ids, "get_a", what).cmp(&function_id(ids, "get_b", what));
     assert_eq!(
         order(&ids_a),
@@ -952,32 +886,26 @@ fn renumbered_callee_ids() {
     );
     assert_ne!(order(&ids_a), std::cmp::Ordering::Equal, "{what}");
 
-    for (_, profile) in PROFILES {
-        let what = format!("{profile}: {what}");
-        let a = alone.join(format!("{profile}.sarif"));
-        let b = padded.join(format!("{profile}.sarif"));
-        let (da, db) = (read(&a), read(&b));
-        assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], &what);
-        let functions = result_functions(&da);
-        assert_eq!(functions, result_functions(&db), "{what}");
-        if has_flows(profile) {
-            assert!(
-                results(&da)
-                    .iter()
-                    .any(|r| r["properties"]["sinkFunctions"] == json!(["get_a", "get_b"])),
-                "{what}: no result at the call with two callees"
-            );
-            assert!(
-                results(&da)
-                    .iter()
-                    .filter_map(steps)
-                    .flatten()
-                    .any(|s| s["properties"].get("callee").is_some()),
-                "{what}: no step has a callee"
-            );
-        }
-        assert_identical(&a, &b, &what);
-    }
+    let (a, b) = (alone.clone(), padded.clone());
+    let (da, db) = (read(&a), read(&b));
+    assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], what);
+    let functions = result_functions(&da);
+    assert_eq!(functions, result_functions(&db), "{what}");
+    assert!(
+        results(&da)
+            .iter()
+            .any(|r| r["properties"]["sinkFunctions"] == json!(["get_a", "get_b"])),
+        "{what}: no result at the call with two callees"
+    );
+    assert!(
+        results(&da)
+            .iter()
+            .filter_map(steps)
+            .flatten()
+            .any(|s| s["properties"].get("callee").is_some()),
+        "{what}: no step has a callee"
+    );
+    assert_identical(&a, &b, what);
 }
 
 /// Replaces the text and the arguments of every message in `doc`, and returns how many
@@ -1014,56 +942,52 @@ fn change_messages(v: &mut Value) -> usize {
 
 #[test]
 fn changed_messages() {
-    for (_, profile) in PROFILES {
-        let Base {
-            name,
-            path: a,
-            doc: base,
-            ..
-        } = &base(profile);
-        let what = format!("{name}: messages changed");
-        let mut doc = base.clone();
-        let changed = change_messages(&mut doc["runs"][0]);
-        assert!(
-            changed >= results(base).len() + notifications(base).len(),
-            "{what}: {changed} messages"
-        );
-        assert_changed(base, &doc, &what);
-        assert_changed(
-            &base["runs"][0]["invocations"],
-            &doc["runs"][0]["invocations"],
-            &format!("{what}, under invocations"),
-        );
-        let arguments = |d: &Value| -> Vec<Value> {
-            notifications(d)
-                .iter()
-                .map(|n| n["message"]["arguments"].clone())
-                .collect()
-        };
-        assert_ne!(
-            arguments(base),
-            arguments(&doc),
-            "{what}: no notification's arguments changed"
-        );
-        let (_tmp, b) = write(&doc);
-        assert_identical(a, &b, &what);
-    }
+    let Base {
+        name,
+        path: a,
+        doc: base,
+        ..
+    } = &base();
+    let what = format!("{name}: messages changed");
+    let mut doc = base.clone();
+    let changed = change_messages(&mut doc["runs"][0]);
+    assert!(
+        changed >= results(base).len() + notifications(base).len(),
+        "{what}: {changed} messages"
+    );
+    assert_changed(base, &doc, &what);
+    assert_changed(
+        &base["runs"][0]["invocations"],
+        &doc["runs"][0]["invocations"],
+        &format!("{what}, under invocations"),
+    );
+    let arguments = |d: &Value| -> Vec<Value> {
+        notifications(d)
+            .iter()
+            .map(|n| n["message"]["arguments"].clone())
+            .collect()
+    };
+    assert_ne!(
+        arguments(base),
+        arguments(&doc),
+        "{what}: no notification's arguments changed"
+    );
+    let (_tmp, b) = write(&doc);
+    assert_identical(a, &b, &what);
 }
 
 /// Deleting any one result is reported as that result, once more in A.
 #[test]
 fn deleted_result() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        let base = read(&a);
-        for i in 0..results(&base).len() {
-            let what = format!("{profile}: result {i} deleted");
-            let mut doc = base.clone();
-            results_mut(&mut doc).remove(i);
-            let (_tmp, b) = write(&doc);
-            let (in_a, _) = assert_reported(&diff(&a, &b, false), 1, 0, &what);
-            assert_eq!(in_a[0].0, in_a[0].1 + 1, "{what}");
-        }
+    let a = sarif();
+    let base = read(&a);
+    for i in 0..results(&base).len() {
+        let what = format!("ties.c: result {i} deleted");
+        let mut doc = base.clone();
+        results_mut(&mut doc).remove(i);
+        let (_tmp, b) = write(&doc);
+        let (in_a, _) = assert_reported(&diff(&a, &b, false), 1, 0, &what);
+        assert_eq!(in_a[0].0, in_a[0].1 + 1, "{what}");
     }
 }
 
@@ -1071,76 +995,70 @@ fn deleted_result() {
 /// canonical form is unique in its file is `[A 1, B 2]`.
 #[test]
 fn duplicated_result() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        let base = read(&a);
-        let mut unique = 0;
-        for i in 0..results(&base).len() {
-            let what = format!("{profile}: result {i} duplicated");
-            let mut doc = base.clone();
-            let copy = results(&doc)[i].clone();
-            results_mut(&mut doc).push(copy);
-            let (_tmp, b) = write(&doc);
-            let (_, in_b) = assert_reported(&diff(&a, &b, false), 0, 1, &what);
-            assert_eq!(in_b[0].1, in_b[0].0 + 1, "{what}");
-            unique += usize::from(in_b[0] == (1, 2));
-        }
-        assert!(unique > 0, "{profile}: no result is unique");
+    let a = sarif();
+    let base = read(&a);
+    let mut unique = 0;
+    for i in 0..results(&base).len() {
+        let what = format!("ties.c: result {i} duplicated");
+        let mut doc = base.clone();
+        let copy = results(&doc)[i].clone();
+        results_mut(&mut doc).push(copy);
+        let (_tmp, b) = write(&doc);
+        let (_, in_b) = assert_reported(&diff(&a, &b, false), 0, 1, &what);
+        assert_eq!(in_b[0].1, in_b[0].0 + 1, "{what}");
+        unique += usize::from(in_b[0] == (1, 2));
     }
+    assert!(unique > 0, "ties.c: no result is unique");
 }
 
 /// Swapping the first and last steps of any thread flow is reported as that result changed.
 #[test]
 fn swapped_steps() {
-    for (_, profile) in PROFILES {
-        let Base {
-            name,
-            path: a,
-            doc: base,
-            ..
-        } = &base(profile);
-        let mut swapped = 0;
-        for i in 0..results(base).len() {
-            let what = format!("{name}: steps of result {i} swapped");
-            let mut doc = base.clone();
-            let Some(steps) = steps_mut(&mut results_mut(&mut doc)[i]) else {
-                continue;
-            };
-            let last = steps.len() - 1;
-            assert_ne!(step_key(&steps[0]), step_key(&steps[last]), "{what}");
-            steps.swap(0, last);
-            renumber_steps(steps);
-            assert_changed(base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            assert_reported(&diff(a, &b, false), 1, 1, &what);
-            swapped += 1;
-        }
-        assert_eq!(swapped > 0, has_flows(profile), "{name}: {swapped} flows");
+    let Base {
+        name,
+        path: a,
+        doc: base,
+        ..
+    } = &base();
+    let mut swapped = 0;
+    for i in 0..results(base).len() {
+        let what = format!("{name}: steps of result {i} swapped");
+        let mut doc = base.clone();
+        let Some(steps) = steps_mut(&mut results_mut(&mut doc)[i]) else {
+            continue;
+        };
+        let last = steps.len() - 1;
+        assert_ne!(step_key(&steps[0]), step_key(&steps[last]), "{what}");
+        steps.swap(0, last);
+        renumber_steps(steps);
+        assert_changed(base, &doc, &what);
+        let (_tmp, b) = write(&doc);
+        assert_reported(&diff(a, &b, false), 1, 1, &what);
+        swapped += 1;
     }
+    assert!(swapped > 0, "{name}: {swapped} flows");
 }
 
 /// Moving any result's first location down a line is reported as that result changed.
 #[test]
 fn changed_line() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        let base = read(&a);
-        let mut moved = 0;
-        for i in 0..results(&base).len() {
-            let what = format!("{profile}: line of result {i} changed");
-            let mut doc = base.clone();
-            let result = &mut results_mut(&mut doc)[i];
-            let Some(line) = result.pointer_mut("/locations/0/physicalLocation/region/startLine")
-            else {
-                continue;
-            };
-            *line = json!(line.as_u64().unwrap() + 1);
-            let (_tmp, b) = write(&doc);
-            assert_reported(&diff(&a, &b, false), 1, 1, &what);
-            moved += 1;
-        }
-        assert!(moved > 0, "{profile}: no result has a physical location");
+    let a = sarif();
+    let base = read(&a);
+    let mut moved = 0;
+    for i in 0..results(&base).len() {
+        let what = format!("ties.c: line of result {i} changed");
+        let mut doc = base.clone();
+        let result = &mut results_mut(&mut doc)[i];
+        let Some(line) = result.pointer_mut("/locations/0/physicalLocation/region/startLine")
+        else {
+            continue;
+        };
+        *line = json!(line.as_u64().unwrap() + 1);
+        let (_tmp, b) = write(&doc);
+        assert_reported(&diff(&a, &b, false), 1, 1, &what);
+        moved += 1;
     }
+    assert!(moved > 0, "ties.c: no result has a physical location");
 }
 
 /// `doc` without `sinkLabels` in any result.
@@ -1159,47 +1077,39 @@ fn without_sink_labels(doc: &Value) -> Value {
 /// both files, the two compare identical: the label was all that changed.
 #[test]
 fn changed_sink_labels_reported() {
-    for (_, profile) in PROFILES {
-        let Base {
-            name,
-            path: a,
-            doc: base,
-            ..
-        } = &base(profile);
-        let base_stripped = without_sink_labels(base);
-        if has_flows(profile) {
-            assert_changed(base, &base_stripped, &format!("{name}: sinkLabels removed"));
+    let Base {
+        name,
+        path: a,
+        doc: base,
+        ..
+    } = &base();
+    let base_stripped = without_sink_labels(base);
+    assert_changed(base, &base_stripped, &format!("{name}: sinkLabels removed"));
+    let (_tmp_a, a_stripped) = write(&base_stripped);
+    let mut replaced = 0;
+    for i in 0..results(base).len() {
+        if !rule(&results(base)[i]).starts_with("C0001") {
+            continue;
         }
-        let (_tmp_a, a_stripped) = write(&base_stripped);
-        let mut replaced = 0;
-        for i in 0..results(base).len() {
-            if !rule(&results(base)[i]).starts_with("C0001") {
-                continue;
-            }
-            let what = format!("{name}: a sink label of result {i} replaced");
-            let mut doc = base.clone();
-            let labels = results_mut(&mut doc)[i]["properties"]["sinkLabels"]
-                .as_array_mut()
-                .unwrap_or_else(|| panic!("{what}: no sinkLabels"));
-            labels[0] = json!("omega");
-            assert_changed(base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            for endpoints_only in [false, true] {
-                let what = format!("{what} (endpoints only: {endpoints_only})");
-                assert_reported(&diff(a, &b, endpoints_only), 1, 1, &what);
-            }
+        let what = format!("{name}: a sink label of result {i} replaced");
+        let mut doc = base.clone();
+        let labels = results_mut(&mut doc)[i]["properties"]["sinkLabels"]
+            .as_array_mut()
+            .unwrap_or_else(|| panic!("{what}: no sinkLabels"));
+        labels[0] = json!("omega");
+        assert_changed(base, &doc, &what);
+        let (_tmp, b) = write(&doc);
+        for endpoints_only in [false, true] {
+            let what = format!("{what} (endpoints only: {endpoints_only})");
+            assert_reported(&diff(a, &b, endpoints_only), 1, 1, &what);
+        }
 
-            let what = format!("{what}, then sinkLabels removed from both");
-            let (_tmp_b, b_stripped) = write(&without_sink_labels(&doc));
-            assert_identical(&a_stripped, &b_stripped, &what);
-            replaced += 1;
-        }
-        assert_eq!(
-            replaced > 0,
-            has_flows(profile),
-            "{name}: {replaced} path results"
-        );
+        let what = format!("{what}, then sinkLabels removed from both");
+        let (_tmp_b, b_stripped) = write(&without_sink_labels(&doc));
+        assert_identical(&a_stripped, &b_stripped, &what);
+        replaced += 1;
     }
+    assert!(replaced > 0, "{name}: {replaced} path results");
 }
 
 /// `doc` with `edit` applied to the properties of step `s` of result `i`.
@@ -1253,7 +1163,6 @@ fn endpoints_only() {
     let mut edited = BTreeMap::new();
     for Base {
         name,
-        profile,
         path: a,
         doc: base,
     } in &step_bases()
@@ -1330,7 +1239,7 @@ fn endpoints_only() {
             assert_reported(&diff(a, &b, true), 1, 1, &what);
             checked += 1;
         }
-        assert_eq!(checked > 0, has_flows(profile), "{name}: {checked} flows");
+        assert!(checked > 0, "{name}: {checked} flows");
     }
     assert_every_property_edited(&edited);
 }
@@ -1364,7 +1273,7 @@ fn assert_one_row_each_side(report: &Report, at: usize, what: &str) -> [(usize, 
 
 /// `base` with notification `j`'s level changed, and, if it has a number property, `base` with
 /// the first such increased instead, each with what the edit was.
-fn notification_edits(base: &Value, profile: &str, j: usize) -> Vec<(String, Value)> {
+fn notification_edits(base: &Value, name: &str, j: usize) -> Vec<(String, Value)> {
     let mut edits: Vec<(String, Value)> = Vec::new();
 
     let mut doc = base.clone();
@@ -1375,14 +1284,14 @@ fn notification_edits(base: &Value, profile: &str, j: usize) -> Vec<(String, Val
         "warning"
     };
     n["level"] = json!(level);
-    edits.push((format!("{profile}: notification {j} level {level}"), doc));
+    edits.push((format!("{name}: notification {j} level {level}"), doc));
 
     let mut doc = base.clone();
     let props = notifications_mut(&mut doc)[j]
         .get_mut("properties")
         .and_then(Value::as_object_mut);
     if let Some((key, value)) = props.and_then(|p| p.iter_mut().find(|(_, v)| v.is_u64())) {
-        let what = format!("{profile}: notification {j} property {key} increased");
+        let what = format!("{name}: notification {j} property {key} increased");
         *value = json!(value.as_u64().unwrap() + 1);
         edits.push((what, doc));
     }
@@ -1394,29 +1303,27 @@ fn notification_edits(base: &Value, profile: &str, j: usize) -> Vec<(String, Val
 /// the changed one may be held more than once by A.
 #[test]
 fn changed_notification() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        let base = read(&a);
-        let mut with_number = 0;
-        for j in 0..notifications(&base).len() {
-            let edits = notification_edits(&base, profile, j);
-            with_number += edits.len() - 1;
-            for (what, doc) in edits {
-                assert_changed(&base, &doc, &what);
-                let (_tmp, b) = write(&doc);
-                for endpoints_only in [false, true] {
-                    let [in_a, in_b] =
-                        assert_one_row_each_side(&diff(&a, &b, endpoints_only), 2, &what);
-                    assert_eq!(in_a.0, in_a.1 + 1, "{what}");
-                    assert_eq!(in_b.1, in_b.0 + 1, "{what}");
-                }
+    let a = sarif();
+    let base = read(&a);
+    let mut with_number = 0;
+    for j in 0..notifications(&base).len() {
+        let edits = notification_edits(&base, "ties.c", j);
+        with_number += edits.len() - 1;
+        for (what, doc) in edits {
+            assert_changed(&base, &doc, &what);
+            let (_tmp, b) = write(&doc);
+            for endpoints_only in [false, true] {
+                let [in_a, in_b] =
+                    assert_one_row_each_side(&diff(&a, &b, endpoints_only), 2, &what);
+                assert_eq!(in_a.0, in_a.1 + 1, "{what}");
+                assert_eq!(in_b.1, in_b.0 + 1, "{what}");
             }
         }
-        assert!(
-            with_number > 0,
-            "{profile}: no notification has a number property"
-        );
     }
+    assert!(
+        with_number > 0,
+        "ties.c: no notification has a number property"
+    );
 }
 
 /// Edits of the invocation that change its status: `executionSuccessful` or `exitCode`
@@ -1437,19 +1344,17 @@ const STATUS_EDITS: [(&str, fn(&mut Map<String, Value>)); 3] = [
 /// reported as that status changed.
 #[test]
 fn changed_status() {
-    for (_, profile) in PROFILES {
-        let a = sarif(profile);
-        let base = read(&a);
-        for (edit, f) in STATUS_EDITS {
-            let what = format!("{profile}: {edit}");
-            let mut doc = base.clone();
-            f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
-            assert_changed(&base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            for endpoints_only in [false, true] {
-                let rows = assert_one_row_each_side(&diff(&a, &b, endpoints_only), 4, &what);
-                assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
-            }
+    let a = sarif();
+    let base = read(&a);
+    for (edit, f) in STATUS_EDITS {
+        let what = format!("ties.c: {edit}");
+        let mut doc = base.clone();
+        f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
+        assert_changed(&base, &doc, &what);
+        let (_tmp, b) = write(&doc);
+        for endpoints_only in [false, true] {
+            let rows = assert_one_row_each_side(&diff(&a, &b, endpoints_only), 4, &what);
+            assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
         }
     }
 }
@@ -1463,7 +1368,6 @@ fn changed_step_property() {
     let mut edited = BTreeMap::new();
     for Base {
         name,
-        profile,
         path: a,
         doc: base,
     } in &step_bases()
@@ -1494,7 +1398,7 @@ fn changed_step_property() {
             }
             checked += 1;
         }
-        assert_eq!(checked > 0, has_flows(profile), "{name}: {checked} flows");
+        assert!(checked > 0, "{name}: {checked} flows");
 
         let what = format!("{name}: instruction ids in step properties renumbered");
         let mut doc = base.clone();
@@ -1507,11 +1411,9 @@ fn changed_step_property() {
                 }
             }
         });
-        if has_flows(profile) {
-            assert_changed(base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            assert_identical(a, &b, &what);
-        }
+        assert_changed(base, &doc, &what);
+        let (_tmp, b) = write(&doc);
+        assert_identical(a, &b, &what);
     }
     assert_every_property_edited(&edited);
 }
@@ -1564,16 +1466,10 @@ fn path_results(doc: &Value) -> Vec<usize> {
         .collect()
 }
 
-/// [`wit`] of `base`, asserted to be empty exactly when its profile has no path results.
+/// [`wit`] of `base`, asserted not to be empty.
 fn base_wit(base: &Base) -> Pairs {
     let pairs = wit(&base.doc);
-    assert_eq!(
-        !pairs.is_empty(),
-        has_flows(base.profile),
-        "{}: {} label pairs",
-        base.name,
-        pairs.len()
-    );
+    assert!(!pairs.is_empty(), "{}: no label pairs", base.name);
     pairs
 }
 
@@ -1638,61 +1534,50 @@ fn assert_pairs_identical(a: &Path, b: &Path, wit: &Pairs, what: &str) {
 
 #[test]
 fn label_pairs_self_identical() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
-    }
+    let base = base();
+    let pairs = base_wit(&base);
+    assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
 }
 
 #[test]
 fn label_pairs_shuffled_arrays() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let what = format!("{}: shuffled", base.name);
-        let mut doc = base.doc.clone();
-        let reordered = shuffle(&mut doc, &mut rng);
-        assert_changed(&base.doc, &doc, &what);
-        assert!(
-            reordered.contains_key("results"),
-            "{what}: no results reordered: {reordered:?}"
-        );
-        if has_flows(profile) {
-            assert!(
-                reordered.contains_key("sinkLabels"),
-                "{what}: no sinkLabels reordered: {reordered:?}"
-            );
-        }
-        assert_eq!(wit(&doc), pairs, "{what}");
-        let (_tmp, b) = write(&doc);
-        assert_pairs_identical(&base.path, &b, &pairs, &what);
-    }
+    let base = base();
+    let pairs = base_wit(&base);
+    let what = format!("{}: shuffled", base.name);
+    let mut doc = base.doc.clone();
+    let reordered = shuffle(&mut doc, &mut rng);
+    assert_changed(&base.doc, &doc, &what);
+    assert!(
+        reordered.contains_key("results"),
+        "{what}: no results reordered: {reordered:?}"
+    );
+    assert!(
+        reordered.contains_key("sinkLabels"),
+        "{what}: no sinkLabels reordered: {reordered:?}"
+    );
+    assert_eq!(wit(&doc), pairs, "{what}");
+    let (_tmp, b) = write(&doc);
+    assert_pairs_identical(&base.path, &b, &pairs, &what);
 }
 
 /// Duplicating any path result, whose pairs its copy witnesses, reports nothing; the full
 /// comparison reports the copy.
 #[test]
 fn label_pairs_duplicated_path_result() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let paths = path_results(&base.doc);
-        assert_eq!(!paths.is_empty(), has_flows(profile), "{}", base.name);
-        for i in paths {
-            let what = format!("{}: path result {i} duplicated", base.name);
-            let mut doc = base.doc.clone();
-            let copy = results(&doc)[i].clone();
-            results_mut(&mut doc).push(copy);
-            assert_eq!(wit(&doc), pairs, "{what}");
-            let (_tmp, b) = write(&doc);
-            assert_pairs_identical(&base.path, &b, &pairs, &what);
-            assert_reported(&diff(&base.path, &b, false), 0, 1, &what);
-        }
-        if !has_flows(profile) {
-            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
-        }
+    let base = base();
+    let pairs = base_wit(&base);
+    let paths = path_results(&base.doc);
+    assert!(!paths.is_empty(), "{}", base.name);
+    for i in paths {
+        let what = format!("{}: path result {i} duplicated", base.name);
+        let mut doc = base.doc.clone();
+        let copy = results(&doc)[i].clone();
+        results_mut(&mut doc).push(copy);
+        assert_eq!(wit(&doc), pairs, "{what}");
+        let (_tmp, b) = write(&doc);
+        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_reported(&diff(&base.path, &b, false), 0, 1, &what);
     }
 }
 
@@ -1700,98 +1585,87 @@ fn label_pairs_duplicated_path_result() {
 /// reports it.
 #[test]
 fn label_pairs_deleted_path_result() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let mut covered = 0;
-        for i in path_results(&base.doc) {
-            let what = format!("{}: path result {i} deleted", base.name);
-            let mut doc = base.doc.clone();
-            results_mut(&mut doc).remove(i);
-            if wit(&doc) != pairs {
-                continue;
-            }
-            let (_tmp, b) = write(&doc);
-            assert_pairs_identical(&base.path, &b, &pairs, &what);
-            assert_reported(&diff(&base.path, &b, false), 1, 0, &what);
-            covered += 1;
+    let base = base();
+    let pairs = base_wit(&base);
+    let mut covered = 0;
+    for i in path_results(&base.doc) {
+        let what = format!("{}: path result {i} deleted", base.name);
+        let mut doc = base.doc.clone();
+        results_mut(&mut doc).remove(i);
+        if wit(&doc) != pairs {
+            continue;
         }
-        assert_eq!(
-            covered > 0,
-            has_flows(profile),
-            "{}: {covered} path results whose pairs others witness",
-            base.name
-        );
-        if !has_flows(profile) {
-            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
-        }
+        let (_tmp, b) = write(&doc);
+        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_reported(&diff(&base.path, &b, false), 1, 0, &what);
+        covered += 1;
     }
+    assert!(
+        covered > 0,
+        "{}: {covered} path results whose pairs others witness",
+        base.name
+    );
 }
 
 /// Swapping the first and last steps of a path result, or moving its location or a step's
 /// down a line, reports nothing; the full comparison reports the result changed.
 #[test]
 fn label_pairs_changed_step_or_line() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let mut edits: Vec<(String, Value)> = Vec::new();
-        for i in path_results(&base.doc) {
-            let mut doc = base.doc.clone();
-            let steps = steps_mut(&mut results_mut(&mut doc)[i])
-                .unwrap_or_else(|| panic!("{}: path result {i} has no steps", base.name));
-            let last = steps.len() - 1;
-            assert_ne!(
-                step_key(&steps[0]),
-                step_key(&steps[last]),
-                "{}: result {i}",
-                base.name
-            );
-            steps.swap(0, last);
-            renumber_steps(steps);
-            edits.push((format!("{}: steps of result {i} swapped", base.name), doc));
-
-            for (at, pointer) in [
-                (
-                    "location",
-                    "/locations/0/physicalLocation/region/startLine".to_string(),
-                ),
-                (
-                    "last step",
-                    format!(
-                        "/codeFlows/0/threadFlows/0/locations/{last}/location/physicalLocation/region/startLine"
-                    ),
-                ),
-            ] {
-                let mut doc = base.doc.clone();
-                let Some(line) = results_mut(&mut doc)[i].pointer_mut(&pointer) else {
-                    continue;
-                };
-                *line = json!(line.as_u64().unwrap() + 1);
-                edits.push((
-                    format!("{}: line of {at} of result {i} changed", base.name),
-                    doc,
-                ));
-            }
-        }
-        // Each path result has a swap and at least one changed line.
-        assert!(
-            edits.len() >= 2 * path_results(&base.doc).len(),
-            "{}: {} edits",
-            base.name,
-            edits.len()
+    let base = base();
+    let pairs = base_wit(&base);
+    let mut edits: Vec<(String, Value)> = Vec::new();
+    for i in path_results(&base.doc) {
+        let mut doc = base.doc.clone();
+        let steps = steps_mut(&mut results_mut(&mut doc)[i])
+            .unwrap_or_else(|| panic!("{}: path result {i} has no steps", base.name));
+        let last = steps.len() - 1;
+        assert_ne!(
+            step_key(&steps[0]),
+            step_key(&steps[last]),
+            "{}: result {i}",
+            base.name
         );
-        assert_eq!(!edits.is_empty(), has_flows(profile), "{}", base.name);
-        for (what, doc) in edits {
-            assert_changed(&base.doc, &doc, &what);
-            assert_eq!(wit(&doc), pairs, "{what}");
-            let (_tmp, b) = write(&doc);
-            assert_pairs_identical(&base.path, &b, &pairs, &what);
-            assert_reported(&diff(&base.path, &b, false), 1, 1, &what);
+        steps.swap(0, last);
+        renumber_steps(steps);
+        edits.push((format!("{}: steps of result {i} swapped", base.name), doc));
+
+        for (at, pointer) in [
+            (
+                "location",
+                "/locations/0/physicalLocation/region/startLine".to_string(),
+            ),
+            (
+                "last step",
+                format!(
+                    "/codeFlows/0/threadFlows/0/locations/{last}/location/physicalLocation/region/startLine"
+                ),
+            ),
+        ] {
+            let mut doc = base.doc.clone();
+            let Some(line) = results_mut(&mut doc)[i].pointer_mut(&pointer) else {
+                continue;
+            };
+            *line = json!(line.as_u64().unwrap() + 1);
+            edits.push((
+                format!("{}: line of {at} of result {i} changed", base.name),
+                doc,
+            ));
         }
-        if !has_flows(profile) {
-            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
-        }
+    }
+    // Each path result has a swap and at least one changed line.
+    assert!(
+        edits.len() >= 2 * path_results(&base.doc).len(),
+        "{}: {} edits",
+        base.name,
+        edits.len()
+    );
+    assert!(!edits.is_empty(), "{}", base.name);
+    for (what, doc) in edits {
+        assert_changed(&base.doc, &doc, &what);
+        assert_eq!(wit(&doc), pairs, "{what}");
+        let (_tmp, b) = write(&doc);
+        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_reported(&diff(&base.path, &b, false), 1, 1, &what);
     }
 }
 
@@ -1811,46 +1685,40 @@ fn replace_first_label(doc: &mut Value, i: usize, key: &str, what: &str) {
 /// edits in every path result at once also remove some.
 #[test]
 fn label_pairs_changed_labels() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let paths = path_results(&base.doc);
-        assert_eq!(!paths.is_empty(), has_flows(profile), "{}", base.name);
-        let check = |doc: &Value, what: &str| -> Pairs {
-            assert_changed(&base.doc, doc, what);
-            let after = wit(doc);
-            assert!(
-                after.difference(&pairs).next().is_some(),
-                "{what}: no pair added"
-            );
-            let (_tmp, b) = write(doc);
-            assert_pairs_reported(&diff_pairs(&base.path, &b), &pairs, &after, what);
-            after
-        };
+    let base = base();
+    let pairs = base_wit(&base);
+    let paths = path_results(&base.doc);
+    assert!(!paths.is_empty(), "{}", base.name);
+    let check = |doc: &Value, what: &str| -> Pairs {
+        assert_changed(&base.doc, doc, what);
+        let after = wit(doc);
+        assert!(
+            after.difference(&pairs).next().is_some(),
+            "{what}: no pair added"
+        );
+        let (_tmp, b) = write(doc);
+        assert_pairs_reported(&diff_pairs(&base.path, &b), &pairs, &after, what);
+        after
+    };
+    for &i in &paths {
+        let mut doc = base.doc.clone();
+        for key in ["sinkLabels", "taintLabels"] {
+            let what = format!("{}: {key} of path result {i} replaced", base.name);
+            replace_first_label(&mut doc, i, key, &what);
+            check(&doc, &what);
+        }
+    }
+    let mut doc = base.doc.clone();
+    for key in ["sinkLabels", "taintLabels"] {
+        let what = format!("{}: {key} of every path result replaced", base.name);
         for &i in &paths {
-            let mut doc = base.doc.clone();
-            for key in ["sinkLabels", "taintLabels"] {
-                let what = format!("{}: {key} of path result {i} replaced", base.name);
-                replace_first_label(&mut doc, i, key, &what);
-                check(&doc, &what);
-            }
+            replace_first_label(&mut doc, i, key, &what);
         }
-        if has_flows(profile) {
-            let mut doc = base.doc.clone();
-            for key in ["sinkLabels", "taintLabels"] {
-                let what = format!("{}: {key} of every path result replaced", base.name);
-                for &i in &paths {
-                    replace_first_label(&mut doc, i, key, &what);
-                }
-                let after = check(&doc, &what);
-                assert!(
-                    pairs.difference(&after).next().is_some(),
-                    "{what}: no pair removed"
-                );
-            }
-        } else {
-            assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
-        }
+        let after = check(&doc, &what);
+        assert!(
+            pairs.difference(&after).next().is_some(),
+            "{what}: no pair removed"
+        );
     }
 }
 
@@ -1859,104 +1727,91 @@ fn label_pairs_changed_labels() {
 /// results, and no label pair differs.
 #[test]
 fn label_pairs_rest_as_full() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let mut edits: Vec<(String, Value)> = Vec::new();
-        for j in 0..notifications(&base.doc).len() {
-            edits.extend(notification_edits(&base.doc, &base.name, j));
+    let base = base();
+    let pairs = base_wit(&base);
+    let mut edits: Vec<(String, Value)> = Vec::new();
+    for j in 0..notifications(&base.doc).len() {
+        edits.extend(notification_edits(&base.doc, &base.name, j));
+    }
+    for (edit, f) in STATUS_EDITS {
+        let mut doc = base.doc.clone();
+        f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
+        edits.push((format!("{}: {edit}", base.name), doc));
+    }
+    let mut deleted = 0;
+    for i in 0..results(&base.doc).len() {
+        if is_path_result(&results(&base.doc)[i]) {
+            continue;
         }
-        for (edit, f) in STATUS_EDITS {
-            let mut doc = base.doc.clone();
-            f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
-            edits.push((format!("{}: {edit}", base.name), doc));
-        }
-        let mut deleted = 0;
-        for i in 0..results(&base.doc).len() {
-            if is_path_result(&results(&base.doc)[i]) {
-                continue;
-            }
-            let mut doc = base.doc.clone();
-            results_mut(&mut doc).remove(i);
-            edits.push((format!("{}: result {i} deleted", base.name), doc));
-            deleted += 1;
-        }
-        assert!(deleted > 0, "{}: every result is a path result", base.name);
-        let paths = path_results(&base.doc).len();
-        for (what, doc) in edits {
-            assert_changed(&base.doc, &doc, &what);
-            assert_eq!(wit(&doc), pairs, "{what}");
-            let (_tmp, b) = write(&doc);
-            let report = diff_pairs(&base.path, &b);
-            let full = diff(&base.path, &b, false);
-            assert!(!full.identical(), "{what}");
-            assert!(!report.identical(), "{what}");
-            let none_differ = LabelPairs {
-                pairs_a: pairs.len(),
-                pairs_b: pairs.len(),
-                only_in_a: Samples::default(),
-                only_in_b: Samples::default(),
-            };
-            assert_eq!(report.label_pairs, Some(none_differ), "{what}");
-            assert_eq!(
-                (report.results_a + paths, report.results_b + paths),
-                (full.results_a, full.results_b),
-                "{what}"
-            );
-            let rest = Report {
-                results_a: full.results_a,
-                results_b: full.results_b,
-                label_pairs: None,
-                ..report
-            };
-            assert_eq!(rest, full, "{what}");
-        }
+        let mut doc = base.doc.clone();
+        results_mut(&mut doc).remove(i);
+        edits.push((format!("{}: result {i} deleted", base.name), doc));
+        deleted += 1;
+    }
+    assert!(deleted > 0, "{}: every result is a path result", base.name);
+    let paths = path_results(&base.doc).len();
+    for (what, doc) in edits {
+        assert_changed(&base.doc, &doc, &what);
+        assert_eq!(wit(&doc), pairs, "{what}");
+        let (_tmp, b) = write(&doc);
+        let report = diff_pairs(&base.path, &b);
+        let full = diff(&base.path, &b, false);
+        assert!(!full.identical(), "{what}");
+        assert!(!report.identical(), "{what}");
+        let none_differ = LabelPairs {
+            pairs_a: pairs.len(),
+            pairs_b: pairs.len(),
+            only_in_a: Samples::default(),
+            only_in_b: Samples::default(),
+        };
+        assert_eq!(report.label_pairs, Some(none_differ), "{what}");
+        assert_eq!(
+            (report.results_a + paths, report.results_b + paths),
+            (full.results_a, full.results_b),
+            "{what}"
+        );
+        let rest = Report {
+            results_a: full.results_a,
+            results_b: full.results_b,
+            label_pairs: None,
+            ..report
+        };
+        assert_eq!(rest, full, "{what}");
     }
 }
 
 /// A file whose path results have no `sinkLabels` is refused, as A and as B, with an error
-/// that names it and `sinkLabels`. Where there are no path results there is nothing to refuse.
+/// that names it and `sinkLabels`.
 #[test]
 fn label_pairs_refuses_missing_sink_labels() {
-    for (_, profile) in PROFILES {
-        let base = base(profile);
-        let pairs = base_wit(&base);
-        let doc = without_sink_labels(&base.doc);
-        let (_tmp, b) = write(&doc);
-        if !has_flows(profile) {
-            let what = format!("{}: sinkLabels removed", base.name);
-            let report = diff_pairs(&base.path, &b);
-            let labels = report.label_pairs.as_ref().unwrap();
-            assert_eq!((labels.pairs_a, labels.pairs_b), (0, 0), "{what}");
-            assert_eq!(report.label_pairs_differ(), 0, "{what}");
-            assert!(pairs.is_empty(), "{what}");
-            continue;
-        }
-        assert_changed(
-            &base.doc,
-            &doc,
-            &format!("{}: sinkLabels removed", base.name),
+    let base = base();
+    base_wit(&base);
+    let doc = without_sink_labels(&base.doc);
+    let (_tmp, b) = write(&doc);
+    assert_changed(
+        &base.doc,
+        &doc,
+        &format!("{}: sinkLabels removed", base.name),
+    );
+    for (side, x, y) in [("A", &b, &base.path), ("B", &base.path, &b)] {
+        let what = format!("{}: sinkLabels removed, as {side}", base.name);
+        let e = try_diff_pairs(x, y)
+            .err()
+            .unwrap_or_else(|| panic!("{what}: not refused"));
+        assert_eq!(e.file, b, "{what}: {e}");
+        assert!(
+            matches!(
+                e.kind,
+                ErrorKind::NoLabels {
+                    property: "sinkLabels"
+                }
+            ),
+            "{what}: {e}"
         );
-        for (side, x, y) in [("A", &b, &base.path), ("B", &base.path, &b)] {
-            let what = format!("{}: sinkLabels removed, as {side}", base.name);
-            let e = try_diff_pairs(x, y)
-                .err()
-                .unwrap_or_else(|| panic!("{what}: not refused"));
-            assert_eq!(e.file, b, "{what}: {e}");
-            assert!(
-                matches!(
-                    e.kind,
-                    ErrorKind::NoLabels {
-                        property: "sinkLabels"
-                    }
-                ),
-                "{what}: {e}"
-            );
-            let message = e.to_string();
-            assert!(
-                message.contains(&b.display().to_string()) && message.contains("`sinkLabels`"),
-                "{what}: {message}"
-            );
-        }
+        let message = e.to_string();
+        assert!(
+            message.contains(&b.display().to_string()) && message.contains("`sinkLabels`"),
+            "{what}: {message}"
+        );
     }
 }

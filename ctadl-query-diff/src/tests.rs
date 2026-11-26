@@ -271,7 +271,7 @@ fn small_diff_text() {
             Some(exit_code),
             vec![
                 notification("CTADL0111", level, "f"),
-                notification("CTADL0101", "note", "g"),
+                notification("CTADL0102", "note", "g"),
             ],
         )]
     };

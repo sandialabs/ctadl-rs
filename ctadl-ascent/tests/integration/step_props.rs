@@ -1,8 +1,7 @@
 //! What `ctadl query` writes on each step of a code flow: `taintVertex` on every step, and
 //! `callee` or `summarized` on every step but a source or sink step.
 //!
-//! Each test queries a `.tnt` fixture under `tests/tnt` in the `human` profile and reads the
-//! steps of its flows. A `.tnt` `source(...)` statement is anchored at no call, so it gives no
+//! Each test queries a `.tnt` fixture under `tests/tnt` and reads the steps of its flows. A `.tnt` `source(...)` statement is anchored at no call, so it gives no
 //! source step; the endpoint steps these tests see are sinks'.
 
 use std::path::PathBuf;
@@ -10,14 +9,13 @@ use std::path::PathBuf;
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::CallResolutionStrategy;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use serde_json::Value;
 
 use crate::common::{label_properties_problem, step_properties_problem, store_dir};
 
-/// The SARIF `ctadl query` writes in `profile` for the fixture `tests/tnt/<fixture>`, imported
+/// The SARIF `ctadl query` writes for the fixture `tests/tnt/<fixture>`, imported
 /// and indexed under names made from `name`, which no other test in this binary uses.
-fn query_fixture(fixture: &str, name: &str, profile: SarifProfile) -> Value {
+fn query_fixture(fixture: &str, name: &str) -> Value {
     store_dir();
     let tnt: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", fixture]
         .iter()
@@ -44,7 +42,7 @@ fn query_fixture(fixture: &str, name: &str, profile: SarifProfile) -> Value {
     .unwrap();
     let out = tempfile::tempdir().unwrap();
     let sarif = out.path().join("out.sarif");
-    crate::common::query(&project, &[], &sarif, profile, None).unwrap();
+    crate::common::query(&project, &[], &sarif, None).unwrap();
     serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap()
 }
 
@@ -112,11 +110,7 @@ fn props(step: &Value) -> &serde_json::Map<String, Value> {
 /// its message.
 #[test]
 fn call_step_names_the_function_entered() {
-    let doc = query_fixture(
-        "funcptr_two_targets.tnt",
-        "funcptr_two_targets",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("funcptr_two_targets.tnt", "funcptr_two_targets");
     for (sink, entered) in [("sink_a", "get_a"), ("sink_b", "get_b")] {
         let result = result_with_sinks(&doc, &[sink]);
         let at_call: Vec<_> = steps(result).iter().filter(|s| line(s) == 45).collect();
@@ -133,7 +127,7 @@ fn call_step_names_the_function_entered() {
 /// the one returned into.
 #[test]
 fn return_step_names_the_function_returned_from() {
-    let doc = query_fixture("callsite_paths.tnt", "callsite_paths", SarifProfile::Human);
+    let doc = query_fixture("callsite_paths.tnt", "callsite_paths");
     let results = path_results(&doc);
     assert_eq!(results.len(), 2, "{doc}");
     let mut lines = Vec::new();
@@ -157,7 +151,7 @@ fn return_step_names_the_function_returned_from() {
 /// step, at that call, is summarized and names no callee.
 #[test]
 fn summarized_step_between_arguments() {
-    let doc = query_fixture("ex4.tnt", "ex4", SarifProfile::Human);
+    let doc = query_fixture("ex4.tnt", "ex4");
     let results = path_results(&doc);
     assert_eq!(results.len(), 1, "{doc}");
     let steps = steps(results[0]);
@@ -178,7 +172,7 @@ fn summarized_step_between_arguments() {
 /// summarized and names no callee.
 #[test]
 fn summarized_step_into_global() {
-    let doc = query_fixture("step_props_global.tnt", "global", SarifProfile::Human);
+    let doc = query_fixture("step_props_global.tnt", "global");
     let result = result_with_sinks(&doc, &["snk"]);
     let at_call: Vec<_> = steps(result).iter().filter(|s| line(s) == 22).collect();
     assert_eq!(at_call.len(), 1, "one step at the call to put: {result}");
@@ -198,11 +192,7 @@ fn summarized_step_into_global() {
 /// target each.
 #[test]
 fn endpoint_step_at_two_callees() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("step_props_two_callees.tnt", "two_callees");
     let result = result_with_sinks(&doc, &["get_a", "get_b"]);
     let sink = steps(result).last().unwrap();
     assert!(message(sink).starts_with("sink "), "{sink}");
@@ -223,31 +213,11 @@ fn endpoint_step_at_two_callees() {
     }
 }
 
-/// The `machine` profile writes no code flows, so no steps.
-#[test]
-fn machine_profile_has_no_steps() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees_machine",
-        SarifProfile::Machine,
-    );
-    let results = doc["runs"][0]["results"].as_array().unwrap();
-    assert!(!results.is_empty(), "{doc}");
-    assert!(
-        results.iter().all(|r| r.get("codeFlows").is_none()),
-        "{doc}"
-    );
-}
-
 /// The checks every query in this binary runs report a step that says the wrong thing and a
 /// path result whose labels are wrong, and nothing on a file as `ctadl query` wrote it.
 #[test]
 fn check_rejects_a_bad_step() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees_check",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("step_props_two_callees.tnt", "two_callees_check");
     assert_eq!(step_properties_problem(&doc), None);
 
     // The first step with `callee`, and the first sink step, as JSON pointers.

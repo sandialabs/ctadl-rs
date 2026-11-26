@@ -606,7 +606,7 @@ impl LazyAnnotation<TaintSearchGraph> for TaintState {
 }
 
 /// Runs the demand-driven taint search and packages the outcome as a
-/// [`QueryResult`], so all downstream reporting (SARIF profiles, flowy checks)
+/// [`QueryResult`], so all downstream reporting (the SARIF, flowy checks)
 /// works unchanged.
 ///
 /// Only what downstream consumers actually read is materialized — the search

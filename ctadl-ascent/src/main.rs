@@ -8,7 +8,6 @@ use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
 use ctadl_ascent::index_engine::{ContextJoin, HybridContext, Parallelism, Storage};
 use ctadl_ascent::project;
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
 
@@ -714,10 +713,6 @@ pub struct QueryArgs {
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
 
-    /// SARIF profile
-    #[arg(long, short, value_enum, default_value_t = SarifProfile::Human)]
-    pub sarif_profile: SarifProfile,
-
     /// Dump the taint graph to a dot file
     #[arg(long)]
     pub dump_taint_graph: Option<PathBuf>,
@@ -758,10 +753,6 @@ pub struct GoArgs {
     /// Output file path (defaults to results.sarif)
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
-
-    /// SARIF profile
-    #[arg(long, short, value_enum, default_value_t = SarifProfile::Human)]
-    pub sarif_profile: SarifProfile,
 
     /// Dump the taint graph to a dot file
     #[arg(long)]
@@ -917,7 +908,6 @@ fn main() -> anyhow::Result<()> {
                 name: name.clone(),
                 models: args.models.clone(),
                 output: args.output.clone(),
-                sarif_profile: args.sarif_profile,
                 dump_taint_graph: args.dump_taint_graph.clone(),
             })
             .with_context(|| format!("running 'query' project: {:?}", name))?;
@@ -1238,7 +1228,6 @@ fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
         &project,
         &args.models,
         &args.output,
-        args.sarif_profile,
         args.dump_taint_graph.as_deref(),
     )?;
     // SARIF §3.58.6: a run carrying an error-level notification SHOULD exit non-zero. This
@@ -1649,6 +1638,24 @@ mod tests {
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),
             "two files are required"
         );
+    }
+
+    /// `query` and `go` write one output, so there is no profile to pick.
+    #[test]
+    fn query_and_go_refuse_sarif_profile() {
+        for args in [&["ctadl", "query", "p"][..], &["ctadl", "go", "a.apk"][..]] {
+            Cli::try_parse_from(args).expect("must parse without the flag");
+            for flag in [&["--sarif-profile", "human"][..], &["-s", "human"][..]] {
+                let err = Cli::try_parse_from(args.iter().chain(flag))
+                    .expect_err("a profile flag must be refused")
+                    .kind();
+                assert_eq!(
+                    err,
+                    clap::error::ErrorKind::UnknownArgument,
+                    "{args:?} {flag:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -410,6 +410,16 @@ changes output and the command line; the search itself is untouched.
 `grep -rn 'SarifProfile\|sarif-profile\|CTADL0101' .` outside `target` finds nothing but
 this plan, the spec and the documents phase 14 rewrites.
 
+**As built.** The `callee` step property is a function's name, and the one output carries no
+function id anywhere, so `renumbered_callee_ids` reads each project's function ids from its
+index's `IdMap` instead: the ids `funcId` reported were those. The clap test
+`query_and_go_refuse_sarif_profile` names `--sarif-profile`, so the grep also finds it in
+`ctadl-ascent/src/main.rs`, and in `intent.md`. `ctadl-query-diff`'s parser tests used
+`CTADL0101` as a sample notification; they use `CTADL0102`. The formatter's copy of
+`absorbing_functions` (`TaintAnalysisResults`) went with its one reader; `QueryResult`'s stays.
+`determinism` compares one SARIF and one taint graph. The flowy path check's log prefix
+"Human profile:" became "SARIF paths:".
+
 ## Phase 6: from the model files to the engine (R13, R18, R19, R21, D2)
 
 Depends on: 1, 5b. Phase 5b changed the signature of `cli::query` and the test call sites.

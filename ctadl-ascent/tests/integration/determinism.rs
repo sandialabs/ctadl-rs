@@ -15,7 +15,6 @@ use std::process::Command;
 use ctadl_ascent::cli;
 use ctadl_ascent::facts::{Path as FactPath, PathId, Str};
 use ctadl_ascent::project::*;
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 
 /// Selects the child's role: `collect`, `forward` or `reverse`.
 const ROLE_ENV: &str = "CTADL_TEST_INTERN_ROLE";
@@ -179,21 +178,13 @@ fn run_pipeline(out: &Path) {
     let models = vec![fixture("ties.json")];
     cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
     cli::inspect_index_graph(&project, &out.join("index.dot")).unwrap();
-    for (profile, name) in [
-        (SarifProfile::Human, "human"),
-        (SarifProfile::Agent, "agent"),
-        (SarifProfile::Debug, "debug"),
-    ] {
-        let taint_dot = out.join(format!("taint-{name}.dot"));
-        crate::common::query(
-            &project,
-            &models,
-            &out.join(format!("{name}.sarif")),
-            profile,
-            Some(&taint_dot),
-        )
-        .unwrap();
-    }
+    crate::common::query(
+        &project,
+        &models,
+        &out.join("query.sarif"),
+        Some(&out.join("taint.dot")),
+    )
+    .unwrap();
 }
 
 fn child(role: &str) {
@@ -304,9 +295,9 @@ fn output_does_not_depend_on_intern_order() {
         b.keys().collect::<Vec<_>>(),
         "the two runs wrote different files"
     );
-    assert!(a.contains_key("index.dot") && a.contains_key("human.sarif"));
+    assert!(a.contains_key("index.dot") && a.contains_key("query.sarif"));
     assert!(
-        a["human.sarif"].contains("C0001.tainted-path"),
+        a["query.sarif"].contains("C0001.tainted-path"),
         "the fixture must report a taint flow"
     );
     let differing: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();

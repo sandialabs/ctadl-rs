@@ -553,12 +553,12 @@ mod tests {
                             "properties": {"function": "sink_fn", "calls": 3}
                         },
                         {
-                            "descriptor": {"id": "CTADL0101"},
+                            "descriptor": {"id": "CTADL0102"},
                             "level": "note",
                             "message": {
-                                "id": "path-generation-disabled",
+                                "id": "no-paths-found",
                                 "arguments": [],
-                                "text": "paths are not generated"
+                                "text": "no paths were found"
                             },
                             "properties": {"flags": ["a", "b"]}
                         }
@@ -719,7 +719,7 @@ mod tests {
 
     /// `doc()`'s notification and status rows, sorted.
     const NOTIFICATION_ROWS: [&str; 2] = [
-        r#"{"descriptor":{"id":"CTADL0101"},"level":"note","message":{"id":"path-generation-disabled"},"properties":{"flags":["a","b"]}}"#,
+        r#"{"descriptor":{"id":"CTADL0102"},"level":"note","message":{"id":"no-paths-found"},"properties":{"flags":["a","b"]}}"#,
         r#"{"descriptor":{"id":"CTADL0111"},"level":"warning","message":{"id":"call-without-body"},"properties":{"calls":3,"function":"sink_fn"}}"#,
     ];
     const STATUS_ROW: &str = r#"{"executionSuccessful":true,"exitCode":0}"#;
