@@ -818,6 +818,22 @@ Depends on: 10.
 
 **Gate.** The gate.
 
+**As built.** `labels.c` runs through `ctadl query` under each of the 28 queries and is read
+from its SARIF: a source by its `sourceFunctions` and `taintLabels`, a sink by the line of its
+sink step. The Flowy fixtures do not go through `ctadl query`: a Flowy program imported with
+`ctadl import -l flowy` and indexed by `ctadl index` finds fewer flows than the Flowy check's
+index, as in phase 0 (`extra_actuals.tnt` gives no path, `taint2.tnt` and `taint3.tnt` none
+from `Outer`), so its answer could not be compared with the reach projection or the reference
+evaluator, which run on the Flowy check's index. They are indexed as `engine_observable`
+indexes them, with the endpoints `get_endpoints` resolves, and answered by `taint_analysis` with
+the query parsed from its text. Their table is read from `reach_projection` over every sink
+vertex, not only from `engine_observable`, which looks at a sink's own kind only; the pairs of
+`each source -> each sink` whose sink carries the source's kind are checked equal to
+`engine_observable` and to the reference evaluator's observable, each named sink mapped to its
+vertices by a copy in the test of how the Flowy check resolves a declared endpoint (that
+function is private). A side's selection is evaluated by the test, not by the product. A sink is
+a vertex: in `taint2.tnt` and `taint3.tnt`, `sink(c, Outer)` and `errsink(c, Inner)` are one.
+
 ## Phase 13: the default is one path (R14)
 
 Depends on: 11, 12.

@@ -22,6 +22,7 @@ mod model_check;
 mod models_loading;
 mod multi_import_sarif;
 mod port_semantics;
+mod query_contract;
 mod reference_parity;
 mod sarif_uris;
 mod sink_labels;

@@ -14,12 +14,12 @@
 //! or the reference, and so is a line no difference matches. A `.tnt` program with a sibling
 //! model file is skipped: models are applied by the engines and not by the reference.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ctadl_ascent::codegen::flowy::engine_observable;
 use ctadl_ascent::index_engine::IndexConfig;
-use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
+
+use crate::common::reference_observable;
 
 /// Whether a register row's deviation adds flows or loses them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,42 +64,6 @@ fn corpus() -> Vec<PathBuf> {
     }
     files.sort();
     files
-}
-
-/// The reference's observable for `file`, each sink restricted to its own label. A file of
-/// several programs is evaluated as one project.
-fn reference_observable(file: &Path) -> BTreeSet<String> {
-    let progs = ctadl_flowy::compile_programs(file).unwrap();
-    let mut ports = Ports::default();
-    let mut own_label = std::collections::HashMap::new();
-    for prog in &progs {
-        for (function, endpoint) in prog.sources() {
-            ports.seeds.push(Seed {
-                function,
-                path: endpoint.port.clone(),
-                label: endpoint.label.clone(),
-            });
-        }
-        for sink in prog.named_sinks() {
-            own_label.insert(
-                (sink.function.clone(), sink.name.clone()),
-                sink.endpoint.label.clone(),
-            );
-            ports.observers.push(Observer {
-                function: sink.function,
-                path: sink.endpoint.port.clone(),
-                name: sink.name,
-            });
-        }
-    }
-    let programs: Vec<&ctadl_ir::cir::Program> =
-        progs.iter().map(|p| &p.program_info.program).collect();
-    evaluate_programs(&programs, &ports, &Config::default())
-        .observed
-        .into_iter()
-        .filter(|o| own_label.get(&(o.function.clone(), o.site.clone())) == Some(&o.label))
-        .map(|o| o.to_string())
-        .collect()
 }
 
 /// The `// parity:` lines of a program: `(row, direction, observation)`.
