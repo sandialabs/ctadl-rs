@@ -407,12 +407,9 @@ pub struct QuerySpec {
 }
 
 impl QuerySpec {
-    /// The query a run answers when no model file holds one.
-    ///
-    /// For now it is `each source -> each sink`, the form nearest to what the engine reported
-    /// before a query could be written; it is to become `source -> sink`, one path.
+    /// The query a run answers when no model file holds one: `source -> sink`, one path.
     pub fn default_query() -> Self {
-        const DEFAULT: &str = "query(each source -> each sink);";
+        const DEFAULT: &str = "query(source -> sink);";
         let program = parse::parse_program(DEFAULT).expect("the default query parses");
         Self::from_query(&program.queries[0])
     }

@@ -153,8 +153,13 @@ fn test_cli_query_c_sources_and_sinks() {
             })
             .collect();
 
-        // The source (`s = source()`) flows through `transfer` to the sink (`sink(x[2])`),
-        // so there is exactly one tainted-path result.
+        // No model file states a query, so the run answers the default, `source -> sink`, which
+        // reports one path when a source reaches a sink. The source (`s = source()`) flows
+        // through `transfer` to the sink (`sink(x[2])`), so there is exactly one tainted-path
+        // result.
+        let query = &doc["runs"][0]["properties"]["query"];
+        assert_eq!(query["text"], "query(source -> sink);", "{text}");
+        assert_eq!(query["results"], 1, "{text}");
         assert_eq!(
             paths.len(),
             1,

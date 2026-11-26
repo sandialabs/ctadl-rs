@@ -857,6 +857,13 @@ Depends on: 11, 12.
 
 **Gate.** The gate; `cargo xtask regression --frontend lua,c`; the TaintBench check.
 
+**As built.** No test failed for want of a query, so none gained one. The two SARIFs of the new
+row in `every_form_follows_from_the_table` are compared as text after leaving out the
+invocation's start and end times and writing each run's temporary directory as `<out>`, as
+`determinism.rs` compares SARIFs: those differ between any two runs. The row is also checked
+against the table as the bare `any -> any` form. The tests that pinned the default's text
+(`models/portcullis/tests.rs`, `tests/portcullis.rs`) now pin `query(source -> sink);`.
+
 ## Phase 14: documents (R29, R30, R35)
 
 Depends on: 13.

@@ -135,10 +135,7 @@ fn a_query_has_one_canonical_text() {
         parse("query(source -> sink);").queries[0].canonical_text(),
         "query(source -> sink);"
     );
-    assert_eq!(
-        QuerySpec::default_query().text,
-        "query(each source -> each sink);"
-    );
+    assert_eq!(QuerySpec::default_query().text, "query(source -> sink);");
 }
 
 /// Each way a query can be malformed is an error at the part that is wrong, with a message that

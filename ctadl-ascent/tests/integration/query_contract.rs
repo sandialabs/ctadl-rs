@@ -261,18 +261,41 @@ fn strings(result: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `(source, sink)` of each path result of `labels.c` under `form`, named as
-/// [`labels_table`] names them. A source is told by its function and its labels; a sink by the
-/// line of the call its sink step is at.
-fn labels_answer(form: &Form) -> Vec<(String, String)> {
+/// The SARIF of `labels.c` under `query`, the argument of a `query` statement written in a model
+/// file of its own, or with no such file when `query` is `None`. It is the text `ctadl query`
+/// wrote, but for the invocation's times, which are left out, and the run's own directory, which
+/// reads `<out>`, so that two runs of one query give the same text.
+fn labels_sarif(query: Option<&str>) -> String {
     let out = tempfile::tempdir().unwrap();
     let sarif = out.path().join("out.sarif");
-    let models = [
-        c_fixture("labels.json"),
-        common::query_file(out.path(), &form.text()),
-    ];
+    let mut models = vec![c_fixture("labels.json")];
+    models.extend(query.map(|query| common::query_file(out.path(), query)));
     common::query(labels_project(), &models, &sarif, None).unwrap();
-    let doc: Value = serde_json::from_slice(&std::fs::read(&sarif).unwrap()).unwrap();
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&sarif).unwrap()).unwrap();
+    for invocation in doc["runs"][0]["invocations"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let invocation = invocation.as_object_mut().unwrap();
+        invocation.remove("startTimeUtc");
+        invocation.remove("endTimeUtc");
+    }
+    serde_json::to_string_pretty(&doc)
+        .unwrap()
+        .replace(out.path().to_str().unwrap(), "<out>")
+}
+
+/// The `(source, sink)` of each path result of `labels.c` under `form`, named as
+/// [`labels_table`] names them.
+fn labels_answer(form: &Form) -> Vec<(String, String)> {
+    labels_paths(&serde_json::from_str(&labels_sarif(Some(&form.text()))).unwrap())
+}
+
+/// The `(source, sink)` of each path result of `doc`, a SARIF of `labels.c`, named as
+/// [`labels_table`] names them. A source is told by its function and its labels; a sink by the
+/// line of the call its sink step is at.
+fn labels_paths(doc: &Value) -> Vec<(String, String)> {
     let mut answer = Vec::new();
     for result in doc["runs"][0]["results"].as_array().unwrap() {
         if result["ruleId"].as_str() != Some("C0001.tainted-path") || result["kind"] != "fail" {
@@ -610,6 +633,33 @@ fn each_each_is_the_reach_table() {
 #[test]
 fn every_form_follows_from_the_table() {
     check_forms("labels.c", &labels_table(), &labels_forms(), labels_answer);
+
+    // With no query written, the run answers `source -> sink`: the same SARIF as that query
+    // written in a file of its own, which records it as the query it answered.
+    let default = labels_sarif(None);
+    let written = labels_sarif(Some("source -> sink"));
+    assert!(
+        default == written,
+        "labels.c: the SARIF with no query is not that of query(source -> sink);\n\
+         with none: {default}\nwritten: {written}"
+    );
+    let doc: Value = serde_json::from_str(&default).unwrap();
+    assert_eq!(
+        doc["runs"][0]["properties"]["query"]["text"], "query(source -> sink);",
+        "labels.c: the query a run with no query answered"
+    );
+    let any_any = Form {
+        each_source: false,
+        source: Kinds::All,
+        each_sink: false,
+        sink: Kinds::All,
+    };
+    assert_eq!(
+        labels_table().problem(&any_any, &labels_paths(&doc)),
+        None,
+        "labels.c, with no query"
+    );
+
     for (name, sources, sinks) in flowy_fixtures() {
         let flowy = flowy(name);
         check_forms(name, &flowy.table(), &forms(sources, sinks), |form| {
