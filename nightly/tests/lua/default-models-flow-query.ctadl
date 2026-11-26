@@ -10,3 +10,4 @@ sink(F::arg(0), kind = "CommandInjection") :-
   fun(F),
   F = "execute";
 
+query(each source -> each sink);

@@ -75,6 +75,12 @@ The model file is the config's name with its extension replaced by `.ctadl`
 and it is what the case passes to `ctadl query -m`. A config with no model file
 beside it stops discovery with an error rather than being skipped.
 
+Each case's model states its query, `query(each source -> each sink);`: one path
+for each source and sink with a flow between them. A run answers one query, so
+the files one `ctadl query` loads together hold exactly one `query` between
+them (the discovery tests in `xtask/src/discovery.rs` check this for every
+case). A `.bridge.ctadl`, which only `ctadl index` loads, holds none.
+
 - **Java / DEX** — `tests/java/Foo.java` pairs with `tests/java/foo.json`, where
   the config name is the kebab-case of the class (`ArrayListIteratorFlow` →
   `array-list-iterator-flow.json`). A `.java` with no matching config is ignored.
@@ -111,8 +117,9 @@ beside it stops discovery with an error rather than being skipped.
   built as separate assemblies, pairs with `tests/cil/foo-query.json5`. Cases
   report as `Cil:foo`. The query model is generated from the config's
   `expected_sinks` and `unexpected_sinks` (`Source()`/`SourceInt()` return the
-  source, each named sink takes it in argument 0); an optional
-  `tests/cil/foo-query.ctadl` adds rules of the case's own. See
+  source, each named sink takes it in argument 0, and the query is
+  `each source -> each sink`); an optional `tests/cil/foo-query.ctadl` adds
+  rules of the case's own, and holds no `query`. See
   `xtask/src/cil/cases.rs`.
 
 ## Checks that are not taint cases
@@ -197,6 +204,8 @@ store paths they assert on are spelled out in `xtask/src/apk.rs` rather than imp
 
    sink(F::arg(0), kind = "TaintedData") :-
      fun(F, name = "sink", parent = "LFoo;");
+
+   query(each source -> each sink);
    ```
 
 **Pass criterion (DEX):** the runner compiles to DEX, runs one query, and maps
@@ -236,6 +245,8 @@ such a line out says which one and points here.
    sink(F::arg(0), kind = "Output") :-
      fun(F),
      F = "sink";
+
+   query(each source -> each sink);
    ```
 
    A `.c` with no `foo-query.json` falls back to the shared `tests/c/query.json`

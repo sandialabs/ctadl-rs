@@ -592,6 +592,17 @@ passes unchanged, since the engine ignores the query until phase 10. This covers
 
 **Gate.** The gate, and `cargo xtask regression --frontend lua,c`.
 
+**As built.** Each `ctadl query` of a case loads one file: the case's `.ctadl` (the shared
+`nightly/tests/c/query.ctadl` for the C cases without their own), the spec's model for an
+Android ICC case (one file, shared by all three specs), or the generated model plus an optional
+`<name>-query.ctadl` for CIL. A `.bridge.ctadl` reaches `ctadl index` only. So the line goes in
+every non-bridge `.ctadl` under `nightly/tests`.
+The discovery assertion went into `a_case_config_needs_a_sibling_model_file` and covers every
+front end: it builds each case's query file list as the harness does (generating the CIL model
+from its config), scans it with `PortcullisModelSet::scan` and asserts one query, and asserts
+a bridge model holds none. `Facts:` cases run no query and are skipped.
+`nightly/tests/android-icc/README.md` also says the model states its query.
+
 ## Phase 10: the switch (R8-R12, R15-R17, R23, R26, D5, D6)
 
 Depends on: 5b, 6, 7, 8, 9.
