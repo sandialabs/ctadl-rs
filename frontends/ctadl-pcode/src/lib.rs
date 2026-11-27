@@ -15,7 +15,8 @@ How pcode follows the front-end conventions of S19 in `docs/ir.md`:
   at address `A` is `$ram.[A].deref`, keyed on the address so that every function shares it,
   and named by the import so that two images' addresses are distinct cells. A pointer-typed
   constant stays an inert constant: there is no `&g`.
-- A constant offset is an offset segment: `PTRSUB p, 8` is `p.[8]`. A non-constant offset is a
+- A constant offset is an offset segment: `PTRSUB p, 8` is `p.[8]`, and so is an `INT_ADD p, 8`
+  whose result is used as an address (`INT_SUB p, 8` is `p.[-8]`). A non-constant offset is a
   copy of the base plus the value of the index: `q = PTRADD p, i, 4` is `q = p, value(i)`.
   Under `CTADL_EXP_INT_ARITH=merge`, a comparison mode, every operand is merged instead.
 - Offsets have no width. `p.[0].deref` and `p.[4].deref` are distinct cells, and a 4-byte write
@@ -1352,6 +1353,12 @@ impl<'a> Lowerer<'a> {
                 .collect());
         }
 
+        if let Some(stmts) =
+            self.constant_offset_address(pcode, &outputs[0], vnode_facts, locals)?
+        {
+            return Ok(stmts);
+        }
+
         let mut stmts = Vec::new();
         let flows = self.operand_flows(pcode, vnode_facts, locals);
         let mut inputs: SmallVec<[Exp; 2]> = SmallVec::new();
@@ -1374,6 +1381,61 @@ impl<'a> Lowerer<'a> {
         )));
         self.push_assign_or_store(&mut stmts, outputs[0].clone(), Exp::variable(temp), locals);
         Ok(stmts)
+    }
+
+    /// Lowers an `INT_ADD` or `INT_SUB` of a constant to an address as the offset it is, the way
+    /// [`Self::handle_ptrsub`] lowers a `PTRSUB`: `q = INT_ADD p, 8` used as an address is
+    /// `q = p.[8]`, and `INT_SUB p, 8` is `q = p.[-8]`. Ghidra emits `PTRSUB` only where it
+    /// knows the type behind `p`; in a library with no debug info, every field and every vtable
+    /// slot is an `INT_ADD`, and lowering it as a copy of `p` would make them all one cell.
+    ///
+    /// `None`, leaving the op to the general case, unless the result is an address, exactly one
+    /// operand is a constant, and the other is the base [`base_operand`] picks.
+    fn constant_offset_address(
+        &mut self,
+        pcode: &pcode_reader::PcodeData,
+        output: &AccessPath,
+        vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
+        locals: &mut Locals,
+    ) -> Result<Option<Vec<Statement>>, Error> {
+        let m: &str = &pcode.mnemonic;
+        let sub = match m {
+            "INT_ADD" => false,
+            "INT_SUB" => true,
+            _ => return Ok(None),
+        };
+        let [a, b] = &pcode.inputs[..] else {
+            return Ok(None);
+        };
+        if !self.addr_vnodes.contains(&pcode.outputs[0]) {
+            return Ok(None);
+        }
+        let (base, offset) = match (
+            self.get_propagated_const_value(a, vnode_facts, locals),
+            self.get_propagated_const_value(b, vnode_facts, locals),
+        ) {
+            (None, Some(c)) => (0, if sub { c.wrapping_neg() } else { c }),
+            (Some(c), None) if !sub => (1, c),
+            _ => return Ok(None),
+        };
+        let shapes: Vec<OperandShape> = pcode
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, vn)| OperandShape {
+                pointer: self.vnode_kinds.get(vn) == Some(&pcode_reader::TypeKind::Pointer),
+                scaled: i != base || self.scaled_vnodes.contains(vn),
+            })
+            .collect();
+        if base_operand(&shapes) != Some(base) {
+            return Ok(None);
+        }
+        let mut ap = self.get_lvalue(&pcode.inputs[base], vnode_facts, locals)?;
+        ap.push(PathSegment::offset(offset));
+        let mut stmts = Vec::new();
+        let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
+        self.push_assign_or_store(&mut stmts, output.clone(), src, locals);
+        Ok(Some(stmts))
     }
 
     /// `exp` as a source that supplies only its value: [`Exp::Value`] of a variable. A path
@@ -2442,6 +2504,69 @@ mod tests {
         }
         .unwrap();
         (stmts, locals)
+    }
+
+    /// Lowers `q = <mnemonic> a, b` over the varnodes of [`lower_ptr_op`], with `q` used as an
+    /// address or not.
+    fn lower_arith(mnemonic: &str, a: &str, b: &str, address: bool) -> (Vec<Statement>, Locals) {
+        let mut ctx = Context::new();
+        if address {
+            ctx.addr_vnodes.insert("q".into());
+        }
+        let vnode_facts: BTreeMap<_, _> = [("p", None), ("q", None), ("eight", Some(8))]
+            .into_iter()
+            .map(|(n, c)| (pcode_reader::PcodeVarnode::from(n), vnode(c)))
+            .collect();
+        let pcode = pcode_reader::PcodeData {
+            mnemonic: mnemonic.into(),
+            inputs: smallvec![a.into(), b.into()],
+            outputs: smallvec!["q".into()],
+            bb_id: None,
+            target: None,
+        };
+        let mut locals = Locals::default();
+        let mut lowerer = Lowerer::new(&ctx);
+        let stmts = lowerer
+            .handle_binop(&pcode, &vnode_facts, &mut locals)
+            .unwrap();
+        (stmts, locals)
+    }
+
+    #[test]
+    fn an_address_plus_a_constant_is_an_offset_of_the_base() {
+        // What Ghidra emits for a field or a vtable slot when it does not know the type.
+        for (mnemonic, a, b, k) in [
+            ("INT_ADD", "p", "eight", 8),
+            ("INT_ADD", "eight", "p", 8),
+            ("INT_SUB", "p", "eight", -8),
+        ] {
+            let (stmts, mut locals) = lower_arith(mnemonic, a, b, true);
+            let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
+            let p = var(&mut locals, "p");
+            assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
+            assert_eq!(
+                q_srcs,
+                [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
+                "{mnemonic} {a}, {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_constant_minus_an_address_or_a_sum_that_is_no_address_is_arithmetic() {
+        for (mnemonic, a, b, address) in [
+            ("INT_SUB", "eight", "p", true),
+            ("INT_ADD", "p", "eight", false),
+        ] {
+            let (stmts, _) = lower_arith(mnemonic, a, b, address);
+            let offsets = assigns(&stmts).into_iter().flat_map(|(_, srcs)| srcs).any(
+                |e| matches!(e, Exp::Path(ap) if ap.segments.iter().any(PathSegment::is_offset)),
+            );
+            assert!(
+                !offsets,
+                "{mnemonic} {a}, {b}, address {address}: {stmts:?}"
+            );
+        }
     }
 
     /// The assignments in `stmts`, as `(dest, sources)`.
