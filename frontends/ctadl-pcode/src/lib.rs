@@ -1430,12 +1430,31 @@ impl<'a> Lowerer<'a> {
         if base_operand(&shapes) != Some(base) {
             return Ok(None);
         }
-        let mut ap = self.get_lvalue(&pcode.inputs[base], vnode_facts, locals)?;
+        self.assign_offset(
+            output.clone(),
+            &pcode.inputs[base],
+            offset,
+            vnode_facts,
+            locals,
+        )
+        .map(Some)
+    }
+
+    /// `dest = base.[offset]`: the address `offset` bytes past `base`.
+    fn assign_offset(
+        &mut self,
+        dest: AccessPath,
+        base: &pcode_reader::PcodeVarnode,
+        offset: i64,
+        vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
+        locals: &mut Locals,
+    ) -> Result<Vec<Statement>, Error> {
+        let mut ap = self.get_lvalue(base, vnode_facts, locals)?;
         ap.push(PathSegment::offset(offset));
         let mut stmts = Vec::new();
         let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-        self.push_assign_or_store(&mut stmts, output.clone(), src, locals);
-        Ok(Some(stmts))
+        self.push_assign_or_store(&mut stmts, dest, src, locals);
+        Ok(stmts)
     }
 
     /// `exp` as a source that supplies only its value: [`Exp::Value`] of a variable. A path
@@ -1585,20 +1604,10 @@ impl<'a> Lowerer<'a> {
             }
             // A constant base is a constant offset from the other operand, the address.
             (Some(c), None) => {
-                let mut ap = self.get_lvalue(offset_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                self.assign_offset(outputs[0].clone(), offset_vn, c, vnode_facts, locals)
             }
             (None, Some(c)) => {
-                let mut ap = self.get_lvalue(base_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                self.assign_offset(outputs[0].clone(), base_vn, c, vnode_facts, locals)
             }
             (None, None) => {
                 let mut stmts = Vec::new();
@@ -1658,28 +1667,19 @@ impl<'a> Lowerer<'a> {
         match (base_const, index_const) {
             (Some(_), Some(_)) => Ok(Vec::new()),
             (None, Some(idx_c)) => {
-                let mut ap = self.get_lvalue(base_vn, vnode_facts, locals)?;
                 let s_val = size_const.unwrap_or(1);
                 // PTRADD is `base + index * size` in the pointer's own width, so the
                 // product wraps on the machine and has to wrap here. Constant
                 // propagation happily hands back a huge index (a folded pointer, a
                 // sentinel like -1), and `*` panics on overflow in a debug build --
                 // which is a crashed import, not a wrong offset.
-                ap.push(PathSegment::offset(idx_c.wrapping_mul(s_val)));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                let offset = idx_c.wrapping_mul(s_val);
+                self.assign_offset(outputs[0].clone(), base_vn, offset, vnode_facts, locals)
             }
             // A constant base with a unit stride is a constant offset from the index, which
             // is the address: `i.[base_c]`.
             (Some(base_c), None) if size_const == Some(1) => {
-                let mut ap = self.get_lvalue(index_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(base_c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                self.assign_offset(outputs[0].clone(), index_vn, base_c, vnode_facts, locals)
             }
             _ => {
                 let mut stmts = Vec::new();
