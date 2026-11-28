@@ -29,8 +29,8 @@ pub enum Mode {
     /// The path results, those of [`ENDPOINTS_RULE`] and kind `fail`, as the set of label
     /// pairs they witness: each pair of a label in a path result's `taintLabels` and one in
     /// its `sinkLabels`. Nothing else of a path result is compared, nor how many there are.
-    /// Every other result is compared whole, as in [`Mode::Full`]. A file with a path result
-    /// that lacks either property is refused.
+    /// Every other result is compared whole, as in [`Mode::Full`]. A property that is absent
+    /// or empty counts as no label, which pairs as a label does and prints as `null`.
     LabelPairs,
 }
 

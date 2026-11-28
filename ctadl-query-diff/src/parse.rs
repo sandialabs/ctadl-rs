@@ -28,7 +28,7 @@ pub enum Error {
     /// The file is not JSON, or not SARIF as `serde-sarif` reads it (an unknown `kind` or
     /// `level` is one way).
     Sarif(serde_json::Error),
-    /// A result, step or run property ctadl writes in one shape holds another.
+    /// A result, step or run property holds a shape ctadl does not write.
     Property {
         key: &'static str,
         expected: &'static str,
@@ -484,14 +484,24 @@ fn keyed(
         .collect()
 }
 
-/// `taintVertices`, an object that maps each label to the same vertices: its values
-/// concatenated, each rewritten by [`without_call_site`], then sorted without repeats, so that
-/// the vertices are compared as a set.
+/// `taintVertices`, an array of vertices or, in an older file, an object that maps each label
+/// to the same vertices, whose values are concatenated. Each vertex is rewritten by
+/// [`without_call_site`], and the list is sorted without repeats, so that the vertices are
+/// compared as a set and the two shapes of one set read the same.
 fn vertices(v: &Value, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
-    let mut xs: Vec<u32> = keyed(v, "taintVertices", atoms, without_call_site)?
-        .into_iter()
-        .flat_map(|k| k.values)
-        .collect();
+    const KEY: &str = "taintVertices";
+    let read = match v {
+        Value::Array(_) => strings(v, KEY, atoms, without_call_site).ok(),
+        Value::Object(_) => keyed(v, KEY, atoms, without_call_site)
+            .ok()
+            .map(|ks| ks.into_iter().flat_map(|k| k.values).collect()),
+        _ => None,
+    };
+    let mut xs = read.ok_or(Error::Property {
+        key: KEY,
+        expected: "an array of strings or an object of arrays of strings",
+        owner: Owner::Result,
+    })?;
     xs.sort_unstable();
     xs.dedup();
     Ok(xs)
@@ -911,6 +921,16 @@ mod tests {
             ],
         }];
         assert_eq!(runs, want);
+        // `taintVertices` reads the same as an array and as an object with two keys holding
+        // the same vertices.
+        let vs = format!("{FIRST}/properties/taintVertices");
+        for value in [
+            json!(["local(x)", "call-arg(12, 0).f"]),
+            json!({"L": ["call-arg(12, 0).f", "local(x)"], "M": ["local(x)", "call-arg(12, 0).f"]}),
+        ] {
+            let other = parse(&edit(&[(&vs, value.clone())]), &mut atoms).unwrap();
+            assert_eq!(other.runs, want, "{value}");
+        }
         // No dropped string was interned.
         for s in [
             "Taint flow labelled 'L'",
@@ -1251,8 +1271,9 @@ mod tests {
             ("sinkLabels", json!("S")),
             ("sinkLabels", json!([1])),
             ("taintVertex", json!(["x"])),
-            ("taintVertices", json!(["x"])),
             ("taintVertices", json!({"L": "x"})),
+            ("taintVertices", json!([1])),
+            ("taintVertices", json!("x")),
             ("sourceFunctions", json!({})),
             ("sinkFunctions", json!(null)),
             ("taintedFormals", json!({"0": [0]})),
@@ -1264,10 +1285,20 @@ mod tests {
                     assert_eq!(k, key);
                     assert_eq!(owner, Owner::Result, "{key}");
                     assert!(e.to_string().starts_with("result property"), "{e}");
+                    if key == "taintVertices" {
+                        assert_eq!(
+                            e.to_string(),
+                            "result property `taintVertices` is not an array of strings or \
+                             an object of arrays of strings"
+                        );
+                    }
                 }
                 other => panic!("{key}: {other:?}"),
             }
         }
+        // An array of vertices is read.
+        let vs = format!("{FIRST}/properties/taintVertices");
+        assert!(parse(&edit(&[(&vs, json!(["x"]))]), &mut atoms).is_ok());
         let tf = format!("{FIRST}/codeFlows/0/threadFlows/0/locations");
         for (key, value, expected) in [
             ("taintVertex", json!(["x"]), "a string"),

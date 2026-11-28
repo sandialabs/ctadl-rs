@@ -118,8 +118,7 @@ pub enum Command {
     /// `summarized` that is not a boolean, a run `query` that is not an object or whose `text`,
     /// or `name` when present, is not a string, a result with no canonical form (a logical
     /// location index out of range, a thread flow with no steps, or `executionOrder` values that
-    /// do not increase; with `--label-pairs-only`, only in a result that is not a path result),
-    /// or, with `--label-pairs-only`, a path result with no `taintLabels` or no `sinkLabels`.
+    /// do not increase; with `--label-pairs-only`, only in a result that is not a path result).
     /// Neither `--limit` nor `--json` changes the exit code.
     DiffQuery(DiffQueryArgs),
 
@@ -189,8 +188,8 @@ pub struct DiffQueryArgs {
     /// ignoring their paths, endpoints and how many there are. Other results are compared in
     /// full, and notifications, invocations and queries as without the flag. This checks the
     /// contract only between runs of one `any -> any` query that selects a single pair of
-    /// kinds. Refuses a file with such a result that lacks `taintLabels` or `sinkLabels`, since it
-    /// does not say which pairs it witnesses. Cannot be given with `--endpoints-only`.
+    /// kinds. An empty or absent `taintLabels` or `sinkLabels` counts as "no label", which pairs
+    /// as a label does and prints as `null`. Cannot be given with `--endpoints-only`.
     #[arg(long, conflicts_with = "endpoints_only")]
     pub label_pairs_only: bool,
 }
@@ -1654,6 +1653,14 @@ mod tests {
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),
             "two files are required"
         );
+
+        // A file is never refused for lacking labels; the help says what an empty side means.
+        let help = Cli::try_parse_from(["ctadl", "diff-query", "--help"])
+            .expect_err("help is not a parse")
+            .to_string();
+        assert!(help.contains("--label-pairs-only"), "{help}");
+        assert!(help.contains("counts as \"no label\""), "{help}");
+        assert!(!help.to_lowercase().contains("refuse"), "{help}");
     }
 
     /// `query` and `go` write one output, so there is no profile to pick.

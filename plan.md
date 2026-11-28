@@ -290,6 +290,16 @@ today compares differently.
     cargo test -p ctadl-ascent --bin ctadl
     cargo clippy --workspace -- -Dwarnings && cargo fmt --all -- --check
 
+**As built.**
+- `bad_inputs_error` also rejects a bare string `"x"`. It asserts the exact error text, which
+  names both shapes.
+- `reads_kept_fields` compares the whole parsed runs, not just `Props`.
+- `shuffled_arrays` starts from the shape the formatter wrote at that point, an object. It
+  goes object → array → one-key object, and each step is `IDENTICAL` to the base. The new
+  helper `other_vertices_shape` does the rewrite.
+- The `Error::Property` doc (`ctadl-query-diff/src/parse.rs:31`) no longer says each property
+  has one shape.
+
 ## Phase 4: SARIF shape and messages (R13-R15, D3, R20)
 
 Depends on: 3.

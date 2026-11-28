@@ -514,13 +514,18 @@ fn shuffle(doc: &mut Value, rng: &mut Rng) -> Reordered {
             ] {
                 shuffle_array(props.get_mut(key), key, rng, &mut out);
             }
-            shuffle_object(
-                props.get_mut("taintVertices"),
-                "taintVertices keys",
-                "taintVertices values",
-                rng,
-                &mut out,
-            );
+            let vertices = props.get_mut("taintVertices");
+            if vertices.as_deref().is_some_and(Value::is_array) {
+                shuffle_array(vertices, "taintVertices values", rng, &mut out);
+            } else {
+                shuffle_object(
+                    vertices,
+                    "taintVertices keys",
+                    "taintVertices values",
+                    rng,
+                    &mut out,
+                );
+            }
             shuffle_object(
                 props.get_mut("taintedFormals"),
                 "taintedFormals keys",
@@ -543,6 +548,29 @@ fn shuffle(doc: &mut Value, rng: &mut Rng) -> Reordered {
         &mut out,
     );
     out
+}
+
+/// Writes each result's `taintVertices` in the other shape it may have: an array becomes an
+/// object with one key holding it, and an object becomes the array of its values concatenated.
+/// Returns how many it rewrote.
+fn other_vertices_shape(doc: &mut Value) -> usize {
+    let mut changed = 0;
+    for result in results_mut(doc) {
+        let Some(v) = result.pointer_mut("/properties/taintVertices") else {
+            continue;
+        };
+        *v = match v.take() {
+            Value::Array(xs) => json!({ "L": xs }),
+            Value::Object(m) => Value::Array(
+                m.into_iter()
+                    .flat_map(|(_, xs)| xs.as_array().unwrap().clone())
+                    .collect(),
+            ),
+            other => panic!("taintVertices is neither an array nor an object: {other}"),
+        };
+        changed += 1;
+    }
+    changed
 }
 
 /// Applies `f` to every `logicalLocations[].index` under `v`, and returns how many it changed.
@@ -743,7 +771,7 @@ fn shuffled_arrays() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let Base {
         name,
-        path: a,
+        path,
         doc: base,
         ..
     } = &base();
@@ -769,7 +797,7 @@ fn shuffled_arrays() {
         "{what}: no property was reordered: {reordered:?}"
     );
     let (_tmp, b) = write(&doc);
-    assert_identical(a, &b, &what);
+    assert_identical(path, &b, &what);
 
     // The real SARIF has one location per result, one flow and so on, so the same
     // with a second element everywhere.
@@ -794,6 +822,26 @@ fn shuffled_arrays() {
     let (_tmp_a, a) = write(&wide);
     let (_tmp_b, b) = write(&doc);
     assert_identical(&a, &b, &what);
+
+    // `taintVertices` in the other shape, then back, reads the same.
+    let what = format!("{name}: taintVertices in the other shape");
+    let mut other = base.clone();
+    assert!(
+        other_vertices_shape(&mut other) > 0,
+        "{what}: none rewritten"
+    );
+    assert_changed(base, &other, &what);
+    let mut back = other.clone();
+    assert!(
+        other_vertices_shape(&mut back) > 0,
+        "{what}: none rewritten back"
+    );
+    assert_changed(&other, &back, &what);
+    let (_tmp_o, o) = write(&other);
+    let (_tmp_b, b) = write(&back);
+    assert_identical(path, &o, &what);
+    assert_identical(path, &b, &what);
+    assert_identical(&o, &b, &what);
 }
 
 #[test]
