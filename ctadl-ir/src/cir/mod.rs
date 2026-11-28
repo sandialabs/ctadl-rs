@@ -168,6 +168,11 @@ pub type Symbol = ArcIntern<str>;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Offset(pub i64);
 
+/// The field an array's elements are kept at, all of them as one field. The Dex, JVM and CIL
+/// front ends load and store an element through it, and the default models name it `."[]"`,
+/// for a collection's elements as well as an array's.
+pub const ELEMENT_FIELD: &str = "[]";
+
 /// One segment of an access path (S1 of `docs/ir.md`).
 ///
 /// The four kinds are distinct variants: [`PathSegment::Deref`] and [`PathSegment::Value`] are

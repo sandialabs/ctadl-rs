@@ -1568,7 +1568,7 @@ impl Context {
                     stmts.push(Statement::new_kind(StatementKind::load(
                         dest_var,
                         array_var.clone(),
-                        ctadl_ir::cir::PathSegment::field("[]"),
+                        ctadl_ir::cir::PathSegment::field(ctadl_ir::cir::ELEMENT_FIELD),
                     )));
                 }
                 return Ok(());
@@ -1593,7 +1593,7 @@ impl Context {
                 let array_var = reg_to_var(code_item, f.b, locals);
                 stmts.push(Statement::new_kind(StatementKind::store(
                     AccessPath::from(array_var),
-                    ctadl_ir::cir::PathSegment::field("[]"),
+                    ctadl_ir::cir::PathSegment::field(ctadl_ir::cir::ELEMENT_FIELD),
                     temp_var.into(),
                 )));
                 return Ok(());

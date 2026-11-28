@@ -42,8 +42,7 @@ pub const UNKNOWN_CLASS: &str = "[?]?";
 /// is no field for that.
 pub const DELEGATE_METHOD: &str = "<delegate::method>";
 
-/// Array element and length fields, the same symbols as Dex and JVM.
-pub const ELEMENT: &str = "[]";
+/// The array length field, the same symbol as Dex and JVM.
 pub const LENGTH: &str = "length";
 
 /// How many forwarders [`Namer::canonical_assembly`] follows before giving up on a cycle.

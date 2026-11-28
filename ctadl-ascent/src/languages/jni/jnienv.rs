@@ -55,6 +55,8 @@
 //! - **Native memory is read at one cell.** A model writes the chars or elements at
 //!   `return.deref`; a read at a constant offset, `p[1]` or `p.[1].deref`, is a different cell.
 
+use ctadl_ir::cir::{ELEMENT_FIELD, PathSegment};
+
 use crate::codegen::RETURN_INDEX;
 use crate::facts::{
     self, CallDispatchKey, CallTargetObjectKind, FlowVariable, FlowVertex, FormalIndex, FormalType,
@@ -62,12 +64,12 @@ use crate::facts::{
 };
 use crate::index_engine::IndexFacts;
 use crate::index_engine::source_info::IndexSourceInfo;
+use crate::models::CONTENTS_FIELD;
 
 use super::NativeAbi;
 
-/// One end of a flow: a native argument index (`env` is 0) or [`RETURN_INDEX`], and a path in
-/// the grammar of [`Path::parse`].
-type Port = (i16, &'static str);
+/// One end of a flow: a native argument index (`env` is 0) or [`RETURN_INDEX`], and a path.
+type Port = (i16, Path);
 
 /// The return value.
 const RET: i16 = RETURN_INDEX;
@@ -103,7 +105,6 @@ impl Accessor {
     /// The path of this accessor's slot from the `JNIEnv *`, for an ABI with pointers `width`
     /// bytes wide.
     fn slot_path(&self, width: i64) -> Path {
-        use ctadl_ir::cir::PathSegment;
         Path::from_accesses([
             PathSegment::Deref,
             PathSegment::offset(i64::from(self.slot) * width),
@@ -112,71 +113,65 @@ impl Accessor {
     }
 }
 
-// Paths into a Java object, after the Java defaults: the object bare, an array's elements, and
-// the object's own contents.
-const STRING: &str = "";
-const ELEMENTS: &str = ".\\[]";
-const CONTENTS: &str = ".\\#contents";
-
 /// Every accessor this module models.
 ///
 /// Slot numbers are positions in `JNINativeInterface`, reserved slots included; the tests check
 /// them against the byte offsets native code is compiled with.
 pub fn accessors() -> Vec<Accessor> {
+    // Paths into a Java object, after the Java defaults: the object bare, an array's elements,
+    // and the object's own contents.
+    let bare = Path::EMPTY;
+    let elements = Path::from_accesses([PathSegment::field(ELEMENT_FIELD)]);
+    let contents = Path::from_accesses([PathSegment::field(CONTENTS_FIELD)]);
+    let value = Path::from_accesses([PathSegment::Value]);
+    let deref = Path::from_accesses([PathSegment::Deref]);
+    let deref_value = deref.concat(&value);
+
     let mut out = vec![
         // ---- references: the same object back ----
-        Accessor::new("PopLocalFrame", 20, &[((RET, ""), (1, ""))]),
-        Accessor::new("NewGlobalRef", 21, &[((RET, ""), (1, ""))]),
-        Accessor::new("NewLocalRef", 25, &[((RET, ""), (1, ""))]),
-        Accessor::new("NewWeakGlobalRef", 226, &[((RET, ""), (1, ""))]),
+        Accessor::new("PopLocalFrame", 20, &[((RET, bare), (1, bare))]),
+        Accessor::new("NewGlobalRef", 21, &[((RET, bare), (1, bare))]),
+        Accessor::new("NewLocalRef", 25, &[((RET, bare), (1, bare))]),
+        Accessor::new("NewWeakGlobalRef", 226, &[((RET, bare), (1, bare))]),
         // ---- strings: the chars are computed from the string ----
         Accessor::new(
             "NewString",
             163,
-            &[
-                ((RET, ".#value"), (1, ".deref")),
-                ((RET, ".#value"), (1, "")),
-            ],
+            &[((RET, value), (1, deref)), ((RET, value), (1, bare))],
         ),
-        Accessor::new("GetStringLength", 164, &[((RET, ".#value"), (1, STRING))]),
+        Accessor::new("GetStringLength", 164, &[((RET, value), (1, bare))]),
         Accessor::new(
             "NewStringUTF",
             167,
-            &[
-                ((RET, ".#value"), (1, ".deref")),
-                ((RET, ".#value"), (1, "")),
-            ],
+            &[((RET, value), (1, deref)), ((RET, value), (1, bare))],
         ),
-        Accessor::new(
-            "GetStringUTFLength",
-            168,
-            &[((RET, ".#value"), (1, STRING))],
-        ),
+        Accessor::new("GetStringUTFLength", 168, &[((RET, value), (1, bare))]),
         // ---- arrays ----
         Accessor::new(
             "GetArrayLength",
             171,
-            &[
-                ((RET, ".#value"), (1, STRING)),
-                ((RET, ".#value"), (1, ELEMENTS)),
-            ],
+            &[((RET, value), (1, bare)), ((RET, value), (1, elements))],
         ),
-        Accessor::new("GetObjectArrayElement", 173, &[((RET, ""), (1, ELEMENTS))]),
-        Accessor::new("SetObjectArrayElement", 174, &[((1, ELEMENTS), (3, ""))]),
+        Accessor::new(
+            "GetObjectArrayElement",
+            173,
+            &[((RET, bare), (1, elements))],
+        ),
+        Accessor::new("SetObjectArrayElement", 174, &[((1, elements), (3, bare))]),
         Accessor::new(
             "GetDirectBufferAddress",
             230,
             &[
-                ((RET, ".deref.#value"), (1, "")),
-                ((RET, ".deref.#value"), (1, CONTENTS)),
+                ((RET, deref_value), (1, bare)),
+                ((RET, deref_value), (1, contents)),
             ],
         ),
         Accessor::new(
             "NewDirectByteBuffer",
             229,
             &[
-                ((RET, ".#value"), (1, ".deref")),
-                ((RET, ".\\#contents.#value"), (1, ".deref")),
+                ((RET, value), (1, deref)),
+                ((RET, contents.concat(&value)), (1, deref)),
             ],
         ),
     ];
@@ -189,67 +184,65 @@ pub fn accessors() -> Vec<Accessor> {
         out.push(Accessor::new(
             name,
             slot,
-            &[
-                ((RET, ".deref.#value"), (1, STRING)),
-                ((RET, ".#value"), (1, STRING)),
-            ],
+            &[((RET, deref_value), (1, bare)), ((RET, value), (1, bare))],
         ));
     }
     for (name, slot) in [("GetStringRegion", 220), ("GetStringUTFRegion", 221)] {
-        out.push(Accessor::new(
-            name,
-            slot,
-            &[((4, ".deref.#value"), (1, STRING))],
-        ));
+        out.push(Accessor::new(name, slot, &[((4, deref_value), (1, bare))]));
     }
     // A pointer to the elements, a copy back on release, and copies of a region in and out.
-    let elements_of: &[(Port, Port)] = &[
-        ((RET, ".deref.#value"), (1, STRING)),
-        ((RET, ".deref.#value"), (1, ELEMENTS)),
-        ((RET, ".#value"), (1, STRING)),
+    let elements_of = [
+        ((RET, deref_value), (1, bare)),
+        ((RET, deref_value), (1, elements)),
+        ((RET, value), (1, bare)),
     ];
-    let release: &[(Port, Port)] = &[((1, ".\\[].#value"), (2, ".deref"))];
-    out.push(Accessor::new("GetPrimitiveArrayCritical", 222, elements_of));
-    out.push(Accessor::new("ReleasePrimitiveArrayCritical", 223, release));
+    let release = [((1, elements.concat(&value)), (2, deref))];
+    out.push(Accessor::new(
+        "GetPrimitiveArrayCritical",
+        222,
+        &elements_of,
+    ));
+    out.push(Accessor::new(
+        "ReleasePrimitiveArrayCritical",
+        223,
+        &release,
+    ));
     for (i, ty) in (0u16..).zip(PRIMITIVES) {
         out.push(Accessor::new(
             format!("Get{ty}ArrayElements"),
             183 + i,
-            elements_of,
+            &elements_of,
         ));
         out.push(Accessor::new(
             format!("Release{ty}ArrayElements"),
             191 + i,
-            release,
+            &release,
         ));
         out.push(Accessor::new(
             format!("Get{ty}ArrayRegion"),
             199 + i,
             &[
-                ((4, ".deref.#value"), (1, STRING)),
-                ((4, ".deref.#value"), (1, ELEMENTS)),
+                ((4, deref_value), (1, bare)),
+                ((4, deref_value), (1, elements)),
             ],
         ));
         out.push(Accessor::new(
             format!("Set{ty}ArrayRegion"),
             207 + i,
-            &[((1, ".\\[].#value"), (4, ".deref"))],
+            &[((1, elements.concat(&value)), (4, deref))],
         ));
     }
     // ---- instance fields: the receiver's own taint, since the field is opaque ----
-    let get_field: &[(Port, Port)] = &[
-        ((RET, ".#value"), (1, STRING)),
-        ((RET, ".#value"), (1, CONTENTS)),
+    let get_field = [((RET, value), (1, bare)), ((RET, value), (1, contents))];
+    let set_field = [
+        ((1, value), (3, bare)),
+        ((1, contents.concat(&value)), (3, bare)),
     ];
-    let set_field: &[(Port, Port)] = &[
-        ((1, ".#value"), (3, "")),
-        ((1, ".\\#contents.#value"), (3, "")),
-    ];
-    out.push(Accessor::new("GetObjectField", 95, get_field));
-    out.push(Accessor::new("SetObjectField", 104, set_field));
+    out.push(Accessor::new("GetObjectField", 95, &get_field));
+    out.push(Accessor::new("SetObjectField", 104, &set_field));
     for (i, ty) in (0u16..).zip(PRIMITIVES) {
-        out.push(Accessor::new(format!("Get{ty}Field"), 96 + i, get_field));
-        out.push(Accessor::new(format!("Set{ty}Field"), 105 + i, set_field));
+        out.push(Accessor::new(format!("Get{ty}Field"), 96 + i, &get_field));
+        out.push(Accessor::new(format!("Set{ty}Field"), 105 + i, &set_field));
     }
     out
 }
@@ -271,18 +264,11 @@ impl ModelFunctions {
                 .sites
                 .get_or_add_function(facts::Function(name.as_str().into()));
             let mut formals: Vec<i16> = Vec::new();
-            for ((dst, dst_path), (src, src_path)) in &accessor.flows {
-                let parse = |p: &str| {
-                    Path::parse(p).unwrap_or_else(|e| panic!("JNIEnv model path '{p}': {e}"))
-                };
-                facts.summary.push((
-                    func,
-                    Root::from(*dst),
-                    parse(dst_path),
-                    Root::from(*src),
-                    parse(src_path),
-                ));
-                formals.extend([*dst, *src]);
+            for &((dst, dst_path), (src, src_path)) in &accessor.flows {
+                facts
+                    .summary
+                    .push((func, Root::from(dst), dst_path, Root::from(src), src_path));
+                formals.extend([dst, src]);
             }
             formals.sort_unstable();
             formals.dedup();
@@ -361,6 +347,31 @@ mod tests {
         assert_eq!(slot("SetDoubleArrayRegion"), 214);
     }
 
+    /// The flows' paths are the ones the Java defaults name, in [`Path::parse`]'s grammar.
+    #[test]
+    fn flows_name_the_java_defaults_fields() {
+        let flows = |name| {
+            accessor(name)
+                .flows
+                .iter()
+                .map(|&((_, d), (_, s))| (d, s))
+                .collect::<Vec<_>>()
+        };
+        let pair = |d, s| (Path::parse(d).unwrap(), Path::parse(s).unwrap());
+        assert_eq!(
+            flows("GetStringUTFChars"),
+            [pair(".deref.#value", ""), pair(".#value", "")]
+        );
+        assert_eq!(
+            flows("SetByteArrayRegion"),
+            [pair(r".\[].#value", ".deref")]
+        );
+        assert_eq!(
+            flows("SetIntField"),
+            [pair(".#value", ""), pair(r".\#contents.#value", "")]
+        );
+    }
+
     #[test]
     fn each_slot_is_modelled_once() {
         let mut slots: Vec<u16> = accessors().iter().map(|a| a.slot).collect();
@@ -369,15 +380,5 @@ mod tests {
         slots.dedup();
         assert_eq!(slots.len(), n);
         assert!(slots.iter().all(|s| (4..=232).contains(s)));
-    }
-
-    #[test]
-    fn every_flow_path_parses() {
-        for a in accessors() {
-            for ((_, d), (_, s)) in &a.flows {
-                Path::parse(d).unwrap();
-                Path::parse(s).unwrap();
-            }
-        }
     }
 }
