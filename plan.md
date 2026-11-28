@@ -10,13 +10,6 @@ requirement, design or phase number from the spec or this plan.
 
 ## Judgment calls
 
-- J1. **The persisted list column.** D2 makes `endpoint_label` a list column. The Parquet
-  layer has no list column of any kind (`ctadl-index/src/facts/parquet.rs:126-135` and the
-  impls after it), and `CanonEndpoint` is documented and derived as `Copy`
-  (`ctadl-index-diff/src/canon.rs:1-3`, `ctadl-index-diff/src/canon.rs:74-84`). Phase 5
-  assumes: a new list-of-strings column for `Vec<Label>` in `parquet.rs`, and `CanonEndpoint`
-  holding the kinds as one interned `Str`, the JSON array of the kinds in content order, so
-  it stays `Copy` and equality of that `Str` is set equality.
 - J2. **`Vec<Label>` is cloned into every `taint` row.** A `TaintRow` holds its endpoint by
   value (`ctadl-ascent/src/query_engine/search.rs:611`) and each path row clones one. Today
   that clone copies 4 bytes; with `labels: Vec<Label>` it allocates when the endpoint has a
@@ -377,18 +370,25 @@ lower by the same amount (R3). Paths do not change (R10).
   per kind; an endpoint joins the set of each of its kinds. Phase 6 changes the loop.
 - `ctadl-ascent/src/query_engine/formatter.rs:2591-2595` — `distinct_labels` flattens.
   `ctadl-ascent/src/query_engine/formatter.rs:2782`, `ctadl-ascent/src/query_engine/formatter.rs:2819` — `taintLabels` of a `C0003`/`C0004` result is the endpoint's kinds.
+- `ctadl-index/src/facts/query_endpoint.rs`, new — `labels_text(&[Label]) -> String` and its
+  inverse: the kinds as a JSON array of strings in content order, `[]` for none. New because
+  no existing function renders a set of kinds; both the Parquet column and `CanonEndpoint`
+  use it, so the two cannot differ.
 - `ctadl-index/src/facts/parquet.rs:1195-1253` — the endpoint's label column is
-  `<name>_labels`, a list of strings (J1); encode and decode. New column kind, because the
-  layer has none for lists. `ctadl-index/src/facts/schema.rs:175-178` keeps its `endpoint`
+  `<name>_labels`, that text, through the existing string column encoder (the one `Label`
+  uses at `ctadl-index/src/facts/parquet.rs:589`), reused; no new column kind. The decoder
+  parses it and fails with the layer's "written by an incompatible build" message on text
+  that is not such an array. `ctadl-index/src/facts/schema.rs:175-178` keeps its `endpoint`
   column name, so the file column is `endpoint_labels`. `INDEX_FORMAT_VERSION` and
-  `IMPORT_FORMAT_VERSION` (`ctadl-import/src/project.rs:189`, `ctadl-import/src/project.rs:132`) do not change: no
-  `ctadl index` run writes `taint`, and Flowy's persisted requirements keep their one
-  `label: String`.
-- `ctadl-index-diff/src/canon.rs:74-84`, `ctadl-index-diff/src/canon.rs:242-253`, `ctadl-index-diff/src/canon.rs:340-352` and
-  `ctadl-index-diff/src/table.rs:109-120` — `CanonEndpoint.labels: Str` (J1), compared and
-  printed as that text. The module doc at `ctadl-index-diff/src/canon.rs:1-3` says nothing
-  here grows a process-wide interner; it is reworded, since each distinct set of kinds now
-  adds one entry.
+  `IMPORT_FORMAT_VERSION` (`ctadl-import/src/project.rs:189`,
+  `ctadl-import/src/project.rs:132`) do not change: no `ctadl index` run writes `taint`, and
+  Flowy's persisted requirements keep their one `label: String`.
+- `ctadl-index-diff/src/canon.rs:74-84`, `ctadl-index-diff/src/canon.rs:242-253`,
+  `ctadl-index-diff/src/canon.rs:340-352` and `ctadl-index-diff/src/table.rs:109-120` —
+  `CanonEndpoint.labels: Str`, the same text interned, compared and printed as that text. It
+  stays `Copy`. The module doc at `ctadl-index-diff/src/canon.rs:1-3` says nothing here grows
+  a process-wide interner; it is reworded, since each distinct set of kinds now adds one
+  entry.
 - Hand-built endpoints in tests, retyped: `ctadl-ascent/src/query_engine/answer.rs:289-292`, `ctadl-ascent/src/query_engine/answer.rs:524`; `ctadl-ascent/src/query_engine/search.rs:857`,
   `ctadl-ascent/src/query_engine/search.rs:869`, `ctadl-ascent/src/query_engine/search.rs:1031-1033`; `ctadl-ascent/src/query_engine/formatter.rs:3099`; `ctadl-ascent/src/index_engine_tests.rs:1048`;
   `ctadl-ascent/src/codegen/tests.rs:527-533`; `ctadl-index-diff/src/tests.rs:130`;
@@ -411,7 +411,9 @@ lower by the same amount (R3). Paths do not change (R10).
   merged input.
 - *extends* `every_table_shuffled_is_identical` (`ctadl-index-diff/src/tests.rs`): the `taint`
   fixture rows carry two kinds, one row with them in each order; still identical, and a row
-  with a kind removed differs.
+  with a kind removed differs. The fixture is written and read through Parquet, so this also
+  round-trips the text column, including a kind that holds a quote and an endpoint with one
+  kind.
 - *extends* `test_cli_query_c_sources_and_sinks`
   (`ctadl-ascent/tests/integration/cli.rs:107-224`), which already counts `C0003`/`C0004`: no
   change expected for `xfer`.
@@ -614,7 +616,7 @@ The grep's hits are read: none may describe a default kind or a refusal for lack
 | `ctadl-ascent/src/main.rs` | `--label-pairs-only` help; model template | 3, 7 |
 | `ctadl-ascent/src/query_engine/formatter.rs` | messages and `taintVertices`; then kinds as a set | 4, 5 |
 | `xtask/src/assertions.rs`, `ctadl-ascent/tests/integration/common.rs`, `ctadl-ascent/tests/integration/step_props.rs` | label checks | 4 |
-| `ctadl-index/src/facts/query_endpoint.rs`, `facts.rs`, `facts/parquet.rs` | `labels`, identity, list column | 5 |
+| `ctadl-index/src/facts/query_endpoint.rs`, `facts.rs`, `facts/parquet.rs` | `labels`, identity, kinds as one text column | 5 |
 | `ctadl-index-diff/src/canon.rs`, `table.rs`, `tests.rs` | kinds as one interned text | 5 |
 | `ctadl-ascent/src/query_engine/endpoints.rs` | `merge_endpoints`; then no-kind matches | 5, 7 |
 | `ctadl-ascent/src/query_engine/answer.rs`, `ctadl-ascent/src/cli/mod.rs` | `selects` on a slice; merge call | 5 |
@@ -653,7 +655,7 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
 
 - No requirement, design or phase number appears in code, help or docs:
 
-      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[1-3])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
+      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[23])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
 
 ## Deferred
 
