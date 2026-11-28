@@ -171,9 +171,14 @@ and distinct. The type's `Eq`, `Ord`, `Hash` and `content_cmp` are over the othe
 they are written by hand where they are derived today.
 
 `build_query_endpoints` (`ctadl-ascent/src/query_engine/endpoints.rs:119-246`) builds endpoints
-from matches as now, then merges those equal under the new identity into one, taking the union
-of their kinds. Invariant: after it, no two endpoints of a run are equal, so every later dedup
-that today separates endpoints by label is a no-op on kinds and never drops one.
+from matches as now. A run's whole endpoint list is then merged: endpoints equal under the new
+identity become one, with the union of their kinds. The merge is one function, called wherever
+a run's list is completed: in `ctadl query`, over Flowy and model endpoints together
+(`ctadl-ascent/src/cli/mod.rs:1063-1092`), and at the Flowy sites that build a list without
+`build_query_endpoints` (`ctadl-ascent/src/codegen/flowy.rs:348-359`,
+`ctadl-ascent/src/codegen/flowy.rs:479-486`). Invariant: after it, no two endpoints of a run
+are equal, so every later dedup that today separates endpoints by label is a no-op on kinds and
+never drops one.
 
 `resolve` and the CLI pass `&ep.labels` to `selects`. The search itself is untouched: it never
 read a label.
@@ -188,7 +193,10 @@ the search's inputs, and its paths, are the same.
 its end with every sink as a target, and tags each reached row with that source's endpoint. The
 Flowy check (`ctadl-ascent/src/codegen/flowy.rs:132-160`) tests `labels.contains` where it
 tested equality, and `engine_observable` unions the per-source rows by the kinds of the source
-they are tagged with. A Flowy endpoint always has its one kind.
+they are tagged with. A Flowy declaration always has its one kind; a merged Flowy endpoint
+has the kinds of every declaration on its vertex, as `sink(z, Hit)` and `errsink(z, Extra)`
+give one sink with both. The check counts a path by the kinds on its other end, so it reads the
+same.
 
 Persisted formats: the `taint` table's `endpoint_label` column becomes a list column,
 `endpoint_labels` (`ctadl-index/src/facts/schema.rs:175-178`), and `ctadl-index-diff`'s
