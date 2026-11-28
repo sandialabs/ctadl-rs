@@ -69,8 +69,10 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
 - R2. **A given `kind` still annotates.** A head with `kind = "K"` adds `K` to the kinds of each
   endpoint it matches.
 - R3. **Kinds do not make endpoints.** Heads that match one port, with any kinds or none, give
-  one endpoint carrying the union of their kinds. Match counts (`CTADL0100`, the model check's
-  per-rule counts) still count each rule's matches.
+  one endpoint carrying the union of their kinds. The model check's per-rule counts still count
+  each rule's matches. `CTADL0100`'s `sourcesMatched` and `sinksMatched` in a query run count
+  endpoints, as now, so they equal the number of `C0003` and `C0004` results and are lower than
+  before where a port had several kinds.
 - R4. **Selection.** A bare side of a query selects every endpoint. A side with constraints
   selects an endpoint when one of its kinds satisfies every constraint, so it never selects an
   unlabelled endpoint. This holds for `!=` too: an unlabelled endpoint is selected by neither
@@ -212,7 +214,8 @@ result per merged endpoint, a message that ends after the owner, and `taintLabel
 endpoint's kinds.
 
 What changes in the output of a fully labelled model: the three messages, the shape of
-`taintVertices`, and one `C0003`/`C0004` result where a port had several kinds. Nothing else.
+`taintVertices`, and, where a port had several kinds, one `C0003`/`C0004` result and the
+matched counts of `CTADL0100`. Nothing else.
 
 ### D4. `diff-query` and `sarif-canon` (R17, R19)
 
