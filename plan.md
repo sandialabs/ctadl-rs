@@ -10,14 +10,6 @@ requirement, design or phase number from the spec or this plan.
 
 ## Judgment calls
 
-- J2. **`Vec<Label>` is cloned into every `taint` row.** A `TaintRow` holds its endpoint by
-  value (`ctadl-ascent/src/query_engine/search.rs:611`) and each path row clones one. Today
-  that clone copies 4 bytes; with `labels: Vec<Label>` it allocates when the endpoint has a
-  kind. This is a constant factor per row, not growth: `QueryEndpoint` goes from 40 to 56
-  bytes and a row from 64 to 80, plus one small allocation per clone of a labelled endpoint.
-  No clone is inside the search, and the count stays the number of endpoints plus path
-  vertices. Phase 5 assumes the spec's `Vec<Label>` and measures peak memory and time against
-  Phase 0; the alternative is `Arc<[Label]>`, 48 and 72 bytes with no allocation per clone.
 - J3. **Message texts.** R14 fixes the messages but the spec does not give them. Phase 4
   assumes `Taint flow` for `C0001`, and `Source of tainted data: {vertex} in {owner}` and
   `Sink of tainted data: {vertex} in {owner}` for `C0003`/`C0004`.
@@ -58,7 +50,7 @@ target directory a test run is using; give a long run its own.
 
 Depends on: nothing.
 
-**What.** Record the "before" for R10 and J2 on the unchanged tree. All output goes to a
+**What.** Record the "before" for R10 and for the memory cost of Phase 5 on the unchanged tree. All output goes to a
 directory outside the repo, named in the phase's report, never in a committed file.
 
 - Run the five test commands and keep their logs. Note any test that already fails.
@@ -436,7 +428,11 @@ lower by the same amount (R3). Paths do not change (R10).
     ! grep -rn 'endpoint_label\b' ctadl-index ctadl-index-diff ctadl-ascent/src
 
 Also rerun Phase 0's regression timing; report peak footprint and wall time beside the
-baseline (J2).
+baseline. Decided: `labels` is `Vec<Label>`, as D2 says. A `taint` row holds its endpoint by
+value (`ctadl-ascent/src/query_engine/search.rs:611`), so a row grows from 64 to 80 bytes and
+cloning a labelled endpoint allocates once: a constant factor, with no clone inside the search.
+If the footprint or time moves noticeably, report it; `Arc<[Label]>` is the fallback and is the
+user's call.
 
 ## Phase 6: `reach_projection` searches per source (R11, R12, D2)
 
@@ -647,7 +643,7 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
   `ptrfield` and `xfer`, and for `labels` and `ties` differs only in `C0003`/`C0004` results
   and the `CTADL0100` counts. In the full mode the paths' code flows are equal too: the older
   keyed `taintVertices` reads equal to the array. This also exercises R17 on real files.
-- J2: the regression run's peak footprint and wall time are reported beside Phase 0's.
+- Memory: the regression run's peak footprint and wall time are reported beside Phase 0's.
 - Names that must be gone:
 
       ! grep -rn 'default_label\|NoLabels\|spec_lacks_labels\|Taint flow labelled' --include='*.rs' .
@@ -655,7 +651,7 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
 
 - No requirement, design or phase number appears in code, help or docs:
 
-      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[23])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
+      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[0-9])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
 
 ## Deferred
 
