@@ -2,26 +2,11 @@
 
 Source: `intent.md`, `spec.md`. This orders the work of making kinds optional, names the files
 each step changes and the tests that prove it. R*/D* numbers are the spec's; where this plan
-and the spec disagree the spec wins, except for the corrections listed below. Each phase
+and the spec disagree the spec wins. Each phase
 builds, passes the gate named in it, and is one commit.
 
 Code and user-facing text (`--help`, error messages, the model template, docs) never cite a
-requirement, design, correction or phase number from the spec or this plan.
-
-## Corrections to the spec
-
-- P5. **The migration golden is frozen and does not see merges.** D1 says the golden changes
-  "in the case that pinned the missing-`kind` error and where endpoints merge by R3". Its
-  header says it cannot be regenerated and must not be edited by hand
-  (`ctadl-ascent/tests/integration/migration_equivalence.golden:1-4`). It records Stage-1
-  matches, which D2's merge never touches, so no entry changes by R3. The one entry that
-  breaks is `model_source_without_kind::java`
-  (`ctadl-ascent/tests/integration/migration_equivalence.golden:1704-1709`,
-  `ctadl-ascent/tests/integration/migration_equivalence.rs:2253-2256`): `assert_faithful`
-  panics when the JSON matcher refused and the migrated DSL matches
-  (`ctadl-ascent/tests/integration/migration_equivalence.rs:1021-1029`). This plan assumes:
-  that case and its golden entry are deleted (the one hand edit of the golden), and a row in
-  the migration unit tests takes its place.
+requirement, design or phase number from the spec or this plan.
 
 ## Judgment calls
 
@@ -531,7 +516,7 @@ model means: the default `"taint"` goes.
   kinds.
 - `ctadl-ascent/tests/integration/migration_equivalence.rs:2253-2256` and
   `ctadl-ascent/tests/integration/migration_equivalence.golden:1704-1709` — the `model_source_without_kind` case and entry
-  are deleted (P5). `normalize` (`ctadl-ascent/tests/integration/migration_equivalence.rs:709-712`) prints `kind=K` for
+  are deleted by hand, as D1 says. `normalize` (`ctadl-ascent/tests/integration/migration_equivalence.rs:709-712`) prints `kind=K` for
   `Some(K)`, so no other entry changes.
 - Test constructors of `EndpointMatch`, retyped: `ctadl-ascent/src/models/tests.rs:91-139`,
   `ctadl-ascent/src/codegen/tests.rs:1331-1343`, `ctadl-ascent/tests/integration/dispatch_models.rs:230-243`,
@@ -666,9 +651,9 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
       ! grep -rn 'default_label\|NoLabels\|spec_lacks_labels\|Taint flow labelled' --include='*.rs' .
       ! grep -rn 'endpoint_label\b' --include='*.rs' --include='*.md' . | grep -v '^./spec.md\|^./plan.md'
 
-- No requirement, design, correction or phase number appears in code, help or docs:
+- No requirement, design or phase number appears in code, help or docs:
 
-      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|P[1-5]|J[1-3])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
+      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[1-3])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
 
 ## Deferred
 
