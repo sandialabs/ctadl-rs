@@ -2966,6 +2966,102 @@ mod tests {
         assert_eq!(base_operand(&[]), None);
     }
 
+    /// Pcode facts over the named varnodes, `(name, space, offset)`, and instructions,
+    /// `(mnemonic, inputs, output)`, with the stack pointer at register offset 32.
+    fn frame_facts(
+        vnodes: &[(&str, &str, Option<i64>)],
+        ops: &[(&str, &[&str], Option<&str>)],
+    ) -> pcode_reader::PcodeFacts {
+        let mut facts = pcode_reader::PcodeFacts::default();
+        facts.register_facts.push(pcode_reader::RegisterData {
+            offset: 32,
+            size: 8,
+            name: "SP".to_string(),
+            is_stack_pointer: true,
+        });
+        for &(name, space, offset) in vnodes {
+            facts.vnode_facts.insert(
+                name.into(),
+                pcode_reader::VnodeData {
+                    name: pcode_reader::VnodeNames::NONE,
+                    size: Some(8),
+                    space: Some(space.into()),
+                    address: offset.map(pcode_reader::PcodeAddress),
+                    constant_offset: offset,
+                },
+            );
+        }
+        for (i, &(mnemonic, inputs, output)) in ops.iter().enumerate() {
+            facts.pcode_facts.insert(
+                format!("op{i}").as_str().into(),
+                pcode_reader::PcodeData {
+                    mnemonic: mnemonic.into(),
+                    inputs: inputs.iter().map(|&v| v.into()).collect(),
+                    outputs: output.into_iter().map(Into::into).collect(),
+                    bb_id: None,
+                    target: None,
+                },
+            );
+        }
+        facts
+    }
+
+    /// Lowers every instruction of `facts`, in order, after constant propagation over them,
+    /// and renders the statements with the locals' names.
+    fn lower_frame(facts: &pcode_reader::PcodeFacts) -> Vec<String> {
+        let mut ctx = Context::new();
+        ctx.cp_results =
+            pcode_reader::constant_propagation::compute_constant_propagation(facts);
+        ctx.register_facts = facts.register_facts.clone();
+        let mut locals = Locals::default();
+        let mut lowerer = Lowerer::new(&ctx);
+        let mut ops: Vec<_> = facts.pcode_facts.iter().collect();
+        ops.sort_by_key(|(id, _)| id.to_string()[2..].parse::<usize>().unwrap());
+        let mut stmts = Vec::new();
+        for (_, pcode) in ops {
+            stmts.extend(
+                lowerer
+                    .pcode_to_statement(pcode, &facts.vnode_facts, &mut locals)
+                    .unwrap(),
+            );
+        }
+        stmts
+            .iter()
+            .map(|s| {
+                let mut text = s.kind.to_string();
+                for (idx, data) in locals.iter_enumerated().rev() {
+                    text = text.replace(&format!("%L{}", idx.index()), &format!("%{}", data.name));
+                }
+                text
+            })
+            .collect()
+    }
+
+    /// A pointer held in a stack slot, here a 32-bit x86 parameter at frame offset 4, is the
+    /// slot's contents: `param_1[11]` reads 44 bytes past where the pointer points, not the
+    /// frame slot 44 bytes past the parameter's.
+    #[test]
+    fn a_pointer_in_a_stack_slot_is_dereferenced_through_its_contents() {
+        let facts = frame_facts(
+            &[
+                ("param_1", "stack", Some(4)),
+                ("q", "unique", None),
+                ("x", "register", None),
+                ("ram", "const", Some(417)),
+                ("eleven", "const", Some(11)),
+                ("four", "const", Some(4)),
+            ],
+            &[
+                ("PTRADD", &["param_1", "eleven", "four"], Some("q")),
+                ("LOAD", &["ram", "q"], Some("x")),
+            ],
+        );
+        let stmts = lower_frame(&facts).join("\n");
+        assert!(!stmts.contains("__stack_top.[48]"), "{stmts}");
+        assert!(stmts.contains("= %__stack_top.[4].deref"), "{stmts}");
+        assert!(stmts.contains(".[44].deref"), "{stmts}");
+    }
+
     /// A span starts at the offset from the image base, which a 64-bit image's addresses have
     /// even where the addresses are not `u32`s.
     #[test]
