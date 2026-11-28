@@ -3002,32 +3002,34 @@ mod tests {
     }
 
     /// Lowers every instruction of `facts`, in order, after constant propagation over them,
-    /// and renders the statements with the locals' names.
+    /// into one block of a function, and renders its statements with the locals' names
+    /// ([`cir::WithLocalNames`]), one per line.
     fn lower_frame(facts: &pcode_reader::PcodeFacts) -> Vec<String> {
         let mut ctx = Context::new();
         ctx.cp_results =
             pcode_reader::constant_propagation::compute_constant_propagation(facts);
-        let mut locals = Locals::default();
+        let mut func = FunctionData::new(
+            "f",
+            Params::default(),
+            BasicBlocks::default(),
+            ReturnType { arity: 0 },
+        );
+        let bb = func.blocks.new_block();
         let mut lowerer = Lowerer::new(&ctx);
         let mut ops: Vec<_> = facts.pcode_facts.iter().collect();
         ops.sort_by_key(|(id, _)| id.to_string()[2..].parse::<usize>().unwrap());
-        let mut stmts = Vec::new();
         for (_, pcode) in ops {
-            stmts.extend(
-                lowerer
-                    .pcode_to_statement(pcode, &facts.vnode_facts, &mut locals)
-                    .unwrap(),
-            );
+            for stmt in lowerer
+                .pcode_to_statement(pcode, &facts.vnode_facts, &mut func.locals)
+                .unwrap()
+            {
+                func.blocks.blocks_mut()[bb].push_back(stmt);
+            }
         }
-        stmts
-            .iter()
-            .map(|s| {
-                let mut text = s.kind.to_string();
-                for (idx, data) in locals.iter_enumerated().rev() {
-                    text = text.replace(&format!("%L{}", idx.index()), &format!("%{}", data.name));
-                }
-                text
-            })
+        format!("{}", cir::WithLocalNames(&func))
+            .lines()
+            .filter(|l| !(l.starts_with("define ") || l.starts_with(' ') || l.contains("block_")))
+            .map(str::to_string)
             .collect()
     }
 
