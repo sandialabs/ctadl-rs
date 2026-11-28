@@ -918,6 +918,9 @@ steps, so it waits for a closure mode (Deferred).
 **Gate.** The gate; in the Nix dev shell, `cargo xtask regression --frontend jni`: the 11
 cases XFAIL on native lines only, and every other JNI case passes.
 
+**As built.** `main`'s JniEnv case (#220), merged after this phase, expects native line 48
+too; its four variants without `+summary` join the list, which then names 15 cases.
+
 ## Files that change
 
 | File | Change | Phase |
