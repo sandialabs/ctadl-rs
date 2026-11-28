@@ -20,7 +20,7 @@ use std::cmp::Ordering;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use crate::order::{equal_means_eq, ord_opt, ord_pair};
+use crate::order::{equal_means_eq, lemma_strict_opt, lemma_strict_pair, ord_opt, ord_pair};
 #[cfg(verus_keep_ghost)]
 use crate::prims::lemma_push_contains;
 #[cfg(verus_keep_ghost)]
@@ -76,23 +76,36 @@ pub open spec fn spec_side<A>(xs: Option<Seq<A>>) -> Seq<Option<A>> {
 }
 
 /// `spec_side` of a list read from a file.
-#[verifier::external_body]
 pub fn side<A: Copy>(xs: Option<Vec<A>>) -> (r: Vec<Option<A>>)
     ensures
         r@ == spec_side(opt_seq(xs)),
 {
+    let mut out: Vec<Option<A>> = Vec::new();
     match xs {
         Some(v) if !v.is_empty() => {
-            let mut out: Vec<Option<A>> = Vec::new();
             let mut i: usize = 0;
-            while i < v.len() {
+            while i < v.len()
+                invariant
+                    i <= v@.len(),
+                    out@.len() == i,
+                    forall|k: int| 0 <= k < i ==> #[trigger] out@[k] == Some(v@[k]),
+                decreases v@.len() - i,
+            {
                 out.push(Some(v[i]));
                 i += 1;
             }
-            out
+            proof {
+                assert(out@ =~= v@.map_values(|a: A| Some(a)));
+            }
         },
-        _ => vec![None],
+        _ => {
+            out.push(None);
+            proof {
+                assert(out@ =~= seq![None]);
+            }
+        },
     }
+    out
 }
 
 /// `row` is a path result: of rule `rule` and kind `fail`.
@@ -121,7 +134,6 @@ pub open spec fn strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>) -
 
 /// The pairs the path rows of `rows` witness, each once, sorted by `cmp` on the first label and
 /// then on the second, `None` first.
-#[verifier::external_body]
 pub fn label_pairs<A: Copy, F: Fn(&A, &A) -> Ordering>(
     rows: &[LabelRow<A>],
     rule: A,
@@ -137,9 +149,21 @@ pub fn label_pairs<A: Copy, F: Fn(&A, &A) -> Ordering>(
         strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), r@),
         r@.to_iset() == spec_wit(rule, fail, rows@.map_values(|x: LabelRow<A>| x@)),
 {
+    let ghost rv = rows@.map_values(|x: LabelRow<A>| x@);
     let mut out: Vec<(Option<A>, Option<A>)> = Vec::new();
     let mut i: usize = 0;
-    while i < rows.len() {
+    while i < rows.len()
+        invariant
+            i <= rows@.len(),
+            rv == rows@.map_values(|x: LabelRow<A>| x@),
+            total_order(oa),
+            equal_means_eq(oa),
+            computes(*cmp, oa),
+            forall|p: (Option<A>, Option<A>)| #[trigger]
+                out@.contains(p) <==> exists|k: int|
+                    0 <= k < i && #[trigger] witnesses(rule, fail, rv[k], p),
+        decreases rows@.len() - i,
+    {
         let row = &rows[i];
         let is_path = match row.rule {
             Some(r) => {
@@ -148,22 +172,76 @@ pub fn label_pairs<A: Copy, F: Fn(&A, &A) -> Ordering>(
             },
             None => false,
         };
+        let ghost o0 = out@;
+        proof {
+            assert(rv[i as int] == row@);
+            assert(is_path == is_path_row(rule, fail, rv[i as int]));
+        }
         if is_path {
             push_product(row.labels.as_slice(), row.sink_labels.as_slice(), &mut out);
         }
+        proof {
+            assert forall|p: (Option<A>, Option<A>)| #[trigger]
+                out@.contains(p) <==> exists|k: int|
+                    0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p) by {
+                if exists|k: int| 0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p) {
+                    let k = choose|k: int|
+                        0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p);
+                    if k < i {
+                        assert(o0.contains(p));
+                    }
+                }
+                if out@.contains(p) && !o0.contains(p) {
+                    assert(witnesses(rule, fail, rv[i as int], p));
+                }
+            }
+        }
         i += 1;
+    }
+    proof {
+        assert(rv.len() == rows@.len());
+        lemma_strict_opt(oa);
+        lemma_strict_pair(ord_opt(oa), ord_opt(oa));
     }
     let goa = Ghost(oa);
     let ocmp = |x: &Option<A>, y: &Option<A>| -> (o: Ordering)
         ensures
             o == ord_opt(goa@)(*x, *y),
         { cmp_opt_atom(x, y, cmp, goa) };
+    proof {
+        assert(computes(ocmp, ord_opt(oa)));
+    }
     let pcmp = |x: &(Option<A>, Option<A>), y: &(Option<A>, Option<A>)| -> (o: Ordering)
         ensures
             o == ord_pair(ord_opt(goa@), ord_opt(goa@))(*x, *y),
         { cmp_pair(x, y, &ocmp, Ghost(ord_opt(goa@))) };
+    let ghost unsorted = out@;
     let sorted_pairs = sort_by(out, &pcmp, Ghost(ord_pair(ord_opt(oa), ord_opt(oa))));
-    dedup_sorted(sorted_pairs, &pcmp, Ghost(ord_pair(ord_opt(oa), ord_opt(oa))))
+    let r = dedup_sorted(sorted_pairs, &pcmp, Ghost(ord_pair(ord_opt(oa), ord_opt(oa))));
+    proof {
+        broadcast use Seq::to_set_ensures, vstd::seq_lib::group_to_multiset_ensures;
+
+        assert forall|p: (Option<A>, Option<A>)| #[trigger]
+            r@.to_iset().contains(p) == spec_wit(rule, fail, rv).contains(p) by {
+            assert(r@.to_iset().contains(p) == r@.to_set().contains(p));
+            assert(sorted_pairs@.to_set().contains(p) == sorted_pairs@.contains(p));
+            assert(sorted_pairs@.contains(p) <==> sorted_pairs@.to_multiset().count(p) > 0);
+            assert(unsorted.contains(p) <==> unsorted.to_multiset().count(p) > 0);
+            if unsorted.contains(p) {
+                let k = choose|k: int|
+                    0 <= k < rv.len() && #[trigger] witnesses(rule, fail, rv[k], p);
+                assert(is_path_row(rule, fail, rv[k]));
+            }
+            if spec_wit(rule, fail, rv).contains(p) {
+                let k = choose|k: int|
+                    0 <= k < rv.len() && #[trigger] is_path_row(rule, fail, rv[k])
+                        && rv[k].labels.contains(p.0) && rv[k].sink_labels.contains(p.1);
+                assert(witnesses(rule, fail, rv[k], p));
+            }
+        }
+        assert(r@.to_iset() =~= spec_wit(rule, fail, rv));
+    }
+    r
 }
 
 /// `row` is a path row and `p` pairs a label of its first side with one of its second.
