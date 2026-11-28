@@ -14,7 +14,7 @@ and drop every real argument -- silently, with no flow and no diagnostic.
 The bridge closes that gap wherever a Java artifact is co-indexed with native code, without any
 user input. A method it fails to link produces no flow *and no error*, so [`LinkStats`] and the
 `info` line it prints are the only signal the pass fired at all; the per-method pairings are logged
-at `debug`. The README covers running it and reading those counts.
+at `debug`. `docs/jni.md` covers running it and reading those counts.
 
 # What the bridge emits
 
