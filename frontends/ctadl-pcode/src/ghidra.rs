@@ -245,9 +245,8 @@ pub fn run_ghidra_export_source(
         "ghidra.app.util.headless.AnalyzeHeadless",
     ]);
 
-    // Project addressing plus import-vs-process differs per source. A binary, which ctadl
-    // imported, also has its prototypes fixed before the export; a project or server program
-    // belongs to the user and is exported as it is.
+    // Project addressing, import-vs-process and `PrepareExport.java` differ per source; the
+    // export post-script that follows is identical for all of them.
     match source {
         GhidraSource::Binary(artifact) => {
             let project_dir = temp_project_dir.as_ref().unwrap();

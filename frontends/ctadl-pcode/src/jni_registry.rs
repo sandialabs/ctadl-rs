@@ -392,14 +392,8 @@ pub fn elf_machine_class(data: &[u8]) -> Option<(u16, u8)> {
 }
 
 /// The prototypes this library's `RegisterNatives` tables give their functions, as the file
-/// `PrepareExport.java` applies before Ghidra decompiles: `None` when `data` is not an ELF this
-/// scan understands or holds no tables.
-///
-/// A stripped JNI implementation's prototype cannot be inferred from its code. The decompiler
-/// finds parameters by the registers a function reads, and an implementation often ignores its
-/// `JNIEnv *`, its `jclass`, or an argument passed only to keep a Java object alive; it finds a
-/// return value by what callers use, and only the JVM calls an implementation. The descriptor
-/// says both, so this hands it to Ghidra before the export rather than reconciling counts after.
+/// `PrepareExport.java` applies before Ghidra decompiles (its header says why): `None` when
+/// `data` is not an ELF this scan understands or holds no tables.
 ///
 /// One line per function, tab-separated: its ELF address less the load bias in hex (what
 /// Ghidra's image base is added to), the same for the function a branch veneer there leads to or

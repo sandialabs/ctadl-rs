@@ -198,12 +198,9 @@ legitimately has one per `native` declaration. So do unattributed table entries.
   would need.
 - **Only ELF libraries are scanned for tables**, and only a library actually shipped as a loadable
   `.so`. A packed or compressed payload has no data section to scan until something unpacks it.
-- **`JNIEnv` accessors are modelled only in part.** Real native code reaches its arguments
-  through the environment's function table, `(*env)->GetStringUTFChars(env, s, 0)`. [`jnienv`]
-  gives every entry point's `env` the table, with default flows for the string, array, field and
-  reference accessors, so those calls resolve. The `Call<T>Method` family, the static field
+- **`JNIEnv` accessors are modelled only in part.** The `Call<T>Method` family, the static field
   accessors and an `env` not handed over by the JVM's call into an entry point are not modelled;
-  the module's own docs list what each model approximates.
+  [`jnienv`] lists what each model approximates.
 - **Index time only.** Like `propagation` models, the bridge creates facts the index fixpoint
   consumes, so `ctadl query --models` cannot introduce one after the fact. Re-run `ctadl index` if
   you add the native artifact later.
@@ -215,8 +212,9 @@ legitimately has one per `native` declaration. So do unattributed table entries.
   re-`index`.
 - **Of the limitations below, the mis-slotted floating-point parameters, the `armeabi-v7a`
   register pairs and a stripped x86 export's missing parameters and return value affect `Java_…`
-  exports only.** A function a `RegisterNatives` table binds is given its prototype from the
-  descriptor at import time, which places each parameter by the calling convention.
+  exports only**, for the reason only an export can have a prototype mismatch (above): the
+  prototype the import gives a registered function places each parameter by the calling
+  convention.
 - **Floating-point parameters may be mis-slotted.** On `arm64-v8a`, `x86_64` and hard-float
   targets, `float` and `double` arrive in FP registers. Without a recovered prototype, Ghidra may
   list them after the integer parameters rather than in declaration order, and `Typed` then maps
@@ -851,8 +849,7 @@ pub fn link(
     source_info: &mut IndexSourceInfo,
 ) -> LinkOutcome {
     let mut outcome = LinkOutcome::default();
-    // Before anything else, and whether or not a Java half is here: a library indexed on its own
-    // is what a `--summary` project is, and its summaries need the accessors too.
+    // Before the early return: entry points get the models with no Java half here too.
     outcome.stats.env_labelled = label_entry_points(obs, facts, source_info);
     if obs.natives.is_empty() {
         log::info!("jni bridge: {}", outcome.stats);

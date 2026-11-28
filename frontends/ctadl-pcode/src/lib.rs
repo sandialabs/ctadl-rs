@@ -18,11 +18,11 @@ How pcode follows the front-end conventions of S19 in `docs/ir.md`:
 - A constant offset is an offset segment: `PTRSUB p, 8` is `p.[8]`, and so is an `INT_ADD p, 8`
   whose result is used as an address (`INT_SUB p, 8` is `p.[-8]`). A non-constant offset is a
   copy of the base plus the value of the index: `q = PTRADD p, i, 4` is `q = p, value(i)`.
+  Under `CTADL_EXP_INT_ARITH=merge`, a comparison mode, every operand is merged instead.
 - A pointer that advances is not an offset: where the sum flows back into its own base, as a
   loop's `p = p + 1` and a cursor's `s->cur = s->cur + 1` do, the `PTRADD`, `PTRSUB` or
   `INT_ADD` is a copy of the base, so every position the pointer takes is one cell. See
   [`advancing_vnodes`].
-  Under `CTADL_EXP_INT_ARITH=merge`, a comparison mode, every operand is merged instead.
 - Offsets have no width. `p.[0].deref` and `p.[4].deref` are distinct cells, and a 4-byte write
   that overlaps an 8-byte read is lost.
 - A write to a frame address itself, `__stack_top.[k]`, is dropped, because every read of the
@@ -2538,8 +2538,7 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
             let next = ids.len() as u32;
             *ids.entry(n).or_insert(next)
         };
-        let pair = (id(from), id(to));
-        edges.push(pair);
+        edges.push((id(from), id(to)));
     };
     for op in facts.pcode_facts.values() {
         let m: &str = &op.mnemonic;

@@ -504,8 +504,7 @@ fn scan_of(bias: u64, rows: &[(u64, &str, &str)]) -> Scan {
 }
 
 /// `JNIEnv *` and the receiver come first; every reference is a pointer, and each primitive is
-/// its `jni.h` width. Conscrypt's `EVP_AEAD_CTX_open`, whose stack arguments the decompiler
-/// dropped without this.
+/// its `jni.h` width.
 #[test]
 fn a_descriptor_gives_the_jni_prototype() {
     assert_eq!(

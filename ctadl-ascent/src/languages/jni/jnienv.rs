@@ -7,11 +7,10 @@
 //! nothing in the library says what the slot holds: the JVM fills the table in.
 //!
 //! This module fills it in as the JVM does. Each modelled accessor is a bodyless function,
-//! `JNIEnv::<name>`, carrying the default flows of [`accessors`] as summaries. For each native
-//! function the bridge links a Java `native` method to, [`ModelFunctions::label_env`] stores a
-//! target label for every modelled slot at its `JNIEnv *` formal, `env.deref.[k].deref`, so the
-//! index's call resolution (S11) resolves `(*env)->Fn(...)` to the model. A slot the table does
-//! not model resolves to nothing, as before.
+//! `JNIEnv::<name>`, carrying the default flows of [`accessors`] as summaries. For each JNI entry
+//! point, [`ModelFunctions::label_env`] stores a target label for every modelled slot at its
+//! `JNIEnv *` formal, `env.deref.[k].deref`, so the index's call resolution (S11) resolves
+//! `(*env)->Fn(...)` to the model. A slot the table does not model resolves to nothing.
 //!
 //! The labels go inside the native function, where its own calls through `env` are resolved
 //! locally and in every context, rather than on the Java stub's bridge site, where the JVM hands
@@ -51,7 +50,7 @@
 //!   native implementation resolves each accessor call under its own decision, and a flow
 //!   through two of them needs both (see above). A flow through one, `chars(env, s)` returning
 //!   `GetStringUTFChars`, is found.
-//! - **Only the environment handed to a bridged function is labelled.** An `env` obtained from
+//! - **Only the environment handed to an entry point is labelled.** An `env` obtained from
 //!   `JavaVM->AttachCurrentThread` or `GetEnv`, on a thread the JVM did not call into, is not.
 //! - **Native memory is read at one cell.** A model writes the chars or elements at
 //!   `return.deref`; a read at a constant offset, `p[1]` or `p.[1].deref`, is a different cell.
@@ -113,7 +112,8 @@ impl Accessor {
     }
 }
 
-// A Java string or array read the way the Java defaults read one: bare, and at its element.
+// Paths into a Java object, after the Java defaults: the object bare, an array's elements, and
+// the object's own contents.
 const STRING: &str = "";
 const ELEMENTS: &str = ".\\[]";
 const CONTENTS: &str = ".\\#contents";
@@ -331,26 +331,22 @@ impl ModelFunctions {
 mod tests {
     use super::*;
 
-    fn slot(name: &str) -> u16 {
+    fn accessor(name: &str) -> Accessor {
         accessors()
             .into_iter()
             .find(|a| a.name == name)
             .unwrap_or_else(|| panic!("{name} is not modelled"))
-            .slot
+    }
+
+    fn slot(name: &str) -> u16 {
+        accessor(name).slot
     }
 
     /// The byte offsets compiled native code loads, as seen in disassembly: `ldr x8, [x8,
     /// #0x548]` before a call to `GetStringUTFChars` on arm64, `call [eax+0x2a4]` on x86.
     #[test]
     fn slots_are_the_offsets_native_code_loads() {
-        let at = |name, width| {
-            accessors()
-                .into_iter()
-                .find(|a| a.name == name)
-                .unwrap()
-                .slot_path(width)
-                .to_dot_string()
-        };
+        let at = |name, width| accessor(name).slot_path(width).to_dot_string();
         assert_eq!(at("GetStringUTFChars", 8), ".deref.[1352].deref");
         assert_eq!(at("GetStringUTFChars", 4), ".deref.[676].deref");
         assert_eq!(slot("NewStringUTF") * 8, 0x538);

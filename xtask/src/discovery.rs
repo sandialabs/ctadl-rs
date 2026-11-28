@@ -773,8 +773,7 @@ mod tests {
             }
         }
         // Every other case builds for the default ABI, and is stripped only in the `+untyped`
-        // variant of a config that names a layout: `JniEnv`'s, which checks the function-table
-        // slots survive without debug info.
+        // variant of a config that names a layout: `JniEnv`'s.
         for case in cases.iter().filter(|c| !c.name.starts_with("Jni:JniWide")) {
             let Kind::Jni { abi, untyped, .. } = &case.kind else {
                 continue;

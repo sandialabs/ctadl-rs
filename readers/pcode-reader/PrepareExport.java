@@ -1,7 +1,6 @@
 /* ###
- * Fixes the prototypes the decompiler cannot infer from a stripped binary, before
- * ExportPcode.java decompiles it. ctadl runs it after auto-analysis of a binary it imported,
- * never on a project or server program, which belong to the user.
+ * Fixes the prototypes the decompiler cannot infer from a stripped binary, after auto-analysis
+ * and before ExportPcode.java decompiles it.
  *
  * The decompiler infers a function's parameters from the registers it reads before writing them,
  * and its return value from what its callers use. Neither works for a JNI implementation: the JVM
