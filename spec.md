@@ -93,8 +93,10 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
   `taintLabels: []`.
 - R14. **Messages name no absent kind.** With no source kind the `C0001` message is "Taint
   flow"; a `C0003`/`C0004` message of an unlabelled endpoint has no "(kind …)" part.
-- R15. **`taintVertices`** has one entry per source kind, as now, and is omitted from a path
-  result with no source kind.
+- R15. **`taintVertices` is never lost.** It has one entry per source kind, as now, and an entry
+  under the reserved key `""` exactly when the path's source has an unlabelled endpoint. Every
+  path result that has it today still has it, with at least one entry. `""` cannot be a kind
+  (R2), so the key is unambiguous.
 - R16. **`CTADL0013.query-side-selects-nothing`** fires as now, including when a side with
   constraints faces only unlabelled endpoints.
 
@@ -112,7 +114,7 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
 - R18. **Docs agree.** `docs/portcullis.md` (the `kind` bullet and its default, the queries
   section, the first model), `docs/query.md` (selection, *Reading the output*, *Kinds and label
   pairs* with `⊥`), `docs/spec.md` (§4.3, §4.5, F12, §5), `docs/debugging.md` (*Comparing two
-  query outputs*), `docs/deprecated-json-model-generators.md` and the stale default named in
+  query outputs*, with the `""` key of `taintVertices`), `docs/deprecated-json-model-generators.md` and the stale default named in
   `ctadl-ascent/src/models/portcullis/ast.rs:190-191` state the behavior above. Stale
   `path:line` citations in the passages touched are corrected.
 - R19. **The Verus check passes** with the label-pair theorem restated for R17: the pairs
@@ -162,8 +164,8 @@ change. Flowy's persisted requirements do not change, so neither does `IMPORT_FO
 ### D3. Formatter (R13-R16)
 
 `distinct_labels` skips unlabelled endpoints. The `C0001` message is built from the kinds when
-there are any. `taintVertices` is inserted only when `taint_labels` is not empty, which follows
-from its construction, one entry per label. `C0003`/`C0004` build their message and
+there are any. `taintVertices` is keyed by the source endpoints' optional labels, with
+`None` written as `""`, so it has an entry whenever the path has a source, which is always. `C0003`/`C0004` build their message and
 `taintLabels` from the optional label.
 
 ### D4. `diff-query` and `sarif-canon` (R17, R19)
@@ -176,7 +178,8 @@ absent or empty array to the one-element bag `[None]` and a non-empty one to its
 `Error::NoLabels` go, and `theorem_label_pairs_diff` loses its refusal branch. The pair order
 compares `Option<A>` with `None` first, so the output stays strictly sorted.
 
-`ctadl-query-diff`: `take_label_pairs` no longer fails; `ErrorKind::NoLabels` goes. The report
+`ctadl-query-diff`: the `""` key of `taintVertices` is read as any other key, so the full
+comparison needs no change for it. `take_label_pairs` no longer fails; `ErrorKind::NoLabels` goes. The report
 prints a `None` side as `null` (JSON) or `(none)` (text). The `--label-pairs-only` help says
 what an empty side means and no longer mentions refusal.
 
@@ -185,12 +188,7 @@ numbers from this spec.
 
 ## Concerns
 
-- C1. **How SARIF spells "no label".** R13 uses empty arrays, and R15 omits `taintVertices`
-  when there is no source kind, which drops the vertices at the primary location for unlabelled
-  flows. Alternatives: omit `taintLabels`/`sinkLabels` when empty; or give `taintVertices` an
-  entry under a reserved key. Empty arrays cannot say that an end has both labelled and
-  unlabelled endpoints. The spec assumes R13 and R15.
-- C2. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
+- C1. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
   equal under `--label-pairs-only`, even when one found a path and the other none, which hides
   a difference. R17 adds `⊥` so the pair `(⊥, ⊥)` is witnessed exactly when a path exists. It
   also reads an absent property as empty, so files from before labels existed are accepted
