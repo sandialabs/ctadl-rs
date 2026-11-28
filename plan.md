@@ -914,6 +914,27 @@ selects". Left as they are: the comment of `nightly/tests/cil/delegates-query.js
 `query_and_go_refuse_sarif_profile` in `ctadl-ascent/src/main.rs`, which the
 `SarifProfile\|sarif-profile\|CTADL0101` grep finds.
 
+## Phase 15: no native steps (R26a)
+
+Depends on: 14.
+
+**What.** Phase 5n is undone: the query engine does not special-case native code. A summarized
+call is a summarized call in every language, and the search already crosses the JNI bridge
+uniformly. The native-lines claim of the JNI cases needs what the sources reach, not a path's
+steps, so it waits for a closure mode (Deferred).
+
+**Files.**
+- `ctadl-ascent/src/query_engine/native_steps.rs`: deleted.
+- `query_engine/mod.rs`, `search.rs`, `formatter.rs`, `cli/mod.rs`, and the three fillers of
+  `QueryFacts`: `native_function`, `native_steps`, `native_functions` and the code-flow loop's
+  native steps go; the three graph fields 5n widened are private again.
+- `xtask/src/regression.rs`: `JNI_NATIVE_LINES_XFAIL` names the 11 cases of phase 5n; for
+  them a miss of the native-lines check alone is an XFAIL.
+- `docs/query.md`, `docs/debugging.md`, `nightly/README.md`, `spec.md` (R26a, D6).
+
+**Gate.** The gate; in the Nix dev shell, `cargo xtask regression --frontend jni`: the 11
+cases XFAIL on native lines only, and every other JNI case passes.
+
 ## Files that change
 
 | File | Change | Phase |
@@ -967,6 +988,11 @@ written before this work may hold.
 - `ctadl-ascent/zed-portcullis/` is gone.
 
 ## Deferred
+
+- A closure mode: `ctadl query` writes what the sources reach (`reach_projection`), located, as
+  phase 0's `C0002` did. The JNI cases' native-lines check then reads it, and
+  `JNI_NATIVE_LINES_XFAIL` is emptied. How it is switched on (a flag of `ctadl query` or a
+  query form) is open.
 
 - Sharing dead states between the searches of an `each` form: one set of the states of every
   earlier search that ran to its end and found no target, which a later search does not

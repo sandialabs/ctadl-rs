@@ -149,14 +149,10 @@ say (R30). It does not sequence the work.
   flow. A path that is not locatable is reported without a code flow, and `CTADL0103` counts
   it. A found path is never turned into "no flow", and the search does not look for another
   path because the first has no location.
-- R26a. **Native steps.** A path that crosses a call on the callee's summary, from code
-  outside native code into a callee whose body leads into native code (code located by
-  address), has a code flow that shows the located steps of a flow through that body: each
-  call in native code that the flow passes, as a `call` step at its address. The flow is
-  found after the path is chosen, through the body the index holds; when none is found the
-  code flow is as it would be without this requirement. The path, the answer, reach and the
-  number of results do not change, and no code flow that crosses no call into native code
-  changes.
+- R26a. **No native steps (withdrawn).** A code flow shows a summarized call as the call alone,
+  whatever language the callee is in: the query engine knows nothing of native code. The JNI
+  cases' `expected_native_lines`, which no code flow covers, are XFAIL until a closure mode
+  reports what the sources reach (see Deferred in `plan.md`).
 - R27. **Other rules.** `C0003` and `C0004` report every matched endpoint, as today.
   `C0002` and `C0007` reported the reach projection, which no run computes any more.
   `C0002`, `C0005`, `C0006` and `C0007` are removed: no result, no rule descriptor. The
@@ -362,18 +358,6 @@ Satisfies R10, R17, R24 to R27, R26a.
   `paths` instead.
 - The code flow is built from the path's own steps. The primary location is the location
   of the last step that resolves, which is the sink's when it has one.
-- **Native steps (R26a).** The engine expands a path's summarized calls into native code with
-  one function, `NativeSteps::expand_path` (`ctadl-ascent/src/query_engine/native_steps.rs`),
-  which takes the path as its start vertex and its sequence of (edge, vertex) steps, which is
-  the shape of a `QueryPath`, and returns the extra call-argument vertices per step. For a step
-  on a summary edge at a call outside native code into a callee that reaches native code, it
-  searches the callee's body (its own edges and the global frame's, the summaries of its
-  calls, no call or return edge) from where the tainted actual binds to where the summary
-  edge reached, and expands the summarized calls on that flow the same way. Each summary edge
-  is expanded once. The native functions are those with an instruction from a pcode import
-  (`index_source_map`), read only when an import is pcode. The formatter writes the returned
-  steps that resolve to an address after the step that takes the edge. Once the code flow is
-  built from an entry of `paths` (D5), it calls `expand_path` on that path's steps.
 - The formatter loads source info for the sites of the
   reported paths and of the matched endpoints, with the filtered load it has
   (`formatter.rs:2747-2769`). It no longer loads the span of every tainted instruction

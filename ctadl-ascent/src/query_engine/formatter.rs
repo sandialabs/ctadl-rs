@@ -1316,10 +1316,6 @@ pub struct FormatFacts {
     /// The answer to the run's query: one `C0001` result per path, in this order.
     #[builder(default)]
     pub paths: Vec<QueryPath>,
-    /// Per path of `paths`, the steps inside native code its summarized calls hide, as
-    /// [`QueryResult::native_steps`](super::QueryResult) has them.
-    #[builder(default)]
-    pub native_steps: Vec<Vec<(usize, Vec<FlowNode>)>>,
 }
 
 impl FormatFactsBuilder {
@@ -2115,18 +2111,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             (sources, sinks)
         })
         .collect();
-    // The native steps of each path, by the position of the step that hides them.
-    let native_steps: Vec<BTreeMap<usize, &[FlowNode]>> = (0..paths.len())
-        .map(|i| {
-            ctx.facts
-                .native_steps
-                .get(i)
-                .into_iter()
-                .flatten()
-                .map(|(at, body)| (*at, body.as_slice()))
-                .collect()
-        })
-        .collect();
 
     // The call instruction a *call-arg* vertex belongs to. A call-arg vertex is an
     // actual argument at a call and encodes that call's instruction directly (its
@@ -2145,7 +2129,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     let mut add = |site: InsnSiteId| {
         sites.insert((site.func_id.id, site.insn_id.id));
     };
-    for ((path, (sources, sinks)), native) in paths.iter().zip(&path_ends).zip(&native_steps) {
+    for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
         // The call or return each interprocedural step takes.
         for (edge, _) in &path.steps {
             if let Some(packed) = edge.site()
@@ -2169,12 +2153,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // call-arg vertices by assign edges carries on no edge.
         for ep in sources.iter().chain(sinks) {
             if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
-                add(site);
-            }
-        }
-        // The native steps, which neither the edges nor the path's own vertices cover.
-        for node in native.values().flat_map(|body| body.iter()) {
-            if let Some(site) = call_arg_site(node) {
                 add(site);
             }
         }
@@ -2211,7 +2189,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     // Each path's own code flow, and the instruction of its last step: the result's primary
     // location. A path no step of which resolves has neither.
     let mut code_flows: Vec<Option<(CodeFlow, (u32, u64))>> = Vec::with_capacity(paths.len());
-    for ((path, (sources, sinks)), native) in paths.iter().zip(&path_ends).zip(&native_steps) {
+    for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
         let nodes: Vec<FlowNode> = path.vertices().collect();
         let mut thread_flow_locations = Vec::new();
         // The previous step's location identity, and its instruction.
@@ -2446,43 +2424,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     },
                 );
             }
-            // A call the path crosses on a summary hides the native code below it: write the
-            // calls inside it that a flow through the callee passes, each crossed in turn by its
-            // own callee's effect. Only steps located by address are native code.
-            for node in native.get(&i).copied().unwrap_or_default() {
-                let Some(site) = call_arg_site(node) else {
-                    continue;
-                };
-                let by_address = source_data
-                    .all_locations
-                    .get(&(site.func_id.id, site.insn_id.id))
-                    .and_then(|loc| loc.physical_location.as_ref())
-                    .is_some_and(|p| p.address.is_some());
-                if !by_address {
-                    continue;
-                }
-                let named = PackedInsnSiteId::try_from(site)
-                    .ok()
-                    .and_then(|packed| site_callees.get(&packed))
-                    .and_then(|callees| callees.first().copied())
-                    .unwrap_or(node.0);
-                push_site_step(
-                    &mut thread_flow_locations,
-                    &mut last_loc_id,
-                    &mut last_site,
-                    &mut exec_order,
-                    &site,
-                    false,
-                    vec!["call".to_string()],
-                    "call",
-                    FlowStep {
-                        var: node.1,
-                        path: node.2,
-                        callee: StepCallee::Summarized,
-                        named,
-                    },
-                );
-            }
         }
         // Close with the sink endpoints' call sites, for the same reason.
         for (site, s) in endpoint_sites_of(sinks) {
@@ -2556,9 +2497,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
 
     // One result per path, in the answer's order.
     let mut path_stats = PathStats::default();
-    for (i, ((path, (sources, sinks)), code_flow)) in
-        paths.iter().zip(&path_ends).zip(code_flows).enumerate()
-    {
+    for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
         let taint_labels = distinct_labels(sources);
         let sink_labels = distinct_labels(sinks);
         let final_msg_text = format!("Taint flow labelled '{}'", taint_labels.join("', '"));
@@ -2618,10 +2557,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 let location = source_data.all_locations[&site].clone();
                 // The path's vertices at that location, under each of the result's kinds.
                 let mut at_location: BTreeSet<String> = BTreeSet::new();
-                let native = native_steps[i]
-                    .values()
-                    .flat_map(|body| body.iter().copied());
-                for v in path.vertices().chain(native) {
+                for v in path.vertices() {
                     if let Some(s) = call_arg_site(&v)
                         && source_data
                             .all_locations
@@ -2971,45 +2907,6 @@ pub async fn find_source_ids(
         }
     }
     Ok(result)
-}
-
-/// The functions of native code in the index at `index_dir`: those with an instruction from a
-/// pcode import, whose locations are addresses. Empty, without reading the source map, when no
-/// import is pcode.
-pub fn native_functions(index_dir: &path::Path) -> Result<Vec<(FunctionId,)>, Error> {
-    let pcode: Vec<u32> = load_import_sources(index_dir)?
-        .iter()
-        .filter(|i| i.language == ArtifactLanguage::Pcode)
-        .map(|i| i.id.0)
-        .collect();
-    if pcode.is_empty() {
-        return Ok(Vec::new());
-    }
-    let source_map = index_dir.join(schema::index_source_map::FILENAME);
-    let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async {
-        let ctx = SessionContext::new();
-        register_parquet_checked(&ctx, "index_source_map", object_store_path(&source_map)).await?;
-        let ids = pcode
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT DISTINCT func_id FROM index_source_map WHERE import_id IN ({ids}) \
-             ORDER BY func_id"
-        );
-        let mut out = Vec::new();
-        for batch in ctx.sql(&sql).await?.collect().await? {
-            let func_ids = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<UInt32Array>()
-                .unwrap();
-            out.extend(func_ids.iter().flatten().map(|f| (FunctionId::new(f),)));
-        }
-        Ok(out)
-    })
 }
 
 /// The imports an index was built from, in the order it walked them, each paired with the

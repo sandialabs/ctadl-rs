@@ -39,11 +39,6 @@ pub struct QueryFacts {
     /// sinks
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
-    /// The functions of native code: those whose instructions are located by address. A path
-    /// that crosses a summarized call into native code gets the native steps of its code flow
-    /// from them (see [`native_steps`]).
-    #[builder(default)]
-    pub native_function: Vec<(FunctionId,)>,
     /// The query the run answers: which of `endpoints` are its sources and sinks.
     #[builder(default)]
     pub query: QuerySpec,
@@ -70,10 +65,6 @@ pub struct QueryResult {
     /// The answer to the run's query, sorted by content: each path from a source to a sink the
     /// query selects.
     pub paths: Vec<QueryPath>,
-    /// For each path of `paths`, in the same order, the call-argument vertices inside native code
-    /// that its steps cross on a summary hide: `(step position, vertices)`, positions increasing.
-    /// A code flow shows them after the step.
-    pub native_steps: Vec<Vec<(usize, Vec<formatter::FlowNode>)>>,
 }
 
 impl QueryResult {
@@ -211,7 +202,6 @@ pub fn reach_projection(
 mod answer;
 mod endpoints;
 pub mod formatter;
-mod native_steps;
 pub mod search;
 
 pub use answer::QueryPath;

@@ -1148,8 +1148,7 @@ pub fn query(
             .actual_param(index_facts.actual_param.clone())
             .call(final_call.clone())
             .assign(index_result.assign_like)
-            .paths(index_result.paths)
-            .native_function(query_engine::formatter::native_functions(&index_path)?);
+            .paths(index_result.paths);
         builder.build().unwrap()
     };
 
@@ -1162,8 +1161,7 @@ pub fn query(
         .paths(result.paths)
         .index_actual_param(index_facts.actual_param)
         .call(final_call)
-        .id_to_name(ids.get_id_to_name_map())
-        .native_steps(result.native_steps);
+        .id_to_name(ids.get_id_to_name_map());
     let facts = b.build().unwrap();
 
     let execution_successful =

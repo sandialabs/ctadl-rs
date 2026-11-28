@@ -150,12 +150,12 @@ pub(crate) struct TaintSearchGraph {
     /// `assign_by_src` step only carries taint that lies under the offset.
     addrs_by_src: HashMap<(FunctionId, FlowVariable), Vec<(Path, FunctionId, FlowVariable, Path)>>,
     /// `formal_param`, keyed by `(function, formal variable)`.
-    pub(super) formal_ty: HashMap<(FunctionId, FlowVariable), FormalType>,
+    formal_ty: HashMap<(FunctionId, FlowVariable), FormalType>,
     /// Call sites indexed by callee, for formal-to-actual (function exit) steps.
-    pub(super) callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>>,
+    callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>>,
     /// Callees of each call site, for actual-to-formal (call entry) steps. Several when the
     /// index resolved an indirect or virtual call to more than one target.
-    pub(super) callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>>,
+    callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>>,
     /// The materialized paths; a step producing a non-materialized path
     /// is dropped, the same gate the closure engine's `paths(p)` premises apply.
     paths: HashSet<Path>,
@@ -635,8 +635,6 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 /// - `taint` holds a seed row per endpoint, and for every state on a reported path one row tagged
 ///   with a source of the path and one tagged with a sink of it: what the source and sink results
 ///   and `--dump-taint-graph` read. It is bounded by the graph, not by the number of paths.
-/// - `native_steps` holds, per path, the steps inside native code each of its summarized calls
-///   hides (see [`super::native_steps`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let graph = TaintSearchGraph::new(&facts);
     let resolved = answer::resolve(&facts.endpoints, &facts.query);
@@ -653,12 +651,6 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         stats.states_without_sink,
         stats.states,
     );
-
-    let mut native = super::native_steps::NativeSteps::new(&graph, &facts.native_function);
-    let native_steps: Vec<Vec<(usize, Vec<TaintVertex>)>> = paths
-        .iter()
-        .map(|p| native.expand_path((p.start.0, p.start.1, p.start.2), &p.steps))
-        .collect();
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
     // sink vertex, in content order.
@@ -751,7 +743,6 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         taint,
         taint_edge,
         paths,
-        native_steps,
     }
 }
 

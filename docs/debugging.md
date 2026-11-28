@@ -279,11 +279,6 @@ properties does not matter. The steps of a thread flow are compared in order, ea
 - A summarized step, where the path crosses a call by a summary or a model without entering a
   callee, has `summarized: true` and no `callee`: nothing records which callee's summary
   carried the taint.
-- A native step follows a summarized step whose callee, outside native code, leads into native
-  code (code located by address). After the path is chosen, a flow through the callee's body is
-  looked for, and each call in native code that flow passes is written as a `call` step at its
-  address, with `summarized: true`. When no flow is found there are none. Native steps change
-  no path and no result, only the code flow.
 - A source or sink step has `taintVertex` only. Every callee of its call site is in the
   result's `sourceFunctions` or `sinkFunctions`, sorted by name.
 

@@ -179,7 +179,6 @@ fn test_basic2_source_sink() {
         call: facts.call,
         assign: index_result.assign_like,
         paths: facts.paths,
-        native_function: Vec::new(),
         query: Default::default(),
         endpoints: [ss.source.clone(), ss.sink.clone()]
             .into_iter()

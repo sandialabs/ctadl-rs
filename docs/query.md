@@ -183,13 +183,11 @@ depend on it.
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.
-- **Native steps.** After a path is chosen, each step that crosses a call on the callee's
-  summary, from code outside native code into a callee whose body leads into native code, is
-  expanded by a search through that body, and the code flow gains the `call` steps of native
-  code it passes, at their addresses
-  (`ctadl-ascent/src/query_engine/native_steps.rs:133-143`). The path, the answer and the
-  number of results do not change. [debugging.md](debugging.md), *Comparing two query outputs*,
-  describes the steps of a code flow.
+- **Summarized calls.** A path crosses a call on the callee's summary, so its code flow shows
+  the call and nothing of the callee's body, whatever language the body is in. A flow from Java
+  into a JNI library and back names the Java calls only.
+  [debugging.md](debugging.md), *Comparing two query outputs*, describes the steps of a code
+  flow.
 
 ## Deviations
 

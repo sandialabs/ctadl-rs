@@ -294,14 +294,19 @@ a later regression is caught. One case is quarantined today:
 source to a sink, plus `expected_lines` and `unexpected_lines` through the dex
 linemap, both checked against the lines the code flows visit. For these cases the
 connected flow *is* the assertion that the bridge fired, since the Java half alone cannot carry the taint from the source to the sink. There is
-no macOS self-skip: every criterion, native lines included, is satisfied on Darwin
-today.
+no macOS self-skip.
 
 `expected_native_lines` is the same known-answer claim on the far side of the
 boundary: the addresses reported in the shared library are mapped back with
 `addr2line` (exactly as a pcode case's are) and must cover every line listed. It
 says the taint is where it should be *in the artifact it should be in*, which the
 Java-side claims cannot: those hold as soon as a flow exists at all.
+
+Today a path crosses the call into the library on the callee's summary, so its code flow
+shows only the Java calls and no address in the library. Where that leaves
+`expected_native_lines` uncovered, the case is listed in `JNI_NATIVE_LINES_XFAIL`
+(`xtask/src/regression.rs`): a miss of that check alone is an XFAIL, and every other check
+is enforced.
 
 Note what is nameable there. CTADL reports a tainted **instruction** at a call
 whose argument is tainted, so only a native *call site* can appear. A body that

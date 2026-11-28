@@ -403,7 +403,6 @@ pub fn check_with_config<P: AsRef<Path>>(
         assign: index_result.assign_like,
         paths: index_result.paths,
         endpoints,
-        native_function: Vec::new(),
         query: check_query(),
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
