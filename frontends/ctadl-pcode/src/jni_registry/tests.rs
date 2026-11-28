@@ -512,7 +512,9 @@ fn a_descriptor_gives_the_jni_prototype() {
         jni_prototype("(J[BI[BI[B[BII[B)I"),
         Some((
             "int",
-            vec!["ptr", "ptr", "long", "ptr", "int", "ptr", "int", "ptr", "ptr", "int", "int", "ptr"]
+            vec![
+                "ptr", "ptr", "long", "ptr", "int", "ptr", "int", "ptr", "ptr", "int", "int", "ptr"
+            ]
         ))
     );
     assert_eq!(jni_prototype("()V"), Some(("void", vec!["ptr", "ptr"])));
@@ -520,7 +522,9 @@ fn a_descriptor_gives_the_jni_prototype() {
         jni_prototype("(ZBCSFD[[Ljava/lang/String;)[J"),
         Some((
             "ptr",
-            vec!["ptr", "ptr", "bool", "byte", "char", "short", "float", "double", "ptr"]
+            vec![
+                "ptr", "ptr", "bool", "byte", "char", "short", "float", "double", "ptr"
+            ]
         ))
     );
     assert_eq!(jni_prototype("(Q)V"), None);

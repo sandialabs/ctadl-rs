@@ -1691,13 +1691,25 @@ impl<'a> Lowerer<'a> {
                 // sentinel like -1), and `*` panics on overflow in a debug build --
                 // which is a crashed import, not a wrong offset.
                 let offset = idx_c.wrapping_mul(s_val);
-                self.assign_offset(pcode, outputs[0].clone(), base_vn, offset, vnode_facts, locals)
+                self.assign_offset(
+                    pcode,
+                    outputs[0].clone(),
+                    base_vn,
+                    offset,
+                    vnode_facts,
+                    locals,
+                )
             }
             // A constant base with a unit stride is a constant offset from the index, which
             // is the address: `i.[base_c]`.
-            (Some(base_c), None) if size_const == Some(1) => {
-                self.assign_offset(pcode, outputs[0].clone(), index_vn, base_c, vnode_facts, locals)
-            }
+            (Some(base_c), None) if size_const == Some(1) => self.assign_offset(
+                pcode,
+                outputs[0].clone(),
+                index_vn,
+                base_c,
+                vnode_facts,
+                locals,
+            ),
             _ => {
                 let mut stmts = Vec::new();
                 let base_exp = self.get_exp(&mut stmts, base_vn, vnode_facts, locals)?;
@@ -2679,7 +2691,9 @@ mod tests {
             facts.vnode_facts.insert(name.into(), vnode(space, offset));
         }
         for (i, op) in ops.iter().enumerate() {
-            facts.pcode_facts.insert(format!("op{i}").as_str().into(), op.clone());
+            facts
+                .pcode_facts
+                .insert(format!("op{i}").as_str().into(), op.clone());
         }
         facts
     }
@@ -2972,8 +2986,7 @@ mod tests {
     /// ([`cir::WithLocalNames`]), one per line.
     fn lower_frame(facts: &pcode_reader::PcodeFacts) -> Vec<String> {
         let mut ctx = Context::new();
-        ctx.cp_results =
-            pcode_reader::constant_propagation::compute_constant_propagation(facts);
+        ctx.cp_results = pcode_reader::constant_propagation::compute_constant_propagation(facts);
         let mut func = FunctionData::new(
             "f",
             Params::default(),
@@ -3058,7 +3071,10 @@ mod tests {
             !stmts.iter().any(|s| s.starts_with("assign %__stack_top =")),
             "{text}"
         );
-        assert!(text.contains("store %__stack_top.[-72].deref := %v"), "{text}");
+        assert!(
+            text.contains("store %__stack_top.[-72].deref := %v"),
+            "{text}"
+        );
         assert!(text.contains("assign %sp3 ="), "{text}");
     }
 
