@@ -116,8 +116,9 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
 - R17. **Nothing is refused for lacking labels.** With `--label-pairs-only`, an absent
   `taintLabels` or `sinkLabels` is read as empty, and an empty side counts as `⊥`: a path
   result with source kinds `A` and sink kinds `B` witnesses `A' × B'`, where `X' = X` if `X` is
-  not empty and `{⊥}` otherwise. Pairs are compared as a set, as now. In the report a `⊥` side
-  is `null` in JSON and `(none)` in text. `taintVertices` is read in both shapes, the array and
+  not empty and `{⊥}` otherwise. Pairs are compared as a set, as now. In the report a pair is
+  printed as now, as `{"taintLabel":…,"sinkLabel":…}` in both the text and the JSON form, and a
+  `⊥` side is `null`. `taintVertices` is read in both shapes, the array and
   the older object, and compared as its set of vertices, in every mode that compares it. Exit
   codes, `--limit`, `--json` and the modes themselves do not otherwise change.
 
@@ -230,9 +231,10 @@ compares `Option<A>` with `None` first, so the output stays strictly sorted.
 `ctadl-query-diff`: the parser reads `taintVertices` as an array of vertices or, for an older
 file, as an object whose values it concatenates. In both shapes it sorts the list and drops
 repeats, since an older file holds the same vertices under each of its labels; that is what
-makes the comparison one of sets, and the proved core compares the list it is given as a bag. `take_label_pairs` no longer fails, and
-`ErrorKind::NoLabels` goes. The report prints a `None` side as `null` (JSON) or `(none)`
-(text). The `--label-pairs-only` help says what an empty side means and no longer mentions
+makes the comparison one of sets, and the proved core compares the list it is given as a bag.
+`take_label_pairs` no longer fails, and `ErrorKind::NoLabels` goes. A pair is rendered once, as
+JSON text, for both forms of the report, so a `None` side prints as `null` in both. The
+`--label-pairs-only` help says what an empty side means and no longer mentions
 refusal.
 
 In the full and endpoints-only comparison, labels are compared as now, and an absent label
