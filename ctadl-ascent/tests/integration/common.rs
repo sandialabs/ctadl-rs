@@ -131,7 +131,9 @@ pub fn query(
         let text = std::fs::read_to_string(output).expect("reading the SARIF query wrote");
         let doc: serde_json::Value =
             serde_json::from_str(&text).expect("parsing the SARIF query wrote");
-        if let Some(problem) = step_properties_problem(&doc).or(label_properties_problem(&doc)) {
+        if let Some(problem) =
+            step_properties_problem(&doc).or_else(|| label_properties_problem(&doc))
+        {
             panic!("{}: {problem}", output.display());
         }
     }

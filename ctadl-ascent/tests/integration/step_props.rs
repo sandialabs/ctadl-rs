@@ -1,8 +1,9 @@
 //! What `ctadl query` writes on each step of a code flow: `taintVertex` on every step, and
 //! `callee` or `summarized` on every step but a source or sink step.
 //!
-//! Each test queries a `.tnt` fixture under `tests/tnt` and reads the steps of its flows. A `.tnt` `source(...)` statement is anchored at no call, so it gives no
-//! source step; the endpoint steps these tests see are sinks'.
+//! Each test queries a `.tnt` fixture under `tests/tnt` and reads the steps of its flows. A
+//! `.tnt` `source(...)` statement is anchored at no call, so it gives no source step; the
+//! endpoint steps these tests see are sinks'.
 
 use std::path::{Path, PathBuf};
 

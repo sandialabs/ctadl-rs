@@ -1,6 +1,6 @@
-/* Sources and sinks whose labels differ, for `sink_labels.rs`. Each function reaches the one
- * sink, `sink_exec`, from its own source, so the tests tell the results apart by
- * `sourceFunctions`.
+/* Sources and sinks whose labels differ. Each function reaches the one sink, `sink_exec`, from
+ * its own source. The tests name the sinks by line, so keep each function on the line it is
+ * on.
  */
 int src_net(void);
 int src_net_file(void);

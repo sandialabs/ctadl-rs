@@ -95,8 +95,7 @@ fn result_from(source: &str) -> &'static Value {
     found[0]
 }
 
-/// A source labelled `Net` reaches a sink labelled `Exec`: the path is reported, with each
-/// label in its own property.
+/// The path from `src_net` is reported, with each label in its own property.
 #[test]
 fn cross_label_flow_carries_both_labels() {
     let result = result_from("src_net");
@@ -105,7 +104,7 @@ fn cross_label_flow_carries_both_labels() {
     assert_eq!(strings(result, "sinkFunctions"), ["sink_exec"], "{result}");
 }
 
-/// Two sources on one return, labelled `Net` and `File`: the result carries both.
+/// The result from `src_net_file` carries both of its source labels.
 #[test]
 fn two_source_labels_on_one_vertex() {
     let result = result_from("src_net_file");
@@ -113,9 +112,7 @@ fn two_source_labels_on_one_vertex() {
     assert_eq!(strings(result, "sinkLabels"), ["Exec"], "{result}");
 }
 
-/// A plain source `Plain` and a saturating source `Sat` on the bytes behind one returned
-/// pointer are two sources. Only `Sat` taints the field the sink reads, so the one path from
-/// `src_msg` is `Sat`'s, and only `Sat` is credited with it.
+/// Only `Sat` is credited with the path from `src_msg`.
 #[test]
 fn labels_are_credited_by_source() {
     let result = result_from("src_msg");

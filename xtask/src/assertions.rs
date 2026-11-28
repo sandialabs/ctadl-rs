@@ -252,8 +252,8 @@ fn first_bad_step(doc: &Value) -> Option<String> {
 
 /// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) of a SARIF
 /// document: what is wrong with the first result whose labels are not as they should be,
-/// naming it, or `None` when every one's are. A path result has `taintLabels`, its source labels, and `sinkLabels`,
-/// its sink labels, each a non-empty array of strings, sorted and distinct.
+/// naming it, or `None` when every one's are. A path result has `taintLabels`, its source labels,
+/// and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted and distinct.
 pub fn check_label_properties(sarif: &Path) -> Result<Option<String>> {
     Ok(first_bad_labels(&read_json(sarif)?))
 }
@@ -456,13 +456,13 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
 }
 
 /// Collect every `absoluteAddress` value in a SARIF document's results but the endpoint
-/// results (the pcode tests' tainted-instruction addresses).
+/// results (the addresses the pcode tests map to lines).
 pub fn collect_absolute_addresses(sarif: &Path) -> Result<BTreeSet<i64>> {
     collect_non_endpoint_ints(sarif, "absoluteAddress")
 }
 
 /// Collect every `relativeAddress` value in a SARIF document's results but the endpoint
-/// results: the tainted-instruction addresses with the disassembler's image base already
+/// results: the addresses with the disassembler's image base already
 /// subtracted, i.e. the section-relative offsets `addr2line` expects. This is robust to
 /// whatever base Ghidra chose for the artifact.
 pub fn collect_relative_addresses(sarif: &Path) -> Result<BTreeSet<i64>> {

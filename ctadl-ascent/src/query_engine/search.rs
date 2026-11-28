@@ -627,14 +627,7 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
         .collect()
 }
 
-/// Answers the run's query ([`QueryFacts::query`]) and packages the answer as a
-/// [`QueryResult`]:
-///
-/// - `paths` is the answer (see [`super::answer`]), sorted by content.
-/// - `taint_edge` is the union of the paths' edges.
-/// - `taint` holds a seed row per endpoint, and for every state on a reported path one row tagged
-///   with a source of the path and one tagged with a sink of it: what the source and sink results
-///   and `--dump-taint-graph` read. It is bounded by the graph, not by the number of paths.
+/// Answers the run's query ([`QueryFacts::query`]) as a [`QueryResult`] (see [`super::answer`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let graph = TaintSearchGraph::new(&facts);
     let resolved = answer::resolve(&facts.endpoints, &facts.query);

@@ -13,9 +13,7 @@ use sarif_canon::u32_atoms::{canon_runs_u32, cmp_pair_u32, cmp_result_u32, label
 use crate::report::{LabelPairs, Report};
 use crate::{Atoms, Error, ErrorKind, read_runs, render};
 
-/// The rule whose results `--endpoints-only` compares by their thread flows' endpoints. Its
-/// results of kind `fail` are the path results, which [`Mode::LabelPairs`] compares by the
-/// label pairs they witness.
+/// The rule whose results `--endpoints-only` compares by their thread flows' endpoints.
 pub const ENDPOINTS_RULE: &str = "C0001.tainted-path";
 
 /// What a comparison compares.
@@ -173,8 +171,7 @@ fn take_label_pairs(
     rule: u32,
     fail: u32,
 ) -> Result<Vec<(u32, u32)>, Error> {
-    // Each path result gives up its two label lists and is dropped, steps and all. The lists
-    // are normalized as sets, so a repeated row is formed into pairs once.
+    // The lists are normalized as sets, so a repeated row is formed into pairs once.
     let set = |mut labels: Vec<u32>| {
         labels.sort_unstable();
         labels.dedup();

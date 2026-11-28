@@ -1826,7 +1826,7 @@ fn fact_rows(facts: &Path, table: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// Pcode pass criterion over one case's SARIF: every `expected_lines` entry is
-/// among the source lines the tainted instructions map back to, no
+/// among the source lines the path results' addresses map back to, no
 /// `unexpected_lines` entry is, and a code flow connects a source to a sink.
 fn check_pcode_case(
     query: &Path,
@@ -1836,16 +1836,14 @@ fn check_pcode_case(
     addr2line: &str,
 ) -> Result<Outcome> {
     // Read the known answer up front so a negative case (`expected_lines: []`)
-    // can be judged purely on code-flow connectivity, without needing any tainted
-    // instruction output at all.
+    // can be judged purely on code-flow connectivity, without reading any address.
     let expected = assertions::read_expected_lines(query)?;
 
     // Code-flow integrity, at parity with the DEX/JVM check (see `check_flow_case`):
     // a code flow must connect a source to a sink. The whole-document
     // address check below cannot see a flow collapsed to its lone source step,
-    // because the tainted-instruction result locations carry the addresses
-    // regardless of whether any flow was actually traced. A negative case inverts
-    // it: no such flow may exist.
+    // whose address it counts all the same. A negative case inverts it: no such
+    // flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
     if let Some(why) = assertions::check_step_properties(sarif)? {
         return Ok(Outcome::Fail(why));
@@ -1865,7 +1863,7 @@ fn check_pcode_case(
 
     let offsets: Vec<i64> = tainted_offsets(sarif)?.into_iter().collect();
     // A positive case must carry a connected source -> sink flow. This is checked
-    // before the tainted-instruction guard below so a lost flow reports as one, on
+    // before the address guard below so a lost flow reports as one, on
     // every platform.
     if !connects {
         return Ok(Outcome::Fail(
@@ -1901,7 +1899,7 @@ fn check_pcode_case(
     Ok(Outcome::Pass)
 }
 
-/// The section-relative offsets of the tainted instructions in a pcode SARIF.
+/// The section-relative offsets of the addresses in a pcode SARIF's path results.
 ///
 /// Prefers the `relativeAddress`es the analyzer emits (image base already subtracted via
 /// the `PROGRAM_IMAGE_BASE` fact), and falls back to absolute addresses minus

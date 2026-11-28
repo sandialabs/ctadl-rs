@@ -37,7 +37,7 @@ pub use sarif_canon::types::Error as CanonError;
 
 /// Why two SARIF files could not be compared: one of them could not be read, has a result with
 /// no canonical form, or, when label pairs are compared, has a path result that does not say
-/// which it witnesses.
+/// which label pairs it witnesses.
 #[derive(Debug)]
 pub struct Error {
     /// The file the error is about, as given.

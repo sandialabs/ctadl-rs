@@ -179,9 +179,6 @@ fn query_check_endpoints(
                 continue;
             };
 
-            // Resolve the declaration to the same call-site-anchored endpoints the query
-            // seeded: a declaration on a callee's formal fans out to one endpoint per call
-            // site.
             let qes = from_flowy_endpoint(sites, call, endpoint);
             let present = paths_on(query_result, &fx_endpoint, &qes) > 0;
 
@@ -235,8 +232,6 @@ fn check_sarif_paths(
             {
                 continue;
             }
-            // Two flows that differ only in their call site land on distinct call-arg
-            // endpoints, not on the shared formal vertex, so they are two paths.
             let qes = from_flowy_endpoint(sites, call, endpoint);
             let path_hits = paths_on(query_result, &taint_endpoint(endpoint), &qes);
             let kind = match endpoint.direction {
@@ -417,8 +412,6 @@ pub fn check_with_config<P: AsRef<Path>>(
     pass_count += ipass;
     fail_count += ifail;
 
-    // Every declared source/sink pair that is required to flow must be on a path the SARIF
-    // reports, as many times as it declares.
     let (hpass, hfail) = check_sarif_paths(
         &query_result,
         endpoint_requires,

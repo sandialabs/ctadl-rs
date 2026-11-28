@@ -1152,7 +1152,6 @@ pub fn query(
         builder.build().unwrap()
     };
 
-    // The answer to the run's query, and what the formatter reads beside it.
     let result = taint_analysis(facts, Some(&ids));
 
     let mut b = query_engine::formatter::FormatFactsBuilder::default();
@@ -1319,7 +1318,7 @@ fn dump_taint_graph_dot(
             .or_insert(cone);
     }
 
-    // The persisted taint edges are already in data-flow (execution) order
+    // The taint edges are already in data-flow (execution) order
     // (source → derived, matching `find_path`) and do not carry the
     // exploration direction, so draw each edge as-is and dedup. Approximate an
     // edge's cone from the cones its endpoints already carry (from the

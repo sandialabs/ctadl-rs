@@ -107,17 +107,10 @@ pub enum Command {
     /// content, each with how many times A and B hold it, and how many were not shown. Then the
     /// same for notifications, for invocations, and for queries.
     ///
-    /// With `--label-pairs-only`, the path results (those of `C0001.tainted-path` of kind
-    /// `fail`) are compared only as the set of label pairs they witness: each pair of a label in
-    /// a path result's `taintLabels` and one in its `sinkLabels`, pooled over the file. Nothing
-    /// else of a path result is compared, nor how many there are, and a pair witnessed twice
-    /// counts once. Every other result, the notifications, the invocations and the queries are
-    /// compared as above. The report says `flag: --label-pairs-only`, its result counts leave
-    /// out the path results, and after the results come how many label pairs each file
-    /// witnesses, then at most `--limit` pairs per side that only that file witnesses, ordered
-    /// by their labels, and how many were not shown. This checks the contract only between runs
-    /// of one `any -> any` query that selects a single pair of kinds; under other queries two
-    /// correct outputs may differ in their label pairs.
+    /// With `--label-pairs-only`, the report says `flag: --label-pairs-only`, its result counts
+    /// leave out the path results (those of `C0001.tainted-path` of kind `fail`), and after the
+    /// results come how many label pairs each file witnesses, then at most `--limit` pairs per
+    /// side that only that file witnesses, ordered by their labels, and how many were not shown.
     ///
     /// Exits 0 when results, label pairs (when compared), notifications, invocations and
     /// queries are all the same, 1 when any differ, and 2 on an error: an unreadable file,
@@ -196,9 +189,8 @@ pub struct DiffQueryArgs {
     /// ignoring their paths, endpoints and how many there are. Other results are compared in
     /// full, and notifications, invocations and queries as without the flag. This checks the
     /// contract only between runs of one `any -> any` query that selects a single pair of
-    /// kinds. Refuses a file with such a
-    /// result that lacks `taintLabels` or `sinkLabels`, since it does not say which pairs it
-    /// witnesses. Cannot be given with `--endpoints-only`.
+    /// kinds. Refuses a file with such a result that lacks `taintLabels` or `sinkLabels`, since it
+    /// does not say which pairs it witnesses. Cannot be given with `--endpoints-only`.
     #[arg(long, conflicts_with = "endpoints_only")]
     pub label_pairs_only: bool,
 }

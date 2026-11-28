@@ -3,9 +3,8 @@
 //! numbering of `run.logicalLocations`; instruction and function ids, also inside a step's
 //! `taintVertex`; message text, and a notification's message arguments) reports nothing. An
 //! edit that changes something compared (a result, a step's `taintVertex`, `callee` or
-//! `summarized`, a
-//! notification's level or property, an invocation's `executionSuccessful` or `exitCode`) is
-//! reported as exactly what it changed, and nothing else.
+//! `summarized`, a notification's level or property, an invocation's `executionSuccessful` or
+//! `exitCode`) is reported as exactly what it changed, and nothing else.
 //!
 //! The fixture is `ties.c` indexed with `ties.json` and queried for a path per connected pair.
 //! Its interior steps are all summarized, so the tests of step properties also run on a Flowy
@@ -84,8 +83,8 @@ fn sarif() -> PathBuf {
 const PAD_C: &str =
     "int pad_one(int v) { return v + 1; }\nint pad_two(int v) { return pad_one(v) * 2; }\n";
 
-/// The SARIF of `ties.c` indexed after an import that
-/// takes the first function and instruction ids, so `ties.c`'s are all different.
+/// The SARIF of `ties.c` indexed after an import that takes the first function and instruction
+/// ids, so `ties.c`'s are all different.
 ///
 /// It is a new index rather than `ties.c`'s with its ids rewritten: `query` resolves an
 /// index's function and instruction ids against the imports too (callee names, for one), so
@@ -160,9 +159,9 @@ const TWO_CALLEES: &str = "diff_query_two_callees";
 const PAD_TNT: &str =
     "def pad(o) {\nstart:\n  o.x = ptr<get_b>;\n  o.y = ptr<get_a>;\n  return;\n}\n";
 
-/// The SARIF of [`TWO_CALLEES`] indexed alone and
-/// indexed after [`PAD_TNT`], so that `get_a` and `get_b` take ids in opposite orders. The
-/// fixture and its import are the same in both, so every location and name is too.
+/// The SARIF of [`TWO_CALLEES`] indexed alone and indexed after [`PAD_TNT`], so that `get_a` and
+/// `get_b` take ids in opposite orders. The fixture and its import are the same in both, so every
+/// location and name is too.
 fn two_callees() -> &'static (PathBuf, PathBuf) {
     static DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
     DIRS.get_or_init(|| {
@@ -899,8 +898,8 @@ fn result_functions(doc: &Value) -> Vec<String> {
 }
 
 /// The program of [`TWO_CALLEES`], whose one indirect call resolves to two functions, indexed
-/// with the two in opposite orders of id, compares identical, and each result
-/// names the same functions.
+/// with the two in opposite orders of id, compares identical, and each result names the same
+/// functions.
 #[test]
 fn renumbered_callee_ids() {
     let (alone, padded) = two_callees();
@@ -1809,8 +1808,8 @@ fn label_pairs_changed_labels() {
 }
 
 /// A changed notification, a changed status, a changed query and a deleted result that is not a
-/// path result are reported as the full comparison reports them, which counts the path results among the
-/// results, and no label pair differs.
+/// path result are reported as the full comparison reports them, which counts the path results
+/// among the results, and no label pair differs.
 #[test]
 fn label_pairs_rest_as_full() {
     let base = base();

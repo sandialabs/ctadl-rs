@@ -15,8 +15,7 @@ pub struct Report {
     pub b: String,
     /// Whether results of the endpoints rule were compared by their endpoints only.
     pub endpoints_only: bool,
-    /// The most rows printed per side, for each of results, label pairs, notifications,
-    /// invocations and queries.
+    /// [`Options::limit`](crate::Options::limit) of the comparison.
     pub limit: usize,
     /// The results of every run of each file; when label pairs are compared, all but the path
     /// results.

@@ -1293,10 +1293,7 @@ pub struct FormatFacts {
     /// Taint results on variables
     #[builder(default)]
     pub taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)>,
-    /// Taint-graph edges in execution / data-flow order, as the query engine produced them: the
-    /// source vertex `(src_func, src_var, src_path)` flows to the destination vertex
-    /// `(dst_func, dst_var, dst_path)`, and `edge` is the [`FlowEdge`] classifying the step. The
-    /// union of the edges of `paths`, which `--dump-taint-graph` draws.
+    /// The run's [`QueryResult::taint_edge`](super::QueryResult::taint_edge).
     #[builder(default)]
     pub taint_edge: Vec<(
         FlowEdge,
@@ -2091,8 +2088,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             .or_default()
             .push(ep);
     }
-    // A path's sources are the source endpoints on its start node: its vertex, with the same
-    // saturating flag. Its sinks are the sink endpoints on its last vertex.
     let path_ends: Vec<(Vec<&QueryEndpoint>, Vec<&QueryEndpoint>)> = paths
         .iter()
         .map(|path| {
@@ -2138,19 +2133,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 add(site);
             }
         }
-        // An interprocedural transfer whose callee was summarized (not descended
-        // into) shows up as an *intra* summary edge between the call's actual-arg
-        // vertices -- e.g. `transfer(&x.b, y)` links `call-arg(3, 1)` (the tainted
-        // input) to `call-arg(3, 0).d` (the tainted output) with no Call/Return edge
-        // to anchor. The call instruction is therefore on no path *edge*, but each
-        // such call-arg *vertex* encodes it (see `call_arg_site`).
+        // Summarized calls, through their call-arg vertices (see `call_arg_site`).
         for v in path.vertices() {
             if let Some(site) = call_arg_site(&v) {
                 add(site);
             }
         }
-        // The endpoints are anchored at their call sites, which a path that walks the
-        // call-arg vertices by assign edges carries on no edge.
+        // The endpoints' call sites.
         for ep in sources.iter().chain(sinks) {
             if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
                 add(site);
@@ -2486,7 +2475,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         site_callees: &site_callees,
     };
     // Which sources and sinks actually matched is part of what the run *did*, so it is
-    // reported beside the paths. These stay `kind: "informational"` / `level: "none"`: they are context, not findings.
+    // reported beside the paths. These stay `kind: "informational"` / `level: "none"`: they are
+    // context, not findings.
     results.extend(format_source_sink_results(
         sarif_data,
         &endpoints,
@@ -2495,7 +2485,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         &source_data.all_locations,
     ));
 
-    // One result per path, in the answer's order.
     let mut path_stats = PathStats::default();
     for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
         let taint_labels = distinct_labels(sources);
@@ -2960,8 +2949,8 @@ fn import_name(imports: &[ImportSource], id: ImportId) -> String {
         .unwrap_or_else(|| format!("import#{}", id.0))
 }
 
-/// Creates and registers a selector table 'site_id' with two columns: 'function_id' and 'insn_id',
-/// one row per instruction of `sites`, which are distinct.
+/// Creates and registers a selector table 'site_id' with two columns: 'func_id' and 'insn_id',
+/// one row per instruction of `tuples`, which are distinct.
 async fn build_selector_table(
     ctx: &mut SessionContext,
     tuples: &[(u32, u64)],

@@ -225,9 +225,7 @@ fn labels_project() -> &'static AnalysisProject {
 /// The known table of `labels.c` with `labels.json`. Each sink is `sink_exec`'s argument at one
 /// call, named by the function that makes it, and each source is named by its function and kinds.
 /// `src_net_file` returns one value with two sources on it, `Net` and `File`, so it is one source
-/// with two kinds. `src_msg` has a plain source, `Plain`, and a saturating one, `Sat`, on the bytes
-/// behind its returned pointer: two sources, of which only `Sat` taints the field `by_vertex`
-/// passes to the sink.
+/// with two kinds. `src_msg`'s plain and saturating sources are two (see `labels.c`).
 fn labels_table() -> Table {
     let kinds = |ks: &[&str]| ks.iter().map(|k| k.to_string()).collect::<BTreeSet<_>>();
     let mut table = Table::default();

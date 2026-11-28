@@ -48,11 +48,14 @@ pub struct QueryFacts {
 /// and orders results by row order.
 #[derive(Default, Debug, Clone)]
 pub struct QueryResult {
+    /// A seed row per endpoint, and for every state on a reported path one row tagged with a
+    /// source of the path and one tagged with a sink of it. It is bounded by the graph, not by
+    /// the number of paths.
     pub taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)>,
     /// Edges of the taint graph, in execution / data-flow order (source-then-destination):
     /// `(edge, src_func, src_var, src_path, dst_func, dst_var, dst_path)`. `edge` is the
     /// [`FlowEdge`] classifying the step as `Intra`, `Call`, or `Return`; call/return edges
-    /// carry the call instruction that anchors them.
+    /// carry the call instruction that anchors them. The union of the edges of `paths`.
     pub taint_edge: Vec<(
         FlowEdge,
         FunctionId,
@@ -190,15 +193,6 @@ pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult 
     search::answer_query(facts, id_map)
 }
 
-/// Everything the matched sources reach, per source kind, as `taint` rows
-/// ([`search::reach_projection`]). No run of `ctadl query` computes it: it is the observable the
-/// reference evaluator is compared with.
-pub fn reach_projection(
-    facts: &QueryFacts,
-) -> Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)> {
-    search::reach_projection(facts)
-}
-
 mod answer;
 mod endpoints;
 pub mod formatter;
@@ -206,6 +200,7 @@ pub mod search;
 
 pub use answer::QueryPath;
 pub use endpoints::{BuiltEndpoints, build_query_endpoints};
+pub use search::reach_projection;
 
 struct DisplayTaint<'a> {
     taint: &'a [(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)],
