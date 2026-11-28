@@ -207,9 +207,12 @@ has the kinds of every declaration on its vertex, as `sink(z, Hit)` and `errsink
 give one sink with both. The check counts a path by the kinds on its other end, so it reads the
 same.
 
-Persisted formats: the `taint` table's `endpoint_label` column becomes a list column,
-`endpoint_labels` (`ctadl-index/src/facts/schema.rs:175-178`), and `ctadl-index-diff`'s
-`CanonEndpoint` compares the list as a set. No `ctadl index` run writes that table, so
+Persisted formats: the `taint` table's `endpoint_label` column becomes `endpoint_labels`
+(`ctadl-index/src/facts/schema.rs:175-178`), a text column holding the kinds as a JSON array of
+strings in content order, `[]` when there is none. It is one string and not a list column
+because the Parquet layer has no list columns and no run of `ctadl` writes the table.
+`ctadl-index-diff`'s `CanonEndpoint` holds the same text, interned, so it stays `Copy` and two
+endpoints have equal text exactly when they have the same set of kinds. No `ctadl index` run writes that table, so
 `INDEX_FORMAT_VERSION` does not change. Flowy's persisted requirements do not change, so
 neither does `IMPORT_FORMAT_VERSION`.
 
