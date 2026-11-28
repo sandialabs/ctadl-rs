@@ -45,9 +45,10 @@ declared at offset 0, the image itself.
 and its map of entry points, and those exist only while `lower_facts` is running. To separate
 them, the `detect` check would move up into `lower_facts`, which would pass an `is_binary:
 bool` down, and the registry would become an ELF scanner that stands on its own. That is about
-twenty lines of work, worth doing when something wants to read the registry without pcode.
-Nothing does today: `ctadl_ascent::languages::jni` reads the file the scan wrote, not the
-scanner itself.
+twenty lines of work, worth doing when something wants the registry's function names without
+pcode. Nothing does today: `ctadl_ascent::languages::jni` reads the file the scan wrote, not the
+scanner itself, and [`ghidra`] reads the tables before Ghidra runs, through
+[`jni_registry::ghidra_signatures`], which needs only their addresses and descriptors.
 */
 
 use std::ops::Deref;

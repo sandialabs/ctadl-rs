@@ -481,6 +481,108 @@ fn a_branch_out_of_executable_code_is_not_a_veneer() {
 }
 
 // ---------------------------------------------------------------------------
+// Signatures for Ghidra
+// ---------------------------------------------------------------------------
+
+/// A scan of the given `(fn_addr, name, descriptor)` rows, at a load bias of `bias`.
+fn scan_of(bias: u64, rows: &[(u64, &str, &str)]) -> Scan {
+    Scan {
+        entry_size: 24,
+        load_bias: bias,
+        entries: rows
+            .iter()
+            .enumerate()
+            .map(|(i, (fn_addr, name, descriptor))| RawEntry {
+                table_addr: DATA_ADDR + 24 * i as u64,
+                fn_addr: *fn_addr,
+                name: name.to_string(),
+                descriptor: descriptor.to_string(),
+                veneer_target: None,
+            })
+            .collect(),
+    }
+}
+
+/// `JNIEnv *` and the receiver come first; every reference is a pointer, and each primitive is
+/// its `jni.h` width. Conscrypt's `EVP_AEAD_CTX_open`, whose stack arguments the decompiler
+/// dropped without this.
+#[test]
+fn a_descriptor_gives_the_jni_prototype() {
+    assert_eq!(
+        jni_prototype("(J[BI[BI[B[BII[B)I"),
+        Some((
+            "int",
+            vec!["ptr", "ptr", "long", "ptr", "int", "ptr", "int", "ptr", "ptr", "int", "int", "ptr"]
+        ))
+    );
+    assert_eq!(jni_prototype("()V"), Some(("void", vec!["ptr", "ptr"])));
+    assert_eq!(
+        jni_prototype("(ZBCSFD[[Ljava/lang/String;)[J"),
+        Some((
+            "ptr",
+            vec!["ptr", "ptr", "bool", "byte", "char", "short", "float", "double", "ptr"]
+        ))
+    );
+    assert_eq!(jni_prototype("(Q)V"), None);
+    assert_eq!(jni_prototype("(I)"), None);
+}
+
+/// One line per function, addressed from the load bias, in address order.
+#[test]
+fn each_function_gets_one_line() {
+    let lines = signature_lines(&scan_of(
+        0x100,
+        &[
+            (0x2000, "free", "(JLorg/conscrypt/NativeSsl;)V"),
+            (0x1000, "aead", "()J"),
+        ],
+    ));
+    assert_eq!(
+        lines,
+        "f00\t-\tlong\tptr,ptr\taead()J\n\
+         1f00\t-\tvoid\tptr,ptr,long,ptr\tfree(JLorg/conscrypt/NativeSsl;)V\n"
+    );
+}
+
+/// The function a branch veneer leads to is passed along, for Ghidra to fall back on when it
+/// made no function at the pointer itself.
+#[test]
+fn a_veneer_target_is_passed_along() {
+    let mut scan = scan_of(0, &[(TEXT_ADDR, "readBytesNative", "(JII[BI)V")]);
+    scan.entries[0].veneer_target = Some(TEXT_ADDR + 0x40);
+    assert_eq!(
+        signature_lines(&scan),
+        "1000\t1040\tvoid\tptr,ptr,long,int,int,ptr,int\treadBytesNative(JII[BI)V\n"
+    );
+}
+
+/// A function registered twice under one prototype gets it once; one registered under two gets
+/// neither, since either would be a guess.
+#[test]
+fn a_function_bound_to_two_prototypes_is_left_out() {
+    let lines = signature_lines(&scan_of(
+        0,
+        &[
+            (0x1000, "a", "(I)V"),
+            (0x1000, "b", "(I)V"),
+            (0x2000, "c", "(I)V"),
+            (0x2000, "d", "(J)V"),
+        ],
+    ));
+    assert_eq!(lines, "1000\t-\tvoid\tptr,ptr,int\ta(I)V\n");
+}
+
+/// The whole path from ELF bytes, and nothing for a file with no tables to scan.
+#[test]
+fn ghidra_signatures_reads_the_elf() {
+    assert_eq!(
+        ghidra_signatures(&Elf64::new().relocated().build()).as_deref(),
+        Some("1000\t-\tvoid\tptr,ptr,long,int,int,ptr,int\treadBytesNative(JII[BI)V\n")
+    );
+    assert_eq!(ghidra_signatures(b""), None);
+}
+
+// ---------------------------------------------------------------------------
 // Minimal ELF fixtures
 // ---------------------------------------------------------------------------
 

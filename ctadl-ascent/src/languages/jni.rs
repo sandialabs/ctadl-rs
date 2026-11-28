@@ -178,7 +178,10 @@ The pass warns, at `warn` level, on what it cannot resolve silently:
   parameter count Ghidra recovered is not what the Dex descriptor implies under any layout: none
   recovered, too few, or too many (see [`ProtoCheck`]). One warning per method, each counted in
   [`LinkStats::prototype_mismatch`]; the link is emitted either way. Build the library with `-g`
-  (or otherwise give Ghidra the types) and re-import.
+  (or otherwise give Ghidra the types) and re-import. A function a `RegisterNatives` table binds
+  has its prototype from the descriptor already: the import applies it in Ghidra before the
+  export (`PrepareExport.java`, `ctadl_pcode::jni_registry::ghidra_signatures`), so only a
+  `Java_…` export, whose short symbol does not say its descriptor, can mismatch.
 - **A registration that disagrees with a symbol.** Both bindings exist and name different
   functions; the registration wins, as it does at run time.
 
@@ -210,6 +213,10 @@ legitimately has one per `native` declaration. So do unattributed table entries.
 - **An index written before this feature cannot be queried**, since the per-import span provenance
   above is an index format change. `ctadl query` on an older index says so and asks for a
   re-`index`.
+- **Of the limitations below, the mis-slotted floating-point parameters, the `armeabi-v7a`
+  register pairs and a stripped x86 export's missing parameters and return value affect `Java_…`
+  exports only.** A function a `RegisterNatives` table binds is given its prototype from the
+  descriptor at import time, which places each parameter by the calling convention.
 - **Floating-point parameters may be mis-slotted.** On `arm64-v8a`, `x86_64` and hard-float
   targets, `float` and `double` arrive in FP registers. Without a recovered prototype, Ghidra may
   list them after the integer parameters rather than in declaration order, and `Typed` then maps

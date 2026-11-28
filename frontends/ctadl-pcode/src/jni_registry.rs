@@ -11,7 +11,8 @@ typedef struct { const char *name; const char *signature; void *fnPtr; } JNINati
 and the implementations keep private, unexported names.
 
 Those tables are recoverable without Ghidra and without any dataflow analysis, because they are
-plain initialized data. This module does that in three parts:
+plain initialized data. This module does that in three parts, and hands the descriptors to Ghidra
+in a fourth:
 
 1. [`scan_bytes`] walks a shared library's writable, non-executable `PROGBITS` sections at pointer
    stride and accepts a triple whose first two slots point at a Java method name and a method
@@ -22,6 +23,9 @@ plain initialized data. This module does that in three parts:
    `jni-registry.json`.
 3. [`attribute`] recovers the *class* -- which the table itself does not carry -- from the Dex
    side, by segmenting the address-ordered entries into runs that one class can explain.
+4. [`ghidra_signatures`] turns each descriptor into the prototype `jni.h` gives its
+   implementation, for Ghidra to apply before it decompiles: from the ELF alone, so before Ghidra
+   runs, unlike [`scan_import`].
 
 # Why the scan can be this simple
 
@@ -385,6 +389,102 @@ pub fn elf_machine_class(data: &[u8]) -> Option<(u16, u8)> {
         _ => return None,
     };
     Some((machine, class))
+}
+
+/// The prototypes this library's `RegisterNatives` tables give their functions, as the file
+/// `PrepareExport.java` applies before Ghidra decompiles: `None` when `data` is not an ELF this
+/// scan understands or holds no tables.
+///
+/// A stripped JNI implementation's prototype cannot be inferred from its code. The decompiler
+/// finds parameters by the registers a function reads, and an implementation often ignores its
+/// `JNIEnv *`, its `jclass`, or an argument passed only to keep a Java object alive; it finds a
+/// return value by what callers use, and only the JVM calls an implementation. The descriptor
+/// says both, so this hands it to Ghidra before the export rather than reconciling counts after.
+///
+/// One line per function, tab-separated: its ELF address less the load bias in hex (what
+/// Ghidra's image base is added to), the same for the function a branch veneer there leads to or
+/// `-`, the return type, the comma-separated parameter types, and `name` + `descriptor` for the
+/// log. Types are `ptr` for every reference and `bool`, `byte`, `char`, `short`, `int`, `long`,
+/// `float`, `double` or `void` for the primitives, after `jni.h`. The first two parameters are
+/// always `ptr`: the `JNIEnv *` and the `jobject` or `jclass`, both pointers, so a method's
+/// staticness, which the table does not record, does not matter.
+///
+/// A function the tables bind under two different prototypes is left out, since either would
+/// be a guess; so is an entry whose descriptor does not parse.
+pub fn ghidra_signatures(data: &[u8]) -> Option<String> {
+    let scan = scan_bytes(data)?;
+    (!scan.entries.is_empty()).then(|| signature_lines(&scan))
+}
+
+/// [`ghidra_signatures`] of an already-scanned library.
+fn signature_lines(scan: &Scan) -> String {
+    // Keyed by function address, in address order so the file is deterministic.
+    let mut by_fn: BTreeMap<u64, Vec<(&RawEntry, String)>> = BTreeMap::new();
+    for entry in &scan.entries {
+        let Some((ret, params)) = jni_prototype(&entry.descriptor) else {
+            log::warn!(
+                "jni registry: cannot read the descriptor of '{}{}'; leaving its prototype to \
+                 the decompiler",
+                entry.name,
+                entry.descriptor
+            );
+            continue;
+        };
+        by_fn
+            .entry(entry.fn_addr)
+            .or_default()
+            .push((entry, format!("{ret}\t{}", params.join(","))));
+    }
+    let offset = |addr: u64| format!("{:x}", addr.wrapping_sub(scan.load_bias));
+    let mut out = String::new();
+    for (fn_addr, bound) in &by_fn {
+        let (first, prototype) = &bound[0];
+        if bound.iter().any(|(_, p)| p != prototype) {
+            log::warn!(
+                "jni registry: the function at {fn_addr:#x} is registered under {} different \
+                 prototypes; leaving its prototype to the decompiler",
+                bound.len()
+            );
+            continue;
+        }
+        let veneer = first.veneer_target.map_or_else(|| "-".to_string(), offset);
+        out.push_str(&format!(
+            "{}\t{veneer}\t{prototype}\t{}{}\n",
+            offset(*fn_addr),
+            first.name,
+            first.descriptor
+        ));
+    }
+    out
+}
+
+/// The native prototype `jni.h` gives an implementation of `descriptor`: its return type and its
+/// parameter types, `JNIEnv *` and `jobject`/`jclass` first, in [`ghidra_signatures`]' names.
+fn jni_prototype(descriptor: &str) -> Option<(&'static str, Vec<&'static str>)> {
+    let params = descriptor_params(descriptor)?;
+    let ret = descriptor.rsplit_once(')')?.1;
+    let ret = if ret == "V" { "void" } else { jni_type(ret)? };
+    let mut types = vec!["ptr", "ptr"];
+    for param in params {
+        types.push(jni_type(param)?);
+    }
+    Some((ret, types))
+}
+
+/// The C type `jni.h` maps one field descriptor to: every reference is a pointer.
+fn jni_type(descriptor: &str) -> Option<&'static str> {
+    Some(match descriptor.as_bytes().first()? {
+        b'L' | b'[' => "ptr",
+        b'Z' => "bool",
+        b'B' => "byte",
+        b'C' => "char",
+        b'S' => "short",
+        b'I' => "int",
+        b'J' => "long",
+        b'F' => "float",
+        b'D' => "double",
+        _ => return None,
+    })
 }
 
 /// Scans an ELF image for `JNINativeMethod` tables. `None` for anything [`elf_machine_class`]

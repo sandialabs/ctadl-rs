@@ -124,7 +124,10 @@ jni bridge: 14 native method(s): 12 linked (9 registered, 0 from summary, 1 prot
 that came from a `RegisterNatives` table, the ones whose implementation came from a `--summary`
 project (below), and the ones whose native prototype, as the disassembler recovered it, does not
 fit the Java descriptor. Each mismatch gets its own warning; the usual fix is to build the library
-with `-g` and re-import. On a 32-bit ABI (`armeabi-v7a`, `x86`) a `long` or `double` argument
+with `-g` and re-import. A function a `RegisterNatives` table binds does not need it: the import
+gives Ghidra the prototype its descriptor implies before Ghidra decompiles, so only a `Java_…`
+export can mismatch, unless the library was imported by an older ctadl (`ctadl import --force`
+redoes it). On a 32-bit ABI (`armeabi-v7a`, `x86`) a `long` or `double` argument
 recovered as two parameters is not a mismatch: the bridge maps it to both. For the per-method
 pairings, run with `RUST_LOG=warn,ctadl_ascent::languages::jni=debug`.
 
