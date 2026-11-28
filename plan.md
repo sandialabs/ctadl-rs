@@ -250,6 +250,14 @@ Phase 1 statement changed. For `sarif-canon/src/canon.rs`, `order.rs` and `theor
 `external_body` or `assume` before this work, the gate is that the count of each is no higher
 than at Phase 0.
 
+**As built.** Only `sarif-canon/src/label_pairs.rs` changed: `side` and `label_pairs` verify,
+reusing `push_product`, `push_row`, `witnesses`, `sort_by`, `dedup_sorted`, `lemma_strict_opt`
+and `lemma_strict_pair` as they were. `order.rs`, `theorems.rs` and `u32_atoms.rs` needed
+nothing more (see Phase 1's note). The crate doc's "Every proof is complete" is now true and
+did not change. The statement diff against Phase 1 shows only a `broadcast use` line, which
+matches the grep because its lemmas are named `*_ensures`. Proved in a separate worktree and
+cherry-picked.
+
 ## Phase 3: `diff-query` reads the array and says what an empty side means (R17, D4)
 
 Depends on: 1.
