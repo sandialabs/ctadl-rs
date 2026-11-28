@@ -364,6 +364,35 @@ skip_analysis(F, priority = -100) :-
   fun(F),
   F in {"aeabi_unwind_cpp_pr0", "aeabi_unwind_cpp_pr1", "aeabi_unwind_cpp_pr2", "gnu_unwind_frame", "gnu_unwind_execute", "gnu_unwind_pr_common", "gnu_Unwind_Resume", "gnu_Unwind_Resume_or_Rethrow", "gnu_Unwind_RaiseException", "gnu_Unwind_ForcedUnwind", "gnu_Unwind_Backtrace", "unwind_phase1", "unwind_phase2", "unwind_phase2_forced", "Unwind_RaiseException", "Unwind_Resume", "Unwind_Resume_or_Rethrow", "Unwind_ForcedUnwind", "Unwind_DeleteException", "Unwind_Backtrace", "Unwind_Complete", "Unwind_VRS_Get", "Unwind_VRS_Set", "Unwind_VRS_Pop", "Unwind_GetLanguageSpecificData", "Unwind_GetRegionStart", "Unwind_GetDataRelBase", "Unwind_GetTextRelBase", "cxa_begin_cleanup", "cxa_end_cleanup", "cxa_type_match", "cxa_call_unexpected"};
 
+// ---- the C++ demangler: taint flow ----
+// `__cxa_demangle(mangled, buf, len, status)` writes the demangled name into `buf`, or into a
+// block it allocates, and returns it. The model is all it does for a caller.
+//
+// Its body is skipped because it costs far more than it contributes. A C++ runtime linked in
+// statically brings the whole Itanium demangler: a recursive-descent parser whose state holds a
+// cursor into the name, name and substitution tables, and an arena of nodes. Every parse
+// function reads and writes that state and returns a node built from it, so the entry point
+// collects the labels of all of them. In one stripped library, skipping it removed more than
+// half of the index's `locals` rows.
+//
+// The parse functions are reached only through `__cxa_demangle` and have no names in a stripped
+// library, so nothing here can name them: their bodies are still lowered, and with the entry
+// point skipped their summaries are applied nowhere outside the demangler.
+propagation(F::return.deref.#value <- F::arg(0).deref),
+  propagation(F::arg(1).deref.#value <- F::arg(0).deref),
+  propagation(F::return <- F::arg(1)) :-
+  fun(F, name = "cxa_demangle");
+propagation(F::return.deref.#value <- F::arg(0).deref),
+  propagation(F::arg(1).deref.#value <- F::arg(0).deref),
+  propagation(F::return <- F::arg(1)) :-
+  fun(F),
+  F = "cxa_demangle";
+skip_analysis(F, priority = -100) :-
+  fun(F, name = "cxa_demangle");
+skip_analysis(F, priority = -100) :-
+  fun(F),
+  F = "cxa_demangle";
+
 // ---- deliberately absent ----
 // `qsort`/`heapsort`/`mergesort`: the obvious `arg(0).deref <- arg(0).deref` is a
 // self-loop that derives nothing: the taint it would propagate is already at the vertex it

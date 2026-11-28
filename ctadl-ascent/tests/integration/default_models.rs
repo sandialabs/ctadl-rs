@@ -744,6 +744,29 @@ fn the_native_portcullis_defaults_skip_the_unwinders() {
     );
 }
 
+/// The C++ demangler's entry point is skipped and keeps a model.
+#[test]
+fn the_native_portcullis_defaults_skip_the_demangler() {
+    use ctadl_ascent::models::portcullis;
+
+    let f = "cxa_demangle";
+    let program_info = program(test_vmt::native([(f, "cxa_demangle()", f, f)]), &[f]);
+    let match_index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
+    let (name, source) = DEFAULT_DSL_MODELS
+        .iter()
+        .find(|(name, _)| *name == "native-index.ctadl")
+        .expect("a native DSL default");
+    let file = portcullis::PortcullisFile::from_text(name, *source)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let set = portcullis::PortcullisModelSet { files: vec![file] };
+    let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::Index);
+    let mut out = ProgramModelMatches::default();
+    matcher.observe_import(&match_index, &mut out);
+    matcher.finish(&mut out).expect("finish");
+    assert!(out.skip_analysis.iter().any(|s| s.to_string() == f));
+    assert!(out.propagations.iter().any(|p| p.function.to_string() == f));
+}
+
 /// `memcpy` and `memset` are skipped, under their MIPS `.pic.` stub names too, and so is `bcopy`;
 /// each keeps a model. The rest of the copy family is analyzed.
 #[test]
