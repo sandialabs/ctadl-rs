@@ -188,9 +188,6 @@ numbers from this spec.
 
 ## Concerns
 
-- C1. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
-  equal under `--label-pairs-only`, even when one found a path and the other none, which hides
-  a difference. R17 adds `⊥` so the pair `(⊥, ⊥)` is witnessed exactly when a path exists. It
-  also reads an absent property as empty, so files from before labels existed are accepted
-  where they were refused. The alternative is to keep refusing absent properties and accept
-  only empty arrays. The spec assumes R17.
+None open. Decided: no default label; a side with constraints never selects an unlabelled
+endpoint; `taintVertices` keeps a `""` entry for an unlabelled source; and under
+`--label-pairs-only` an empty or absent side counts as `⊥` and no file is refused.
