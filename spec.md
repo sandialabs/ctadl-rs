@@ -64,7 +64,8 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
   endpoints, as two endpoints with different kinds are today.
 - R4. **Selection.** A bare side of a query selects every endpoint, labelled or not. A side with
   constraints selects an endpoint only when it has a kind and the kind satisfies every
-  constraint, so it never selects an unlabelled endpoint. Query syntax does not change.
+  constraint, so it never selects an unlabelled endpoint. This holds for `!=` too: an unlabelled
+  endpoint is selected by neither `kind = "K"` nor `kind != "K"`. Query syntax does not change.
 - R5. **`allocator`'s `kind` is unchanged**, as are the shipped default models.
 - R6. **`ctadl init-model`** writes a template that loads, and says `kind` is optional.
 - R7. **The JSON format.** `kind` on a source or sink is optional; without it the endpoint is
@@ -184,17 +185,12 @@ numbers from this spec.
 
 ## Concerns
 
-- C1. **`kind != "K"` and unlabelled endpoints.** R4 says a side with any constraint selects no
-  unlabelled endpoint, so `sink(kind != "Log")` skips unlabelled sinks. The other reading, that
-  an endpoint with no kind is "not `Log`" and is selected, makes `!=` the complement of `=`.
-  The spec assumes R4: it is one rule for all three operators and matches the contract's "has a
-  kind that satisfies every constraint".
-- C2. **How SARIF spells "no label".** R13 uses empty arrays, and R15 omits `taintVertices`
+- C1. **How SARIF spells "no label".** R13 uses empty arrays, and R15 omits `taintVertices`
   when there is no source kind, which drops the vertices at the primary location for unlabelled
   flows. Alternatives: omit `taintLabels`/`sinkLabels` when empty; or give `taintVertices` an
   entry under a reserved key. Empty arrays cannot say that an end has both labelled and
   unlabelled endpoints. The spec assumes R13 and R15.
-- C3. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
+- C2. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
   equal under `--label-pairs-only`, even when one found a path and the other none, which hides
   a difference. R17 adds `⊥` so the pair `(⊥, ⊥)` is witnessed exactly when a path exists. It
   also reads an absent property as empty, so files from before labels existed are accepted
