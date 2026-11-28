@@ -10,12 +10,6 @@ requirement, design, correction or phase number from the spec or this plan.
 
 ## Corrections to the spec
 
-- P4. **The report cannot print `(none)` in text and `null` in JSON.** A label pair is
-  rendered once, as the JSON text `{"taintLabel":"a","sinkLabel":"b"}`
-  (`ctadl-query-diff/src/driver.rs:117-123`), into `Sample.row: String`
-  (`diff-report/src/lib.rs:19-23`), and the text report prints that same string
-  (`ctadl-query-diff/src/report.rs:203-220`). This plan assumes: a `⊥` side is `null` in the
-  row, so both reports show `{"taintLabel":null,"sinkLabel":"b"}`, and R17's `(none)` goes.
 - P5. **The migration golden is frozen and does not see merges.** D1 says the golden changes
   "in the case that pinned the missing-`kind` error and where endpoints merge by R3". Its
   header says it cannot be regenerated and must not be edited by hand
@@ -161,7 +155,7 @@ changes `--label-pairs-only` behavior (R17) with unproved code; Phase 2 proves i
   (`ctadl-query-diff/src/render.rs:30-32`), reused.
 - `ctadl-query-diff/src/driver.rs:164-208` — `take_label_pairs` returns the pairs, not a
   `Result`; each side goes through `side`, after the existing sort-and-dedup `set`.
-  `ctadl-query-diff/src/driver.rs:117-123` renders a `None` label as JSON `null` (P4) and
+  `ctadl-query-diff/src/driver.rs:117-123` renders a `None` label as JSON `null` (R17) and
   orders samples with `None` first.
 - `ctadl-query-diff/src/lib.rs:12-18`, `ctadl-query-diff/src/lib.rs:48-81` — `ErrorKind::NoLabels` and both `NoLabels`
   arms of `Display` go; the module doc drops the refusal.
