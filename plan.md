@@ -10,13 +10,6 @@ requirement, design, correction or phase number from the spec or this plan.
 
 ## Corrections to the spec
 
-- P3. **Concatenating an older `taintVertices` repeats vertices.** The formatter writes the
-  same set under every label key
-  (`ctadl-ascent/src/query_engine/formatter.rs:2559-2560`), so concatenating a k-key object
-  gives each vertex k times. R17 compares "its set of vertices"; R19 and D4 say "a bag". A
-  bag of the concatenation is not equal to the new array when k > 1. This plan assumes: the
-  parser sorts and dedups the vertex list in both shapes, and the proved core compares what
-  it is given as a bag.
 - P4. **The report cannot print `(none)` in text and `null` in JSON.** A label pair is
   rendered once, as the JSON text `{"taintLabel":"a","sinkLabel":"b"}`
   (`ctadl-query-diff/src/driver.rs:117-123`), into `Sample.row: String`
@@ -162,7 +155,7 @@ changes `--label-pairs-only` behavior (R17) with unproved code; Phase 2 proves i
 - `sarif-canon/src/lib.rs:30-35` — the crate doc no longer says a file is refused.
 - `sarif-canon/src/smoke.rs` — see Tests.
 - `ctadl-query-diff/src/parse.rs:407-409`, `ctadl-query-diff/src/parse.rs:463-485` — `taintVertices` is still read only as
-  an object here; its values are concatenated, then sorted and deduped (P3), into
+  an object here; its values are concatenated, then sorted and deduped (D4), into
   `Vec<u32>`. `keyed` stays for `taintedFormals`.
 - `ctadl-query-diff/src/render.rs:167-170` — prints `taintVertices` with `atoms`
   (`ctadl-query-diff/src/render.rs:30-32`), reused.
