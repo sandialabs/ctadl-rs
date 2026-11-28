@@ -1048,7 +1048,7 @@ mod globals {
         let endpoint = |var: FlowVariable, direction| crate::query_engine::QueryEndpoint {
             infunc: main1,
             vertex: crate::facts::FlowVertex::new(var, Path::empty()),
-            label: crate::facts::Label("L".into()),
+            labels: vec![crate::facts::Label("L".into())],
             direction,
             call_site: None,
             saturating: false,

@@ -228,7 +228,6 @@ pub fn build_query_endpoints(
         // into concrete paths.
         let expand_wildcard = wildcard && direction == facts::TaintDirection::Backward;
 
-        // Build label and direction.
         let lbl = Label(label_str);
 
         for var in vars {
@@ -243,7 +242,7 @@ pub fn build_query_endpoints(
             let base = crate::query_engine::QueryEndpoint {
                 infunc,
                 vertex: FlowVertex::new(var, path),
-                label: lbl.clone(),
+                labels: vec![lbl.clone()],
                 direction,
                 call_site: None,
                 saturating,
@@ -307,5 +306,117 @@ fn strip_value(p: facts::Path) -> facts::Path {
     match segments.split_last() {
         Some((last, init)) if last.is_value() => facts::Path::from_accesses(init.iter().cloned()),
         _ => p,
+    }
+}
+
+/// Completes a run's endpoint list: endpoints that are equal, which differ at most in their
+/// kinds, become one carrying the union of their kinds. The result is in
+/// [`content_cmp`](crate::query_engine::QueryEndpoint::content_cmp) order and no two of its
+/// endpoints are equal.
+pub fn merge_endpoints(endpoints: &mut Vec<(crate::query_engine::QueryEndpoint,)>) {
+    endpoints.sort_unstable_by(|(a,), (b,)| a.content_cmp(b));
+    endpoints.dedup_by(|(later,), (kept,)| {
+        if later != kept {
+            return false;
+        }
+        for l in later.labels.drain(..) {
+            if let Err(i) = kept.labels.binary_search_by(|k| k.content_cmp(&l)) {
+                kept.labels.insert(i, l);
+            }
+        }
+        true
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_endpoints;
+    use crate::facts::{
+        FlowVariable, FlowVertex, FunctionId, InsnId, Label, PackedInsnSiteId, Path, TaintDirection,
+    };
+    use crate::query_engine::QueryEndpoint;
+
+    fn endpoint(var: &str, kinds: &[&str]) -> QueryEndpoint {
+        QueryEndpoint {
+            infunc: FunctionId::new(0),
+            vertex: FlowVertex::new(FlowVariable::local(var.into()), Path::empty()),
+            labels: kinds.iter().map(|k| Label((*k).into())).collect(),
+            direction: TaintDirection::Forward,
+            call_site: None,
+            saturating: false,
+        }
+    }
+
+    fn kinds(ep: &QueryEndpoint) -> Vec<&str> {
+        ep.labels.iter().map(|l| &*l.0).collect()
+    }
+
+    #[test]
+    fn merge_unions_kinds_and_keeps_identity() {
+        let site =
+            |i| PackedInsnSiteId::try_from_parts(FunctionId::new(0), InsnId::new(i)).unwrap();
+        let input = vec![
+            endpoint("v", &["B"]),
+            endpoint("v", &["A"]),
+            endpoint("v", &["B"]),
+            QueryEndpoint {
+                saturating: true,
+                ..endpoint("v", &["C"])
+            },
+            QueryEndpoint {
+                call_site: Some(site(1)),
+                ..endpoint("v", &["A"])
+            },
+            QueryEndpoint {
+                call_site: Some(site(2)),
+                ..endpoint("v", &["A"])
+            },
+            QueryEndpoint {
+                direction: TaintDirection::Backward,
+                ..endpoint("v", &["A"])
+            },
+            endpoint("w", &["A"]),
+        ];
+        let merge = |eps: Vec<QueryEndpoint>| {
+            let mut eps: Vec<(QueryEndpoint,)> = eps.into_iter().map(|e| (e,)).collect();
+            merge_endpoints(&mut eps);
+            eps.into_iter().map(|(e,)| e).collect::<Vec<_>>()
+        };
+        let merged = merge(input.clone());
+
+        // The two on `v` with kinds A and B, and the repeat of B, are one.
+        let plain = merged
+            .iter()
+            .filter(|e| **e == endpoint("v", &[]))
+            .collect::<Vec<_>>();
+        assert_eq!(plain.len(), 1, "{merged:?}");
+        assert_eq!(kinds(plain[0]), ["A", "B"]);
+        // A saturating source, a sink, two call sites and another vertex stay apart.
+        assert_eq!(merged.len(), 6, "{merged:?}");
+        for (i, a) in merged.iter().enumerate() {
+            assert!(merged[i + 1..].iter().all(|b| a != b), "{merged:?}");
+        }
+        assert!(
+            merged
+                .windows(2)
+                .all(|w| w[0].content_cmp(&w[1]) == std::cmp::Ordering::Less)
+        );
+
+        // The result does not depend on the input's order.
+        let mut reversed = input.clone();
+        reversed.reverse();
+        let mut rotated = input;
+        rotated.rotate_left(3);
+        for other in [reversed, rotated] {
+            let other = merge(other);
+            assert_eq!(other, merged);
+            let k = |eps: &[QueryEndpoint]| {
+                eps.iter()
+                    .map(kinds)
+                    .map(|k| k.join(","))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(k(&other), k(&merged));
+        }
     }
 }

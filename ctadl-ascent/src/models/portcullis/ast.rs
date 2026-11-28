@@ -9,6 +9,7 @@ use std::fmt;
 
 use ctadl_ir::cir::PathSegment;
 
+use crate::facts::Label;
 use crate::models::FormalIndexTypeTag;
 
 /// A byte range in the source file, for error reporting.
@@ -115,9 +116,14 @@ pub struct Side {
 }
 
 impl Side {
-    /// Whether an endpoint of kind `kind` is selected by this side.
-    pub fn selects(&self, kind: &str) -> bool {
-        self.kinds.iter().all(|c| c.holds(kind))
+    /// Whether an endpoint with kinds `kinds` is selected by this side: always when the side
+    /// has no constraint, and otherwise when one of the kinds satisfies every constraint, so
+    /// never when `kinds` is empty.
+    pub fn selects(&self, kinds: &[Label]) -> bool {
+        self.kinds.is_empty()
+            || kinds
+                .iter()
+                .any(|k| self.kinds.iter().all(|c| c.holds(k.0.as_ref())))
     }
 
     fn canonical_text(&self, relation: &str) -> String {

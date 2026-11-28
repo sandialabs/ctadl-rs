@@ -144,7 +144,7 @@ fn paths_on(result: &QueryResult, endpoint: &fx::TaintEndpoint, qes: &[QueryEndp
         .taint
         .iter()
         .map(|r| &r.4)
-        .filter(|ep| ep.label == endpoint.label)
+        .filter(|ep| ep.labels.contains(&endpoint.labels[0]))
         .collect();
     result
         .paths
@@ -345,7 +345,7 @@ pub fn check_with_config<P: AsRef<Path>>(
     let index_result =
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
-    let endpoints = program
+    let mut endpoints = program
         .requirements
         .endpoint_requires
         .requires
@@ -357,6 +357,7 @@ pub fn check_with_config<P: AsRef<Path>>(
                 .map(|ep| (ep,))
         })
         .collect();
+    crate::query_engine::merge_endpoints(&mut endpoints);
 
     if let Some(dot_path) = dump_index_graph {
         let mut file = std::fs::File::create(dot_path)
@@ -476,7 +477,7 @@ pub fn engine_observable<P: AsRef<Path>>(
     let index_result =
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
-    let endpoints = endpoint_requires
+    let mut endpoints = endpoint_requires
         .iter()
         .flat_map(|e| {
             from_flowy_endpoint(&source_info.sites, &final_call, e)
@@ -484,6 +485,7 @@ pub fn engine_observable<P: AsRef<Path>>(
                 .map(|ep| (ep,))
         })
         .collect();
+    crate::query_engine::merge_endpoints(&mut endpoints);
     let query_facts = QueryFacts {
         formal_param: index_facts.formal_param,
         actual_param: index_facts.actual_param,
@@ -499,7 +501,7 @@ pub fn engine_observable<P: AsRef<Path>>(
         let label = fx::Label(endpoint.label.clone().into());
         let qes = from_flowy_endpoint(&source_info.sites, &final_call, &endpoint);
         let reached = reach.iter().any(|r| {
-            r.4.label == label
+            r.4.labels.contains(&label)
                 && r.4.direction == fx::TaintDirection::Forward
                 && qes
                     .iter()
@@ -525,7 +527,7 @@ fn taint_endpoint(e: &flowy::Endpoint) -> fx::TaintEndpoint {
     TaintEndpoint {
         infunc: Function(e.infunc.clone().into()),
         vertex,
-        label: Label(e.label.clone().into()),
+        labels: vec![Label(e.label.clone().into())],
         direction: match e.direction {
             EndpointDirection::Source => TaintDirection::Forward,
             EndpointDirection::Sink => TaintDirection::Backward,
@@ -551,7 +553,7 @@ fn flowy_endpoint_base(sites: &fx::IdMap, endpoint: &flowy::Endpoint) -> QueryEn
     QueryEndpoint {
         infunc,
         vertex,
-        label: Label(endpoint.label.clone().into()),
+        labels: vec![Label(endpoint.label.clone().into())],
         direction: match endpoint.direction {
             EndpointDirection::Source => TaintDirection::Forward,
             EndpointDirection::Sink => TaintDirection::Backward,

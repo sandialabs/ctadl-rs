@@ -29,7 +29,9 @@ use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{IndexConfig, IndexFacts, func_name, taint_index_with_config};
 use ctadl_ascent::models::portcullis::{QuerySpec, parse::parse_program};
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::{QueryEndpoint, QueryFacts, reach_projection, taint_analysis};
+use ctadl_ascent::query_engine::{
+    QueryEndpoint, QueryFacts, merge_endpoints, reach_projection, taint_analysis,
+};
 use serde_json::Value;
 
 use crate::common::{self, reference_observable, store_dir};
@@ -434,7 +436,8 @@ impl Flowy {
         let index =
             taint_index_with_config(index_facts.clone(), IndexConfig::default(), Some(&sites));
         let call = index.final_call(&index_facts.call);
-        let endpoints = get_endpoints(&import, &sites, &call).unwrap();
+        let mut endpoints = get_endpoints(&import, &sites, &call).unwrap();
+        merge_endpoints(&mut endpoints);
         let named_sinks = sinks
             .into_iter()
             .map(|(function, name, endpoint)| {
@@ -477,19 +480,18 @@ impl Flowy {
         )
     }
 
-    /// The table, from the reach projection. A source is named by its kind, which is its own:
-    /// this checks that every source endpoint has a kind no other has.
+    /// The table, from the reach projection. A source is named by its kinds, which are its
+    /// own: this checks that no two source endpoints have the same kinds.
     fn table(&self) -> Table {
         let mut table = Table::default();
         for e in self.endpoints(TaintDirection::Forward) {
-            let fresh = table
-                .sources
-                .insert(e.label.to_string(), BTreeSet::from([e.label.to_string()]));
+            let kinds = e.labels.iter().map(|l| l.to_string()).collect();
+            let fresh = table.sources.insert(source_name(e), kinds);
             assert!(
                 fresh.is_none(),
-                "{}: two sources of kind {}",
+                "{}: two sources of kinds {}",
                 self.file.display(),
-                e.label
+                source_name(e)
             );
         }
         let mut sinks: BTreeMap<(FunctionId, FlowVertex), BTreeSet<String>> = BTreeMap::new();
@@ -497,7 +499,7 @@ impl Flowy {
             sinks
                 .entry((e.infunc, e.vertex))
                 .or_default()
-                .insert(e.label.to_string());
+                .extend(e.labels.iter().map(|l| l.to_string()));
         }
         // The projection also lists each endpoint as reaching itself, sinks included: only the
         // rows of a source say what it reaches.
@@ -506,7 +508,7 @@ impl Flowy {
             if source.direction == TaintDirection::Forward && sinks.contains_key(&vertex) {
                 table
                     .reach
-                    .insert((source.label.to_string(), self.sink_name(vertex)));
+                    .insert((source_name(&source), self.sink_name(vertex)));
             }
         }
         for (vertex, kinds) in sinks {
@@ -539,13 +541,19 @@ impl Flowy {
                     sources.len() == 1 && sinks.len() == 1,
                     "a path not from one declared source to one sink vertex: {path:?}"
                 );
-                (
-                    sources[0].label.to_string(),
-                    sinks.into_iter().next().unwrap(),
-                )
+                (source_name(sources[0]), sinks.into_iter().next().unwrap())
             })
             .collect()
     }
+}
+
+/// A Flowy source's name: its kinds.
+fn source_name(e: &QueryEndpoint) -> String {
+    e.labels
+        .iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The vertices a Flowy sink endpoint is on, as the Flowy check resolves a declared endpoint:
@@ -563,7 +571,7 @@ fn sink_vertices(
             (&endpoint.port.base).try_into().unwrap(),
             AccessPath::from_accesses(endpoint.port.segments.iter().cloned()),
         ),
-        label: Label(endpoint.label.clone().into()),
+        labels: vec![Label(endpoint.label.clone().into())],
         direction: TaintDirection::Backward,
         call_site: None,
         saturating: false,
@@ -605,9 +613,12 @@ fn each_each_is_the_reach_table() {
             .named_sinks
             .iter()
             .filter(|(_, label, vertices)| {
-                vertices
-                    .iter()
-                    .any(|&v| pairs.contains(&(label.clone(), flowy.sink_name(v))))
+                vertices.iter().any(|&v| {
+                    let sink = flowy.sink_name(v);
+                    pairs
+                        .iter()
+                        .any(|(s, t)| *t == sink && table.sources[s].contains(label))
+                })
             })
             .map(|(sink, label, _)| format!("{sink} <- {label}"))
             .collect();

@@ -2583,9 +2583,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     Ok((results, path_stats))
 }
 
-/// The distinct labels of `endpoints`, sorted.
+/// The distinct kinds of `endpoints`, sorted.
 fn distinct_labels(endpoints: &[&QueryEndpoint]) -> Vec<String> {
-    let labels: BTreeSet<String> = endpoints.iter().map(|ep| ep.label.to_string()).collect();
+    let labels: BTreeSet<String> = endpoints
+        .iter()
+        .flat_map(|ep| &ep.labels)
+        .map(|l| l.to_string())
+        .collect();
     labels.into_iter().collect()
 }
 
@@ -2771,10 +2775,10 @@ fn format_source_sink_results(
         // endpoints on the same variable -- e.g. a model that taints both
         // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
         // separate sources they are, instead of collapsing to identical
-        // "formal(1) in function main" lines. The endpoint's kind is carried in
+        // "formal(1) in function main" lines. The endpoint's kinds are carried in
         // `properties` below, not in the message.
         let vertex = vertex_text(&node.1, &node.2);
-        let label = endpoint.label.0.to_string();
+        let labels: Vec<String> = endpoint.labels.iter().map(|l| l.to_string()).collect();
         let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
         let msg_text = if is_source {
             format!("Source of tainted data: {vertex} in {owner}")
@@ -2811,7 +2815,7 @@ fn format_source_sink_results(
 
         let properties = PropertyBag::builder()
             .additional_properties(BTreeMap::from([
-                ("taintLabels".to_string(), serde_json::json!([label])),
+                ("taintLabels".to_string(), serde_json::json!(labels)),
                 ("taintVertex".to_string(), serde_json::json!(vertex)),
             ]))
             .build();
@@ -3094,7 +3098,7 @@ mod tests {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
-            label: Label(label.into()),
+            labels: vec![Label(label.into())],
             direction: dir,
             call_site: None,
             saturating: false,

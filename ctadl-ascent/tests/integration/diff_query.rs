@@ -729,7 +729,8 @@ fn one_output_has_expected_rules() {
 }
 
 /// Every sink in `ties.c` has the labels `alpha` and `zeta` on one argument, and every source
-/// one of the two, so every path result carries both sink labels and one source label.
+/// one of the two, so every path result carries both sink labels and one source label, and
+/// each sink port is one sink, with both kinds.
 #[test]
 fn ties_results_carry_both_sink_labels() {
     let labels = |result: &Value, key: &str| -> Vec<String> {
@@ -756,6 +757,26 @@ fn ties_results_carry_both_sink_labels() {
         assert!(
             taint == ["alpha"] || taint == ["zeta"],
             "ties.c: taintLabels {taint:?}: {result}"
+        );
+    }
+    let sinks: Vec<&Value> = results(&doc)
+        .iter()
+        .filter(|r| rule(r).starts_with("C0004"))
+        .collect();
+    assert!(!sinks.is_empty(), "ties.c: no sink results");
+    let mut ports = BTreeSet::new();
+    for result in sinks {
+        assert_eq!(
+            labels(result, "taintLabels"),
+            ["alpha", "zeta"],
+            "ties.c: {result}"
+        );
+        assert!(
+            ports.insert((
+                result["locations"].to_string(),
+                result["message"].to_string()
+            )),
+            "ties.c: two sink results on one port: {result}"
         );
     }
 }

@@ -199,7 +199,7 @@ pub mod formatter;
 pub mod search;
 
 pub use answer::QueryPath;
-pub use endpoints::{BuiltEndpoints, build_query_endpoints};
+pub use endpoints::{BuiltEndpoints, build_query_endpoints, merge_endpoints};
 pub use search::reach_projection;
 
 struct DisplayTaint<'a> {

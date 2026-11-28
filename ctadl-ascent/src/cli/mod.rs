@@ -1092,9 +1092,10 @@ pub fn query(
             endpoints.extend(built.endpoints);
             formal_params.extend(built.formals);
         }
+        query_engine::merge_endpoints(&mut endpoints);
 
         // Declared: model *ports* of that direction, plus flowy's already-resolved
-        // endpoints (one port each). Matched: post-fan-out `QueryEndpoint`s. Counting
+        // endpoints (one port each). Matched: post-fan-out, merged `QueryEndpoint`s. Counting
         // (generator, direction) keys here instead would make `CTADL0100` compare a count of
         // generators against a count of endpoints.
         let count_declared = |direction| {
@@ -1130,7 +1131,7 @@ pub fn query(
         let side_selects = |direction, side: &crate::models::portcullis::ast::Side| {
             endpoints
                 .iter()
-                .any(|(ep,)| ep.direction == direction && side.selects(&ep.label.0))
+                .any(|(ep,)| ep.direction == direction && side.selects(&ep.labels))
         };
         diagnostics.query = Some(query_engine::formatter::RunQuery {
             source_selects: side_selects(crate::facts::TaintDirection::Forward, &query.source),

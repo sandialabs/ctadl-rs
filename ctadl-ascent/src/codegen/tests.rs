@@ -192,6 +192,7 @@ fn test_basic2_source_sink() {
             .iter()
             .find(|r| r.0 == h_id
                 && r.4.clone().to_taint_endpoint(&source_info.sites) == ss.source
+                && r.4.labels == ss.source.labels
                 && r.2 == ss.sink.vertex.0
                 && r.3 == ss.sink.vertex.1)
             .is_some()
@@ -202,6 +203,7 @@ fn test_basic2_source_sink() {
             .iter()
             .find(|r| r.0 == h_id
                 && r.4.clone().to_taint_endpoint(&source_info.sites) == ss.sink
+                && r.4.labels == ss.sink.labels
                 && r.2 == ss.source.vertex.0
                 && r.3 == ss.source.vertex.1)
             .is_some()
@@ -527,7 +529,7 @@ fn function_h() -> (FunctionData, SourceSinkQuery) {
         source: TaintEndpoint {
             infunc: fx::Function(f.name.clone().into()),
             vertex: FlowVertex::new(FlowVariable::formal_index(1i8.into()), fx::Path::empty()),
-            label: fx::Label("Net".into()),
+            labels: vec![fx::Label("Net".into())],
             direction: fx::TaintDirection::Forward,
         },
         sink: TaintEndpoint {
@@ -536,7 +538,7 @@ fn function_h() -> (FunctionData, SourceSinkQuery) {
                 FlowVariable::formal_index(RETURN_INDEX.into()),
                 fx::Path::empty(),
             ),
-            label: fx::Label("Net".into()),
+            labels: vec![fx::Label("Net".into())],
             direction: fx::TaintDirection::Backward,
         },
     };

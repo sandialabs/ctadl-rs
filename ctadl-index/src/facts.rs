@@ -21,7 +21,7 @@ pub mod parquet;
 mod query_endpoint;
 pub mod schema;
 
-pub use query_endpoint::{QueryEndpoint, QueryEndpointDisplay};
+pub use query_endpoint::{QueryEndpoint, QueryEndpointDisplay, labels_from_text, labels_text};
 
 immortal::id_handle! {
     /// An interned string: a 4-byte handle into a process-wide interner that never frees.
@@ -1795,12 +1795,30 @@ impl Display for Label {
 
 /// An endpoint for a query. In source-sink terms, sources are represented with a `TaintEndpoint`
 /// with forward direction; sinks are represented with backward direction.
-#[derive(Clone, Eq, PartialEq, Hash, Debug, Default, Serialize, Deserialize)]
+///
+/// Its kinds, `labels`, are not part of what it is: `Eq` and `Hash` do not read them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TaintEndpoint {
     pub infunc: Function,
     pub vertex: FlowVertex,
-    pub label: Label,
+    /// Sorted by [`Label::content_cmp`] and distinct.
+    pub labels: Vec<Label>,
     pub direction: TaintDirection,
+}
+
+impl PartialEq for TaintEndpoint {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.infunc, self.vertex, self.direction)
+            == (&other.infunc, other.vertex, other.direction)
+    }
+}
+
+impl Eq for TaintEndpoint {}
+
+impl std::hash::Hash for TaintEndpoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (&self.infunc, self.vertex, self.direction).hash(state)
+    }
 }
 
 impl TaintEndpoint {
@@ -1817,12 +1835,13 @@ impl Display for TaintEndpoint {
         let TaintEndpoint {
             infunc,
             vertex,
-            label,
+            labels,
             direction,
         } = self;
         write!(
             f,
-            "In '{infunc}' label '{label}'. Vertex '{vertex}' direction '{direction}'"
+            "In '{infunc}' labels {}. Vertex '{vertex}' direction '{direction}'",
+            labels_text(labels)
         )
     }
 }

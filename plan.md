@@ -483,6 +483,30 @@ cloning a labelled endpoint allocates once: a constant factor, with no clone ins
 If the footprint or time moves noticeably, report it; `Arc<[Label]>` is the fallback and is the
 user's call.
 
+**As built.**
+- `merge_endpoints` takes `&mut Vec<(QueryEndpoint,)>`, the shape its callers hold.
+  `labels_from_text` returns `Option`, and the Parquet decoder turns `None` into the
+  "incompatible build" panic.
+- The displays of `QueryEndpoint`, `TaintEndpoint` and `ctadl-index-diff`'s rows print the
+  kinds as their JSON text (`labels [...]`).
+- The new `selects` signature also touched `ctadl-ascent/src/models/portcullis/tests.rs`
+  (new `kinds` helper) and `ctadl-ascent/tests/portcullis.rs`.
+- In `query_contract.rs`, a Flowy source is named by its kinds joined with `, `
+  (`source_name`), and the own-label filter tests membership in the source's kinds.
+- The `ctadl-index-diff` fixture gives two kinds in reverse order under `SHUFFLED` and sorts
+  them by content, as a merge would. `taint_kinds_are_compared` is new.
+- `test_cli_query_c_sources_and_sinks` needed no change.
+- Against Phase 0, as expected:
+  - `callsmear`, `pointers`, `ptrfield` and `xfer` are `IDENTICAL` in both modes.
+  - `labels` loses one `C0003` (`src_net_file` now has `["File","Net"]`), and
+    `sourcesMatched` goes from 5 to 4.
+  - `ties` goes from 12 to 6 `C0004` results, each `["alpha","zeta"]`, and `sinksMatched`
+    from 12 to 6.
+  - No path result differs.
+- Regression timing: wall time 236.2 s and 234.0 s against 237.4 s. Max RSS is flat at
+  2.84/2.81 GB against 2.84 GB. Peak footprint is 2.34/2.21 GB against 2.03 GB (+15%/+9%),
+  and the two runs differ by 130 MB. Left as `Vec<Label>` pending the user's call.
+
 ## Phase 6: `reach_projection` searches per source (R11, R12, D2)
 
 Depends on: 5.

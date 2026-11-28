@@ -114,6 +114,17 @@ fn node_cmp(a: &TaintNode, b: &TaintNode) -> Ordering {
         .then_with(|| a.4.cmp(&b.4))
 }
 
+/// Asserts, in a debug build, that no two of a run's `endpoints` are equal, as
+/// [`merge_endpoints`](super::merge_endpoints) leaves them. Linear: the list need not be sorted.
+pub(crate) fn debug_assert_merged(endpoints: &[(QueryEndpoint,)]) {
+    if cfg!(debug_assertions) {
+        let mut seen: HashSet<&QueryEndpoint> = HashSet::default();
+        for (ep,) in endpoints {
+            assert!(seen.insert(ep), "endpoint {ep} is not merged");
+        }
+    }
+}
+
 /// Resolves `spec` against the matched `endpoints`, from model files and imports alike.
 pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> ResolvedQuery {
     let mut selected: Vec<TaintNode> = Vec::new();
@@ -124,12 +135,12 @@ pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> Resol
             TaintDirection::Forward => {
                 let node = start_node(ep);
                 all_sources.push((node, ep));
-                if spec.source.selects(&ep.label.0) {
+                if spec.source.selects(&ep.labels) {
                     selected.push(node);
                 }
             }
             TaintDirection::Backward => {
-                if spec.sink.selects(&ep.label.0) {
+                if spec.sink.selects(&ep.labels) {
                     sinks.push((ep.infunc, ep.vertex.0, ep.vertex.1));
                 }
             }
@@ -269,8 +280,8 @@ mod tests {
         PackedInsnSiteId, Path,
     };
     use crate::models::portcullis::parse::parse_program;
-    use crate::query_engine::QueryFacts;
     use crate::query_engine::search::tests::{field_path, sink, source};
+    use crate::query_engine::{QueryFacts, merge_endpoints};
     use ctadl_ir::graph::LazySuccessors;
 
     fn spec(text: &str) -> QuerySpec {
@@ -287,7 +298,7 @@ mod tests {
     }
 
     fn with_kind(mut ep: QueryEndpoint, kind: &str) -> QueryEndpoint {
-        ep.label = Label(kind.into());
+        ep.labels = vec![Label(kind.into())];
         ep
     }
 
@@ -319,11 +330,12 @@ mod tests {
     /// s1 -> t1      s1 -> m -> t2      s2 -> t2      s3      t3
     /// ```
     ///
-    /// Sources have kinds A, B, C and sinks X, Y, Z, in that order.
+    /// Sources have kinds A, B, C and sinks X, Y, Z, in that order. The endpoints are merged,
+    /// as a run's are.
     fn table_facts() -> QueryFacts {
         let f = FunctionId::new(0);
         let copy = |dst: &str, src: &str| (f, local(dst), Path::empty(), local(src), Path::empty());
-        QueryFacts {
+        let mut facts = QueryFacts {
             assign: vec![
                 copy("t1", "s1"),
                 copy("m", "s1"),
@@ -340,7 +352,9 @@ mod tests {
                 (with_kind(sink(0, local("t3")), "Z"),),
             ],
             ..Default::default()
-        }
+        };
+        merge_endpoints(&mut facts.endpoints);
+        facts
     }
 
     /// The (source, sink) variable names of each path, checking each is a walk from a selected
@@ -423,26 +437,42 @@ mod tests {
             []
         );
 
-        // Another source on s1, of an unselected kind, is listed on the selected start node; a
-        // saturating source on the same vertex is another source, and is not.
+        // Another source on s1, of another kind, is merged into the first: the selected start
+        // node has one source, with both kinds. A saturating source on the same vertex is
+        // another source, and is not merged.
         facts
             .endpoints
             .push((with_kind(source(0, local("s1"), false), "D"),));
         facts
             .endpoints
             .push((with_kind(source(0, local("s1"), true), "E"),));
+        merge_endpoints(&mut facts.endpoints);
         let resolved = resolve(
             &facts.endpoints,
             &spec(r#"query(source(kind = "A") -> sink);"#),
         );
         assert_eq!(resolved.sources.len(), 1);
-        let kinds: Vec<&str> = resolved.sources[0]
-            .endpoints
+        assert_eq!(resolved.sources[0].endpoints.len(), 1);
+        let kinds: Vec<&str> = resolved.sources[0].endpoints[0]
+            .labels
             .iter()
-            .map(|ep| &*ep.label.0)
+            .map(|l| &*l.0)
             .collect();
         assert_eq!(kinds, ["A", "D"]);
         assert_eq!(resolved.sources[0].node.3, TaintLevel::Plain);
+
+        // One of its kinds satisfying every constraint is enough.
+        let plain_s1 = resolved.sources[0].node;
+        for text in [
+            r#"query(source(kind = "D") -> sink);"#,
+            r#"query(source(kind != "A") -> sink);"#,
+        ] {
+            let resolved = resolve(&facts.endpoints, &spec(text));
+            assert!(
+                resolved.sources.iter().any(|s| s.node == plain_s1),
+                "{text}"
+            );
+        }
     }
 
     /// The facts of `saturating_source_reaches_offset_read`, with a plain and a saturating
@@ -524,7 +554,7 @@ mod tests {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
-            label: Label("X".into()),
+            labels: vec![Label("X".into())],
             direction: dir,
             call_site: None,
             saturating: false,

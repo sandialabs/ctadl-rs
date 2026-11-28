@@ -27,6 +27,14 @@ fn check_ok(text: &str) -> PortcullisFile {
     }
 }
 
+/// An endpoint's kinds, named.
+fn kinds(names: &[&str]) -> Vec<crate::facts::Label> {
+    names
+        .iter()
+        .map(|n| crate::facts::Label((*n).into()))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Syntax
 // ---------------------------------------------------------------------------
@@ -99,8 +107,13 @@ fn parses_example_rules() {
             "SqlInjection".to_string()
         ])]
     );
-    assert!(named.source.selects("UserInput") && !named.source.selects("Other"));
-    assert!(named.sink.selects("SqlInjection") && !named.sink.selects("UserInput"));
+    assert!(
+        named.source.selects(&kinds(&["UserInput"])) && !named.source.selects(&kinds(&["Other"]))
+    );
+    assert!(
+        named.sink.selects(&kinds(&["SqlInjection"]))
+            && !named.sink.selects(&kinds(&["UserInput"]))
+    );
 }
 
 /// A query has one spelling: `any` left out, constraints in written order, set members sorted,
@@ -123,12 +136,17 @@ fn a_query_has_one_canonical_text() {
         (query.source.each, query.sink.each)
     );
     for kind in ["a", "b", "c", "x\"y", "z"] {
+        let kind = kinds(&[kind]);
         assert_eq!(
-            again.source.selects(kind),
-            query.source.selects(kind),
-            "{kind}"
+            again.source.selects(&kind),
+            query.source.selects(&kind),
+            "{kind:?}"
         );
-        assert_eq!(again.sink.selects(kind), query.sink.selects(kind), "{kind}");
+        assert_eq!(
+            again.sink.selects(&kind),
+            query.sink.selects(&kind),
+            "{kind:?}"
+        );
     }
 
     assert_eq!(

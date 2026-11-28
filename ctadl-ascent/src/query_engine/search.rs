@@ -629,6 +629,7 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 
 /// Answers the run's query ([`QueryFacts::query`]) as a [`QueryResult`] (see [`super::answer`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
+    answer::debug_assert_merged(&facts.endpoints);
     let graph = TaintSearchGraph::new(&facts);
     let resolved = answer::resolve(&facts.endpoints, &facts.query);
     let mut stats = answer::AnswerStats::default();
@@ -740,17 +741,18 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 }
 
 /// Everything the matched sources reach, per kind: one search per source kind, from every
-/// source of the kind as one start set, with every sink as a target, run to its end. No path is
+/// source with the kind as one start set, with every sink as a target, run to its end. No path is
 /// reported. The rows are a seed row per endpoint, and a row per reached call-argument or sink
 /// vertex, tagged with the source endpoint the state descends from.
 ///
 /// No run of `ctadl query` computes this; it is the observable the reference evaluator is
 /// compared with.
 pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
+    answer::debug_assert_merged(&facts.endpoints);
     let graph = TaintSearchGraph::new(facts);
 
     // Partition the sources by label: endpoints sharing a label participate in
-    // the same search. Sinks (backward endpoints) are the targets of every
+    // the same search, and an endpoint joins the search of each of its kinds. Sinks (backward endpoints) are the targets of every
     // search, keyed by the exact vertex they name.
     let mut source_sets: BTreeMap<Label, Vec<QueryEndpoint>> = BTreeMap::new();
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
@@ -759,10 +761,12 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     for (ep,) in &facts.endpoints {
         match ep.direction {
             TaintDirection::Forward => {
-                source_sets
-                    .entry(ep.label.clone())
-                    .or_default()
-                    .push(ep.clone());
+                for label in &ep.labels {
+                    source_sets
+                        .entry(label.clone())
+                        .or_default()
+                        .push(ep.clone());
+                }
             }
             TaintDirection::Backward => {
                 sink_nodes.insert((ep.infunc, ep.vertex.0, ep.vertex.1));
@@ -857,7 +861,7 @@ pub(crate) mod tests {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
-            label: Label("argv_input".into()),
+            labels: vec![Label("argv_input".into())],
             direction: TaintDirection::Forward,
             call_site: None,
             saturating,
@@ -869,7 +873,7 @@ pub(crate) mod tests {
         QueryEndpoint {
             infunc: FunctionId::new(func),
             vertex: FlowVertex::new(var, Path::empty()),
-            label: Label("cmdi".into()),
+            labels: vec![Label("cmdi".into())],
             direction: TaintDirection::Backward,
             call_site: None,
             saturating: false,
@@ -1028,9 +1032,9 @@ pub(crate) mod tests {
         let intent_extras_k = Path::from_symbol_names(["<intent>", "<extras>", "k"]);
 
         let mut src = source(sender.id, put_extra_value, false);
-        src.label = Label("UserInput".into());
+        src.labels = vec![Label("UserInput".into())];
         let mut snk = sink(receiver.id, sink_arg);
-        snk.label = Label("TaintedData".into());
+        snk.labels = vec![Label("TaintedData".into())];
         let facts = QueryFacts {
             endpoints: vec![(src,), (snk,)],
             formal_param: vec![

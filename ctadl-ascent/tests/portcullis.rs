@@ -720,7 +720,8 @@ fn one_query_per_set() {
     .expect("one query");
     assert_eq!(one.text, r#"query(each source(kind = "A") -> sink);"#);
     assert_eq!(one.name.as_deref(), Some("mine"));
-    assert!(one.source.selects("A") && !one.source.selects("B"));
+    let kind = |k: &str| [ctadl_ascent::facts::Label(k.into())];
+    assert!(one.source.selects(&kind("A")) && !one.source.selects(&kind("B")));
 
     let second = |files: &[(&str, &str)]| match set(files).query_spec() {
         Ok(spec) => panic!("expected an error, got {spec:?}"),
