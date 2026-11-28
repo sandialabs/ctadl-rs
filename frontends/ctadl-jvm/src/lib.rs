@@ -1466,7 +1466,7 @@ impl Context {
                 smallvec![Statement::new_kind(StatementKind::load(
                     self.convert_location_to_var_ref(&data.destination, locals),
                     object,
-                    cir::PathSegment::field("[]"),
+                    cir::PathSegment::field(cir::ELEMENT_FIELD),
                 ))]
             }
             // *astore
@@ -1483,7 +1483,7 @@ impl Context {
                 let object = self.convert_location_to_var_ref(base, locals);
                 smallvec![Statement::new_kind(StatementKind::store(
                     AccessPath::from(object),
-                    cir::PathSegment::field("[]"),
+                    cir::PathSegment::field(cir::ELEMENT_FIELD),
                     value,
                 ))]
             }

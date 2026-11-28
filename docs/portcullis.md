@@ -589,7 +589,7 @@ This rule mentions two programs, and no single import satisfies its body. That w
 body is split into connected components, each accumulated as the imports stream past and joined
 once at the end — see [§8](#8-how-a-rule-is-evaluated).
 
-A bridge is the declarative counterpart of [the JNI bridge](../README.md#the-jni-bridge), for the
+A bridge is the declarative counterpart of [the JNI bridge](jni.md), for the
 boundaries no built-in pass sees: a Lua script calling a C function registered in a `luaL_Reg`
 table, a call through a table field or a `dlsym`'d pointer, or a `RegisterNatives` entry whose
 class the JNI pass could not recover.

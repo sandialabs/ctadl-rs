@@ -15,14 +15,20 @@ How pcode follows the front-end conventions of S19 in `docs/ir.md`:
   at address `A` is `$ram.[A].deref`, keyed on the address so that every function shares it,
   and named by the import so that two images' addresses are distinct cells. A pointer-typed
   constant stays an inert constant: there is no `&g`.
-- A constant offset is an offset segment: `PTRSUB p, 8` is `p.[8]`. A non-constant offset is a
+- A constant offset is an offset segment: `PTRSUB p, 8` is `p.[8]`, and so is an `INT_ADD p, 8`
+  whose result is used as an address (`INT_SUB p, 8` is `p.[-8]`). A non-constant offset is a
   copy of the base plus the value of the index: `q = PTRADD p, i, 4` is `q = p, value(i)`.
   Under `CTADL_EXP_INT_ARITH=merge`, a comparison mode, every operand is merged instead.
+- A pointer that advances is not an offset: where the sum flows back into its own base, as a
+  loop's `p = p + 1` and a cursor's `s->cur = s->cur + 1` do, the `PTRADD`, `PTRSUB` or
+  `INT_ADD` is a copy of the base, so every position the pointer takes is one cell. See
+  [`advancing_vnodes`].
 - Offsets have no width. `p.[0].deref` and `p.[4].deref` are distinct cells, and a 4-byte write
   that overlaps an 8-byte read is lost.
 - A write to a frame address itself, `__stack_top.[k]`, is dropped, because every read of the
   varnode that holds the address resolves to the address too. See
-  `Lowerer::push_assign_or_store`.
+  `Lowerer::push_assign_or_store`. So is a write to the frame base `__stack_top` (`k = 0`):
+  nothing assigns it, and the stack pointer's redefinitions are frame addresses like any other.
 
 # Spans
 
@@ -40,9 +46,10 @@ declared at offset 0, the image itself.
 and its map of entry points, and those exist only while `lower_facts` is running. To separate
 them, the `detect` check would move up into `lower_facts`, which would pass an `is_binary:
 bool` down, and the registry would become an ELF scanner that stands on its own. That is about
-twenty lines of work, worth doing when something wants to read the registry without pcode.
-Nothing does today: `ctadl_ascent::languages::jni` reads the file the scan wrote, not the
-scanner itself.
+twenty lines of work, worth doing when something wants the registry's function names without
+pcode. Nothing does today: `ctadl_ascent::languages::jni` reads the file the scan wrote, not the
+scanner itself, and [`ghidra`] reads the tables before Ghidra runs, through
+[`jni_registry::ghidra_signatures`], which needs only their addresses and descriptors.
 */
 
 use std::ops::Deref;
@@ -248,10 +255,11 @@ struct Context {
     /// Under [`IntArith::Value`], the outputs of `INT_MULT` and `INT_LEFT`: values that look
     /// like a scaled index rather than a base when added to an address.
     scaled_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
+    /// Under [`IntArith::Value`], the sums that advance their own base, computed by
+    /// [`advancing_vnodes`].
+    advancing_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
     /// Logged at the end of the import; the sum of every [`Lowerer`]'s.
     binop_sources: BinopSources,
-    /// Register facts needed for vnode conversion
-    register_facts: Vec<pcode_reader::RegisterData>,
     /// Function entry address -> the fully-qualified IR name of the function there. Keyed by the
     /// address Ghidra reports, which is `image_base + ELF vaddr`. Built alongside `functions` in
     /// `process_functions`.
@@ -285,8 +293,8 @@ impl Context {
             int_arith: IntArith::from_env(),
             addr_vnodes: Default::default(),
             scaled_vnodes: Default::default(),
+            advancing_vnodes: Default::default(),
             binop_sources: Default::default(),
-            register_facts: Default::default(),
             entry_points: Default::default(),
             function_at: Default::default(),
             import_name: "pcode".to_string(),
@@ -364,9 +372,9 @@ impl Context {
             self.vnode_kinds = classes.vnode_kinds;
             self.addr_vnodes = classes.addr_vnodes;
             self.scaled_vnodes = classes.scaled_vnodes;
+            self.advancing_vnodes = classes.advancing_vnodes;
         }
         timer.done("constant propagation and vnode classes");
-        self.register_facts = pcode_facts.register_facts.clone();
 
         // Pre-pass: Create mapping from function names to HighFunc IDs for functions with pcode
         let name_to_func_map = self.create_name_to_func_mapping(&pcode_facts);
@@ -1062,6 +1070,9 @@ impl<'a> Lowerer<'a> {
     /// register or temporary that holds the address (the stack pointer, or `&local` that constant
     /// propagation resolved), and every read of that varnode resolves to the address too
     /// ([`Self::convert_vnode`]). Writing it to the slot at that address would overwrite the slot.
+    /// That includes `k = 0`, the bare `__stack_top`: assigning the frame base would move every
+    /// slot after it, whose offsets are from the entry stack pointer, and `mem2reg` gives up on
+    /// a function that assigns it.
     fn push_assign_or_store(
         &self,
         stmts: &mut Vec<Statement>,
@@ -1069,13 +1080,15 @@ impl<'a> Lowerer<'a> {
         src: Exp,
         locals: &mut Locals,
     ) {
-        if !dest.segments.is_empty() && dest.segments.iter().all(PathSegment::is_offset) {
+        if dest.segments.iter().all(PathSegment::is_offset) {
             if let Variable::Local(base) = dest.base.variable
                 && locals.name(base) == ssa::STACK_TOP
             {
                 return;
             }
-            dest.push(PathSegment::Deref);
+            if !dest.segments.is_empty() {
+                dest.push(PathSegment::Deref);
+            }
         }
         stmts.push(Statement::new_kind(StatementKind::assign(dest, [src])));
     }
@@ -1352,6 +1365,12 @@ impl<'a> Lowerer<'a> {
                 .collect());
         }
 
+        if let Some(stmts) =
+            self.constant_offset_address(pcode, &outputs[0], vnode_facts, locals)?
+        {
+            return Ok(stmts);
+        }
+
         let mut stmts = Vec::new();
         let flows = self.operand_flows(pcode, vnode_facts, locals);
         let mut inputs: SmallVec<[Exp; 2]> = SmallVec::new();
@@ -1373,6 +1392,85 @@ impl<'a> Lowerer<'a> {
             inputs,
         )));
         self.push_assign_or_store(&mut stmts, outputs[0].clone(), Exp::variable(temp), locals);
+        Ok(stmts)
+    }
+
+    /// Lowers an `INT_ADD` or `INT_SUB` of a constant to an address as the offset it is, the way
+    /// [`Self::handle_ptrsub`] lowers a `PTRSUB`: `q = INT_ADD p, 8` used as an address is
+    /// `q = p.[8]`, and `INT_SUB p, 8` is `q = p.[-8]`. Ghidra emits `PTRSUB` only where it
+    /// knows the type behind `p`; in a library with no debug info, every field and every vtable
+    /// slot is an `INT_ADD`, and lowering it as a copy of `p` would make them all one cell.
+    ///
+    /// `None`, leaving the op to the general case, unless the result is an address, exactly one
+    /// operand is a constant, and the other is the base [`base_operand`] picks.
+    fn constant_offset_address(
+        &mut self,
+        pcode: &pcode_reader::PcodeData,
+        output: &AccessPath,
+        vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
+        locals: &mut Locals,
+    ) -> Result<Option<Vec<Statement>>, Error> {
+        let m: &str = &pcode.mnemonic;
+        let sub = match m {
+            "INT_ADD" => false,
+            "INT_SUB" => true,
+            _ => return Ok(None),
+        };
+        let [a, b] = &pcode.inputs[..] else {
+            return Ok(None);
+        };
+        if !self.addr_vnodes.contains(&pcode.outputs[0]) {
+            return Ok(None);
+        }
+        let (base, offset) = match (
+            self.get_propagated_const_value(a, vnode_facts, locals),
+            self.get_propagated_const_value(b, vnode_facts, locals),
+        ) {
+            (None, Some(c)) => (0, if sub { c.wrapping_neg() } else { c }),
+            (Some(c), None) if !sub => (1, c),
+            _ => return Ok(None),
+        };
+        let shapes: Vec<OperandShape> = pcode
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(i, vn)| OperandShape {
+                pointer: self.vnode_kinds.get(vn) == Some(&pcode_reader::TypeKind::Pointer),
+                scaled: i != base || self.scaled_vnodes.contains(vn),
+            })
+            .collect();
+        if base_operand(&shapes) != Some(base) {
+            return Ok(None);
+        }
+        self.assign_offset(
+            pcode,
+            output.clone(),
+            &pcode.inputs[base],
+            offset,
+            vnode_facts,
+            locals,
+        )
+        .map(Some)
+    }
+
+    /// `dest = base.[offset]`, the address `offset` bytes past `base`, for the output `dest` of
+    /// `pcode`. Where `pcode` advances its own base ([`advancing_vnodes`]) it is `dest = base`.
+    fn assign_offset(
+        &mut self,
+        pcode: &pcode_reader::PcodeData,
+        dest: AccessPath,
+        base: &pcode_reader::PcodeVarnode,
+        offset: i64,
+        vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
+        locals: &mut Locals,
+    ) -> Result<Vec<Statement>, Error> {
+        let mut ap = self.get_lvalue(base, vnode_facts, locals)?;
+        if !self.advancing_vnodes.contains(&pcode.outputs[0]) {
+            ap.push(PathSegment::offset(offset));
+        }
+        let mut stmts = Vec::new();
+        let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
+        self.push_assign_or_store(&mut stmts, dest, src, locals);
         Ok(stmts)
     }
 
@@ -1523,20 +1621,10 @@ impl<'a> Lowerer<'a> {
             }
             // A constant base is a constant offset from the other operand, the address.
             (Some(c), None) => {
-                let mut ap = self.get_lvalue(offset_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                self.assign_offset(pcode, outputs[0].clone(), offset_vn, c, vnode_facts, locals)
             }
             (None, Some(c)) => {
-                let mut ap = self.get_lvalue(base_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                self.assign_offset(pcode, outputs[0].clone(), base_vn, c, vnode_facts, locals)
             }
             (None, None) => {
                 let mut stmts = Vec::new();
@@ -1596,29 +1684,32 @@ impl<'a> Lowerer<'a> {
         match (base_const, index_const) {
             (Some(_), Some(_)) => Ok(Vec::new()),
             (None, Some(idx_c)) => {
-                let mut ap = self.get_lvalue(base_vn, vnode_facts, locals)?;
                 let s_val = size_const.unwrap_or(1);
                 // PTRADD is `base + index * size` in the pointer's own width, so the
                 // product wraps on the machine and has to wrap here. Constant
                 // propagation happily hands back a huge index (a folded pointer, a
                 // sentinel like -1), and `*` panics on overflow in a debug build --
                 // which is a crashed import, not a wrong offset.
-                ap.push(PathSegment::offset(idx_c.wrapping_mul(s_val)));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
+                let offset = idx_c.wrapping_mul(s_val);
+                self.assign_offset(
+                    pcode,
+                    outputs[0].clone(),
+                    base_vn,
+                    offset,
+                    vnode_facts,
+                    locals,
+                )
             }
             // A constant base with a unit stride is a constant offset from the index, which
             // is the address: `i.[base_c]`.
-            (Some(base_c), None) if size_const == Some(1) => {
-                let mut ap = self.get_lvalue(index_vn, vnode_facts, locals)?;
-                ap.push(PathSegment::offset(base_c));
-                let mut stmts = Vec::new();
-                let src = Exp::path(self.load_ap(&mut stmts, ap, locals));
-                self.push_assign_or_store(&mut stmts, outputs[0].clone(), src, locals);
-                Ok(stmts)
-            }
+            (Some(base_c), None) if size_const == Some(1) => self.assign_offset(
+                pcode,
+                outputs[0].clone(),
+                index_vn,
+                base_c,
+                vnode_facts,
+                locals,
+            ),
             _ => {
                 let mut stmts = Vec::new();
                 let base_exp = self.get_exp(&mut stmts, base_vn, vnode_facts, locals)?;
@@ -1723,7 +1814,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Converts varnode into our internal representation. Constant space varnodes map to a Const
-    /// address. stack register maps to __stack_top with the appropriate offset. Other registers
+    /// address. A register holding a frame address, the stack pointer included, maps to
+    /// __stack_top with the appropriate offset. Other registers
     /// map to a Var using vnode_id. Varnodes not in the register and not in the unique spaces map
     /// to a Offset of the vnode_id and the constant offset. All other varnodes map to a Var of the
     /// vnode_id.
@@ -1743,7 +1835,6 @@ impl<'a> Lowerer<'a> {
         &self,
         vnode_id: &pcode_reader::PcodeVarnode,
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
-        register_facts: &[pcode_reader::RegisterData],
         locals: &mut Locals,
     ) -> VnodeRep {
         let Some(vnode_data) = vnode_facts.get(vnode_id) else {
@@ -1760,18 +1851,11 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        if space == Some("register")
-            && let Some(offset) = &vnode_data.constant_offset
-            && register_facts
-                .iter()
-                .any(|reg| reg.is_stack_pointer && reg.offset == *offset)
-        {
-            let stack_top = VariableRef::new_local_idx(locals.get_or_intern("__stack_top"));
-            return VnodeRep::Offset(stack_top, 0);
-        }
-
         // A register/unique value that constant-propagation resolves to a stack address
-        // `__stack_top + k` is the address of frame slot `k`.
+        // `__stack_top + k` is the address of frame slot `k`. That includes the stack pointer:
+        // on entry it is `__stack_top + 0`, and a redefinition (`sp = sp - 88`) is the address
+        // it computes. A stack pointer propagation knows no frame address for (one `alloca`
+        // moved by a variable amount, one loaded from memory) is an ordinary variable.
         if matches!(space, Some("register") | Some("unique"))
             && let Some(pcode_reader::constant_propagation::SymbolicProp::Value(Some(base), k)) =
                 self.cp_results.get(vnode_id)
@@ -1982,7 +2066,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Result<Exp, Error> {
-        let rep = self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals);
+        let rep = self.convert_vnode(vnode_id, vnode_facts, locals);
         let exp = match rep {
             VnodeRep::Const(value) => self.exp_from_const_value(vnode_id, vnode_facts, value),
             VnodeRep::Var(var) => Exp::variable(var),
@@ -2018,7 +2102,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Result<AccessPath, Error> {
-        let rep = self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals);
+        let rep = self.convert_vnode(vnode_id, vnode_facts, locals);
         let ap = match rep {
             VnodeRep::Const(value) => {
                 return Err(Error::PcodeConversion(format!(
@@ -2039,7 +2123,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Option<i64> {
-        match self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals) {
+        match self.convert_vnode(vnode_id, vnode_facts, locals) {
             VnodeRep::Const(value) => Some(value),
             VnodeRep::Var(_)
             | VnodeRep::Offset(..)
@@ -2298,18 +2382,24 @@ struct ValueClasses {
     vnode_kinds: BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::TypeKind>,
     addr_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
     scaled_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
+    advancing_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
 }
 
 impl ValueClasses {
     fn of(facts: &pcode_reader::PcodeFacts) -> Self {
-        let (vnode_kinds, (addr_vnodes, scaled_vnodes)) = rayon::join(
+        let ((vnode_kinds, advancing_vnodes), (addr_vnodes, scaled_vnodes)) = rayon::join(
             || {
-                let kinds: Vec<_> = facts
-                    .vnode_facts
-                    .par_iter()
-                    .filter_map(|(vn, _)| Some((vn.clone(), facts.vnode_type_kind(vn)?)))
-                    .collect();
-                kinds.into_iter().collect()
+                rayon::join(
+                    || {
+                        let kinds: Vec<_> = facts
+                            .vnode_facts
+                            .par_iter()
+                            .filter_map(|(vn, _)| Some((vn.clone(), facts.vnode_type_kind(vn)?)))
+                            .collect();
+                        kinds.into_iter().collect()
+                    },
+                    || advancing_vnodes(facts),
+                )
             },
             || {
                 rayon::join(
@@ -2329,6 +2419,7 @@ impl ValueClasses {
             vnode_kinds,
             addr_vnodes,
             scaled_vnodes,
+            advancing_vnodes,
         }
     }
 }
@@ -2370,6 +2461,188 @@ fn address_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::Pc
     seen.into_iter().cloned().collect()
 }
 
+/// The outputs of the sums (`PTRADD`, `PTRSUB`, `INT_ADD`, `INT_SUB`) that advance their own
+/// base: the sum flows back into the operand it was computed from. Two shapes, and any mix of
+/// them:
+///
+/// - through copies, casts, phis and further sums, as the pointer a loop walks does:
+///   `p1 = MULTIEQUAL p0, p2; p2 = INT_ADD p1, 1`;
+/// - through memory, as a cursor kept in a struct does: `c = LOAD s; d = INT_ADD c, 1;
+///   STORE s, d`.
+///
+/// Such a sum names a position in a sequence, not a slot of an object, and there is no bound
+/// on the positions: lowered as `p.[1]`, the walk composes with itself into `p.[2]`, `p.[3]`
+/// and on to every offset the index admits, in every summary the pointer reaches.
+///
+/// A store and a load are the same memory when their addresses are, after copies and casts,
+/// the same varnode plus the same constant. Nothing else aliases, so a sum is missed when the
+/// cursor is reloaded through a different pointer, and when a callee advances it and returns
+/// it. A walk along pointers, `p = LOAD (p + 8)`, is not an advance: the sum is the address
+/// read, not the value that comes back.
+fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::PcodeVarnode> {
+    use pcode_reader::PcodeVarnode;
+
+    /// A node of the flow graph: a varnode, or the memory at a varnode plus a constant.
+    #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+    enum Node<'a> {
+        Vnode(&'a PcodeVarnode),
+        Cell(&'a PcodeVarnode, i64),
+    }
+
+    let constant = |vn: &PcodeVarnode| {
+        let data = facts.vnode_facts.get(vn)?;
+        (data.space() == Some("const"))
+            .then(|| data.address.as_ref().map(|a| a.0).or(data.constant_offset))
+            .flatten()
+    };
+    let mut defs: hashbrown::HashMap<&PcodeVarnode, &pcode_reader::PcodeData> = Default::default();
+    for op in facts.pcode_facts.values() {
+        for out in &op.outputs {
+            defs.insert(out, op);
+        }
+    }
+    // The memory at address `vn`: its base varnode and constant offset, through copies, casts
+    // and constant sums. The bound is on the length of a chain of them, which is short.
+    let cell = |mut vn| {
+        let mut offset = 0i64;
+        for _ in 0..16 {
+            let Some(op) = defs.get(vn) else { break };
+            let (base, k) = match (&**op.mnemonic, &op.inputs[..]) {
+                ("COPY" | "CAST", [a]) => (a, 0),
+                ("INT_ADD" | "PTRSUB", [a, b]) => match (constant(a), constant(b)) {
+                    (None, Some(k)) => (a, k),
+                    (Some(k), None) => (b, k),
+                    _ => break,
+                },
+                ("INT_SUB", [a, b]) => match (constant(a), constant(b)) {
+                    (None, Some(k)) => (a, k.wrapping_neg()),
+                    _ => break,
+                },
+                ("PTRADD", [a, b, c]) => match (constant(a), constant(b), constant(c)) {
+                    (None, Some(k), Some(size)) => (a, k.wrapping_mul(size)),
+                    _ => break,
+                },
+                _ => break,
+            };
+            vn = base;
+            offset = offset.wrapping_add(k);
+        }
+        Node::Cell(vn, offset)
+    };
+
+    let mut ids: hashbrown::HashMap<Node<'_>, u32> = Default::default();
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    let mut sums: Vec<&pcode_reader::PcodeData> = Vec::new();
+    let mut edge = |from, to| {
+        let mut id = |n| {
+            let next = ids.len() as u32;
+            *ids.entry(n).or_insert(next)
+        };
+        edges.push((id(from), id(to)));
+    };
+    for op in facts.pcode_facts.values() {
+        let m: &str = &op.mnemonic;
+        match (m, &op.inputs[..], op.outputs.first()) {
+            ("STORE", [_, addr, value], _) => edge(Node::Vnode(value), cell(addr)),
+            ("LOAD", [_, addr], Some(out)) => edge(cell(addr), Node::Vnode(out)),
+            // The second input names the op that may write the varnode.
+            ("INDIRECT", [vn, ..], Some(out)) => edge(Node::Vnode(vn), Node::Vnode(out)),
+            (
+                "COPY" | "CAST" | "MULTIEQUAL" | "PTRADD" | "PTRSUB" | "INT_ADD" | "INT_SUB",
+                inputs,
+                Some(out),
+            ) => {
+                for vn in inputs {
+                    edge(Node::Vnode(vn), Node::Vnode(out));
+                }
+                if !matches!(m, "COPY" | "CAST" | "MULTIEQUAL") {
+                    sums.push(op);
+                }
+            }
+            _ => {}
+        }
+    }
+    let scc = strong_components(ids.len(), &edges);
+    let scc_of = |vn| ids.get(&Node::Vnode(vn)).map(|&i| scc[i as usize]);
+    sums.into_iter()
+        .filter(|op| {
+            let out = scc_of(&op.outputs[0]);
+            op.inputs.iter().any(|vn| scc_of(vn) == out)
+        })
+        .map(|op| op.outputs[0].clone())
+        .collect()
+}
+
+/// The strongly connected component of each of the nodes `0..n` of the graph `edges`, as a
+/// number that two nodes share exactly when each reaches the other. Tarjan's algorithm, with
+/// its own stack: a chain of copies is as deep as a function is long.
+fn strong_components(n: usize, edges: &[(u32, u32)]) -> Vec<u32> {
+    const NONE: u32 = u32::MAX;
+    // Successors in one array, each node's adjacent: `succ[start[v]..start[v + 1]]`.
+    let mut start = vec![0u32; n + 1];
+    for &(from, _) in edges {
+        start[from as usize + 1] += 1;
+    }
+    for v in 0..n {
+        start[v + 1] += start[v];
+    }
+    let mut fill = start.clone();
+    let mut succ = vec![0u32; edges.len()];
+    for &(from, to) in edges {
+        succ[fill[from as usize] as usize] = to;
+        fill[from as usize] += 1;
+    }
+
+    let mut index = vec![NONE; n];
+    let mut low = vec![0u32; n];
+    let mut component = vec![NONE; n];
+    let mut open: Vec<u32> = Vec::new();
+    // The path being explored: each node with the position of its next successor.
+    let mut path: Vec<(u32, u32)> = Vec::new();
+    let (mut next_index, mut next_component) = (0u32, 0u32);
+    for root in 0..n as u32 {
+        if index[root as usize] != NONE {
+            continue;
+        }
+        path.push((root, start[root as usize]));
+        while let Some(&mut (v, ref mut at)) = path.last_mut() {
+            let vi = v as usize;
+            if index[vi] == NONE {
+                index[vi] = next_index;
+                low[vi] = next_index;
+                next_index += 1;
+                open.push(v);
+            }
+            if *at < start[vi + 1] {
+                let w = succ[*at as usize];
+                *at += 1;
+                let wi = w as usize;
+                if index[wi] == NONE {
+                    path.push((w, start[wi]));
+                } else if component[wi] == NONE {
+                    low[vi] = low[vi].min(index[wi]);
+                }
+                continue;
+            }
+            path.pop();
+            if let Some(&(parent, _)) = path.last() {
+                let pi = parent as usize;
+                low[pi] = low[pi].min(low[vi]);
+            }
+            if low[vi] == index[vi] {
+                while let Some(w) = open.pop() {
+                    component[w as usize] = next_component;
+                    if w == v {
+                        break;
+                    }
+                }
+                next_component += 1;
+            }
+        }
+    }
+    component
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2387,61 +2660,234 @@ mod tests {
         scaled: false,
     };
 
-    /// A register varnode, or a constant varnode when `constant` is given.
-    fn vnode(constant: Option<i64>) -> pcode_reader::VnodeData {
+    /// A varnode in `space` at `offset`: a register's or a stack slot's offset, or a constant's
+    /// value.
+    fn vnode(space: &str, offset: Option<i64>) -> pcode_reader::VnodeData {
         pcode_reader::VnodeData {
             name: pcode_reader::VnodeNames::NONE,
             size: Some(8),
-            space: Some(
-                if constant.is_some() {
-                    "const"
-                } else {
-                    "register"
-                }
-                .into(),
-            ),
-            address: None,
-            constant_offset: constant,
+            space: Some(space.into()),
+            address: offset.map(pcode_reader::PcodeAddress),
+            constant_offset: offset,
         }
     }
 
-    /// Lowers one `PTRADD` or `PTRSUB` over the register varnodes `p` (the base) and `i`, and
-    /// the constant varnodes `four` and `eight`, whose output is the register `q`. `index`
-    /// names the second input, and `PTRADD` gets `four` as its element size.
-    fn lower_ptr_op(int_arith: IntArith, mnemonic: &str, index: &str) -> (Vec<Statement>, Locals) {
+    /// Pcode facts over the varnodes `(name, space, offset)` (see [`vnode`]) and the
+    /// instructions `ops`, numbered `op0`, `op1`, … in order, with the stack pointer at register
+    /// offset 32.
+    fn facts_of(
+        vnodes: &[(&str, &str, Option<i64>)],
+        ops: &[pcode_reader::PcodeData],
+    ) -> pcode_reader::PcodeFacts {
+        let mut facts = pcode_reader::PcodeFacts::default();
+        facts.register_facts.push(pcode_reader::RegisterData {
+            offset: 32,
+            size: 8,
+            name: "SP".to_string(),
+            is_stack_pointer: true,
+        });
+        for &(name, space, offset) in vnodes {
+            facts.vnode_facts.insert(name.into(), vnode(space, offset));
+        }
+        for (i, op) in ops.iter().enumerate() {
+            facts
+                .pcode_facts
+                .insert(format!("op{i}").as_str().into(), op.clone());
+        }
+        facts
+    }
+
+    /// How [`lower_sum`] classifies its output `q`, as [`ValueClasses`] would.
+    #[derive(Clone, Copy, Debug)]
+    enum SumUse {
+        /// Neither an address nor an advance.
+        Plain,
+        /// Used as an address ([`Context::addr_vnodes`]).
+        Address,
+        /// Used as an address, and advancing its own base ([`Context::advancing_vnodes`]).
+        Advance,
+    }
+
+    /// Lowers `q = <mnemonic> inputs` under `int_arith`, over the registers `p`, `i` and `q`
+    /// and the constants `four` and `eight`, with `q` classified as `q_use` says.
+    fn lower_sum(
+        int_arith: IntArith,
+        mnemonic: &str,
+        inputs: &[&str],
+        q_use: SumUse,
+    ) -> (Vec<Statement>, Locals) {
         let mut ctx = Context::new();
         ctx.int_arith = int_arith;
-        let vnode_facts: BTreeMap<_, _> = [
-            ("p", None),
-            ("i", None),
-            ("q", None),
-            ("four", Some(4)),
-            ("eight", Some(8)),
-        ]
-        .into_iter()
-        .map(|(n, c)| (pcode_reader::PcodeVarnode::from(n), vnode(c)))
-        .collect();
-        let mut inputs: SmallVec<[pcode_reader::PcodeVarnode; 2]> =
-            smallvec!["p".into(), index.into()];
-        if mnemonic == "PTRADD" {
-            inputs.push("four".into());
+        if matches!(q_use, SumUse::Address | SumUse::Advance) {
+            ctx.addr_vnodes.insert("q".into());
         }
-        let pcode = pcode_reader::PcodeData {
+        if matches!(q_use, SumUse::Advance) {
+            ctx.advancing_vnodes.insert("q".into());
+        }
+        let facts = facts_of(
+            &[
+                ("p", "register", None),
+                ("i", "register", None),
+                ("q", "register", None),
+                ("four", "const", Some(4)),
+                ("eight", "const", Some(8)),
+            ],
+            &[],
+        );
+        let pcode = op(mnemonic, inputs, Some("q"));
+        let mut locals = Locals::default();
+        let stmts = Lowerer::new(&ctx)
+            .pcode_to_statement(&pcode, &facts.vnode_facts, &mut locals)
+            .unwrap();
+        (stmts, locals)
+    }
+
+    /// Sums of the base `p` and a constant, each with the offset it is from `p`. A `PTRADD`'s
+    /// third input is its element size. An `INT_ADD` or `INT_SUB` is what Ghidra emits for a
+    /// field or a vtable slot when it does not know the type behind `p`.
+    const CONSTANT_SUMS: [(&str, &[&str], i64); 5] = [
+        ("PTRADD", &["p", "eight", "four"], 32),
+        ("PTRSUB", &["p", "eight"], 8),
+        ("INT_ADD", &["p", "eight"], 8),
+        ("INT_ADD", &["eight", "p"], 8),
+        ("INT_SUB", &["p", "eight"], -8),
+    ];
+
+    #[test]
+    fn a_constant_offset_is_an_offset_of_the_base() {
+        for (mnemonic, inputs, k) in CONSTANT_SUMS {
+            // Integer arithmetic is an offset only under `IntArith::Value`.
+            let modes: &[IntArith] = if mnemonic.starts_with("PTR") {
+                &[IntArith::Value, IntArith::Merge]
+            } else {
+                &[IntArith::Value]
+            };
+            for &int_arith in modes {
+                let (stmts, mut locals) = lower_sum(int_arith, mnemonic, inputs, SumUse::Address);
+                let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
+                let p = var(&mut locals, "p");
+                assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
+                assert_eq!(
+                    q_srcs,
+                    [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
+                    "{mnemonic} {inputs:?} {int_arith:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sum_that_advances_its_base_is_a_copy_of_the_base() {
+        for (mnemonic, inputs, _) in CONSTANT_SUMS {
+            let (stmts, mut locals) = lower_sum(IntArith::Value, mnemonic, inputs, SumUse::Advance);
+            let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
+            assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
+            assert_eq!(
+                q_srcs,
+                [Exp::variable(var(&mut locals, "p"))],
+                "{mnemonic} {inputs:?}"
+            );
+        }
+    }
+
+    fn op(mnemonic: &str, inputs: &[&str], output: Option<&str>) -> pcode_reader::PcodeData {
+        pcode_reader::PcodeData {
             mnemonic: mnemonic.into(),
-            inputs,
-            outputs: smallvec!["q".into()],
+            inputs: inputs.iter().map(|&vn| vn.into()).collect(),
+            outputs: output.into_iter().map(Into::into).collect(),
             bb_id: None,
             target: None,
-        };
-        let mut locals = Locals::default();
-        let mut lowerer = Lowerer::new(&ctx);
-        let stmts = match mnemonic {
-            "PTRADD" => lowerer.handle_ptradd(&pcode, &vnode_facts, &mut locals),
-            "PTRSUB" => lowerer.handle_ptrsub(&pcode, &vnode_facts, &mut locals),
-            _ => unreachable!(),
         }
-        .unwrap();
-        (stmts, locals)
+    }
+
+    /// The sums [`advancing_vnodes`] finds in `ops`, whose constant varnodes are `one` (1) and
+    /// `eight` (8). Every other varnode is a register.
+    fn advancing(ops: &[pcode_reader::PcodeData]) -> Vec<String> {
+        let names: BTreeSet<&str> = ops
+            .iter()
+            .flat_map(|op| op.inputs.iter().chain(&op.outputs))
+            .map(|vn| &***vn)
+            .collect();
+        let vnodes: Vec<_> = names
+            .into_iter()
+            .map(|name| match name {
+                "one" => (name, "const", Some(1)),
+                "eight" => (name, "const", Some(8)),
+                _ => (name, "register", None),
+            })
+            .collect();
+        let facts = facts_of(&vnodes, ops);
+        advancing_vnodes(&facts)
+            .iter()
+            .map(|vn| vn.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_pointer_a_loop_steps_advances() {
+        // p1 = phi(p0, p2); p2 = p1 + 1; *p2
+        assert_eq!(
+            advancing(&[
+                op("MULTIEQUAL", &["p0", "p2"], Some("p1")),
+                op("INT_ADD", &["p1", "one"], Some("p2")),
+                op("LOAD", &["ram", "p2"], Some("x")),
+            ]),
+            ["p2"]
+        );
+    }
+
+    #[test]
+    fn a_cursor_stored_back_where_it_was_loaded_advances() {
+        // s->cur at offset 8, its address computed twice: c = s->cur; s->cur = c + 1
+        assert_eq!(
+            advancing(&[
+                op("INT_ADD", &["s", "eight"], Some("a1")),
+                op("LOAD", &["ram", "a1"], Some("c")),
+                op("PTRADD", &["c", "one", "one"], Some("d")),
+                op("PTRSUB", &["s", "eight"], Some("a2")),
+                op("STORE", &["ram", "a2", "d"], None),
+            ]),
+            ["d"]
+        );
+    }
+
+    #[test]
+    fn a_field_address_or_a_walk_along_pointers_does_not_advance() {
+        // x = *(p + 8), and the list walk p1 = phi(p0, p2); p2 = *(p1 + 8)
+        assert!(
+            advancing(&[
+                op("INT_ADD", &["p", "eight"], Some("a")),
+                op("LOAD", &["ram", "a"], Some("x")),
+                op("MULTIEQUAL", &["p0", "p2"], Some("p1")),
+                op("INT_ADD", &["p1", "eight"], Some("n")),
+                op("LOAD", &["ram", "n"], Some("p2")),
+            ])
+            .is_empty()
+        );
+        // A store to another field of the same object: s->end = s->cur + 1
+        assert!(
+            advancing(&[
+                op("LOAD", &["ram", "s"], Some("c")),
+                op("INT_ADD", &["c", "one"], Some("d")),
+                op("INT_ADD", &["s", "eight"], Some("a")),
+                op("STORE", &["ram", "a", "d"], None),
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_constant_minus_an_address_or_a_sum_that_is_no_address_is_arithmetic() {
+        for (mnemonic, inputs, q_use) in [
+            ("INT_SUB", ["eight", "p"], SumUse::Address),
+            ("INT_ADD", ["p", "eight"], SumUse::Plain),
+        ] {
+            let (stmts, _) = lower_sum(IntArith::Value, mnemonic, &inputs, q_use);
+            let offsets = assigns(&stmts).into_iter().flat_map(|(_, srcs)| srcs).any(
+                |e| matches!(e, Exp::Path(ap) if ap.segments.iter().any(PathSegment::is_offset)),
+            );
+            assert!(!offsets, "{mnemonic} {inputs:?} {q_use:?}: {stmts:?}");
+        }
     }
 
     /// The assignments in `stmts`, as `(dest, sources)`.
@@ -2461,8 +2907,8 @@ mod tests {
 
     #[test]
     fn non_constant_offset_is_a_copy_of_the_base_plus_the_value_of_the_index() {
-        for mnemonic in ["PTRADD", "PTRSUB"] {
-            let (stmts, mut locals) = lower_ptr_op(IntArith::Value, mnemonic, "i");
+        for (mnemonic, inputs) in [("PTRADD", &["p", "i", "four"][..]), ("PTRSUB", &["p", "i"])] {
+            let (stmts, mut locals) = lower_sum(IntArith::Value, mnemonic, inputs, SumUse::Plain);
             let [(t, t_srcs), (q, q_srcs)] = assigns(&stmts).try_into().unwrap();
             let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
             assert!(t.is_pathless(), "{mnemonic}: {t}");
@@ -2475,34 +2921,21 @@ mod tests {
 
     #[test]
     fn non_constant_offset_merges_every_operand_under_merge() {
-        let (stmts, mut locals) = lower_ptr_op(IntArith::Merge, "PTRADD", "i");
+        let (stmts, mut locals) = lower_sum(
+            IntArith::Merge,
+            "PTRADD",
+            &["p", "i", "four"],
+            SumUse::Plain,
+        );
         let [(_, t_srcs), _] = assigns(&stmts).try_into().unwrap();
         let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
         assert_eq!(t_srcs.len(), 3);
         assert_eq!(t_srcs[..2], [Exp::variable(p), Exp::variable(i)]);
 
-        let (stmts, mut locals) = lower_ptr_op(IntArith::Merge, "PTRSUB", "i");
+        let (stmts, mut locals) = lower_sum(IntArith::Merge, "PTRSUB", &["p", "i"], SumUse::Plain);
         let [(_, t_srcs), _] = assigns(&stmts).try_into().unwrap();
         let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
         assert_eq!(t_srcs, [Exp::variable(p), Exp::variable(i)]);
-    }
-
-    #[test]
-    fn constant_offset_is_an_offset_of_the_base() {
-        // `PTRADD p, 8, 4` is `p.[32]`; `PTRSUB p, 8` is `p.[8]`.
-        for (mnemonic, k) in [("PTRADD", 32), ("PTRSUB", 8)] {
-            for int_arith in [IntArith::Value, IntArith::Merge] {
-                let (stmts, mut locals) = lower_ptr_op(int_arith, mnemonic, "eight");
-                let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
-                let p = var(&mut locals, "p");
-                assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
-                assert_eq!(
-                    q_srcs,
-                    [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
-                    "{mnemonic} {int_arith:?}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -2531,6 +2964,103 @@ mod tests {
         // `p - q`, both pointers: neither is the base.
         assert_eq!(base_operand(&[PTR, PTR]), None);
         assert_eq!(base_operand(&[]), None);
+    }
+
+    /// Lowers every instruction of `facts`, in order, after constant propagation over them,
+    /// into one block of a function, and renders its statements with the locals' names
+    /// ([`cir::WithLocalNames`]), one per line.
+    fn lower_frame(facts: &pcode_reader::PcodeFacts) -> Vec<String> {
+        let mut ctx = Context::new();
+        ctx.cp_results = pcode_reader::constant_propagation::compute_constant_propagation(facts);
+        let mut func = FunctionData::new(
+            "f",
+            Params::default(),
+            BasicBlocks::default(),
+            ReturnType { arity: 0 },
+        );
+        let bb = func.blocks.new_block();
+        let mut lowerer = Lowerer::new(&ctx);
+        let mut ops: Vec<_> = facts.pcode_facts.iter().collect();
+        ops.sort_by_key(|(id, _)| id.to_string()[2..].parse::<usize>().unwrap());
+        for (_, pcode) in ops {
+            for stmt in lowerer
+                .pcode_to_statement(pcode, &facts.vnode_facts, &mut func.locals)
+                .unwrap()
+            {
+                func.blocks.blocks_mut()[bb].push_back(stmt);
+            }
+        }
+        format!("{}", cir::WithLocalNames(&func))
+            .lines()
+            .filter(|l| !(l.starts_with("define ") || l.starts_with(' ') || l.contains("block_")))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A pointer held in a stack slot, here a 32-bit x86 parameter at frame offset 4, is the
+    /// slot's contents: `param_1[11]` reads 44 bytes past where the pointer points, not the
+    /// frame slot 44 bytes past the parameter's.
+    #[test]
+    fn a_pointer_in_a_stack_slot_is_dereferenced_through_its_contents() {
+        let facts = facts_of(
+            &[
+                ("param_1", "stack", Some(4)),
+                ("q", "unique", None),
+                ("x", "register", None),
+                ("ram", "const", Some(417)),
+                ("eleven", "const", Some(11)),
+                ("four", "const", Some(4)),
+            ],
+            &[
+                op("PTRADD", &["param_1", "eleven", "four"], Some("q")),
+                op("LOAD", &["ram", "q"], Some("x")),
+            ],
+        );
+        let stmts = lower_frame(&facts).join("\n");
+        assert!(!stmts.contains("__stack_top.[48]"), "{stmts}");
+        assert!(stmts.contains("= %__stack_top.[4].deref"), "{stmts}");
+        assert!(stmts.contains(".[44].deref"), "{stmts}");
+    }
+
+    /// The frame base `__stack_top` is never assigned. A stack pointer redefined to a frame
+    /// address (`sp = sp - 88`, or a copy of itself) is that address, read as
+    /// `__stack_top.[k]`; one moved by a variable amount is an ordinary variable.
+    #[test]
+    fn a_redefined_stack_pointer_does_not_assign_the_frame_base() {
+        let facts = facts_of(
+            &[
+                // The stack pointer at register offset 32: `sp0` on entry, the rest redefined.
+                ("sp0", "register", Some(32)),
+                ("sp1", "register", Some(32)),
+                ("sp2", "register", Some(32)),
+                ("sp3", "register", Some(32)),
+                ("n", "register", Some(0)),
+                ("a", "unique", None),
+                ("v", "register", Some(8)),
+                ("ram", "const", Some(417)),
+                ("minus88", "const", Some(-88)),
+                ("sixteen", "const", Some(16)),
+                ("one", "const", Some(1)),
+            ],
+            &[
+                op("PTRSUB", &["sp0", "minus88"], Some("sp1")),
+                op("COPY", &["sp1"], Some("sp2")),
+                op("PTRSUB", &["sp2", "sixteen"], Some("a")),
+                op("STORE", &["ram", "a", "v"], None),
+                op("PTRADD", &["sp0", "n", "one"], Some("sp3")),
+            ],
+        );
+        let stmts = lower_frame(&facts);
+        let text = stmts.join("\n");
+        assert!(
+            !stmts.iter().any(|s| s.starts_with("assign %__stack_top =")),
+            "{text}"
+        );
+        assert!(
+            text.contains("store %__stack_top.[-72].deref := %v"),
+            "{text}"
+        );
+        assert!(text.contains("assign %sp3 ="), "{text}");
     }
 
     /// A span starts at the offset from the image base, which a 64-bit image's addresses have

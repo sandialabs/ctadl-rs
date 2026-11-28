@@ -167,7 +167,8 @@ pub fn run_ghidra_export(
 }
 
 /// Runs the pcode exporter against an explicit [`GhidraSource`]. Binaries are
-/// imported into a throwaway project (which is deleted afterwards); existing
+/// imported into a throwaway project (which is deleted afterwards) and have their prototypes
+/// fixed by `PrepareExport.java` before the export; existing
 /// projects and server repositories are opened read-only via `-process`, so the
 /// user's data is never modified.
 ///
@@ -213,12 +214,17 @@ pub fn run_ghidra_export_source(
     fs::create_dir_all(&facts_dir)
         .err_context(|| format!("creating pcode facts dir: {}", facts_dir.display()))?;
 
-    // Write ExportPcode.java to a temporary directory
+    // Write the scripts to a temporary directory.
     let script_temp_dir = tempfile::Builder::new().prefix("ctadl-ghidra").tempdir()?;
-    let export_script_path = script_temp_dir.path().join("ExportPcode.java");
-    fs::write(&export_script_path, EXPORT_SCRIPT)
-        .err_context(|| format!("writing export script: {}", export_script_path.display()))?;
-    let script_path = export_script_path.parent().unwrap().to_path_buf();
+    let script_path = script_temp_dir.path().to_path_buf();
+    for (name, text) in [
+        ("ExportPcode.java", EXPORT_SCRIPT),
+        ("PrepareExport.java", PREPARE_SCRIPT),
+    ] {
+        let path = script_path.join(name);
+        fs::write(&path, text)
+            .err_context(|| format!("writing Ghidra script: {}", path.display()))?;
+    }
 
     // A throwaway project directory is only needed to `-import` a binary; bind it
     // here so it outlives the command invocation below. Use a dot-free temp-dir
@@ -239,8 +245,8 @@ pub fn run_ghidra_export_source(
         "ghidra.app.util.headless.AnalyzeHeadless",
     ]);
 
-    // Project addressing plus import-vs-process differs per source; the post-script
-    // invocation that follows is identical for all of them.
+    // Project addressing, import-vs-process and `PrepareExport.java` differ per source; the
+    // export post-script that follows is identical for all of them.
     match source {
         GhidraSource::Binary(artifact) => {
             let project_dir = temp_project_dir.as_ref().unwrap();
@@ -249,7 +255,10 @@ pub fn run_ghidra_export_source(
                 .arg("headless")
                 .arg("-import")
                 .arg(artifact)
-                .arg("-deleteProject");
+                .arg("-deleteProject")
+                .arg("-postScript")
+                .arg("PrepareExport.java")
+                .arg(jni_signatures_arg(artifact, &script_path)?);
         }
         GhidraSource::Project {
             location,
@@ -316,7 +325,7 @@ pub fn run_ghidra_export_source(
 
     if let Some(error) = log_export_error(&log_path).or_else(|| log_script_error(&log_path)) {
         return Err(Error::PcodeConversion(format!(
-            "Ghidra's ExportPcode.java failed: {error}\nGhidra output is in {}",
+            "a ctadl Ghidra script failed: {error}\nGhidra output is in {}",
             log_path.display()
         )));
     }
@@ -433,6 +442,29 @@ const SCRIPT_ERROR_SOURCE: &str = "(HeadlessAnalyzer)";
 
 /// The export script, which ctadl writes out for Ghidra to run.
 const EXPORT_SCRIPT: &str = include_str!("../../../readers/pcode-reader/ExportPcode.java");
+
+/// The script that fixes the prototypes of a binary ctadl imported before the export script
+/// decompiles it; its header says how.
+const PREPARE_SCRIPT: &str = include_str!("../../../readers/pcode-reader/PrepareExport.java");
+
+/// `PrepareExport.java`'s argument for the binary `artifact`: a file in `dir` holding the JNI
+/// prototypes its `RegisterNatives` tables imply ([`crate::jni_registry::ghidra_signatures`]),
+/// or `-` when it has none, including when it cannot be read: the import reports that itself.
+fn jni_signatures_arg(artifact: &Path, dir: &Path) -> Result<std::ffi::OsString, Error> {
+    let Some(lines) = fs::read(artifact)
+        .ok()
+        .and_then(|data| crate::jni_registry::ghidra_signatures(&data))
+    else {
+        return Ok("-".into());
+    };
+    log::info!(
+        "jni registry: giving Ghidra the JNI prototypes of {} RegisterNatives function(s)",
+        lines.lines().count()
+    );
+    let path = dir.join("jni-signatures.tsv");
+    fs::write(&path, lines).err_context(|| format!("writing {}", path.display()))?;
+    Ok(path.into_os_string())
+}
 
 /// Begins the message of an error that ends `ExportPcode.java`'s export: its `EXPORT_ERROR`.
 /// analyzeHeadless only logs what a script throws and exits 0, so the log is where it is found.

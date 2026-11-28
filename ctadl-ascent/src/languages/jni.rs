@@ -14,7 +14,7 @@ and drop every real argument -- silently, with no flow and no diagnostic.
 The bridge closes that gap wherever a Java artifact is co-indexed with native code, without any
 user input. A method it fails to link produces no flow *and no error*, so [`LinkStats`] and the
 `info` line it prints are the only signal the pass fired at all; the per-method pairings are logged
-at `debug`. The README covers running it and reading those counts.
+at `debug`. `docs/jni.md` covers running it and reading those counts.
 
 # What the bridge emits
 
@@ -150,6 +150,13 @@ carry the flow across the bridge. [`LinkStats::from_summary`] counts these links
 `--no-jni-bridge` skips all of this, and `--no-jni-registry` skips the summary projects' tables
 as it does the current project's.
 
+# The environment
+
+Every JNI entry point in the index -- a function exporting a `Java_…` symbol or named by a
+recovered `RegisterNatives` table, linked or not -- gets the `JNIEnv` accessor models on its first
+parameter, so its `(*env)->…` calls resolve to them. [`jnienv`] says how, and what each model
+approximates. [`LinkStats::env_labelled`] counts them.
+
 # Reading the results
 
 A bridged project is the ordinary multi-import case, and its SARIF locates every result in the
@@ -171,7 +178,10 @@ The pass warns, at `warn` level, on what it cannot resolve silently:
   parameter count Ghidra recovered is not what the Dex descriptor implies under any layout: none
   recovered, too few, or too many (see [`ProtoCheck`]). One warning per method, each counted in
   [`LinkStats::prototype_mismatch`]; the link is emitted either way. Build the library with `-g`
-  (or otherwise give Ghidra the types) and re-import.
+  (or otherwise give Ghidra the types) and re-import. A function a `RegisterNatives` table binds
+  has its prototype from the descriptor already: the import applies it in Ghidra before the
+  export (`PrepareExport.java`, `ctadl_pcode::jni_registry::ghidra_signatures`), so only a
+  `Java_…` export, whose short symbol does not say its descriptor, can mismatch.
 - **A registration that disagrees with a symbol.** Both bindings exist and name different
   functions; the registration wins, as it does at run time.
 
@@ -180,18 +190,17 @@ legitimately has one per `native` declaration. So do unattributed table entries.
 
 # Limitations
 
-- **A `RegisterNatives` entry whose class cannot be recovered is not linked.** Where the Java half
-  is present, run attribution recovers 97-100% of entries, but an entry whose class ships outside
-  the imported Dex -- or one in a run that stays ambiguous -- is counted unattributed and left
-  alone. Following `FindClass` through the decompiled `JNI_OnLoad` would recover the rest, and
-  would need the `JNIEnv` vtable offsets.
+- **A `RegisterNatives` entry whose class cannot be recovered is not linked**, though its
+  function still gets the `JNIEnv` models. Where the Java half is present, run attribution
+  recovers 97-100% of entries, but an entry whose class ships outside the imported Dex -- or one
+  in a run that stays ambiguous -- is counted unattributed and left alone. Following `FindClass`
+  through the decompiled `JNI_OnLoad` would recover the rest; [`jnienv`] has the slot offsets it
+  would need.
 - **Only ELF libraries are scanned for tables**, and only a library actually shipped as a loadable
   `.so`. A packed or compressed payload has no data section to scan until something unpacks it.
-- **`JNIEnv` accessor calls are not modelled.** Real native code reaches its arguments through the
-  environment vtable -- `(*env)->GetStringUTFChars(env, s, 0)` -- an indirect call whose target
-  CTADL cannot currently resolve, so taint stops there. The bridge delivers the argument to the
-  native function correctly; propagating *through* the accessors additionally needs a default model
-  for the `JNINativeInterface` functions and a way to resolve the vtable.
+- **`JNIEnv` accessors are modelled only in part.** The `Call<T>Method` family, the static field
+  accessors and an `env` not handed over by the JVM's call into an entry point are not modelled;
+  [`jnienv`] lists what each model approximates.
 - **Index time only.** Like `propagation` models, the bridge creates facts the index fixpoint
   consumes, so `ctadl query --models` cannot introduce one after the fact. Re-run `ctadl index` if
   you add the native artifact later.
@@ -201,6 +210,11 @@ legitimately has one per `native` declaration. So do unattributed table entries.
 - **An index written before this feature cannot be queried**, since the per-import span provenance
   above is an index format change. `ctadl query` on an older index says so and asks for a
   re-`index`.
+- **Of the limitations below, the mis-slotted floating-point parameters, the `armeabi-v7a`
+  register pairs and a stripped x86 export's missing parameters and return value affect `Java_…`
+  exports only**, for the reason only an export can have a prototype mismatch (above): the
+  prototype the import gives a registered function places each parameter by the calling
+  convention.
 - **Floating-point parameters may be mis-slotted.** On `arm64-v8a`, `x86_64` and hard-float
   targets, `float` and `double` arrive in FP registers. Without a recovered prototype, Ghidra may
   list them after the integer parameters rather than in declaration order, and `Typed` then maps
@@ -247,6 +261,8 @@ use ctadl_ir::cir::call::{Dispatch, VirtualMethodTable};
 /// The `RegisterNatives` table scan and its run attribution. [`ctadl_pcode`]'s crate docs say
 /// why the scan lives there.
 pub use ctadl_pcode::jni_registry as registry;
+
+pub mod jnienv;
 
 use crate::codegen::RETURN_INDEX;
 use crate::error::Error;
@@ -769,6 +785,9 @@ pub struct LinkStats {
     /// Of those linked, ones whose recovered native prototype disagrees with what the Dex
     /// descriptor implies. A subset of `linked`: the link is emitted anyway.
     pub prototype_mismatch: usize,
+    /// JNI entry points in this index whose `JNIEnv *` formal was given the accessor models
+    /// ([`jnienv`]), linked or not. Not a subset of anything above: it counts native functions.
+    pub env_labelled: usize,
 }
 
 impl std::fmt::Display for LinkStats {
@@ -776,14 +795,16 @@ impl std::fmt::Display for LinkStats {
         write!(
             f,
             "{} native method(s): {} linked ({} registered, {} from summary, {} prototype \
-             mismatch), {} unresolved, {} ambiguous",
+             mismatch), {} unresolved, {} ambiguous; {} native entry point(s) given the JNIEnv \
+             models",
             self.natives,
             self.linked,
             self.registered,
             self.from_summary,
             self.prototype_mismatch,
             self.unresolved,
-            self.ambiguous
+            self.ambiguous,
+            self.env_labelled
         )
     }
 }
@@ -828,7 +849,10 @@ pub fn link(
     source_info: &mut IndexSourceInfo,
 ) -> LinkOutcome {
     let mut outcome = LinkOutcome::default();
+    // Before the early return: entry points get the models with no Java half here too.
+    outcome.stats.env_labelled = label_entry_points(obs, facts, source_info);
     if obs.natives.is_empty() {
+        log::info!("jni bridge: {}", outcome.stats);
         return outcome;
     }
     let stats = &mut outcome.stats;
@@ -965,6 +989,55 @@ pub fn link(
 
     log::info!("jni bridge: {}", stats);
     outcome
+}
+
+/// Gives every JNI entry point in this index the `JNIEnv` accessor models ([`jnienv`]) and returns
+/// how many it labelled. An entry point is a native function the JVM can call with a `JNIEnv *`:
+/// one exporting a `Java_…` symbol, or one a recovered `RegisterNatives` table names. Neither
+/// needs a Java method linked to it: in a `--summary` project there is no Java half, and an
+/// unattributed table entry is still called by the JVM.
+fn label_entry_points(
+    obs: &JniObserver,
+    facts: &mut IndexFacts,
+    source_info: &mut IndexSourceInfo,
+) -> usize {
+    let exported = obs
+        .symbols
+        .iter()
+        .filter(|(symbol, _)| symbol.starts_with("Java_"))
+        .flat_map(|(_, targets)| targets);
+    let registered = obs
+        .registries
+        .iter()
+        .flat_map(|(_, registry)| &registry.entries)
+        .filter_map(|entry| entry.function.as_deref())
+        .flat_map(|function| {
+            obs.symbols
+                .values()
+                .flatten()
+                .filter(move |target| target.function == function)
+        });
+    // Only a function whose code is in this index has calls through `env` to resolve.
+    let mut entries: BTreeMap<FunctionId, NativeAbi> = BTreeMap::new();
+    for target in exported.chain(registered) {
+        if target.origin != Origin::Current {
+            continue;
+        }
+        if let Some(id) = source_info
+            .sites
+            .get_function_id(facts::Function(target.function.as_str().into()))
+        {
+            entries.insert(id, target.abi);
+        }
+    }
+    if entries.is_empty() {
+        return 0;
+    }
+    let models = jnienv::ModelFunctions::emit(facts, source_info);
+    for (&id, &abi) in &entries {
+        models.label_env(id, abi, facts, source_info);
+    }
+    entries.len()
 }
 
 /// Warns about a prototype that does not fit its Dex descriptor, and says whether it did. The
