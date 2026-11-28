@@ -10,12 +10,6 @@ requirement, design, correction or phase number from the spec or this plan.
 
 ## Corrections to the spec
 
-- P2. **`CTADL0100`'s matched counts are endpoint counts.** R3 says match counts still count
-  each rule's matches. The model check's counts do (`ctadl-ascent/src/cli/model_check.rs:123`),
-  but `ctadl query` sets `sources_matched`/`sinks_matched` to the number of endpoints after
-  fan-out (`ctadl-ascent/src/cli/mod.rs:1113-1122`), which the merge lowers where a port had
-  several kinds. This plan assumes: they count merged endpoints, so `sourcesMatched` equals
-  the number of `C0003` results, and R3's second sentence is narrowed to the model check.
 - P3. **Concatenating an older `taintVertices` repeats vertices.** The formatter writes the
   same set under every label key
   (`ctadl-ascent/src/query_engine/formatter.rs:2559-2560`), so concatenating a k-key object
@@ -374,7 +368,7 @@ Depends on: 4.
 identity, and a run's endpoints are merged. The default `"taint"` still exists, so every
 endpoint has at least one kind and no query selects differently. Output changes: one
 `C0003`/`C0004` result where a port had several kinds, and `sourcesMatched`/`sinksMatched`
-lower by the same amount (P2). Paths do not change (R10).
+lower by the same amount (R3). Paths do not change (R10).
 
 **Files.**
 - `ctadl-index/src/facts/query_endpoint.rs:12-44` — `labels: Vec<Label>`, sorted by
@@ -392,7 +386,7 @@ lower by the same amount (P2). Paths do not change (R10).
   in content order, pairwise unequal. `build_query_endpoints` (`ctadl-ascent/src/query_engine/endpoints.rs:119-296`) builds as now with
   `labels: vec![lbl]`.
 - `ctadl-ascent/src/cli/mod.rs:1083-1092` — `merge_endpoints` over the whole list, Flowy and
-  model endpoints together, before the counts at `ctadl-ascent/src/cli/mod.rs:1113-1122` (P2). `ctadl-ascent/src/cli/mod.rs:1130-1134` passes
+  model endpoints together, before the counts at `ctadl-ascent/src/cli/mod.rs:1113-1122`, which count merged endpoints (R3). `ctadl-ascent/src/cli/mod.rs:1130-1134` passes
   `&ep.labels`.
 - `ctadl-ascent/src/codegen/flowy.rs:348-359`, `ctadl-ascent/src/codegen/flowy.rs:479-486` — `check_with_config` and
   `engine_observable` merge their lists. `paths_on` (`ctadl-ascent/src/codegen/flowy.rs:147`) tests
