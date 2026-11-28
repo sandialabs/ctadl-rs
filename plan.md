@@ -8,12 +8,6 @@ builds, passes the gate named in it, and is one commit.
 Code and user-facing text (`--help`, error messages, the model template, docs) never cite a
 requirement, design or phase number from the spec or this plan.
 
-## Judgment calls
-
-- J3. **Message texts.** R14 fixes the messages but the spec does not give them. Phase 4
-  assumes `Taint flow` for `C0001`, and `Source of tainted data: {vertex} in {owner}` and
-  `Sink of tainted data: {vertex} in {owner}` for `C0003`/`C0004`.
-
 ## Order
 
 | Wave | Phases | Why |
@@ -276,8 +270,9 @@ today compares differently.
 
 Depends on: 3.
 
-**What.** The formatter writes `taintVertices` as an array and messages that name no kind
-(J3). Endpoints still have exactly one kind, so label arrays are unchanged. The suites' label
+**What.** The formatter writes `taintVertices` as an array and messages that name no kind.
+Decided: the `C0001` message is `Taint flow`; the `C0003` and `C0004` messages are
+`Source of tainted data: {vertex} in {owner}` and `Sink of tainted data: {vertex} in {owner}`. Endpoints still have exactly one kind, so label arrays are unchanged. The suites' label
 checks accept an empty array, and gain the checks R13 and R15 state. Output changes: the three
 messages and the shape of `taintVertices`.
 
@@ -651,7 +646,7 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
 
 - No requirement, design or phase number appears in code, help or docs:
 
-      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4]|J[0-9])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
+      ! grep -rnE '\b(R[0-9]{1,2}|D[1-4])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
 
 ## Deferred
 
