@@ -74,7 +74,7 @@ pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& opt_atoms_permuted(x.labels, y.labels)
     &&& opt_atoms_permuted(x.sink_labels, y.sink_labels)
     &&& x.vertex == y.vertex
-    &&& opt_keyeds_permuted(x.vertices, y.vertices)
+    &&& opt_atoms_permuted(x.vertices, y.vertices)
     &&& opt_atoms_permuted(x.source_fns, y.source_fns)
     &&& opt_atoms_permuted(x.sink_fns, y.sink_fns)
     &&& opt_keyeds_permuted(x.tainted_formals, y.tainted_formals)
@@ -691,7 +691,7 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
     lemma_opt_atoms_permuted(oa, x.sink_labels, y.sink_labels);
     lemma_opt_atoms_permuted(oa, x.source_fns, y.source_fns);
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
-    lemma_keyeds_permuted(oa, x.vertices, y.vertices);
+    lemma_opt_atoms_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
 }
 
@@ -1309,19 +1309,19 @@ proof fn lemma_count_views<A>(
 /// nothing else, so it reports nothing exactly when the two sets are equal.
 pub proof fn theorem_label_pairs_diff<'a, A>(
     oa: spec_fn(A, A) -> Ordering,
-    a: &'a [(A, A)],
-    b: &'a [(A, A)],
+    a: &'a [(Option<A>, Option<A>)],
+    b: &'a [(Option<A>, Option<A>)],
 )
     requires
         total_order(oa),
         equal_means_eq(oa),
-        strictly_sorted(ord_pair(oa, oa), a@),
-        strictly_sorted(ord_pair(oa, oa), b@),
+        strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), a@),
+        strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), b@),
         a@.len() <= usize::MAX,
         b@.len() <= usize::MAX,
     ensures
         ({
-            let d = diff_from(ord_pair(oa, oa), a, b, 0, 0);
+            let d = diff_from(ord_pair(ord_opt(oa), ord_opt(oa)), a, b, 0, 0);
             &&& forall|k: int| 0 <= k < d.len() ==> {
                 ||| {
                     &&& (#[trigger] d[k]).count_a == 1
@@ -1336,7 +1336,7 @@ pub proof fn theorem_label_pairs_diff<'a, A>(
                     &&& b@.contains(*d[k].row)
                 }
             }
-            &&& forall|p: (A, A)|
+            &&& forall|p: (Option<A>, Option<A>)|
                 #![trigger a@.contains(p)]
                 #![trigger b@.contains(p)]
                 a@.contains(p) != b@.contains(p) ==> exists|k: int|
@@ -1346,14 +1346,15 @@ pub proof fn theorem_label_pairs_diff<'a, A>(
             &&& d.len() == 0 <==> a@.to_set() == b@.to_set()
         }),
 {
-    let o = ord_pair(oa, oa);
-    lemma_strict_pair(oa, oa);
+    let o = ord_pair(ord_opt(oa), ord_opt(oa));
+    lemma_strict_opt(oa);
+    lemma_strict_pair(ord_opt(oa), ord_opt(oa));
     lemma_strictly_sorted_sorted(o, a@);
     lemma_strictly_sorted_sorted(o, b@);
     theorem_reports_exactly_count_differences(o, a, b);
     theorem_no_value_twice(o, a, b);
     let d = diff_from(o, a, b, 0, 0);
-    assert forall|p: (A, A)|
+    assert forall|p: (Option<A>, Option<A>)|
         #![trigger count_all(o, a@, p)]
         #![trigger count_all(o, b@, p)]
         count_all(o, a@, p) == (if a@.contains(p) {
@@ -1385,7 +1386,7 @@ pub proof fn theorem_label_pairs_diff<'a, A>(
         assert(d[k].count_a == count_all(o, a@, *d[k].row));
         assert(d[k].count_b == count_all(o, b@, *d[k].row));
     }
-    assert forall|p: (A, A)| #[trigger] a@.contains(p) != b@.contains(p) implies exists|k: int|
+    assert forall|p: (Option<A>, Option<A>)| #[trigger] a@.contains(p) != b@.contains(p) implies exists|k: int|
         0 <= k < d.len() && *(#[trigger] d[k]).row == p by {
         assert(count_all(o, a@, p) != count_all(o, b@, p));
         let k = choose|k: int| 0 <= k < d.len() && eqv(o, *(#[trigger] d[k]).row, p);
@@ -1396,7 +1397,7 @@ pub proof fn theorem_label_pairs_diff<'a, A>(
         assert(lt(o, *d[k1].row, *d[k2].row));
     }
     if d.len() == 0 {
-        assert forall|p: (A, A)| a@.to_set().contains(p) == b@.to_set().contains(p) by {
+        assert forall|p: (Option<A>, Option<A>)| a@.to_set().contains(p) == b@.to_set().contains(p) by {
             if a@.contains(p) != b@.contains(p) {
                 let k = choose|k: int| 0 <= k < d.len() && *(#[trigger] d[k]).row == p;
             }

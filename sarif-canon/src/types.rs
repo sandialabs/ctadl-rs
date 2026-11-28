@@ -55,8 +55,8 @@ pub struct Physical<A> {
     pub address: Option<Address<A>>,
 }
 
-/// One entry of a property that maps a key to a set of atoms: a taint label to its vertices
-/// (`taintVertices`), or a formal to its labels (`taintedFormals`).
+/// One entry of a property that maps a key to a set of atoms: a formal to its labels
+/// (`taintedFormals`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyed<A> {
     pub key: A,
@@ -74,9 +74,8 @@ pub struct Props<A> {
     pub sink_labels: Option<Vec<A>>,
     /// `taintVertex`, with the instruction id of a `call-arg` vertex already replaced.
     pub vertex: Option<A>,
-    /// `taintVertices`, a bag of entries, each a label and a bag of vertices, the vertices
-    /// rewritten as `vertex` is.
-    pub vertices: Option<Vec<Keyed<A>>>,
+    /// `taintVertices`, a bag of vertices, each rewritten as `vertex` is.
+    pub vertices: Option<Vec<A>>,
     /// `sourceFunctions`, a bag.
     pub source_fns: Option<Vec<A>>,
     /// `sinkFunctions`, a bag.
@@ -229,9 +228,6 @@ pub enum Error {
     NotIncreasing,
     /// A thread flow with no steps, which SARIF does not allow.
     EmptyFlow,
-    /// A path result with no `taintLabels` or no `sinkLabels`, which does not say which label
-    /// pairs it witnesses.
-    NoLabels,
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +247,7 @@ pub struct PropsV<A> {
     pub labels: Option<Seq<A>>,
     pub sink_labels: Option<Seq<A>>,
     pub vertex: Option<A>,
-    pub vertices: Option<Seq<KeyedV<A>>>,
+    pub vertices: Option<Seq<A>>,
     pub source_fns: Option<Seq<A>>,
     pub sink_fns: Option<Seq<A>>,
     pub tainted_formals: Option<Seq<KeyedV<A>>>,
@@ -351,7 +347,7 @@ impl<A> Props<A> {
             labels: opt_seq(self.labels),
             sink_labels: opt_seq(self.sink_labels),
             vertex: self.vertex,
-            vertices: opt_keyed(self.vertices),
+            vertices: opt_seq(self.vertices),
             source_fns: opt_seq(self.source_fns),
             sink_fns: opt_seq(self.sink_fns),
             tainted_formals: opt_keyed(self.tainted_formals),

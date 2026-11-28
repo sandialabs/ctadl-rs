@@ -13,8 +13,8 @@
 //! are taken out of the parsed runs before the rest is made canonical. Each gives up its
 //! `taintLabels` and `sinkLabels` and is dropped, and only the distinct pairs of lists are
 //! kept. From those `sarif_canon` forms the label pairs the file witnesses, sorted and without
-//! repeats, or refuses the file if a path result lacks either list. The two files' pairs are
-//! compared as sets under that order. The rest of each file is compared as in the full
+//! repeats; an absent or empty list is "no label", which pairs like a label. The two files'
+//! pairs are compared as sets under that order. The rest of each file is compared as in the full
 //! comparison.
 
 mod atoms;
@@ -35,9 +35,8 @@ pub use parse::{Error as ParseError, Owner as PropertyOwner, Parsed, read_runs};
 pub use report::{LabelPairs, Report};
 pub use sarif_canon::types::Error as CanonError;
 
-/// Why two SARIF files could not be compared: one of them could not be read, has a result with
-/// no canonical form, or, when label pairs are compared, has a path result that does not say
-/// which label pairs it witnesses.
+/// Why two SARIF files could not be compared: one of them could not be read or has a result with
+/// no canonical form.
 #[derive(Debug)]
 pub struct Error {
     /// The file the error is about, as given.
@@ -51,9 +50,6 @@ pub enum ErrorKind {
     Parse(ParseError),
     /// A result cannot be made canonical.
     Canon(CanonError),
-    /// A path result lacks `property`, `taintLabels` or `sinkLabels`, so the file does not say
-    /// which label pairs it witnesses. `sinkLabels` is named when some path result lacks it.
-    NoLabels { property: &'static str },
 }
 
 impl fmt::Display for Error {
@@ -68,14 +64,6 @@ impl fmt::Display for Error {
                 f.write_str("a thread flow's `executionOrder` values do not increase")
             }
             ErrorKind::Canon(CanonError::EmptyFlow) => f.write_str("a thread flow has no steps"),
-            ErrorKind::NoLabels { property } => write!(
-                f,
-                "a {ENDPOINTS_RULE} result has no `{property}`, so the file does not say which \
-                 label pairs it witnesses"
-            ),
-            ErrorKind::Canon(CanonError::NoLabels) => {
-                f.write_str("a path result has no `taintLabels` or no `sinkLabels`")
-            }
         }
     }
 }

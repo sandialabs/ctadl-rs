@@ -24,9 +24,7 @@ use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_query_diff::{
-    ENDPOINTS_RULE, ErrorKind, LabelPairs, Mode, Options, Report, Samples, diff_query,
-};
+use ctadl_query_diff::{ENDPOINTS_RULE, LabelPairs, Mode, Options, Report, Samples, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -1514,19 +1512,25 @@ fn is_path_result(result: &Value) -> bool {
         )
 }
 
-/// A label pair, taint label first.
-type Pairs = BTreeSet<(String, String)>;
+/// A label pair, taint label first; `None` is no label.
+type Pairs = BTreeSet<(Option<String>, Option<String>)>;
 
 /// The label pairs `doc`'s path results witness: over every run, each path result's
-/// `taintLabels` × `sinkLabels`, read from the JSON as written.
+/// `taintLabels` × `sinkLabels`, read from the JSON as written, an absent or empty list being
+/// the one element `None`.
 fn wit(doc: &Value) -> Pairs {
-    let labels = |result: &Value, key: &str| -> Vec<String> {
-        result["properties"][key]
-            .as_array()
-            .unwrap_or_else(|| panic!("no {key}: {result}"))
-            .iter()
-            .map(|l| l.as_str().unwrap().to_string())
-            .collect()
+    let labels = |result: &Value, key: &str| -> Vec<Option<String>> {
+        let given: Vec<Option<String>> = result["properties"]
+            .get(key)
+            .map(|v| {
+                v.as_array()
+                    .unwrap_or_else(|| panic!("{key} is not an array: {result}"))
+                    .iter()
+                    .map(|l| Some(l.as_str().unwrap().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if given.is_empty() { vec![None] } else { given }
     };
     let mut pairs = Pairs::new();
     for run in doc["runs"].as_array().unwrap() {
@@ -1572,7 +1576,9 @@ fn diff_pairs(a: &Path, b: &Path) -> Report {
 }
 
 /// `pairs` as the label-pair comparison prints them, in order.
-fn pair_rows<'p>(pairs: impl IntoIterator<Item = &'p (String, String)>) -> Vec<String> {
+fn pair_rows<'p>(
+    pairs: impl IntoIterator<Item = &'p (Option<String>, Option<String>)>,
+) -> Vec<String> {
     pairs
         .into_iter()
         .map(|(taint, sink)| {
@@ -1870,12 +1876,12 @@ fn label_pairs_rest_as_full() {
     }
 }
 
-/// A file whose path results have no `sinkLabels` is refused, as A and as B, with an error
-/// that names it and `sinkLabels`.
+/// A file whose path results have no `sinkLabels` is no error, as A or as B: each of its path
+/// results pairs its source labels with no label.
 #[test]
-fn label_pairs_refuses_missing_sink_labels() {
+fn label_pairs_missing_sink_labels_is_none() {
     let base = base();
-    base_wit(&base);
+    let pairs = base_wit(&base);
     let doc = without_sink_labels(&base.doc);
     let (_tmp, b) = write(&doc);
     assert_changed(
@@ -1883,25 +1889,17 @@ fn label_pairs_refuses_missing_sink_labels() {
         &doc,
         &format!("{}: sinkLabels removed", base.name),
     );
-    for (side, x, y) in [("A", &b, &base.path), ("B", &base.path, &b)] {
+    let after = wit(&doc);
+    assert!(
+        !after.is_empty() && after.iter().all(|(_, sink)| sink.is_none()),
+        "{}: {after:?}",
+        base.name
+    );
+    for (side, x, y, wit_x, wit_y) in [
+        ("A", &b, &base.path, &after, &pairs),
+        ("B", &base.path, &b, &pairs, &after),
+    ] {
         let what = format!("{}: sinkLabels removed, as {side}", base.name);
-        let e = try_diff_pairs(x, y)
-            .err()
-            .unwrap_or_else(|| panic!("{what}: not refused"));
-        assert_eq!(e.file, b, "{what}: {e}");
-        assert!(
-            matches!(
-                e.kind,
-                ErrorKind::NoLabels {
-                    property: "sinkLabels"
-                }
-            ),
-            "{what}: {e}"
-        );
-        let message = e.to_string();
-        assert!(
-            message.contains(&b.display().to_string()) && message.contains("`sinkLabels`"),
-            "{what}: {message}"
-        );
+        assert_pairs_reported(&diff_pairs(x, y), wit_x, wit_y, &what);
     }
 }

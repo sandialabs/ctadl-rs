@@ -1015,7 +1015,17 @@ fn diff_pairs(a: &Path, b: &Path) -> Report {
 
 /// A label pair as the report prints it.
 fn pair(taint: &str, sink: &str) -> String {
-    format!(r#"{{"taintLabel":"{taint}","sinkLabel":"{sink}"}}"#)
+    opt_pair(Some(taint), Some(sink))
+}
+
+/// A label pair as the report prints it, a side with no label as `null`.
+fn opt_pair(taint: Option<&str>, sink: Option<&str>) -> String {
+    let side = |l: Option<&str>| l.map_or("null".to_string(), |l| format!(r#""{l}""#));
+    format!(
+        r#"{{"taintLabel":{},"sinkLabel":{}}}"#,
+        side(taint),
+        side(sink)
+    )
 }
 
 fn label_pairs(r: &Report) -> &crate::LabelPairs {
@@ -1117,10 +1127,33 @@ fn label_pairs_empty_is_no_error() {
             source(3),
         ]),
     );
+    // An empty list is no label, as an absent one is.
+    let mut no_taint = flow_labelled(&[3, 5, 7], &[], &["x"]);
+    no_taint["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("taintLabels");
+    let mut no_sink = flow_labelled(&[3, 5, 7], &["a"], &[]);
+    no_sink["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sinkLabels");
+    let absent = f.write("absent.sarif", &doc(vec![no_sink, source(3), no_taint]));
+    let r = diff_pairs(&a, &absent);
+    assert!(r.identical(), "{}", r.to_text());
+    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (2, 2));
+    // A run with a path differs from one with none.
     let b = f.write("b.sarif", &doc(vec![source(3)]));
     let r = diff_pairs(&a, &b);
-    assert!(r.identical(), "{}", r.to_text());
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (0, 0));
+    assert!(!r.identical());
+    assert_eq!(
+        only_in(&r),
+        (
+            vec![opt_pair(None, Some("x")), opt_pair(Some("a"), None)],
+            vec![]
+        )
+    );
+    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (2, 0));
 
     // No string `C0001.tainted-path` or `fail` anywhere in either file.
     let c = f.write("c.sarif", &doc(vec![source(3)]));
@@ -1136,7 +1169,7 @@ fn label_pairs_empty_is_no_error() {
 }
 
 #[test]
-fn label_pairs_refused() {
+fn label_pairs_absent_is_none() {
     let f = Files::new();
     let good = f.write(
         "good.sarif",
@@ -1153,42 +1186,31 @@ fn label_pairs_refused() {
         "no_taint.sarif",
         &doc(vec![lacking_taint.clone(), source(3)]),
     );
-    // Whichever comes first, `sinkLabels` is named.
-    let both = f.write(
-        "both.sarif",
-        &doc(vec![lacking_taint.clone(), flow(&[4, 5])]),
-    );
-    let both_rev = f.write("both_rev.sarif", &doc(vec![flow(&[4, 5]), lacking_taint]));
-    let opts = label_pairs_opts();
-    for (bad, property) in [
-        (&no_sink, "sinkLabels"),
-        (&no_taint, "taintLabels"),
-        (&both, "sinkLabels"),
-        (&both_rev, "sinkLabels"),
+    let mut lacking_both = flow(&[3, 5, 7]);
+    lacking_both["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("taintLabels");
+    let both = f.write("both.sarif", &doc(vec![lacking_both, source(3)]));
+    let mixed = f.write("mixed.sarif", &doc(vec![flow(&[4, 5]), lacking_taint]));
+    for (bad, want) in [
+        (&no_sink, vec![opt_pair(Some("L"), None)]),
+        (&no_taint, vec![opt_pair(None, Some("x"))]),
+        (&both, vec![opt_pair(None, None)]),
+        (
+            &mixed,
+            vec![opt_pair(None, Some("x")), opt_pair(Some("L"), None)],
+        ),
     ] {
-        let check = |x: &Path, y: &Path, file: &Path, property: &str| {
-            let e = diff_query(x, y, &opts).unwrap_err();
-            assert_eq!(e.file, file);
-            assert!(
-                matches!(e.kind, ErrorKind::NoLabels { property: p } if p == property),
-                "{e:?}"
-            );
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "{}: a C0001.tainted-path result has no `{property}`, so the file does not \
-                     say which label pairs it witnesses",
-                    file.display()
-                )
-            );
-        };
-        check(&good, bad, bad, property);
-        check(bad, &good, bad, property);
-        check(bad, bad, bad, property);
-        // A refused A is reported whatever B holds.
-        check(bad, &no_taint, bad, property);
-        // Other modes do not read the labels.
-        assert!(diff(bad, bad).identical());
+        let name = bad.display();
+        let r = diff_pairs(bad, &good);
+        assert_eq!(only_in(&r), (want.clone(), vec![pair("a", "x")]), "{name}");
+        let r = diff_pairs(&good, bad);
+        assert_eq!(only_in(&r), (vec![pair("a", "x")], want.clone()), "{name}");
+        let r = diff_pairs(bad, bad);
+        assert!(r.identical(), "{name}: {}", r.to_text());
+        assert_eq!(label_pairs(&r).pairs_a, want.len(), "{name}");
+        assert!(diff(bad, bad).identical(), "{name}");
     }
 
     // An `open` or `notApplicable` path-rule result has no properties, nor need a result of
@@ -1326,34 +1348,6 @@ fn label_pairs_errors() {
             );
         }
     }
-
-    // Both files parse first; then A is refused before its rest is made canonical, and A is
-    // done before B.
-    let refused_and_canon = edited("refused_and_canon.sarif", &|d| {
-        d["runs"][0]["results"][0]["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("sinkLabels");
-        d["runs"][0]["results"][1]["locations"][0]["logicalLocations"][0]["index"] = json!(1);
-    });
-    let canon_only = edited("canon_only.sarif", &|d| {
-        d["runs"][0]["results"][1]["locations"][0]["logicalLocations"][0]["index"] = json!(1);
-    });
-    let refused_only = f.write("refused_only.sarif", &doc(vec![flow(&[3, 5, 7])]));
-    for (x, y, file, refusal) in [
-        (&refused_and_canon, &not_json, &not_json, false),
-        (&refused_and_canon, &good, &refused_and_canon, true),
-        (&canon_only, &refused_only, &canon_only, false),
-        (&refused_only, &canon_only, &refused_only, true),
-    ] {
-        let e = diff_query(x, y, &label_pairs_opts()).unwrap_err();
-        assert_eq!(&e.file, file);
-        assert_eq!(
-            matches!(e.kind, ErrorKind::NoLabels { .. }),
-            refusal,
-            "{e:?}"
-        );
-    }
 }
 
 #[test]
@@ -1407,6 +1401,29 @@ fn label_pairs_text() {
         a.display(),
     );
     assert_eq!(r.to_text(), want);
+
+    // A side with no label prints as `null`.
+    let c = f.write(
+        "c.sarif",
+        &queried(
+            doc(vec![flow_labelled(&[3, 5, 7], &[], &["x"]), source(3)]),
+            query(),
+        ),
+    );
+    let r = diff_pairs(&a, &c);
+    let want = format!(
+        "DIFFERENT\nA: {}\nB: {}\nflag: --label-pairs-only\nresults: A 1, B 1\n\
+         label pairs: A 2, B 1\n\
+         only in A: 2 label pairs, 0 not shown\n  {{\"taintLabel\":\"a\",\"sinkLabel\":\"x\"}}\n  \
+         {{\"taintLabel\":\"b\",\"sinkLabel\":\"x\"}}\n\
+         only in B: 1 label pairs, 0 not shown\n  {{\"taintLabel\":null,\"sinkLabel\":\"x\"}}\n\
+         notifications: A 0, B 0\n\
+         invocations: A 0, B 0\n\
+         queries: A 1, B 1\n",
+        a.display(),
+        c.display(),
+    );
+    assert_eq!(r.to_text(), want);
 }
 
 #[test]
@@ -1423,7 +1440,11 @@ fn label_pairs_json() {
         "b.sarif",
         &doc(vec![flow_labelled(&[3, 6], &["a"], &["y", "x"]), source(3)]),
     );
-    for (x, y) in [(&a, &a), (&a, &b)] {
+    let c = f.write(
+        "c.sarif",
+        &doc(vec![flow_labelled(&[3, 6], &["a"], &[]), source(3)]),
+    );
+    for (x, y) in [(&a, &a), (&a, &b), (&a, &c)] {
         let r = diff_pairs(x, y);
         let l = label_pairs(&r);
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
@@ -1453,6 +1474,11 @@ fn label_pairs_json() {
     assert_eq!(
         j["label_pairs"]["only_in_a"]["rows"][0]["row"],
         json!(pair("b", "x"))
+    );
+    let j: Value = serde_json::from_str(&diff_pairs(&a, &c).to_json()).unwrap();
+    assert_eq!(
+        j["label_pairs"]["only_in_b"]["rows"][0]["row"],
+        json!(opt_pair(Some("a"), None))
     );
 }
 

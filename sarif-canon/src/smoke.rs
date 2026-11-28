@@ -1431,7 +1431,8 @@ proof fn smoke_renumbered_holds_props()
 }
 
 // ---------------------------------------------------------------------------
-// Sink labels: `sinkLabels` is a bag of atoms, compared as `taintLabels` is.
+// Sink labels and vertices: `sinkLabels` and `taintVertices` are bags of atoms, compared as
+// `taintLabels` is.
 
 /// `no_props()` with these `taintLabels` and `sinkLabels`.
 spec fn label_props(labels: Option<Seq<u32>>, sink_labels: Option<Seq<u32>>) -> PropsV<u32> {
@@ -1445,6 +1446,34 @@ proof fn smoke_sink_labels_permuted_holds()
         props_permuted(label_props(None, Some(seq![1u32, 2])), label_props(None, Some(seq![2u32, 1]))),
 {
     calc_bag_rel_swap(1u32, 2u32, same());
+}
+
+/// `no_props()` with these `taintVertices`.
+spec fn vertex_props(vertices: Option<Seq<u32>>) -> PropsV<u32> {
+    PropsV { vertices, ..no_props() }
+}
+
+/// Passes: props whose `taintVertices` are permutations of each other are permuted.
+proof fn smoke_vertices_permuted_holds()
+    ensures
+        props_permuted(vertex_props(Some(seq![1u32, 2])), vertex_props(Some(seq![2u32, 1]))),
+{
+    calc_bag_rel_swap(1u32, 2u32, same());
+}
+
+/// Fails: `taintVertices` is a bag, not a set. A repeated vertex is not the vertex once, in the
+/// canonical form or as a permutation, so the parser's dedup is what makes it a set.
+proof fn smoke_vertices_bag_not_set()
+    ensures
+        spec_canon_props(ou(), vertex_props(Some(seq![1u32, 1]))) != spec_canon_props(
+            ou(),
+            vertex_props(Some(seq![1u32])),
+        ),
+        !props_permuted(vertex_props(Some(seq![1u32, 1])), vertex_props(Some(seq![1u32]))),
+{
+    calc_bag_twice(ou(), 1u32);
+    calc_bag_one(ou(), 1u32);
+    assert(seq![1u32, 1].len() != seq![1u32].len());
 }
 
 /// Passes: the canonical form sorts `sinkLabels`.
@@ -1522,39 +1551,36 @@ proof fn smoke_sink_labels_apart()
 
 // ---------------------------------------------------------------------------
 // Label pairs. Atoms as above, 3 `open`, 11 another rule; labels 50 `a`, 51 `b`, 60 `x`,
-// 61 `y`.
+// 61 `y`. `None` is "no label".
 
-/// A row of rule `rule()` and kind `fail()`, a path row.
-spec fn lrow(labels: Option<Seq<u32>>, sink_labels: Option<Seq<u32>>) -> LabelRowV<u32> {
+/// A path row with these bags as its sides.
+spec fn prow(labels: Seq<Option<u32>>, sink_labels: Seq<Option<u32>>) -> LabelRowV<u32> {
     LabelRowV { rule: Some(rule()), kind: fail(), labels, sink_labels }
 }
 
-/// A path row with both lists present.
-spec fn prow(labels: Seq<u32>, sink_labels: Seq<u32>) -> LabelRowV<u32> {
-    lrow(Some(labels), Some(sink_labels))
+/// A path row whose sides are the lists `labels` and `sink_labels` as `spec_side` reads them,
+/// absent or present.
+spec fn lrow(labels: Option<Seq<u32>>, sink_labels: Option<Seq<u32>>) -> LabelRowV<u32> {
+    prow(spec_side(labels), spec_side(sink_labels))
 }
 
-spec fn wit(rows: Seq<LabelRowV<u32>>) -> ISet<(u32, u32)> {
+spec fn wit(rows: Seq<LabelRowV<u32>>) -> ISet<(Option<u32>, Option<u32>)> {
     spec_wit(rule(), fail(), rows)
 }
 
-spec fn lacks(rows: Seq<LabelRowV<u32>>) -> bool {
-    spec_lacks_labels(rule(), fail(), rows)
-}
-
-spec fn op() -> spec_fn((u32, u32), (u32, u32)) -> Ordering {
-    ord_pair(ou(), ou())
+spec fn op() -> spec_fn((Option<u32>, Option<u32>), (Option<u32>, Option<u32>)) -> Ordering {
+    ord_pair(ord_opt(ou()), ord_opt(ou()))
 }
 
 /// What one or two elements a sequence contains.
-proof fn calc_contains(x: u32, y: u32)
+proof fn calc_contains<T>(x: T, y: T)
     ensures
         ({
             let one = seq![x];
             let two = seq![x, y];
-            &&& forall|z: u32| #[trigger] one.contains(z) <==> z == x
-            &&& forall|z: u32| #[trigger] two.contains(z) <==> z == x || z == y
-            &&& forall|z: u32| !(#[trigger] Seq::<u32>::empty().contains(z))
+            &&& forall|z: T| #[trigger] one.contains(z) <==> z == x
+            &&& forall|z: T| #[trigger] two.contains(z) <==> z == x || z == y
+            &&& forall|z: T| !(#[trigger] Seq::<T>::empty().contains(z))
         }),
 {
     assert(seq![x][0] == x);
@@ -1563,139 +1589,199 @@ proof fn calc_contains(x: u32, y: u32)
 }
 
 /// Not vacuous: the requirements of `label_pairs`, `dedup_sorted` and `theorem_label_pairs_diff`
-/// hold of `u32`'s order and of three distinct pairs in order.
+/// hold of `u32`'s order and of four distinct pairs in order, two of them with no label on a
+/// side.
 proof fn smoke_label_pairs_requires()
     ensures
         strict(ou()),
         strict(op()),
-        sorted(op(), seq![(50u32, 60u32), (50u32, 61u32), (51u32, 60u32)]),
-        strictly_sorted(op(), seq![(50u32, 60u32), (50u32, 61u32), (51u32, 60u32)]),
+        sorted(
+            op(),
+            seq![
+                (None, Some(60u32)),
+                (Some(50u32), Some(60u32)),
+                (Some(50u32), Some(61u32)),
+                (Some(51u32), None),
+            ],
+        ),
+        strictly_sorted(
+            op(),
+            seq![
+                (None, Some(60u32)),
+                (Some(50u32), Some(60u32)),
+                (Some(50u32), Some(61u32)),
+                (Some(51u32), None),
+            ],
+        ),
 {
-    lemma_strict_pair(ou(), ou());
-    let s = seq![(50u32, 60u32), (50u32, 61u32), (51u32, 60u32)];
+    lemma_strict_opt(ou());
+    lemma_strict_pair(ord_opt(ou()), ord_opt(ou()));
+    let s = seq![
+        (None, Some(60u32)),
+        (Some(50u32), Some(60u32)),
+        (Some(50u32), Some(61u32)),
+        (Some(51u32), None),
+    ];
     assert(lt(op(), s[0], s[1]));
     assert(lt(op(), s[0], s[2]));
+    assert(lt(op(), s[0], s[3]));
     assert(lt(op(), s[1], s[2]));
+    assert(lt(op(), s[1], s[3]));
+    assert(lt(op(), s[2], s[3]));
 }
 
 /// Passes: one row `{a}×{x,y}` witnesses what the rows `{a}×{x}` and `{a}×{y}` do,
 /// `{(a,x), (a,y)}`.
 proof fn smoke_wit_split_row_same()
     ensures
-        wit(seq![prow(seq![50u32], seq![60u32, 61])]) == iset![(50u32, 60u32), (50u32, 61u32)],
-        wit(seq![prow(seq![50u32], seq![60u32]), prow(seq![50u32], seq![61u32])]) == iset![
-            (50u32, 60u32),
-            (50u32, 61u32),
+        wit(seq![prow(seq![Some(50u32)], seq![Some(60u32), Some(61)])]) == iset![
+            (Some(50u32), Some(60u32)),
+            (Some(50u32), Some(61u32)),
         ],
+        wit(
+            seq![prow(seq![Some(50u32)], seq![Some(60u32)]), prow(seq![Some(50u32)], seq![Some(61u32)])],
+        ) == iset![(Some(50u32), Some(60u32)), (Some(50u32), Some(61u32))],
 {
-    calc_contains(50, 51);
-    calc_contains(60, 61);
-    calc_contains(61, 60);
-    let one = seq![prow(seq![50u32], seq![60u32, 61])];
-    let two = seq![prow(seq![50u32], seq![60u32]), prow(seq![50u32], seq![61u32])];
+    calc_contains(Some(50u32), Some(51u32));
+    calc_contains(Some(60u32), Some(61u32));
+    calc_contains(Some(61u32), Some(60u32));
+    let one = seq![prow(seq![Some(50u32)], seq![Some(60u32), Some(61)])];
+    let two = seq![
+        prow(seq![Some(50u32)], seq![Some(60u32)]),
+        prow(seq![Some(50u32)], seq![Some(61u32)]),
+    ];
     assert(is_path_row(rule(), fail(), one[0]));
     assert(is_path_row(rule(), fail(), two[0]));
     assert(is_path_row(rule(), fail(), two[1]));
-    assert(wit(one) =~= iset![(50u32, 60u32), (50u32, 61u32)]);
-    assert(wit(two) =~= iset![(50u32, 60u32), (50u32, 61u32)]);
+    assert(wit(one) =~= iset![(Some(50u32), Some(60u32)), (Some(50u32), Some(61u32))]);
+    assert(wit(two) =~= iset![(Some(50u32), Some(60u32)), (Some(50u32), Some(61u32))]);
 }
 
 /// Passes: a row twice, or a label twice in a row, witnesses what it does once.
 proof fn smoke_wit_repeats_same()
     ensures
-        wit(seq![prow(seq![50u32], seq![60u32]), prow(seq![50u32], seq![60u32])]) == wit(
-            seq![prow(seq![50u32], seq![60u32])],
+        wit(
+            seq![prow(seq![Some(50u32)], seq![Some(60u32)]), prow(seq![Some(50u32)], seq![Some(60u32)])],
+        ) == wit(seq![prow(seq![Some(50u32)], seq![Some(60u32)])]),
+        wit(seq![prow(seq![Some(50u32), Some(50)], seq![Some(60u32)])]) == wit(
+            seq![prow(seq![Some(50u32)], seq![Some(60u32)])],
         ),
-        wit(seq![prow(seq![50u32, 50], seq![60u32])]) == wit(seq![prow(seq![50u32], seq![60u32])]),
 {
-    calc_contains(50, 50);
-    calc_contains(60, 60);
-    let r = prow(seq![50u32], seq![60u32]);
+    calc_contains(Some(50u32), Some(50u32));
+    calc_contains(Some(60u32), Some(60u32));
+    let r = prow(seq![Some(50u32)], seq![Some(60u32)]);
     let twice = seq![r, r];
     let once = seq![r];
-    let rep = seq![prow(seq![50u32, 50], seq![60u32])];
+    let rep = seq![prow(seq![Some(50u32), Some(50)], seq![Some(60u32)])];
     assert(is_path_row(rule(), fail(), twice[0]));
     assert(is_path_row(rule(), fail(), once[0]));
     assert(is_path_row(rule(), fail(), rep[0]));
-    assert(wit(twice) =~= iset![(50u32, 60u32)]);
-    assert(wit(once) =~= iset![(50u32, 60u32)]);
-    assert(wit(rep) =~= iset![(50u32, 60u32)]);
+    assert(wit(twice) =~= iset![(Some(50u32), Some(60u32))]);
+    assert(wit(once) =~= iset![(Some(50u32), Some(60u32))]);
+    assert(wit(rep) =~= iset![(Some(50u32), Some(60u32))]);
 }
 
-/// Passes: a row of another rule or of kind `open`, a row with an empty list, and no rows at all
-/// witness nothing.
+/// Passes: a row of another rule or of kind `open`, a row with an empty bag on a side, and no
+/// rows at all witness nothing. Fails: an empty bag does not witness "no label", so that an
+/// empty side pairs as `None` holds only through `spec_side`.
 proof fn smoke_wit_other_rows_add_nothing()
     ensures
-        wit(seq![LabelRowV { rule: Some(11u32), ..prow(seq![50u32], seq![60u32]) }])
-            == ISet::<(u32, u32)>::empty(),
-        wit(seq![LabelRowV { kind: 3u32, ..prow(seq![50u32], seq![60u32]) }])
-            == ISet::<(u32, u32)>::empty(),
-        wit(seq![prow(Seq::empty(), seq![60u32])]) == ISet::<(u32, u32)>::empty(),
-        wit(seq![prow(seq![50u32], Seq::empty())]) == ISet::<(u32, u32)>::empty(),
-        wit(Seq::empty()) == ISet::<(u32, u32)>::empty(),
+        wit(seq![LabelRowV { rule: Some(11u32), ..prow(seq![Some(50u32)], seq![Some(60u32)]) }])
+            == ISet::<(Option<u32>, Option<u32>)>::empty(),
+        wit(seq![LabelRowV { kind: 3u32, ..prow(seq![Some(50u32)], seq![Some(60u32)]) }])
+            == ISet::<(Option<u32>, Option<u32>)>::empty(),
+        wit(seq![prow(Seq::empty(), seq![Some(60u32)])]) == ISet::<
+            (Option<u32>, Option<u32>),
+        >::empty(),
+        wit(seq![prow(seq![Some(50u32)], Seq::empty())]) == ISet::<
+            (Option<u32>, Option<u32>),
+        >::empty(),
+        wit(Seq::empty()) == ISet::<(Option<u32>, Option<u32>)>::empty(),
+        !wit(seq![prow(Seq::empty(), seq![Some(60u32)])]).contains((None, Some(60u32))),
 {
-    calc_contains(50, 60);
-    let e = ISet::<(u32, u32)>::empty();
-    assert(wit(seq![LabelRowV { rule: Some(11u32), ..prow(seq![50u32], seq![60u32]) }]) =~= e);
-    assert(wit(seq![LabelRowV { kind: 3u32, ..prow(seq![50u32], seq![60u32]) }]) =~= e);
-    assert(wit(seq![prow(Seq::empty(), seq![60u32])]) =~= e);
-    assert(wit(seq![prow(seq![50u32], Seq::empty())]) =~= e);
+    calc_contains(Some(50u32), Some(60u32));
+    let e = ISet::<(Option<u32>, Option<u32>)>::empty();
+    assert(wit(seq![LabelRowV { rule: Some(11u32), ..prow(seq![Some(50u32)], seq![Some(60u32)]) }])
+        =~= e);
+    assert(wit(seq![LabelRowV { kind: 3u32, ..prow(seq![Some(50u32)], seq![Some(60u32)]) }])
+        =~= e);
+    assert(wit(seq![prow(Seq::empty(), seq![Some(60u32)])]) =~= e);
+    assert(wit(seq![prow(seq![Some(50u32)], Seq::empty())]) =~= e);
     assert(wit(Seq::empty()) =~= e);
 }
 
-/// Passes: a path row lacking either list lacks labels; a row of another rule or kind lacking
-/// both does not, nor does a path row with both lists empty.
-proof fn smoke_lacks_labels()
+/// Passes: an absent list and an empty one are both the one element "no label", a non-empty
+/// list is its labels; and a path result with no source label and sink label `x` witnesses
+/// exactly `(no label, x)`.
+proof fn smoke_side()
     ensures
-        lacks(seq![lrow(Some(seq![50u32]), None)]),
-        lacks(seq![lrow(None, Some(seq![60u32]))]),
-        !lacks(seq![LabelRowV { rule: Some(11u32), ..lrow(None, None) }]),
-        !lacks(seq![LabelRowV { kind: 3u32, ..lrow(None, None) }]),
-        !lacks(seq![prow(Seq::empty(), Seq::empty())]),
+        spec_side(None::<Seq<u32>>) == seq![None::<u32>],
+        spec_side(Some(Seq::<u32>::empty())) == seq![None::<u32>],
+        spec_side(Some(seq![50u32])) == seq![Some(50u32)],
+        wit(seq![lrow(None, Some(seq![60u32]))]) == iset![(None, Some(60u32))],
 {
-    assert(is_path_row(rule(), fail(), seq![lrow(Some(seq![50u32]), None)][0]));
-    assert(is_path_row(rule(), fail(), seq![lrow(None, Some(seq![60u32]))][0]));
+    assert(seq![50u32].map_values(|a: u32| Some(a)) =~= seq![Some(50u32)]);
+    assert(seq![60u32].map_values(|a: u32| Some(a)) =~= seq![Some(60u32)]);
+    calc_contains(None::<u32>, None);
+    calc_contains(Some(60u32), Some(60u32));
+    let rows = seq![lrow(None, Some(seq![60u32]))];
+    assert(rows[0] == prow(seq![None], seq![Some(60u32)]));
+    assert(is_path_row(rule(), fail(), rows[0]));
+    assert(wit(rows) =~= iset![(None, Some(60u32))]);
 }
 
 /// Fails: the pairs are not cut per result. One row `{a,b}×{x,y}` witnesses `(a,y)`, which the
 /// rows `{a}×{x}` and `{b}×{y}` do not.
 proof fn smoke_wit_not_per_result()
     ensures
-        wit(seq![prow(seq![50u32, 51], seq![60u32, 61])]).contains((50u32, 61u32)),
-        !wit(seq![prow(seq![50u32], seq![60u32]), prow(seq![51u32], seq![61u32])]).contains(
-            (50u32, 61u32),
+        wit(seq![prow(seq![Some(50u32), Some(51)], seq![Some(60u32), Some(61)])]).contains(
+            (Some(50u32), Some(61u32)),
         ),
-        wit(seq![prow(seq![50u32, 51], seq![60u32, 61])]) != wit(
-            seq![prow(seq![50u32], seq![60u32]), prow(seq![51u32], seq![61u32])],
+        !wit(
+            seq![prow(seq![Some(50u32)], seq![Some(60u32)]), prow(seq![Some(51u32)], seq![Some(61u32)])],
+        ).contains((Some(50u32), Some(61u32))),
+        wit(seq![prow(seq![Some(50u32), Some(51)], seq![Some(60u32), Some(61)])]) != wit(
+            seq![prow(seq![Some(50u32)], seq![Some(60u32)]), prow(seq![Some(51u32)], seq![Some(61u32)])],
         ),
 {
-    calc_contains(50, 51);
-    calc_contains(60, 61);
-    calc_contains(51, 61);
-    assert(is_path_row(rule(), fail(), seq![prow(seq![50u32, 51], seq![60u32, 61])][0]));
+    calc_contains(Some(50u32), Some(51u32));
+    calc_contains(Some(60u32), Some(61u32));
+    calc_contains(Some(51u32), Some(61u32));
+    assert(is_path_row(
+        rule(),
+        fail(),
+        seq![prow(seq![Some(50u32), Some(51)], seq![Some(60u32), Some(61)])][0],
+    ));
 }
 
 /// Fails: a repeated pair is sorted but not strictly sorted, so `dedup_sorted` cannot keep the
-/// multiset, only the set.
+/// multiset, only the set. Passes: a pair with no source label is below one with a source
+/// label; fails: so the two in the other order are not strictly sorted.
 proof fn smoke_repeat_not_strictly_sorted()
     ensures
-        sorted(op(), seq![(50u32, 60u32), (50u32, 60u32)]),
-        !strictly_sorted(op(), seq![(50u32, 60u32), (50u32, 60u32)]),
+        sorted(op(), seq![(Some(50u32), Some(60u32)), (Some(50u32), Some(60u32))]),
+        !strictly_sorted(op(), seq![(Some(50u32), Some(60u32)), (Some(50u32), Some(60u32))]),
+        lt(op(), (None, Some(60u32)), (Some(50u32), Some(60u32))),
+        !strictly_sorted(op(), seq![(Some(50u32), Some(60u32)), (None, Some(60u32))]),
 {
-    let s = seq![(50u32, 60u32), (50u32, 60u32)];
+    let s = seq![(Some(50u32), Some(60u32)), (Some(50u32), Some(60u32))];
     assert(!lt(op(), s[0], s[1]));
+    let t = seq![(Some(50u32), Some(60u32)), (None, Some(60u32))];
+    assert(!lt(op(), t[0], t[1]));
 }
 
 /// Fails: changing a sink label changes the pairs.
 proof fn smoke_changed_label_differs()
     ensures
-        wit(seq![prow(seq![50u32], seq![60u32])]) != wit(seq![prow(seq![50u32], seq![61u32])]),
+        wit(seq![prow(seq![Some(50u32)], seq![Some(60u32)])]) != wit(
+            seq![prow(seq![Some(50u32)], seq![Some(61u32)])],
+        ),
 {
-    calc_contains(50, 50);
-    calc_contains(60, 60);
-    calc_contains(61, 61);
-    assert(is_path_row(rule(), fail(), seq![prow(seq![50u32], seq![60u32])][0]));
-    assert(wit(seq![prow(seq![50u32], seq![60u32])]).contains((50u32, 60u32)));
+    calc_contains(Some(50u32), Some(50u32));
+    calc_contains(Some(60u32), Some(60u32));
+    calc_contains(Some(61u32), Some(61u32));
+    assert(is_path_row(rule(), fail(), seq![prow(seq![Some(50u32)], seq![Some(60u32)])][0]));
+    assert(wit(seq![prow(seq![Some(50u32)], seq![Some(60u32)])]).contains((Some(50u32), Some(60u32))));
 }
 
 } // verus!

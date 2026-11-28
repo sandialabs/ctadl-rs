@@ -6,7 +6,7 @@ use std::path::Path;
 use diff_report::{Samples, Smallest};
 use multiset_diff::multiset_diff;
 use rustc_hash::FxHashSet;
-use sarif_canon::label_pairs::LabelRow;
+use sarif_canon::label_pairs::{LabelRow, side};
 use sarif_canon::types::{CanonResult, RawRun};
 use sarif_canon::u32_atoms::{canon_runs_u32, cmp_pair_u32, cmp_result_u32, label_pairs_u32};
 
@@ -91,12 +91,12 @@ pub(crate) fn diff_with(
             // Interned even when absent, so a file without them gets atoms no result holds.
             let rule = atoms.intern(ENDPOINTS_RULE);
             let fail = atoms.intern("fail");
-            let side = |file: &Path, mut runs: Vec<RawRun<u32>>| {
-                let pairs = take_label_pairs(file, &mut runs, rule, fail)?;
+            let split = |file: &Path, mut runs: Vec<RawRun<u32>>| {
+                let pairs = take_label_pairs(&mut runs, rule, fail);
                 Ok::<_, Error>((pairs, canon(file, runs, None)?))
             };
-            let (pairs_a, ca) = side(a, pa.runs)?;
-            let (pairs_b, cb) = side(b, pb.runs)?;
+            let (pairs_a, ca) = split(a, pa.runs)?;
+            let (pairs_b, cb) = split(b, pb.runs)?;
             (ca, cb, Some((pairs_a, pairs_b)))
         }
     };
@@ -115,9 +115,13 @@ pub(crate) fn diff_with(
     let (invocations_more_in_a, invocations_more_in_b) = rows(&pa.statuses, &pb.statuses);
     let (queries_more_in_a, queries_more_in_b) = rows(&pa.queries, &pb.queries);
     let label_pairs = pairs.map(|(pairs_a, pairs_b)| {
-        let labels = |p: &(u32, u32)| (atoms.get(p.0), atoms.get(p.1));
-        let by_text = |x: &(u32, u32), y: &(u32, u32)| labels(x).cmp(&labels(y));
-        let render = |p: &(u32, u32)| {
+        // No label is `None`, printed as `null` and sampled first.
+        let label = |l: Option<u32>| l.map(|a| atoms.get(a));
+        let labels = |p: &(Option<u32>, Option<u32>)| (label(p.0), label(p.1));
+        let by_text = |x: &(Option<u32>, Option<u32>), y: &(Option<u32>, Option<u32>)| {
+            labels(x).cmp(&labels(y))
+        };
+        let render = |p: &(Option<u32>, Option<u32>)| {
             let (taint, sink) = labels(p);
             serde_json::json!({"taintLabel": taint, "sinkLabel": sink}).to_string()
         };
@@ -163,14 +167,13 @@ pub(crate) fn diff_with(
 
 /// The label pairs the path results of `runs`, those of `rule` and kind `fail`, witness, each
 /// once and sorted by [`cmp_pair_u32`]. The path results are taken out of `runs` and dropped,
-/// leaving the other results in order. A path result with no `taintLabels` or no `sinkLabels`
-/// is an error about `file`.
+/// leaving the other results in order. An absent or empty `taintLabels` or `sinkLabels` is
+/// `None`, no label.
 fn take_label_pairs(
-    file: &Path,
     runs: &mut [RawRun<u32>],
     rule: u32,
     fail: u32,
-) -> Result<Vec<(u32, u32)>, Error> {
+) -> Vec<(Option<u32>, Option<u32>)> {
     // The lists are normalized as sets, so a repeated row is formed into pairs once.
     let set = |mut labels: Vec<u32>| {
         labels.sort_unstable();
@@ -191,20 +194,11 @@ fn take_label_pairs(
         .map(|(labels, sink_labels)| LabelRow {
             rule: Some(rule),
             kind: fail,
-            labels,
-            sink_labels,
+            labels: side(labels),
+            sink_labels: side(sink_labels),
         })
         .collect();
-    label_pairs_u32(&rows, rule, fail).map_err(|_| {
-        // The only error is a row lacking a list. Which one is named does not depend on the
-        // set's order.
-        let property = if rows.iter().any(|r| r.sink_labels.is_none()) {
-            "sinkLabels"
-        } else {
-            "taintLabels"
-        };
-        error(file, ErrorKind::NoLabels { property })
-    })
+    label_pairs_u32(&rows, rule, fail)
 }
 
 /// Of `a` and `b`, each sorted by `cmp`: the values `a` has more of than `b`, and those `b` has

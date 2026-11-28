@@ -158,7 +158,7 @@ pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A
                 then(
                     ord_opt_atom(oa, x.vertex, y.vertex),
                     then(
-                        ord_opt_keyeds(oa, x.vertices, y.vertices),
+                        ord_opt_atoms(oa, x.vertices, y.vertices),
                         then(
                             ord_opt_atoms(oa, x.source_fns, y.source_fns),
                             then(
@@ -312,7 +312,7 @@ proof fn lemma_strict_bool()
     ) by {}
 }
 
-proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
+pub(crate) proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
     requires
         strict(ord),
     ensures
@@ -517,10 +517,10 @@ pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_strict_pair(ok, o1);
     lemma_strict_pair(os, ord_pair(ok, o1));
     lemma_strict_pair(os, ord_pair(os, ord_pair(ok, o1)));
-    lemma_strict_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))));
-    lemma_strict_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1)))));
-    lemma_strict_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
-    let tail = ord_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
+    lemma_strict_pair(os, ord_pair(os, ord_pair(os, ord_pair(ok, o1))));
+    lemma_strict_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, ord_pair(ok, o1)))));
+    lemma_strict_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
+    let tail = ord_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
     lemma_strict_pair(os, tail);
     let o = ord_pair(os, tail);
     let key = |x: PropsV<A>|
@@ -793,7 +793,7 @@ fn cmp_opt_bool(x: &Option<bool>, y: &Option<bool>) -> (o: Ordering)
     }
 }
 
-fn cmp_opt_atom<A, F: Fn(&A, &A) -> Ordering>(
+pub(crate) fn cmp_opt_atom<A, F: Fn(&A, &A) -> Ordering>(
     x: &Option<A>,
     y: &Option<A>,
     cmp: &F,
@@ -1309,7 +1309,7 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
-    let c = cmp_opt_keyeds(&x.vertices, &y.vertices, cmp, Ghost(oa));
+    let c = cmp_opt_atoms(&x.vertices, &y.vertices, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
     }
@@ -1506,7 +1506,7 @@ mod tests {
         Option<Vec<u32>>,
         Option<Vec<u32>>,
         Option<u32>,
-        Option<Vec<MKeyed>>,
+        Option<Vec<u32>>,
         Option<Vec<u32>>,
         Option<Vec<u32>>,
         Option<Vec<MKeyed>>,
@@ -1602,7 +1602,7 @@ mod tests {
                 p.labels.clone(),
                 p.sink_labels.clone(),
                 p.vertex,
-                m_keyeds(&p.vertices),
+                p.vertices.clone(),
                 p.source_fns.clone(),
                 p.sink_fns.clone(),
                 m_keyeds(&p.tainted_formals),
@@ -1717,7 +1717,7 @@ mod tests {
                     labels: self.opt(Self::atoms),
                     sink_labels: self.opt(Self::atoms),
                     vertex: self.opt(Self::atom),
-                    vertices: self.keyeds(),
+                    vertices: self.opt(Self::atoms),
                     source_fns: self.opt(Self::atoms),
                     sink_fns: self.opt(Self::atoms),
                     tainted_formals: self.keyeds(),
@@ -1759,7 +1759,7 @@ mod tests {
                         1 => y.kind = g.atom(),
                         2 => y.level = g.atom(),
                         3 => y.locations = g.vec(2, Gen::location),
-                        4 => y.props.vertices = g.keyeds(),
+                        4 => y.props.vertices = g.opt(Gen::atoms),
                         5 => y.props.labels = g.opt(Gen::atoms),
                         6 => y.props.sink_labels = g.opt(Gen::atoms),
                         7 => {

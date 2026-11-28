@@ -143,7 +143,7 @@ pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>
         labels: spec_canon_atoms(oa, p.labels),
         sink_labels: spec_canon_atoms(oa, p.sink_labels),
         vertex: p.vertex,
-        vertices: spec_canon_keyeds(oa, p.vertices),
+        vertices: spec_canon_atoms(oa, p.vertices),
         source_fns: spec_canon_atoms(oa, p.source_fns),
         sink_fns: spec_canon_atoms(oa, p.sink_fns),
         tainted_formals: spec_canon_keyeds(oa, p.tainted_formals),
@@ -948,7 +948,7 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
         sink_labels: canon_opt_atoms(&p.sink_labels, cmp, Ghost(oa)),
         vertex: p.vertex,
-        vertices: canon_opt_keyeds(&p.vertices, cmp, Ghost(oa)),
+        vertices: canon_opt_atoms(&p.vertices, cmp, Ghost(oa)),
         source_fns: canon_opt_atoms(&p.source_fns, cmp, Ghost(oa)),
         sink_fns: canon_opt_atoms(&p.sink_fns, cmp, Ghost(oa)),
         tainted_formals: canon_opt_keyeds(&p.tainted_formals, cmp, Ghost(oa)),
@@ -1289,16 +1289,7 @@ mod tests {
                 labels: Some(vec![12, 11]),
                 sink_labels: Some(vec![22, 21]),
                 vertex: Some(13),
-                vertices: Some(vec![
-                    Keyed {
-                        key: 15,
-                        values: vec![17, 16],
-                    },
-                    Keyed {
-                        key: 14,
-                        values: vec![],
-                    },
-                ]),
+                vertices: Some(vec![17, 16]),
                 source_fns: Some(vec![19, 18]),
                 sink_fns: Some(vec![20]),
                 ..no_props()

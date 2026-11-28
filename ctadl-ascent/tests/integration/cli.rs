@@ -1677,8 +1677,8 @@ fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> 
 }
 
 /// `--label-pairs-only` answers 0 when only a path differs, 1 when a label pair does, whatever
-/// `--limit` and `--json`, and 2 when a path result lacks `sinkLabels` or when given with
-/// `--endpoints-only`.
+/// `--limit` and `--json`, and 2 when given with `--endpoints-only`. A path result that lacks
+/// `sinkLabels` is no error: it pairs with no label, so it differs from the labelled file.
 #[test]
 fn diff_query_label_pairs_exit_codes() {
     let (_tmp_swapped, swapped) = sarif_edited(|doc| {
@@ -1748,14 +1748,15 @@ fn diff_query_label_pairs_exit_codes() {
         }
     }
 
-    for (a, b) in [(sarif, unlabelled), (unlabelled, sarif)] {
+    for (a, b, expected, first) in [
+        (sarif, unlabelled, 1, "DIFFERENT"),
+        (unlabelled, sarif, 1, "DIFFERENT"),
+        (unlabelled, unlabelled, 0, "IDENTICAL"),
+    ] {
         let (code, out, err) = run_diff_query([a, b, "--label-pairs-only"]);
-        assert_eq!(code, 2, "{out}{err}");
-        assert!(out.is_empty(), "no report is printed: {out}");
-        assert!(
-            err.contains(unlabelled) && err.contains("sinkLabels"),
-            "the error names the file and the property: {err}"
-        );
+        assert_eq!(code, expected, "{a} {b}: {out}{err}");
+        assert_eq!(out.lines().next(), Some(first), "{out}");
+        assert!(err.is_empty(), "{err}");
     }
 
     let (code, out, err) = run_diff_query([sarif, sarif, "--label-pairs-only", "--endpoints-only"]);

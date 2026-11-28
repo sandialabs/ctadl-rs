@@ -187,6 +187,30 @@ The phase's report lists every `external_body` and admitted body it left.
 `spec_side`, `spec_wit`, the contracts of `side`, `label_pairs` and `label_pairs_u32`,
 `theorem_label_pairs_diff`, and the three definitions that now treat `vertices` as a bag.
 
+**As built.**
+- Nothing is admitted. `lemma_ord_props`, `lemma_props_permuted` and
+  `theorem_label_pairs_diff` needed only type-level edits and verify. Only `side` and
+  `label_pairs` (`sarif-canon/src/label_pairs.rs:79`, `sarif-canon/src/label_pairs.rs:124`) are
+  `external_body`. `label_pairs_u32` and `cmp_pair_u32` verify as stated, and `cmp_pair_u32`
+  compares through `cmp_opt_atom`.
+- `lemma_strict_opt` and `cmp_opt_atom` became `pub(crate)` here, not in Phase 2, because the
+  smoke tests and `label_pairs`'s body need them.
+- `side` takes `A: Copy`.
+- In the smoke tests, `prow` takes raw bags and `lrow` reads its lists through `spec_side`.
+  `calc_contains` is generic. New: `smoke_vertices_permuted_holds` and
+  `smoke_vertices_bag_not_set`.
+- In `label_pairs_absent_is_none`, `both` is one path result lacking both lists. The old
+  two-result case is kept as `mixed`, and `both_rev` is dropped.
+- In `kept_fields_matter`, the old `{"M": [...]}` edit also drops a vertex, so it stays a value
+  edit. Two key-only edits are added that make no difference: one relabels, one splits the
+  vertices across two keys with a repeat.
+- `ctadl-query-diff/src/driver.rs` renames a local closure `side` to `split` so it does not
+  shadow the imported `side`.
+- Left for later phases: the `Mode::LabelPairs` doc and the `main.rs` help still mention
+  refusal (Phase 3). The crate doc's "Every proof is complete" is false until Phase 2.
+- `canon.rs`, `order.rs` and `theorems.rs` held no `external_body`, `admit()` or `assume(` at
+  Phase 0, so for them Phase 2's gate means zero.
+
 ## Phase 2: prove the statements (R19)
 
 Depends on: 1.

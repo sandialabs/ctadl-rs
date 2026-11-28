@@ -166,7 +166,7 @@ impl Json<'_> {
         put("taintVertex", p.vertex.map(|a| self.atom(a)));
         put(
             "taintVertices",
-            p.vertices.as_deref().map(|xs| self.keyed(xs)),
+            p.vertices.as_deref().map(|xs| self.atoms(xs)),
         );
         put(
             "sourceFunctions",

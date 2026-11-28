@@ -405,7 +405,7 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
             .map(|v| string(v, "taintVertex", atoms, without_call_site))
             .transpose()?,
         vertices: get("taintVertices")
-            .map(|v| keyed(v, "taintVertices", atoms, without_call_site))
+            .map(|v| vertices(v, atoms))
             .transpose()?,
         source_fns: get("sourceFunctions")
             .map(|v| strings(v, "sourceFunctions", atoms, as_is))
@@ -482,6 +482,19 @@ fn keyed(
             })
         })
         .collect()
+}
+
+/// `taintVertices`, an object that maps each label to the same vertices: its values
+/// concatenated, each rewritten by [`without_call_site`], then sorted without repeats, so that
+/// the vertices are compared as a set.
+fn vertices(v: &Value, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
+    let mut xs: Vec<u32> = keyed(v, "taintVertices", atoms, without_call_site)?
+        .into_iter()
+        .flat_map(|k| k.values)
+        .collect();
+    xs.sort_unstable();
+    xs.dedup();
+    Ok(xs)
 }
 
 /// A taint vertex without the call site of a `call-arg` vertex: `call-arg(<insn id>,
@@ -850,10 +863,11 @@ mod tests {
                     props: Props {
                         labels: Some(vec![a("L")]),
                         sink_labels: Some(vec![a("S")]),
-                        vertices: Some(vec![Keyed {
-                            key: a("L"),
-                            values: vec![a("call-arg(_, 0).f"), a("local(x)")],
-                        }]),
+                        vertices: Some({
+                            let mut v = vec![a("call-arg(_, 0).f"), a("local(x)")];
+                            v.sort_unstable();
+                            v
+                        }),
                         source_fns: Some(vec![a("src")]),
                         sink_fns: Some(vec![a("snk")]),
                         import: Some(a("imp")),
@@ -1031,6 +1045,16 @@ mod tests {
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
             assert_ne!(parse(&removed, &mut atoms).unwrap(), base, "{ptr}");
+        }
+        // `taintVertices` is its set of vertices: which label holds a vertex, and how many do,
+        // makes no difference.
+        for value in [
+            json!({"M": ["call-arg(12, 0).f", "local(x)"]}),
+            json!({"L": ["call-arg(12, 0).f"], "M": ["local(x)", "call-arg(12, 0).f"]}),
+        ] {
+            let edited = edit(&[(&format!("{props}/taintVertices"), value.clone())]);
+            assert_ne!(edited, doc(), "{value}: the edit changed nothing");
+            assert_eq!(parse(&edited, &mut atoms).unwrap(), base, "{value}");
         }
         let mut one_fewer = doc();
         one_fewer

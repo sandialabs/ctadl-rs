@@ -53,7 +53,7 @@ pub struct Report {
 }
 
 /// The label pairs each file's path results witness, compared as sets. A pair is printed as
-/// `{"taintLabel":"a","sinkLabel":"b"}`.
+/// `{"taintLabel":"a","sinkLabel":"b"}`, and a side with no label as `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LabelPairs {
     /// How many distinct pairs each file witnesses.

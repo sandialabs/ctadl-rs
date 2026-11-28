@@ -1,9 +1,11 @@
 //! The label pairs a file's path results witness, as a sorted sequence without duplicates.
 //!
-//! A path result is one of a given rule and kind. It witnesses each pair `(a, b)` of an `a` in
-//! its `taintLabels` and a `b` in its `sinkLabels`; `spec_wit` is the set of pairs some path
-//! result witnesses. Being a set, it does not depend on the order of the results or of their
-//! labels, or on repeats.
+//! A path result is one of a given rule and kind. Each of its sides, `taintLabels` and
+//! `sinkLabels`, is read through `spec_side`: an absent or empty list is the one element `None`,
+//! "no label", and a non-empty one is its labels in `Some`. The result witnesses each pair
+//! `(a, b)` of an `a` on its source side and a `b` on its sink side; `spec_wit` is the set of
+//! pairs some path result witnesses. Being a set, it does not depend on the order of the results
+//! or of their labels, or on repeats.
 //!
 //! The pairs are not built from the canonical form: one result yields many pairs, and the pairs
 //! of all results are pooled as a set.
@@ -11,39 +13,42 @@
 // The derived `Clone` is for unverified callers; Verus gives it no spec.
 #![cfg_attr(verus_keep_ghost, verifier::allow(autoderive_clone_without_spec))]
 
+use crate::order::cmp_opt_atom;
 use crate::prims::dedup_sorted;
 use crate::sort::sort_by;
-use crate::types::*;
 use std::cmp::Ordering;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use crate::order::{equal_means_eq, lemma_strict_pair, ord_pair};
+use crate::order::{equal_means_eq, ord_opt, ord_pair};
 #[cfg(verus_keep_ghost)]
 use crate::prims::lemma_push_contains;
+#[cfg(verus_keep_ghost)]
+use crate::types::opt_seq;
 #[cfg(verus_keep_ghost)]
 use order_laws::{computes, lt, total_order};
 
 verus! {
 
-/// What is read of one result: its rule, its kind, and its two label lists.
+/// What is read of one result: its rule, its kind, and its two sides, each a bag of labels in
+/// which `None` is "no label".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelRow<A> {
     /// `ruleId`.
     pub rule: Option<A>,
     /// `kind`; the parser fills in `fail` when absent.
     pub kind: A,
-    /// The `taintLabels` property, in file order.
-    pub labels: Option<Vec<A>>,
-    /// The `sinkLabels` property, in file order.
-    pub sink_labels: Option<Vec<A>>,
+    /// The `taintLabels` property, as `side` gives it.
+    pub labels: Vec<Option<A>>,
+    /// The `sinkLabels` property, as `side` gives it.
+    pub sink_labels: Vec<Option<A>>,
 }
 
 pub struct LabelRowV<A> {
     pub rule: Option<A>,
     pub kind: A,
-    pub labels: Option<Seq<A>>,
-    pub sink_labels: Option<Seq<A>>,
+    pub labels: Seq<Option<A>>,
+    pub sink_labels: Seq<Option<A>>,
 }
 
 impl<A> LabelRow<A> {
@@ -51,9 +56,42 @@ impl<A> LabelRow<A> {
         LabelRowV {
             rule: self.rule,
             kind: self.kind,
-            labels: opt_seq(self.labels),
-            sink_labels: opt_seq(self.sink_labels),
+            labels: self.labels@,
+            sink_labels: self.sink_labels@,
         }
+    }
+}
+
+/// One side of a path result, `taintLabels` or `sinkLabels`, as a bag of labels: `None`, "no
+/// label", alone when the list is absent or empty, and otherwise each label in `Some`.
+pub open spec fn spec_side<A>(xs: Option<Seq<A>>) -> Seq<Option<A>> {
+    match xs {
+        Some(s) => if s.len() == 0 {
+            seq![None]
+        } else {
+            s.map_values(|a: A| Some(a))
+        },
+        None => seq![None],
+    }
+}
+
+/// `spec_side` of a list read from a file.
+#[verifier::external_body]
+pub fn side<A: Copy>(xs: Option<Vec<A>>) -> (r: Vec<Option<A>>)
+    ensures
+        r@ == spec_side(opt_seq(xs)),
+{
+    match xs {
+        Some(v) if !v.is_empty() => {
+            let mut out: Vec<Option<A>> = Vec::new();
+            let mut i: usize = 0;
+            while i < v.len() {
+                out.push(Some(v[i]));
+                i += 1;
+            }
+            out
+        },
+        _ => vec![None],
     }
 }
 
@@ -64,22 +102,15 @@ pub open spec fn is_path_row<A>(rule: A, fail: A, row: LabelRowV<A>) -> bool {
 
 /// The pairs `(a, b)` some path row of `rows` witnesses: `a` is in its `labels` and `b` in its
 /// `sink_labels`. An `ISet`, as `Set` holds only sets proved finite.
-pub open spec fn spec_wit<A>(rule: A, fail: A, rows: Seq<LabelRowV<A>>) -> ISet<(A, A)> {
+pub open spec fn spec_wit<A>(rule: A, fail: A, rows: Seq<LabelRowV<A>>) -> ISet<
+    (Option<A>, Option<A>),
+> {
     ISet::new(
-        |p: (A, A)|
+        |p: (Option<A>, Option<A>)|
             exists|i: int|
                 0 <= i < rows.len() && #[trigger] is_path_row(rule, fail, rows[i])
-                    && rows[i].labels is Some && rows[i].labels->Some_0.contains(p.0)
-                    && rows[i].sink_labels is Some && rows[i].sink_labels->Some_0.contains(p.1),
+                    && rows[i].labels.contains(p.0) && rows[i].sink_labels.contains(p.1),
     )
-}
-
-/// Some path row of `rows` lacks `labels` or `sink_labels`, so it does not say which pairs it
-/// witnesses.
-pub open spec fn spec_lacks_labels<A>(rule: A, fail: A, rows: Seq<LabelRowV<A>>) -> bool {
-    exists|i: int|
-        0 <= i < rows.len() && #[trigger] is_path_row(rule, fail, rows[i]) && (rows[i].labels is None
-            || rows[i].sink_labels is None)
 }
 
 /// Each element of `s` is below every later one: `s` is sorted and holds no two elements `ord`
@@ -89,46 +120,26 @@ pub open spec fn strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>) -
 }
 
 /// The pairs the path rows of `rows` witness, each once, sorted by `cmp` on the first label and
-/// then on the second; or `NoLabels` if some path row lacks either list.
+/// then on the second, `None` first.
+#[verifier::external_body]
 pub fn label_pairs<A: Copy, F: Fn(&A, &A) -> Ordering>(
     rows: &[LabelRow<A>],
     rule: A,
     fail: A,
     cmp: &F,
     Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
-) -> (r: Result<Vec<(A, A)>, Error>)
+) -> (r: Vec<(Option<A>, Option<A>)>)
     requires
         total_order(oa),
         equal_means_eq(oa),
         computes(*cmp, oa),
     ensures
-        r is Err <==> spec_lacks_labels(rule, fail, rows@.map_values(|x: LabelRow<A>| x@)),
-        r is Err ==> r->Err_0 == Error::NoLabels,
-        r is Ok ==> strictly_sorted(ord_pair(oa, oa), r->Ok_0@),
-        r is Ok ==> r->Ok_0@.to_iset() == spec_wit(
-            rule,
-            fail,
-            rows@.map_values(|x: LabelRow<A>| x@),
-        ),
+        strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), r@),
+        r@.to_iset() == spec_wit(rule, fail, rows@.map_values(|x: LabelRow<A>| x@)),
 {
-    let ghost rv = rows@.map_values(|x: LabelRow<A>| x@);
-    let mut out: Vec<(A, A)> = Vec::new();
+    let mut out: Vec<(Option<A>, Option<A>)> = Vec::new();
     let mut i: usize = 0;
-    while i < rows.len()
-        invariant
-            i <= rows@.len(),
-            rv == rows@.map_values(|x: LabelRow<A>| x@),
-            total_order(oa),
-            equal_means_eq(oa),
-            computes(*cmp, oa),
-            forall|k: int|
-                0 <= k < i && #[trigger] is_path_row(rule, fail, rv[k]) ==> rv[k].labels is Some
-                    && rv[k].sink_labels is Some,
-            forall|p: (A, A)| #[trigger]
-                out@.contains(p) <==> exists|k: int|
-                    0 <= k < i && #[trigger] witnesses(rule, fail, rv[k], p),
-        decreases rows@.len() - i,
-    {
+    while i < rows.len() {
         let row = &rows[i];
         let is_path = match row.rule {
             Some(r) => {
@@ -137,90 +148,29 @@ pub fn label_pairs<A: Copy, F: Fn(&A, &A) -> Ordering>(
             },
             None => false,
         };
-        let ghost o0 = out@;
-        proof {
-            assert(rv[i as int] == row@);
-            assert(is_path == is_path_row(rule, fail, rv[i as int]));
-        }
         if is_path {
-            match (&row.labels, &row.sink_labels) {
-                (Some(xs), Some(ys)) => {
-                    push_product(xs.as_slice(), ys.as_slice(), &mut out);
-                },
-                _ => {
-                    proof {
-                        assert(is_path_row(rule, fail, rv[i as int]));
-                    }
-                    return Err(Error::NoLabels);
-                },
-            }
-        }
-        proof {
-            assert forall|p: (A, A)| #[trigger]
-                out@.contains(p) <==> exists|k: int|
-                    0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p) by {
-                if exists|k: int| 0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p) {
-                    let k = choose|k: int|
-                        0 <= k < i + 1 && #[trigger] witnesses(rule, fail, rv[k], p);
-                    if k < i {
-                        assert(o0.contains(p));
-                    }
-                }
-                if out@.contains(p) && !o0.contains(p) {
-                    assert(witnesses(rule, fail, rv[i as int], p));
-                }
-            }
+            push_product(row.labels.as_slice(), row.sink_labels.as_slice(), &mut out);
         }
         i += 1;
     }
-    proof {
-        assert(rv.len() == rows@.len());
-        assert(!spec_lacks_labels(rule, fail, rv));
-        lemma_strict_pair(oa, oa);
-    }
     let goa = Ghost(oa);
-    let pcmp = |x: &(A, A), y: &(A, A)| -> (o: Ordering)
+    let ocmp = |x: &Option<A>, y: &Option<A>| -> (o: Ordering)
         ensures
-            o == ord_pair(goa@, goa@)(*x, *y),
-        { cmp_pair(x, y, cmp, goa) };
-    let ghost unsorted = out@;
-    let sorted_pairs = sort_by(out, &pcmp, Ghost(ord_pair(oa, oa)));
-    let r = dedup_sorted(sorted_pairs, &pcmp, Ghost(ord_pair(oa, oa)));
-    proof {
-        broadcast use Seq::to_set_ensures, vstd::seq_lib::group_to_multiset_ensures;
-
-        assert forall|p: (A, A)| #[trigger]
-            r@.to_iset().contains(p) == spec_wit(rule, fail, rv).contains(p) by {
-            assert(r@.to_iset().contains(p) == r@.to_set().contains(p));
-            assert(sorted_pairs@.to_set().contains(p) == sorted_pairs@.contains(p));
-            assert(sorted_pairs@.contains(p) <==> sorted_pairs@.to_multiset().count(p) > 0);
-            assert(unsorted.contains(p) <==> unsorted.to_multiset().count(p) > 0);
-            if unsorted.contains(p) {
-                let k = choose|k: int|
-                    0 <= k < rv.len() && #[trigger] witnesses(rule, fail, rv[k], p);
-                assert(is_path_row(rule, fail, rv[k]));
-            }
-            if spec_wit(rule, fail, rv).contains(p) {
-                let k = choose|k: int|
-                    0 <= k < rv.len() && #[trigger] is_path_row(rule, fail, rv[k])
-                        && rv[k].labels is Some && rv[k].labels->Some_0.contains(p.0)
-                        && rv[k].sink_labels is Some && rv[k].sink_labels->Some_0.contains(p.1);
-                assert(witnesses(rule, fail, rv[k], p));
-            }
-        }
-        assert(r@.to_iset() =~= spec_wit(rule, fail, rv));
-    }
-    Ok(r)
+            o == ord_opt(goa@)(*x, *y),
+        { cmp_opt_atom(x, y, cmp, goa) };
+    let pcmp = |x: &(Option<A>, Option<A>), y: &(Option<A>, Option<A>)| -> (o: Ordering)
+        ensures
+            o == ord_pair(ord_opt(goa@), ord_opt(goa@))(*x, *y),
+        { cmp_pair(x, y, &ocmp, Ghost(ord_opt(goa@))) };
+    let sorted_pairs = sort_by(out, &pcmp, Ghost(ord_pair(ord_opt(oa), ord_opt(oa))));
+    dedup_sorted(sorted_pairs, &pcmp, Ghost(ord_pair(ord_opt(oa), ord_opt(oa))))
 }
 
-/// `row` is a path row with both lists, and `p` pairs a label of the first with one of the
-/// second.
-pub open spec fn witnesses<A>(rule: A, fail: A, row: LabelRowV<A>, p: (A, A)) -> bool {
+/// `row` is a path row and `p` pairs a label of its first side with one of its second.
+pub open spec fn witnesses<A>(rule: A, fail: A, row: LabelRowV<A>, p: (Option<A>, Option<A>)) -> bool {
     &&& is_path_row(rule, fail, row)
-    &&& row.labels is Some
-    &&& row.labels->Some_0.contains(p.0)
-    &&& row.sink_labels is Some
-    &&& row.sink_labels->Some_0.contains(p.1)
+    &&& row.labels.contains(p.0)
+    &&& row.sink_labels.contains(p.1)
 }
 
 /// `ord_pair(oa, oa)`, computed with `cmp` on each component.
@@ -330,16 +280,17 @@ mod tests {
     const RULE: u32 = 10;
     const FAIL: u32 = 1;
 
+    /// A row whose sides are the lists `labels` and `sinks` as `side` reads them.
     fn row(rule: u32, kind: u32, labels: Option<&[u32]>, sinks: Option<&[u32]>) -> LabelRow<u32> {
         LabelRow {
             rule: Some(rule),
             kind,
-            labels: labels.map(<[u32]>::to_vec),
-            sink_labels: sinks.map(<[u32]>::to_vec),
+            labels: side(labels.map(<[u32]>::to_vec)),
+            sink_labels: side(sinks.map(<[u32]>::to_vec)),
         }
     }
 
-    fn pairs(rows: &[LabelRow<u32>]) -> Result<Vec<(u32, u32)>, Error> {
+    fn pairs(rows: &[LabelRow<u32>]) -> Vec<(Option<u32>, Option<u32>)> {
         label_pairs(rows, RULE, FAIL, &|x: &u32, y: &u32| x.cmp(y), ghost())
     }
 
@@ -349,7 +300,15 @@ mod tests {
             row(RULE, FAIL, Some(&[2, 1]), Some(&[9, 8])),
             row(RULE, FAIL, Some(&[1]), Some(&[9])),
         ];
-        assert_eq!(pairs(&rows), Ok(vec![(1, 8), (1, 9), (2, 8), (2, 9)]));
+        assert_eq!(
+            pairs(&rows),
+            vec![
+                (Some(1), Some(8)),
+                (Some(1), Some(9)),
+                (Some(2), Some(8)),
+                (Some(2), Some(9))
+            ]
+        );
     }
 
     #[test]
@@ -361,32 +320,44 @@ mod tests {
             LabelRow {
                 rule: None,
                 kind: FAIL,
-                labels: Some(vec![2]),
-                sink_labels: Some(vec![9]),
+                labels: vec![Some(2)],
+                sink_labels: vec![Some(9)],
             },
         ];
-        assert_eq!(pairs(&rows), Ok(vec![(1, 8)]));
+        assert_eq!(pairs(&rows), vec![(Some(1), Some(8))]);
     }
 
+    /// An empty bag witnesses nothing; an absent or empty list, read by `side`, is "no label",
+    /// which pairs like a label and sorts first.
     #[test]
     fn empty_list_no_pairs() {
-        let rows = [
-            row(RULE, FAIL, Some(&[]), Some(&[8])),
-            row(RULE, FAIL, Some(&[1]), Some(&[])),
-        ];
-        assert_eq!(pairs(&rows), Ok(vec![]));
-        assert_eq!(pairs(&[]), Ok(vec![]));
-    }
+        let bags = |labels: Vec<Option<u32>>, sinks: Vec<Option<u32>>| LabelRow {
+            rule: Some(RULE),
+            kind: FAIL,
+            labels,
+            sink_labels: sinks,
+        };
+        let rows = [bags(vec![], vec![Some(8)]), bags(vec![Some(1)], vec![])];
+        assert_eq!(pairs(&rows), vec![]);
+        assert_eq!(pairs(&[]), vec![]);
 
-    #[test]
-    fn absent_list_refused() {
+        assert_eq!(side::<u32>(None), vec![None]);
+        assert_eq!(side::<u32>(Some(vec![])), vec![None]);
+        assert_eq!(side(Some(vec![2, 1])), vec![Some(2), Some(1)]);
+
         let ok = row(RULE, FAIL, Some(&[1]), Some(&[8]));
         let no_labels = row(RULE, FAIL, None, Some(&[8]));
-        let no_sinks = row(RULE, FAIL, Some(&[1]), None);
-        assert_eq!(pairs(&[ok.clone(), no_labels]), Err(Error::NoLabels));
-        assert_eq!(pairs(&[ok.clone(), no_sinks]), Err(Error::NoLabels));
+        let empty_sinks = row(RULE, FAIL, Some(&[1]), Some(&[]));
+        assert_eq!(
+            pairs(&[ok.clone(), no_labels, empty_sinks]),
+            vec![(None, Some(8)), (Some(1), None), (Some(1), Some(8))]
+        );
+        assert_eq!(pairs(&[row(RULE, FAIL, None, None)]), vec![(None, None)]);
         let other_rule = row(3, FAIL, None, None);
         let other_kind = row(RULE, 3, None, None);
-        assert_eq!(pairs(&[ok, other_rule, other_kind]), Ok(vec![(1, 8)]));
+        assert_eq!(
+            pairs(&[ok, other_rule, other_kind]),
+            vec![(Some(1), Some(8))]
+        );
     }
 }
