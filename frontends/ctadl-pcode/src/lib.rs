@@ -2697,17 +2697,33 @@ mod tests {
         facts
     }
 
-    /// Lowers one `PTRADD` or `PTRSUB` over the register varnodes `p` (the base) and `i`, and
-    /// the constant varnodes `four` and `eight`, whose output is the register `q`. `index`
-    /// names the second input, and `PTRADD` gets `four` as its element size.
-    fn lower_ptr_op(int_arith: IntArith, mnemonic: &str, index: &str) -> (Vec<Statement>, Locals) {
+    /// How [`lower_sum`] classifies its output `q`, as [`ValueClasses`] would.
+    #[derive(Clone, Copy, Debug)]
+    enum SumUse {
+        /// Neither an address nor an advance.
+        Plain,
+        /// Used as an address ([`Context::addr_vnodes`]).
+        Address,
+        /// Used as an address, and advancing its own base ([`Context::advancing_vnodes`]).
+        Advance,
+    }
+
+    /// Lowers `q = <mnemonic> inputs` under `int_arith`, over the registers `p`, `i` and `q`
+    /// and the constants `four` and `eight`, with `q` classified as `q_use` says.
+    fn lower_sum(
+        int_arith: IntArith,
+        mnemonic: &str,
+        inputs: &[&str],
+        q_use: SumUse,
+    ) -> (Vec<Statement>, Locals) {
         let mut ctx = Context::new();
         ctx.int_arith = int_arith;
-        let inputs: &[&str] = match mnemonic {
-            "PTRADD" => &["p", index, "four"],
-            _ => &["p", index],
-        };
-        let pcode = op(mnemonic, inputs, Some("q"));
+        if matches!(q_use, SumUse::Address | SumUse::Advance) {
+            ctx.addr_vnodes.insert("q".into());
+        }
+        if matches!(q_use, SumUse::Advance) {
+            ctx.advancing_vnodes.insert("q".into());
+        }
         let facts = facts_of(
             &[
                 ("p", "register", None),
@@ -2718,74 +2734,60 @@ mod tests {
             ],
             &[],
         );
+        let pcode = op(mnemonic, inputs, Some("q"));
         let mut locals = Locals::default();
-        let mut lowerer = Lowerer::new(&ctx);
-        let stmts = match mnemonic {
-            "PTRADD" => lowerer.handle_ptradd(&pcode, &facts.vnode_facts, &mut locals),
-            "PTRSUB" => lowerer.handle_ptrsub(&pcode, &facts.vnode_facts, &mut locals),
-            _ => unreachable!(),
-        }
-        .unwrap();
-        (stmts, locals)
-    }
-
-    /// The registers `p` and `q` and the constant `eight`.
-    const ADD_VNODES: [(&str, &str, Option<i64>); 3] = [
-        ("p", "register", None),
-        ("q", "register", None),
-        ("eight", "const", Some(8)),
-    ];
-
-    /// Lowers `q = <mnemonic> a, b` over [`ADD_VNODES`], with `q` used as an address or not.
-    fn lower_arith(mnemonic: &str, a: &str, b: &str, address: bool) -> (Vec<Statement>, Locals) {
-        let mut ctx = Context::new();
-        if address {
-            ctx.addr_vnodes.insert("q".into());
-        }
-        let facts = facts_of(&ADD_VNODES, &[]);
-        let pcode = op(mnemonic, &[a, b], Some("q"));
-        let mut locals = Locals::default();
-        let mut lowerer = Lowerer::new(&ctx);
-        let stmts = lowerer
-            .handle_binop(&pcode, &facts.vnode_facts, &mut locals)
+        let stmts = Lowerer::new(&ctx)
+            .pcode_to_statement(&pcode, &facts.vnode_facts, &mut locals)
             .unwrap();
         (stmts, locals)
     }
 
+    /// Sums of the base `p` and a constant, each with the offset it is from `p`. A `PTRADD`'s
+    /// third input is its element size. An `INT_ADD` or `INT_SUB` is what Ghidra emits for a
+    /// field or a vtable slot when it does not know the type behind `p`.
+    const CONSTANT_SUMS: [(&str, &[&str], i64); 5] = [
+        ("PTRADD", &["p", "eight", "four"], 32),
+        ("PTRSUB", &["p", "eight"], 8),
+        ("INT_ADD", &["p", "eight"], 8),
+        ("INT_ADD", &["eight", "p"], 8),
+        ("INT_SUB", &["p", "eight"], -8),
+    ];
+
     #[test]
-    fn an_address_plus_a_constant_is_an_offset_of_the_base() {
-        // What Ghidra emits for a field or a vtable slot when it does not know the type.
-        for (mnemonic, a, b, k) in [
-            ("INT_ADD", "p", "eight", 8),
-            ("INT_ADD", "eight", "p", 8),
-            ("INT_SUB", "p", "eight", -8),
-        ] {
-            let (stmts, mut locals) = lower_arith(mnemonic, a, b, true);
-            let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
-            let p = var(&mut locals, "p");
-            assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
-            assert_eq!(
-                q_srcs,
-                [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
-                "{mnemonic} {a}, {b}"
-            );
+    fn a_constant_offset_is_an_offset_of_the_base() {
+        for (mnemonic, inputs, k) in CONSTANT_SUMS {
+            // Integer arithmetic is an offset only under `IntArith::Value`.
+            let modes: &[IntArith] = if mnemonic.starts_with("PTR") {
+                &[IntArith::Value, IntArith::Merge]
+            } else {
+                &[IntArith::Value]
+            };
+            for &int_arith in modes {
+                let (stmts, mut locals) = lower_sum(int_arith, mnemonic, inputs, SumUse::Address);
+                let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
+                let p = var(&mut locals, "p");
+                assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
+                assert_eq!(
+                    q_srcs,
+                    [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
+                    "{mnemonic} {inputs:?} {int_arith:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn a_sum_that_advances_its_base_is_a_copy_of_the_base() {
-        let mut ctx = Context::new();
-        ctx.addr_vnodes.insert("q".into());
-        ctx.advancing_vnodes.insert("q".into());
-        let facts = facts_of(&ADD_VNODES, &[]);
-        let pcode = op("INT_ADD", &["p", "eight"], Some("q"));
-        let mut locals = Locals::default();
-        let stmts = Lowerer::new(&ctx)
-            .handle_binop(&pcode, &facts.vnode_facts, &mut locals)
-            .unwrap();
-        let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
-        assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
-        assert_eq!(q_srcs, [Exp::variable(var(&mut locals, "p"))]);
+        for (mnemonic, inputs, _) in CONSTANT_SUMS {
+            let (stmts, mut locals) = lower_sum(IntArith::Value, mnemonic, inputs, SumUse::Advance);
+            let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
+            assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
+            assert_eq!(
+                q_srcs,
+                [Exp::variable(var(&mut locals, "p"))],
+                "{mnemonic} {inputs:?}"
+            );
+        }
     }
 
     fn op(mnemonic: &str, inputs: &[&str], output: Option<&str>) -> pcode_reader::PcodeData {
@@ -2876,18 +2878,15 @@ mod tests {
 
     #[test]
     fn a_constant_minus_an_address_or_a_sum_that_is_no_address_is_arithmetic() {
-        for (mnemonic, a, b, address) in [
-            ("INT_SUB", "eight", "p", true),
-            ("INT_ADD", "p", "eight", false),
+        for (mnemonic, inputs, q_use) in [
+            ("INT_SUB", ["eight", "p"], SumUse::Address),
+            ("INT_ADD", ["p", "eight"], SumUse::Plain),
         ] {
-            let (stmts, _) = lower_arith(mnemonic, a, b, address);
+            let (stmts, _) = lower_sum(IntArith::Value, mnemonic, &inputs, q_use);
             let offsets = assigns(&stmts).into_iter().flat_map(|(_, srcs)| srcs).any(
                 |e| matches!(e, Exp::Path(ap) if ap.segments.iter().any(PathSegment::is_offset)),
             );
-            assert!(
-                !offsets,
-                "{mnemonic} {a}, {b}, address {address}: {stmts:?}"
-            );
+            assert!(!offsets, "{mnemonic} {inputs:?} {q_use:?}: {stmts:?}");
         }
     }
 
@@ -2908,8 +2907,8 @@ mod tests {
 
     #[test]
     fn non_constant_offset_is_a_copy_of_the_base_plus_the_value_of_the_index() {
-        for mnemonic in ["PTRADD", "PTRSUB"] {
-            let (stmts, mut locals) = lower_ptr_op(IntArith::Value, mnemonic, "i");
+        for (mnemonic, inputs) in [("PTRADD", &["p", "i", "four"][..]), ("PTRSUB", &["p", "i"])] {
+            let (stmts, mut locals) = lower_sum(IntArith::Value, mnemonic, inputs, SumUse::Plain);
             let [(t, t_srcs), (q, q_srcs)] = assigns(&stmts).try_into().unwrap();
             let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
             assert!(t.is_pathless(), "{mnemonic}: {t}");
@@ -2922,34 +2921,21 @@ mod tests {
 
     #[test]
     fn non_constant_offset_merges_every_operand_under_merge() {
-        let (stmts, mut locals) = lower_ptr_op(IntArith::Merge, "PTRADD", "i");
+        let (stmts, mut locals) = lower_sum(
+            IntArith::Merge,
+            "PTRADD",
+            &["p", "i", "four"],
+            SumUse::Plain,
+        );
         let [(_, t_srcs), _] = assigns(&stmts).try_into().unwrap();
         let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
         assert_eq!(t_srcs.len(), 3);
         assert_eq!(t_srcs[..2], [Exp::variable(p), Exp::variable(i)]);
 
-        let (stmts, mut locals) = lower_ptr_op(IntArith::Merge, "PTRSUB", "i");
+        let (stmts, mut locals) = lower_sum(IntArith::Merge, "PTRSUB", &["p", "i"], SumUse::Plain);
         let [(_, t_srcs), _] = assigns(&stmts).try_into().unwrap();
         let (p, i) = (var(&mut locals, "p"), var(&mut locals, "i"));
         assert_eq!(t_srcs, [Exp::variable(p), Exp::variable(i)]);
-    }
-
-    #[test]
-    fn constant_offset_is_an_offset_of_the_base() {
-        // `PTRADD p, 8, 4` is `p.[32]`; `PTRSUB p, 8` is `p.[8]`.
-        for (mnemonic, k) in [("PTRADD", 32), ("PTRSUB", 8)] {
-            for int_arith in [IntArith::Value, IntArith::Merge] {
-                let (stmts, mut locals) = lower_ptr_op(int_arith, mnemonic, "eight");
-                let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
-                let p = var(&mut locals, "p");
-                assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
-                assert_eq!(
-                    q_srcs,
-                    [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
-                    "{mnemonic} {int_arith:?}"
-                );
-            }
-        }
     }
 
     #[test]
