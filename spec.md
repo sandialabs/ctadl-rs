@@ -164,8 +164,14 @@ is still one head's match, so it carries at most one kind, and match counts are 
 `KindConstraint` and the canonical query text do not change.
 
 JSON: `json_schema.rs` no longer requires `kind`, the schema file makes it optional, and
-`kind_of` in `migrate.rs` returns an `Option`. The migration golden file changes only in the
-case that pinned the missing-`kind` error and where endpoints merge by R3.
+`kind_of` in `migrate.rs` returns an `Option`, and a head with no attribute is written with no
+trailing comma, `source(F::return)`.
+
+The migration golden file is a frozen record of the retired JSON matcher, which required
+`kind`. Its one case of a source with no `kind`, `model_source_without_kind`, is deleted with
+its entry, by hand; a migration unit test checks instead that such a source migrates to a head
+with no `kind` and loads. No other entry changes: the golden records rule matches, which the
+merge of D2 does not touch.
 
 ### D2. Endpoints and the search (R3, R8-R11)
 
