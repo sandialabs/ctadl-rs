@@ -2649,22 +2649,39 @@ mod tests {
         scaled: false,
     };
 
-    /// A register varnode, or a constant varnode when `constant` is given.
-    fn vnode(constant: Option<i64>) -> pcode_reader::VnodeData {
+    /// A varnode in `space` at `offset`: a register's or a stack slot's offset, or a constant's
+    /// value.
+    fn vnode(space: &str, offset: Option<i64>) -> pcode_reader::VnodeData {
         pcode_reader::VnodeData {
             name: pcode_reader::VnodeNames::NONE,
             size: Some(8),
-            space: Some(
-                if constant.is_some() {
-                    "const"
-                } else {
-                    "register"
-                }
-                .into(),
-            ),
-            address: None,
-            constant_offset: constant,
+            space: Some(space.into()),
+            address: offset.map(pcode_reader::PcodeAddress),
+            constant_offset: offset,
         }
+    }
+
+    /// Pcode facts over the varnodes `(name, space, offset)` (see [`vnode`]) and the
+    /// instructions `ops`, numbered `op0`, `op1`, … in order, with the stack pointer at register
+    /// offset 32.
+    fn facts_of(
+        vnodes: &[(&str, &str, Option<i64>)],
+        ops: &[pcode_reader::PcodeData],
+    ) -> pcode_reader::PcodeFacts {
+        let mut facts = pcode_reader::PcodeFacts::default();
+        facts.register_facts.push(pcode_reader::RegisterData {
+            offset: 32,
+            size: 8,
+            name: "SP".to_string(),
+            is_stack_pointer: true,
+        });
+        for &(name, space, offset) in vnodes {
+            facts.vnode_facts.insert(name.into(), vnode(space, offset));
+        }
+        for (i, op) in ops.iter().enumerate() {
+            facts.pcode_facts.insert(format!("op{i}").as_str().into(), op.clone());
+        }
+        facts
     }
 
     /// Lowers one `PTRADD` or `PTRSUB` over the register varnodes `p` (the base) and `i`, and
@@ -2673,61 +2690,51 @@ mod tests {
     fn lower_ptr_op(int_arith: IntArith, mnemonic: &str, index: &str) -> (Vec<Statement>, Locals) {
         let mut ctx = Context::new();
         ctx.int_arith = int_arith;
-        let vnode_facts: BTreeMap<_, _> = [
-            ("p", None),
-            ("i", None),
-            ("q", None),
-            ("four", Some(4)),
-            ("eight", Some(8)),
-        ]
-        .into_iter()
-        .map(|(n, c)| (pcode_reader::PcodeVarnode::from(n), vnode(c)))
-        .collect();
-        let mut inputs: SmallVec<[pcode_reader::PcodeVarnode; 2]> =
-            smallvec!["p".into(), index.into()];
-        if mnemonic == "PTRADD" {
-            inputs.push("four".into());
-        }
-        let pcode = pcode_reader::PcodeData {
-            mnemonic: mnemonic.into(),
-            inputs,
-            outputs: smallvec!["q".into()],
-            bb_id: None,
-            target: None,
+        let inputs: &[&str] = match mnemonic {
+            "PTRADD" => &["p", index, "four"],
+            _ => &["p", index],
         };
+        let pcode = op(mnemonic, inputs, Some("q"));
+        let facts = facts_of(
+            &[
+                ("p", "register", None),
+                ("i", "register", None),
+                ("q", "register", None),
+                ("four", "const", Some(4)),
+                ("eight", "const", Some(8)),
+            ],
+            &[],
+        );
         let mut locals = Locals::default();
         let mut lowerer = Lowerer::new(&ctx);
         let stmts = match mnemonic {
-            "PTRADD" => lowerer.handle_ptradd(&pcode, &vnode_facts, &mut locals),
-            "PTRSUB" => lowerer.handle_ptrsub(&pcode, &vnode_facts, &mut locals),
+            "PTRADD" => lowerer.handle_ptradd(&pcode, &facts.vnode_facts, &mut locals),
+            "PTRSUB" => lowerer.handle_ptrsub(&pcode, &facts.vnode_facts, &mut locals),
             _ => unreachable!(),
         }
         .unwrap();
         (stmts, locals)
     }
 
-    /// Lowers `q = <mnemonic> a, b` over the varnodes of [`lower_ptr_op`], with `q` used as an
-    /// address or not.
+    /// The registers `p` and `q` and the constant `eight`.
+    const ADD_VNODES: [(&str, &str, Option<i64>); 3] = [
+        ("p", "register", None),
+        ("q", "register", None),
+        ("eight", "const", Some(8)),
+    ];
+
+    /// Lowers `q = <mnemonic> a, b` over [`ADD_VNODES`], with `q` used as an address or not.
     fn lower_arith(mnemonic: &str, a: &str, b: &str, address: bool) -> (Vec<Statement>, Locals) {
         let mut ctx = Context::new();
         if address {
             ctx.addr_vnodes.insert("q".into());
         }
-        let vnode_facts: BTreeMap<_, _> = [("p", None), ("q", None), ("eight", Some(8))]
-            .into_iter()
-            .map(|(n, c)| (pcode_reader::PcodeVarnode::from(n), vnode(c)))
-            .collect();
-        let pcode = pcode_reader::PcodeData {
-            mnemonic: mnemonic.into(),
-            inputs: smallvec![a.into(), b.into()],
-            outputs: smallvec!["q".into()],
-            bb_id: None,
-            target: None,
-        };
+        let facts = facts_of(&ADD_VNODES, &[]);
+        let pcode = op(mnemonic, &[a, b], Some("q"));
         let mut locals = Locals::default();
         let mut lowerer = Lowerer::new(&ctx);
         let stmts = lowerer
-            .handle_binop(&pcode, &vnode_facts, &mut locals)
+            .handle_binop(&pcode, &facts.vnode_facts, &mut locals)
             .unwrap();
         (stmts, locals)
     }
@@ -2757,14 +2764,11 @@ mod tests {
         let mut ctx = Context::new();
         ctx.addr_vnodes.insert("q".into());
         ctx.advancing_vnodes.insert("q".into());
-        let vnode_facts: BTreeMap<_, _> = [("p", None), ("q", None), ("eight", Some(8))]
-            .into_iter()
-            .map(|(n, c)| (pcode_reader::PcodeVarnode::from(n), vnode(c)))
-            .collect();
+        let facts = facts_of(&ADD_VNODES, &[]);
         let pcode = op("INT_ADD", &["p", "eight"], Some("q"));
         let mut locals = Locals::default();
         let stmts = Lowerer::new(&ctx)
-            .handle_binop(&pcode, &vnode_facts, &mut locals)
+            .handle_binop(&pcode, &facts.vnode_facts, &mut locals)
             .unwrap();
         let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
         assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
@@ -2784,18 +2788,20 @@ mod tests {
     /// The sums [`advancing_vnodes`] finds in `ops`, whose constant varnodes are `one` (1) and
     /// `eight` (8). Every other varnode is a register.
     fn advancing(ops: &[pcode_reader::PcodeData]) -> Vec<String> {
-        let mut facts = pcode_reader::PcodeFacts::new();
-        for (i, op) in ops.iter().enumerate() {
-            for vn in op.inputs.iter().chain(&op.outputs) {
-                let constant = match &***vn {
-                    "one" => Some(1),
-                    "eight" => Some(8),
-                    _ => None,
-                };
-                facts.vnode_facts.insert(vn.clone(), vnode(constant));
-            }
-            facts.pcode_facts.insert(format!("op{i}").into(), op.clone());
-        }
+        let names: BTreeSet<&str> = ops
+            .iter()
+            .flat_map(|op| op.inputs.iter().chain(&op.outputs))
+            .map(|vn| &***vn)
+            .collect();
+        let vnodes: Vec<_> = names
+            .into_iter()
+            .map(|name| match name {
+                "one" => (name, "const", Some(1)),
+                "eight" => (name, "const", Some(8)),
+                _ => (name, "register", None),
+            })
+            .collect();
+        let facts = facts_of(&vnodes, ops);
         advancing_vnodes(&facts)
             .iter()
             .map(|vn| vn.to_string())
@@ -2961,46 +2967,6 @@ mod tests {
         assert_eq!(base_operand(&[]), None);
     }
 
-    /// Pcode facts over the named varnodes, `(name, space, offset)`, and instructions,
-    /// `(mnemonic, inputs, output)`, with the stack pointer at register offset 32.
-    fn frame_facts(
-        vnodes: &[(&str, &str, Option<i64>)],
-        ops: &[(&str, &[&str], Option<&str>)],
-    ) -> pcode_reader::PcodeFacts {
-        let mut facts = pcode_reader::PcodeFacts::default();
-        facts.register_facts.push(pcode_reader::RegisterData {
-            offset: 32,
-            size: 8,
-            name: "SP".to_string(),
-            is_stack_pointer: true,
-        });
-        for &(name, space, offset) in vnodes {
-            facts.vnode_facts.insert(
-                name.into(),
-                pcode_reader::VnodeData {
-                    name: pcode_reader::VnodeNames::NONE,
-                    size: Some(8),
-                    space: Some(space.into()),
-                    address: offset.map(pcode_reader::PcodeAddress),
-                    constant_offset: offset,
-                },
-            );
-        }
-        for (i, &(mnemonic, inputs, output)) in ops.iter().enumerate() {
-            facts.pcode_facts.insert(
-                format!("op{i}").as_str().into(),
-                pcode_reader::PcodeData {
-                    mnemonic: mnemonic.into(),
-                    inputs: inputs.iter().map(|&v| v.into()).collect(),
-                    outputs: output.into_iter().map(Into::into).collect(),
-                    bb_id: None,
-                    target: None,
-                },
-            );
-        }
-        facts
-    }
-
     /// Lowers every instruction of `facts`, in order, after constant propagation over them,
     /// into one block of a function, and renders its statements with the locals' names
     /// ([`cir::WithLocalNames`]), one per line.
@@ -3038,7 +3004,7 @@ mod tests {
     /// frame slot 44 bytes past the parameter's.
     #[test]
     fn a_pointer_in_a_stack_slot_is_dereferenced_through_its_contents() {
-        let facts = frame_facts(
+        let facts = facts_of(
             &[
                 ("param_1", "stack", Some(4)),
                 ("q", "unique", None),
@@ -3048,8 +3014,8 @@ mod tests {
                 ("four", "const", Some(4)),
             ],
             &[
-                ("PTRADD", &["param_1", "eleven", "four"], Some("q")),
-                ("LOAD", &["ram", "q"], Some("x")),
+                op("PTRADD", &["param_1", "eleven", "four"], Some("q")),
+                op("LOAD", &["ram", "q"], Some("x")),
             ],
         );
         let stmts = lower_frame(&facts).join("\n");
@@ -3063,7 +3029,7 @@ mod tests {
     /// `__stack_top.[k]`; one moved by a variable amount is an ordinary variable.
     #[test]
     fn a_redefined_stack_pointer_does_not_assign_the_frame_base() {
-        let facts = frame_facts(
+        let facts = facts_of(
             &[
                 // The stack pointer at register offset 32: `sp0` on entry, the rest redefined.
                 ("sp0", "register", Some(32)),
@@ -3079,11 +3045,11 @@ mod tests {
                 ("one", "const", Some(1)),
             ],
             &[
-                ("PTRSUB", &["sp0", "minus88"], Some("sp1")),
-                ("COPY", &["sp1"], Some("sp2")),
-                ("PTRSUB", &["sp2", "sixteen"], Some("a")),
-                ("STORE", &["ram", "a", "v"], None),
-                ("PTRADD", &["sp0", "n", "one"], Some("sp3")),
+                op("PTRSUB", &["sp0", "minus88"], Some("sp1")),
+                op("COPY", &["sp1"], Some("sp2")),
+                op("PTRSUB", &["sp2", "sixteen"], Some("a")),
+                op("STORE", &["ram", "a", "v"], None),
+                op("PTRADD", &["sp0", "n", "one"], Some("sp3")),
             ],
         );
         let stmts = lower_frame(&facts);
