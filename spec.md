@@ -137,7 +137,7 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
 - R19. **The Verus check passes** with the label-pair theorem restated for R17: the pairs
   computed are exactly `spec_wit` over `A' × B'`, sorted and without repeats, for every input,
   with no refusal case. The canonical-form theorems hold with `taintVertices` as a bag of
-  vertices.
+  vertices; the parser, outside the proof, gives it a list without repeats.
 - R20. **Tests.**
   - The label checks of the regression suite and the integration tests accept an empty array
     and still reject an absent one, an unsorted one and a repeated label.
@@ -228,7 +228,9 @@ empty array to the one-element bag `[None]` and a non-empty one to its labels in
 compares `Option<A>` with `None` first, so the output stays strictly sorted.
 
 `ctadl-query-diff`: the parser reads `taintVertices` as an array of vertices or, for an older
-file, as an object whose values it concatenates. `take_label_pairs` no longer fails, and
+file, as an object whose values it concatenates. In both shapes it sorts the list and drops
+repeats, since an older file holds the same vertices under each of its labels; that is what
+makes the comparison one of sets, and the proved core compares the list it is given as a bag. `take_label_pairs` no longer fails, and
 `ErrorKind::NoLabels` goes. The report prints a `None` side as `null` (JSON) or `(none)`
 (text). The `--label-pairs-only` help says what an empty side means and no longer mentions
 refusal.
