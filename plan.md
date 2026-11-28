@@ -12,7 +12,7 @@ Code, messages, help text and the documents of `docs/` never cite R*, D*, P* or 
 | Wave | Phases | Why |
 | --- | --- | --- |
 | 0 | 0 | baseline on the unchanged tree |
-| 1 | 1, 2, 3, 4, 5n, 5a | language, graph stop, `diff-query` row, editor grammar, native steps in code flows, nightly harness on one run; disjoint files but 5a after 5n |
+| 1 | 1, 2, 3, 4, 5n, 5a | language, graph stop, `diff-query` row, editor grammar deleted, native steps in code flows, nightly harness on one run; disjoint files but 5a after 5n |
 | 2 | 5b, 7 | 5b removes the profiles and the dead rules; 7 answers a query, uncalled; disjoint files |
 | 3 | 6 | carries the query from files to the engine, unused; shares files with 5b |
 | 4 | 8, 9 | tests and nightly models state their query, while it still changes nothing |
@@ -236,40 +236,23 @@ mode. No SARIF has the property yet, so no comparison changes.
 
 Depends on: nothing.
 
-**What.** The tree-sitter grammar parses and highlights `query`, and the Zed extension is
-deleted.
+**What.** The tree-sitter grammar and the Zed extension are deleted. The grammar served only
+the Zed extension; models are parsed by the peg grammar in
+`ctadl-ascent/src/models/portcullis/parse.rs`.
 
 **Files.**
-- `ctadl-ascent/tree-sitter-portcullis/grammar.js:40`: `query`, `each`, `any` join
-  `NAME_KEYWORDS`. The query's `name =` uses the generic attribute rule, never the literal
-  `'name'`, which would stop `fun(F, name = …)` parsing everywhere. A `query` statement node
-  with two `side` children.
-- `ctadl-ascent/tree-sitter-portcullis/src/`: regenerated. `tree-sitter` is not in the dev
-  shell; get it with `nix shell nixpkgs#tree-sitter`.
-- `ctadl-ascent/tree-sitter-portcullis/queries/highlights.scm`.
 - `ctadl-ascent/zed-portcullis/`: deleted, whole.
-- `ctadl-ascent/tree-sitter-portcullis/README.md:6-7`: no longer names the Zed extension. A
-  model file with the five examples of `intent.md` is added to the files its manual check
-  parses, beside the grammar.
-- Not touched: `frontends/ctadl-flowy/zed-flowy/`, the Flowy language's extension.
+- `ctadl-ascent/tree-sitter-portcullis/`: deleted, whole.
+- Not touched: `frontends/ctadl-flowy/zed-flowy/` and `tree-sitter-flowy/`, the Flowy
+  language's.
 
-**Tests.** No automated test exists. The gate is the manual check.
+**Tests.** None.
 
-**Gate.** In `ctadl-ascent/tree-sitter-portcullis`, under `nix shell nixpkgs#tree-sitter`:
-`tree-sitter generate`, then `tree-sitter parse -q --stat` over
-`../src/models/defaults/*.ctadl`, `../tests/tnt/*.models.ctadl` and the new example file,
-with no `(ERROR` in the output. Then the gate. `grep -rn 'zed-portcullis' .` outside
-`target` finds nothing but `spec.md` and this plan.
+**Gate.** The gate. `grep -rn 'zed-portcullis\|tree-sitter-portcullis' .` outside `target`
+finds nothing but `spec.md` and this plan.
 
-**As built.** The `query` node is a statement of `program`, beside `rule`, with `source` and
-`sink` fields of type `side` (an optional `quantifier`, a `relation` that is any name, and
-optional body arguments). It accepts only the shape that loads: unlike the peg grammar, it
-does not take a query inside a head list, with an anchor or with a body, so those are
-syntax errors in the editor rather than the builder's messages; the header of `grammar.js`
-says so. The query's attributes are body arguments (`attr`), so `name = "..."` is the generic
-attribute. The example file is `tree-sitter-portcullis/query-examples.ctadl`; besides the five
-examples it holds a rule using `query`, `each` and `any` as names. tree-sitter 0.27.1
-regenerates a few unrelated lines of `parser.c` too.
+**As built.** The grammar first gained the `query` statement and the Zed extension went;
+the grammar itself was deleted later, its one user being gone.
 
 ## Phase 5a: the nightly harness reads one run (D8)
 
@@ -944,7 +927,7 @@ cases XFAIL on native lines only, and every other JNI case passes.
 | `ctadl-ir/src/graph/mod.rs`, `tests.rs` | stop condition | 2 |
 | `ctadl-query-diff/src/parse.rs`, `driver.rs`, `report.rs`, `lib.rs`, `tests.rs` | query row | 3 |
 | `ctadl-ascent/src/main.rs` | `diff-query` help; `--sarif-profile` goes; template | 3, 5b, 14 |
-| `ctadl-ascent/tree-sitter-portcullis/` | grammar, highlights | 4 |
+| `ctadl-ascent/tree-sitter-portcullis/` | deleted | 4 |
 | `ctadl-ascent/zed-portcullis/` | deleted | 4 |
 | `ctadl-ascent/src/query_engine/formatter.rs` | native steps; one output, three rules; results from paths; query property | 5n, 5b, 10, 11 |
 | `ctadl-ascent/src/cli/mod.rs`, `model_check.rs` | native functions in; no profile; query from files; always the answer | 5n, 5b, 6, 10, 11 |
@@ -985,7 +968,7 @@ written before this work may hold.
   finds nothing. `goal.md` is gone.
 - `grep -rn 'any source to any sink' docs README.md ctadl-ascent/src` finds nothing.
 - The citation grep of phase 14 is clean.
-- `ctadl-ascent/zed-portcullis/` is gone.
+- `ctadl-ascent/zed-portcullis/` and `ctadl-ascent/tree-sitter-portcullis/` are gone.
 
 ## Deferred
 
