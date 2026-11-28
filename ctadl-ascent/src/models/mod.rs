@@ -40,6 +40,11 @@ pub use stats::{
 #[cfg(test)]
 mod tests;
 
+/// The field the default models keep a mutated object's taint at, besides its own `#value`: no
+/// source program can name it, and unlike `#value` it is memory, so a caller sees it
+/// (`docs/portcullis.md`, "Object flow and taint flow"). Models name it `."#contents"`.
+pub const CONTENTS_FIELD: &str = "#contents";
+
 /// The built-in default model file for each [`VirtualMethodTable`] variant, as
 /// `(name, source)`: what an index loads. `name` appears in error context and in provenance.
 pub const DEFAULT_DSL_MODELS: &[(&str, &str)] = &[

@@ -19,6 +19,13 @@
   address `A` as the memory `$<import>::ram.[A].deref`, but a pointer-typed constant that is the
   address of a global stays an inert constant, not `$<import>::ram.[A]`: a write through
   `p = &g; *p = v` is lost, a false negative.
+- **A pointer a binary advances is one cell.** The pcode frontend lowers a constant
+  step `p + 8` as the offset `p.[8]`, but not where the sum flows back into its own base: a loop's
+  `p = p + 1`, or a cursor `s->cur = s->cur + 1`. There the sum is a copy of the base, so every
+  position the pointer takes is the same memory and taint written at one is read at all of
+  them, a false positive. Left as offsets, the steps compose into every offset the index
+  admits. A cursor that a callee advances and returns, or that is reloaded through another
+  pointer, is not recognized and keeps its offsets.
 - **A C file-scope initializer is not lowered.** `int *p = &x;` or `struct ops o = {.f = h};` at
   file scope gives the global no value, so a flow or a call target that only the initializer
   supplies is lost, a false negative.

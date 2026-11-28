@@ -721,14 +721,26 @@ fn render_defaults_golden(rows: &BTreeMap<String, BTreeSet<String>>) -> String {
     out
 }
 
-/// The native defaults keep the ARM unwinders' bodies out of the index, and it is the `.ctadl`
-/// an index loads that has to say so.
-#[test]
-fn the_native_portcullis_defaults_skip_the_unwinders() {
+/// A native program of bodyless functions named `names`, each its own signature `<name>()`.
+fn native_functions(names: &[&str]) -> ProgramInfo {
+    let signatures: Vec<String> = names.iter().map(|n| format!("{n}()")).collect();
+    program(
+        test_vmt::native(
+            names
+                .iter()
+                .zip(&signatures)
+                .map(|(n, sig)| (*n, sig.as_str(), *n, *n)),
+        ),
+        names,
+    )
+}
+
+/// What `native-index.ctadl`, the native default an index loads, matches in `program_info` at
+/// index time.
+fn native_index_matches(program_info: &ProgramInfo) -> ProgramModelMatches {
     use ctadl_ascent::models::portcullis;
 
-    let program_info = native_program();
-    let match_index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
+    let match_index = ProgramMatchIndex::new(program_info, ImportScope::unknown());
     let (name, source) = DEFAULT_DSL_MODELS
         .iter()
         .find(|(name, _)| *name == "native-index.ctadl")
@@ -740,6 +752,14 @@ fn the_native_portcullis_defaults_skip_the_unwinders() {
     let mut out = ProgramModelMatches::default();
     matcher.observe_import(&match_index, &mut out);
     matcher.finish(&mut out).expect("finish");
+    out
+}
+
+/// The native defaults keep the ARM unwinders' bodies out of the index, and it is the `.ctadl`
+/// an index loads that has to say so.
+#[test]
+fn the_native_portcullis_defaults_skip_the_unwinders() {
+    let out = native_index_matches(&native_program());
     assert_eq!(
         out.skip_analysis
             .iter()
@@ -749,42 +769,27 @@ fn the_native_portcullis_defaults_skip_the_unwinders() {
     );
 }
 
+/// The C++ demangler's entry point is skipped and keeps a model.
+#[test]
+fn the_native_portcullis_defaults_skip_the_demangler() {
+    let f = "cxa_demangle";
+    let out = native_index_matches(&native_functions(&[f]));
+    assert!(out.skip_analysis.iter().any(|s| s.to_string() == f));
+    assert!(out.propagations.iter().any(|p| p.function.to_string() == f));
+}
+
 /// `memcpy` and `memset` are skipped, under their MIPS `.pic.` stub names too, and so is `bcopy`;
 /// each keeps a model. The rest of the copy family is analyzed.
 #[test]
 fn the_native_portcullis_defaults_skip_memcpy_and_memset() {
-    use ctadl_ascent::models::portcullis;
-
-    let names = [
+    let out = native_index_matches(&native_functions(&[
         "memcpy",
         ".pic.memcpy",
         "memset",
         ".pic.memset",
         "memmove",
         "bcopy",
-    ];
-    let signatures = names.map(|n| format!("{n}()"));
-    let program_info = program(
-        test_vmt::native(
-            names
-                .iter()
-                .zip(&signatures)
-                .map(|(n, sig)| (*n, sig.as_str(), *n, *n)),
-        ),
-        &names,
-    );
-    let match_index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
-    let (name, source) = DEFAULT_DSL_MODELS
-        .iter()
-        .find(|(name, _)| *name == "native-index.ctadl")
-        .expect("a native DSL default");
-    let file = portcullis::PortcullisFile::from_text(name, *source)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let set = portcullis::PortcullisModelSet { files: vec![file] };
-    let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::Index);
-    let mut out = ProgramModelMatches::default();
-    matcher.observe_import(&match_index, &mut out);
-    matcher.finish(&mut out).expect("finish");
+    ]));
     let skipped = out
         .skip_analysis
         .iter()

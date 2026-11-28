@@ -808,14 +808,15 @@ mod tests {
                 assert_eq!(*packaging, Packaging::Separate);
             }
         }
-        // Every other case builds for the default ABI and is never stripped.
+        // Every other case builds for the default ABI, and is stripped only in the `+untyped`
+        // variant of a config that names a layout: `JniEnv`'s.
         for case in cases.iter().filter(|c| !c.name.starts_with("Jni:JniWide")) {
             let Kind::Jni { abi, untyped, .. } = &case.kind else {
                 continue;
             };
             assert_eq!(
                 (abi.as_str(), *untyped),
-                ("arm64-v8a", false),
+                ("arm64-v8a", case.name == "Jni:JniEnv+untyped"),
                 "{}",
                 case.name
             );

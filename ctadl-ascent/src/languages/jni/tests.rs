@@ -341,7 +341,8 @@ fn links_an_instance_native_to_its_implementation() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 1
         }
     );
 
@@ -371,6 +372,51 @@ fn links_an_instance_native_to_its_implementation() {
     declared.sort();
     declared.dedup();
     assert_eq!(declared, vec![RETURN_INDEX, 0, 1]);
+}
+
+/// The native implementation's `JNIEnv *` formal holds the accessor models, at the slot offsets
+/// of its library's ABI, and each model resolves to itself.
+#[test]
+fn the_native_env_holds_the_function_table() {
+    let java = "LJniFlow;";
+    let descriptor = "(Ljava/lang/String;)V";
+    let stub = java_method_name(java, "nativeStash", descriptor);
+    let env_paths = |abi| {
+        let mut obs = JniObserver::new();
+        obs.observe(
+            &java_program(&[(java, "nativeStash", descriptor, true)]),
+            SlotModel::Register,
+            NativeAbi::Unknown,
+        );
+        obs.observe(
+            &native_program(&[("Java_JniFlow_nativeStash", "Java_JniFlow_nativeStash")]),
+            SlotModel::Argument,
+            abi,
+        );
+        let (mut facts, mut source_info) =
+            fact_base(&[(&stub, 0), ("Java_JniFlow_nativeStash", 3)]);
+        link(&obs, &mut facts, &mut source_info);
+        let native = function_id(&source_info, "Java_JniFlow_nativeStash");
+        let model = function_id(&source_info, "JNIEnv::GetStringUTFChars");
+        let object = crate::facts::CallTargetObjectKind::FunctionId(model).into();
+        assert!(facts.callee_resolvents.contains(&(
+            object,
+            crate::facts::CallDispatchKey::c(),
+            model
+        )));
+        assert!(facts.summary.iter().any(|(f, ..)| *f == model));
+        let env = FlowVariable::formal_index(FormalIndex::new(0));
+        facts
+            .call_target_assign
+            .iter()
+            .filter(|(s, FlowVertex(v, ..), o)| {
+                InsnSiteId::try_from(*s).unwrap().func_id == native && *v == env && *o == object
+            })
+            .map(|(_, FlowVertex(_, p, ..), _)| p.to_dot_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(env_paths(NativeAbi::Arm64), vec![".deref.[1352].deref"]);
+    assert_eq!(env_paths(NativeAbi::X86), vec![".deref.[676].deref"]);
 }
 
 #[test]
@@ -478,7 +524,8 @@ fn a_method_observed_twice_is_bridged_once() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 1
         }
     );
     assert_eq!(facts.call.len(), 1);
@@ -510,7 +557,8 @@ fn emits_nothing_when_there_is_no_native_import() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 0
         }
     );
     assert!(facts.call.is_empty());
@@ -599,7 +647,8 @@ fn skips_an_overloaded_native_with_only_a_short_symbol() {
             ambiguous: 2,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 1
         }
     );
     assert_eq!(linked, None);
@@ -650,7 +699,8 @@ fn skips_a_symbol_carried_by_several_native_functions() {
             ambiguous: 1,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 2
         }
     );
 }
@@ -671,7 +721,8 @@ fn reports_a_native_with_no_matching_symbol_as_unresolved() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 1
         }
     );
 }
@@ -763,7 +814,8 @@ fn links_a_native_bound_by_register_natives() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 1
         }
     );
     assert_eq!(facts.call.len(), 1);
@@ -857,7 +909,8 @@ fn a_registration_rescues_an_overload_a_short_symbol_cannot_resolve() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 0,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 3
         }
     );
     let targets: HashSet<FunctionId> = facts.call.iter().map(|(_, target)| *target).collect();
@@ -1070,6 +1123,31 @@ fn the_native_only_path_ignores_java_natives() {
     );
 }
 
+/// A library indexed on its own, as a `--summary` project is, has no Java half to link, and its
+/// entry points get the `JNIEnv` models all the same: a `Java_…` export, and a function a
+/// `RegisterNatives` table names. Its other functions do not.
+#[test]
+fn a_library_alone_labels_its_entry_points() {
+    let mut obs = JniObserver::new();
+    obs.observe_native_vmt(
+        &native_program(&[("Java_A_a", "Java_A_a"), ("helper", "helper")]).vmt,
+        NativeAbi::Arm64,
+        Origin::Current,
+    );
+    let (mut facts, mut source_info) = fact_base(&[("Java_A_a", 3), ("helper", 3)]);
+    let stats = link(&obs, &mut facts, &mut source_info).stats;
+    assert_eq!(stats.env_labelled, 1);
+    let labelled: HashSet<FunctionId> = facts
+        .call_target_assign
+        .iter()
+        .map(|(s, ..)| InsnSiteId::try_from(*s).unwrap().func_id)
+        .collect();
+    assert_eq!(
+        labelled,
+        HashSet::from_iter([function_id(&source_info, "Java_A_a")])
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Targets observed in a summary project
 // ---------------------------------------------------------------------------
@@ -1114,7 +1192,8 @@ fn a_summary_target_links_and_is_interned() {
             ambiguous: 0,
             unattributed: 0,
             from_summary: 1,
-            prototype_mismatch: 0
+            prototype_mismatch: 0,
+            env_labelled: 0
         }
     );
     let native_id = function_id(&source_info, "Java_JniFlow_nativeStash");

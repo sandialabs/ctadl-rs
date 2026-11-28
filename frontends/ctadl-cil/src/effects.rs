@@ -57,8 +57,9 @@ use ctadl_ir::cir::PathSegment;
 use ctadl_ir::*;
 
 use crate::method::{Emitter, Lower, parameters};
-use crate::names::{ELEMENT, LENGTH};
+use crate::names::LENGTH;
 use crate::ptr::{self, PlacePath, deref, saved_base_name};
+use ctadl_ir::cir::ELEMENT_FIELD;
 
 impl Lower<'_, '_, '_, '_, '_> {
     /// Lowers one bound instruction.
@@ -261,7 +262,7 @@ impl Lower<'_, '_, '_, '_, '_> {
     fn field_symbol(&self, field: &Field<Var>) -> PathSegment {
         match field {
             Field::Named(op) => self.field_ref(op.token),
-            Field::Element { .. } => PathSegment::field(ELEMENT),
+            Field::Element { .. } => PathSegment::field(ELEMENT_FIELD),
             Field::Length => PathSegment::field(LENGTH),
             Field::Deref | Field::Block { .. } => deref(),
         }

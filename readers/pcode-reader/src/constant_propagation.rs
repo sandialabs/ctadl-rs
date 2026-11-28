@@ -232,20 +232,17 @@ pub fn compute_constant_propagation(facts: &PcodeFacts) -> BTreeMap<PcodeVarnode
     for (id, (vnode, data)) in facts.vnode_facts.iter().enumerate() {
         let id = id as u32;
         let is_const_space = data.space() == Some("const");
-        let is_stack_space = data.space() == Some("stack");
         let is_register_space = data.space() == Some("register");
 
+        // A `stack` varnode is a variable living in a frame slot, and its value is what the
+        // slot holds, like a register's. The slot's address is `__stack_top + offset`, but
+        // nothing reads it from this varnode: an address into the frame is computed from the
+        // stack pointer, which is seeded below.
         if is_const_space {
             if let Some(offset) = data.constant_offset {
                 initial_value.push((id, SymbolicProp::Value(None, offset)));
             } else if let Some(addr) = &data.address {
                 initial_value.push((id, SymbolicProp::Value(None, addr.0)));
-            }
-        } else if is_stack_space {
-            if let Some(offset) = data.constant_offset {
-                initial_value.push((id, SymbolicProp::Value(Some(stack_top_vn.clone()), offset)));
-            } else if let Some(addr) = &data.address {
-                initial_value.push((id, SymbolicProp::Value(Some(stack_top_vn.clone()), addr.0)));
             }
         } else if !defined_vars.contains(vnode) {
             let is_sp = is_register_space
@@ -579,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn test_stack_relative_propagation() {
+    fn a_stack_variable_is_a_value_not_an_address() {
         let mut facts = PcodeFacts::default();
         let stack_vn = PcodeVarnode::from("stack_vn");
         let v1 = PcodeVarnode::from("v1");
@@ -630,16 +627,18 @@ mod tests {
             },
         );
 
+        // `stack_vn` is the variable in the slot at frame offset -16, such as a pointer
+        // parameter. Its value is what the slot holds, so `v1` is that pointer plus 8, not
+        // the frame address `__stack_top - 8`.
         let results = compute_constant_propagation(&facts);
-        let stack_top = PcodeVarnode::from("__stack_top");
 
         assert_eq!(
             results.get(&stack_vn),
-            Some(&SymbolicProp::Value(Some(stack_top.clone()), -16))
+            Some(&SymbolicProp::Value(Some(stack_vn.clone()), 0))
         );
         assert_eq!(
             results.get(&v1),
-            Some(&SymbolicProp::Value(Some(stack_top), -8))
+            Some(&SymbolicProp::Value(Some(stack_vn), 8))
         );
     }
 

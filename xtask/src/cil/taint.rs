@@ -201,7 +201,7 @@ impl Shadow<'_, '_, '_, '_, '_> {
                 }
             }
             Obj::Array { items, .. } => {
-                let p = extend(path, ctadl_cil::names::ELEMENT.to_string());
+                let p = extend(path, ctadl_ir::cir::ELEMENT_FIELD.to_string());
                 for (i, item) in items.iter().enumerate() {
                     let ish = self.label_value(k, item, &p, seen);
                     if let SObj::Array { items, .. } = &mut self.interp.sheap[o] {
@@ -260,7 +260,7 @@ impl Shadow<'_, '_, '_, '_, '_> {
                         }
                     }
                     (Obj::Array { items, .. }, SObj::Array { items: shs, length }) => {
-                        let p = extend(&path, ctadl_cil::names::ELEMENT.to_string());
+                        let p = extend(&path, ctadl_ir::cir::ELEMENT_FIELD.to_string());
                         for (item, ish) in items.iter().zip(&shs) {
                             self.collect(item, ish, p.clone(), true, seen, out);
                         }
