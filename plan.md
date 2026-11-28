@@ -10,20 +10,6 @@ requirement, design, correction or phase number from the spec or this plan.
 
 ## Corrections to the spec
 
-- P1. **Flowy endpoints never reach the merge.** D2 puts the merge in `build_query_endpoints`
-  and rests later dedups on "no two endpoints of a run are equal". Flowy endpoints are built
-  elsewhere and never pass through it: `get_endpoints`
-  (`ctadl-ascent/src/codegen/flowy.rs:104`), `check_with_config`
-  (`ctadl-ascent/src/codegen/flowy.rs:348-359`), `engine_observable`
-  (`ctadl-ascent/src/codegen/flowy.rs:479-486`), and `ctadl query` puts them in front of the
-  model endpoints (`ctadl-ascent/src/cli/mod.rs:1063-1069`). Flowy fixtures declare
-  `sink(z, Hit)` and `errsink(z, Extra)` on one vertex, which become equal endpoints, and
-  `on_node.dedup()` (`ctadl-ascent/src/query_engine/answer.rs:153`) and `endpoints.dedup()`
-  (`ctadl-ascent/src/query_engine/formatter.rs:2082`) would then drop a kind. This plan
-  assumes: the merge is one function over a run's whole endpoint list, called wherever that
-  list is completed (the CLI and the three Flowy sites), so a merged Flowy endpoint can carry
-  several kinds. D2's "a Flowy endpoint always has its one kind" becomes "a Flowy declaration
-  always has its one kind". R12 still holds: `paths_on` filters the *other* end by kind.
 - P2. **`CTADL0100`'s matched counts are endpoint counts.** R3 says match counts still count
   each rule's matches. The model check's counts do (`ctadl-ascent/src/cli/model_check.rs:123`),
   but `ctadl query` sets `sources_matched`/`sinks_matched` to the number of endpoints after
@@ -406,7 +392,7 @@ lower by the same amount (P2). Paths do not change (R10).
   in content order, pairwise unequal. `build_query_endpoints` (`ctadl-ascent/src/query_engine/endpoints.rs:119-296`) builds as now with
   `labels: vec![lbl]`.
 - `ctadl-ascent/src/cli/mod.rs:1083-1092` — `merge_endpoints` over the whole list, Flowy and
-  model endpoints together (P1), before the counts at `ctadl-ascent/src/cli/mod.rs:1113-1122` (P2). `ctadl-ascent/src/cli/mod.rs:1130-1134` passes
+  model endpoints together, before the counts at `ctadl-ascent/src/cli/mod.rs:1113-1122` (P2). `ctadl-ascent/src/cli/mod.rs:1130-1134` passes
   `&ep.labels`.
 - `ctadl-ascent/src/codegen/flowy.rs:348-359`, `ctadl-ascent/src/codegen/flowy.rs:479-486` — `check_with_config` and
   `engine_observable` merge their lists. `paths_on` (`ctadl-ascent/src/codegen/flowy.rs:147`) tests
