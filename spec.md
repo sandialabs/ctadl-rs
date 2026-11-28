@@ -55,7 +55,9 @@ target, class and string labels of the IR semantics (`ctadl-ir/src/semantics/mod
 **Portcullis**
 
 - R1. **`kind` is optional and has no default.** A `source` or `sink` head without `kind` gives
-  an unlabelled endpoint. The default `"taint"` does not exist.
+  an unlabelled endpoint. The default `"taint"` does not exist, so a model that relied on it no
+  longer shows `"taint"` in its output, and `kind = "taint"` in a query no longer selects its
+  endpoints.
 - R2. **A given `kind` works as now.** A head with `kind = "K"` gives an endpoint labelled `K`.
   `kind = ""` is an error: an empty string is not a kind.
 - R3. **Endpoint identity.** A labelled and an unlabelled endpoint on one port are two
@@ -182,23 +184,17 @@ numbers from this spec.
 
 ## Concerns
 
-- C1. **What "optional" means, given `kind` can already be left out.** Today a head without
-  `kind` gets `"taint"`. Options: (a) no default: the endpoint has no label, and the output
-  shows none (R1); (b) keep the default and only stop requiring labels elsewhere (JSON,
-  `diff-query`'s refusal). Under (b) the engine and SARIF do not change at all. The spec
-  assumes (a), which changes the output of every model that relied on the default: `"taint"`
-  no longer appears in `taintLabels`, and `kind = "taint"` in a query no longer selects them.
-- C2. **`kind != "K"` and unlabelled endpoints.** R4 says a side with any constraint selects no
+- C1. **`kind != "K"` and unlabelled endpoints.** R4 says a side with any constraint selects no
   unlabelled endpoint, so `sink(kind != "Log")` skips unlabelled sinks. The other reading, that
   an endpoint with no kind is "not `Log`" and is selected, makes `!=` the complement of `=`.
   The spec assumes R4: it is one rule for all three operators and matches the contract's "has a
   kind that satisfies every constraint".
-- C3. **How SARIF spells "no label".** R13 uses empty arrays, and R15 omits `taintVertices`
+- C2. **How SARIF spells "no label".** R13 uses empty arrays, and R15 omits `taintVertices`
   when there is no source kind, which drops the vertices at the primary location for unlabelled
   flows. Alternatives: omit `taintLabels`/`sinkLabels` when empty; or give `taintVertices` an
   entry under a reserved key. Empty arrays cannot say that an end has both labelled and
   unlabelled endpoints. The spec assumes R13 and R15.
-- C4. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
+- C3. **Label pairs without labels.** With no `⊥`, two unlabelled outputs would always compare
   equal under `--label-pairs-only`, even when one found a path and the other none, which hides
   a difference. R17 adds `⊥` so the pair `(⊥, ⊥)` is witnessed exactly when a path exists. It
   also reads an absent property as empty, so files from before labels existed are accepted
