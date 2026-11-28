@@ -558,6 +558,17 @@ The last must print nothing. Report the wall time of the two integration runs be
 rows returned from at most kinds × states to at most sources × states. Over the 90 corpus
 files that is about 66 searches becoming about 87; the largest file has 11 sources.
 
+**As built.**
+- `engine_observable` needed no change: Phase 5 already unions rows by `labels.contains`.
+- The single-kind destructuring is in Phase 5's shared `source_name`, which both
+  `Flowy::table` and `Flowy::answer` call. Every Flowy fixture's sources are single-kind.
+- Sink targets come from `resolve`'s sinks, which under the default query are the vertices
+  the old loop gathered.
+- `query_contract.rs`'s module doc no longer says reach is "per kind and so per source".
+- Timings (prebuilt) against Phase 0:
+  - `reference_parity`: 0.43–0.49 s cargo, 0.19–0.22 s harness, against 0.90 s / 0.43 s.
+  - `query_contract`: 2.28–2.67 s cargo, 2.05–2.41 s harness, against 2.76 s / 2.55 s.
+
 ## Phase 7: `kind` is optional and has no default (R1-R7, R16, R20, D1)
 
 Depends on: 4, 5, 6.

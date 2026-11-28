@@ -8,9 +8,9 @@
 //! once, and exactly the units the table gives are reported.
 //!
 //! `labels.c` goes through `ctadl query` and is read from its SARIF. Its table is written by hand:
-//! two of its sources share the kind `Net`, so a reach computed per kind would not tell them apart.
-//! The Flowy fixtures, in each of which every source has its own kind, take their table from the
-//! reach projection, which is per kind and so per source, and are answered by the engine on the
+//! two of its sources share the kind `Net`, so a kind would not name a source. The Flowy fixtures,
+//! in each of which every source has one kind of its own, name each source by its kind, take their
+//! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
 //! check's index, not the one `ctadl index` builds from a Flowy import, which finds fewer flows.
 
@@ -480,8 +480,8 @@ impl Flowy {
         )
     }
 
-    /// The table, from the reach projection. A source is named by its kinds, which are its
-    /// own: this checks that no two source endpoints have the same kinds.
+    /// The table, from the reach projection. A source is named by its one kind, which is its
+    /// own: this checks that no two source endpoints have the same kind.
     fn table(&self) -> Table {
         let mut table = Table::default();
         for e in self.endpoints(TaintDirection::Forward) {
@@ -489,7 +489,7 @@ impl Flowy {
             let fresh = table.sources.insert(source_name(e), kinds);
             assert!(
                 fresh.is_none(),
-                "{}: two sources of kinds {}",
+                "{}: two sources of kind {}",
                 self.file.display(),
                 source_name(e)
             );
@@ -547,13 +547,13 @@ impl Flowy {
     }
 }
 
-/// A Flowy source's name: its kinds.
+/// A Flowy source's name: its kind. A fixture names each source by one kind, so a source with
+/// several, as two declarations on one vertex give, fails here.
 fn source_name(e: &QueryEndpoint) -> String {
-    e.labels
-        .iter()
-        .map(|l| l.to_string())
-        .collect::<Vec<_>>()
-        .join(", ")
+    let [kind] = e.labels.as_slice() else {
+        panic!("a Flowy source without exactly one kind: {e}");
+    };
+    kind.to_string()
 }
 
 /// The vertices a Flowy sink endpoint is on, as the Flowy check resolves a declared endpoint:

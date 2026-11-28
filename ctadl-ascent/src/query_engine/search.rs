@@ -36,11 +36,11 @@ The regime:
    shortest from its start set. The returned [`QueryResult`] carries the paths,
    which the SARIF formatter writes one result each.
 
-[`reach_projection`] is the other entry point: one search per source label, run
+[`reach_projection`] is the other entry point: one search per source, run
 to its end, reporting what each reaches rather than paths. Only tests use it.
 */
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::hash::BuildHasherDefault;
 
 use rustc_hash::FxHasher;
@@ -55,11 +55,12 @@ type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
     CallArgId, FlowEdge, FlowVariable, FormalType, FunctionId, GLOBAL_FRAME, IdMap, InsnSiteId,
-    Label, PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
+    PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
 };
 
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
+use crate::models::portcullis::QuerySpec;
 
 /// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
 /// every function shares.
@@ -740,10 +741,10 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     }
 }
 
-/// Everything the matched sources reach, per kind: one search per source kind, from every
-/// source with the kind as one start set, with every sink as a target, run to its end. No path is
-/// reported. The rows are a seed row per endpoint, and a row per reached call-argument or sink
-/// vertex, tagged with the source endpoint the state descends from.
+/// Everything the matched sources reach, per source: one search per source start node, from
+/// that node alone, with every sink as a target, run to its end. No path is reported. The rows are
+/// a seed row per endpoint, and a row per reached call-argument or sink vertex for each source
+/// endpoint on the start node.
 ///
 /// No run of `ctadl query` computes this; it is the observable the reference evaluator is
 /// compared with.
@@ -751,66 +752,21 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     answer::debug_assert_merged(&facts.endpoints);
     let graph = TaintSearchGraph::new(facts);
 
-    // Partition the sources by label: endpoints sharing a label participate in
-    // the same search, and an endpoint joins the search of each of its kinds. Sinks (backward endpoints) are the targets of every
-    // search, keyed by the exact vertex they name.
-    let mut source_sets: BTreeMap<Label, Vec<QueryEndpoint>> = BTreeMap::new();
+    // With no constraint on either side, every source and every sink: the sources are the
+    // distinct start nodes in content order, each with every endpoint on it.
+    let resolved = answer::resolve(&facts.endpoints, &QuerySpec::default());
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
     // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let mut sink_nodes: HashSet<TaintVertex> = HashSet::default();
-    for (ep,) in &facts.endpoints {
-        match ep.direction {
-            TaintDirection::Forward => {
-                for label in &ep.labels {
-                    source_sets
-                        .entry(label.clone())
-                        .or_default()
-                        .push(ep.clone());
-                }
-            }
-            TaintDirection::Backward => {
-                sink_nodes.insert((ep.infunc, ep.vertex.0, ep.vertex.1));
-            }
-        }
-    }
+    let sink_nodes: HashSet<TaintVertex> = resolved.sinks.iter().copied().collect();
 
     let mut taint = seed_rows(facts);
-
-    // One search per label, in content order: it is the order of their `taint` rows.
-    let mut source_sets: Vec<_> = source_sets.into_iter().collect();
-    source_sets.sort_unstable_by(|(a, _), (b, _)| a.content_cmp(b));
-
-    for (label, endpoints) in &source_sets {
-        // The start set: each distinct vertex once, attributed to the first
-        // endpoint that names it. A saturating source seeds its start node at
-        // level `Saturating`; a plain source at `Plain`.
-        let mut start_origin: HashMap<TaintNode, u32> = HashMap::default();
-        let mut starts: Vec<TaintNode> = Vec::new();
-        for (i, ep) in endpoints.iter().enumerate() {
-            let node = answer::start_node(ep);
-            if let hashbrown::hash_map::Entry::Vacant(e) = start_origin.entry(node) {
-                e.insert(i as u32);
-                starts.push(node);
-            }
-        }
-
-        let search = find_annotated_paths_from_set(&graph, starts, |n, _s: &TaintState| {
+    for source in &resolved.sources {
+        let search = find_annotated_paths_from_set(&graph, [source.node], |n, _s: &TaintState| {
             Visit::target_if(sink_nodes.contains(&(n.0, n.1, n.2)))
         });
-
-        // Which source endpoint each state descends from: parents precede their
-        // children in discovery order, so one forward pass propagates it.
-        let mut origin: Vec<u32> = Vec::with_capacity(search.states.len());
         for st in &search.states {
-            origin.push(match st.parent {
-                None => start_origin[&st.node],
-                Some(parent) => origin[parent as usize],
-            });
-        }
-
-        for (i, st) in search.states.iter().enumerate() {
             if st.parent.is_none() {
-                // Start states are already covered by the endpoint seed rows.
+                // The start state is already covered by the endpoint seed rows.
                 continue;
             }
             // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
@@ -822,12 +778,13 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
             }
             // Emission drops the level and the scope (the "collapse"): every
             // reached state is a plain tainted row.
-            let ep = &endpoints[origin[i] as usize];
-            taint.push((st.node.0, st.annot, st.node.1, st.node.2, ep.clone()));
+            for ep in &source.endpoints {
+                taint.push((st.node.0, st.annot, st.node.1, st.node.2, ep.clone()));
+            }
         }
         log::debug!(
-            "reach projection: label '{label}' with {} source endpoint(s): {} states, {} sink states reached",
-            endpoints.len(),
+            "reach projection: source with {} endpoint(s): {} states, {} sink states reached",
+            source.endpoints.len(),
             search.states.len(),
             search.targets.len(),
         );

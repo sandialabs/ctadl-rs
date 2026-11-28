@@ -7,7 +7,7 @@ The query ([`search`]) is a demand-driven graph search directly over the program
 run's query ([`QueryFacts::query`]) says which sources and sinks it is about and how many paths
 it asks for, and [`taint_analysis`] answers it with explicit paths ([`QueryPath`]): one in all,
 or one per source, per sink, or per connected pair. Only the states a search reaches exist at
-all. [`reach_projection`] computes instead everything each source kind reaches; it is measured
+all. [`reach_projection`] computes instead everything each source reaches; it is measured
 against the reference implementation of the IR's semantics (`ctadl_ir::semantics`) by
 `tests/integration/reference_parity.rs`.
 */
