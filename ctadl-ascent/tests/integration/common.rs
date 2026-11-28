@@ -200,10 +200,13 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// What is wrong with the first `C0001` path result (`kind: "fail"`) of `sarif` that is not as it
-/// should be, or `None` when every one is. A path result has `taintLabels`, its source labels,
-/// and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted and distinct. A
-/// path result with no `codeFlows` has a logical location, and a run's
+/// What is wrong with the first `C0001` path result (`kind: "fail"`) or `C0003`/`C0004` source or
+/// sink result of `sarif` that is not as it should be, or `None` when every one is. A path result
+/// has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source or sink
+/// result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
+/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
+/// array of strings, sorted and distinct. A path result with no `codeFlows` has a logical
+/// location, and a run's
 /// `CTADL0103.path-without-code-flow` notification counts exactly those results in
 /// `pathsWithoutCodeFlow`, and is absent when there are none.
 ///
@@ -223,14 +226,30 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
             // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
             // that no path was found, and carries no labels.
-            if !rule.starts_with("C0001") || result.get("kind") != Some(&Value::from("fail")) {
+            let is_path =
+                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
+            let keys: &[&str] = if is_path {
+                &["taintLabels", "sinkLabels"]
+            } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
+                &["taintLabels"]
+            } else {
                 continue;
-            }
-            for key in ["taintLabels", "sinkLabels"] {
+            };
+            for key in keys {
                 if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
                 {
                     return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
                 }
+            }
+            if !is_path {
+                continue;
+            }
+            if let Some(vertices) = result.pointer("/properties/taintVertices")
+                && let Some(problem) = labels_problem(Some(vertices))
+            {
+                return Some(format!(
+                    "run {r}, result {n} ({rule}): taintVertices {problem}"
+                ));
             }
             if result.get("codeFlows").is_none() {
                 without_code_flow += 1;
@@ -272,7 +291,8 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// What is wrong with a label property whose value is `labels`, or `None`.
+/// What is wrong with a property whose value is `labels`, which should be an array of strings,
+/// sorted and distinct, possibly empty; or `None`.
 fn labels_problem(labels: Option<&serde_json::Value>) -> Option<String> {
     let Some(labels) = labels else {
         return Some("is absent".to_string());
@@ -280,9 +300,6 @@ fn labels_problem(labels: Option<&serde_json::Value>) -> Option<String> {
     let Some(items) = labels.as_array() else {
         return Some(format!("{labels} is not an array"));
     };
-    if items.is_empty() {
-        return Some("is empty".to_string());
-    }
     let Some(strings) = items.iter().map(|l| l.as_str()).collect::<Option<Vec<_>>>() else {
         return Some(format!("{labels} holds a non-string"));
     };

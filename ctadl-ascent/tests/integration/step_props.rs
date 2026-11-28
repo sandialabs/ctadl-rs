@@ -301,22 +301,60 @@ fn check_rejects_a_bad_step() {
         );
     }
 
-    // The labels of the first path result, the rule's `fail`.
+    // The labels of the first path result, the rule's `fail`, and of the first source result.
     assert_eq!(label_properties_problem(&doc), None);
-    let (n, _) = doc["runs"][0]["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .enumerate()
-        .find(|(_, r)| {
-            r["ruleId"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("C0001"))
-                && r["kind"] == "fail"
-        })
-        .unwrap();
+    let first = |is: &dyn Fn(&Value) -> bool| {
+        doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(is)
+            .unwrap()
+    };
+    let n = first(&|r| {
+        r["ruleId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("C0001"))
+            && r["kind"] == "fail"
+    });
+    let source = first(&|r| {
+        r["ruleId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("C0003"))
+    });
     let result_props = format!("/runs/0/results/{n}/properties");
-    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 4] = [
+    let source_props = format!("/runs/0/results/{source}/properties");
+    let vertices = doc
+        .pointer(&format!("{result_props}/taintVertices"))
+        .and_then(Value::as_array)
+        .unwrap()
+        .clone();
+    assert!(!vertices.is_empty(), "the path result has no taintVertices");
+
+    let accepted_edits: [(&str, Box<dyn Fn(&mut Value)>); 2] = [
+        (
+            "a result whose sinkLabels is empty",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
+                    .unwrap() = serde_json::json!([]);
+            }),
+        ),
+        (
+            "a source result whose taintLabels is empty",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{source_props}/taintLabels"))
+                    .unwrap() = serde_json::json!([]);
+            }),
+        ),
+    ];
+    for (what, edit) in accepted_edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(edited, doc, "{what}: the edit changed nothing");
+        assert_eq!(label_properties_problem(&edited), None, "{what}: reported");
+    }
+
+    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 6] = [
         (
             "a result with its sinkLabels removed",
             Box::new(|d: &mut Value| {
@@ -325,13 +363,6 @@ fn check_rejects_a_bad_step() {
                     .as_object_mut()
                     .unwrap()
                     .remove("sinkLabels");
-            }),
-        ),
-        (
-            "a result whose sinkLabels is empty",
-            Box::new(|d: &mut Value| {
-                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
-                    .unwrap() = serde_json::json!([]);
             }),
         ),
         (
@@ -346,6 +377,34 @@ fn check_rejects_a_bad_step() {
             Box::new(|d: &mut Value| {
                 *d.pointer_mut(&format!("{result_props}/taintLabels"))
                     .unwrap() = serde_json::json!(["Height", "Height"]);
+            }),
+        ),
+        (
+            "a result whose taintVertices is an object",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/taintVertices"))
+                    .unwrap() = serde_json::json!({ "Height": vertices.clone() });
+            }),
+        ),
+        (
+            "a result whose taintVertices is unsorted",
+            Box::new(|d: &mut Value| {
+                // `~` sorts after every vertex text.
+                let mut unsorted = vertices.clone();
+                unsorted.push(Value::from("~"));
+                unsorted.reverse();
+                *d.pointer_mut(&format!("{result_props}/taintVertices"))
+                    .unwrap() = Value::Array(unsorted);
+            }),
+        ),
+        (
+            "a source result with its taintLabels removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&source_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("taintLabels");
             }),
         ),
     ];

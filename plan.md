@@ -354,6 +354,18 @@ messages and the shape of `taintVertices`.
     cargo clippy --workspace -- -Dwarnings && cargo fmt --all -- --check
     ! grep -rn "Taint flow labelled\|(kind '" ctadl-ascent/src
 
+**As built.**
+- The xtask fixture `flow()` gained a `C0003` source result and a `taintVertices` array, so
+  the new rejected edits have something to act on.
+- The accepting tests take a list of edits: empty `sinkLabels`, empty `taintLabels`, and a
+  source result with empty `taintLabels`. In `step_props.rs` this is `accepted_edits`, which
+  also asserts that the fixture's path result has a non-empty `taintVertices` array.
+- The "unsorted" `taintVertices` edit really reorders the array.
+- Against Phase 0's files, all 24 pairs are `IDENTICAL` under `diff-query`, which does not
+  compare message text. Compared as raw JSON, with messages, times and paths removed and the
+  old keyed `taintVertices` flattened, the files are equal too. 78 `C0001` and 236
+  `C0003`/`C0004` messages changed.
+
 ## Phase 5: kinds are a set and endpoints merge (R3, R4, R8-R10, R13, D2, D3)
 
 Depends on: 4.

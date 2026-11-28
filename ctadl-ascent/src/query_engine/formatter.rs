@@ -2489,13 +2489,12 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
         let taint_labels = distinct_labels(sources);
         let sink_labels = distinct_labels(sinks);
-        let final_msg_text = format!("Taint flow labelled '{}'", taint_labels.join("', '"));
 
         // Name the source and sink functions so consumers can match on them directly
         // instead of reconstructing them from the taint statement vertex -- see
-        // `endpoint_callees`. `taintLabels` holds the labels of the path's sources and
-        // `sinkLabels` those of its sinks; these add the *function names* of the same
-        // endpoints.
+        // `endpoint_callees`. `taintLabels` holds the kinds of the path's sources and
+        // `sinkLabels` those of its sinks, either possibly empty; these add the *function
+        // names* of the same endpoints.
         let mut source_functions: BTreeSet<String> = BTreeSet::new();
         let mut sink_functions: BTreeSet<String> = BTreeSet::new();
         let function_names = |ep: &QueryEndpoint| -> Vec<String> {
@@ -2538,13 +2537,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             // `open` here would be incoherent.
             .kind(ResultKind::Fail)
             .level(ResultLevel::Warning)
-            .message(Message::builder().text(final_msg_text).build())
+            .message(Message::builder().text("Taint flow").build())
             .build();
         match code_flow {
             Some((code_flow, site)) => {
                 // The primary location is the last step's.
                 let location = source_data.all_locations[&site].clone();
-                // The path's vertices at that location, under each of the result's kinds.
+                // The path's vertices at that location.
                 let mut at_location: BTreeSet<String> = BTreeSet::new();
                 for v in path.vertices() {
                     if let Some(s) = call_arg_site(&v)
@@ -2556,12 +2555,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                         at_location.insert(vertex_text(&v.1, &v.2));
                     }
                 }
-                let taint_vertices: BTreeMap<&String, &BTreeSet<String>> =
-                    taint_labels.iter().map(|k| (k, &at_location)).collect();
-                additional_properties.insert(
-                    "taintVertices".to_string(),
-                    serde_json::json!(taint_vertices),
-                );
+                additional_properties
+                    .insert("taintVertices".to_string(), serde_json::json!(at_location));
                 result.locations = Some(vec![location]);
                 result.code_flows = Some(vec![code_flow]);
             }
@@ -2776,15 +2771,15 @@ fn format_source_sink_results(
         // endpoints on the same variable -- e.g. a model that taints both
         // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
         // separate sources they are, instead of collapsing to identical
-        // "formal(1) in function main" lines. The label (taint kind) is the
-        // other distinguishing field; carry it in `properties` below.
+        // "formal(1) in function main" lines. The endpoint's kind is carried in
+        // `properties` below, not in the message.
         let vertex = vertex_text(&node.1, &node.2);
         let label = endpoint.label.0.to_string();
         let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
         let msg_text = if is_source {
-            format!("Source of tainted data: {vertex} in {owner} (kind '{label}')")
+            format!("Source of tainted data: {vertex} in {owner}")
         } else {
-            format!("Sink of tainted data: {vertex} in {owner} (kind '{label}')")
+            format!("Sink of tainted data: {vertex} in {owner}")
         };
 
         // Use the logical location, and the physical location as well when there is one: a

@@ -250,10 +250,13 @@ fn first_bad_step(doc: &Value) -> Option<String> {
     None
 }
 
-/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) of a SARIF
-/// document: what is wrong with the first result whose labels are not as they should be,
-/// naming it, or `None` when every one's are. A path result has `taintLabels`, its source labels,
-/// and `sinkLabels`, its sink labels, each a non-empty array of strings, sorted and distinct.
+/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) and every
+/// `C0003`/`C0004` source or sink result of a SARIF document: what is wrong with the first result
+/// whose labels are not as they should be, naming it, or `None` when every one's are. A path
+/// result has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source
+/// or sink result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
+/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
+/// array of strings, sorted and distinct.
 pub fn check_label_properties(sarif: &Path) -> Result<Option<String>> {
     Ok(first_bad_labels(&read_json(sarif)?))
 }
@@ -271,21 +274,36 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
             // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
             // that no path was found, and carries no labels.
-            if !rule.starts_with("C0001") || result.get("kind") != Some(&Value::from("fail")) {
+            let is_path =
+                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
+            let keys: &[&str] = if is_path {
+                &["taintLabels", "sinkLabels"]
+            } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
+                &["taintLabels"]
+            } else {
                 continue;
-            }
-            for key in ["taintLabels", "sinkLabels"] {
+            };
+            for key in keys {
                 if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
                 {
                     return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
                 }
+            }
+            if is_path
+                && let Some(vertices) = result.pointer("/properties/taintVertices")
+                && let Some(problem) = labels_problem(Some(vertices))
+            {
+                return Some(format!(
+                    "run {r}, result {n} ({rule}): taintVertices {problem}"
+                ));
             }
         }
     }
     None
 }
 
-/// What is wrong with a label property whose value is `labels`, or `None`.
+/// What is wrong with a property whose value is `labels`, which should be an array of strings,
+/// sorted and distinct, possibly empty; or `None`.
 fn labels_problem(labels: Option<&Value>) -> Option<String> {
     let Some(labels) = labels else {
         return Some("is absent".to_string());
@@ -293,9 +311,6 @@ fn labels_problem(labels: Option<&Value>) -> Option<String> {
     let Some(items) = labels.as_array() else {
         return Some(format!("{labels} is not an array"));
     };
-    if items.is_empty() {
-        return Some("is empty".to_string());
-    }
     let Some(strings) = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
         return Some(format!("{labels} holds a non-string"));
     };
@@ -541,7 +556,11 @@ mod tests {
         json!({ "runs": [{ "results": [{
             "ruleId": "C0001.tainted-path",
             "kind": "fail",
-            "properties": { "taintLabels": ["File", "Net"], "sinkLabels": ["Exec"] },
+            "properties": {
+                "taintLabels": ["File", "Net"],
+                "sinkLabels": ["Exec"],
+                "taintVertices": ["call-arg(7, 0)", "call-arg(7, 1)"],
+            },
             "codeFlows": [{ "threadFlows": [{ "locations": [
                 step("call call-arg(3, 1) in get_a",
                      json!({ "taintVertex": "call-arg(3, 1)", "callee": "get_a" })),
@@ -550,6 +569,10 @@ mod tests {
                 step("sink call-arg(7, 0) in sink_a",
                      json!({ "taintVertex": "call-arg(7, 0)" })),
             ]}]}],
+        }, {
+            "ruleId": "C0003.taint-source",
+            "kind": "informational",
+            "properties": { "taintLabels": ["File"], "taintVertex": "call-arg(3, 1)" },
         }]}]})
     }
 
@@ -598,22 +621,43 @@ mod tests {
             .unwrap()
     }
 
+    fn source_props(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+        doc.pointer_mut("/runs/0/results/1/properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+    }
+
     #[test]
     fn check_label_properties_accepts_what_query_writes() {
         assert_eq!(first_bad_labels(&flow()), None);
+        let edits: [(&str, fn(&mut Value)); 3] = [
+            ("sinkLabels empty", |d| {
+                result_props(d).insert("sinkLabels".into(), json!([]));
+            }),
+            ("taintLabels empty", |d| {
+                result_props(d).insert("taintLabels".into(), json!([]));
+            }),
+            ("a source result's taintLabels empty", |d| {
+                source_props(d).insert("taintLabels".into(), json!([]));
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = flow();
+            edit(&mut doc);
+            assert_ne!(doc, flow(), "{what}: the edit changed nothing");
+            assert_eq!(first_bad_labels(&doc), None, "{what}: reported");
+        }
     }
 
     #[test]
     fn check_label_properties_rejects_bad_labels() {
-        let edits: [(&str, fn(&mut Value)); 6] = [
+        let edits: [(&str, fn(&mut Value)); 8] = [
             ("sinkLabels removed", |d| {
                 result_props(d).remove("sinkLabels");
             }),
             ("taintLabels removed", |d| {
                 result_props(d).remove("taintLabels");
-            }),
-            ("sinkLabels empty", |d| {
-                result_props(d).insert("sinkLabels".into(), json!([]));
             }),
             ("taintLabels unsorted", |d| {
                 result_props(d).insert("taintLabels".into(), json!(["Net", "File"]));
@@ -623,6 +667,21 @@ mod tests {
             }),
             ("sinkLabels holding a non-string", |d| {
                 result_props(d).insert("sinkLabels".into(), json!([1]));
+            }),
+            ("taintVertices an object", |d| {
+                result_props(d).insert(
+                    "taintVertices".into(),
+                    json!({ "File": ["call-arg(7, 0)"], "Net": ["call-arg(7, 0)"] }),
+                );
+            }),
+            ("taintVertices unsorted", |d| {
+                result_props(d).insert(
+                    "taintVertices".into(),
+                    json!(["call-arg(7, 1)", "call-arg(7, 0)"]),
+                );
+            }),
+            ("a source result with no taintLabels", |d| {
+                source_props(d).remove("taintLabels");
             }),
         ];
         for (what, edit) in edits {
