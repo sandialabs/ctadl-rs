@@ -27,7 +27,8 @@ How pcode follows the front-end conventions of S19 in `docs/ir.md`:
   that overlaps an 8-byte read is lost.
 - A write to a frame address itself, `__stack_top.[k]`, is dropped, because every read of the
   varnode that holds the address resolves to the address too. See
-  `Lowerer::push_assign_or_store`.
+  `Lowerer::push_assign_or_store`. So is a write to the frame base `__stack_top` (`k = 0`):
+  nothing assigns it, and the stack pointer's redefinitions are frame addresses like any other.
 
 # Spans
 
@@ -259,8 +260,6 @@ struct Context {
     advancing_vnodes: BTreeSet<pcode_reader::PcodeVarnode>,
     /// Logged at the end of the import; the sum of every [`Lowerer`]'s.
     binop_sources: BinopSources,
-    /// Register facts needed for vnode conversion
-    register_facts: Vec<pcode_reader::RegisterData>,
     /// Function entry address -> the fully-qualified IR name of the function there. Keyed by the
     /// address Ghidra reports, which is `image_base + ELF vaddr`. Built alongside `functions` in
     /// `process_functions`.
@@ -296,7 +295,6 @@ impl Context {
             scaled_vnodes: Default::default(),
             advancing_vnodes: Default::default(),
             binop_sources: Default::default(),
-            register_facts: Default::default(),
             entry_points: Default::default(),
             function_at: Default::default(),
             import_name: "pcode".to_string(),
@@ -377,7 +375,6 @@ impl Context {
             self.advancing_vnodes = classes.advancing_vnodes;
         }
         timer.done("constant propagation and vnode classes");
-        self.register_facts = pcode_facts.register_facts.clone();
 
         // Pre-pass: Create mapping from function names to HighFunc IDs for functions with pcode
         let name_to_func_map = self.create_name_to_func_mapping(&pcode_facts);
@@ -1073,6 +1070,9 @@ impl<'a> Lowerer<'a> {
     /// register or temporary that holds the address (the stack pointer, or `&local` that constant
     /// propagation resolved), and every read of that varnode resolves to the address too
     /// ([`Self::convert_vnode`]). Writing it to the slot at that address would overwrite the slot.
+    /// That includes `k = 0`, the bare `__stack_top`: assigning the frame base would move every
+    /// slot after it, whose offsets are from the entry stack pointer, and `mem2reg` gives up on
+    /// a function that assigns it.
     fn push_assign_or_store(
         &self,
         stmts: &mut Vec<Statement>,
@@ -1080,13 +1080,15 @@ impl<'a> Lowerer<'a> {
         src: Exp,
         locals: &mut Locals,
     ) {
-        if !dest.segments.is_empty() && dest.segments.iter().all(PathSegment::is_offset) {
+        if dest.segments.iter().all(PathSegment::is_offset) {
             if let Variable::Local(base) = dest.base.variable
                 && locals.name(base) == ssa::STACK_TOP
             {
                 return;
             }
-            dest.push(PathSegment::Deref);
+            if !dest.segments.is_empty() {
+                dest.push(PathSegment::Deref);
+            }
         }
         stmts.push(Statement::new_kind(StatementKind::assign(dest, [src])));
     }
@@ -1800,7 +1802,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Converts varnode into our internal representation. Constant space varnodes map to a Const
-    /// address. stack register maps to __stack_top with the appropriate offset. Other registers
+    /// address. A register holding a frame address, the stack pointer included, maps to
+    /// __stack_top with the appropriate offset. Other registers
     /// map to a Var using vnode_id. Varnodes not in the register and not in the unique spaces map
     /// to a Offset of the vnode_id and the constant offset. All other varnodes map to a Var of the
     /// vnode_id.
@@ -1820,7 +1823,6 @@ impl<'a> Lowerer<'a> {
         &self,
         vnode_id: &pcode_reader::PcodeVarnode,
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
-        register_facts: &[pcode_reader::RegisterData],
         locals: &mut Locals,
     ) -> VnodeRep {
         let Some(vnode_data) = vnode_facts.get(vnode_id) else {
@@ -1837,18 +1839,11 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        if space == Some("register")
-            && let Some(offset) = &vnode_data.constant_offset
-            && register_facts
-                .iter()
-                .any(|reg| reg.is_stack_pointer && reg.offset == *offset)
-        {
-            let stack_top = VariableRef::new_local_idx(locals.get_or_intern("__stack_top"));
-            return VnodeRep::Offset(stack_top, 0);
-        }
-
         // A register/unique value that constant-propagation resolves to a stack address
-        // `__stack_top + k` is the address of frame slot `k`.
+        // `__stack_top + k` is the address of frame slot `k`. That includes the stack pointer:
+        // on entry it is `__stack_top + 0`, and a redefinition (`sp = sp - 88`) is the address
+        // it computes. A stack pointer propagation knows no frame address for (one `alloca`
+        // moved by a variable amount, one loaded from memory) is an ordinary variable.
         if matches!(space, Some("register") | Some("unique"))
             && let Some(pcode_reader::constant_propagation::SymbolicProp::Value(Some(base), k)) =
                 self.cp_results.get(vnode_id)
@@ -2059,7 +2054,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Result<Exp, Error> {
-        let rep = self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals);
+        let rep = self.convert_vnode(vnode_id, vnode_facts, locals);
         let exp = match rep {
             VnodeRep::Const(value) => self.exp_from_const_value(vnode_id, vnode_facts, value),
             VnodeRep::Var(var) => Exp::variable(var),
@@ -2095,7 +2090,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Result<AccessPath, Error> {
-        let rep = self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals);
+        let rep = self.convert_vnode(vnode_id, vnode_facts, locals);
         let ap = match rep {
             VnodeRep::Const(value) => {
                 return Err(Error::PcodeConversion(format!(
@@ -2116,7 +2111,7 @@ impl<'a> Lowerer<'a> {
         vnode_facts: &BTreeMap<pcode_reader::PcodeVarnode, pcode_reader::VnodeData>,
         locals: &mut Locals,
     ) -> Option<i64> {
-        match self.convert_vnode(vnode_id, vnode_facts, &self.register_facts, locals) {
+        match self.convert_vnode(vnode_id, vnode_facts, locals) {
             VnodeRep::Const(value) => Some(value),
             VnodeRep::Var(_)
             | VnodeRep::Offset(..)
@@ -3012,7 +3007,6 @@ mod tests {
         let mut ctx = Context::new();
         ctx.cp_results =
             pcode_reader::constant_propagation::compute_constant_propagation(facts);
-        ctx.register_facts = facts.register_facts.clone();
         let mut locals = Locals::default();
         let mut lowerer = Lowerer::new(&ctx);
         let mut ops: Vec<_> = facts.pcode_facts.iter().collect();
@@ -3060,6 +3054,44 @@ mod tests {
         assert!(!stmts.contains("__stack_top.[48]"), "{stmts}");
         assert!(stmts.contains("= %__stack_top.[4].deref"), "{stmts}");
         assert!(stmts.contains(".[44].deref"), "{stmts}");
+    }
+
+    /// The frame base `__stack_top` is never assigned. A stack pointer redefined to a frame
+    /// address (`sp = sp - 88`, or a copy of itself) is that address, read as
+    /// `__stack_top.[k]`; one moved by a variable amount is an ordinary variable.
+    #[test]
+    fn a_redefined_stack_pointer_does_not_assign_the_frame_base() {
+        let facts = frame_facts(
+            &[
+                // The stack pointer at register offset 32: `sp0` on entry, the rest redefined.
+                ("sp0", "register", Some(32)),
+                ("sp1", "register", Some(32)),
+                ("sp2", "register", Some(32)),
+                ("sp3", "register", Some(32)),
+                ("n", "register", Some(0)),
+                ("a", "unique", None),
+                ("v", "register", Some(8)),
+                ("ram", "const", Some(417)),
+                ("minus88", "const", Some(-88)),
+                ("sixteen", "const", Some(16)),
+                ("one", "const", Some(1)),
+            ],
+            &[
+                ("PTRSUB", &["sp0", "minus88"], Some("sp1")),
+                ("COPY", &["sp1"], Some("sp2")),
+                ("PTRSUB", &["sp2", "sixteen"], Some("a")),
+                ("STORE", &["ram", "a", "v"], None),
+                ("PTRADD", &["sp0", "n", "one"], Some("sp3")),
+            ],
+        );
+        let stmts = lower_frame(&facts);
+        let text = stmts.join("\n");
+        assert!(
+            !stmts.iter().any(|s| s.starts_with("assign %__stack_top =")),
+            "{text}"
+        );
+        assert!(text.contains("store %__stack_top.[-72].deref := %v"), "{text}");
+        assert!(text.contains("assign %sp3 ="), "{text}");
     }
 
     /// A span starts at the offset from the image base, which a 64-bit image's addresses have
