@@ -1,3 +1,7 @@
 # Intent
 
-Remove labels (kinds) from Portcullis, from the search, and from `diff-query`.
+Make labels (kinds) optional in Portcullis, in the search, and in `diff-query`.
+
+A source or a sink need not have a label, and nothing requires one: a model that gives no
+`kind`, a query over unlabelled sources and sinks, and a comparison of two outputs without
+labels all work. A label that is given keeps working as it does now.
