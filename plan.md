@@ -6,15 +6,6 @@ Each phase builds, passes the gate named in it, and is one commit.
 
 Code, help text and documents never cite an R*, D*, P* or phase number.
 
-## Judgment calls, assumed until the interview settles them
-
-- J3. **A global end repeats its declarations in every path result.** A global declared in k
-  imports has k physical locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2805`).
-  Today they are written once, in the endpoint's result. D1 writes them in every path result
-  that ends there, so the SARIF and the results held in memory grow by paths x k. Assumed: D1
-  as written, since k is the number of imports that declare one global. The alternative is to
-  leave `physicalLocations` out of a global's end and compare it by vertex and owner.
-
 ## Order
 
 | Wave | Phases | Why |
@@ -72,7 +63,9 @@ are measured against it. Output goes to files outside the repo.
 Depends on: nothing.
 
 **What.** Every path result gains a `source` and a `sink` property. Nothing reads them yet, so
-`diff-query` output does not change. Nothing else in the SARIF changes.
+`diff-query` output does not change. Nothing else in the SARIF changes. Decided: a global's end
+carries all its declarations' locations, as D1 says, so a path result that ends at a global
+declared in k imports grows by k locations (`formatter.rs:2796-2805`).
 
 **Files.**
 - `ctadl-ascent/src/query_engine/formatter.rs:2756` — `format_source_sink_results`. Factor out
