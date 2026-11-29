@@ -67,10 +67,12 @@ pub struct Keyed<A> {
 /// A path result's `source` or `sink`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct End<A> {
-    /// `taintVertex`, rewritten as [`Props::vertex`] is.
+    /// `taintVertex`.
     pub vertex: A,
     /// `owner`, the name of the function or global that owns the vertex.
     pub owner: A,
+    /// `caller`, the name of the function that holds the call of an end at a call.
+    pub caller: Option<A>,
     /// `physicalLocations`, a bag; absent read as empty.
     pub physical: Vec<Physical<A>>,
     /// `saturating`, which a source has and a sink does not.
@@ -85,9 +87,9 @@ pub struct Props<A> {
     pub labels: Option<Vec<A>>,
     /// `sinkLabels`, a bag.
     pub sink_labels: Option<Vec<A>>,
-    /// `taintVertex`, with the instruction id of a `call-arg` vertex already replaced.
+    /// `taintVertex`.
     pub vertex: Option<A>,
-    /// `taintVertices`, a bag of vertices, each rewritten as `vertex` is.
+    /// `taintVertices`, a bag of vertices.
     pub vertices: Option<Vec<A>>,
     /// `sourceFunctions`, a bag.
     pub source_fns: Option<Vec<A>>,
@@ -148,7 +150,7 @@ pub struct RawStep<A> {
     /// `kinds`, in file order.
     pub kinds: Vec<A>,
     pub location: Option<RawLocation<A>>,
-    /// `properties.taintVertex`, rewritten as [`Props::vertex`] is.
+    /// `properties.taintVertex`.
     pub vertex: Option<A>,
     /// `properties.callee`.
     pub callee: Option<A>,
@@ -262,6 +264,7 @@ pub struct KeyedV<A> {
 pub struct EndV<A> {
     pub vertex: A,
     pub owner: A,
+    pub caller: Option<A>,
     pub physical: Seq<Physical<A>>,
     pub saturating: Option<bool>,
 }
@@ -378,6 +381,7 @@ impl<A> End<A> {
         EndV {
             vertex: self.vertex,
             owner: self.owner,
+            caller: self.caller,
             physical: self.physical@,
             saturating: self.saturating,
         }

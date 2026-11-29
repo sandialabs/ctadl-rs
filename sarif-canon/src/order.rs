@@ -155,8 +155,11 @@ pub open spec fn ord_end<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(EndV<A>, E
             then(
                 oa(x.owner, y.owner),
                 then(
-                    lex(ord_physical(oa), x.physical, y.physical),
-                    ord_opt_bool(x.saturating, y.saturating),
+                    ord_opt_atom(oa, x.caller, y.caller),
+                    then(
+                        lex(ord_physical(oa), x.physical, y.physical),
+                        ord_opt_bool(x.saturating, y.saturating),
+                    ),
                 ),
             ),
         )
@@ -528,13 +531,17 @@ pub proof fn lemma_ord_end<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_strict_bool();
     lemma_strict_opt(ord_bool_fn());
     let (lp, ob) = (lex_ord(ord_physical(oa)), ord_opt(ord_bool_fn()));
+    lemma_strict_opt(oa);
+    let oc = ord_opt(oa);
     lemma_strict_pair(lp, ob);
-    lemma_strict_pair(oa, ord_pair(lp, ob));
-    lemma_strict_pair(oa, ord_pair(oa, ord_pair(lp, ob)));
-    let o = ord_pair(oa, ord_pair(oa, ord_pair(lp, ob)));
-    let key = |x: EndV<A>| (x.vertex, (x.owner, (x.physical, x.saturating)));
+    lemma_strict_pair(oc, ord_pair(lp, ob));
+    lemma_strict_pair(oa, ord_pair(oc, ord_pair(lp, ob)));
+    lemma_strict_pair(oa, ord_pair(oa, ord_pair(oc, ord_pair(lp, ob))));
+    let o = ord_pair(oa, ord_pair(oa, ord_pair(oc, ord_pair(lp, ob))));
+    let key = |x: EndV<A>| (x.vertex, (x.owner, (x.caller, (x.physical, x.saturating))));
     assert forall|x: EndV<A>, y: EndV<A>| #[trigger] ord_end(oa)(x, y) == o(key(x), key(y)) by {
         assert(ord_opt_bool(x.saturating, y.saturating) == ob(x.saturating, y.saturating));
+        assert(ord_opt_atom(oa, x.caller, y.caller) == oc(x.caller, y.caller));
     }
     lemma_pull(o, key, ord_end(oa));
 }
@@ -1462,6 +1469,10 @@ pub fn cmp_end<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
+    let c = cmp_opt_atom(&x.caller, &y.caller, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
     let c = cmp_physicals(&x.physical, &y.physical, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
@@ -1706,7 +1717,7 @@ mod tests {
     type MAddress = (Option<i64>, Option<i64>, Option<u32>);
     type MPhysical = (Option<u32>, Option<u32>, MRegion, Option<MAddress>);
     type MKeyed = (u32, Vec<u32>);
-    type MEnd = (u32, u32, Vec<MPhysical>, Option<bool>);
+    type MEnd = (u32, u32, Option<u32>, Vec<MPhysical>, Option<bool>);
     type MProps = (
         Option<Vec<u32>>,
         Option<Vec<u32>>,
@@ -1772,6 +1783,7 @@ mod tests {
             (
                 e.vertex,
                 e.owner,
+                e.caller,
                 e.physical.iter().map(m_physical).collect(),
                 e.saturating,
             )
@@ -1907,6 +1919,7 @@ mod tests {
             self.opt(|g| End {
                 vertex: g.atom(),
                 owner: g.atom(),
+                caller: g.opt(|g| g.atom()),
                 physical: g.vec(2, Self::physical),
                 saturating: g.bool(),
             })

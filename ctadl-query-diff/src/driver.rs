@@ -38,8 +38,8 @@ pub enum Mode {
     /// `each -> any` the source, under `any -> each` the sink, and under `any -> any` nothing,
     /// so that only whether a file has a path result is compared. A run that records no query
     /// is `any -> any`; files whose runs record different forms are compared by both ends. Two
-    /// ends are equal when their vertex, owner, set of physical locations and saturating flag
-    /// are. Nothing else of a path result is compared, nor how many give one connection.
+    /// ends are equal when their vertex, owner, caller, set of physical locations and
+    /// saturating flag are. Nothing else of a path result is compared, nor how many give one connection.
     ///
     /// Every other result is compared whole, as in [`Mode::Full`], except that the
     /// `taintLabels` of source and sink results are not, and neither is the notification that

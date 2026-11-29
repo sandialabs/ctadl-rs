@@ -206,6 +206,9 @@ impl Json<'_> {
         let mut m = Map::new();
         m.insert("taintVertex".into(), self.atom(e.vertex));
         m.insert("owner".into(), self.atom(e.owner));
+        if let Some(c) = e.caller {
+            m.insert("caller".into(), self.atom(c));
+        }
         if let Some(s) = e.saturating {
             m.insert("saturating".into(), Value::Bool(s));
         }

@@ -116,12 +116,14 @@ properties, each a sorted array of distinct strings, empty when that end has no 
 
 It names its ends in two more properties, `source` for `src(r)` and `sink` for `snk(r)`
 (`ctadl-ascent/src/query_engine/formatter.rs:2780-2810`). Each holds the end's `taintVertex`,
-`owner`, the name of the function or global that owns it as its result's message names it, and
+`owner`, the name of the function or global that owns it as its result's message names it,
+`caller`, for an end at a call the name of the function that holds the call, and
 `physicalLocations`, the end's call site or declaration, when it has any; `source` also holds
 `saturating`. Each is written from the same place as that source's `C0003.taint-source` or that
 sink's `C0004.taint-sink` result, below, and matches it: the same vertex, owner, physical
-locations and, for a source, saturating flag. So a path's source matches exactly one source
-result, even where a saturating and a plain source share its vertex. The ends are what
+locations and, for a source, saturating flag. The vertex of an end at a call holds the call's
+instruction id, which the index numbers, so over one index a path's source matches exactly one
+source result, even where a saturating and a plain source share its vertex. The ends are what
 `ctadl diff-query` compares by default; a path's first and last steps are not always its ends.
 
 A path result with a code flow also has `taintVertices`: the path's vertices at the result's
@@ -199,7 +201,8 @@ a whole side has no kind: then the bare side selects exactly `Src(⊥)` or `Snk(
   path chosen: it compares the ends of the path results, cut down by the form, which the
   contract fixes for every form. Under `any -> any` that is only whether there is a path;
   under `each -> any` the set of sources with a path, under `any -> each` the set of sinks, and
-  under `each -> each` the set of pairs, `Reach_ST`. So two correct outputs of one query
+  under `each -> each` the set of pairs, `Reach_ST`. So two correct outputs of one query over
+  one index
   compare identical by default, under every form, when they agree in all else, the kinds on
   their source and sink results and the count of paths with no code flow aside ([debugging.md](debugging.md), *Comparing two
   query outputs*).

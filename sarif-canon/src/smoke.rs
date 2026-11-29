@@ -1327,7 +1327,7 @@ proof fn smoke_sink_labels_apart()
 
 /// An end with vertex `v`, owner `o`, physical locations at `lines` and saturating flag `sat`.
 spec fn end(v: u32, o: u32, lines: Seq<i64>, sat: Option<bool>) -> EndV<u32> {
-    EndV { vertex: v, owner: o, physical: lines.map_values(|l: i64| physical(l)), saturating: sat }
+    EndV { vertex: v, owner: o, caller: None, physical: lines.map_values(|l: i64| physical(l)), saturating: sat }
 }
 
 /// `no_props()` with this `source` and `sink`.

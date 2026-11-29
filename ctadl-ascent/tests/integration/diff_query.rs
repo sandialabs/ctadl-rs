@@ -1,18 +1,16 @@
 //! `diff-query` on SARIF from real `ctadl query` runs. Compared whole, as under `--strict`, an
 //! edit that changes nothing compared (order where SARIF gives it none, including the order of
-//! execution notifications; the numbering of `run.logicalLocations`; instruction and function
-//! ids, also inside a step's `taintVertex`; message text, and a notification's message
-//! arguments) reports nothing. An edit that changes something compared (a result, a step's
+//! execution notifications; the numbering of `run.logicalLocations`; message text, and a
+//! notification's message arguments) reports nothing. An edit that changes something compared (a result, a step's
 //! `taintVertex`, `callee` or `summarized`, a notification's level or property, an invocation's
 //! `executionSuccessful` or `exitCode`) is reported as exactly what it changed, and nothing else.
 //!
 //! The fixture is `ties.c` indexed with `ties.json` and queried for a path per connected pair.
 //! Its interior steps are all summarized, so the tests of step properties also run on a Flowy
 //! fixture whose interior steps have a `callee`. The step properties are the ones `ctadl query`
-//! wrote. Each test edits that SARIF as JSON, or queries a program indexed with other ids, and
-//! first checks that the edit changed something, so an edit that is a no-op cannot pass. A
-//! program whose one call site has two callees is indexed twice with the two callees' ids in
-//! opposite orders.
+//! wrote. Each test edits that SARIF as JSON, and first checks that the edit changed something,
+//! so an edit that is a no-op cannot pass. Every comparison is of files from one index: an
+//! instruction id in a taint vertex is compared.
 //!
 //! Compared by connections, as by default, the same files differ only in the connections their
 //! path results give, which the tests compute from the JSON on their own, and in everything that
@@ -39,8 +37,7 @@ fn fixture(name: &str) -> PathBuf {
         .collect()
 }
 
-/// The query of `ties.c`'s SARIF and of [`renumbered`]'s, which the tests compare with each
-/// other: the tests of connections read every pair that has a flow.
+/// The query of `ties.c`'s SARIF: the tests of connections read every pair that has a flow.
 const TIES_QUERY: &str = "each source -> each sink";
 
 /// The query of the Flowy fixtures: their tests read the flow into each sink.
@@ -121,39 +118,6 @@ fn sarif() -> PathBuf {
     ties().to_path_buf()
 }
 
-/// A program with no sources or sinks, imported before `ties.c` in [`renumbered`].
-const PAD_C: &str =
-    "int pad_one(int v) { return v + 1; }\nint pad_two(int v) { return pad_one(v) * 2; }\n";
-
-/// The SARIF of `ties.c` indexed after an import that takes the first function and instruction
-/// ids, so `ties.c`'s are all different.
-///
-/// It is a new index rather than `ties.c`'s with its ids rewritten: `query` resolves an
-/// index's function and instruction ids against the imports too (callee names, for one), so
-/// an index renumbered on its own no longer agrees with them. Span ids are numbered per
-/// import, so they stay the same.
-fn renumbered() -> &'static Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        // Imports `ties.c`.
-        ties();
-        let pad = "diff_query_aaa_pad";
-        let src = store_dir().join("diff_query_aaa_pad.c");
-        std::fs::write(&src, PAD_C).unwrap();
-        let import = ArtifactImport::try_create(pad, ArtifactLanguage::C, &src).unwrap();
-        cli::import(&import, cli::ImportOptions::default()).unwrap();
-        let project = AnalysisProject::try_create(
-            "diff_query_ties_renumbered_proj",
-            &[pad, IMPORT],
-            SubImports::All,
-        )
-        .unwrap();
-        let models = [fixture("ties.json")];
-        cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_one(&project, &models, TIES_QUERY, "diff_query_ties_renumbered")
-    })
-}
-
 /// Imports the Flowy program `src` as `name`.
 fn import_flowy(name: &str, src: &Path) {
     store_dir();
@@ -188,34 +152,6 @@ fn one_frame_down() -> &'static Path {
         let name = "diff_query_one_frame_down";
         import_flowy(name, &tnt_fixture(ONE_FRAME_DOWN));
         index_flowy(name, &[name])
-    })
-}
-
-/// The import of `tests/tnt/step_props_two_callees.tnt`, whose one indirect call resolves to
-/// `get_a` and `get_b`.
-const TWO_CALLEES: &str = "diff_query_two_callees";
-
-/// A program that mentions the two callees of [`TWO_CALLEES`] in the opposite order to the
-/// fixture's, without defining or calling them. A function's id is given the first time any
-/// import of the project mentions its name, in the order the project lists its imports.
-const PAD_TNT: &str =
-    "def pad(o) {\nstart:\n  o.x = ptr<get_b>;\n  o.y = ptr<get_a>;\n  return;\n}\n";
-
-/// The SARIF of [`TWO_CALLEES`] indexed alone and indexed after [`PAD_TNT`], so that `get_a` and
-/// `get_b` take ids in opposite orders. The fixture and its import are the same in both, so every
-/// location and name is too.
-fn two_callees() -> &'static (PathBuf, PathBuf) {
-    static DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        import_flowy(TWO_CALLEES, &tnt_fixture("step_props_two_callees.tnt"));
-        let pad = "diff_query_two_callees_pad";
-        let src = store_dir().join(format!("{pad}.tnt"));
-        std::fs::write(&src, PAD_TNT).unwrap();
-        import_flowy(pad, &src);
-        (
-            index_flowy("diff_query_two_callees_alone", &[TWO_CALLEES]),
-            index_flowy("diff_query_two_callees_padded", &[pad, TWO_CALLEES]),
-        )
     })
 }
 
@@ -956,117 +892,6 @@ fn renumbered_logical_locations() {
     assert_identical(a, &b, &what);
 }
 
-/// The instruction ids in the `call-arg` vertices of `doc`'s result properties.
-fn call_arg_ids(doc: &Value) -> BTreeSet<u64> {
-    let mut ids = BTreeSet::new();
-    for result in results(doc) {
-        let text = result["properties"].to_string();
-        for (at, _) in text.match_indices("call-arg(") {
-            let digits: String = text[at + "call-arg(".len()..]
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            ids.insert(digits.parse().unwrap());
-        }
-    }
-    ids
-}
-
-#[test]
-fn renumbered_ids() {
-    let what = "ties.c: functions and instructions renumbered";
-    let a = sarif();
-    let b = renumbered().to_path_buf();
-    let (da, db) = (read(&a), read(&b));
-    assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], what);
-    let ids_a = call_arg_ids(&da);
-    assert!(!ids_a.is_empty(), "{what}: no call-arg vertex");
-    assert_ne!(
-        ids_a,
-        call_arg_ids(&db),
-        "{what}: call-arg ids not renumbered"
-    );
-    assert_identical(&a, &b, what);
-}
-
-/// The function ids the index of the project `project` gives each function, by the
-/// function's name.
-fn function_ids(project: &str) -> BTreeMap<String, BTreeSet<u64>> {
-    let project = AnalysisProject::try_load_name(project).unwrap();
-    let id_map = ctadl_ascent::facts::IdMap::try_load(project.index_path().unwrap()).unwrap();
-    let mut ids: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    for (id, name) in id_map.get_id_to_name_map() {
-        ids.entry(name).or_default().insert(id.into());
-    }
-    ids
-}
-
-/// The one function id of `name` in `ids`.
-fn function_id(ids: &BTreeMap<String, BTreeSet<u64>>, name: &str, what: &str) -> u64 {
-    let found = ids
-        .get(name)
-        .unwrap_or_else(|| panic!("{what}: no id for {name}: {ids:?}"));
-    assert_eq!(found.len(), 1, "{what}: {name} has ids {found:?}");
-    *found.first().unwrap()
-}
-
-/// Each result's rule, location and `sourceFunctions` and `sinkFunctions`, as written, sorted.
-fn result_functions(doc: &Value) -> Vec<String> {
-    let mut out: Vec<String> = results(doc)
-        .iter()
-        .map(|r| {
-            json!([
-                r["ruleId"],
-                r["locations"][0]["physicalLocation"],
-                r["properties"].get("sourceFunctions"),
-                r["properties"].get("sinkFunctions"),
-            ])
-            .to_string()
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// The program of [`TWO_CALLEES`], whose one indirect call resolves to two functions, indexed
-/// with the two in opposite orders of id, compares identical, and each result names the same
-/// functions.
-#[test]
-fn renumbered_callee_ids() {
-    let (alone, padded) = two_callees();
-    let what = "two callees renumbered";
-    let ids_a = function_ids("diff_query_two_callees_alone_proj");
-    let ids_b = function_ids("diff_query_two_callees_padded_proj");
-    let order = |ids| function_id(ids, "get_a", what).cmp(&function_id(ids, "get_b", what));
-    assert_eq!(
-        order(&ids_a),
-        order(&ids_b).reverse(),
-        "{what}: the callees' ids are not in opposite orders: {ids_a:?}, {ids_b:?}"
-    );
-    assert_ne!(order(&ids_a), std::cmp::Ordering::Equal, "{what}");
-
-    let (a, b) = (alone.clone(), padded.clone());
-    let (da, db) = (read(&a), read(&b));
-    assert_changed(&da["runs"][0]["results"], &db["runs"][0]["results"], what);
-    let functions = result_functions(&da);
-    assert_eq!(functions, result_functions(&db), "{what}");
-    assert!(
-        results(&da)
-            .iter()
-            .any(|r| r["properties"]["sinkFunctions"] == json!(["get_a", "get_b"])),
-        "{what}: no result at the call with two callees"
-    );
-    assert!(
-        results(&da)
-            .iter()
-            .filter_map(steps)
-            .flatten()
-            .any(|s| s["properties"].get("callee").is_some()),
-        "{what}: no step has a callee"
-    );
-    assert_identical(&a, &b, what);
-}
-
 /// Replaces the text and the arguments of every message in `doc`, and returns how many
 /// messages it changed.
 fn change_messages(v: &mut Value) -> usize {
@@ -1509,8 +1334,8 @@ fn changed_query() {
 }
 
 /// Changing the formal of a flow's first `taintVertex` or the name of its first `callee`, or
-/// removing its first `summarized`, is reported as that result changed; renumbering the
-/// instruction ids in the step properties reports nothing.
+/// removing its first `summarized`, is reported as that result changed, and so is another
+/// instruction id in a step's `taintVertex`.
 #[test]
 fn changed_step_property() {
     let mut edited = BTreeMap::new();
@@ -1543,7 +1368,7 @@ fn changed_step_property() {
         }
         assert!(checked > 0, "{name}: {checked} flows");
 
-        let what = format!("{name}: instruction ids in step properties renumbered");
+        let what = format!("{name}: other instruction ids in step properties");
         let mut doc = base.clone();
         for_each_step(&mut doc, &mut |step| {
             if let Some(props) = step.get_mut("properties").and_then(Value::as_object_mut) {
@@ -1556,7 +1381,8 @@ fn changed_step_property() {
         });
         assert_changed(base, &doc, &what);
         let (_tmp, b) = write(&doc);
-        assert_identical(a, &b, &what);
+        let report = diff(a, &b);
+        assert!(report.results_differ() > 0, "{what}:\n{}", report.to_text());
     }
     assert_every_property_edited(&edited);
 }
@@ -1594,18 +1420,6 @@ fn form(doc: &Value) -> Form {
         0 => (false, false),
         1 => *forms.first().unwrap(),
         _ => (true, true),
-    }
-}
-
-/// `v`, a taint vertex, without the instruction id of a `call-arg` vertex.
-fn without_call_site(v: &str) -> String {
-    let Some(rest) = v.strip_prefix("call-arg(") else {
-        return v.to_string();
-    };
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    match rest[digits..].strip_prefix(", ") {
-        Some(formal_on) if digits > 0 => format!("call-arg(_, {formal_on}"),
-        _ => v.to_string(),
     }
 }
 
@@ -1647,9 +1461,11 @@ fn physical_key(p: &Value) -> Value {
 /// saturating flag when it has one, and its physical locations as a set, in text order.
 fn end_key(end: &Value) -> Value {
     let mut m = Map::new();
-    let vertex = end["taintVertex"].as_str().expect("taintVertex");
-    m.insert("taintVertex".into(), json!(without_call_site(vertex)));
+    m.insert("taintVertex".into(), end["taintVertex"].clone());
     m.insert("owner".into(), end["owner"].clone());
+    if let Some(c) = end.get("caller") {
+        m.insert("caller".into(), c.clone());
+    }
     if let Some(s) = end.get("saturating") {
         m.insert("saturating".into(), s.clone());
     }
@@ -1776,6 +1592,65 @@ fn assert_conns_identical(a: &Path, b: &Path, form: Form, wit: &Conns, what: &st
     let report = diff_pairs(a, b);
     assert!(report.identical(), "{what}:\n{}", report.to_text());
     assert_conns_reported(&report, form, wit, wit, what);
+}
+
+/// A program whose `main` calls `read` twice and passes each value to `put`.
+const TWO_CALLS_TNT: &str = "def read():1 {\nstart:\n  return z;\n}\n\
+    def put(v) {\nstart:\n  return;\n}\n\
+    def main() {\nstart:\n  a = read();\n  b = read();\n  put(a);\n  put(b);\n  return;\n}\n";
+
+/// `read` returns a source and `put` takes a sink.
+const TWO_CALLS_MODELS: &str = "source(F::return) :- fun(F, name = \"read\");\n\
+    sink(F::arg(0)) :- fun(F, name = \"put\");\n";
+
+/// Two calls of one source function in one function are two sources. Their ends name the
+/// caller and, even with no physical location, as when no span resolves, differ in the
+/// instruction id of their vertex: a file that loses one is reported as exactly that.
+#[test]
+fn connections_at_two_calls_of_one_source() {
+    let name = "diff_query_two_calls";
+    let src = store_dir().join(format!("{name}.tnt"));
+    std::fs::write(&src, TWO_CALLS_TNT).unwrap();
+    import_flowy(name, &src);
+    let project =
+        AnalysisProject::try_create(&format!("{name}_proj"), &[name], SubImports::All).unwrap();
+    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
+    let models = store_dir().join(format!("{name}.ctadl"));
+    std::fs::write(&models, TWO_CALLS_MODELS).unwrap();
+    let doc = read(&query_one(&project, &[models], "each source -> sink", name));
+
+    let paths = path_results(&doc);
+    assert_eq!(paths.len(), 2, "{doc:#}");
+    let mut bare = doc.clone();
+    for &i in &paths {
+        let source = results_mut(&mut bare)[i]["properties"]["source"]
+            .as_object_mut()
+            .unwrap();
+        assert_eq!(source["caller"], "main");
+        assert!(source.remove("physicalLocations").is_some());
+    }
+    // The two differ only in the instruction id of their vertex.
+    let source = |i: usize| results(&bare)[paths[i]]["properties"]["source"].clone();
+    assert_ne!(source(0)["taintVertex"], source(1)["taintVertex"]);
+    let rest = |mut end: Value| {
+        end.as_object_mut().unwrap().remove("taintVertex");
+        end
+    };
+    assert_eq!(rest(source(0)), rest(source(1)));
+
+    let (_a, a) = write(&bare);
+    let mut lost = bare.clone();
+    results_mut(&mut lost).remove(paths[1]);
+    let (_b, b) = write(&lost);
+    let what = "one of two calls of a source lost";
+    assert_conns_reported(
+        &diff_pairs(&a, &b),
+        (true, false),
+        &wit(&bare),
+        &wit(&lost),
+        what,
+    );
+    assert_eq!((wit(&bare).len(), wit(&lost).len()), (2, 1));
 }
 
 #[test]

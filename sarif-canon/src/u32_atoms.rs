@@ -208,6 +208,7 @@ mod tests {
         End {
             vertex,
             owner: 2,
+            caller: None,
             physical: lines.iter().map(|&l| physical(l)).collect(),
             saturating: Some(false),
         }

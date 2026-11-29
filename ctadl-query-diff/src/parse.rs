@@ -7,7 +7,6 @@
 //! job. Notifications, statuses and run queries become one canonical JSON string each, with no
 //! atoms.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 
@@ -338,8 +337,8 @@ fn step(s: &sarif::ThreadFlowLocation, atoms: &mut Atoms) -> Result<RawStep<u32>
             .as_ref()
             .map(|l| location(l, atoms))
             .transpose()?,
-        vertex: step_prop(s, "taintVertex", atoms, without_call_site)?,
-        callee: step_prop(s, "callee", atoms, as_is)?,
+        vertex: step_prop(s, "taintVertex", atoms)?,
+        callee: step_prop(s, "callee", atoms)?,
         summarized: step_flag(s, "summarized")?,
     })
 }
@@ -360,13 +359,11 @@ fn step_flag(s: &sarif::ThreadFlowLocation, key: &'static str) -> Result<Option<
     })
 }
 
-/// The step property `key`, a string, rewritten by `rw` and interned; `None` when the step has
-/// no such property.
+/// The step property `key`, a string, interned; `None` when the step has no such property.
 fn step_prop(
     s: &sarif::ThreadFlowLocation,
     key: &'static str,
     atoms: &mut Atoms,
-    rw: Rewrite,
 ) -> Result<Option<u32>, Error> {
     let Some(v) = s
         .properties
@@ -376,7 +373,7 @@ fn step_prop(
         return Ok(None);
     };
     v.as_str()
-        .map(|s| Some(atoms.intern(&rw(s))))
+        .map(|s| Some(atoms.intern(s)))
         .ok_or(Error::Property {
             key,
             expected: "a string",
@@ -452,28 +449,28 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
     let get = |key| bag.and_then(|b| b.additional_properties.get(key));
     Ok(Props {
         labels: get("taintLabels")
-            .map(|v| strings(v, "taintLabels", atoms, as_is))
+            .map(|v| strings(v, "taintLabels", atoms))
             .transpose()?,
         sink_labels: get("sinkLabels")
-            .map(|v| strings(v, "sinkLabels", atoms, as_is))
+            .map(|v| strings(v, "sinkLabels", atoms))
             .transpose()?,
         vertex: get("taintVertex")
-            .map(|v| string(v, "taintVertex", atoms, without_call_site))
+            .map(|v| string(v, "taintVertex", atoms))
             .transpose()?,
         vertices: get("taintVertices")
             .map(|v| vertices(v, atoms))
             .transpose()?,
         source_fns: get("sourceFunctions")
-            .map(|v| strings(v, "sourceFunctions", atoms, as_is))
+            .map(|v| strings(v, "sourceFunctions", atoms))
             .transpose()?,
         sink_fns: get("sinkFunctions")
-            .map(|v| strings(v, "sinkFunctions", atoms, as_is))
+            .map(|v| strings(v, "sinkFunctions", atoms))
             .transpose()?,
         tainted_formals: get("taintedFormals")
-            .map(|v| keyed(v, "taintedFormals", atoms, as_is))
+            .map(|v| keyed(v, "taintedFormals", atoms))
             .transpose()?,
         import: get("import")
-            .map(|v| string(v, "import", atoms, as_is))
+            .map(|v| string(v, "import", atoms))
             .transpose()?,
         saturating: get("saturating")
             .map(|v| flag(v, "saturating"))
@@ -488,6 +485,7 @@ struct EndKeys {
     end: &'static str,
     vertex: &'static str,
     owner: &'static str,
+    caller: &'static str,
     physical: &'static str,
     saturating: &'static str,
 }
@@ -496,6 +494,7 @@ const SOURCE: EndKeys = EndKeys {
     end: "source",
     vertex: "source.taintVertex",
     owner: "source.owner",
+    caller: "source.caller",
     physical: "source.physicalLocations",
     saturating: "source.saturating",
 };
@@ -504,13 +503,13 @@ const SINK: EndKeys = EndKeys {
     end: "sink",
     vertex: "sink.taintVertex",
     owner: "sink.owner",
+    caller: "sink.caller",
     physical: "sink.physicalLocations",
     saturating: "sink.saturating",
 };
 
-/// A path result's `source` or `sink`: an object with a `taintVertex`, rewritten by
-/// [`without_call_site`], an `owner`, and optionally `physicalLocations` (absent is empty) and
-/// `saturating`.
+/// A path result's `source` or `sink`: an object with a `taintVertex`, an `owner`, and
+/// optionally `caller`, `physicalLocations` (absent is empty) and `saturating`.
 fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> {
     let Value::Object(m) = v else {
         return Err(Error::Property {
@@ -526,13 +525,12 @@ fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> 
             owner: Owner::Result,
         })
     };
-    let vertex = string(
-        field(keys.vertex, "taintVertex")?,
-        keys.vertex,
-        atoms,
-        without_call_site,
-    )?;
-    let owner = string(field(keys.owner, "owner")?, keys.owner, atoms, as_is)?;
+    let vertex = string(field(keys.vertex, "taintVertex")?, keys.vertex, atoms)?;
+    let owner = string(field(keys.owner, "owner")?, keys.owner, atoms)?;
+    let caller = m
+        .get("caller")
+        .map(|v| string(v, keys.caller, atoms))
+        .transpose()?;
     let physical = m
         .get("physicalLocations")
         .map(|v| physicals(v, keys.physical, atoms))
@@ -545,6 +543,7 @@ fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> 
     Ok(End {
         vertex,
         owner,
+        caller,
         physical,
         saturating,
     })
@@ -577,28 +576,15 @@ fn flag(v: &Value, key: &'static str) -> Result<bool, Error> {
     })
 }
 
-type Rewrite = fn(&str) -> Cow<'_, str>;
-
-fn as_is(s: &str) -> Cow<'_, str> {
-    Cow::Borrowed(s)
+fn string(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<u32, Error> {
+    v.as_str().map(|s| atoms.intern(s)).ok_or(Error::Property {
+        key,
+        expected: "a string",
+        owner: Owner::Result,
+    })
 }
 
-fn string(v: &Value, key: &'static str, atoms: &mut Atoms, rw: Rewrite) -> Result<u32, Error> {
-    v.as_str()
-        .map(|s| atoms.intern(&rw(s)))
-        .ok_or(Error::Property {
-            key,
-            expected: "a string",
-            owner: Owner::Result,
-        })
-}
-
-fn strings(
-    v: &Value,
-    key: &'static str,
-    atoms: &mut Atoms,
-    rw: Rewrite,
-) -> Result<Vec<u32>, Error> {
+fn strings(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
     let err = Error::Property {
         key,
         expected: "an array of strings",
@@ -608,19 +594,13 @@ fn strings(
         return Err(err);
     };
     xs.iter()
-        .map(|x| x.as_str().map(|s| atoms.intern(&rw(s))))
+        .map(|x| x.as_str().map(|s| atoms.intern(s)))
         .collect::<Option<_>>()
         .ok_or(err)
 }
 
-/// An object whose values are arrays of strings, as one entry per key. `rw` applies to the
-/// values, not the keys.
-fn keyed(
-    v: &Value,
-    key: &'static str,
-    atoms: &mut Atoms,
-    rw: Rewrite,
-) -> Result<Vec<Keyed<u32>>, Error> {
+/// An object whose values are arrays of strings, as one entry per key.
+fn keyed(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<Keyed<u32>>, Error> {
     let err = || Error::Property {
         key,
         expected: "an object of arrays of strings",
@@ -633,21 +613,20 @@ fn keyed(
         .map(|(k, xs)| {
             Ok(Keyed {
                 key: atoms.intern(k),
-                values: strings(xs, key, atoms, rw).map_err(|_| err())?,
+                values: strings(xs, key, atoms).map_err(|_| err())?,
             })
         })
         .collect()
 }
 
 /// `taintVertices`, an array of vertices or, in an older file, an object that maps each label
-/// to the same vertices, whose values are concatenated. Each vertex is rewritten by
-/// [`without_call_site`], and the list is sorted without repeats, so that the vertices are
-/// compared as a set and the two shapes of one set read the same.
+/// to the same vertices, whose values are concatenated. The list is sorted without repeats, so
+/// that the vertices are compared as a set and the two shapes of one set read the same.
 fn vertices(v: &Value, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
     const KEY: &str = "taintVertices";
     let read = match v {
-        Value::Array(_) => strings(v, KEY, atoms, without_call_site).ok(),
-        Value::Object(_) => keyed(v, KEY, atoms, without_call_site)
+        Value::Array(_) => strings(v, KEY, atoms).ok(),
+        Value::Object(_) => keyed(v, KEY, atoms)
             .ok()
             .map(|ks| ks.into_iter().flat_map(|k| k.values).collect()),
         _ => None,
@@ -660,33 +639,6 @@ fn vertices(v: &Value, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
     xs.sort_unstable();
     xs.dedup();
     Ok(xs)
-}
-
-/// A taint vertex without the call site of a `call-arg` vertex: `call-arg(<insn id>,
-/// <formal>)<path>` becomes `call-arg(_, <formal>)<path>`. The instruction id is a per-index
-/// number, and the result's location already names the call site; the formal and the path
-/// stay, since they tell apart two endpoints on one call. A vertex is a variable followed by
-/// its access path, so `call-arg` can only be its prefix; any other string is returned as is.
-fn without_call_site(v: &str) -> Cow<'_, str> {
-    fn digits(s: &str) -> usize {
-        s.bytes().take_while(u8::is_ascii_digit).count()
-    }
-    let Some(rest) = v.strip_prefix("call-arg(") else {
-        return Cow::Borrowed(v);
-    };
-    let n = digits(rest);
-    if n == 0 {
-        return Cow::Borrowed(v);
-    }
-    let Some(formal_on) = rest[n..].strip_prefix(", ") else {
-        return Cow::Borrowed(v);
-    };
-    let unsigned = formal_on.strip_prefix('-').unwrap_or(formal_on);
-    let m = digits(unsigned);
-    if m == 0 || !unsigned[m..].starts_with(')') {
-        return Cow::Borrowed(v);
-    }
-    Cow::Owned(format!("call-arg(_, {formal_on}"))
 }
 
 #[cfg(test)]
@@ -867,6 +819,7 @@ mod tests {
         d["runs"][0]["results"][0]["properties"]["source"] = json!({
             "taintVertex": "call-arg(12, 0).f",
             "owner": "function main",
+            "caller": "run",
             "saturating": false,
             "physicalLocations": [{
                 "artifactLocation": {"uri": "a.c", "index": 0},
@@ -930,24 +883,6 @@ mod tests {
         each_source: false,
         each_sink: true,
     });
-
-    #[test]
-    fn call_arg_rewrite() {
-        for (v, want) in [
-            ("call-arg(123, 0).f", "call-arg(_, 0).f"),
-            ("call-arg(7, -2)", "call-arg(_, -2)"),
-            ("call-arg(0, 3).f.g", "call-arg(_, 3).f.g"),
-            ("local(call-arg(1, 0))", "local(call-arg(1, 0))"),
-            ("formal(1).x", "formal(1).x"),
-            ("call-arg(_, 0)", "call-arg(_, 0)"),
-            ("call-arg(1,0)", "call-arg(1,0)"),
-            ("call-arg(1, x)", "call-arg(1, x)"),
-            ("call-arg(1, -)", "call-arg(1, -)"),
-            ("call-arg(1, 2", "call-arg(1, 2"),
-        ] {
-            assert_eq!(without_call_site(v), want, "{v}");
-        }
-    }
 
     /// Every kept field of `doc()` lands where the raw types say.
     #[test]
@@ -1030,7 +965,7 @@ mod tests {
                                     order: Some(1),
                                     kinds: vec![a("taint")],
                                     location: Some(logical_only(0)),
-                                    vertex: Some(a("call-arg(_, 0).f")),
+                                    vertex: Some(a("call-arg(12, 0).f")),
                                     callee: Some(a("snk")),
                                     summarized: None,
                                 },
@@ -1069,7 +1004,7 @@ mod tests {
                         labels: Some(vec![a("L")]),
                         sink_labels: Some(vec![a("S")]),
                         vertices: Some({
-                            let mut v = vec![a("call-arg(_, 0).f"), a("local(x)")];
+                            let mut v = vec![a("call-arg(12, 0).f"), a("local(x)")];
                             v.sort_unstable();
                             v
                         }),
@@ -1077,8 +1012,9 @@ mod tests {
                         sink_fns: Some(vec![a("snk")]),
                         import: Some(a("imp")),
                         source: Some(End {
-                            vertex: a("call-arg(_, 0).f"),
+                            vertex: a("call-arg(12, 0).f"),
                             owner: a("function main"),
+                            caller: Some(a("run")),
                             physical: vec![Physical {
                                 base: None,
                                 uri: Some(a("a.c")),
@@ -1093,6 +1029,7 @@ mod tests {
                         sink: Some(End {
                             vertex: a("local(x)"),
                             owner: a("global g"),
+                            caller: None,
                             physical: vec![],
                             saturating: None,
                         }),
@@ -1107,7 +1044,7 @@ mod tests {
                     code_flows: vec![],
                     props: Props {
                         labels: Some(vec![a("L")]),
-                        vertex: Some(a("call-arg(_, -1)")),
+                        vertex: Some(a("call-arg(99, -1)")),
                         saturating: Some(true),
                         ..none.clone()
                     },
@@ -1155,8 +1092,6 @@ mod tests {
             "f(x)",
             "member",
             "n",
-            "call-arg(12, 0).f",
-            "call-arg(99, -1)",
             "file:///a/src/",
             "/a/b",
             "ctadl",
@@ -1326,10 +1261,6 @@ mod tests {
                 format!("{tf}/locations/0/location/message/text"),
                 json!("changed"),
             ),
-            (
-                format!("{tf}/locations/0/properties/taintVertex"),
-                json!("call-arg(13, 0).f"),
-            ),
             (format!("{tf}/locations/0/properties/other"), json!(2)),
             (format!("{FIRST}/ruleIndex"), json!(7)),
             (format!("{phys}/artifactLocation/index"), json!(3)),
@@ -1346,14 +1277,6 @@ mod tests {
             (format!("{props}/insnId"), json!(60)),
             (format!("{props}/sourceCallee"), json!("other")),
             (format!("{props}/sinkCallee"), json!("other")),
-            (
-                format!("{props}/taintVertices/L/0"),
-                json!("call-arg(13, 0).f"),
-            ),
-            (
-                "/runs/0/results/1/properties/taintVertex".into(),
-                json!("call-arg(1, -1)"),
-            ),
             (format!("{INV}/commandLine"), json!("ctadl query /c")),
             (format!("{INV}/startTimeUtc"), json!("2026-02-02T00:00:00Z")),
             (format!("{NOTE}/message/text"), json!("changed")),

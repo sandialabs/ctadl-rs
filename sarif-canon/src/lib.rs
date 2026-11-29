@@ -22,7 +22,7 @@
 //! - [`canon_run`] and [`canon_runs`] return exactly the canonical form `spec_canon_runs`
 //!   defines, error included, sorted by the order on results ([`canon`]).
 //! - A path result's ends, its `source` and `sink`, are part of its canonical form: the order
-//!   on results compares each end's vertex, owner, physical locations and saturating flag
+//!   on results compares each end's vertex, owner, caller, physical locations and saturating flag
 //!   ([`order`]), and the canonical form sorts each end's physical locations ([`canon`]), as
 //!   `canon_end_u32` does with `u32` atoms. Permuting those locations is one of the steps
 //!   `theorem_canon_invariant` allows.

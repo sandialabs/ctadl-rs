@@ -74,6 +74,7 @@ pub open spec fn opt_keyeds_permuted<A>(x: Option<Seq<KeyedV<A>>>, y: Option<Seq
 pub open spec fn end_permuted<A>(x: EndV<A>, y: EndV<A>) -> bool {
     &&& x.vertex == y.vertex
     &&& x.owner == y.owner
+    &&& x.caller == y.caller
     &&& bag_rel(x.physical, y.physical, same())
     &&& x.saturating == y.saturating
 }

@@ -92,14 +92,17 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 - F12. Inspect the store, print imported IR, report call-graph statistics, and dump the index
   and taint graphs (Graphviz). Compare two index runs table by table, by content
   (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications,
-  invocation status and the query each run answered (`ctadl diff-query`). By default the
+  invocation status and the query each run answered (`ctadl diff-query`), for two runs of
+  `ctadl query` on one index: instruction ids, which an index numbers for itself, are compared,
+  and nothing is promised of files from two indexes. By default the
   `C0001` path results are compared as the set of connections they give: each path result's
   `source` and `sink`, cut down by the form of the recorded query to the pair under
   `each -> each`, the source under `each -> any`, the sink under `any -> each`, and nothing
   under `any -> any`, so that only whether a file has a path is compared. Labels, interior
   steps and how many paths give one connection are ignored, as are the kinds on source and sink
   results and the count of paths with no code flow: the equivalence of outputs of
-  [query.md](query.md), under which two correct outputs of one query compare identical. The
+  [query.md](query.md), under which two correct outputs of one query on one index compare
+  identical. The
   default refuses a file with a path result that lacks `source` or `sink`, or whose recorded
   query lacks its form, as an older `ctadl query` wrote; `--strict` accepts it, and compares
   every result whole.
@@ -251,8 +254,8 @@ which has a location is still reported, without a code flow. The result carries 
 the path's source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`,
 each a sorted array, empty when that end has none, and, with a code flow, its vertices at its
 location as the array `taintVertices`. No message names a kind. It names its source and sink
-as `source` and `sink`, each the end's vertex, owner and physical locations, and for the source
-whether it saturates, as that source's or sink's own result does; a source result carries
+as `source` and `sink`, each the end's vertex, owner, caller when it is at a call, and physical
+locations, and for the source whether it saturates, as that source's or sink's own result does; a source result carries
 `saturating` too. The run records the query it answered in its `query` property, with
 `eachSource` and `eachSink`, whether each side of it is `each`. `CTADL0xxx` notifications
 report on the run itself. A file written by an older `ctadl query` may hold the rules `C0002`,
@@ -293,21 +296,23 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   renumbered function, instruction, span and import ids, and opposite interning orders report
   no difference; a deleted row or two swapped call targets are reported as exactly that.
 - Metamorphic tests of `ctadl diff-query` on real `ctadl query` output:
-  shuffled arrays (notifications included), renumbered logical locations, renumbered
-  instruction and function ids, and changed message text (notifications' included) report no
-  difference; a deleted or duplicated result, two swapped steps of a flow, a changed line, a
+  shuffled arrays (notifications included), renumbered logical locations and changed message
+  text (notifications' included) report no difference; a deleted or duplicated result, two
+  swapped steps of a flow, a changed line, a
   notification's changed level or property, a changed `executionSuccessful` or `exitCode`, and
   a run's query with a changed text, a name given or the query removed are reported as exactly
   that, under `--strict`; a changed count of the query's results is not. In the step
-  properties `ctadl query` writes, renumbered instruction and function ids report no
-  difference, also at a call site with several callees, and a changed `taintVertex` or
-  `callee` or a removed `summarized` is reported under `--strict`. A changed label or end of a
+  properties `ctadl query` writes, a changed `taintVertex`, another instruction id in one
+  included, a changed `callee` or a removed `summarized` is reported under `--strict`. A
+  changed label or end of a
   path result is reported under `--strict`. By default: a file against itself reports as many
   connections as an independent reading of its `source` and `sink` gives; shuffled arrays, a
   duplicated path result, a path result deleted whose connection another gives, swapped steps,
   a changed line, another route between the same ends, and a changed label of a path, source or
   sink result report no difference; a path result deleted with its connection, and a changed
-  end, are reported as exactly the connections they remove and add; a changed notification,
+  end, are reported as exactly the connections they remove and add, also where the lost path
+  comes from one of two calls of a source whose ends differ only in their instruction id; a
+  changed notification,
   status or query and a deleted result of another rule are reported as `--strict` reports them
   once the path results, the labels of source and sink results and the count of paths with no
   code flow are left out; a path result without `sink` is refused, naming the file and

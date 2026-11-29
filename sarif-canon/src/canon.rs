@@ -139,6 +139,7 @@ pub open spec fn spec_canon_end<A>(oa: spec_fn(A, A) -> Ordering, e: EndV<A>) ->
     EndV {
         vertex: e.vertex,
         owner: e.owner,
+        caller: e.caller,
         physical: spec_canon_bag(ord_physical(oa), e.physical),
         saturating: e.saturating,
     }
@@ -839,7 +840,7 @@ pub fn canon_end<A, F: Fn(&A, &A) -> Ordering>(
     proof {
         assert(physical@.map_values(atom_view()) =~= physical@);
     }
-    End { vertex: e.vertex, owner: e.owner, physical, saturating: e.saturating }
+    End { vertex: e.vertex, owner: e.owner, caller: e.caller, physical, saturating: e.saturating }
 }
 
 /// An end, if present, with its physical locations sorted.
@@ -864,6 +865,7 @@ fn canon_opt_end<A: Copy, F: Fn(&A, &A) -> Ordering>(
             let copy = End {
                 vertex: e.vertex,
                 owner: e.owner,
+                caller: e.caller,
                 physical: copy_physicals(&e.physical),
                 saturating: e.saturating,
             };
@@ -1104,6 +1106,7 @@ mod tests {
         End {
             vertex,
             owner: 25,
+            caller: None,
             physical: lines
                 .iter()
                 .map(|&l| location(l, vec![]).physical.unwrap())

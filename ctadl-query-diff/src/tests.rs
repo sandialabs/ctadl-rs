@@ -229,7 +229,7 @@ fn identical_self() {
 #[test]
 fn reordered_and_renumbered_is_identical() {
     let f = Files::new();
-    // Every step of the flow has properties; B's vertices name another instruction.
+    // Every step of the flow has properties.
     let with_props = |insn| {
         let mut results = base();
         results[0] = flow_with(&[3, 5, 7], &vec![Some(step_props(insn, "snk")); 3]);
@@ -253,7 +253,7 @@ fn reordered_and_renumbered_is_identical() {
     // Results reversed, messages changed, and a second table entry in front of `main`, with
     // every reference renumbered to match. The notifications are reversed, their message text
     // and arguments changed, and split over the two invocations, whose statuses are equal.
-    let mut results = with_props(99);
+    let mut results = with_props(12);
     results.reverse();
     let mut b = invoked(
         doc(results),
@@ -350,7 +350,7 @@ fn small_diff_text() {
             r#"{{"kinds":["taint"],"location":{{"physicalLocation":{{"artifactLocation":{{"uriBaseId":"SRC0","uri":"a.c"}},"region":{{"startLine":{line}}}}},"logicalLocations":["main"]}}{props}}}"#
         )
     };
-    let mid_props = r#","properties":{"taintVertex":"call-arg(_, 0)","callee":"snk"}"#;
+    let mid_props = r#","properties":{"taintVertex":"call-arg(12, 0)","callee":"snk"}"#;
     let last_props = r#","properties":{"summarized":true}"#;
     let result = |mid: i64| {
         format!(
@@ -600,6 +600,7 @@ fn step_properties_compared() {
             )),
         ),
         ("callee.sarif", with(Some(step_props(12, "snk2")))),
+        ("insn.sarif", with(Some(step_props(13, "snk")))),
         ("no_vertex.sarif", with(Some(json!({"callee": "snk"})))),
         (
             "no_callee.sarif",
@@ -612,16 +613,13 @@ fn step_properties_compared() {
         assert!(!r.identical(), "{name}");
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{name}");
     }
-    // Another instruction id, or a property the comparison does not read, is no difference.
-    for (name, b) in [
-        ("insn.sarif", with(Some(step_props(13, "snk")))),
-        (
-            "other.sarif",
-            with(Some(
-                json!({"taintVertex": "call-arg(12, 0)", "callee": "snk", "x": 1}),
-            )),
-        ),
-    ] {
+    // A property the comparison does not read is no difference.
+    for (name, b) in [(
+        "other.sarif",
+        with(Some(
+            json!({"taintVertex": "call-arg(12, 0)", "callee": "snk", "x": 1}),
+        )),
+    )] {
         let b = f.write(name, &b);
         assert!(diff(&a, &b).identical(), "{name}");
     }
@@ -915,24 +913,22 @@ fn ends_compared() {
     };
     let a = f.write("a.sarif", &with(&|_| {}));
 
-    let same: [(&str, &dyn Fn(&mut Value)); 2] = [
-        ("reordered", &|r| {
-            r["properties"]["source"]["physicalLocations"]
-                .as_array_mut()
-                .unwrap()
-                .reverse()
-        }),
-        ("renumbered", &|r| {
-            r["properties"]["source"]["taintVertex"] = json!("call-arg(99, 0)")
-        }),
-    ];
+    let same: [(&str, &dyn Fn(&mut Value)); 1] = [("reordered", &|r| {
+        r["properties"]["source"]["physicalLocations"]
+            .as_array_mut()
+            .unwrap()
+            .reverse()
+    })];
     for (name, e) in same {
         let b = f.write(&format!("{name}.sarif"), &with(e));
         assert!(diff(&a, &b).identical(), "{name}");
         assert!(diff_pairs(&a, &b).identical(), "{name}");
     }
 
-    let changed: [(&str, &dyn Fn(&mut Value)); 5] = [
+    let changed: [(&str, &dyn Fn(&mut Value)); 6] = [
+        ("instruction", &|r| {
+            r["properties"]["source"]["taintVertex"] = json!("call-arg(99, 0)")
+        }),
         ("owner", &|r| {
             r["properties"]["source"]["owner"] = json!("global g")
         }),
@@ -959,7 +955,7 @@ fn ends_compared() {
         let row = &r.more_in_a.rows[0].row;
         assert!(
             row.contains(
-                r#""source":{"taintVertex":"call-arg(_, 0)","owner":"function main","saturating":false,"physicalLocations":["#
+                r#""source":{"taintVertex":"call-arg(12, 0)","owner":"function main","saturating":false,"physicalLocations":["#
             ),
             "{name}: {row}"
         );
@@ -1200,6 +1196,61 @@ fn connections_are_a_set() {
     let r = diff_pairs(&a, &b);
     assert!(r.identical(), "{}", r.to_text());
     assert_eq!(connection_counts(&r), (1, 1));
+}
+
+/// A path result from the call numbered `insn` of `read`, made in `caller`, to the sink `x`.
+/// The source has no physical location.
+fn flow_from_call(insn: u32, caller: &str) -> Value {
+    let mut r = flow_between(&[3, 5, 7], "a", "x");
+    r["properties"]["source"] = json!({
+        "taintVertex": format!("call-arg({insn}, -1)"),
+        "owner": "function read",
+        "caller": caller,
+        "saturating": false
+    });
+    r
+}
+
+/// An end's instruction id and its `caller` are part of it, by default and under `--strict`,
+/// and an absent caller is not a name. So two calls of one function are two ends, in one
+/// caller or in two, with or without a physical location.
+#[test]
+fn call_and_caller_are_part_of_an_end() {
+    let f = Files::new();
+    let file = |name: &str, results: Vec<Value>| f.write(name, &each_each(doc(results)));
+    let main = file("main.sarif", vec![flow_from_call(1, "main")]);
+    let mut bare = flow_from_call(1, "main");
+    bare["properties"]["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("caller");
+    for (name, other) in [
+        ("other-caller.sarif", flow_from_call(1, "other")),
+        ("other-call.sarif", flow_from_call(2, "main")),
+        ("no-caller.sarif", bare),
+    ] {
+        let b = file(name, vec![other]);
+        let r = diff_pairs(&main, &b);
+        assert_eq!(r.connections_differ(), 2, "{name}: {}", r.to_text());
+        assert_eq!(diff(&main, &b).results_differ(), 2, "{name}");
+    }
+
+    // A file with both calls has two connections, and losing one is reported.
+    let both = file(
+        "both.sarif",
+        vec![flow_from_call(1, "main"), flow_from_call(2, "main")],
+    );
+    let r = diff_pairs(&both, &main);
+    assert_eq!(connection_counts(&r), (2, 1));
+    let (only_a, only_b) = only_in(&r);
+    assert_eq!((only_a.len(), only_b.len()), (1, 0));
+    assert!(only_a[0].contains(r#""taintVertex":"call-arg(2, -1)""#));
+    assert!(only_a[0].contains(r#""caller":"main""#));
+
+    let mut wrong = flow_from_call(1, "main");
+    wrong["properties"]["source"]["caller"] = json!(3);
+    let wrong = file("wrong.sarif", vec![wrong]);
+    assert!(diff_query(&main, &wrong, &pairs_opts()).is_err());
 }
 
 /// An end's physical locations are a set: their order and repeats are no difference.
@@ -1448,7 +1499,7 @@ fn connections_text() {
     );
     let r = diff_pairs(&a, &b);
     // A source result is printed without its `taintLabels`.
-    let source4 = r#"{"ruleId":"C0003.taint-source","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"SRC0","uri":"a.c"},"region":{"startLine":4}},"logicalLocations":["main"]}],"properties":{"taintVertex":"call-arg(_, 0)"}}"#;
+    let source4 = r#"{"ruleId":"C0003.taint-source","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"SRC0","uri":"a.c"},"region":{"startLine":4}},"logicalLocations":["main"]}],"properties":{"taintVertex":"call-arg(12, 0)"}}"#;
     let want = format!(
         "DIFFERENT\nA: {}\nB: {}\nresults: A 1, B 2\n\
          more in B: 1 results, 0 not shown\n  [A 0, B 1] {source4}\n\
