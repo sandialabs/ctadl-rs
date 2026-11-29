@@ -32,14 +32,14 @@ const PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
 pub enum Mode {
     /// Every result whole.
     Full,
-    /// The path results, those of [`PATH_RULE`] and kind `fail`, as the set of connections
-    /// they give: each path result's `source` and `sink`, cut down by the form of the query the
-    /// files record. Under `each -> each` a connection is the pair of both ends, under
-    /// `each -> any` the source, under `any -> each` the sink, and under `any -> any` nothing,
-    /// so that only whether a file has a path result is compared. A run that records no query
-    /// is `any -> any`; files whose runs record different forms are compared by both ends. Two
-    /// ends are equal when their vertex, owner, caller, set of physical locations and
-    /// saturating flag are. Nothing else of a path result is compared, nor how many give one connection.
+    /// The path results, those of [`PATH_RULE`] and kind `fail`, as the set of connections they
+    /// give: each path result's `source` and `sink`, cut down by the form of the query the files
+    /// record. Under `each -> each` a connection is the pair of both ends, under `each -> any` the
+    /// source, under `any -> each` the sink, and under `any -> any` nothing, so that only whether a
+    /// file has a path result is compared. A run that records no query is `any -> any`; files whose
+    /// runs record different forms are compared by both ends. Two ends are equal when their vertex,
+    /// owner, caller, set of physical locations and saturating flag are. Nothing else of a path
+    /// result is compared, nor how many give one connection.
     ///
     /// Every other result is compared whole, as in [`Mode::Full`], except that the
     /// `taintLabels` of source and sink results are not, and neither is the notification that

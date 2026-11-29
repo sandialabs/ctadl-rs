@@ -312,13 +312,13 @@ type End = (String, String, Vec<String>, Option<bool>);
 
 /// What is wrong with the ends of `run`'s path results, its source and sink results, or its
 /// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
-/// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source`
-/// and `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end
-/// at a call has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a boolean, and `sink` has not.
-/// Its `source` equals some source result, and its `sink` some sink result, in `taintVertex`,
-/// in its set of physical locations, in `saturating`, and in owner: `function ` or `global `
-/// followed by the name the result's logical location resolves to. A recorded query has
-/// `eachSource` and `eachSink`, booleans.
+/// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source` and
+/// `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end at a call
+/// has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a
+/// boolean, and `sink` has not. Its `source` equals some source result, and its `sink` some sink
+/// result, in `taintVertex`, in its set of physical locations, in `saturating`, and in owner:
+/// `function ` or `global ` followed by the name the result's logical location resolves to. A
+/// recorded query has `eachSource` and `eachSink`, booleans.
 fn ends_problem(run: &Value) -> Option<String> {
     let results = run
         .get("results")

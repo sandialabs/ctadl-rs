@@ -1,7 +1,7 @@
-//! `diff-query` on SARIF from real `ctadl query` runs. Compared whole, as under `--strict`, an
-//! edit that changes nothing compared (order where SARIF gives it none, including the order of
-//! execution notifications; the numbering of `run.logicalLocations`; message text, and a
-//! notification's message arguments) reports nothing. An edit that changes something compared (a result, a step's
+//! `diff-query` on SARIF from real `ctadl query` runs. Compared whole, as under `--strict`, an edit
+//! that changes nothing compared (order where SARIF gives it none, including the order of execution
+//! notifications; the numbering of `run.logicalLocations`; message text, and a notification's
+//! message arguments) reports nothing. An edit that changes something compared (a result, a step's
 //! `taintVertex`, `callee` or `summarized`, a notification's level or property, an invocation's
 //! `executionSuccessful` or `exitCode`) is reported as exactly what it changed, and nothing else.
 //!
@@ -1629,7 +1629,6 @@ fn connections_at_two_calls_of_one_source() {
         assert_eq!(source["caller"], "main");
         assert!(source.remove("physicalLocations").is_some());
     }
-    // The two differ only in the instruction id of their vertex.
     let source = |i: usize| results(&bare)[paths[i]]["properties"]["source"].clone();
     assert_ne!(source(0)["taintVertex"], source(1)["taintVertex"]);
     let rest = |mut end: Value| {

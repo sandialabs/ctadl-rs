@@ -115,7 +115,7 @@ properties, each a sorted array of distinct strings, empty when that end has no 
 - `sinkLabels(r)`: the kinds of every sink endpoint on its last vertex.
 
 It names its ends in two more properties, `source` for `src(r)` and `sink` for `snk(r)`
-(`ctadl-ascent/src/query_engine/formatter.rs:2780-2810`). Each holds the end's `taintVertex`,
+(`ctadl-ascent/src/query_engine/formatter.rs:2780-2815`). Each holds the end's `taintVertex`,
 `owner`, the name of the function or global that owns it as its result's message names it,
 `caller`, for an end at a call the name of the function that holds the call, and
 `physicalLocations`, the end's call site or declaration, when it has any; `source` also holds
@@ -137,7 +137,7 @@ Every matched source has one `C0003.taint-source` result and every matched sink 
 data: {vertex} in {owner}` or `Sink of tainted data: {vertex} in {owner}`, its `taintLabels`
 is the endpoint's kinds, possibly empty, and its `taintVertex` the vertex. A source result also
 has `saturating`, whether the source saturates; a sink result has none
-(`ctadl-ascent/src/query_engine/formatter.rs:2863-2928`). Heads that match one port, with
+(`ctadl-ascent/src/query_engine/formatter.rs:2876-2941`). Heads that match one port, with
 kinds or without, give one endpoint carrying all their kinds, so one such result; only a
 saturating and a plain source on one port stay two
 (`ctadl-ascent/src/query_engine/endpoints.rs:312-316`).
@@ -193,19 +193,18 @@ a whole side has no kind: then the bare side selects exactly `Src(⊥)` or `Snk(
 
 - **Equivalence of outputs.** Two correct outputs of the same `any -> any` query over a single
   pair `(a,b)` agree on whether they witness `(a,b)`. The other pairs each witnesses are those
-  of the other kinds on its chosen path's source and sink, which are live but depend on the
-  path chosen; where no source and no sink carries a second kind there are none, and the two
-  witness the same pairs. The same holds of `query(source -> sink);` over a model with no kind:
-  both witness `(⊥,⊥)` or nothing. Under other queries two correct outputs may witness
-  different pairs. What `ctadl diff-query A B` compares by default does not depend on the
-  path chosen: it compares the ends of the path results, cut down by the form, which the
-  contract fixes for every form. Under `any -> any` that is only whether there is a path;
-  under `each -> any` the set of sources with a path, under `any -> each` the set of sinks, and
-  under `each -> each` the set of pairs, `Reach_ST`. So two correct outputs of one query over
-  one index
-  compare identical by default, under every form, when they agree in all else, the kinds on
-  their source and sink results and the count of paths with no code flow aside ([debugging.md](debugging.md), *Comparing two
-  query outputs*).
+  of the other kinds on its chosen path's source and sink, which are live but depend on the path
+  chosen; where no source and no sink carries a second kind there are none, and the two witness
+  the same pairs. The same holds of `query(source -> sink);` over a model with no kind: both
+  witness `(⊥,⊥)` or nothing. Under other queries two correct outputs may witness different
+  pairs. What `ctadl diff-query A B` compares by default does not depend on the path chosen: it
+  compares the ends of the path results, cut down by the form, which the contract fixes for
+  every form. Under `any -> any` that is only whether there is a path; under `each -> any` the
+  set of sources with a path, under `any -> each` the set of sinks, and under `each -> each` the
+  set of pairs, `Reach_ST`. So two correct outputs of one query over one index compare identical
+  by default, under every form, when they agree in all else, the kinds on their source and sink
+  results and the count of paths with no code flow aside ([debugging.md](debugging.md),
+  *Comparing two query outputs*).
 - **Refinement by splitting labels.** A split is a new label set `L′` with a map
   `σ : L′⊥ → L⊥`, `σ(⊥) = ⊥`, and finer endpoint sets that partition the old ones:
 

@@ -88,17 +88,16 @@ pub enum Command {
     ///
     /// Use this to check whether two query runs on one index found the same things. The files
     /// must come from the same index: the instruction ids in their taint vertices, which an
-    /// index numbers for itself, are compared. By default it compares
-    /// which sources reach which sinks. Each path result gives its `source` and `sink`, cut down
-    /// by the form of the query the files record: both ends under `each source -> each sink`,
-    /// the source under `each -> any`, the sink under `any -> each`, and under `any -> any`, or
-    /// when no query is recorded, nothing, so that only whether a file has a path is compared.
-    /// The two files' sets of these connections are compared. Two ends are equal when their
-    /// vertex, owner, caller, physical locations and, for a source, saturating flag are. The
-    /// default
-    /// ignores a path result's labels and interior steps, how many path results give one
-    /// connection, the kinds (`taintLabels`) on source and sink results, and the notification
-    /// that counts paths without a code flow. It refuses a file with a path result that lacks
+    /// index numbers for itself, are compared. By default it compares which sources reach which
+    /// sinks. Each path result gives its `source` and `sink`, cut down by the form of the query
+    /// the files record: both ends under `each source -> each sink`, the source under
+    /// `each -> any`, the sink under `any -> each`, and under `any -> any`, or when no query is
+    /// recorded, nothing, so that only whether a file has a path is compared. The two files'
+    /// sets of these connections are compared. Two ends are equal when their vertex, owner,
+    /// caller, physical locations and, for a source, saturating flag are. The default ignores a
+    /// path result's labels and interior steps, how many path results give one connection, the
+    /// kinds (`taintLabels`) on source and sink results, and the notification that counts paths
+    /// without a code flow. It refuses a file with a path result that lacks
     /// `source` or `sink`, or whose recorded query lacks its form (`eachSource`, `eachSink`),
     /// as a file an older `ctadl query` wrote may; `--strict` accepts it.
     ///
@@ -115,8 +114,9 @@ pub enum Command {
     /// tool, rules, configuration notifications, the rest of an invocation and message text are
     /// not compared, nor the order of anything SARIF leaves unordered (results, notifications,
     /// locations, code flows, thread flows, set- and map-valued properties), nor numbers that
-    /// are local to a run (logical location indexes, `executionOrder`). A logical location is compared by what it names. Equal results or
-    /// notifications count separately, so a duplicated or deleted one is a difference.
+    /// are local to a run (logical location indexes, `executionOrder`). A logical location is
+    /// compared by what it names. Equal results or notifications count separately, so a
+    /// duplicated or deleted one is a difference.
     ///
     /// The first line of output is `IDENTICAL` or `DIFFERENT`. Then the two files, the line
     /// `flag: --strict` under `--strict`, how many results each file holds (by default, not

@@ -239,14 +239,14 @@ SELECT
 
 # Comparing two query outputs
 
-To check whether two `ctadl query` runs on one index found the same things (before and after
-a model change or a change to the query engine, two builds of it), use `ctadl diff-query`. The
-two files must come from the same index: a taint vertex at a call names the call by an
-instruction id that an index numbers for itself, and those ids are compared, so files from two
-indexes, even of one program, differ throughout. Nothing checks that the index is the same. Do not compare the files with `diff`
-or `jq`: they compare arrays in the order they were written, and logical location indexes that
-each run numbers for itself. Microsoft's `sarif diff` is no better: it counts results per rule,
-so a result that moves is no change.
+To check whether two `ctadl query` runs on one index found the same things (before and after a
+model change or a change to the query engine, two builds of it), use `ctadl diff-query`. The two
+files must come from the same index: a taint vertex at a call names the call by an instruction
+id that an index numbers for itself, and those ids are compared, so files from two indexes, even
+of one program, differ throughout. Nothing checks that the index is the same. Do not compare the
+files with `diff` or `jq`: they compare arrays in the order they were written, and logical
+location indexes that each run numbers for itself. Microsoft's `sarif diff` is no better: it
+counts results per rule, so a result that moves is no change.
 
 ```
 ctadl diff-query before.sarif after.sarif
@@ -300,28 +300,28 @@ recorded query lacks `eachSource` or `eachSink`, whatever its query, as a file a
 Error: old.sarif: a path result has no `source` or no `sink` property, as in a file an older `ctadl query` wrote; `--strict` compares it
 ```
 
-`--strict` compares each result whole, path results included. The results of every run in a
-file are compared as one multiset, each by its content: its rule, kind and level (absent
-compares equal to SARIF's default), its locations, its code flows, and the properties ctadl
-writes (`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
+`--strict` compares each result whole, path results included. The results of every run in a file
+are compared as one multiset, each by its content: its rule, kind and level (absent compares
+equal to SARIF's default), its locations, its code flows, and the properties ctadl writes
+(`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
 `sinkFunctions`, `source`, `sink`, `saturating`), and the `taintedFormals` and `import` that
 files written by an older `ctadl query` may hold. `taintLabels` on a `C0001` result holds the
 kinds of the path's source, `sinkLabels` those of its sink, either empty when that end has no
 kind, and `taintVertices` the path's vertices at the result's location; `taintLabels` on a
 `C0003` or `C0004` result holds the kinds of that source or sink, possibly none, and
-`saturating` on a `C0003` result whether that source saturates. `source` and `sink` are
-compared by the same fields as the default compares ends, except that an end's physical
-locations are compared as written, repeats included; absent compares equal only to absent, so
-`--strict` accepts a file an older `ctadl query` wrote. `taintVertices` is read as an array or, as a file
-written by an older `ctadl query` holds it, an object that maps each label to the same
-vertices, and is compared as its set of vertices in either shape. In a file written by an older
+`saturating` on a `C0003` result whether that source saturates. `source` and `sink` are compared
+by the same fields as the default compares ends, except that an end's physical locations are
+compared as written, repeats included; absent compares equal only to absent, so `--strict`
+accepts a file an older `ctadl query` wrote. `taintVertices` is read as an array or, as a file
+written by an older `ctadl query` holds it, an object that maps each label to the same vertices,
+and is compared as its set of vertices in either shape. In a file written by an older
 `ctadl query`, `taintLabels` on a `C0002` result and `taintedFormals` hold source and sink
 labels mixed. A logical location is compared by the name it resolves to, not by its index; a
-physical location by its `uriBaseId` name, `uri`, region and address. The order of results, of
-a result's locations and code flows, of a code flow's thread flows, of a location's logical
-locations and of the set- and map-valued properties does not matter. The steps of a thread
-flow are compared in order, each by its `kinds`, its location, and the `taintVertex`, `callee`
-and `summarized` in its `properties` (absent compares equal only to absent).
+physical location by its `uriBaseId` name, `uri`, region and address. The order of results, of a
+result's locations and code flows, of a code flow's thread flows, of a location's logical
+locations and of the set- and map-valued properties does not matter. The steps of a thread flow
+are compared in order, each by its `kinds`, its location, and the `taintVertex`, `callee` and
+`summarized` in its `properties` (absent compares equal only to absent).
 
 `ctadl query` writes a step at each call the path passes through, and says in its
 `properties` what the step is:
@@ -361,40 +361,40 @@ so are a run that records no query, such as one written by an older `ctadl query
 does. The query's `results` count and its `eachSource` and `eachSink` are not compared as part
 of the query, since the results themselves are and the text gives the form.
 
-Not compared: the rest of the run's metadata and properties, the tool and its rules, message text anywhere, a notification's
-`message.arguments`, `toolConfigurationNotifications`, the rest of an invocation (`commandLine`,
-`arguments`, times, `exitCodeDescription`, `ruleConfigurationOverrides`), `executionOrder`
-(checked to increase, then dropped), the `sourceCallee` and `sinkCallee` that files written by
-an older `ctadl query` hold, the `fileSpanId`, `funcId` and `insnId` that files written by an
-older `ctadl query` may hold, and the value
-a `uriBaseId` stands for. Equal results, notifications or invocations count separately: a
-result written twice in A and once in B is a difference. The canonical form of a result and the
-merge that compares two multisets are proved with Verus (`sarif-canon`, `multiset-diff`), and
-so are the order on ends and the code that forms a file's sorted connections without repeats
-from pairs of numbers. The parser that picks the fields out of a file, and the code that cuts
-ends down by the form and numbers them, are not proved: they are tested, on real `ctadl query`
-output among others.
+Not compared: the rest of the run's metadata and properties, the tool and its rules, message
+text anywhere, a notification's `message.arguments`, `toolConfigurationNotifications`, the rest
+of an invocation (`commandLine`, `arguments`, times, `exitCodeDescription`,
+`ruleConfigurationOverrides`), `executionOrder` (checked to increase, then dropped), the
+`sourceCallee` and `sinkCallee` that files written by an older `ctadl query` hold, the
+`fileSpanId`, `funcId` and `insnId` that files written by an older `ctadl query` may hold, and
+the value a `uriBaseId` stands for. Equal results, notifications or invocations count
+separately: a result written twice in A and once in B is a difference. The canonical form of a
+result and the merge that compares two multisets are proved with Verus (`sarif-canon`,
+`multiset-diff`), and so are the order on ends and the code that forms a file's sorted
+connections without repeats from pairs of numbers. The parser that picks the fields out of a
+file, and the code that cuts ends down by the form and numbers them, are not proved: they are
+tested, on real `ctadl query` output among others.
 
 The first line is `IDENTICAL` or `DIFFERENT`. Then the two files, `flag: --strict` under
-`--strict`, and how many results each file holds (by default, not counting path results).
-Then, for each side that holds some results more often than the other,
+`--strict`, and how many results each file holds (by default, not counting path results). Then,
+for each side that holds some results more often than the other,
 `more in A: N results, K not shown` (N distinct results) and at most `--limit` of them (20 by
 default), first by their printed form, each as `[A n, B m]` followed by the result as one line
 of JSON: SARIF's key names, logical locations as their names, absent fields and empty
 collections left out, and a step's `taintVertex`, `callee` and `summarized` under `properties`.
-By default a source or sink result is
-printed without its `taintLabels`. By default, then `connections: A n, B m`, the number of
-distinct connections each file gives, and for each side that gives connections the other does
-not, `only in A: k connections, j not shown` and at most `--limit` of them, each as one line of
-JSON with the `source` and `sink` the form keeps, `{}` under `source -> sink`. Then
-`notifications: A n, B m`, `invocations: A n, B m` and `queries: A n, B m`, each with its own
-`more in A` and `more in B` rows in the same form and the same `--limit`: a notification as its
-JSON without `message.text` and `message.arguments`, keys sorted, an invocation as
-`{"executionSuccessful":…,"exitCode":…}`, and a query as `{"name":…,"text":…}`, without
-`name` when it has none. For example, on one index of `xfer.c` from
-`ctadl-ascent/tests/c`, A is `ctadl go -m xfer.json -m q.ctadl xfer.c`, where `q.ctadl` holds
-`query(source -> each sink);`, and B is `ctadl query xfer.c -m xfer.json -m more.ctadl -m q.ctadl`,
-where `more.ctadl` makes the second argument of `transfer` a sink too:
+By default a source or sink result is printed without its `taintLabels`. By default, then
+`connections: A n, B m`, the number of distinct connections each file gives, and for each side
+that gives connections the other does not, `only in A: k connections, j not shown` and at most
+`--limit` of them, each as one line of JSON with the `source` and `sink` the form keeps, `{}`
+under `source -> sink`. Then `notifications: A n, B m`, `invocations: A n, B m` and
+`queries: A n, B m`, each with its own `more in A` and `more in B` rows in the same form and the
+same `--limit`: a notification as its JSON without `message.text` and `message.arguments`, keys
+sorted, an invocation as `{"executionSuccessful":…,"exitCode":…}`, and a query as
+`{"name":…,"text":…}`, without `name` when it has none. For example, on one index of `xfer.c`
+from `ctadl-ascent/tests/c`, A is `ctadl go -m xfer.json -m q.ctadl xfer.c`, where `q.ctadl`
+holds `query(source -> each sink);`, and B is
+`ctadl query xfer.c -m xfer.json -m more.ctadl -m q.ctadl`, where `more.ctadl` makes the second
+argument of `transfer` a sink too:
 
 ```
 DIFFERENT
@@ -489,26 +489,26 @@ under `--strict` neither key is written. On the first example, with rows cut sho
 ```
 
 `results_differ`, `notifications_differ`, `invocations_differ`, `queries_differ` and
-`connections_differ` count the distinct rows that differ in each, shown or not. The exit code
-is 0 when results, notifications, invocations and queries are all equal as multisets and, by
+`connections_differ` count the distinct rows that differ in each, shown or not. The exit code is
+0 when results, notifications, invocations and queries are all equal as multisets and, by
 default, the connections as sets, 1 when any differ, and 2 on an error, which goes to stderr
-with nothing on stdout: a missing or unreadable file; a file that is not SARIF 2.1.0 (an
-unknown `kind` or `level` included); a result property of a shape ctadl does not write; a step
+with nothing on stdout: a missing or unreadable file; a file that is not SARIF 2.1.0 (an unknown
+`kind` or `level` included); a result property of a shape ctadl does not write; a step
 `taintVertex` or `callee` that is not a string, or a step `summarized` that is not a boolean; a
 run `query` that is not an object, whose `text`, or `name` when present, is not a string, or
-whose `eachSource` or `eachSink`, when present, is not a boolean; a logical location with neither `fullyQualifiedName` nor `name`; a logical location `index` that
-is negative or past the end of the run's `logicalLocations`; a thread flow with no steps;
-`executionOrder` values that do not increase; and, by default, a file the default refuses, as
-above. By default a path result is not made canonical, so an out-of-range logical location
-index, a thread flow with no steps or a non-increasing `executionOrder` in one is an error only
-under `--strict`. Nothing is an error for lacking labels. Neither `--limit`, even 0, nor `--json` changes
-the exit code.
+whose `eachSource` or `eachSink`, when present, is not a boolean; a logical location with
+neither `fullyQualifiedName` nor `name`; a logical location `index` that is negative or past the
+end of the run's `logicalLocations`; a thread flow with no steps; `executionOrder` values that
+do not increase; and, by default, a file the default refuses, as above. By default a path result
+is not made canonical, so an out-of-range logical location index, a thread flow with no steps or
+a non-increasing `executionOrder` in one is an error only under `--strict`. Nothing is an error
+for lacking labels. Neither `--limit`, even 0, nor `--json` changes the exit code.
 
 A result is compared by the locations ctadl writes. Where ctadl writes a source or sink result
 (`C0003.taint-source`, `C0004.taint-sink`) with only a logical location, naming the function,
-and no physical location at its call site, results at different call sites of one function
-still differ in the instruction id of their `taintVertex`. A field ctadl
-starts writing later is not compared until `diff-query` reads it.
+and no physical location at its call site, results at different call sites of one function still
+differ in the instruction id of their `taintVertex`. A field ctadl starts writing later is not
+compared until `diff-query` reads it.
 
 # Comparing every relation: `scripts/fact-dump-diff.sh`
 

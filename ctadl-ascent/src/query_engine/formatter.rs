@@ -2834,8 +2834,6 @@ fn endpoint_place(
     // "formal(1) in function main" lines.
     let vertex = vertex_text(&node.1, &node.2);
     let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
-    // The owner of an endpoint at a call is the callee, so only this tells apart two calls of
-    // one function from different functions when neither has a location.
     let caller = endpoint.call_site.map(|_| {
         names
             .id_to_name

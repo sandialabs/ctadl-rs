@@ -230,13 +230,13 @@ fn identical_self() {
 fn reordered_and_renumbered_is_identical() {
     let f = Files::new();
     // Every step of the flow has properties.
-    let with_props = |insn| {
+    let with_props = || {
         let mut results = base();
-        results[0] = flow_with(&[3, 5, 7], &vec![Some(step_props(insn, "snk")); 3]);
+        results[0] = flow_with(&[3, 5, 7], &vec![Some(step_props(12, "snk")); 3]);
         results
     };
     let a = invoked(
-        doc(with_props(12)),
+        doc(with_props()),
         vec![
             invocation(
                 true,
@@ -253,7 +253,7 @@ fn reordered_and_renumbered_is_identical() {
     // Results reversed, messages changed, and a second table entry in front of `main`, with
     // every reference renumbered to match. The notifications are reversed, their message text
     // and arguments changed, and split over the two invocations, whose statuses are equal.
-    let mut results = with_props(12);
+    let mut results = with_props();
     results.reverse();
     let mut b = invoked(
         doc(results),
@@ -614,15 +614,10 @@ fn step_properties_compared() {
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{name}");
     }
     // A property the comparison does not read is no difference.
-    for (name, b) in [(
-        "other.sarif",
-        with(Some(
-            json!({"taintVertex": "call-arg(12, 0)", "callee": "snk", "x": 1}),
-        )),
-    )] {
-        let b = f.write(name, &b);
-        assert!(diff(&a, &b).identical(), "{name}");
-    }
+    let other = with(Some(
+        json!({"taintVertex": "call-arg(12, 0)", "callee": "snk", "x": 1}),
+    ));
+    assert!(diff(&a, &f.write("other.sarif", &other)).identical());
 }
 
 /// `summarized` compares equal only to the same boolean: `true` differs from absent and from
