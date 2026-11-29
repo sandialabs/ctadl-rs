@@ -302,17 +302,15 @@ boundary: the addresses reported in the shared library are mapped back with
 says the taint is where it should be *in the artifact it should be in*, which the
 Java-side claims cannot: those hold as soon as a flow exists at all.
 
-Today a path crosses the call into the library on the callee's summary, so its code flow
-shows only the Java calls and no address in the library. Where that leaves
-`expected_native_lines` uncovered, the case is listed in `JNI_NATIVE_LINES_XFAIL`
-(`xtask/src/regression.rs`): a miss of that check alone is an XFAIL, and every other check
-is enforced.
+A path crosses the call into the library on the callee's summary, so a flow that returns to
+Java shows only the Java calls and no address in the library. So each case's model also makes
+the argument of a native `keep()` call a sink, and `expected_native_lines` names that call: a
+path reaches it only if the taint crossed into the library, and it ends at the call's address.
 
-Note what is nameable there. CTADL reports a tainted **instruction** at a call
-whose argument is tainted, so only a native *call site* can appear. A body that
-writes the tainted value straight into a global carries the flow just as well but
-contributes no located result, which is why both cases' C halves pass the value
-through a small `keep()` helper: the call is the line the case asserts on.
+Only a native *call site* can be named this way. A body that writes the tainted value straight
+into a global carries the flow just as well but has no call to put a sink on, which is why the
+C halves pass the value through a small `keep()` helper: the call is the line the case asserts
+on.
 
 Shape the case so no per-function propagation model could fake it. `JniFlow` is
 the worked example: the taint enters one native function, survives in a native

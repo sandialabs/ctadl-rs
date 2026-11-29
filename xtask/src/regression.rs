@@ -62,29 +62,6 @@ const JVM_KNOWN_FAILURES: &[&str] = &[
 /// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
 const CIL_KNOWN_FAILURES: &[&str] = &[];
 
-/// JNI cases whose `expected_native_lines` are not on any code flow, so a failure of that check
-/// alone reports as XFAIL; every other check of these cases is enforced. A path crosses the call
-/// into the library on the callee's summary, so its code flow shows only the Java calls. The
-/// lines are reached, but only a closure of what the sources reach would report them. Delete
-/// these entries when the native-lines check reads such a closure.
-const JNI_NATIVE_LINES_XFAIL: &[&str] = &[
-    "Jni:JniArgShift",
-    "Jni:JniArgShift+apk",
-    "Jni:JniArgShift+bridge",
-    "Jni:JniArgShift+split-apks",
-    "Jni:JniEnv",
-    "Jni:JniEnv+apk",
-    "Jni:JniEnv+split-apks",
-    "Jni:JniEnv+untyped",
-    "Jni:JniFlow",
-    "Jni:JniFlow+apk",
-    "Jni:JniFlow+bridge",
-    "Jni:JniFlow+split-apks",
-    "Jni:JniRegister",
-    "Jni:JniRegister+apk",
-    "Jni:JniRegister+split-apks",
-];
-
 /// Tree-sitter C cases known to fail today, quarantined as XFAIL so the suite
 /// stays green while that frontend matures.
 ///
@@ -2306,7 +2283,6 @@ fn run_jni(
         &sarif,
         &linemap,
         native_claims.then_some(lines_lib.as_path()),
-        JNI_NATIVE_LINES_XFAIL.contains(&name),
         &work,
         &addr2line,
     )?;
@@ -2476,7 +2452,7 @@ fn from_summary_links(index_log: &str) -> Option<usize> {
 ///     the reported native addresses map back to, via [`native_lines`]. This is the
 ///     claim that the taint is where it should be on the far side, in the artifact it
 ///     should be in -- not merely that a Java-side flow exists. Skipped when `lib` is
-///     `None`. With `native_xfail`, a miss here is an XFAIL (see [`JNI_NATIVE_LINES_XFAIL`]).
+///     `None`.
 ///
 /// There is deliberately no Darwin self-skip, unlike [`check_pcode_case`]: every
 /// criterion here, native lines included, is satisfied on Darwin today. If Ghidra
@@ -2487,7 +2463,6 @@ fn check_jni_case(
     sarif: &Path,
     linemap: &Path,
     lib: Option<&Path>,
-    native_xfail: bool,
     work: &Path,
     addr2line: &str,
 ) -> Result<Outcome> {
@@ -2545,11 +2520,7 @@ fn check_jni_case(
                 "expected native lines {missing:?} not reached (reached {native:?}; \
                  all of {expected_native:?} required)"
             );
-            return Ok(if native_xfail {
-                Outcome::Xfail(why)
-            } else {
-                Outcome::Fail(why)
-            });
+            return Ok(Outcome::Fail(why));
         }
     }
     Ok(Outcome::Pass)

@@ -10,4 +10,12 @@ sink(F::arg(0), kind = "TaintedData") :-
   fun(F, language in {"pcode", "lua", "c", "flowy"}, parent = "LJniFlow;"),
   F = "sink";
 
+// The native `keep` call is the line `expected_native_lines` names: a path reaches its
+// argument only if the taint crossed into the library.
+sink(F::arg(0), kind = "TaintedData") :-
+  fun(F, name = "keep");
+sink(F::arg(0), kind = "TaintedData") :-
+  fun(F, language in {"pcode", "lua", "c", "flowy"}),
+  F = "keep";
+
 query(each source -> each sink);
