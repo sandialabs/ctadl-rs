@@ -18,8 +18,8 @@ source and sink as properties, with the same vertex, owner and locations as that
 and sink's own results, and `diff-query` compares those.
 
 A file written by an older `ctadl query` has no such properties. By default `diff-query`
-refuses it, naming the flags that accept it, when the comparison needs a source or sink the
-file lacks; under `any -> any` it needs neither and accepts the file.
+refuses a file with a path result that lacks either, whatever its query, naming the flags
+that accept it.
 
 A new `--strict` flag compares each result as a whole, as the default does today.
 
