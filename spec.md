@@ -13,7 +13,7 @@ and must stay consistent with both. It does not sequence the work.
 - Every mode also compares the non-path results whole, the execution notifications, the
   invocation statuses and each run's recorded query (`ctadl-query-diff/src/driver.rs:104-116`).
 - A path result is a `C0001.tainted-path` result of kind `fail`. It does not say which source
-  and sink it connects. It carries `taintLabels`, `sinkLabels`, `sourceFunctions`,
+  and sink it connects, so `ctadl query` must write them (decided; R1-R4). It carries `taintLabels`, `sinkLabels`, `sourceFunctions`,
   `sinkFunctions`, `taintVertices` and a code flow
   (`ctadl-ascent/src/query_engine/formatter.rs:2489-2580`). The first and last step of the code
   flow are not always the source and the sink: the sink step is left out when the step before
@@ -192,27 +192,20 @@ correct outputs of one query compare identical by default under every form.
 
 ## Concerns
 
-- C1. **The SARIF does not say which source and sink a path connects.** The intent reads as
-  a change to `diff-query` alone, but a path result's ends cannot be recovered from the file:
-  the code flow's first and last step are not always the ends, and some paths have no code
-  flow. Options: (a) `ctadl query` writes `source` and `sink` on each path result (R1-R4,
-  D1); exact, but changes the output format and what `--strict` compares. (b) Use the first
-  and last step, and the primary location when there is no code flow; no format change, but
-  wrong for the cases above. The spec assumes (a).
-- C2. **"According to the `query` semantics" against "the set of (source, sink) pairs".**
+- C1. **"According to the `query` semantics" against "the set of (source, sink) pairs".**
   Under `any -> any`, two correct runs may report paths between different pairs; under
   `each -> any`, to different sinks. Options: (a) cut the pair down by the query's form (R5),
   so two correct outputs of one query always compare identical; a real regression that moves
   the one `any -> any` path is not seen. (b) Always compare full pairs; simpler, and sees
   every change, but two correct `any -> any` outputs can be `DIFFERENT`. The spec assumes
   (a).
-- C3. **Files written before this change have no ends.** Options: (a) refuse them in pairs
+- C2. **Files written before this change have no ends.** Options: (a) refuse them in pairs
   mode with exit 2, pointing at `--strict` (R10); this breaks the rule that a flag never
   changes whether a file is accepted (`docs/debugging.md:329`). (b) Fall back to the thread
   flows' endpoints for such results; accepts every file, but compares something weaker
   without saying so. (c) Treat a missing end as "unknown", which equals itself; two old
   files with any paths then compare identical. The spec assumes (a).
-- C4. **What else the default compares.** The intent says the default ignores labels. The
+- C3. **What else the default compares.** The intent says the default ignores labels. The
   spec keeps `C0003`/`C0004` results compared whole (R8), so a renamed kind still makes two
   files `DIFFERENT` through their `taintLabels`, and a path that loses its code flow does so
   through the `CTADL0103` notification's count. Options: (a) keep R8; the default still says

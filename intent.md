@@ -9,6 +9,11 @@ results connect, where the sources and sinks are those of the model. It ignores 
 interior steps, and how many paths connect a pair. This combines `--endpoints-only` and
 `--label-pairs-only`, without the labels.
 
+A path result in the SARIF does not say which source and sink it connects, and its code
+flow's first and last step are not always them. So `ctadl query` writes each path result's
+source and sink as properties, with the same vertex, owner and locations as that source's
+and sink's own results, and `diff-query` compares those.
+
 A new `--strict` flag compares each result as a whole, as the default does today.
 
 Why: what a query finds is which sources reach which sinks. Two runs that find the same
