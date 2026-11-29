@@ -193,7 +193,7 @@ fn test_callsites_matches_callee_and_caller() {
         "endpoint containing/caller function"
     );
     assert!(row.callsite_scoped, "endpoint should be callsite-scoped");
-    assert_eq!(row.label.as_str(), "TestSink");
+    assert_eq!(row.label.as_ref().map(|l| l.as_str()), Some("TestSink"));
 }
 
 /// Propagation is a function-level fact and is not supported for `find: callsites`.

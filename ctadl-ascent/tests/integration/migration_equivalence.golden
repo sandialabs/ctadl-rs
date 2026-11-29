@@ -1701,13 +1701,6 @@ refused:
     encoding models
     UnexpectedField: unexpected field 'wildcard' in model generator at index 0: 'wildcard' is only valid on sink ports
 
-== model_source_without_kind::java
-generator: {"find":"methods","where":[{"constraint":"signature_match","name":"get"}],"model":{"sources":[{"port":"Return"}]}}
-fixtures: java
-refused:
-    encoding models
-    MissingField: missing required field 'kind' in model generator at index 0
-
 == model_unknown_key::java
 generator: {"find":"methods","where":[{"constraint":"signature_match","name":"get"}],"model":{"propagations":[{"input":"Argument(0)","output":"Return"}]}}
 fixtures: java

@@ -432,7 +432,10 @@ fn several_heads_fire_from_one_body() {
              fun(F, name = "emit");"#,
     );
     assert_eq!(matches.endpoints.len(), 1);
-    assert_eq!(matches.endpoints[0].label.to_string(), "UserInput");
+    assert_eq!(
+        matches.endpoints[0].label.map(|l| l.to_string()).as_deref(),
+        Some("UserInput")
+    );
     assert_eq!(matches.propagations.len(), 1);
     assert_eq!(matches.propagations[0].dst.tag, FormalIndexTypeTag::Return);
     assert_eq!(matches.propagations[0].src.index, Some(0));

@@ -648,6 +648,25 @@ model means: the default `"taint"` goes.
     cargo clippy --workspace -- -Dwarnings && cargo fmt --all -- --check
     ! grep -rn 'default_label' ctadl-ascent frontends xtask
 
+**As built.**
+- In `what_the_json_format_rejects_does_not_migrate`, the missing-`kind` row is replaced by a
+  non-string `kind` row (`"kind":3`).
+- `migrate.rs` gained `endpoint_head`, which writes a head with no attributes without a
+  trailing comma.
+- `query_contract.rs`:
+  - A `LabelsModel` enum (`Kinds`, `NoKind`) carries the model's path, project and table.
+    Both tests run both models, `each_each_is_the_reach_table` included. The no-kind model is
+    Portcullis text written once to a temporary directory.
+  - The `CTADL0013` check is in `labels_answer`, which has the form and the table. It compares
+    the warned sides with `Table::sides_selecting_nothing`.
+- `test_cli_query_c_sources_and_sinks`'s second model is Portcullis text matching
+  `fun(F, name = "source")` with two heads, one with `kind = "xfer"` and one without.
+- `diff_query_label_pairs_exit_codes`'s "run with no flow" reuses the no-kind index under
+  `source(kind = "x") -> sink`, which selects nothing. Both cases run with `--json`, and the
+  differing case checks the row `{"taintLabel":null,"sinkLabel":null}`.
+- No fixture relied on the default: all 116 `.ctadl` files and 7 JSON models give `kind` on
+  every head. All 24 SARIF files are `IDENTICAL` to Phase 5's in both modes.
+
 ## Phase 8: docs (R18)
 
 Depends on: 2, 7.

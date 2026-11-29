@@ -1335,7 +1335,7 @@ mod ladder {
             selector_ty: crate::models::FormalIndexTypeTag::Index,
             index: Some(0),
             path: fx::Path::empty(),
-            label: Str::from("test"),
+            label: Some(Str::from("test")),
             direction: crate::facts::TaintDirection::Backward,
             wildcard: true,
             saturating: false,

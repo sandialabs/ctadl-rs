@@ -812,11 +812,11 @@ impl Builder {
                 };
                 let mut saturating = false;
                 let mut wildcard = true;
-                let mut label = default_label().to_string();
+                let mut label = None;
                 for (name, lit, aspan) in attrs {
                     match (relation, name.as_str()) {
                         (_, "kind") => match lit {
-                            Literal::Str(s) => label = s,
+                            Literal::Str(s) => label = Some(s),
                             other => {
                                 self.error(aspan, format!("'kind' must be a string; found {other}"))
                             }
@@ -1293,15 +1293,6 @@ enum HeadArg {
     Port(PortExpr),
     Lit(Literal, Span),
     Var(String, Span),
-}
-
-/// The taint label a `source`/`sink` head takes when it does not say.
-///
-/// One label for both directions, so the smallest useful pair of rules —
-/// `source(F::return) :- …;` and `sink(G::arg(0)) :- …;` — reports a flow without the author
-/// having to invent a vocabulary first. Give `kind = "…"` as soon as there is more than one.
-pub const fn default_label() -> &'static str {
-    "taint"
 }
 
 /// String-literal escapes: `\"`, `\\`, `\n`, `\t`, `\r`, and `\<anything>` for the literal char.

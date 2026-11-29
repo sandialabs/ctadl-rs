@@ -394,7 +394,12 @@ fn accumulated_endpoint_paths(
     }
     acc.endpoints
         .iter()
-        .map(|ep| (ep.label.to_string(), ep.path))
+        .map(|ep| {
+            (
+                ep.label.expect("every head here gives a kind").to_string(),
+                ep.path,
+            )
+        })
         .collect()
 }
 

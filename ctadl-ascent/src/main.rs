@@ -977,17 +977,15 @@ const MODEL_TEMPLATE: &str = r#"// A Portcullis model file. The language referen
 // Pass this file to `ctadl query --models` for its sources and sinks, and to
 // `ctadl index --models` for its propagations.
 
-// A source: the return value of every method named `readData` is untrusted. `kind` is a label
-// you choose. A source's kind names what an adversary controls, a sink's kind the effect of
-// reaching the sink. A query can select sources and sinks by kind.
-source(F::return, kind = "input_data") :-
+// A source: the return value of every method named `readData` is untrusted.
+source(F::return) :-
   fun(F, name = N), regex_match(N, "readData");
 
 // A sink: the first argument of `executeQuery`. `name` is the simple name, so this selects every
 // `executeQuery` in the program. To pin down one method, test its full name instead:
 //   fun(F), F = "Lcom/example/Db;->executeQuery(Ljava/lang/String;)V"
 // On an instance method arg(0) is the receiver, so the first argument is arg(1).
-sink(F::arg(1), kind = "sql_injection") :-
+sink(F::arg(1)) :-
   fun(F, name = "executeQuery");
 
 // A propagation: `canonicalize_url` returns what its first argument carries. This is a summary
@@ -1502,6 +1500,8 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(file.program.rules.len(), 3);
         assert!(file.program.queries.is_empty());
+        // The simplest model needs only sources and sinks.
+        assert!(!MODEL_TEMPLATE.contains("kind"), "{MODEL_TEMPLATE}");
 
         // Each commented query parses, uncommented.
         let queries: Vec<&str> = MODEL_TEMPLATE

@@ -473,6 +473,27 @@ mod tests {
                 "{text}"
             );
         }
+
+        // A source with no kind is selected by a bare side and by no side with a constraint,
+        // `!=` included.
+        let mut unlabelled = source(0, local("s4"), false);
+        unlabelled.labels.clear();
+        facts.endpoints.push((unlabelled,));
+        merge_endpoints(&mut facts.endpoints);
+        let selects_s4 = |text: &str| {
+            resolve(&facts.endpoints, &spec(text))
+                .sources
+                .iter()
+                .any(|s| s.node.1 == local("s4"))
+        };
+        assert!(selects_s4("query(source -> sink);"));
+        for text in [
+            r#"query(source(kind = "A") -> sink);"#,
+            r#"query(source(kind != "A") -> sink);"#,
+            r#"query(source(kind in {"A"}) -> sink);"#,
+        ] {
+            assert!(!selects_s4(text), "{text}");
+        }
     }
 
     /// The facts of `saturating_source_reaches_offset_read`, with a plain and a saturating

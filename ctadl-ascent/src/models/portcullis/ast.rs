@@ -110,7 +110,8 @@ impl Query {
 pub struct Side {
     /// `each`: one path per selected source (or sink). Otherwise `any`: one path in all.
     pub each: bool,
-    /// Every constraint must hold of a kind for the side to select it. None selects every kind.
+    /// Every constraint must hold of a kind for the side to select it. None selects every
+    /// endpoint, with kinds or without.
     pub kinds: Vec<KindConstraint>,
     pub span: Span,
 }
@@ -193,15 +194,16 @@ pub enum HeadKind {
         port: PortExpr,
         /// Any path extending the source port's path is tainted too. Default false.
         saturating: bool,
-        /// The taint label. `kind` in the JSON schema; defaults to `"UserInput"` when the rule
-        /// does not say, so a one-line model still works.
-        label: String,
+        /// The `kind`, if the head gives one. A head without one adds no kind to the endpoints
+        /// it matches.
+        label: Option<String>,
     },
     Sink {
         port: PortExpr,
         /// Match any extension of the port's path. Default true.
         wildcard: bool,
-        label: String,
+        /// As for a source.
+        label: Option<String>,
     },
     Propagation {
         flow: Flow,

@@ -7,8 +7,10 @@
 //! selected source to a selected sink that the table connects, each unit of the form is reported
 //! once, and exactly the units the table gives are reported.
 //!
-//! `labels.c` goes through `ctadl query` and is read from its SARIF. Its table is written by hand:
-//! two of its sources share the kind `Net`, so a kind would not name a source. The Flowy fixtures,
+//! `labels.c` goes through `ctadl query` and is read from its SARIF, under two models: its own,
+//! with kinds, and one with no `kind` at all, under which a bare side reports the same flows and a
+//! side with constraints selects nothing. Its tables are written by hand: two of its sources share
+//! the kind `Net`, so a kind would not name a source. The Flowy fixtures,
 //! in each of which every source has one kind of its own, name each source by its kind, take their
 //! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
@@ -47,15 +49,15 @@ enum Kinds {
 }
 
 impl Kinds {
-    /// Whether a source or sink with `kinds` is selected: some endpoint on it has a kind that
-    /// satisfies the constraint.
+    /// Whether a source or sink with `kinds` is selected: always by a bare side, and otherwise
+    /// when one of its kinds satisfies the constraint, so never when it has none.
     fn selects(self, kinds: &BTreeSet<String>) -> bool {
-        kinds.iter().any(|k| match self {
+        match self {
             Kinds::All => true,
-            Kinds::Eq(want) => k == want,
-            Kinds::Ne(not) => k != not,
-            Kinds::In(set) => set.contains(&k.as_str()),
-        })
+            Kinds::Eq(want) => kinds.iter().any(|k| k == want),
+            Kinds::Ne(not) => kinds.iter().any(|k| k != not),
+            Kinds::In(set) => kinds.iter().any(|k| set.contains(&k.as_str())),
+        }
     }
 
     fn side(self, each: bool, relation: &str) -> String {
@@ -132,17 +134,31 @@ struct Table {
     reach: BTreeSet<(String, String)>,
 }
 
+/// The names of the units of `units` that `kinds` selects.
+fn selected(units: &BTreeMap<String, BTreeSet<String>>, kinds: Kinds) -> BTreeSet<String> {
+    units
+        .iter()
+        .filter(|(_, ks)| kinds.selects(ks))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 impl Table {
+    /// The sides of `form`, `source` and `sink`, that select none of the table's units.
+    fn sides_selecting_nothing(&self, form: &Form) -> BTreeSet<String> {
+        [
+            ("source", &self.sources, form.source),
+            ("sink", &self.sinks, form.sink),
+        ]
+        .into_iter()
+        .filter(|(_, units, kinds)| selected(units, *kinds).is_empty())
+        .map(|(side, _, _)| side.to_string())
+        .collect()
+    }
+
     /// What is wrong with `answer`, the `(source, sink)` of each path a run of `form` reported,
     /// or `None` when it is what the form promises.
     fn problem(&self, form: &Form, answer: &[(String, String)]) -> Option<String> {
-        let selected = |units: &BTreeMap<String, BTreeSet<String>>, kinds: Kinds| {
-            units
-                .iter()
-                .filter(|(_, ks)| kinds.selects(ks))
-                .map(|(name, _)| name.clone())
-                .collect::<BTreeSet<_>>()
-        };
         let s = selected(&self.sources, form.source);
         let t = selected(&self.sinks, form.sink);
         let unit = |(source, sink): &(String, String)| {
@@ -206,50 +222,107 @@ fn c_fixture(name: &str) -> PathBuf {
         .collect()
 }
 
-/// `labels.c` indexed with `labels.json`.
-fn labels_project() -> &'static AnalysisProject {
-    static PROJECT: OnceLock<AnalysisProject> = OnceLock::new();
-    PROJECT.get_or_init(|| {
-        store_dir();
-        let name = "query_contract_labels";
-        let import =
-            ArtifactImport::try_create(name, ArtifactLanguage::C, &c_fixture("labels.c")).unwrap();
-        cli::import(&import, cli::ImportOptions::default()).unwrap();
-        let project =
-            AnalysisProject::try_create("query_contract_labels_proj", &[name], SubImports::All)
-                .unwrap();
-        let models = [c_fixture("labels.json")];
-        cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        project
-    })
+/// A model of `labels.c`.
+#[derive(Clone, Copy, Debug)]
+enum LabelsModel {
+    /// `labels.json`, which gives every source and sink a kind.
+    Kinds,
+    /// The same sources and sinks with no `kind`, but for `src_msg`, which has only its
+    /// saturating source.
+    NoKind,
 }
 
-/// The known table of `labels.c` with `labels.json`. Each sink is `sink_exec`'s argument at one
-/// call, named by the function that makes it, and each source is named by its function and kinds.
-/// `src_net_file` returns one value with two sources on it, `Net` and `File`, so it is one source
-/// with two kinds. `src_msg`'s plain and saturating sources are two (see `labels.c`).
-fn labels_table() -> Table {
-    let kinds = |ks: &[&str]| ks.iter().map(|k| k.to_string()).collect::<BTreeSet<_>>();
-    let mut table = Table::default();
-    for (name, ks) in [
-        ("src_net", &["Net"][..]),
-        ("src_net_file", &["File", "Net"]),
-        ("src_msg Plain", &["Plain"]),
-        ("src_msg Sat", &["Sat"]),
-    ] {
-        table.sources.insert(name.to_string(), kinds(ks));
+/// [`LabelsModel::NoKind`].
+const LABELS_NO_KIND: &str = r#"source(F::return) :- fun(F, name = "src_net");
+source(F::return) :- fun(F, name = "src_net_file");
+source(F::return.deref, saturating = true) :- fun(F, name = "src_msg");
+sink(F::arg(0)) :- fun(F, name = "sink_exec");
+"#;
+
+impl LabelsModel {
+    const ALL: [LabelsModel; 2] = [LabelsModel::Kinds, LabelsModel::NoKind];
+
+    /// The model file. [`LabelsModel::NoKind`]'s is written once, and stays for the index and
+    /// every query to read.
+    fn path(self) -> PathBuf {
+        match self {
+            LabelsModel::Kinds => c_fixture("labels.json"),
+            LabelsModel::NoKind => {
+                static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+                let dir = DIR.get_or_init(|| {
+                    let dir = tempfile::tempdir().unwrap();
+                    std::fs::write(dir.path().join("labels.ctadl"), LABELS_NO_KIND).unwrap();
+                    dir
+                });
+                dir.path().join("labels.ctadl")
+            }
+        }
     }
-    for name in ["cross_label", "two_source_labels", "by_vertex"] {
-        table.sinks.insert(name.to_string(), kinds(&["Exec"]));
+
+    /// `labels.c` indexed with this model.
+    fn project(self) -> &'static AnalysisProject {
+        static KINDS: OnceLock<AnalysisProject> = OnceLock::new();
+        static NO_KIND: OnceLock<AnalysisProject> = OnceLock::new();
+        let (cell, name) = match self {
+            LabelsModel::Kinds => (&KINDS, "query_contract_labels"),
+            LabelsModel::NoKind => (&NO_KIND, "query_contract_labels_no_kind"),
+        };
+        cell.get_or_init(|| {
+            store_dir();
+            let import =
+                ArtifactImport::try_create(name, ArtifactLanguage::C, &c_fixture("labels.c"))
+                    .unwrap();
+            cli::import(&import, cli::ImportOptions::default()).unwrap();
+            let project =
+                AnalysisProject::try_create(&format!("{name}_proj"), &[name], SubImports::All)
+                    .unwrap();
+            let models = [self.path()];
+            cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
+            project
+        })
     }
-    for (source, sink) in [
-        ("src_net", "cross_label"),
-        ("src_net_file", "two_source_labels"),
-        ("src_msg Sat", "by_vertex"),
-    ] {
-        table.reach.insert((source.to_string(), sink.to_string()));
+
+    /// The known table of `labels.c` with this model. Each sink is `sink_exec`'s argument at
+    /// one call, named by the function that makes it, and each source is named by its function
+    /// and, for `src_msg`'s under `labels.json`, its kind. `src_net_file` returns one value with
+    /// two sources on it, `Net` and `File`, so it is one source with two kinds. `src_msg`'s plain
+    /// and saturating sources are two (see `labels.c`). With no kind, every source and sink has
+    /// none, and the flows are the same.
+    fn table(self) -> Table {
+        let kinds = |ks: &[&str]| ks.iter().map(|k| k.to_string()).collect::<BTreeSet<_>>();
+        let (sources, sink_kinds, msg): (&[(&str, &[&str])], &[&str], &str) = match self {
+            LabelsModel::Kinds => (
+                &[
+                    ("src_net", &["Net"]),
+                    ("src_net_file", &["File", "Net"]),
+                    ("src_msg Plain", &["Plain"]),
+                    ("src_msg Sat", &["Sat"]),
+                ],
+                &["Exec"],
+                "src_msg Sat",
+            ),
+            LabelsModel::NoKind => (
+                &[("src_net", &[]), ("src_net_file", &[]), ("src_msg", &[])],
+                &[],
+                "src_msg",
+            ),
+        };
+        let mut table = Table::default();
+        for (name, ks) in sources {
+            table.sources.insert(name.to_string(), kinds(ks));
+        }
+        for name in ["cross_label", "two_source_labels", "by_vertex"] {
+            table.sinks.insert(name.to_string(), kinds(sink_kinds));
+        }
+        for (source, sink) in [
+            ("src_net", "cross_label"),
+            ("src_net_file", "two_source_labels"),
+            (msg, "by_vertex"),
+        ] {
+            table.reach.insert((source.to_string(), sink.to_string()));
+        }
+        table
     }
-    table
 }
 
 fn strings(result: &Value, key: &str) -> Vec<String> {
@@ -261,16 +334,16 @@ fn strings(result: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The SARIF of `labels.c` under `query`, the argument of a `query` statement written in a model
-/// file of its own, or with no such file when `query` is `None`. It is the text `ctadl query`
-/// wrote, but for the invocation's times, which are left out, and the run's own directory, which
-/// reads `<out>`, so that two runs of one query give the same text.
-fn labels_sarif(query: Option<&str>) -> String {
+/// The SARIF of `labels.c` with `model` under `query`, the argument of a `query` statement
+/// written in a model file of its own, or with no such file when `query` is `None`. It is the
+/// text `ctadl query` wrote, but for the invocation's times, which are left out, and the run's
+/// own directory, which reads `<out>`, so that two runs of one query give the same text.
+fn labels_sarif(model: LabelsModel, query: Option<&str>) -> String {
     let out = tempfile::tempdir().unwrap();
     let sarif = out.path().join("out.sarif");
-    let mut models = vec![c_fixture("labels.json")];
+    let mut models = vec![model.path()];
     models.extend(query.map(|query| common::query_file(out.path(), query)));
-    common::query(labels_project(), &models, &sarif, None).unwrap();
+    common::query(model.project(), &models, &sarif, None).unwrap();
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&sarif).unwrap()).unwrap();
     for invocation in doc["runs"][0]["invocations"]
         .as_array_mut()
@@ -286,15 +359,35 @@ fn labels_sarif(query: Option<&str>) -> String {
         .replace(out.path().to_str().unwrap(), "<out>")
 }
 
-/// The `(source, sink)` of each path result of `labels.c` under `form`, named as
-/// [`labels_table`] names them.
-fn labels_answer(form: &Form) -> Vec<(String, String)> {
-    labels_paths(&serde_json::from_str(&labels_sarif(Some(&form.text()))).unwrap())
+/// The `(source, sink)` of each path result of `labels.c` with `model` under `form`, named as
+/// [`LabelsModel::table`] names them. Checks that the run warns of exactly the sides that the
+/// table says select nothing.
+fn labels_answer(model: LabelsModel, form: &Form) -> Vec<(String, String)> {
+    let doc: Value = serde_json::from_str(&labels_sarif(model, Some(&form.text()))).unwrap();
+    let warned: BTreeSet<String> =
+        doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| {
+                n["descriptor"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("CTADL0013"))
+            })
+            .map(|n| n["properties"]["side"].as_str().unwrap().to_string())
+            .collect();
+    assert_eq!(
+        warned,
+        model.table().sides_selecting_nothing(form),
+        "labels.c with {model:?}, query({}): the sides warned of selecting nothing",
+        form.text()
+    );
+    labels_paths(&doc)
 }
 
 /// The `(source, sink)` of each path result of `doc`, a SARIF of `labels.c`, named as
-/// [`labels_table`] names them. A source is told by its function and its labels; a sink by the
-/// line of the call its sink step is at.
+/// [`LabelsModel::table`] names them. A source is told by its function and its labels; a sink by
+/// the line of the call its sink step is at.
 fn labels_paths(doc: &Value) -> Vec<(String, String)> {
     let mut answer = Vec::new();
     for result in doc["runs"][0]["results"].as_array().unwrap() {
@@ -304,6 +397,7 @@ fn labels_paths(doc: &Value) -> Vec<(String, String)> {
         let functions = strings(result, "sourceFunctions");
         let labels = strings(result, "taintLabels");
         let source = match (functions.as_slice(), labels.as_slice()) {
+            ([f], []) => f.clone(),
             ([f], _) if f != "src_msg" => f.clone(),
             ([f], [label]) => format!("{f} {label}"),
             _ => panic!("a result from an unknown source: {result}"),
@@ -593,7 +687,14 @@ fn sink_vertices(
 #[test]
 fn each_each_is_the_reach_table() {
     let each_each = Form::each_each();
-    check_forms("labels.c", &labels_table(), &[each_each], labels_answer);
+    for model in LabelsModel::ALL {
+        check_forms(
+            &format!("labels.c with {model:?}"),
+            &model.table(),
+            &[each_each],
+            |form| labels_answer(model, form),
+        );
+    }
     for (name, _, _) in flowy_fixtures() {
         let flowy = flowy(name);
         let table = flowy.table();
@@ -638,15 +739,23 @@ fn each_each_is_the_reach_table() {
 
 /// Each of the four forms, bare and selecting by `kind =`, `!=` and `in` on either side, reports
 /// paths from its sources to its sinks only, with a flow, each unit of the form once, and exactly
-/// the units the table gives.
+/// the units the table gives. With no kind on any endpoint, the bare forms report the same flows
+/// and every form that selects by kind reports none.
 #[test]
 fn every_form_follows_from_the_table() {
-    check_forms("labels.c", &labels_table(), &labels_forms(), labels_answer);
+    for model in LabelsModel::ALL {
+        check_forms(
+            &format!("labels.c with {model:?}"),
+            &model.table(),
+            &labels_forms(),
+            |form| labels_answer(model, form),
+        );
+    }
 
     // With no query written, the run answers `source -> sink`: the same SARIF as that query
     // written in a file of its own, which records it as the query it answered.
-    let default = labels_sarif(None);
-    let written = labels_sarif(Some("source -> sink"));
+    let default = labels_sarif(LabelsModel::Kinds, None);
+    let written = labels_sarif(LabelsModel::Kinds, Some("source -> sink"));
     assert!(
         default == written,
         "labels.c: the SARIF with no query is not that of query(source -> sink);\n\
@@ -664,7 +773,9 @@ fn every_form_follows_from_the_table() {
         sink: Kinds::All,
     };
     assert_eq!(
-        labels_table().problem(&any_any, &labels_paths(&doc)),
+        LabelsModel::Kinds
+            .table()
+            .problem(&any_any, &labels_paths(&doc)),
         None,
         "labels.c, with no query"
     );

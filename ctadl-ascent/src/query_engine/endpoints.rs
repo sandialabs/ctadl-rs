@@ -228,7 +228,7 @@ pub fn build_query_endpoints(
         // into concrete paths.
         let expand_wildcard = wildcard && direction == facts::TaintDirection::Backward;
 
-        let lbl = Label(label_str);
+        let labels: Vec<Label> = label_str.map(Label).into_iter().collect();
 
         for var in vars {
             // Register the model function's formal so taint can cross the call boundary
@@ -242,7 +242,7 @@ pub fn build_query_endpoints(
             let base = crate::query_engine::QueryEndpoint {
                 infunc,
                 vertex: FlowVertex::new(var, path),
-                labels: vec![lbl.clone()],
+                labels: labels.clone(),
                 direction,
                 call_site: None,
                 saturating,

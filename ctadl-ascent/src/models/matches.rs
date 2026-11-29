@@ -171,8 +171,8 @@ pub struct EndpointMatch {
     pub index: Option<i16>,
     /// The port's path.
     pub path: facts::Path,
-    /// Taint label.
-    pub label: facts::Str,
+    /// The `kind` the matching head gave, if any.
+    pub label: Option<facts::Str>,
     /// Forward (source) or backward (sink).
     pub direction: TaintDirection,
     /// Sink-only: match any extension of the port's path (see

@@ -72,6 +72,13 @@ fn parses_example_rules() {
     );
     assert_eq!(program.rules.len(), 4);
     assert_eq!(program.rules[0].heads.len(), 2);
+    assert!(
+        matches!(
+            program.rules[0].heads[0].kind,
+            HeadKind::Source { label: None, .. }
+        ),
+        "a head without 'kind' has none"
+    );
     assert!(program.rules[3].body.is_empty(), "a bare head is a fact");
     assert_eq!(program.rules[3].index, 3, "a query takes no rule position");
 
@@ -109,6 +116,14 @@ fn parses_example_rules() {
     );
     assert!(
         named.source.selects(&kinds(&["UserInput"])) && !named.source.selects(&kinds(&["Other"]))
+    );
+    assert!(
+        !named.source.selects(&[]),
+        "a constraint never selects an endpoint without a kind"
+    );
+    assert!(
+        program.queries[0].source.selects(&[]),
+        "a bare side selects every endpoint"
     );
     assert!(
         named.sink.selects(&kinds(&["SqlInjection"]))
@@ -793,6 +808,33 @@ fn migrates_a_variable_port_to_a_local_port() {
     );
 }
 
+/// A source or sink with no `kind` migrates to a head with no `kind`: no default is written.
+#[test]
+fn migrates_a_source_or_sink_without_a_kind() {
+    let text = migrate_and_load(
+        r#"{"find":"methods","where":[{"constraint":"signature_match","name":"get"}],
+            "model":{"sources":[{"port":"Return"}]}}"#,
+    );
+    assert!(
+        text.contains("source(F::return) :-\n  fun(F, name = \"get\");"),
+        "{text}"
+    );
+    assert!(!text.contains("kind"), "{text}");
+
+    let text = migrate_and_load(
+        r#"{"find":"methods","where":[{"constraint":"signature_match","name":"get"}],
+            "model":{"sources":[{"port":"Return","saturating":true}],
+                     "sinks":[{"port":"Argument(0)"},{"port":"Argument(1)","wildcard":false}]}}"#,
+    );
+    assert!(
+        text.contains("source(F::return, saturating = true)"),
+        "{text}"
+    );
+    assert!(text.contains("sink(F::arg(0))"), "{text}");
+    assert!(text.contains("sink(F::arg(1), wildcard = false)"), "{text}");
+    assert!(!text.contains("kind"), "{text}");
+}
+
 #[test]
 fn migrates_a_signature_match_with_a_parent() {
     let text = migrate_and_load(
@@ -1242,9 +1284,10 @@ fn what_the_json_format_rejects_does_not_migrate() {
             r#"{"find":"methods","model":{"sinks":[{"kind":"k"}]}}"#,
             &["missing required field 'port' in model generator at index 0"],
         ),
+        // `kind` may be left out, but a given one is a string.
         (
-            r#"{"find":"methods","model":{"sinks":[{"port":"Argument(0)"}]}}"#,
-            &["missing required field 'kind' in model generator at index 0"],
+            r#"{"find":"methods","model":{"sinks":[{"kind":3,"port":"Argument(0)"}]}}"#,
+            &["field 'kind' must be a string in model generator at index 0"],
         ),
         (
             r#"{"find":"methods","model":{"sources":[{"kind":"k","port":"Return","wildcard":false}]}}"#,

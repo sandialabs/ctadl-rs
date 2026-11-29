@@ -115,106 +115,127 @@ fn test_cli_query_c_sources_and_sinks() {
                 .unwrap();
         cli::import(&import, cli::ImportOptions::default()).unwrap();
 
-        let project =
-            AnalysisProject::try_create("test_xfer_c_proj", &["test_xfer_c"], SubImports::All)
-                .unwrap();
-        let models = vec![c_fixture("xfer.json")];
-        cli::index(
-            &project,
-            &[],
-            &models,
-            false,
-            cli::IndexOptions {
-                strategy: CallResolutionStrategy::default(),
-                ..Default::default()
-            },
+        // `xfer.json`, and a model whose source port has two heads, one with `kind = "xfer"` and
+        // one without: the port is one source either way, with the one kind given.
+        let model_dir = tempdir().unwrap();
+        let two_heads = model_dir.path().join("xfer.ctadl");
+        std::fs::write(
+            &two_heads,
+            r#"source(F::return, kind = "xfer"), source(F::return) :- fun(F, name = "source");
+sink(F::arg(0), kind = "xfer") :- fun(F, name = "sink");
+"#,
         )
         .unwrap();
+        for (proj, model) in [
+            ("test_xfer_c_proj", c_fixture("xfer.json")),
+            ("test_xfer_c_two_heads_proj", two_heads),
+        ] {
+            let project =
+                AnalysisProject::try_create(proj, &["test_xfer_c"], SubImports::All).unwrap();
+            let models = vec![model];
+            cli::index(
+                &project,
+                &[],
+                &models,
+                false,
+                cli::IndexOptions {
+                    strategy: CallResolutionStrategy::default(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
-        let out_dir = tempdir().unwrap();
-        let sarif = out_dir.path().join("out.sarif");
-        crate::common::query(&project, &models, &sarif, None).unwrap();
+            let out_dir = tempdir().unwrap();
+            let sarif = out_dir.path().join("out.sarif");
+            crate::common::query(&project, &models, &sarif, None).unwrap();
 
-        let text = std::fs::read_to_string(&sarif).unwrap();
-        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let results = doc["runs"][0]["results"].as_array().unwrap();
+            let text = std::fs::read_to_string(&sarif).unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let results = doc["runs"][0]["results"].as_array().unwrap();
 
-        // The SARIF also holds informational `taint-source`/`taint-sink` results
-        // describing which endpoints matched, and `tainted-path` itself reports a non-`fail`
-        // result when the query ran but found nothing. Those are context, not findings, so
-        // the flow assertions look only at the `fail` `tainted-path` results.
-        let paths: Vec<_> = results
-            .iter()
-            .filter(|r| {
-                r["ruleId"]
-                    .as_str()
-                    .is_some_and(|id| id.contains("tainted-path"))
-                    && r["kind"].as_str() == Some("fail")
-            })
-            .collect();
+            // The SARIF also holds informational `taint-source`/`taint-sink` results
+            // describing which endpoints matched, and `tainted-path` itself reports a non-`fail`
+            // result when the query ran but found nothing. Those are context, not findings, so
+            // the flow assertions look only at the `fail` `tainted-path` results.
+            let paths: Vec<_> = results
+                .iter()
+                .filter(|r| {
+                    r["ruleId"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("tainted-path"))
+                        && r["kind"].as_str() == Some("fail")
+                })
+                .collect();
 
-        // No model file states a query, so the run answers the default, `source -> sink`, which
-        // reports one path when a source reaches a sink. The source (`s = source()`) flows
-        // through `transfer` to the sink (`sink(x[2])`), so there is exactly one tainted-path
-        // result.
-        let query = &doc["runs"][0]["properties"]["query"];
-        assert_eq!(query["text"], "query(source -> sink);", "{text}");
-        assert_eq!(query["results"], 1, "{text}");
-        assert_eq!(
-            paths.len(),
-            1,
-            "expected exactly one source->sink flow, got: {text}"
-        );
-        let result = paths[0];
+            // No model file states a query, so the run answers the default, `source -> sink`, which
+            // reports one path when a source reaches a sink. The source (`s = source()`) flows
+            // through `transfer` to the sink (`sink(x[2])`), so there is exactly one tainted-path
+            // result.
+            let query = &doc["runs"][0]["properties"]["query"];
+            assert_eq!(query["text"], "query(source -> sink);", "{text}");
+            assert_eq!(query["results"], 1, "{text}");
+            assert_eq!(
+                paths.len(),
+                1,
+                "expected exactly one source->sink flow, got: {text}"
+            );
+            let result = paths[0];
 
-        // The reported location resolves back to a line in the C source, proving the
-        // importer attached source-info spans that survive to SARIF.
-        let region = &result["locations"][0]["physicalLocation"]["region"];
-        assert!(
-            region["startLine"].as_u64().is_some_and(|n| n > 0),
-            "result has no source line: {result}"
-        );
+            // The reported location resolves back to a line in the C source, proving the
+            // importer attached source-info spans that survive to SARIF.
+            let region = &result["locations"][0]["physicalLocation"]["region"];
+            assert!(
+                region["startLine"].as_u64().is_some_and(|n| n > 0),
+                "result has no source line: {result}"
+            );
 
-        // The code flow must visit the summarized interprocedural call itself, not
-        // just its source and sink endpoints. `transfer` is analyzed by summary (the
-        // flow links its actual-arg vertices by an intra edge rather than descending
-        // into it), so its call on line 12 -- between `s = source()` on 11 and
-        // `sink(x[2])` on 13 -- is on no Call/Return path edge and would be elided
-        // unless the formatter surfaces the interior call-arg vertex. Assert all
-        // three lines appear as code-flow steps.
-        let mut step_lines = std::collections::BTreeSet::new();
-        for flow in result["codeFlows"].as_array().into_iter().flatten() {
-            for thread in flow["threadFlows"].as_array().into_iter().flatten() {
-                for loc in thread["locations"].as_array().into_iter().flatten() {
-                    if let Some(line) =
-                        loc["location"]["physicalLocation"]["region"]["startLine"].as_u64()
-                    {
-                        step_lines.insert(line);
+            // The code flow must visit the summarized interprocedural call itself, not
+            // just its source and sink endpoints. `transfer` is analyzed by summary (the
+            // flow links its actual-arg vertices by an intra edge rather than descending
+            // into it), so its call on line 12 -- between `s = source()` on 11 and
+            // `sink(x[2])` on 13 -- is on no Call/Return path edge and would be elided
+            // unless the formatter surfaces the interior call-arg vertex. Assert all
+            // three lines appear as code-flow steps.
+            let mut step_lines = std::collections::BTreeSet::new();
+            for flow in result["codeFlows"].as_array().into_iter().flatten() {
+                for thread in flow["threadFlows"].as_array().into_iter().flatten() {
+                    for loc in thread["locations"].as_array().into_iter().flatten() {
+                        if let Some(line) =
+                            loc["location"]["physicalLocation"]["region"]["startLine"].as_u64()
+                        {
+                            step_lines.insert(line);
+                        }
                     }
                 }
             }
-        }
-        for line in [11, 12, 13] {
-            assert!(
-                step_lines.contains(&line),
-                "code flow is missing line {line} (steps at lines {step_lines:?}); \
+            for line in [11, 12, 13] {
+                assert!(
+                    step_lines.contains(&line),
+                    "code flow is missing line {line} (steps at lines {step_lines:?}); \
                  line 12 is the summarized `transfer(&x[1], s)` call: {text}"
-            );
-        }
+                );
+            }
 
-        // The source and sink results are located at their calls: `s = source()` on line 11
-        // and `sink(x[2])` on line 13.
-        for (rule, line) in [("C0003.taint-source", 11), ("C0004.taint-sink", 13)] {
-            let endpoint_lines: Vec<_> = results
+            // The source and sink results are located at their calls: `s = source()` on line 11
+            // and `sink(x[2])` on line 13.
+            for (rule, line) in [("C0003.taint-source", 11), ("C0004.taint-sink", 13)] {
+                let endpoint_lines: Vec<_> = results
+                    .iter()
+                    .filter(|r| r["ruleId"].as_str() == Some(rule))
+                    .map(|r| r["locations"][0]["physicalLocation"]["region"]["startLine"].as_u64())
+                    .collect();
+                assert_eq!(
+                    endpoint_lines,
+                    [Some(line)],
+                    "expected one {rule} result, at line {line}: {text}"
+                );
+            }
+            let source_kinds: Vec<&serde_json::Value> = results
                 .iter()
-                .filter(|r| r["ruleId"].as_str() == Some(rule))
-                .map(|r| r["locations"][0]["physicalLocation"]["region"]["startLine"].as_u64())
+                .filter(|r| r["ruleId"].as_str() == Some("C0003.taint-source"))
+                .map(|r| &r["properties"]["taintLabels"])
                 .collect();
-            assert_eq!(
-                endpoint_lines,
-                [Some(line)],
-                "expected one {rule} result, at line {line}: {text}"
-            );
+            assert_eq!(source_kinds, [&serde_json::json!(["xfer"])], "{text}");
         }
     });
 }
@@ -1678,7 +1699,8 @@ fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> 
 
 /// `--label-pairs-only` answers 0 when only a path differs, 1 when a label pair does, whatever
 /// `--limit` and `--json`, and 2 when given with `--endpoints-only`. A path result that lacks
-/// `sinkLabels` is no error: it pairs with no label, so it differs from the labelled file.
+/// `sinkLabels` is no error: it pairs with no label, so it differs from the labelled file. The
+/// output of a model with no `kind` is compared the same way.
 #[test]
 fn diff_query_label_pairs_exit_codes() {
     let (_tmp_swapped, swapped) = sarif_edited(|doc| {
@@ -1757,6 +1779,63 @@ fn diff_query_label_pairs_exit_codes() {
         assert_eq!(code, expected, "{a} {b}: {out}{err}");
         assert_eq!(out.lines().next(), Some(first), "{out}");
         assert!(err.is_empty(), "{err}");
+    }
+
+    // A run of a model with no `kind`: its one path pairs no label with no label, so it is the
+    // same as itself and differs from a run that reports no path.
+    let tmp = tempdir().unwrap();
+    let model = tmp.path().join("xfer.ctadl");
+    std::fs::write(
+        &model,
+        "source(F::return) :- fun(F, name = \"source\");\n\
+         sink(F::arg(0)) :- fun(F, name = \"sink\");\n",
+    )
+    .unwrap();
+    crate::common::store_dir();
+    let import = ArtifactImport::try_create(
+        "diff_query_no_kind",
+        ArtifactLanguage::C,
+        &c_fixture("xfer.c"),
+    )
+    .unwrap();
+    cli::import(&import, cli::ImportOptions::default()).unwrap();
+    let project = AnalysisProject::try_create(
+        "diff_query_no_kind_proj",
+        &["diff_query_no_kind"],
+        SubImports::All,
+    )
+    .unwrap();
+    let models = [model];
+    cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
+    let no_kind = tmp.path().join("no_kind.sarif");
+    crate::common::query(&project, &models, &no_kind, None).unwrap();
+    let no_flow = tmp.path().join("no_flow.sarif");
+    let selects_nothing = crate::common::query_file(tmp.path(), r#"source(kind = "x") -> sink"#);
+    crate::common::query(
+        &project,
+        &[models[0].clone(), selects_nothing],
+        &no_flow,
+        None,
+    )
+    .unwrap();
+    let no_kind = no_kind.to_str().unwrap();
+    let no_flow = no_flow.to_str().unwrap();
+    for (a, b, expected, first) in [
+        (no_kind, no_kind, 0, "IDENTICAL"),
+        (no_kind, no_flow, 1, "DIFFERENT"),
+    ] {
+        let (code, out, err) = run_diff_query([a, b, "--label-pairs-only", "--json"]);
+        assert_eq!(code, expected, "{a} {b}: {out}{err}");
+        assert!(err.is_empty(), "{err}");
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["result"], first, "{out}");
+        if expected == 1 {
+            assert_eq!(
+                doc["label_pairs"]["only_in_a"]["rows"][0]["row"],
+                r#"{"taintLabel":null,"sinkLabel":null}"#,
+                "the pair with no label on either side: {out}"
+            );
+        }
     }
 
     let (code, out, err) = run_diff_query([sarif, sarif, "--label-pairs-only", "--endpoints-only"]);
