@@ -621,7 +621,9 @@ with `sink(s);` added, `q.ctadl` holding `query(source -> each sink);`; the defa
 `--strict`), and the refusal message. `docs/debugging.md` says that by default a path result
 is not made canonical, so its out-of-range index, empty thread flow or non-increasing
 `executionOrder` is an error only under `--strict`. The module doc of `diff_query.rs` says
-which mode each paragraph is about.
+which mode each paragraph is about. `diff_query_parses` no longer checks that
+`--endpoints-only` is unknown, so the acceptance grep over `ctadl-ascent/src` is empty;
+`diff_query_default_exit_codes` (`cli.rs`) checks both removed flags.
 
 ## Files that change
 

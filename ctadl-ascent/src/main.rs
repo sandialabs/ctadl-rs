@@ -1636,11 +1636,6 @@ mod tests {
         };
         assert!(args.strict);
 
-        // `tests/integration/cli.rs` checks the label-pair flag is gone too.
-        let err = Cli::try_parse_from(["ctadl", "diff-query", "a", "b", "--endpoints-only"])
-            .expect_err("the flag is gone");
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-
         assert!(
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),
             "two files are required"
