@@ -1,16 +1,14 @@
 # Intent
 
-Make labels (kinds) optional in Portcullis, in the search, and in `diff-query`.
+Make `ctadl diff-query` compare, by default, whether two query outputs connect the same
+sources to the same sinks.
 
-Why: the simplest query should need nothing but sources and sinks, and other queries should
-have a simple interface. When every source and sink must have a label, a client has to choose
-one before running a first query, and has to understand labels to understand any query.
+By default, `diff-query` compares the set of (source, sink) pairs that each file's path
+results connect, where the sources and sinks are those of the model. It ignores labels,
+interior steps, and how many paths connect a pair. This combines `--endpoints-only` and
+`--label-pairs-only`, without the labels.
 
-Labels are incidental. What a query does is discover connections between sources and sinks, as
-the query asks. A label is an optional annotation on a source or a sink, which a query may
-select by and the output reports; nothing else is built on it.
+A new `--strict` flag compares each result as a whole, as the default does today.
 
-A source or a sink need not have a label, and nothing requires one: a model that gives no
-`kind`, a query over unlabelled sources and sinks, and a comparison of two outputs without
-labels all work. An endpoint whose model gives no `kind` has no label: there is no default
-label. A label that is given still selects and is still reported.
+Why: what a query finds is which sources reach which sinks. Two runs that find the same
+connections should compare equal by default, even if they report different paths or labels.
