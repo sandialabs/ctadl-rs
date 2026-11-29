@@ -95,13 +95,46 @@ impl std::error::Error for Error {
 pub struct Parsed {
     /// The raw runs, in file order.
     pub runs: Vec<RawRun<u32>>,
+    /// The form of each run's query, in file order.
+    pub forms: Vec<RunForm>,
     /// The execution notifications of every invocation of every run, each as its
-    /// [`notification_row`], sorted.
-    pub notifications: Vec<String>,
+    /// [`notification_row`] beside its descriptor's `id`, sorted.
+    pub notifications: Vec<(String, Option<String>)>,
     /// The status of every invocation of every run, each as its [`status_row`], sorted.
     pub statuses: Vec<String>,
     /// The query of every run that records one, each as its [`query_row`], sorted.
     pub queries: Vec<String>,
+}
+
+/// The form of a query: whether each side is `each`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Form {
+    pub each_source: bool,
+    pub each_sink: bool,
+}
+
+impl Form {
+    /// `any -> any`, the form of the default query.
+    pub const ANY: Form = Form {
+        each_source: false,
+        each_sink: false,
+    };
+    /// `each -> each`.
+    pub const EACH: Form = Form {
+        each_source: true,
+        each_sink: true,
+    };
+}
+
+/// What a run says of the form of the query it answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunForm {
+    /// The run records no query.
+    Unrecorded,
+    /// The run records a query without `eachSource` or without `eachSink`.
+    Missing,
+    /// The run records a query with both.
+    Recorded(Form),
 }
 
 /// The raw runs of the SARIF file at `path`, their strings interned into `atoms`, and its
@@ -122,21 +155,27 @@ fn parse_runs(bytes: &[u8], atoms: &mut Atoms) -> Result<Parsed, Error> {
         .map(|run| raw_run(run, atoms))
         .collect::<Result<_, Error>>()?;
     let invocations = || log.runs.iter().flat_map(|r| r.invocations.iter().flatten());
-    let mut notifications: Vec<String> = invocations()
+    let mut notifications: Vec<(String, Option<String>)> = invocations()
         .flat_map(|i| i.tool_execution_notifications.iter().flatten())
-        .map(notification_row)
+        .map(|n| {
+            let id = n.descriptor.as_ref().and_then(|d| d.id.clone());
+            (notification_row(n), id)
+        })
         .collect();
     notifications.sort_unstable();
     let mut statuses: Vec<String> = invocations().map(status_row).collect();
     statuses.sort_unstable();
-    let mut queries: Vec<String> = log
-        .runs
-        .iter()
-        .filter_map(|r| query_row(r).transpose())
-        .collect::<Result<_, Error>>()?;
+    let mut queries = Vec::new();
+    let mut forms = Vec::with_capacity(log.runs.len());
+    for run in &log.runs {
+        let (row, form) = query_row(run)?;
+        queries.extend(row);
+        forms.push(form);
+    }
     queries.sort_unstable();
     Ok(Parsed {
         runs,
+        forms,
         notifications,
         statuses,
         queries,
@@ -182,15 +221,16 @@ fn status_row(i: &sarif::Invocation) -> String {
 }
 
 /// The run's `query` property as compact JSON: its `text`, and its `name` when present. The
-/// number of `results` it records is left out, since the results themselves are compared.
-/// `None` when the run records no query.
-fn query_row(run: &sarif::Run) -> Result<Option<String>, Error> {
+/// number of `results` it records and its form are left out, since the results themselves are
+/// compared and the text names the form. `None` when the run records no query. Beside it, the
+/// form its `eachSource` and `eachSink` give.
+fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
     let Some(q) = run
         .properties
         .as_ref()
         .and_then(|b| b.additional_properties.get("query"))
     else {
-        return Ok(None);
+        return Ok((None, RunForm::Unrecorded));
     };
     let err = |key, expected| Error::Property {
         key,
@@ -211,7 +251,22 @@ fn query_row(run: &sarif::Run) -> Result<Option<String>, Error> {
         m.insert("name".into(), Value::String(name));
     }
     m.insert("text".into(), Value::String(text));
-    Ok(Some(sorted_keys(Value::Object(m)).to_string()))
+    let flag = |key, field| match q.get(field) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(err(key, "a boolean")),
+    };
+    let form = match (
+        flag("query.eachSource", "eachSource")?,
+        flag("query.eachSink", "eachSink")?,
+    ) {
+        (Some(each_source), Some(each_sink)) => RunForm::Recorded(Form {
+            each_source,
+            each_sink,
+        }),
+        _ => RunForm::Missing,
+    };
+    Ok((Some(sorted_keys(Value::Object(m)).to_string()), form))
 }
 
 fn raw_run(run: &sarif::Run, atoms: &mut Atoms) -> Result<RawRun<u32>, Error> {
@@ -693,7 +748,9 @@ mod tests {
                     "query": {
                         "text": "source(kind = \"L\") -> each sink",
                         "name": "q",
-                        "results": 1
+                        "results": 1,
+                        "eachSource": false,
+                        "eachSink": true
                     }
                 },
                 "logicalLocations": [
@@ -868,6 +925,11 @@ mod tests {
     const QUERY_ROW: &str = r#"{"name":"q","text":"source(kind = \"L\") -> each sink"}"#;
     /// `doc()`'s run query.
     const QUERY: &str = "/runs/0/properties/query";
+    /// The form of `doc()`'s run query.
+    const FORM: RunForm = RunForm::Recorded(Form {
+        each_source: false,
+        each_sink: true,
+    });
 
     #[test]
     fn call_arg_rewrite() {
@@ -893,7 +955,19 @@ mod tests {
         use sarif_canon::types::RawLogicalRef::{Index, Inline};
         let mut atoms = Atoms::new();
         let parsed = parse(&doc(), &mut atoms).unwrap();
-        assert_eq!(parsed.notifications, NOTIFICATION_ROWS);
+        let rows: Vec<&str> = parsed
+            .notifications
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect();
+        assert_eq!(rows, NOTIFICATION_ROWS);
+        let ids: Vec<Option<&str>> = parsed
+            .notifications
+            .iter()
+            .map(|(_, id)| id.as_deref())
+            .collect();
+        assert_eq!(ids, [Some("CTADL0102"), Some("CTADL0111")]);
+        assert_eq!(parsed.forms, [FORM]);
         assert_eq!(parsed.statuses, [STATUS_ROW]);
         assert_eq!(parsed.queries, [QUERY_ROW]);
         let runs = parsed.runs;
@@ -1189,6 +1263,8 @@ mod tests {
             (format!("{NOTE}/properties/calls"), json!(4)),
             (format!("{QUERY}/text"), json!("source -> sink")),
             (format!("{QUERY}/name"), json!("r")),
+            (format!("{QUERY}/eachSource"), json!(true)),
+            (format!("{QUERY}/eachSink"), json!(false)),
         ];
         let mut atoms = Atoms::new();
         let base = parse(&doc(), &mut atoms).unwrap();
@@ -1203,6 +1279,8 @@ mod tests {
             format!("{tf}/0/properties/callee"),
             format!("{tf}/1/properties/callee"),
             format!("{QUERY}/name"),
+            format!("{QUERY}/eachSource"),
+            format!("{QUERY}/eachSink"),
             QUERY.into(),
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
@@ -1534,6 +1612,18 @@ mod tests {
                 "query.name",
                 "a string",
             ),
+            (
+                format!("{QUERY}/eachSource"),
+                json!("true"),
+                "query.eachSource",
+                "a boolean",
+            ),
+            (
+                format!("{QUERY}/eachSink"),
+                json!(null),
+                "query.eachSink",
+                "a boolean",
+            ),
         ] {
             let what = format!("{ptr} {value}");
             match parse(&edit(&[(ptr, value)]), &mut atoms) {
@@ -1614,25 +1704,39 @@ mod tests {
         assert_eq!(parsed.runs[0], parsed.runs[1]);
         assert_eq!(parsed.runs[0], one.runs[0]);
         // Each run's rows, pooled and sorted.
-        let twice = |rows: &[String]| {
+        fn twice<T: Clone + Ord>(rows: &[T]) -> Vec<T> {
             let mut xs = [rows, rows].concat();
             xs.sort();
             xs
-        };
+        }
         assert_eq!(parsed.notifications, twice(&one.notifications));
         assert_eq!(parsed.statuses, twice(&one.statuses));
         assert_eq!(parsed.queries, twice(&one.queries));
         assert_eq!(parsed.notifications.len(), 4);
         assert_eq!(parsed.statuses.len(), 2);
         assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW]);
-        // A run that records no query adds no row; the other run's stays.
+        assert_eq!(parsed.forms, [FORM, FORM]);
+        // A run that records no query adds no row; the other run's stays. Each run has its
+        // form, in file order.
         let mut one_without = two_runs.clone();
-        one_without["runs"][1]["properties"]
+        one_without["runs"][0]["properties"]
             .as_object_mut()
             .unwrap()
             .remove("query");
         let parsed = parse(&one_without, &mut atoms).unwrap();
         assert_eq!(parsed.queries, [QUERY_ROW]);
+        assert_eq!(parsed.forms, [RunForm::Unrecorded, FORM]);
+        // A query without either flag has no form, and its row is as with them.
+        for flag in ["eachSource", "eachSink"] {
+            let mut lacking = two_runs.clone();
+            lacking["runs"][1]["properties"]["query"]
+                .as_object_mut()
+                .unwrap()
+                .remove(flag);
+            let parsed = parse(&lacking, &mut atoms).unwrap();
+            assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW], "{flag}");
+            assert_eq!(parsed.forms, [FORM, RunForm::Missing], "{flag}");
+        }
     }
 
     fn notification(v: Value) -> sarif::Notification {

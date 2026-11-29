@@ -26,7 +26,8 @@ fn step(order: i64, line: i64, index: usize, props: Option<&Value>) -> Value {
     s
 }
 
-/// A `C0001.tainted-path` result whose flow visits `lines`, all in `main`.
+/// A `C0001.tainted-path` result whose flow visits `lines`, all in `main`, from the source `a`
+/// to the sink `x`.
 fn flow(lines: &[i64]) -> Value {
     flow_with(lines, &[])
 }
@@ -54,9 +55,23 @@ fn flow_with(lines: &[i64], props: &[Option<Value>]) -> Value {
         "properties": {
             "taintLabels": ["L"],
             "sourceFunctions": ["src"],
-            "sinkFunctions": ["snk"]
+            "sinkFunctions": ["snk"],
+            "source": source_end("a"),
+            "sink": sink_end("x")
         }
     })
+}
+
+/// A path result's `source` named `name`: the vertex `local(<name>)` in `main`, not
+/// saturating, with no physical location.
+fn source_end(name: &str) -> Value {
+    json!({"taintVertex": format!("local({name})"), "owner": "main", "saturating": false})
+}
+
+/// A path result's `sink` named `name`: the vertex `local(<name>)` in `main`, with no physical
+/// location.
+fn sink_end(name: &str) -> Value {
+    json!({"taintVertex": format!("local({name})"), "owner": "main"})
 }
 
 /// A `C0003.taint-source` result in `main`, at `line`.
@@ -98,6 +113,29 @@ fn invoked(mut d: Value, invocations: Vec<Value>) -> Value {
 fn queried(mut d: Value, query: Value) -> Value {
     d["runs"][0]["properties"] = json!({ "query": query });
     d
+}
+
+/// A run's `query` property for the query whose source side is `each` when `each_source` and
+/// whose sink side is when `each_sink`.
+fn query_of(each_source: bool, each_sink: bool) -> Value {
+    let side = |each: bool, s: &str| {
+        if each {
+            format!("each {s}")
+        } else {
+            s.to_string()
+        }
+    };
+    json!({
+        "text": format!("{} -> {}", side(each_source, "source"), side(each_sink, "sink")),
+        "results": 1,
+        "eachSource": each_source,
+        "eachSink": each_sink
+    })
+}
+
+/// `d` as the answer of `each source -> each sink`.
+fn each_each(d: Value) -> Value {
+    queried(d, query_of(true, true))
 }
 
 /// Step properties: a `call-arg` vertex at instruction `insn`, and a callee.
@@ -308,7 +346,7 @@ fn small_diff_text() {
     let last_props = r#","properties":{"summarized":true}"#;
     let result = |mid: i64| {
         format!(
-            r#"{{"ruleId":"C0001.tainted-path","kind":"fail","level":"error","locations":[{{"physicalLocation":{{"artifactLocation":{{"uriBaseId":"SRC0","uri":"a.c"}},"region":{{"startLine":3}}}},"logicalLocations":["main"]}}],"codeFlows":[{{"threadFlows":[{{"locations":[{},{},{}]}}]}}],"properties":{{"taintLabels":["L"],"sourceFunctions":["src"],"sinkFunctions":["snk"]}}}}"#,
+            r#"{{"ruleId":"C0001.tainted-path","kind":"fail","level":"error","locations":[{{"physicalLocation":{{"artifactLocation":{{"uriBaseId":"SRC0","uri":"a.c"}},"region":{{"startLine":3}}}},"logicalLocations":["main"]}}],"codeFlows":[{{"threadFlows":[{{"locations":[{},{},{}]}}]}}],"properties":{{"taintLabels":["L"],"sourceFunctions":["src"],"sinkFunctions":["snk"],"source":{{"taintVertex":"local(a)","owner":"main","saturating":false}},"sink":{{"taintVertex":"local(x)","owner":"main"}}}}}}"#,
             step(3, ""),
             step(mid, mid_props),
             step(7, last_props)
@@ -320,7 +358,7 @@ fn small_diff_text() {
         )
     };
     let want = format!(
-        "DIFFERENT\nA: {}\nB: {}\nresults: A 2, B 2\n\
+        "DIFFERENT\nA: {}\nB: {}\nflag: --strict\nresults: A 2, B 2\n\
          more in A: 1 results, 0 not shown\n  [A 1, B 0] {}\n\
          more in B: 1 results, 0 not shown\n  [A 0, B 1] {}\n\
          notifications: A 2, B 2\n\
@@ -501,6 +539,7 @@ fn json_matches_text() {
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
         let first = r.to_text().lines().next().unwrap().to_string();
         assert_eq!(j["result"], json!(first));
+        assert_eq!(j["mode"], json!("full"));
         assert_eq!(j["results_differ"], json!(r.results_differ()));
         assert_eq!(j["notifications_differ"], json!(r.notifications_differ()));
         assert_eq!(j["invocations_differ"], json!(r.invocations_differ()));
@@ -645,44 +684,57 @@ fn status_compared() {
 #[test]
 fn query_compared() {
     let f = Files::new();
-    let results = || vec![flow_labelled(&[3, 5, 7], &["L"], &["S"]), source(3)];
+    let results = || vec![flow(&[3, 5, 7]), source(3)];
     let with = |query: Value| queried(doc(results()), query);
-    let q = || json!({"text": "source -> sink", "name": "q", "results": 1});
+    // A query as a run records it, its form by its text.
+    let named = |text: &str, name: Option<&str>, results: u32| {
+        let mut q = json!({
+            "text": text,
+            "results": results,
+            "eachSource": text.starts_with("each "),
+            "eachSink": text.contains("-> each "),
+        });
+        if let Some(n) = name {
+            q["name"] = json!(n);
+        }
+        q
+    };
+    let q = || named("source -> sink", Some("q"), 1);
     let a = f.write("a.sarif", &with(q()));
     let mut two_runs = with(q());
     let run = two_runs["runs"][0].clone();
     two_runs["runs"].as_array_mut().unwrap().push(run);
     let mut second_differs = two_runs.clone();
-    second_differs["runs"][1]["properties"]["query"]["text"] = json!("source -> each sink");
+    second_differs["runs"][1]["properties"]["query"] = named("source -> each sink", Some("q"), 1);
     let two_runs = f.write("two.sarif", &two_runs);
     // Each B against its A, and the query rows A and B each have more of.
     let differing = [
         (
             &a,
             "text.sarif",
-            with(json!({"text": "each source -> sink", "name": "q", "results": 1})),
+            with(named("each source -> sink", Some("q"), 1)),
             (1, 1),
         ),
         (
             &a,
             "name.sarif",
-            with(json!({"text": "source -> sink", "name": "r", "results": 1})),
+            with(named("source -> sink", Some("r"), 1)),
             (1, 1),
         ),
         (
             &a,
             "unnamed.sarif",
-            with(json!({"text": "source -> sink", "results": 1})),
+            with(named("source -> sink", None, 1)),
             (1, 1),
         ),
         (&a, "none.sarif", doc(results()), (1, 0)),
         (&two_runs, "second.sarif", second_differs, (1, 1)),
     ]
     .map(|(x, name, b, want)| (x, name, f.write(name, &b), want));
-    let mut same = with(json!({"text": "source -> sink", "name": "q", "results": 7}));
+    let mut same = with(named("source -> sink", Some("q"), 7));
     same["runs"][0]["properties"]["other"] = json!(1);
     let same = f.write("same.sarif", &same);
-    for mode in [Mode::Full, Mode::LabelPairs] {
+    for mode in [Mode::Full, Mode::Pairs] {
         let opts = Options {
             mode,
             ..Options::default()
@@ -693,7 +745,7 @@ fn query_compared() {
             let r = diff(x, b);
             assert!(!r.identical(), "{what}");
             assert_eq!(r.results_differ(), 0, "{what}");
-            assert_eq!(r.label_pairs_differ(), 0, "{what}");
+            assert_eq!(r.connections_differ(), 0, "{what}");
             assert_eq!(r.notifications_differ(), 0, "{what}");
             assert_eq!(r.invocations_differ(), 0, "{what}");
             assert_eq!(
@@ -750,36 +802,47 @@ fn errors_are_errors() {
         bad_step("summarized_null.sarif", json!({"summarized": null})),
     ];
 
-    let opts = Options::default();
-    for (bad, canon) in [
-        (&missing, None),
-        (&not_json, None),
-        (&bad_callee, None),
-        (&out_of_range, Some(CanonError::OutOfRange)),
-        (&not_increasing, Some(CanonError::NotIncreasing)),
-        (&empty, Some(CanonError::EmptyFlow)),
-    ] {
-        for (x, y) in [(&good, bad), (bad, &good)] {
-            let e = diff_query(x, y, &opts).unwrap_err();
-            assert_eq!(&e.file, bad);
-            match (&e.kind, canon) {
-                (ErrorKind::Parse(_), None) => {}
-                (ErrorKind::Canon(k), Some(c)) => assert_eq!(*k, c),
-                (k, c) => panic!("{k:?} for {c:?}"),
+    // A parse error is an error in every mode; a result with no canonical form is one in every
+    // mode only when it is not a path result, whose flow pairs mode never makes canonical.
+    for mode in [Mode::Full, Mode::Pairs] {
+        let opts = Options {
+            mode,
+            ..Options::default()
+        };
+        for (bad, canon, in_path) in [
+            (&missing, None, false),
+            (&not_json, None, false),
+            (&bad_callee, None, false),
+            (&out_of_range, Some(CanonError::OutOfRange), false),
+            (&not_increasing, Some(CanonError::NotIncreasing), true),
+            (&empty, Some(CanonError::EmptyFlow), true),
+        ] {
+            for (x, y) in [(&good, bad), (bad, &good)] {
+                if in_path && mode == Mode::Pairs {
+                    assert!(diff_query(x, y, &opts).is_ok(), "{}", bad.display());
+                    continue;
+                }
+                let e = diff_query(x, y, &opts).unwrap_err();
+                assert_eq!(&e.file, bad);
+                match (&e.kind, canon) {
+                    (ErrorKind::Parse(_), None) => {}
+                    (ErrorKind::Canon(k), Some(c)) => assert_eq!(*k, c),
+                    (k, c) => panic!("{mode:?}: {k:?} for {c:?}"),
+                }
+                assert!(e.to_string().starts_with(&bad.display().to_string()));
             }
-            assert!(e.to_string().starts_with(&bad.display().to_string()));
         }
-    }
-    for bad in &bad_summarized {
-        for (x, y) in [(&good, bad), (bad, &good)] {
-            let e = diff_query(x, y, &opts).unwrap_err();
-            assert_eq!(&e.file, bad);
-            assert!(matches!(e.kind, ErrorKind::Parse(_)), "{e}");
-            assert!(
-                e.to_string()
-                    .ends_with("step property `summarized` is not a boolean"),
-                "{e}"
-            );
+        for bad in &bad_summarized {
+            for (x, y) in [(&good, bad), (bad, &good)] {
+                let e = diff_query(x, y, &opts).unwrap_err();
+                assert_eq!(&e.file, bad);
+                assert!(matches!(e.kind, ErrorKind::Parse(_)), "{e}");
+                assert!(
+                    e.to_string()
+                        .ends_with("step property `summarized` is not a boolean"),
+                    "{e}"
+                );
+            }
         }
     }
 }
@@ -840,10 +903,9 @@ fn ends_compared() {
         r["properties"]["source"] = src;
         r["properties"]["sink"] = end("local(x)", "function main", &[7]);
         edit(&mut r);
-        doc(vec![r, source(3)])
+        each_each(doc(vec![r, source(3)]))
     };
     let a = f.write("a.sarif", &with(&|_| {}));
-    let label_pairs = |a: &Path, b: &Path| diff_pairs(a, b).identical();
 
     let same: [(&str, &dyn Fn(&mut Value)); 2] = [
         ("reordered", &|r| {
@@ -859,7 +921,7 @@ fn ends_compared() {
     for (name, e) in same {
         let b = f.write(&format!("{name}.sarif"), &with(e));
         assert!(diff(&a, &b).identical(), "{name}");
-        assert!(label_pairs(&a, &b), "{name}");
+        assert!(diff_pairs(&a, &b).identical(), "{name}");
     }
 
     let changed: [(&str, &dyn Fn(&mut Value)); 5] = [
@@ -893,7 +955,16 @@ fn ends_compared() {
             ),
             "{name}: {row}"
         );
-        assert!(label_pairs(&a, &b), "{name}");
+        let r = diff_pairs(&a, &b);
+        assert_eq!(r.results_differ(), 0, "{name}");
+        assert_eq!(
+            (
+                connections(&r).only_in_a.total(),
+                connections(&r).only_in_b.total()
+            ),
+            (1, 1),
+            "{name}"
+        );
     }
 
     // A source result's `saturating` is compared in every mode.
@@ -910,11 +981,11 @@ fn ends_compared() {
     }
 }
 
-/// [`flow`] with `taint` as its `taintLabels` and `sink` as its `sinkLabels`.
-fn flow_labelled(lines: &[i64], taint: &[&str], sink: &[&str]) -> Value {
+/// [`flow`] from the source named `source` to the sink named `sink`.
+fn flow_between(lines: &[i64], source: &str, sink: &str) -> Value {
     let mut r = flow(lines);
-    r["properties"]["taintLabels"] = json!(taint);
-    r["properties"]["sinkLabels"] = json!(sink);
+    r["properties"]["source"] = source_end(source);
+    r["properties"]["sink"] = sink_end(sink);
     r
 }
 
@@ -928,260 +999,292 @@ fn path_rule_result(kind: &str) -> Value {
     })
 }
 
-/// `d` with its path results removed: those of `C0001.tainted-path` and kind `fail`, given or
-/// absent.
-fn without_path_results(d: &Value) -> Value {
+/// A `C0004.taint-sink` result in `main`, at `line`.
+fn sink(line: i64) -> Value {
+    let mut r = source(line);
+    r["ruleId"] = json!("C0004.taint-sink");
+    r["message"]["text"] = json!("a sink");
+    r
+}
+
+/// The notification that counts path results with no code flow.
+fn path_without_code_flow() -> Value {
+    json!({
+        "descriptor": {"id": "CTADL0103.path-without-code-flow"},
+        "level": "note",
+        "message": {"id": "paths-without-code-flow", "text": "1 path has no code flow"},
+        "properties": {"paths": 1}
+    })
+}
+
+/// What pairs mode compares of `d` beside its connections: `d` without its path results, those
+/// of `C0001.tainted-path` and kind `fail`, given or absent, without the `taintLabels` of its
+/// source and sink results, and without its notifications that count path results with no
+/// code flow.
+fn pairs_rest(d: &Value) -> Value {
     let mut d = d.clone();
     for run in d["runs"].as_array_mut().unwrap() {
-        run["results"].as_array_mut().unwrap().retain(|r| {
+        let results = run["results"].as_array_mut().unwrap();
+        results.retain(|r| {
             r["ruleId"] != "C0001.tainted-path" || r.get("kind").is_some_and(|k| k != "fail")
         });
+        for r in results {
+            if (r["ruleId"] == "C0003.taint-source" || r["ruleId"] == "C0004.taint-sink")
+                && let Some(p) = r.get_mut("properties").and_then(Value::as_object_mut)
+            {
+                p.remove("taintLabels");
+            }
+        }
+        for inv in run
+            .get_mut("invocations")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(ns) = inv
+                .get_mut("toolExecutionNotifications")
+                .and_then(Value::as_array_mut)
+            {
+                ns.retain(|n| n["descriptor"]["id"] != "CTADL0103.path-without-code-flow");
+            }
+        }
     }
     d
 }
 
-fn label_pairs_opts() -> Options {
+fn pairs_opts() -> Options {
     Options {
-        mode: Mode::LabelPairs,
+        mode: Mode::Pairs,
         ..Options::default()
     }
 }
 
 fn diff_pairs(a: &Path, b: &Path) -> Report {
-    diff_query(a, b, &label_pairs_opts()).unwrap()
+    diff_query(a, b, &pairs_opts()).unwrap()
 }
 
-/// A label pair as the report prints it.
-fn pair(taint: &str, sink: &str) -> String {
-    opt_pair(Some(taint), Some(sink))
+/// A connection as the report prints it, with the source named `source` and the sink named
+/// `sink`, each when given.
+fn conn(source: Option<&str>, sink: Option<&str>) -> String {
+    let mut m = serde_json::Map::new();
+    if let Some(s) = source {
+        m.insert("source".into(), source_end(s));
+    }
+    if let Some(s) = sink {
+        m.insert("sink".into(), sink_end(s));
+    }
+    Value::Object(m).to_string()
 }
 
-/// A label pair as the report prints it, a side with no label as `null`.
-fn opt_pair(taint: Option<&str>, sink: Option<&str>) -> String {
-    let side = |l: Option<&str>| l.map_or("null".to_string(), |l| format!(r#""{l}""#));
-    format!(
-        r#"{{"taintLabel":{},"sinkLabel":{}}}"#,
-        side(taint),
-        side(sink)
-    )
+/// [`conn`] with both ends.
+fn pair(source: &str, sink: &str) -> String {
+    conn(Some(source), Some(sink))
 }
 
-fn label_pairs(r: &Report) -> &crate::LabelPairs {
-    r.label_pairs.as_ref().expect("label pairs are compared")
+fn connections(r: &Report) -> &crate::Connections {
+    r.connections.as_ref().expect("connections are compared")
 }
 
-/// The pairs shown only in A, and only in B.
+/// The number of distinct connections of each file.
+fn connection_counts(r: &Report) -> (usize, usize) {
+    let c = connections(r);
+    (c.connections_a, c.connections_b)
+}
+
+/// The connections shown only in A, and only in B.
 fn only_in(r: &Report) -> (Vec<String>, Vec<String>) {
     let rows = |s: &crate::Samples| {
         assert!(s.rows.iter().all(|r| (r.count_a + r.count_b) == 1));
         s.rows.iter().map(|r| r.row.clone()).collect()
     };
-    let l = label_pairs(r);
-    (rows(&l.only_in_a), rows(&l.only_in_b))
+    let c = connections(r);
+    (rows(&c.only_in_a), rows(&c.only_in_b))
 }
 
+/// The steps, lines, labels, functions, primary location and kind of a path result are no
+/// difference; only its ends are.
 #[test]
-fn label_pairs_ignore_paths() {
+fn connections_ignore_paths() {
     let f = Files::new();
     let a = f.write(
         "a.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x"]), source(3)]),
+        &each_each(doc(vec![flow_between(&[3, 5, 7], "a", "x"), source(3)])),
     );
-    // Other steps, lines and step properties, another `sourceFunctions`, and two path results,
-    // the second with no `kind`, which reads as `fail`.
-    let mut moved = flow_labelled(&[4, 6], &["a"], &["x"]);
+    // Other steps, lines and step properties, another `sourceFunctions`, `taintLabels`,
+    // `sinkLabels` and `taintVertices`, and two path results, the second with no `kind`, which
+    // reads as `fail`.
+    let mut moved = flow_between(&[4, 6], "a", "x");
     moved["codeFlows"][0]["threadFlows"][0]["locations"][1]["properties"] = step_props(12, "snk");
     moved["properties"]["sourceFunctions"] = json!(["other"]);
-    let mut no_kind = flow_labelled(&[9, 8, 7, 6], &["a"], &["x"]);
+    moved["properties"]["taintLabels"] = json!(["M"]);
+    moved["properties"]["sinkLabels"] = json!(["S"]);
+    moved["properties"]["taintVertices"] = json!(["local(z)"]);
+    let mut no_kind = flow_between(&[9, 8, 7, 6], "a", "x");
     no_kind.as_object_mut().unwrap().remove("kind");
-    let b = f.write("b.sarif", &doc(vec![source(3), no_kind, moved]));
+    no_kind.as_object_mut().unwrap().remove("codeFlows");
+    let b = f.write("b.sarif", &each_each(doc(vec![source(3), no_kind, moved])));
     let r = diff_pairs(&a, &b);
     assert!(r.identical(), "{}", r.to_text());
-    let l = label_pairs(&r);
-    assert_eq!((l.pairs_a, l.pairs_b), (1, 1));
+    assert_eq!(connection_counts(&r), (1, 1));
     assert_eq!((r.results_a, r.results_b), (1, 1));
     assert!(!diff(&a, &b).identical());
 }
 
 #[test]
-fn label_pairs_are_a_set() {
+fn connections_are_a_set() {
     let f = Files::new();
-    // One result's product is the same set as two results' products.
-    let a = f.write(
+    let file = |name: &str, results: Vec<Value>| f.write(name, &each_each(doc(results)));
+    // Each path result gives one connection; a repeated one counts once.
+    let a = file(
         "a.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x", "y"])]),
+        vec![
+            flow_between(&[3, 5, 7], "a", "x"),
+            flow_between(&[3, 5, 7], "a", "y"),
+        ],
     );
-    let b = f.write(
+    let b = file(
         "b.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["a"], &["x"]),
-            flow_labelled(&[3, 5, 7], &["a"], &["y"]),
-        ]),
+        vec![
+            flow_between(&[3, 6, 7], "a", "y"),
+            flow_between(&[3, 5, 7], "a", "x"),
+            flow_between(&[3, 5, 7], "a", "x"),
+        ],
     );
     let r = diff_pairs(&a, &b);
     assert!(r.identical(), "{}", r.to_text());
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (2, 2));
+    assert_eq!(connection_counts(&r), (2, 2));
 
-    // Pairs are not formed across results.
-    let a = f.write(
+    // Ends are not paired across path results.
+    let a = file(
         "a2.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a", "b"], &["x", "y"])]),
+        vec![
+            flow_between(&[3, 5, 7], "a", "x"),
+            flow_between(&[3, 5, 7], "b", "y"),
+        ],
     );
-    let b = f.write(
+    let b = file(
         "b2.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["a"], &["x"]),
-            flow_labelled(&[3, 5, 7], &["b"], &["y"]),
-        ]),
+        vec![
+            flow_between(&[3, 5, 7], "a", "y"),
+            flow_between(&[3, 5, 7], "b", "x"),
+        ],
     );
-    let r = diff_pairs(&a, &b);
-    assert!(!r.identical());
-    assert_eq!(only_in(&r), (vec![pair("a", "y"), pair("b", "x")], vec![]));
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (4, 2));
-    assert_eq!(r.label_pairs_differ(), 2);
-
-    // A pair witnessed in two runs, or by a repeated label, counts once.
-    let mut two_runs = doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x"])]);
-    let run = two_runs["runs"][0].clone();
-    two_runs["runs"].as_array_mut().unwrap().push(run);
-    let a = f.write("runs.sarif", &two_runs);
-    let b = f.write(
-        "repeated.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a", "a"], &["x", "x"])]),
-    );
-    let r = diff_pairs(&a, &b);
-    assert!(r.identical(), "{}", r.to_text());
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (1, 1));
-}
-
-#[test]
-fn label_pairs_empty_is_no_error() {
-    let f = Files::new();
-    let a = f.write(
-        "a.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &[], &["x"]),
-            flow_labelled(&[3, 5, 7], &["a"], &[]),
-            source(3),
-        ]),
-    );
-    // An empty list is no label, as an absent one is.
-    let mut no_taint = flow_labelled(&[3, 5, 7], &[], &["x"]);
-    no_taint["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("taintLabels");
-    let mut no_sink = flow_labelled(&[3, 5, 7], &["a"], &[]);
-    no_sink["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sinkLabels");
-    let absent = f.write("absent.sarif", &doc(vec![no_sink, source(3), no_taint]));
-    let r = diff_pairs(&a, &absent);
-    assert!(r.identical(), "{}", r.to_text());
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (2, 2));
-    // A run with a path differs from one with none.
-    let b = f.write("b.sarif", &doc(vec![source(3)]));
     let r = diff_pairs(&a, &b);
     assert!(!r.identical());
     assert_eq!(
         only_in(&r),
         (
-            vec![opt_pair(None, Some("x")), opt_pair(Some("a"), None)],
-            vec![]
+            vec![pair("a", "x"), pair("b", "y")],
+            vec![pair("a", "y"), pair("b", "x")]
         )
     );
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (2, 0));
+    assert_eq!(connection_counts(&r), (2, 2));
+    assert_eq!(r.connections_differ(), 4);
 
-    // No string `C0001.tainted-path` or `fail` anywhere in either file.
-    let c = f.write("c.sarif", &doc(vec![source(3)]));
-    for (x, y) in [(&b, &c), (&c, &c)] {
-        let r = diff_pairs(x, y);
-        assert!(r.identical(), "{}", r.to_text());
-        assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (0, 0));
-    }
-    let none = f.write("none.sarif", &doc(vec![]));
-    let r = diff_pairs(&none, &none);
-    assert!(r.identical());
-    assert_eq!((label_pairs(&r).pairs_a, r.results_a), (0, 0));
+    // A connection given in two runs counts once. The second run records no query, so the
+    // files have the same query rows.
+    let mut two_runs = each_each(doc(vec![flow_between(&[3, 5, 7], "a", "x")]));
+    let mut run = two_runs["runs"][0].clone();
+    run.as_object_mut().unwrap().remove("properties");
+    two_runs["runs"].as_array_mut().unwrap().push(run);
+    let a = f.write("runs.sarif", &two_runs);
+    let b = file("one.sarif", vec![flow_between(&[3, 5, 7], "a", "x")]);
+    let r = diff_pairs(&a, &b);
+    assert!(r.identical(), "{}", r.to_text());
+    assert_eq!(connection_counts(&r), (1, 1));
 }
 
+/// An end's physical locations are a set: their order and repeats are no difference.
 #[test]
-fn label_pairs_absent_is_none() {
+fn connection_physical_locations_are_a_set() {
     let f = Files::new();
-    let good = f.write(
-        "good.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x"]), source(3)]),
-    );
-    // `flow` has `taintLabels` and no `sinkLabels`.
-    let no_sink = f.write("no_sink.sarif", &doc(vec![flow(&[3, 5, 7]), source(3)]));
-    let mut lacking_taint = flow_labelled(&[3, 5, 7], &["a"], &["x"]);
-    lacking_taint["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("taintLabels");
-    let no_taint = f.write(
-        "no_taint.sarif",
-        &doc(vec![lacking_taint.clone(), source(3)]),
-    );
-    let mut lacking_both = flow(&[3, 5, 7]);
-    lacking_both["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("taintLabels");
-    let both = f.write("both.sarif", &doc(vec![lacking_both, source(3)]));
-    let mixed = f.write("mixed.sarif", &doc(vec![flow(&[4, 5]), lacking_taint]));
-    for (bad, want) in [
-        (&no_sink, vec![opt_pair(Some("L"), None)]),
-        (&no_taint, vec![opt_pair(None, Some("x"))]),
-        (&both, vec![opt_pair(None, None)]),
-        (
-            &mixed,
-            vec![opt_pair(None, Some("x")), opt_pair(Some("L"), None)],
-        ),
-    ] {
-        let name = bad.display();
-        let r = diff_pairs(bad, &good);
-        assert_eq!(only_in(&r), (want.clone(), vec![pair("a", "x")]), "{name}");
-        let r = diff_pairs(&good, bad);
-        assert_eq!(only_in(&r), (vec![pair("a", "x")], want.clone()), "{name}");
-        let r = diff_pairs(bad, bad);
-        assert!(r.identical(), "{name}: {}", r.to_text());
-        assert_eq!(label_pairs(&r).pairs_a, want.len(), "{name}");
-        assert!(diff(bad, bad).identical(), "{name}");
-    }
-
-    // An `open` or `notApplicable` path-rule result has no properties, nor need a result of
-    // another rule.
-    let mut bare_source = source(3);
-    bare_source.as_object_mut().unwrap().remove("properties");
-    let fine = f.write(
-        "fine.sarif",
-        &doc(vec![
-            path_rule_result("open"),
-            path_rule_result("notApplicable"),
-            bare_source,
-        ]),
-    );
-    let r = diff_pairs(&fine, &good);
-    assert_eq!((label_pairs(&r).pairs_a, label_pairs(&r).pairs_b), (0, 1));
+    let with = |lines: &[i64]| {
+        let mut r = flow(&[3, 5, 7]);
+        r["properties"]["source"] = end("local(a)", "main", lines);
+        each_each(doc(vec![r]))
+    };
+    let a = f.write("a.sarif", &with(&[3, 4]));
+    let b = f.write("b.sarif", &with(&[4, 3, 4]));
+    assert!(diff_pairs(&a, &b).identical());
+    assert!(!diff(&a, &b).identical());
+    let c = f.write("c.sarif", &with(&[3]));
+    assert_eq!(diff_pairs(&a, &c).connections_differ(), 2);
 }
 
+/// A path result without `source` or `sink` is an error when connections are compared, under
+/// every form, and is compared whole otherwise. A file without path results needs neither.
 #[test]
-fn label_pairs_rest_in_full() {
+fn missing_end_is_an_error() {
+    let f = Files::new();
+    let forms = [(true, true), (true, false), (false, true), (false, false)];
+    for (each_source, each_sink) in forms {
+        let file = |name: &str, results: Vec<Value>| {
+            let d = queried(doc(results), query_of(each_source, each_sink));
+            f.write(&format!("{each_source}_{each_sink}_{name}"), &d)
+        };
+        let good = file("good.sarif", vec![flow(&[3, 5, 7]), source(3)]);
+        for key in ["source", "sink"] {
+            let mut lacking = flow(&[3, 5, 7]);
+            lacking["properties"].as_object_mut().unwrap().remove(key);
+            let bad = file(&format!("no_{key}.sarif"), vec![lacking, source(3)]);
+            let what = format!("{each_source} {each_sink} {key}");
+            for (x, y) in [(&good, &bad), (&bad, &good), (&bad, &bad)] {
+                let e = diff_query(x, y, &pairs_opts()).unwrap_err();
+                assert_eq!(e.file, bad, "{what}");
+                assert!(matches!(e.kind, ErrorKind::MissingEnd), "{what}: {e:?}");
+                let msg = e.to_string();
+                assert!(msg.starts_with(&bad.display().to_string()), "{msg}");
+                assert!(msg.contains("--strict"), "{msg}");
+            }
+            assert_eq!(counts(&diff(&good, &bad)), (vec![(1, 0)], vec![(0, 1)]));
+            assert!(diff(&bad, &bad).identical(), "{what}");
+        }
+
+        // An `open` or `notApplicable` path-rule result has no properties, nor need a result
+        // of another rule; a file without path results needs no ends.
+        let mut bare_source = source(3);
+        bare_source.as_object_mut().unwrap().remove("properties");
+        let fine = file(
+            "fine.sarif",
+            vec![
+                path_rule_result("open"),
+                path_rule_result("notApplicable"),
+                bare_source,
+            ],
+        );
+        let r = diff_pairs(&fine, &good);
+        assert_eq!(connection_counts(&r), (0, 1));
+        let none = file("none.sarif", vec![]);
+        let r = diff_pairs(&none, &none);
+        assert!(r.identical());
+        assert_eq!((connection_counts(&r), r.results_a), ((0, 0), 0));
+    }
+    // No string `C0001.tainted-path` or `fail` anywhere in either file, nor a query.
+    let c = f.write("c.sarif", &doc(vec![source(3)]));
+    let r = diff_pairs(&c, &c);
+    assert!(r.identical(), "{}", r.to_text());
+    assert_eq!(connection_counts(&r), (0, 0));
+}
+
+/// Apart from the path results, the `taintLabels` of source and sink results, and the
+/// notification counting path results with no code flow, a file is compared as in the full
+/// comparison.
+#[test]
+fn connections_rest_in_full() {
     let f = Files::new();
     let with = |results: Vec<Value>, ok: bool, level: &str| {
-        invoked(
+        each_each(invoked(
             doc(results),
             vec![invocation(
                 ok,
                 Some(0),
-                vec![notification("N1", level, "f")],
+                vec![notification("N1", level, "f"), path_without_code_flow()],
             )],
-        )
+        ))
     };
     // Each side's path results differ in steps only, so the rest is all that differs.
-    let results = |lines: &[i64]| vec![flow_labelled(lines, &["a"], &["x"]), source(3), source(9)];
+    let results =
+        |lines: &[i64]| vec![flow_between(lines, "a", "x"), source(3), source(9), sink(7)];
     let a = with(results(&[3, 5, 7]), true, "warning");
     let mut deleted = results(&[3, 6]);
     deleted.pop();
@@ -1209,17 +1312,19 @@ fn label_pairs_rest_in_full() {
     ] {
         let pa = f.write(&format!("{name}_a.sarif"), &a);
         let pb = f.write(&format!("{name}_b.sarif"), &b);
-        let fa = f.write(&format!("{name}_fa.sarif"), &without_path_results(&a));
-        let fb = f.write(&format!("{name}_fb.sarif"), &without_path_results(&b));
+        let fa = f.write(&format!("{name}_fa.sarif"), &pairs_rest(&a));
+        let fb = f.write(&format!("{name}_fb.sarif"), &pairs_rest(&b));
         let r = diff_pairs(&pa, &pb);
         assert!(!r.identical(), "{name}");
-        assert_eq!(r.label_pairs_differ(), 0, "{name}");
+        assert_eq!(r.connections_differ(), 0, "{name}");
+        assert_eq!((r.notifications_a, r.notifications_b), (1, 1), "{name}");
         let full = diff(&fa, &fb);
         assert!(!full.identical(), "{name}");
         let rest = Report {
             a: full.a.clone(),
             b: full.b.clone(),
-            label_pairs: None,
+            mode: Mode::Full,
+            connections: None,
             ..r
         };
         assert_eq!(rest, full, "{name}");
@@ -1227,15 +1332,15 @@ fn label_pairs_rest_in_full() {
 }
 
 #[test]
-fn label_pairs_errors() {
+fn pairs_errors() {
     let f = Files::new();
-    let base = || vec![flow_labelled(&[3, 5, 7], &["a"], &["x"]), source(3)];
-    let good = f.write("good.sarif", &doc(base()));
+    let base = || vec![flow_between(&[3, 5, 7], "a", "x"), source(3)];
+    let good = f.write("good.sarif", &each_each(doc(base())));
     let missing = f.0.path().join("missing.sarif");
     let not_json = f.0.path().join("not.sarif");
     std::fs::write(&not_json, "{").unwrap();
     let edited = |name: &str, edit: &dyn Fn(&mut Value)| {
-        let mut d = doc(base());
+        let mut d = each_each(doc(base()));
         edit(&mut d);
         f.write(name, &d)
     };
@@ -1247,11 +1352,36 @@ fn label_pairs_errors() {
     let bad_summarized = edited("summarized.sarif", &|d| {
         d.pointer_mut(&step(0, 1)).unwrap()["properties"] = json!({"summarized": "true"});
     });
-    for bad in [&missing, &not_json, &bad_callee, &bad_summarized] {
+    let bad_flag = edited("flag.sarif", &|d| {
+        d["runs"][0]["properties"]["query"]["eachSink"] = json!("yes");
+    });
+    for bad in [&missing, &not_json, &bad_callee, &bad_summarized, &bad_flag] {
         for (x, y) in [(&good, bad), (bad, &good)] {
-            let e = diff_query(x, y, &label_pairs_opts()).unwrap_err();
+            let e = diff_query(x, y, &pairs_opts()).unwrap_err();
             assert_eq!(&e.file, bad);
             assert!(matches!(e.kind, ErrorKind::Parse(_)), "{e}");
+        }
+    }
+
+    // A recorded query without its form is an error, even with no path result; with no
+    // recorded query a file is `any -> any`.
+    for flag in ["eachSource", "eachSink"] {
+        for results in [base(), vec![source(3)]] {
+            let mut d = each_each(doc(results));
+            d["runs"][0]["properties"]["query"]
+                .as_object_mut()
+                .unwrap()
+                .remove(flag);
+            let bad = f.write(&format!("no_{flag}.sarif"), &d);
+            for (x, y) in [(&good, &bad), (&bad, &good)] {
+                let e = diff_query(x, y, &pairs_opts()).unwrap_err();
+                assert_eq!(e.file, bad, "{flag}");
+                assert!(matches!(e.kind, ErrorKind::MissingForm), "{flag}: {e:?}");
+                let msg = e.to_string();
+                assert!(msg.starts_with(&bad.display().to_string()), "{msg}");
+                assert!(msg.contains("--strict"), "{msg}");
+            }
+            assert!(diff(&bad, &bad).identical(), "{flag}");
         }
     }
 
@@ -1278,7 +1408,7 @@ fn label_pairs_errors() {
             edit(d, 1);
         });
         for (x, y) in [(&good, &in_source), (&in_source, &good)] {
-            let e = diff_query(x, y, &label_pairs_opts()).unwrap_err();
+            let e = diff_query(x, y, &pairs_opts()).unwrap_err();
             assert_eq!(e.file, in_source, "{name}");
             assert!(
                 matches!(e.kind, ErrorKind::Canon(k) if k == want),
@@ -1289,50 +1419,48 @@ fn label_pairs_errors() {
 }
 
 #[test]
-fn label_pairs_text() {
+fn connections_text() {
     let f = Files::new();
-    let query = || json!({"text": "source -> sink", "results": 1});
     let a = f.write(
         "a.sarif",
-        &queried(
-            doc(vec![
-                flow_labelled(&[3, 5, 7], &["b", "a"], &["x"]),
-                source(3),
-            ]),
-            query(),
-        ),
+        &each_each(doc(vec![
+            flow_between(&[3, 5, 7], "b", "x"),
+            flow_between(&[3, 5, 7], "a", "x"),
+            source(3),
+        ])),
     );
     let b = f.write(
         "b.sarif",
-        &queried(
-            doc(vec![
-                flow_labelled(&[3, 6], &["a"], &["y", "x"]),
-                source(3),
-                source(4),
-            ]),
-            query(),
-        ),
+        &each_each(doc(vec![
+            flow_between(&[3, 6], "a", "y"),
+            flow_between(&[3, 6], "a", "x"),
+            source(3),
+            source(4),
+        ])),
     );
     let r = diff_pairs(&a, &b);
-    let source4 = r#"{"ruleId":"C0003.taint-source","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"SRC0","uri":"a.c"},"region":{"startLine":4}},"logicalLocations":["main"]}],"properties":{"taintLabels":["L"],"taintVertex":"call-arg(_, 0)"}}"#;
+    // A source result is printed without its `taintLabels`.
+    let source4 = r#"{"ruleId":"C0003.taint-source","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"SRC0","uri":"a.c"},"region":{"startLine":4}},"logicalLocations":["main"]}],"properties":{"taintVertex":"call-arg(_, 0)"}}"#;
     let want = format!(
-        "DIFFERENT\nA: {}\nB: {}\nflag: --label-pairs-only\nresults: A 1, B 2\n\
+        "DIFFERENT\nA: {}\nB: {}\nresults: A 1, B 2\n\
          more in B: 1 results, 0 not shown\n  [A 0, B 1] {source4}\n\
-         label pairs: A 2, B 2\n\
-         only in A: 1 label pairs, 0 not shown\n  {{\"taintLabel\":\"b\",\"sinkLabel\":\"x\"}}\n\
-         only in B: 1 label pairs, 0 not shown\n  {{\"taintLabel\":\"a\",\"sinkLabel\":\"y\"}}\n\
+         connections: A 2, B 2\n\
+         only in A: 1 connections, 0 not shown\n  {}\n\
+         only in B: 1 connections, 0 not shown\n  {}\n\
          notifications: A 0, B 0\n\
          invocations: A 0, B 0\n\
          queries: A 1, B 1\n",
         a.display(),
         b.display(),
+        pair("b", "x"),
+        pair("a", "y"),
     );
     assert_eq!(r.to_text(), want);
 
     let r = diff_pairs(&a, &a);
     let want = format!(
-        "IDENTICAL\nA: {0}\nB: {0}\nflag: --label-pairs-only\nresults: A 1, B 1\n\
-         label pairs: A 2, B 2\n\
+        "IDENTICAL\nA: {0}\nB: {0}\nresults: A 1, B 1\n\
+         connections: A 2, B 2\n\
          notifications: A 0, B 0\n\
          invocations: A 0, B 0\n\
          queries: A 1, B 1\n",
@@ -1340,59 +1468,56 @@ fn label_pairs_text() {
     );
     assert_eq!(r.to_text(), want);
 
-    // A side with no label prints as `null`.
-    let c = f.write(
-        "c.sarif",
-        &queried(
-            doc(vec![flow_labelled(&[3, 5, 7], &[], &["x"]), source(3)]),
-            query(),
-        ),
-    );
-    let r = diff_pairs(&a, &c);
+    // Under `any -> any` a connection is `{}`.
+    let c = f.write("c.sarif", &doc(vec![flow(&[3, 5, 7])]));
+    let d = f.write("d.sarif", &doc(vec![]));
+    let r = diff_pairs(&c, &d);
     let want = format!(
-        "DIFFERENT\nA: {}\nB: {}\nflag: --label-pairs-only\nresults: A 1, B 1\n\
-         label pairs: A 2, B 1\n\
-         only in A: 2 label pairs, 0 not shown\n  {{\"taintLabel\":\"a\",\"sinkLabel\":\"x\"}}\n  \
-         {{\"taintLabel\":\"b\",\"sinkLabel\":\"x\"}}\n\
-         only in B: 1 label pairs, 0 not shown\n  {{\"taintLabel\":null,\"sinkLabel\":\"x\"}}\n\
+        "DIFFERENT\nA: {}\nB: {}\nresults: A 0, B 0\n\
+         connections: A 1, B 0\n\
+         only in A: 1 connections, 0 not shown\n  {{}}\n\
          notifications: A 0, B 0\n\
          invocations: A 0, B 0\n\
-         queries: A 1, B 1\n",
-        a.display(),
+         queries: A 0, B 0\n",
         c.display(),
+        d.display(),
     );
     assert_eq!(r.to_text(), want);
 }
 
 #[test]
-fn label_pairs_json() {
+fn connections_json() {
     let f = Files::new();
-    let a = f.write(
+    let file = |name: &str, results: Vec<Value>| f.write(name, &each_each(doc(results)));
+    let a = file(
         "a.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["b", "a"], &["x"]),
+        vec![
+            flow_between(&[3, 5, 7], "b", "x"),
+            flow_between(&[3, 5, 7], "a", "x"),
             source(3),
-        ]),
+        ],
     );
-    let b = f.write(
+    let b = file(
         "b.sarif",
-        &doc(vec![flow_labelled(&[3, 6], &["a"], &["y", "x"]), source(3)]),
+        vec![
+            flow_between(&[3, 6], "a", "y"),
+            flow_between(&[3, 6], "a", "x"),
+            source(3),
+        ],
     );
-    let c = f.write(
-        "c.sarif",
-        &doc(vec![flow_labelled(&[3, 6], &["a"], &[]), source(3)]),
-    );
+    let c = file("c.sarif", vec![source(3)]);
     for (x, y) in [(&a, &a), (&a, &b), (&a, &c)] {
         let r = diff_pairs(x, y);
-        let l = label_pairs(&r);
+        let l = connections(&r);
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
         let first = r.to_text().lines().next().unwrap().to_string();
         assert_eq!(j["result"], json!(first));
-        assert_eq!(j["label_pairs_differ"], json!(r.label_pairs_differ()));
+        assert_eq!(j["mode"], json!("pairs"));
+        assert_eq!(j["connections_differ"], json!(r.connections_differ()));
         assert_eq!(j["results_differ"], json!(r.results_differ()));
-        let jl = &j["label_pairs"];
-        assert_eq!(jl["pairs_a"], json!(l.pairs_a));
-        assert_eq!(jl["pairs_b"], json!(l.pairs_b));
+        let jl = &j["connections"];
+        assert_eq!(jl["connections_a"], json!(l.connections_a));
+        assert_eq!(jl["connections_b"], json!(l.connections_b));
         for (side, samples) in [("only_in_a", &l.only_in_a), ("only_in_b", &l.only_in_b)] {
             let rows: Vec<&str> = jl[side]["rows"]
                 .as_array()
@@ -1407,33 +1532,30 @@ fn label_pairs_json() {
     }
     let j: Value = serde_json::from_str(&diff_pairs(&a, &b).to_json()).unwrap();
     assert_eq!(j["result"], json!("DIFFERENT"));
-    assert_eq!(j["label_pairs_differ"], json!(2));
+    assert_eq!(j["connections_differ"], json!(2));
     assert_eq!(
-        j["label_pairs"]["only_in_a"]["rows"][0]["row"],
+        j["connections"]["only_in_a"]["rows"][0]["row"],
         json!(pair("b", "x"))
     );
     let j: Value = serde_json::from_str(&diff_pairs(&a, &c).to_json()).unwrap();
-    assert_eq!(
-        j["label_pairs"]["only_in_b"]["rows"][0]["row"],
-        json!(opt_pair(Some("a"), None))
-    );
+    assert_eq!(j["connections"]["connections_b"], json!(0));
+    assert_eq!(j["connections_differ"], json!(2));
 }
 
 #[test]
-fn label_pairs_limit() {
+fn connections_limit() {
     let f = Files::new();
     // Interned in the reverse of their text order, so atom order is not text order.
-    let a = f.write(
-        "a.sarif",
-        &doc(vec![flow_labelled(
-            &[3, 5, 7],
-            &["c", "b", "a"],
-            &["y", "x"],
-        )]),
-    );
+    let mut results = Vec::new();
+    for source in ["c", "b", "a"] {
+        for sink in ["y", "x"] {
+            results.push(flow_between(&[3, 5, 7], source, sink));
+        }
+    }
+    let a = f.write("a.sarif", &each_each(doc(results)));
     let b = f.write(
         "b.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x"])]),
+        &each_each(doc(vec![flow_between(&[3, 5, 7], "a", "x")])),
     );
     let all = [
         pair("a", "y"),
@@ -1445,41 +1567,47 @@ fn label_pairs_limit() {
     for limit in [0, 1, 4, 5, 20] {
         let opts = Options {
             limit,
-            ..label_pairs_opts()
+            ..pairs_opts()
         };
         let r = diff_query(&a, &b, &opts).unwrap();
         assert!(!r.identical(), "limit {limit}");
-        assert_eq!(r.label_pairs_differ(), 5, "limit {limit}");
-        let l = label_pairs(&r);
-        assert_eq!((l.pairs_a, l.pairs_b), (6, 1));
+        assert_eq!(r.connections_differ(), 5, "limit {limit}");
+        assert_eq!(connection_counts(&r), (6, 1));
         let shown = limit.min(5);
         assert_eq!(
             only_in(&r),
             (all[..shown].to_vec(), vec![]),
             "limit {limit}"
         );
-        assert_eq!(l.only_in_a.not_shown, 5 - shown, "limit {limit}");
+        assert_eq!(
+            connections(&r).only_in_a.not_shown,
+            5 - shown,
+            "limit {limit}"
+        );
         let r = diff_query(&a, &a, &opts).unwrap();
         assert!(r.identical(), "limit {limit}");
     }
 }
 
 #[test]
-fn label_pairs_swap_is_mirror() {
+fn connections_swap_is_mirror() {
     let f = Files::new();
     let a = f.write(
         "a.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["a", "b"], &["x"]),
+        &each_each(doc(vec![
+            flow_between(&[3, 5, 7], "a", "x"),
+            flow_between(&[3, 5, 7], "b", "x"),
             source(3),
-        ]),
+        ])),
     );
     let b = f.write(
         "b.sarif",
-        &doc(vec![
-            flow_labelled(&[3, 5, 7], &["a"], &["x", "y", "z"]),
+        &each_each(doc(vec![
+            flow_between(&[3, 5, 7], "a", "x"),
+            flow_between(&[3, 5, 7], "a", "y"),
+            flow_between(&[3, 5, 7], "a", "z"),
             source(4),
-        ]),
+        ])),
     );
     let ab = diff_pairs(&a, &b);
     let ba = diff_pairs(&b, &a);
@@ -1495,34 +1623,214 @@ fn label_pairs_swap_is_mirror() {
             .collect(),
         not_shown: s.not_shown,
     };
-    let (lab, lba) = (label_pairs(&ab), label_pairs(&ba));
-    assert_eq!(lba.only_in_a, swap(&lab.only_in_b));
-    assert_eq!(lba.only_in_b, swap(&lab.only_in_a));
-    assert_eq!((lba.pairs_a, lba.pairs_b), (lab.pairs_b, lab.pairs_a));
+    let (cab, cba) = (connections(&ab), connections(&ba));
+    assert_eq!(cba.only_in_a, swap(&cab.only_in_b));
+    assert_eq!(cba.only_in_b, swap(&cab.only_in_a));
+    assert_eq!(
+        (cba.connections_a, cba.connections_b),
+        (cab.connections_b, cab.connections_a)
+    );
     assert_eq!(ba.more_in_a, swap(&ab.more_in_b));
-    assert!(!lab.only_in_a.rows.is_empty() && !lab.only_in_b.rows.is_empty());
+    assert!(!cab.only_in_a.rows.is_empty() && !cab.only_in_b.rows.is_empty());
 }
 
 #[test]
-fn full_mode_has_no_label_pairs() {
+fn full_mode_has_no_connections() {
     let f = Files::new();
     let a = f.write(
         "a.sarif",
-        &doc(vec![flow_labelled(&[3, 5, 7], &["a"], &["x"]), source(3)]),
+        &each_each(doc(vec![flow_between(&[3, 5, 7], "a", "x"), source(3)])),
     );
     let b = f.write(
         "b.sarif",
-        &doc(vec![flow_labelled(&[3, 6, 7], &["b"], &["y"]), source(3)]),
+        &each_each(doc(vec![flow_between(&[3, 6, 7], "b", "y"), source(3)])),
     );
     for (x, y) in [(&a, &a), (&a, &b)] {
         let r = diff(x, y);
-        assert_eq!(r.label_pairs, None);
-        assert_eq!(r.label_pairs_differ(), 0);
+        assert_eq!(r.mode, Mode::Full);
+        assert_eq!(r.connections, None);
+        assert_eq!(r.connections_differ(), 0);
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
-        assert!(j.get("label_pairs").is_none());
-        assert!(j.get("label_pairs_differ").is_none());
+        assert_eq!(j["mode"], json!("full"));
+        assert!(j.get("connections").is_none());
+        assert!(j.get("connections_differ").is_none());
         let text = r.to_text();
-        assert!(!text.contains("label pairs"));
-        assert!(!text.contains("--label-pairs-only"));
+        assert!(!text.contains("connections"));
+        assert_eq!(text.lines().nth(3), Some("flag: --strict"), "{text}");
+        let text = diff_pairs(x, y).to_text();
+        assert!(!text.contains("flag:"), "{text}");
+    }
+}
+
+/// A connection is cut down by the form of the query the files record, and files of
+/// different forms are compared by both ends. Source and sink results are compared without
+/// their `taintLabels`, but with their `saturating`, and the notification counting path results
+/// with no code flow is not compared.
+#[test]
+fn connections_by_form() {
+    let f = Files::new();
+    let n = std::cell::Cell::new(0);
+    let file = |form: Option<(bool, bool)>, d: Value| {
+        n.set(n.get() + 1);
+        let d = match form {
+            Some((s, k)) => queried(d, query_of(s, k)),
+            None => d,
+        };
+        f.write(&format!("{}.sarif", n.get()), &d)
+    };
+    let paths = |form, ends: &[(&str, &str)]| {
+        let results = ends
+            .iter()
+            .map(|(s, k)| flow_between(&[3, 5, 7], s, k))
+            .collect();
+        file(form, doc(results))
+    };
+    // (what, A, B, connections only in A, only in B, queries differing)
+    type Row = (
+        &'static str,
+        PathBuf,
+        PathBuf,
+        Vec<String>,
+        Vec<String>,
+        usize,
+    );
+    let each_any = Some((true, false));
+    let any_each = Some((false, true));
+    let any_any = Some((false, false));
+    let src = |s: &str| conn(Some(s), None);
+    let snk = |k: &str| conn(None, Some(k));
+    let rows: Vec<Row> = vec![
+        (
+            "each -> any, changed sink",
+            paths(each_any, &[("a", "x")]),
+            paths(each_any, &[("a", "y")]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "each -> any, changed source",
+            paths(each_any, &[("a", "x")]),
+            paths(each_any, &[("b", "x")]),
+            vec![src("a")],
+            vec![src("b")],
+            0,
+        ),
+        (
+            "any -> each, changed source",
+            paths(any_each, &[("a", "x")]),
+            paths(any_each, &[("b", "x")]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "any -> each, changed sink",
+            paths(any_each, &[("a", "x")]),
+            paths(any_each, &[("a", "y")]),
+            vec![snk("x")],
+            vec![snk("y")],
+            0,
+        ),
+        (
+            "any -> any, other ends",
+            paths(any_any, &[("a", "x"), ("b", "y")]),
+            paths(any_any, &[("c", "z")]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "no query, other ends",
+            paths(None, &[("a", "x")]),
+            paths(any_any, &[("c", "z")]),
+            vec![],
+            vec![],
+            1,
+        ),
+        (
+            "any -> any, a path against none",
+            paths(any_any, &[("a", "x")]),
+            paths(any_any, &[]),
+            vec![conn(None, None)],
+            vec![],
+            0,
+        ),
+        (
+            "each -> any against any -> each",
+            paths(each_any, &[("a", "x")]),
+            paths(any_each, &[("a", "y")]),
+            vec![pair("a", "x")],
+            vec![pair("a", "y")],
+            2,
+        ),
+    ];
+    // A file whose runs record two forms is compared by both ends too.
+    let two_forms = |sink: &str| {
+        let mut d = queried(
+            doc(vec![flow_between(&[3, 5, 7], "a", sink)]),
+            query_of(true, false),
+        );
+        let mut run = d["runs"][0].clone();
+        run["properties"]["query"] = query_of(false, true);
+        d["runs"].as_array_mut().unwrap().push(run);
+        file(None, d)
+    };
+    let mut rows = rows;
+    rows.push((
+        "two forms in each file",
+        two_forms("x"),
+        two_forms("y"),
+        vec![pair("a", "x")],
+        vec![pair("a", "y")],
+        0,
+    ));
+    for (what, a, b, in_a, in_b, queries) in &rows {
+        let r = diff_pairs(a, b);
+        assert_eq!(only_in(&r), (in_a.clone(), in_b.clone()), "{what}");
+        assert_eq!(r.queries_differ(), *queries, "{what}");
+        assert_eq!(r.results_differ(), 0, "{what}");
+        assert_eq!(
+            r.identical(),
+            in_a.is_empty() && in_b.is_empty() && *queries == 0,
+            "{what}"
+        );
+        assert!(!diff(a, b).identical(), "{what}");
+    }
+
+    // Source and sink results that differ only in `taintLabels`, and a notification that counts
+    // path results with no code flow in one file only, are no difference here, and are in
+    // the full comparison.
+    let with = |labels: &str, notifications: Vec<Value>| {
+        let mut s = source(3);
+        s["properties"]["taintLabels"] = json!([labels]);
+        let mut k = sink(7);
+        k["properties"]["taintLabels"] = json!([labels]);
+        file(
+            each_any,
+            invoked(
+                doc(vec![flow_between(&[3, 5, 7], "a", "x"), s, k]),
+                vec![invocation(true, Some(0), notifications)],
+            ),
+        )
+    };
+    let a = with("L", vec![path_without_code_flow()]);
+    let b = with("M", vec![]);
+    let r = diff_pairs(&a, &b);
+    assert!(r.identical(), "{}", r.to_text());
+    assert_eq!((r.notifications_a, r.notifications_b), (0, 0));
+    let full = diff(&a, &b);
+    assert_eq!(counts(&full), (vec![(1, 0), (1, 0)], vec![(0, 1), (0, 1)]));
+    assert_eq!(full.notifications_differ(), 1);
+
+    // Source results that differ only in `saturating` differ in both.
+    let sat = |s: bool| {
+        let mut r = source(3);
+        r["properties"]["saturating"] = json!(s);
+        file(each_any, doc(vec![flow(&[3, 5, 7]), r]))
+    };
+    let (unsat, sat) = (sat(false), sat(true));
+    for r in [diff(&unsat, &sat), diff_pairs(&unsat, &sat)] {
+        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]));
     }
 }

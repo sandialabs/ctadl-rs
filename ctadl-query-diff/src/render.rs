@@ -1,4 +1,5 @@
-//! A canonical result printed as compact JSON, its atoms replaced by their strings.
+//! A canonical result, or a connection, printed as compact JSON, its atoms replaced by their
+//! strings.
 //!
 //! Keys follow SARIF's names. A field that is `None`, and a collection the canonical form
 //! reads as empty when absent, are left out; a property that is present but empty is kept,
@@ -16,6 +17,24 @@ use crate::Atoms;
 /// `r` as one line of JSON.
 pub(crate) fn result(r: &CanonResult<u32>, atoms: &Atoms) -> String {
     Value::Object(Json { atoms }.result(r)).to_string()
+}
+
+/// A connection as one line of JSON: `source` and `sink`, each when given, as a path result's
+/// properties print them; `{}` when neither is.
+pub(crate) fn connection(
+    source: Option<&End<u32>>,
+    sink: Option<&End<u32>>,
+    atoms: &Atoms,
+) -> String {
+    let json = Json { atoms };
+    let mut m = Map::new();
+    if let Some(e) = source {
+        m.insert("source".into(), json.end(e));
+    }
+    if let Some(e) = sink {
+        m.insert("sink".into(), json.end(e));
+    }
+    Value::Object(m).to_string()
 }
 
 struct Json<'a> {

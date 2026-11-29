@@ -9,13 +9,16 @@
 //! gives each notification, each status and each run's query as one canonical JSON string,
 //! and those are compared as sorted multisets of strings, under every mode.
 //!
-//! Under [`Mode::LabelPairs`] the path results, those of [`PATH_RULE`] and kind `fail`,
-//! are taken out of the parsed runs before the rest is made canonical. Each gives up its
-//! `taintLabels` and `sinkLabels` and is dropped, and only the distinct pairs of lists are
-//! kept. From those `sarif_canon` forms the label pairs the file witnesses, sorted and without
-//! repeats; an absent or empty list is "no label", which pairs like a label. The two files'
-//! pairs are compared as sets under that order. The rest of each file is compared as in the full
-//! comparison.
+//! Under [`Mode::Pairs`] the path results, those of [`PATH_RULE`] and kind `fail`, are taken
+//! out of the parsed runs before the rest is made canonical. Each gives up its `source` and
+//! `sink` and is dropped at once. The ends the form of the files' query keeps are made
+//! canonical, sorted by `sarif_canon`'s verified order on ends and numbered, equal ends alike;
+//! a path result's connection is then a pair of numbers, a side `None` where the form drops it.
+//! From the distinct connections `sarif_canon` forms the sorted sequence without repeats that it
+//! forms for label pairs, and the two files' connections are compared as sets under that order.
+//! The rest of each file is compared as in the full comparison, without the `taintLabels` of
+//! source and sink results and without the notification that counts path results with no code
+//! flow.
 
 mod atoms;
 mod driver;
@@ -31,12 +34,12 @@ use std::path::PathBuf;
 pub use atoms::Atoms;
 pub use diff_report::{Sample, Samples};
 pub use driver::{Mode, Options, PATH_RULE, diff_query};
-pub use parse::{Error as ParseError, Owner as PropertyOwner, Parsed, read_runs};
-pub use report::{LabelPairs, Report};
+pub use parse::{Error as ParseError, Form, Owner as PropertyOwner, Parsed, RunForm, read_runs};
+pub use report::{Connections, Report};
 pub use sarif_canon::types::Error as CanonError;
 
-/// Why two SARIF files could not be compared: one of them could not be read or has a result with
-/// no canonical form.
+/// Why two SARIF files could not be compared: one of them could not be read, has a result with
+/// no canonical form, or, compared by connections, lacks what they are read from.
 #[derive(Debug)]
 pub struct Error {
     /// The file the error is about, as given.
@@ -50,6 +53,10 @@ pub enum ErrorKind {
     Parse(ParseError),
     /// A result cannot be made canonical.
     Canon(CanonError),
+    /// Compared by connections, a path result has no `source` or no `sink`.
+    MissingEnd,
+    /// Compared by connections, a run records a query without `eachSource` or `eachSink`.
+    MissingForm,
 }
 
 impl fmt::Display for Error {
@@ -64,6 +71,14 @@ impl fmt::Display for Error {
                 f.write_str("a thread flow's `executionOrder` values do not increase")
             }
             ErrorKind::Canon(CanonError::EmptyFlow) => f.write_str("a thread flow has no steps"),
+            ErrorKind::MissingEnd => f.write_str(
+                "a path result has no `source` or no `sink` property, as in a file an older \
+                 `ctadl query` wrote; `--strict` compares it",
+            ),
+            ErrorKind::MissingForm => f.write_str(
+                "a run's `query` property has no `eachSource` or no `eachSink`, as in a file an \
+                 older `ctadl query` wrote; `--strict` compares it",
+            ),
         }
     }
 }

@@ -14,9 +14,10 @@
 //! program whose one call site has two callees is indexed twice with the two callees' ids in
 //! opposite orders.
 //!
-//! Compared by label pairs, the same files differ only in the pairs their path results witness,
-//! which the tests compute from the JSON on their own, and in everything that is not a path
-//! result, as in the full comparison.
+//! Compared by connections, the same files differ only in the connections their path results
+//! give, which the tests compute from the JSON on their own, and in everything that is not a
+//! path result, as in the full comparison but for the labels of source and sink results and the
+//! count of paths with no code flow.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_query_diff::{LabelPairs, Mode, Options, Report, Samples, diff_query};
+use ctadl_query_diff::{Connections, ErrorKind, Mode, Options, Report, Samples, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -39,7 +40,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// The query of `ties.c`'s SARIF and of [`renumbered`]'s, which the tests compare with each
-/// other: the tests of label pairs read every pair that has a flow.
+/// other: the tests of connections read every pair that has a flow.
 const TIES_QUERY: &str = "each source -> each sink";
 
 /// The query of the Flowy fixtures: their tests read the flow into each sink.
@@ -55,10 +56,10 @@ fn query_one(project: &AnalysisProject, models: &[PathBuf], query: &str, out: &s
     sarif
 }
 
-/// `ties.c`'s SARIF.
-fn ties() -> &'static Path {
-    static TIES: OnceLock<PathBuf> = OnceLock::new();
-    TIES.get_or_init(|| {
+/// `ties.c` indexed with `ties.json`.
+fn ties_project() -> &'static AnalysisProject {
+    static PROJECT: OnceLock<AnalysisProject> = OnceLock::new();
+    PROJECT.get_or_init(|| {
         store_dir();
         let import =
             ArtifactImport::try_create(IMPORT, ArtifactLanguage::C, &fixture("ties.c")).unwrap();
@@ -66,9 +67,52 @@ fn ties() -> &'static Path {
         let project =
             AnalysisProject::try_create("diff_query_ties_proj", &[IMPORT], SubImports::All)
                 .unwrap();
+        cli::index(
+            &project,
+            &[],
+            &[fixture("ties.json")],
+            false,
+            cli::IndexOptions::default(),
+        )
+        .unwrap();
+        project
+    })
+}
+
+/// `ties.c`'s SARIF.
+fn ties() -> &'static Path {
+    static TIES: OnceLock<PathBuf> = OnceLock::new();
+    TIES.get_or_init(|| {
         let models = [fixture("ties.json")];
-        cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-        query_one(&project, &models, TIES_QUERY, "diff_query_ties")
+        query_one(ties_project(), &models, TIES_QUERY, "diff_query_ties")
+    })
+}
+
+/// `ties.c`'s SARIF for `source -> sink`.
+fn ties_any() -> &'static Path {
+    static TIES: OnceLock<PathBuf> = OnceLock::new();
+    TIES.get_or_init(|| {
+        let models = [fixture("ties.json")];
+        query_one(
+            ties_project(),
+            &models,
+            "source -> sink",
+            "diff_query_ties_any",
+        )
+    })
+}
+
+/// `ties.c`'s SARIF for `each source -> sink`.
+fn ties_each_source() -> &'static Path {
+    static TIES: OnceLock<PathBuf> = OnceLock::new();
+    TIES.get_or_init(|| {
+        let models = [fixture("ties.json")];
+        query_one(
+            ties_project(),
+            &models,
+            "each source -> sink",
+            "diff_query_ties_each_source",
+        )
     })
 }
 
@@ -335,10 +379,16 @@ fn diff(a: &Path, b: &Path) -> Report {
     diff_query(a, b, &opts).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Asserts `a` and `b` are identical.
+/// Asserts `a` and `b` are identical, compared whole and by connections.
 fn assert_identical(a: &Path, b: &Path, what: &str) {
     let report = diff(a, b);
     assert!(report.identical(), "{what}:\n{}", report.to_text());
+    let report = diff_pairs(a, b);
+    assert!(
+        report.identical(),
+        "{what}, by connections:\n{}",
+        report.to_text()
+    );
 }
 
 /// The `(count in A, count in B)` of each result one side of a report shows.
@@ -1218,7 +1268,8 @@ fn changed_sink_labels_reported() {
     assert!(replaced > 0, "{name}: {replaced} path results");
 }
 
-/// Changing one path result's `sink.owner` is one result more in each file.
+/// Changing one path result's `sink.owner` is one result more in each file, and, compared by
+/// connections, its connection replaced by one with the new sink.
 #[test]
 fn changed_end_reported() {
     let Base {
@@ -1246,6 +1297,16 @@ fn changed_end_reported() {
         report.more_in_b.rows[0]
             .row
             .contains(r#""owner":"function omega""#),
+        "{what}:\n{}",
+        report.to_text()
+    );
+
+    let report = diff_pairs(a, &b);
+    assert_conns_reported(&report, (true, true), &wit(base), &wit(&doc), &what);
+    let c = report.connections.as_ref().unwrap();
+    assert_eq!(
+        (c.only_in_a.total(), c.only_in_b.total()),
+        (1, 1),
         "{what}:\n{}",
         report.to_text()
     );
@@ -1511,40 +1572,140 @@ fn is_path_result(result: &Value) -> bool {
         )
 }
 
-/// A label pair, taint label first; `None` is no label.
-type Pairs = BTreeSet<(Option<String>, Option<String>)>;
+/// Which sides of a query are `each`: the source's, then the sink's.
+type Form = (bool, bool);
 
-/// The label pairs `doc`'s path results witness: over every run, each path result's
-/// `taintLabels` × `sinkLabels`, read from the JSON as written, an absent or empty list being
-/// the one element `None`.
-fn wit(doc: &Value) -> Pairs {
-    let labels = |result: &Value, key: &str| -> Vec<Option<String>> {
-        let given: Vec<Option<String>> = result["properties"]
-            .get(key)
-            .map(|v| {
-                v.as_array()
-                    .unwrap_or_else(|| panic!("{key} is not an array: {result}"))
-                    .iter()
-                    .map(|l| Some(l.as_str().unwrap().to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if given.is_empty() { vec![None] } else { given }
+/// The form of `doc`'s query: the one its runs record, a run with no query being `any -> any`,
+/// and `each -> each` when they record several.
+fn form(doc: &Value) -> Form {
+    let forms: BTreeSet<Form> = doc["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| match run.pointer("/properties/query") {
+            None => (false, false),
+            Some(q) => (
+                q["eachSource"].as_bool().expect("eachSource"),
+                q["eachSink"].as_bool().expect("eachSink"),
+            ),
+        })
+        .collect();
+    match forms.len() {
+        0 => (false, false),
+        1 => *forms.first().unwrap(),
+        _ => (true, true),
+    }
+}
+
+/// `v`, a taint vertex, without the instruction id of a `call-arg` vertex.
+fn without_call_site(v: &str) -> String {
+    let Some(rest) = v.strip_prefix("call-arg(") else {
+        return v.to_string();
     };
-    let mut pairs = Pairs::new();
-    for run in doc["runs"].as_array().unwrap() {
-        for result in run["results"].as_array().into_iter().flatten() {
-            if !is_path_result(result) {
-                continue;
-            }
-            for taint in labels(result, "taintLabels") {
-                for sink in labels(result, "sinkLabels") {
-                    pairs.insert((taint.clone(), sink));
-                }
-            }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    match rest[digits..].strip_prefix(", ") {
+        Some(formal_on) if digits > 0 => format!("call-arg(_, {formal_on}"),
+        _ => v.to_string(),
+    }
+}
+
+/// `v` with only the keys of `keys` that it has, in that order.
+fn only_keys(v: &Value, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|&k| v.get(k).map(|x| (k.to_string(), x.clone())))
+        .collect()
+}
+
+/// A physical location as the comparison reads it: its artifact's `uri` and `uriBaseId`, its
+/// region's lines, columns and bytes, and its address.
+fn physical_key(p: &Value) -> Value {
+    let mut m = Map::new();
+    for (key, keys) in [
+        ("artifactLocation", &["uriBaseId", "uri"][..]),
+        (
+            "region",
+            &[
+                "startLine",
+                "startColumn",
+                "endLine",
+                "endColumn",
+                "byteOffset",
+                "byteLength",
+            ],
+        ),
+        ("address", &["absoluteAddress", "relativeAddress", "kind"]),
+    ] {
+        let sub = p.get(key).map(|v| only_keys(v, keys)).unwrap_or_default();
+        if !sub.is_empty() {
+            m.insert(key.to_string(), Value::Object(sub));
         }
     }
-    pairs
+    Value::Object(m)
+}
+
+/// An end as the comparison reads it: its vertex without a call site, its owner, its
+/// saturating flag when it has one, and its physical locations as a set, in text order.
+fn end_key(end: &Value) -> Value {
+    let mut m = Map::new();
+    let vertex = end["taintVertex"].as_str().expect("taintVertex");
+    m.insert("taintVertex".into(), json!(without_call_site(vertex)));
+    m.insert("owner".into(), end["owner"].clone());
+    if let Some(s) = end.get("saturating") {
+        m.insert("saturating".into(), s.clone());
+    }
+    let mut physical: Vec<String> = end
+        .get("physicalLocations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| physical_key(p).to_string())
+        .collect();
+    physical.sort();
+    physical.dedup();
+    if !physical.is_empty() {
+        let ps = physical
+            .iter()
+            .map(|p| serde_json::from_str(p).unwrap())
+            .collect();
+        m.insert("physicalLocations".into(), Value::Array(ps));
+    }
+    Value::Object(m)
+}
+
+/// A connection read from `props`, a path result's properties or a printed connection: the
+/// ends `form` keeps, each as [`end_key`] reads it, as text.
+fn connection_key(props: &Value, form: Form) -> String {
+    let mut m = Map::new();
+    for (key, keep) in [("source", form.0), ("sink", form.1)] {
+        if keep {
+            let end = props
+                .get(key)
+                .unwrap_or_else(|| panic!("no {key}: {props}"));
+            m.insert(key.into(), end_key(end));
+        }
+    }
+    Value::Object(m).to_string()
+}
+
+/// A set of connections, each as [`connection_key`] gives it.
+type Conns = BTreeSet<String>;
+
+/// The connections `doc`'s path results give under `form`, over every run, read from the JSON
+/// as written.
+fn wit_by(doc: &Value, form: Form) -> Conns {
+    doc["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|run| run["results"].as_array().into_iter().flatten())
+        .filter(|r| is_path_result(r))
+        .map(|r| connection_key(&r["properties"], form))
+        .collect()
+}
+
+/// [`wit_by`] the form of `doc`'s query.
+fn wit(doc: &Value) -> Conns {
+    wit_by(doc, form(doc))
 }
 
 /// The indices of `doc`'s path results.
@@ -1555,108 +1716,109 @@ fn path_results(doc: &Value) -> Vec<usize> {
 }
 
 /// [`wit`] of `base`, asserted not to be empty.
-fn base_wit(base: &Base) -> Pairs {
-    let pairs = wit(&base.doc);
-    assert!(!pairs.is_empty(), "{}: no label pairs", base.name);
-    pairs
+fn base_wit(base: &Base) -> Conns {
+    let conns = wit(&base.doc);
+    assert!(!conns.is_empty(), "{}: no connections", base.name);
+    conns
 }
 
 fn try_diff_pairs(a: &Path, b: &Path) -> Result<Report, ctadl_query_diff::Error> {
     let opts = Options {
         limit: usize::MAX,
-        mode: Mode::LabelPairs,
+        mode: Mode::Pairs,
     };
     diff_query(a, b, &opts)
 }
 
-/// `a` and `b` compared by the label pairs of their path results.
+/// `a` and `b` compared by the connections of their path results.
 fn diff_pairs(a: &Path, b: &Path) -> Report {
     try_diff_pairs(a, b).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// `pairs` as the label-pair comparison prints them, in order.
-fn pair_rows<'p>(
-    pairs: impl IntoIterator<Item = &'p (Option<String>, Option<String>)>,
-) -> Vec<String> {
-    pairs
-        .into_iter()
-        .map(|(taint, sink)| {
-            format!(
-                r#"{{"taintLabel":{},"sinkLabel":{}}}"#,
-                json!(taint),
-                json!(sink)
-            )
-        })
-        .collect()
-}
-
-/// Asserts that `report`, of a file witnessing `wit_a` against one witnessing `wit_b`, shows
-/// exactly the pairs in one and not the other, and that nothing else differs.
-fn assert_pairs_reported(report: &Report, wit_a: &Pairs, wit_b: &Pairs, what: &str) {
+/// Asserts that `report`, of a file giving `wit_a` against one giving `wit_b` under `form`,
+/// shows exactly the connections in one and not the other, in text order, and that nothing
+/// else differs.
+fn assert_conns_reported(report: &Report, form: Form, wit_a: &Conns, wit_b: &Conns, what: &str) {
     let text = report.to_text();
     assert_eq!(totals(report), [0; 8], "{what}:\n{text}");
-    let pairs = report
-        .label_pairs
+    let conns = report
+        .connections
         .as_ref()
-        .unwrap_or_else(|| panic!("{what}: no label pairs:\n{text}"));
+        .unwrap_or_else(|| panic!("{what}: no connections:\n{text}"));
     assert_eq!(
-        (pairs.pairs_a, pairs.pairs_b),
+        (conns.connections_a, conns.connections_b),
         (wit_a.len(), wit_b.len()),
         "{what}:\n{text}"
     );
     for (side, samples, expected) in [
-        ("A", &pairs.only_in_a, wit_a.difference(wit_b)),
-        ("B", &pairs.only_in_b, wit_b.difference(wit_a)),
+        ("A", &conns.only_in_a, wit_a.difference(wit_b)),
+        ("B", &conns.only_in_b, wit_b.difference(wit_a)),
     ] {
-        let rows: Vec<String> = samples.rows.iter().map(|s| s.row.clone()).collect();
-        assert_eq!(rows, pair_rows(expected), "{what}: only in {side}:\n{text}");
+        let rows: Vec<&str> = samples.rows.iter().map(|s| s.row.as_str()).collect();
+        assert!(
+            rows.is_sorted(),
+            "{what}: only in {side}, not in text order:\n{text}"
+        );
+        let read: Conns = rows
+            .iter()
+            .map(|r| connection_key(&serde_json::from_str(r).unwrap(), form))
+            .collect();
+        assert_eq!(read.len(), rows.len(), "{what}: only in {side}:\n{text}");
+        let expected: Conns = expected.cloned().collect();
+        assert_eq!(read, expected, "{what}: only in {side}:\n{text}");
         assert_eq!(samples.not_shown, 0, "{what}:\n{text}");
     }
 }
 
-/// Asserts that the label-pair comparison of `a` and `b`, two files each witnessing `wit`,
+/// Asserts that the comparison by connections of `a` and `b`, two files each giving `wit`,
 /// reports nothing.
-fn assert_pairs_identical(a: &Path, b: &Path, wit: &Pairs, what: &str) {
+fn assert_conns_identical(a: &Path, b: &Path, form: Form, wit: &Conns, what: &str) {
     let report = diff_pairs(a, b);
     assert!(report.identical(), "{what}:\n{}", report.to_text());
-    assert_pairs_reported(&report, wit, wit, what);
+    assert_conns_reported(&report, form, wit, wit, what);
 }
 
 #[test]
-fn label_pairs_self_identical() {
+fn connections_self_identical() {
     let base = base();
-    let pairs = base_wit(&base);
-    assert_pairs_identical(&base.path, &base.path, &pairs, &base.name);
+    let conns = base_wit(&base);
+    let form = form(&base.doc);
+    assert_eq!(form, (true, true), "{}", base.name);
+    assert_conns_identical(&base.path, &base.path, form, &conns, &base.name);
 }
 
 #[test]
-fn label_pairs_shuffled_arrays() {
+fn connections_shuffled_arrays() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let base = base();
-    let pairs = base_wit(&base);
+    base_wit(&base);
     let what = format!("{}: shuffled", base.name);
-    let mut doc = base.doc.clone();
+    // Widened first, so each end has two physical locations to reorder.
+    let mut doc = widened(&base.doc);
+    let conns = wit(&doc);
+    let (_tmp_w, widened_path) = write(&doc);
     let reordered = shuffle(&mut doc, &mut rng);
-    assert_changed(&base.doc, &doc, &what);
-    assert!(
-        reordered.contains_key("results"),
-        "{what}: no results reordered: {reordered:?}"
-    );
-    assert!(
-        reordered.contains_key("sinkLabels"),
-        "{what}: no sinkLabels reordered: {reordered:?}"
-    );
-    assert_eq!(wit(&doc), pairs, "{what}");
+    for k in [
+        "results",
+        "source.physicalLocations",
+        "sink.physicalLocations",
+    ] {
+        assert!(
+            reordered.contains_key(k),
+            "{what}: no {k} reordered: {reordered:?}"
+        );
+    }
+    assert_eq!(wit(&doc), conns, "{what}");
     let (_tmp, b) = write(&doc);
-    assert_pairs_identical(&base.path, &b, &pairs, &what);
+    assert_conns_identical(&widened_path, &b, form(&doc), &conns, &what);
 }
 
-/// Duplicating any path result, whose pairs its copy witnesses, reports nothing; the full
+/// Duplicating any path result, whose connection its copy gives, reports nothing; the full
 /// comparison reports the copy.
 #[test]
-fn label_pairs_duplicated_path_result() {
+fn connections_duplicated_path_result() {
     let base = base();
-    let pairs = base_wit(&base);
+    let conns = base_wit(&base);
     let paths = path_results(&base.doc);
     assert!(!paths.is_empty(), "{}", base.name);
     for i in paths {
@@ -1664,47 +1826,56 @@ fn label_pairs_duplicated_path_result() {
         let mut doc = base.doc.clone();
         let copy = results(&doc)[i].clone();
         results_mut(&mut doc).push(copy);
-        assert_eq!(wit(&doc), pairs, "{what}");
+        assert_eq!(wit(&doc), conns, "{what}");
         let (_tmp, b) = write(&doc);
-        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_conns_identical(&base.path, &b, (true, true), &conns, &what);
         assert_reported(&diff(&base.path, &b), 0, 1, &what);
     }
 }
 
-/// Deleting a path result whose pairs the others witness reports nothing; the full comparison
-/// reports it.
+/// Deleting a path result is reported as its connection only in A when no other path result
+/// gives it, and as nothing when another does; the full comparison reports the result.
 #[test]
-fn label_pairs_deleted_path_result() {
+fn connections_deleted_path_result() {
     let base = base();
-    let pairs = base_wit(&base);
-    let mut covered = 0;
+    let conns = base_wit(&base);
+    let mut removed = 0;
     for i in path_results(&base.doc) {
         let what = format!("{}: path result {i} deleted", base.name);
         let mut doc = base.doc.clone();
         results_mut(&mut doc).remove(i);
-        if wit(&doc) != pairs {
-            continue;
+        let after = wit(&doc);
+        if after != conns {
+            assert_eq!(conns.difference(&after).count(), 1, "{what}");
+            removed += 1;
         }
         let (_tmp, b) = write(&doc);
-        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_conns_reported(
+            &diff_pairs(&base.path, &b),
+            (true, true),
+            &conns,
+            &after,
+            &what,
+        );
         assert_reported(&diff(&base.path, &b), 1, 0, &what);
-        covered += 1;
     }
     assert!(
-        covered > 0,
-        "{}: {covered} path results whose pairs others witness",
+        removed > 0,
+        "{}: no path result gives a connection no other does",
         base.name
     );
 }
 
-/// Swapping the first and last steps of a path result, or moving its location or a step's
-/// down a line, reports nothing; the full comparison reports the result changed.
+/// Swapping the first and last steps of a path result, moving its location or a step's down a
+/// line, keeping only its first and last steps, or giving it another path result's route,
+/// reports nothing; the full comparison reports the result changed.
 #[test]
-fn label_pairs_changed_step_or_line() {
+fn connections_changed_step_or_line() {
     let base = base();
-    let pairs = base_wit(&base);
+    let conns = base_wit(&base);
+    let paths = path_results(&base.doc);
     let mut edits: Vec<(String, Value)> = Vec::new();
-    for i in path_results(&base.doc) {
+    for &i in &paths {
         let mut doc = base.doc.clone();
         let steps = steps_mut(&mut results_mut(&mut doc)[i])
             .unwrap_or_else(|| panic!("{}: path result {i} has no steps", base.name));
@@ -1718,6 +1889,30 @@ fn label_pairs_changed_step_or_line() {
         steps.swap(0, last);
         renumber_steps(steps);
         edits.push((format!("{}: steps of result {i} swapped", base.name), doc));
+
+        if last > 1 {
+            let mut doc = base.doc.clone();
+            let steps = steps_mut(&mut results_mut(&mut doc)[i]).unwrap();
+            steps.drain(1..last);
+            renumber_steps(steps);
+            edits.push((
+                format!("{}: interior steps of result {i} removed", base.name),
+                doc,
+            ));
+        }
+
+        let other = paths.iter().copied().find(|&j| {
+            j != i && results(&base.doc)[j]["codeFlows"] != results(&base.doc)[i]["codeFlows"]
+        });
+        if let Some(j) = other {
+            let mut doc = base.doc.clone();
+            let route = results(&doc)[j]["codeFlows"].clone();
+            results_mut(&mut doc)[i]["codeFlows"] = route;
+            edits.push((
+                format!("{}: result {i} given the route of result {j}", base.name),
+                doc,
+            ));
+        }
 
         for (at, pointer) in [
             (
@@ -1742,19 +1937,23 @@ fn label_pairs_changed_step_or_line() {
             ));
         }
     }
-    // Each path result has a swap and at least one changed line.
+    // Each path result has a swap, another route and at least one changed line.
     assert!(
-        edits.len() >= 2 * path_results(&base.doc).len(),
+        edits.len() >= 3 * paths.len(),
         "{}: {} edits",
         base.name,
         edits.len()
     );
-    assert!(!edits.is_empty(), "{}", base.name);
+    assert!(
+        edits.iter().any(|(what, _)| what.contains("interior")),
+        "{}: no path result has interior steps",
+        base.name
+    );
     for (what, doc) in edits {
         assert_changed(&base.doc, &doc, &what);
-        assert_eq!(wit(&doc), pairs, "{what}");
+        assert_eq!(wit(&doc), conns, "{what}");
         let (_tmp, b) = write(&doc);
-        assert_pairs_identical(&base.path, &b, &pairs, &what);
+        assert_conns_identical(&base.path, &b, (true, true), &conns, &what);
         assert_reported(&diff(&base.path, &b), 1, 1, &what);
     }
 }
@@ -1769,56 +1968,82 @@ fn replace_first_label(doc: &mut Value, i: usize, key: &str, what: &str) {
     labels[0] = json!("omega");
 }
 
-/// Replacing one sink label of any path result with `omega`, and then one of its source labels
-/// too, is reported as exactly the pairs that changed, and nothing else. Every pair of the
-/// fixture is witnessed by several path results, so an edit of one only adds pairs; the same
-/// edits in every path result at once also remove some.
+/// Replacing a label of a path result, its `sinkLabels` or its `taintLabels`, or the
+/// `taintLabels` of a source or a sink result, reports nothing; the full comparison reports the
+/// result changed.
 #[test]
-fn label_pairs_changed_labels() {
+fn connections_changed_labels() {
     let base = base();
-    let pairs = base_wit(&base);
-    let paths = path_results(&base.doc);
-    assert!(!paths.is_empty(), "{}", base.name);
-    let check = |doc: &Value, what: &str| -> Pairs {
-        assert_changed(&base.doc, doc, what);
-        let after = wit(doc);
-        assert!(
-            after.difference(&pairs).next().is_some(),
-            "{what}: no pair added"
-        );
-        let (_tmp, b) = write(doc);
-        assert_pairs_reported(&diff_pairs(&base.path, &b), &pairs, &after, what);
-        after
-    };
-    for &i in &paths {
-        let mut doc = base.doc.clone();
-        for key in ["sinkLabels", "taintLabels"] {
-            let what = format!("{}: {key} of path result {i} replaced", base.name);
+    let conns = base_wit(&base);
+    let mut edited: BTreeMap<String, usize> = BTreeMap::new();
+    for i in 0..results(&base.doc).len() {
+        let r = &results(&base.doc)[i];
+        let keys: &[&str] = if is_path_result(r) {
+            &["sinkLabels", "taintLabels"]
+        } else if ["C0003.taint-source", "C0004.taint-sink"].contains(&rule(r)) {
+            &["taintLabels"]
+        } else {
+            &[]
+        };
+        for key in keys {
+            let what = format!("{}: {key} of result {i} replaced", base.name);
+            let mut doc = base.doc.clone();
             replace_first_label(&mut doc, i, key, &what);
-            check(&doc, &what);
+            assert_changed(&base.doc, &doc, &what);
+            assert_eq!(wit(&doc), conns, "{what}");
+            let (_tmp, b) = write(&doc);
+            assert_conns_identical(&base.path, &b, (true, true), &conns, &what);
+            assert_reported(&diff(&base.path, &b), 1, 1, &what);
+            *edited
+                .entry(format!("{} {key}", rule(&results(&base.doc)[i])))
+                .or_default() += 1;
         }
     }
-    let mut doc = base.doc.clone();
-    for key in ["sinkLabels", "taintLabels"] {
-        let what = format!("{}: {key} of every path result replaced", base.name);
-        for &i in &paths {
-            replace_first_label(&mut doc, i, key, &what);
-        }
-        let after = check(&doc, &what);
+    for kind in [
+        "C0001.tainted-path sinkLabels",
+        "C0001.tainted-path taintLabels",
+        "C0003.taint-source taintLabels",
+        "C0004.taint-sink taintLabels",
+    ] {
         assert!(
-            pairs.difference(&after).next().is_some(),
-            "{what}: no pair removed"
+            edited.contains_key(kind),
+            "{}: no {kind}: {edited:?}",
+            base.name
         );
     }
 }
 
+/// `doc` as the comparison by connections reads it beside its connections: without its path
+/// results, without the `taintLabels` of its source and sink results, and without the
+/// notifications that count path results with no code flow.
+fn pairs_rest(doc: &Value) -> Value {
+    let mut doc = doc.clone();
+    let results = results_mut(&mut doc);
+    results.retain(|r| !is_path_result(r));
+    for r in results {
+        if ["C0003.taint-source", "C0004.taint-sink"].contains(&rule(r))
+            && let Some(p) = r.get_mut("properties").and_then(Value::as_object_mut)
+        {
+            p.remove("taintLabels");
+        }
+    }
+    if let Some(ns) = doc
+        .pointer_mut("/runs/0/invocations/0/toolExecutionNotifications")
+        .and_then(Value::as_array_mut)
+    {
+        ns.retain(|n| n["descriptor"]["id"] != "CTADL0103.path-without-code-flow");
+    }
+    doc
+}
+
 /// A changed notification, a changed status, a changed query and a deleted result that is not a
-/// path result are reported as the full comparison reports them, which counts the path results
-/// among the results, and no label pair differs.
+/// path result are reported as the full comparison reports them without the path results,
+/// the labels of source and sink results and the count of paths with no code flow, and no
+/// connection differs.
 #[test]
-fn label_pairs_rest_as_full() {
+fn connections_rest_as_full() {
     let base = base();
-    let pairs = base_wit(&base);
+    let conns = base_wit(&base);
     let mut edits: Vec<(String, Value)> = Vec::new();
     for j in 0..notifications(&base.doc).len() {
         edits.extend(notification_edits(&base.doc, &base.name, j));
@@ -1828,7 +2053,8 @@ fn label_pairs_rest_as_full() {
         f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
         edits.push((format!("{}: {edit}", base.name), doc));
     }
-    for (edit, f) in QUERY_EDITS {
+    // A query of the same form, so the connections are read the same way.
+    for (edit, f) in &QUERY_EDITS[..2] {
         let mut doc = base.doc.clone();
         f(doc["runs"][0].as_object_mut().unwrap());
         edits.push((format!("{}: {edit}", base.name), doc));
@@ -1844,61 +2070,112 @@ fn label_pairs_rest_as_full() {
         deleted += 1;
     }
     assert!(deleted > 0, "{}: every result is a path result", base.name);
-    let paths = path_results(&base.doc).len();
+    let (_tmp_rest, base_rest) = write(&pairs_rest(&base.doc));
     for (what, doc) in edits {
         assert_changed(&base.doc, &doc, &what);
-        assert_eq!(wit(&doc), pairs, "{what}");
+        assert_eq!(wit(&doc), conns, "{what}");
         let (_tmp, b) = write(&doc);
+        let (_tmp_b, b_rest) = write(&pairs_rest(&doc));
+        assert!(!diff(&base.path, &b).identical(), "{what}");
         let report = diff_pairs(&base.path, &b);
-        let full = diff(&base.path, &b);
-        assert!(!full.identical(), "{what}");
-        assert!(!report.identical(), "{what}");
-        let none_differ = LabelPairs {
-            pairs_a: pairs.len(),
-            pairs_b: pairs.len(),
+        let full = diff(&base_rest, &b_rest);
+        let none_differ = Connections {
+            connections_a: conns.len(),
+            connections_b: conns.len(),
             only_in_a: Samples::default(),
             only_in_b: Samples::default(),
         };
-        assert_eq!(report.label_pairs, Some(none_differ), "{what}");
-        assert_eq!(
-            (report.results_a + paths, report.results_b + paths),
-            (full.results_a, full.results_b),
-            "{what}"
-        );
+        assert_eq!(report.connections, Some(none_differ), "{what}");
         let rest = Report {
-            results_a: full.results_a,
-            results_b: full.results_b,
-            label_pairs: None,
+            a: full.a.clone(),
+            b: full.b.clone(),
+            mode: Mode::Full,
+            connections: None,
             ..report
         };
         assert_eq!(rest, full, "{what}");
     }
 }
 
-/// A file whose path results have no `sinkLabels` is no error, as A or as B: each of its path
-/// results pairs its source labels with no label.
+/// A file with a path result without `sink` is an error when compared by connections, as A or
+/// as B, naming the file and `--strict`; the full comparison reports the result changed.
 #[test]
-fn label_pairs_missing_sink_labels_is_none() {
+fn connections_missing_end_is_an_error() {
     let base = base();
-    let pairs = base_wit(&base);
-    let doc = without_sink_labels(&base.doc);
+    let i = path_results(&base.doc)[0];
+    let what = format!("{}: sink of path result {i} removed", base.name);
+    let mut doc = base.doc.clone();
+    results_mut(&mut doc)[i]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sink")
+        .unwrap_or_else(|| panic!("{what}: no sink"));
     let (_tmp, b) = write(&doc);
-    assert_changed(
-        &base.doc,
-        &doc,
-        &format!("{}: sinkLabels removed", base.name),
+    for (x, y) in [(&b, &base.path), (&base.path, &b)] {
+        let e = try_diff_pairs(x, y).expect_err(&what);
+        assert_eq!(e.file, b, "{what}");
+        assert!(matches!(e.kind, ErrorKind::MissingEnd), "{what}: {e:?}");
+        let msg = e.to_string();
+        assert!(msg.starts_with(&b.display().to_string()), "{what}: {msg}");
+        assert!(msg.contains("--strict"), "{what}: {msg}");
+    }
+    assert_reported(&diff(&base.path, &b), 1, 1, &what);
+}
+
+/// The connections follow the form of the query: under `any -> any` changing every path
+/// result's ends reports nothing; under `each -> any` a changed sink reports nothing and a
+/// changed source is one connection only in each file.
+#[test]
+fn connections_follow_the_form() {
+    let set_owner = |doc: &mut Value, key: &str, only: Option<&Value>| -> usize {
+        let mut n = 0;
+        for r in results_mut(doc) {
+            if !is_path_result(r) || only.is_some_and(|o| end_key(&r["properties"][key]) != *o) {
+                continue;
+            }
+            r["properties"][key]["owner"] = json!("function omega");
+            n += 1;
+        }
+        n
+    };
+
+    let any = Base::new(ties_any(), "ties.c, source -> sink");
+    assert_eq!(form(&any.doc), (false, false), "{}", any.name);
+    let conns = base_wit(&any);
+    assert_eq!(conns.len(), 1, "{}", any.name);
+    let mut doc = any.doc.clone();
+    let what = format!("{}: every end changed", any.name);
+    assert!(set_owner(&mut doc, "source", None) > 0, "{what}");
+    assert!(set_owner(&mut doc, "sink", None) > 0, "{what}");
+    assert_changed(&any.doc, &doc, &what);
+    let (_tmp, b) = write(&doc);
+    assert_conns_identical(&any.path, &b, (false, false), &conns, &what);
+    assert!(!diff(&any.path, &b).identical(), "{what}");
+
+    let each = Base::new(ties_each_source(), "ties.c, each source -> sink");
+    let form = form(&each.doc);
+    assert_eq!(form, (true, false), "{}", each.name);
+    let conns = base_wit(&each);
+    let first = path_results(&each.doc)[0];
+    let props = results(&each.doc)[first]["properties"].clone();
+
+    let what = format!("{}: the sink of result {first} changed", each.name);
+    let mut doc = each.doc.clone();
+    results_mut(&mut doc)[first]["properties"]["sink"]["owner"] = json!("function omega");
+    assert_changed(&each.doc, &doc, &what);
+    let (_tmp, b) = write(&doc);
+    assert_conns_identical(&each.path, &b, form, &conns, &what);
+    assert!(!diff(&each.path, &b).identical(), "{what}");
+
+    let what = format!("{}: the source of result {first} changed", each.name);
+    let mut doc = each.doc.clone();
+    assert!(
+        set_owner(&mut doc, "source", Some(&end_key(&props["source"]))) > 0,
+        "{what}"
     );
     let after = wit(&doc);
-    assert!(
-        !after.is_empty() && after.iter().all(|(_, sink)| sink.is_none()),
-        "{}: {after:?}",
-        base.name
-    );
-    for (side, x, y, wit_x, wit_y) in [
-        ("A", &b, &base.path, &after, &pairs),
-        ("B", &base.path, &b, &pairs, &after),
-    ] {
-        let what = format!("{}: sinkLabels removed, as {side}", base.name);
-        assert_pairs_reported(&diff_pairs(x, y), wit_x, wit_y, &what);
-    }
+    assert_eq!(conns.difference(&after).count(), 1, "{what}");
+    assert_eq!(after.difference(&conns).count(), 1, "{what}");
+    let (_tmp, b) = write(&doc);
+    assert_conns_reported(&diff_pairs(&each.path, &b), form, &conns, &after, &what);
 }

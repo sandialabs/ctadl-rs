@@ -491,6 +491,40 @@ Integration, `ctadl-ascent/tests/integration/diff_query.rs`, on `ctadl query` ou
     cargo test -p ctadl-ascent --test integration diff_query
     cargo test --workspace
 
+**As built.** `Parsed` gains `forms`, one `RunForm` per run (`Unrecorded`, `Missing`,
+`Recorded(Form)`; `Form` has `ANY` and `EACH`), and `notifications` holds each row beside its
+descriptor id as a pair. The errors are `ErrorKind::MissingEnd` and `ErrorKind::MissingForm`.
+`take_connections` is split in two: `take_paths` moves each file's kept ends, canonical and
+deduplicated, into one vector beside a slot (file, path index, side), and `connections` sorts
+that vector, numbers it and builds both files' rows. `common_form` picks the form. `Report::mode`
+serializes as `"full"` or `"pairs"`; `Connections` has `connections_a`, `connections_b`,
+`only_in_a`, `only_in_b`; `render::connection` prints a connection. The `--help` text loses the
+label-pair paragraph and names the `flag: --strict` line. `diff_query_parses` does not spell the
+removed label-pair flag, since the gate's grep covers `ctadl-ascent/src`; `cli.rs` checks both
+removed flags are usage errors, in `diff_query_label_pairs_exit_codes`, whose name Phase 7 keeps
+or changes when it rebuilds it. Unit tests: `flow` writes the ends `a` and `x` (`source_end`,
+`sink_end`, no physical location), so `small_diff_text`'s path row shows them; `flow_labelled`
+became `flow_between(lines, source, sink)`; new builders `query_of`, `each_each`, `sink` and
+`path_without_code_flow`; `without_path_results` became `pairs_rest`, which also strips what
+pairs mode ignores. The converted tests are `connections_ignore_paths`,
+`connections_are_a_set`, `missing_end_is_an_error` (from the two label-pair absence tests),
+`connections_rest_in_full`, `pairs_errors`, `connections_text`, `connections_json`,
+`connections_limit`, `connections_swap_is_mirror` and `full_mode_has_no_connections`; new are
+`connections_by_form` and `connection_physical_locations_are_a_set`. `errors_are_errors` under
+`Pairs` expects no error for a canonical-form error in a path result. `ends_compared` queries
+`each -> each`, so a changed end is one connection on each side. Integration: `ties_project()`
+holds the indexed project the three `ties*` fixtures query. The tests read a connection from
+JSON through `end_key` (vertex without call site, owner, saturating, the physical locations
+projected onto what the parser reads, as a sorted set) rather than predicting the printed row,
+and `assert_conns_reported` reads the printed rows back the same way and checks they are in text
+order. `connections_shuffled_arrays` shuffles the widened file; `connections_deleted_path_result`
+checks every deletion, its connection only in A or nothing; `connections_changed_labels`
+covers every path, source and sink result; `connections_rest_as_full` compares with the full
+comparison of both files after `pairs_rest`, and leaves out the query removal of `QUERY_EDITS`,
+which changes the form; `connections_missing_end_is_an_error` replaces
+`label_pairs_missing_sink_labels_is_none`. The module doc's last paragraph describes
+connections.
+
 ## Phase 7: pairs mode becomes the default; `--strict` (R5, R10, R11, R13, R16 for `--help`, D4)
 
 Depends on: 6.

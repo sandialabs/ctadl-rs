@@ -1697,11 +1697,9 @@ fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> 
         .collect()
 }
 
-/// `--label-pairs-only` answers 0 when only a path differs, 1 when a label pair does, whatever
-/// `--limit` and `--json`, and 2 when given with `--endpoints-only`, which is no longer an
-/// argument. A path result that lacks
-/// `sinkLabels` is no error: it pairs with no label, so it differs from the labelled file. The
-/// output of a model with no `kind` is compared the same way.
+/// With no flag, swapping a path result's first and last steps is a difference: every result
+/// is compared whole. `--label-pairs-only` and `--endpoints-only` are no longer arguments, so
+/// either is a usage error that exits 2 and prints no report.
 #[test]
 fn diff_query_label_pairs_exit_codes() {
     let (_tmp_swapped, swapped) = sarif_edited(|doc| {
@@ -1720,132 +1718,22 @@ fn diff_query_label_pairs_exit_codes() {
         path[0]["executionOrder"] = path[last]["executionOrder"].take();
         path[last]["executionOrder"] = order;
     });
-    let (_tmp_relabelled, relabelled) = sarif_edited(|doc| {
-        let sinks = path_results_mut(doc)
-            .into_iter()
-            .find_map(|r| r.pointer_mut("/properties/sinkLabels"))
-            .expect("the fixture has a path result with `sinkLabels`");
-        *sinks = serde_json::json!(["no-such-sink-label"]);
-    });
-    let (_tmp_unlabelled, unlabelled) = sarif_edited(|doc| {
-        let props = path_results_mut(doc)
-            .into_iter()
-            .find_map(|r| r["properties"].as_object_mut())
-            .expect("the fixture has a path result with properties");
-        assert!(props.remove("sinkLabels").is_some(), "it has `sinkLabels`");
-    });
     let sarif = diff_query_file().to_str().unwrap();
     let swapped = swapped.to_str().unwrap();
-    let relabelled = relabelled.to_str().unwrap();
-    let unlabelled = unlabelled.to_str().unwrap();
 
-    // Without the flag the swapped steps are a difference, so the edit is one the mode ignores.
     let (code, out, err) = run_diff_query([sarif, swapped]);
     assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(out.lines().next(), Some("DIFFERENT"), "{out}");
 
-    for (b, expected, first) in [
-        (sarif, 0, "IDENTICAL"),
-        (swapped, 0, "IDENTICAL"),
-        (relabelled, 1, "DIFFERENT"),
-    ] {
-        for flags in [
-            &[][..],
-            &["--limit", "0"],
-            &["--json"],
-            &["--limit", "0", "--json"],
-        ] {
-            let args: Vec<&str> = [sarif, b, "--label-pairs-only"]
-                .into_iter()
-                .chain(flags.iter().copied())
-                .collect();
-            let (code, out, err) = run_diff_query(&args);
-            assert_eq!(code, expected, "{args:?}: {out}{err}");
-            if flags.contains(&"--json") {
-                let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
-                assert_eq!(doc["result"], first, "{out}");
-                assert_eq!(doc["label_pairs_differ"] == 0, expected == 0, "{out}");
-            } else {
-                assert_eq!(out.lines().next(), Some(first), "{out}");
-                assert!(out.contains("\nlabel pairs: A "), "{out}");
-            }
-        }
+    for flag in ["--label-pairs-only", "--endpoints-only"] {
+        let (code, out, err) = run_diff_query([sarif, sarif, flag]);
+        assert_eq!(code, 2, "{flag}: {out}{err}");
+        assert!(out.is_empty(), "no report is printed: {out}");
+        assert!(
+            err.contains(&format!("unexpected argument '{flag}'")),
+            "the usage error names the unknown flag: {err}"
+        );
     }
-
-    for (a, b, expected, first) in [
-        (sarif, unlabelled, 1, "DIFFERENT"),
-        (unlabelled, sarif, 1, "DIFFERENT"),
-        (unlabelled, unlabelled, 0, "IDENTICAL"),
-    ] {
-        let (code, out, err) = run_diff_query([a, b, "--label-pairs-only"]);
-        assert_eq!(code, expected, "{a} {b}: {out}{err}");
-        assert_eq!(out.lines().next(), Some(first), "{out}");
-        assert!(err.is_empty(), "{err}");
-    }
-
-    // A run of a model with no `kind`: its one path pairs no label with no label, so it is the
-    // same as itself and differs from a run that reports no path.
-    let tmp = tempdir().unwrap();
-    let model = tmp.path().join("xfer.ctadl");
-    std::fs::write(
-        &model,
-        "source(F::return) :- fun(F, name = \"source\");\n\
-         sink(F::arg(0)) :- fun(F, name = \"sink\");\n",
-    )
-    .unwrap();
-    crate::common::store_dir();
-    let import = ArtifactImport::try_create(
-        "diff_query_no_kind",
-        ArtifactLanguage::C,
-        &c_fixture("xfer.c"),
-    )
-    .unwrap();
-    cli::import(&import, cli::ImportOptions::default()).unwrap();
-    let project = AnalysisProject::try_create(
-        "diff_query_no_kind_proj",
-        &["diff_query_no_kind"],
-        SubImports::All,
-    )
-    .unwrap();
-    let models = [model];
-    cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-    let no_kind = tmp.path().join("no_kind.sarif");
-    crate::common::query(&project, &models, &no_kind, None).unwrap();
-    let no_flow = tmp.path().join("no_flow.sarif");
-    let selects_nothing = crate::common::query_file(tmp.path(), r#"source(kind = "x") -> sink"#);
-    crate::common::query(
-        &project,
-        &[models[0].clone(), selects_nothing],
-        &no_flow,
-        None,
-    )
-    .unwrap();
-    let no_kind = no_kind.to_str().unwrap();
-    let no_flow = no_flow.to_str().unwrap();
-    for (a, b, expected, first) in [
-        (no_kind, no_kind, 0, "IDENTICAL"),
-        (no_kind, no_flow, 1, "DIFFERENT"),
-    ] {
-        let (code, out, err) = run_diff_query([a, b, "--label-pairs-only", "--json"]);
-        assert_eq!(code, expected, "{a} {b}: {out}{err}");
-        assert!(err.is_empty(), "{err}");
-        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(doc["result"], first, "{out}");
-        if expected == 1 {
-            assert_eq!(
-                doc["label_pairs"]["only_in_a"]["rows"][0]["row"],
-                r#"{"taintLabel":null,"sinkLabel":null}"#,
-                "the pair with no label on either side: {out}"
-            );
-        }
-    }
-
-    let (code, out, err) = run_diff_query([sarif, sarif, "--label-pairs-only", "--endpoints-only"]);
-    assert_eq!(code, 2, "{out}{err}");
-    assert!(out.is_empty(), "no report is printed: {out}");
-    assert!(
-        err.contains("unexpected argument '--endpoints-only'"),
-        "the usage error names the unknown flag: {err}"
-    );
 }
 
 // ---------------------------------------------------------------------------
