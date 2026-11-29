@@ -8,17 +8,6 @@ Code, help text and documents never cite an R*, D*, P* or phase number.
 
 ## Judgment calls, assumed until the interview settles them
 
-- J1. **How a connection meets R18.** An end holds a `Vec` of physical locations, so it is not
-  `Copy` and Verus `==` on it is not equality of contents. `dedup_sorted`
-  (`sarif-canon/src/prims.rs:260`) needs `T: Copy`, and `theorem_label_pairs_diff`
-  (`sarif-canon/src/theorems.rs:1310`) is stated with `==` on the pairs. So
-  `(Option<End>, Option<End>)` cannot use the label-pair machinery as it is. Assumed: the
-  driver numbers the distinct canonical ends of both files by the proved order on ends
-  (`cmp_end_u32`, Phase 2), equal ends getting one number. A connection is then
-  `(Option<u32>, Option<u32>)`, and `label_pairs_u32` (`sarif-canon/src/u32_atoms.rs:114`),
-  `cmp_pair_u32` (`sarif-canon/src/u32_atoms.rs:134`) and `theorem_label_pairs_diff` apply
-  unchanged. No new theorem is stated. The alternative is view-based copies of `dedup_sorted`,
-  `label_pairs` and the theorem.
 - J3. **A global end repeats its declarations in every path result.** A global declared in k
   imports has k physical locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2805`).
   Today they are written once, in the endpoint's result. D1 writes them in every path result
@@ -295,7 +284,9 @@ not change. The report records its mode and, in pairs mode, the connections. The
   `extract_if`, each gives up its two ends by move, and its code flow is dropped at once.
   The form is the two files' common form, or the full pair when forms differ or a file has
   several. It is known before the results are taken, so an end the form drops is dropped
-  there and never numbered; under `any -> any` nothing is sorted. Then, per J1: make each kept
+  there and never numbered; under `any -> any` nothing is sorted. Then (decided: the ends are numbered, so the label-pair
+  code and `theorem_label_pairs_diff`, `sarif-canon/src/theorems.rs:1310`, apply unchanged and
+  no new theorem is stated): make each kept
   end canonical (`canon_end_u32`, which takes the end by value and sorts its own `Vec`), keep
   its physical locations as a set (`Vec::dedup_by`; `dedup_sorted` needs `Copy`), sort the
   kept ends of both files in place with `sort_unstable_by` and `cmp_end_u32`, and number them
@@ -465,7 +456,7 @@ binary.
 | `docs/spec.md`, `docs/query.md`, `docs/debugging.md` | the new default | 7 |
 
 Not touched: `multiset-diff/` and `order-laws/` (the merge and its theorems are used as they
-are); `sarif-canon/src/label_pairs.rs`, `sort.rs` and `prims.rs` (reused, per J1);
+are); `sarif-canon/src/label_pairs.rs`, `sort.rs` and `prims.rs` (reused as they are);
 `scripts/verus.sh`; `ctadl-index/src/facts/query_endpoint.rs`; the rule descriptors and the
 SARIF validation rules, since property bags are free-form.
 
