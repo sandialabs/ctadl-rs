@@ -175,7 +175,8 @@ longer verify are admitted, each marked `STUB`, as commit `9ba655f5c` did.
   physical bags permuted); `props_permuted` requires it of both ends. The three theorems'
   statements do not change.
 - `sarif-canon/src/u32_atoms.rs:99` — signatures and contracts of `cmp_end_u32` and
-  `canon_end_u32`, which Phase 5 calls.
+  `canon_end_u32`, which Phase 5 calls. `canon_end_u32` takes the end by value, as `canon_bag`
+  (`sarif-canon/src/prims.rs:220`) takes its `Vec`, so no end is copied.
 - `sarif-canon/src/smoke.rs` — smoke proofs, below.
 - `ctadl-query-diff/src/parse.rs:397` and its test literals — `source: None, sink: None`,
   marked `STUB`, so the workspace builds. The `Props` literals in `sarif-canon`'s own tests
@@ -304,12 +305,21 @@ not change. The report records its mode and, in pairs mode, the connections. The
 - `ctadl-query-diff/src/driver.rs:21` — `Mode::Pairs`. A `take_connections` beside
   `take_label_pairs` (`driver.rs:172`), same shape: path results are taken out with
   `extract_if`, each gives up its two ends by move, and its code flow is dropped at once.
-  Then, per J1: make each end canonical (`canon_end_u32`), keep its physical locations as a
-  set, sort all ends of both files by `cmp_end_u32` and number them, equal ends alike. Each
-  connection is `(Option<u32>, Option<u32>)`, a side `None` where the form drops it; sorted and
-  made repeat-free by `label_pairs_u32`, compared by `differing` (`driver.rs:206`) with
-  `cmp_pair_u32`. The form is the two files' common form, or the full pair when forms differ or
-  a file has several. Before the rest is made canonical: clear `props.labels` on results of
+  The form is the two files' common form, or the full pair when forms differ or a file has
+  several. It is known before the results are taken, so an end the form drops is dropped
+  there and never numbered; under `any -> any` nothing is sorted. Then, per J1: make each kept
+  end canonical (`canon_end_u32`, which takes the end by value and sorts its own `Vec`), keep
+  its physical locations as a set (`Vec::dedup_by`; `dedup_sorted` needs `Copy`), sort the
+  kept ends of both files in place with `sort_unstable_by` and `cmp_end_u32`, and number them
+  in one walk, equal neighbours alike. Keep one end per number, for printing; drop the rest.
+  Each connection is `(Option<u32>, Option<u32>)`, a side `None` where the form drops it.
+  Collect each file's connections in an `FxHashSet` first, as `take_label_pairs` does
+  (`driver.rs:183`), then build one row per distinct connection for `label_pairs_u32`, which
+  returns them sorted and repeat-free; compare by `differing` (`driver.rs:206`) with
+  `cmp_pair_u32`. Cost: one pass over the path results and a sort of the kept ends. That is
+  more than D3's "a sort of the distinct connections", and still far below strict mode, since
+  no code flow is made canonical.
+  Before the rest is made canonical: clear `props.labels` on results of
   `C0003.taint-source` and `C0004.taint-sink`, and drop `CTADL0103.path-without-code-flow`
   notifications; `notifications_a` and `notifications_b` count what is left.
 - `ctadl-query-diff/src/lib.rs:48` — `ErrorKind::MissingEnd`, raised per J2, with a message
