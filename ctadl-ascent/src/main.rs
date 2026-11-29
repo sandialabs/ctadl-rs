@@ -176,21 +176,14 @@ pub struct DiffQueryArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Compare `C0001.tainted-path` results by the first and last step of their thread flows
-    /// only, with those steps' `taintVertex` and `callee`, ignoring interior steps, primary
-    /// locations and the result's taint vertices. Other rules are compared in full, and
-    /// notifications, invocations and queries as without the flag.
-    #[arg(long)]
-    pub endpoints_only: bool,
-
     /// Compare `C0001.tainted-path` results of kind `fail` only by the set of label pairs they
     /// witness, each a label in a result's `taintLabels` with one in its `sinkLabels`,
     /// ignoring their paths, endpoints and how many there are. Other results are compared in
     /// full, and notifications, invocations and queries as without the flag. This checks the
     /// contract only between runs of one `any -> any` query that selects a single pair of
     /// kinds. An empty or absent `taintLabels` or `sinkLabels` counts as "no label", which pairs
-    /// as a label does and prints as `null`. Cannot be given with `--endpoints-only`.
-    #[arg(long, conflicts_with = "endpoints_only")]
+    /// as a label does and prints as `null`.
+    #[arg(long)]
     pub label_pairs_only: bool,
 }
 
@@ -1042,8 +1035,6 @@ fn diff_query(args: &DiffQueryArgs) -> i32 {
         limit: args.limit,
         mode: if args.label_pairs_only {
             ctadl_query_diff::Mode::LabelPairs
-        } else if args.endpoints_only {
-            ctadl_query_diff::Mode::EndpointsOnly
         } else {
             ctadl_query_diff::Mode::Full
         },
@@ -1610,7 +1601,6 @@ mod tests {
             "--limit",
             "0",
             "--json",
-            "--endpoints-only",
         ])
         .expect("must parse");
         let Command::DiffQuery(args) = cli.cmd else {
@@ -1621,33 +1611,25 @@ mod tests {
             (Path::new("a.sarif"), Path::new("some/b.sarif"))
         );
         assert_eq!(args.limit, 0);
-        assert!(args.json && args.endpoints_only);
+        assert!(args.json);
 
         let cli = Cli::try_parse_from(["ctadl", "diff-query", "a", "b"]).expect("must parse");
         let Command::DiffQuery(args) = cli.cmd else {
             panic!("expected the diff-query subcommand");
         };
         assert_eq!(args.limit, 20);
-        assert!(!args.json && !args.endpoints_only);
-        assert!(!args.label_pairs_only);
+        assert!(!args.json && !args.label_pairs_only);
 
         let cli = Cli::try_parse_from(["ctadl", "diff-query", "a", "b", "--label-pairs-only"])
             .expect("must parse");
         let Command::DiffQuery(args) = cli.cmd else {
             panic!("expected the diff-query subcommand");
         };
-        assert!(args.label_pairs_only && !args.endpoints_only);
+        assert!(args.label_pairs_only);
 
-        let err = Cli::try_parse_from([
-            "ctadl",
-            "diff-query",
-            "a",
-            "b",
-            "--label-pairs-only",
-            "--endpoints-only",
-        ])
-        .expect_err("the two modes conflict");
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let err = Cli::try_parse_from(["ctadl", "diff-query", "a", "b", "--endpoints-only"])
+            .expect_err("the flag is gone");
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
 
         assert!(
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),

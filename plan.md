@@ -182,6 +182,18 @@ complete. If a remaining proof needs more than the deletion, stop and report.
     cargo fmt --all -- --check && cargo clippy --workspace -- -Dwarnings
     cargo test --workspace
 
+**As built.** `ENDPOINTS_RULE` is now `PATH_RULE`. `spec_canon_result` stays, as
+`spec_canon_result_full` without the argument. Also removed, as they served only the cut:
+`map_owned` (`canon.rs`), `copy_step` and `copy_location` (`prims.rs`). `lemma_ord_thread_flow`
+now pulls back the steps' lexicographic order directly, instead of its two-variant key.
+`smoke_interior_props_ignored` lost its endpoints half and is `smoke_interior_props_compared`.
+Also narrowed to one mode: `sink_labels_compared` and `errors_are_errors`, and
+`old_modes_have_no_label_pairs`, now `full_mode_has_no_label_pairs`, in
+`ctadl-query-diff/src/tests.rs`; `changed_sink_labels_reported`, `changed_notification`,
+`changed_status`, `changed_query` and `changed_step_property` in `diff_query.rs`.
+`docs/debugging.md` still describes `--endpoints-only` until Phase 8. `sarif_canon` verifies
+250 items, down from 268.
+
 ## Phase 3: statements of what comparing an end means (R7, R11, R18, R20, D2)
 
 Depends on: 2.

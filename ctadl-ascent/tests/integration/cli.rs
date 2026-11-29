@@ -1698,7 +1698,8 @@ fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> 
 }
 
 /// `--label-pairs-only` answers 0 when only a path differs, 1 when a label pair does, whatever
-/// `--limit` and `--json`, and 2 when given with `--endpoints-only`. A path result that lacks
+/// `--limit` and `--json`, and 2 when given with `--endpoints-only`, which is no longer an
+/// argument. A path result that lacks
 /// `sinkLabels` is no error: it pairs with no label, so it differs from the labelled file. The
 /// output of a model with no `kind` is compared the same way.
 #[test]
@@ -1842,8 +1843,8 @@ fn diff_query_label_pairs_exit_codes() {
     assert_eq!(code, 2, "{out}{err}");
     assert!(out.is_empty(), "no report is printed: {out}");
     assert!(
-        err.contains("--label-pairs-only") && err.contains("--endpoints-only"),
-        "the usage error names both flags: {err}"
+        err.contains("unexpected argument '--endpoints-only'"),
+        "the usage error names the unknown flag: {err}"
     );
 }
 

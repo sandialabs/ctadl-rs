@@ -2,9 +2,8 @@
 //!
 //! Each canonical type `X` has a spec order `ord_X(oa)`, defined from an atom order `oa`, and an
 //! exec `cmp_X` that computes it. Records compare field by field in declaration order;
-//! `None` comes before `Some`; sequences compare element by element, a proper prefix first; a
-//! thread flow's `Steps` come before its `Endpoints`. The orders are stated on the views
-//! (`types`), so `Equal` means equal contents.
+//! `None` comes before `Some`; sequences compare element by element, a proper prefix first.
+//! The orders are stated on the views (`types`), so `Equal` means equal contents.
 
 use crate::types::*;
 use std::cmp::Ordering;
@@ -204,12 +203,6 @@ pub open spec fn ord_thread_flow<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(
     |x: CanonThreadFlowV<A>, y: CanonThreadFlowV<A>|
         match (x, y) {
             (CanonThreadFlowV::Steps(s), CanonThreadFlowV::Steps(t)) => lex(ord_step(oa), s, t),
-            (CanonThreadFlowV::Steps(_), CanonThreadFlowV::Endpoints(_, _)) => Ordering::Less,
-            (CanonThreadFlowV::Endpoints(_, _), CanonThreadFlowV::Steps(_)) => Ordering::Greater,
-            (CanonThreadFlowV::Endpoints(a, b), CanonThreadFlowV::Endpoints(c, d)) => then(
-                ord_step(oa)(a, c),
-                ord_step(oa)(b, d),
-            ),
         }
 }
 
@@ -588,27 +581,14 @@ pub proof fn lemma_ord_thread_flow<A>(oa: spec_fn(A, A) -> Ordering)
         total_order(ord_thread_flow(oa)),
         equal_means_eq(ord_thread_flow(oa)),
 {
-    // `Steps` before `Endpoints`: the key's first component is `None` for `Steps`.
     let st = ord_step(oa);
     lemma_ord_step(oa);
-    lemma_strict_pair(st, st);
-    lemma_strict_opt(ord_pair(st, st));
     lemma_strict_lex(st);
-    lemma_strict_opt(lex_ord(st));
-    lemma_strict_pair(ord_opt(ord_pair(st, st)), ord_opt(lex_ord(st)));
-    let o = ord_pair(ord_opt(ord_pair(st, st)), ord_opt(lex_ord(st)));
     let key = |x: CanonThreadFlowV<A>|
         match x {
-            CanonThreadFlowV::Steps(s) => (None, Some(s)),
-            CanonThreadFlowV::Endpoints(a, b) => (Some((a, b)), None),
+            CanonThreadFlowV::Steps(s) => s,
         };
-    assert forall|x: CanonThreadFlowV<A>, y: CanonThreadFlowV<A>| #[trigger]
-        ord_thread_flow(oa)(x, y) == o(key(x), key(y)) by {
-        if let (CanonThreadFlowV::Steps(s), CanonThreadFlowV::Steps(t)) = (x, y) {
-            assert(o(key(x), key(y)) == then(Ordering::Equal, lex(st, s, t)));
-        }
-    }
-    lemma_pull(o, key, ord_thread_flow(oa));
+    lemma_pull(lex_ord(st), key, ord_thread_flow(oa));
 }
 
 pub proof fn lemma_ord_code_flow<A>(oa: spec_fn(A, A) -> Ordering)
@@ -1406,16 +1386,6 @@ pub fn cmp_thread_flow<A, F: Fn(&A, &A) -> Ordering>(
             Ghost(x@->Steps_0),
             Ghost(y@->Steps_0),
         ),
-        (CanonThreadFlow::Steps(_), CanonThreadFlow::Endpoints(_, _)) => Ordering::Less,
-        (CanonThreadFlow::Endpoints(_, _), CanonThreadFlow::Steps(_)) => Ordering::Greater,
-        (CanonThreadFlow::Endpoints(a, b), CanonThreadFlow::Endpoints(c, d)) => {
-            let first = cmp_step(a, c, cmp, Ghost(oa));
-            if let Ordering::Equal = first {
-                cmp_step(b, d, cmp, Ghost(oa))
-            } else {
-                first
-            }
-        },
     }
 }
 
@@ -1496,8 +1466,7 @@ mod tests {
     use crate::test_util::ghost;
 
     // Mirrors of the canonical types whose derived `Ord` is the documented order: fields in
-    // declaration order, `None` first, sequences lexicographic with a proper prefix first,
-    // `Steps` before `Endpoints`.
+    // declaration order, `None` first, sequences lexicographic with a proper prefix first.
     type MRegion = [Option<i64>; 6];
     type MAddress = (Option<i64>, Option<i64>, Option<u32>);
     type MPhysical = (Option<u32>, Option<u32>, MRegion, Option<MAddress>);
@@ -1524,7 +1493,6 @@ mod tests {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     enum MThreadFlow {
         Steps(Vec<MStep>),
-        Endpoints(MStep, MStep),
     }
 
     type MResult = (
@@ -1583,9 +1551,6 @@ mod tests {
                     .map(|t| match t {
                         CanonThreadFlow::Steps(s) => {
                             MThreadFlow::Steps(s.iter().map(m_step).collect())
-                        }
-                        CanonThreadFlow::Endpoints(a, b) => {
-                            MThreadFlow::Endpoints(m_step(a), m_step(b))
                         }
                     })
                     .collect()
@@ -1688,11 +1653,7 @@ mod tests {
         }
 
         fn thread_flow(&mut self) -> CanonThreadFlow<u32> {
-            if self.next(2) == 0 {
-                CanonThreadFlow::Steps(self.vec(2, Self::step))
-            } else {
-                CanonThreadFlow::Endpoints(self.step(), self.step())
-            }
+            CanonThreadFlow::Steps(self.vec(2, Self::step))
         }
 
         fn keyeds(&mut self) -> Option<Vec<Keyed<u32>>> {
@@ -1731,7 +1692,6 @@ mod tests {
     fn last_step(r: &mut CanonResult<u32>) -> Option<&mut CanonStep<u32>> {
         match r.code_flows.first_mut()?.thread_flows.first_mut()? {
             CanonThreadFlow::Steps(s) => s.last_mut(),
-            CanonThreadFlow::Endpoints(_, b) => Some(b),
         }
     }
 

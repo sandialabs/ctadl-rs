@@ -13,8 +13,6 @@ pub struct Report {
     /// The two files, as given.
     pub a: String,
     pub b: String,
-    /// Whether results of the endpoints rule were compared by their endpoints only.
-    pub endpoints_only: bool,
     /// [`Options::limit`](crate::Options::limit) of the comparison.
     pub limit: usize,
     /// The results of every run of each file; when label pairs are compared, all but the path
@@ -121,9 +119,6 @@ impl Report {
         writeln!(w, "{}", self.first_line())?;
         writeln!(w, "A: {}", self.a)?;
         writeln!(w, "B: {}", self.b)?;
-        if self.endpoints_only {
-            writeln!(w, "flag: --endpoints-only")?;
-        }
         if self.label_pairs.is_some() {
             writeln!(w, "flag: --label-pairs-only")?;
         }

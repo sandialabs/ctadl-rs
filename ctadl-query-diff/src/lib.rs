@@ -9,7 +9,7 @@
 //! gives each notification, each status and each run's query as one canonical JSON string,
 //! and those are compared as sorted multisets of strings, under every mode.
 //!
-//! Under [`Mode::LabelPairs`] the path results, those of [`ENDPOINTS_RULE`] and kind `fail`,
+//! Under [`Mode::LabelPairs`] the path results, those of [`PATH_RULE`] and kind `fail`,
 //! are taken out of the parsed runs before the rest is made canonical. Each gives up its
 //! `taintLabels` and `sinkLabels` and is dropped, and only the distinct pairs of lists are
 //! kept. From those `sarif_canon` forms the label pairs the file witnesses, sorted and without
@@ -30,7 +30,7 @@ use std::path::PathBuf;
 
 pub use atoms::Atoms;
 pub use diff_report::{Sample, Samples};
-pub use driver::{ENDPOINTS_RULE, Mode, Options, diff_query};
+pub use driver::{Mode, Options, PATH_RULE, diff_query};
 pub use parse::{Error as ParseError, Owner as PropertyOwner, Parsed, read_runs};
 pub use report::{LabelPairs, Report};
 pub use sarif_canon::types::Error as CanonError;

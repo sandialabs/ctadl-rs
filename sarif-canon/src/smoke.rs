@@ -45,7 +45,7 @@ proof fn smoke_canon_bag_sorts()
 }
 
 // ---------------------------------------------------------------------------
-// Concrete runs. Atoms: 1 `fail`, 2 `warning`, 10 the endpoints rule, 20 and 21 function
+// Concrete runs. Atoms: 1 `fail`, 2 `warning`, 10 the rule, 20 and 21 function
 // names, 30..=33 step kinds, 40 a URI, 40 and 41 step properties.
 
 spec fn fail() -> u32 { 1 }
@@ -300,22 +300,6 @@ spec fn canon_result(name: u32, kinds: Seq<u32>) -> CanonResultV<u32> {
     }
 }
 
-/// `canon_result` cut to its endpoints, its first and last kinds `a` and `b`.
-spec fn canon_ends(a: u32, b: u32) -> CanonResultV<u32> {
-    CanonResultV {
-        rule: Some(rule()),
-        kind: fail(),
-        level: warning(),
-        locations: Seq::empty(),
-        code_flows: seq![
-            CanonCodeFlowV {
-                thread_flows: seq![CanonThreadFlowV::Endpoints(canon_step(a), canon_step(b))],
-            },
-        ],
-        props: no_props(),
-    }
-}
-
 proof fn calc_result_full(t: Seq<RawLogical<u32>>, i: usize, name: u32, steps: Seq<RawStepV<u32>>, kinds: Seq<u32>)
     requires
         i < t.len(),
@@ -346,43 +330,20 @@ proof fn calc_result_full(t: Seq<RawLogical<u32>>, i: usize, name: u32, steps: S
     assert(spec_canon_props(ou(), no_props()) == no_props());
 }
 
-proof fn calc_result_ends(name: u32, kinds: Seq<u32>)
-    requires
-        kinds.len() > 0,
-    ensures
-        spec_endpoints_result(ou(), canon_result(name, kinds)) == Ok::<CanonResultV<u32>, Error>(
-            canon_ends(kinds[0], kinds.last()),
-        ),
-{
-    let c = canon_result(name, kinds);
-    let steps = kinds.map_values(|k: u32| canon_step(k));
-    let ends = CanonThreadFlowV::Endpoints(canon_step(kinds[0]), canon_step(kinds.last()));
-    assert(spec_endpoints_flow(CanonThreadFlowV::Steps(steps)) == Ok::<CanonThreadFlowV<u32>, Error>(ends));
-    let cf = c.code_flows[0];
-    let flows = spec_canon_seq(cf.thread_flows, |f: CanonThreadFlowV<u32>| spec_endpoints_flow(f));
-    calc_all_ok(flows, seq![ends]);
-    calc_bag_one(ord_thread_flow(ou()), ends);
-    let cut = CanonCodeFlowV { thread_flows: seq![ends] };
-    let cfs = spec_canon_seq(c.code_flows, |f: CanonCodeFlowV<u32>| spec_endpoints_code_flow(ou(), f));
-    calc_all_ok(cfs, seq![cut]);
-    calc_bag_one(ord_code_flow(ou()), cut);
-}
-
 
 /// The canonical results of a run whose results' canonical forms are known.
 proof fn calc_run(
     t: Seq<RawLogical<u32>>,
     results: Seq<RawResultV<u32>>,
-    endpoints_rule: Option<u32>,
     canon: Seq<CanonResultV<u32>>,
 )
     requires
         results.len() == canon.len(),
         forall|k: int|
-            0 <= k < results.len() ==> spec_canon_result(ou(), t, endpoints_rule, #[trigger] results[k])
+            0 <= k < results.len() ==> spec_canon_result(ou(), t, #[trigger] results[k])
                 == Ok::<CanonResultV<u32>, Error>(canon[k]),
     ensures
-        spec_canon_run(ou(), RawRunV { logical: t, results }, endpoints_rule) == Ok::<
+        spec_canon_run(ou(), RawRunV { logical: t, results }) == Ok::<
             Seq<CanonResultV<u32>>,
             Error,
         >(spec_canon_bag(ord_result(ou()), canon)),
@@ -391,7 +352,7 @@ proof fn calc_run(
     let run = RawRunV { logical: t, results };
     let mapped = spec_canon_seq(
         results,
-        |r: RawResultV<u32>| spec_canon_result(ou(), t, endpoints_rule, r),
+        |r: RawResultV<u32>| spec_canon_result(ou(), t, r),
     );
     calc_all_ok(mapped, canon);
     assert(seq![run].drop_first() =~= Seq::<RawRunV<u32>>::empty());
@@ -409,52 +370,40 @@ proof fn calc_steps_of(a: u32, m: u32, b: u32)
 {
 }
 
-/// `result(0, steps_of(a, m, b))` in `table()`, in full and cut to its endpoints.
+/// `result(0, steps_of(a, m, b))` in `table()`.
 proof fn calc_example(a: u32, m: u32, b: u32)
     ensures
-        spec_canon_result(ou(), table(), None, result(0, steps_of(a, m, b))) == Ok::<
+        spec_canon_result(ou(), table(), result(0, steps_of(a, m, b))) == Ok::<
             CanonResultV<u32>,
             Error,
         >(canon_result(20, seq![a, m, b])),
-        spec_canon_result(ou(), table(), Some(rule()), result(0, steps_of(a, m, b))) == Ok::<
-            CanonResultV<u32>,
-            Error,
-        >(canon_ends(a, b)),
 {
     calc_steps_of(a, m, b);
     calc_result_full(table(), 0, 20, steps_of(a, m, b), seq![a, m, b]);
-    calc_result_ends(20, seq![a, m, b]);
 }
 
 // ---------------------------------------------------------------------------
 // Passes.
 
-/// A run with one well-formed result has a canonical form, in full and by endpoints.
+/// A run with one well-formed result has a canonical form.
 proof fn smoke_one_result_defined()
     ensures
-        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), None) == Ok::<
+        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))])) == Ok::<
             Seq<CanonResultV<u32>>,
             Error,
         >(seq![canon_result(20, seq![30u32, 31, 33])]),
-        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), Some(rule())) == Ok::<
-            Seq<CanonResultV<u32>>,
-            Error,
-        >(seq![canon_ends(30, 33)]),
 {
     calc_example(30, 31, 33);
-    calc_run(table(), seq![result(0, steps_of(30, 31, 33))], None, seq![canon_result(20, seq![30u32, 31, 33])]);
+    calc_run(table(), seq![result(0, steps_of(30, 31, 33))], seq![canon_result(20, seq![30u32, 31, 33])]);
     calc_bag_one(ord_result(ou()), canon_result(20, seq![30u32, 31, 33]));
-    calc_run(table(), seq![result(0, steps_of(30, 31, 33))], Some(rule()), seq![canon_ends(30, 33)]);
-    calc_bag_one(ord_result(ou()), canon_ends(30, 33));
 }
 
 /// Swapping the table's two entries, and the reference to match, leaves the result as it was.
 proof fn smoke_renumbered_result_same()
     ensures
-        spec_canon_result(ou(), table(), None, result(0, steps_of(30, 31, 33))) == spec_canon_result(
+        spec_canon_result(ou(), table(), result(0, steps_of(30, 31, 33))) == spec_canon_result(
             ou(),
             table_swapped(),
-            None,
             result(1, steps_of(30, 31, 33)),
         ),
 {
@@ -463,28 +412,12 @@ proof fn smoke_renumbered_result_same()
     calc_result_full(table_swapped(), 1, 20, steps_of(30, 31, 33), seq![30u32, 31, 33]);
 }
 
-proof fn smoke_endpoints_ignore_interior()
-    ensures
-        spec_endpoints(seq![1u32, 2, 3]) == spec_endpoints(seq![1u32, 4, 3]),
-        spec_endpoints(seq![1u32, 2, 3]) == spec_endpoints(seq![1u32, 3]),
-        spec_canon_result(ou(), table(), Some(rule()), result(0, steps_of(30, 31, 33)))
-            == spec_canon_result(ou(), table(), Some(rule()), result(0, steps_of(30, 32, 33))),
-{
-    hide(spec_canon_result);
-    calc_example(30, 31, 33);
-    calc_example(30, 32, 33);
-}
-
 // ---------------------------------------------------------------------------
 // Errors.
 
 proof fn smoke_out_of_range_errs()
     ensures
-        spec_canon_run(ou(), run(seq![result(2, steps_of(30, 31, 33))]), None) == Err::<
-            Seq<CanonResultV<u32>>,
-            Error,
-        >(Error::OutOfRange),
-        spec_canon_run(ou(), run(seq![result(2, steps_of(30, 31, 33))]), Some(rule())) == Err::<
+        spec_canon_run(ou(), run(seq![result(2, steps_of(30, 31, 33))])) == Err::<
             Seq<CanonResultV<u32>>,
             Error,
         >(Error::OutOfRange),
@@ -496,10 +429,7 @@ proof fn smoke_out_of_range_errs()
     calc_all_ok_err(refs, 0, Error::OutOfRange);
     let locs = spec_canon_seq(r.locations, |x: RawLocationV<u32>| spec_canon_location(ou(), table(), x));
     calc_all_ok_err(locs, 0, Error::OutOfRange);
-    let e = Some(rule());
-    let rs = spec_canon_seq(seq![r], |x: RawResultV<u32>| spec_canon_result(ou(), table(), None, x));
-    calc_all_ok_err(rs, 0, Error::OutOfRange);
-    let rs = spec_canon_seq(seq![r], |x: RawResultV<u32>| spec_canon_result(ou(), table(), e, x));
+    let rs = spec_canon_seq(seq![r], |x: RawResultV<u32>| spec_canon_result(ou(), table(), x));
     calc_all_ok_err(rs, 0, Error::OutOfRange);
 }
 
@@ -508,13 +438,6 @@ proof fn smoke_not_increasing_errs()
         spec_canon_result(
             ou(),
             table(),
-            None,
-            result(0, seq![step(2, 30), step(2, 31), step(3, 33)]),
-        ) == Err::<CanonResultV<u32>, Error>(Error::NotIncreasing),
-        spec_canon_result(
-            ou(),
-            table(),
-            Some(rule()),
             result(0, seq![step(2, 30), step(2, 31), step(3, 33)]),
         ) == Err::<CanonResultV<u32>, Error>(Error::NotIncreasing),
         !spec_increasing(seq![Some(2i64), Some(2)]),
@@ -538,14 +461,10 @@ proof fn smoke_not_increasing_errs()
     assert(o[0] is Some && o[1] is Some && !(o[0]->Some_0 < o[1]->Some_0));
 }
 
-/// A thread flow with no steps is not SARIF: an error, with or without the endpoints rule.
+/// A thread flow with no steps is not SARIF: an error.
 proof fn smoke_empty_flow_errs()
     ensures
-        spec_canon_result(ou(), table(), None, result(0, Seq::empty())) == Err::<
-            CanonResultV<u32>,
-            Error,
-        >(Error::EmptyFlow),
-        spec_canon_result(ou(), table(), Some(rule()), result(0, Seq::empty())) == Err::<
+        spec_canon_result(ou(), table(), result(0, Seq::empty())) == Err::<
             CanonResultV<u32>,
             Error,
         >(Error::EmptyFlow),
@@ -587,24 +506,23 @@ proof fn smoke_seq_not_swap_invariant()
 /// The canonical results of a run of one example result, in full.
 proof fn calc_run_one(a: u32, m: u32, b: u32)
     ensures
-        spec_canon_run(ou(), run(seq![result(0, steps_of(a, m, b))]), None) == Ok::<
+        spec_canon_run(ou(), run(seq![result(0, steps_of(a, m, b))])) == Ok::<
             Seq<CanonResultV<u32>>,
             Error,
         >(seq![canon_result(20, seq![a, m, b])]),
 {
     calc_example(a, m, b);
     let x = canon_result(20, seq![a, m, b]);
-    calc_run(table(), seq![result(0, steps_of(a, m, b))], None, seq![x]);
+    calc_run(table(), seq![result(0, steps_of(a, m, b))], seq![x]);
     calc_bag_one(ord_result(ou()), x);
 }
 
 /// Swapping two differing steps of a thread flow changes the result.
 proof fn smoke_swapped_steps_differ()
     ensures
-        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), None) != spec_canon_run(
+        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))])) != spec_canon_run(
             ou(),
             run(seq![result(0, steps_of(31, 30, 33))]),
-            None,
         ),
 {
     hide(spec_canon_run);
@@ -621,9 +539,9 @@ proof fn smoke_swapped_steps_differ()
 }
 
 /// The canonical results of a run of the same example result twice.
-proof fn calc_run_twice(endpoints_rule: Option<u32>, c: CanonResultV<u32>)
+proof fn calc_run_twice(c: CanonResultV<u32>)
     requires
-        spec_canon_result(ou(), table(), endpoints_rule, result(0, steps_of(30, 31, 33))) == Ok::<
+        spec_canon_result(ou(), table(), result(0, steps_of(30, 31, 33))) == Ok::<
             CanonResultV<u32>,
             Error,
         >(c),
@@ -631,19 +549,17 @@ proof fn calc_run_twice(endpoints_rule: Option<u32>, c: CanonResultV<u32>)
         spec_canon_run(
             ou(),
             run(seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 31, 33))]),
-            endpoints_rule,
         ) == Ok::<Seq<CanonResultV<u32>>, Error>(seq![c, c]),
-        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), endpoints_rule) == Ok::<
+        spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))])) == Ok::<
             Seq<CanonResultV<u32>>,
             Error,
         >(seq![c]),
 {
     hide(spec_canon_result);
     hide(spec_canon_result_full);
-    hide(spec_endpoints_result);
     let r = result(0, steps_of(30, 31, 33));
-    calc_run(table(), seq![r, r], endpoints_rule, seq![c, c]);
-    calc_run(table(), seq![r], endpoints_rule, seq![c]);
+    calc_run(table(), seq![r, r], seq![c, c]);
+    calc_run(table(), seq![r], seq![c]);
     calc_bag_twice(ord_result(ou()), c);
     calc_bag_one(ord_result(ou()), c);
 }
@@ -654,61 +570,14 @@ proof fn smoke_deleted_duplicate_differs()
         spec_canon_run(
             ou(),
             run(seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 31, 33))]),
-            None,
-        ) != spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), None),
+        ) != spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))])),
 {
     hide(spec_canon_run);
     hide(spec_canon_result);
     calc_example(30, 31, 33);
     let c = canon_result(20, seq![30u32, 31, 33]);
-    calc_run_twice(None, c);
+    calc_run_twice(c);
     assert(seq![c, c].len() != seq![c].len());
-}
-
-/// The canonical results of a run of two example results with equal endpoints, by endpoints.
-proof fn calc_run_equal_endpoints()
-    ensures
-        spec_canon_run(
-            ou(),
-            run(seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 32, 33))]),
-            Some(rule()),
-        ) == Ok::<Seq<CanonResultV<u32>>, Error>(seq![canon_ends(30, 33), canon_ends(30, 33)]),
-{
-    hide(spec_canon_result);
-    hide(spec_canon_result_full);
-    hide(spec_endpoints_result);
-    calc_example(30, 31, 33);
-    calc_example(30, 32, 33);
-    let e = canon_ends(30, 33);
-    calc_run(
-        table(),
-        seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 32, 33))],
-        Some(rule()),
-        seq![e, e],
-    );
-    calc_bag_twice(ord_result(ou()), e);
-}
-
-/// With the endpoints rule, two results with equal endpoints are two equal results, not one.
-proof fn smoke_equal_endpoints_count_twice()
-    ensures
-        spec_canon_run(
-            ou(),
-            run(seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 32, 33))]),
-            Some(rule()),
-        ) == Ok::<Seq<CanonResultV<u32>>, Error>(seq![canon_ends(30, 33), canon_ends(30, 33)]),
-        spec_canon_run(
-            ou(),
-            run(seq![result(0, steps_of(30, 31, 33)), result(0, steps_of(30, 32, 33))]),
-            Some(rule()),
-        ) != spec_canon_run(ou(), run(seq![result(0, steps_of(30, 31, 33))]), Some(rule())),
-{
-    hide(spec_canon_run);
-    hide(spec_canon_result);
-    calc_run_equal_endpoints();
-    calc_example(30, 31, 33);
-    calc_run_twice(Some(rule()), canon_ends(30, 33));
-    assert(seq![canon_ends(30, 33), canon_ends(30, 33)].len() != seq![canon_ends(30, 33)].len());
 }
 
 /// Two results that differ only in one region's start line are not `Equal`.
@@ -948,18 +817,6 @@ spec fn canon_result_of(name: u32, steps: Seq<CanonStepV<u32>>) -> CanonResultV<
     }
 }
 
-/// `canon_ends` with these canonical endpoints.
-spec fn canon_ends_of(a: CanonStepV<u32>, b: CanonStepV<u32>) -> CanonResultV<u32> {
-    CanonResultV {
-        rule: Some(rule()),
-        kind: fail(),
-        level: warning(),
-        locations: Seq::empty(),
-        code_flows: seq![CanonCodeFlowV { thread_flows: seq![CanonThreadFlowV::Endpoints(a, b)] }],
-        props: no_props(),
-    }
-}
-
 proof fn calc_step_props(
     t: Seq<RawLogical<u32>>,
     order: i64,
@@ -1042,43 +899,17 @@ proof fn calc_result_full_of(
     assert(spec_canon_props(ou(), no_props()) == no_props());
 }
 
-/// `calc_result_ends` for steps with any properties.
-proof fn calc_result_ends_of(name: u32, steps: Seq<CanonStepV<u32>>)
-    requires
-        steps.len() > 0,
-    ensures
-        spec_endpoints_result(ou(), canon_result_of(name, steps)) == Ok::<CanonResultV<u32>, Error>(
-            canon_ends_of(steps[0], steps.last()),
-        ),
-{
-    let c = canon_result_of(name, steps);
-    let ends = CanonThreadFlowV::Endpoints(steps[0], steps.last());
-    assert(spec_endpoints_flow(CanonThreadFlowV::Steps(steps)) == Ok::<CanonThreadFlowV<u32>, Error>(ends));
-    let cf = c.code_flows[0];
-    let flows = spec_canon_seq(cf.thread_flows, |f: CanonThreadFlowV<u32>| spec_endpoints_flow(f));
-    calc_all_ok(flows, seq![ends]);
-    calc_bag_one(ord_thread_flow(ou()), ends);
-    let cut = CanonCodeFlowV { thread_flows: seq![ends] };
-    let cfs = spec_canon_seq(c.code_flows, |f: CanonCodeFlowV<u32>| spec_endpoints_code_flow(ou(), f));
-    calc_all_ok(cfs, seq![cut]);
-    calc_bag_one(ord_code_flow(ou()), cut);
-}
-
-/// `result(0, prop_steps(v, c, s))` in `table()`, in full and cut to its endpoints.
+/// `result(0, prop_steps(v, c, s))` in `table()`.
 proof fn calc_prop_example(v: Seq<Option<u32>>, c: Seq<Option<u32>>, s: Seq<Option<bool>>)
     requires
         v.len() == 3,
         c.len() == 3,
         s.len() == 3,
     ensures
-        spec_canon_result(ou(), table(), None, result(0, prop_steps(v, c, s))) == Ok::<
+        spec_canon_result(ou(), table(), result(0, prop_steps(v, c, s))) == Ok::<
             CanonResultV<u32>,
             Error,
         >(canon_result_of(20, canon_prop_steps(v, c, s))),
-        spec_canon_result(ou(), table(), Some(rule()), result(0, prop_steps(v, c, s))) == Ok::<
-            CanonResultV<u32>,
-            Error,
-        >(canon_ends_of(canon_step_props(30, v[0], c[0], s[0]), canon_step_props(33, v[2], c[2], s[2]))),
 {
     let steps = prop_steps(v, c, s);
     let canon = canon_prop_steps(v, c, s);
@@ -1095,7 +926,6 @@ proof fn calc_prop_example(v: Seq<Option<u32>>, c: Seq<Option<u32>>, s: Seq<Opti
     }
     calc_flow_of(table(), steps, canon);
     calc_result_full_of(table(), 0, 20, steps, canon);
-    calc_result_ends_of(20, canon);
 }
 
 /// The canonical results of a run of `result(0, prop_steps(v, c, s))`, in full.
@@ -1105,14 +935,14 @@ proof fn calc_prop_run_one(v: Seq<Option<u32>>, c: Seq<Option<u32>>, s: Seq<Opti
         c.len() == 3,
         s.len() == 3,
     ensures
-        spec_canon_run(ou(), run(seq![result(0, prop_steps(v, c, s))]), None) == Ok::<
+        spec_canon_run(ou(), run(seq![result(0, prop_steps(v, c, s))])) == Ok::<
             Seq<CanonResultV<u32>>,
             Error,
         >(seq![canon_result_of(20, canon_prop_steps(v, c, s))]),
 {
     calc_prop_example(v, c, s);
     let x = canon_result_of(20, canon_prop_steps(v, c, s));
-    calc_run(table(), seq![result(0, prop_steps(v, c, s))], None, seq![x]);
+    calc_run(table(), seq![result(0, prop_steps(v, c, s))], seq![x]);
     calc_bag_one(ord_result(ou()), x);
 }
 
@@ -1207,57 +1037,13 @@ proof fn smoke_step_props_ordered()
     assert(lex(ou(), seq![30u32], seq![31u32]) == Ordering::Less);
 }
 
-/// Passes, endpoints: with the endpoints rule, the first and last steps' properties are compared.
-proof fn smoke_endpoint_props_compared()
+/// Passes: an interior step's properties are compared.
+proof fn smoke_interior_props_compared()
     ensures
-        spec_canon_result(ou(), table(), Some(rule()), result(0, prop_steps(seq![Some(40u32), None, None], none3(), none3())))
+        spec_canon_result(ou(), table(), result(0, prop_steps(seq![None, Some(40u32), None], none3(), none3())))
             != spec_canon_result(
             ou(),
             table(),
-            Some(rule()),
-            result(0, prop_steps(seq![Some(41u32), None, None], none3(), none3())),
-        ),
-        spec_canon_result(ou(), table(), Some(rule()), result(0, prop_steps(none3(), seq![None, None, Some(40u32)], none3())))
-            != spec_canon_result(
-            ou(),
-            table(),
-            Some(rule()),
-            result(0, prop_steps(none3(), seq![None, None, Some(41u32)], none3())),
-        ),
-{
-    hide(spec_canon_result);
-    calc_prop_example(seq![Some(40u32), None, None], none3(), none3());
-    calc_prop_example(seq![Some(41u32), None, None], none3(), none3());
-    calc_prop_example(none3(), seq![None, None, Some(40u32)], none3());
-    calc_prop_example(none3(), seq![None, None, Some(41u32)], none3());
-    let (a, b) = (
-        canon_ends_of(canon_step_props(30, Some(40), None, None), canon_step_props(33, None, None, None)),
-        canon_ends_of(canon_step_props(30, Some(41), None, None), canon_step_props(33, None, None, None)),
-    );
-    assert(a.code_flows[0].thread_flows[0] != b.code_flows[0].thread_flows[0]);
-    let (a, b) = (
-        canon_ends_of(canon_step_props(30, None, None, None), canon_step_props(33, None, Some(40), None)),
-        canon_ends_of(canon_step_props(30, None, None, None), canon_step_props(33, None, Some(41), None)),
-    );
-    assert(a.code_flows[0].thread_flows[0] != b.code_flows[0].thread_flows[0]);
-}
-
-/// Passes, endpoints: with the endpoints rule an interior step's properties are not compared;
-/// without it they are.
-proof fn smoke_interior_props_ignored()
-    ensures
-        spec_canon_result(ou(), table(), Some(rule()), result(0, prop_steps(seq![None, Some(40u32), None], none3(), none3())))
-            == spec_canon_result(
-            ou(),
-            table(),
-            Some(rule()),
-            result(0, prop_steps(seq![None, Some(41u32), None], none3(), none3())),
-        ),
-        spec_canon_result(ou(), table(), None, result(0, prop_steps(seq![None, Some(40u32), None], none3(), none3())))
-            != spec_canon_result(
-            ou(),
-            table(),
-            None,
             result(0, prop_steps(seq![None, Some(41u32), None], none3(), none3())),
         ),
 {
@@ -1279,11 +1065,10 @@ proof fn smoke_step_relations_need_props()
     ensures
         !step_permuted(step_props(1, 30, Some(40), None, None), step_props(1, 30, Some(41), None, None)),
         !step_renumbered(seq![0int, 1], 2, step_props(1, 30, Some(40), None, None), step_props(1, 30, Some(41), None, None)),
-        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), seq![None, Some(40u32), None], none3()))]), None)
+        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), seq![None, Some(40u32), None], none3()))]))
             != spec_canon_run(
             ou(),
             run(seq![result(0, prop_steps(none3(), seq![None, Some(41u32), None], none3()))]),
-            None,
         ),
 {
     hide(spec_canon_run);
@@ -1314,13 +1099,12 @@ proof fn smoke_step_relations_need_summarized()
             step_props(1, 30, None, None, Some(true)),
             step_props(1, 30, None, None, Some(false)),
         ),
-        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), seq![None, Some(true), None]))]), None)
-            != spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), none3()))]), None),
-        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), seq![None, Some(true), None]))]), None)
+        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), seq![None, Some(true), None]))]))
+            != spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), none3()))])),
+        spec_canon_run(ou(), run(seq![result(0, prop_steps(none3(), none3(), seq![None, Some(true), None]))]))
             != spec_canon_run(
             ou(),
             run(seq![result(0, prop_steps(none3(), none3(), seq![None, Some(false), None]))]),
-            None,
         ),
 {
     hide(spec_canon_run);
@@ -1487,22 +1271,6 @@ proof fn smoke_sink_labels_sorted()
     assert(seq![12u32, 11].drop_first() =~= seq![11u32]);
     assert(seq![11u32].drop_first() =~= Seq::<u32>::empty());
     assert(seq![11u32] + seq![12u32] =~= seq![11u32, 12]);
-}
-
-/// Passes, endpoints: a result cut to its endpoints keeps its `sinkLabels`.
-proof fn smoke_endpoints_keep_sink_labels()
-    ensures
-        spec_endpoints_result(
-            ou(),
-            CanonResultV {
-                props: label_props(None, Some(seq![11u32, 12])),
-                ..canon_result(20, seq![30u32, 31, 33])
-            },
-        ) == Ok::<CanonResultV<u32>, Error>(
-            CanonResultV { props: label_props(None, Some(seq![11u32, 12])), ..canon_ends(30, 33) },
-        ),
-{
-    calc_result_ends(20, seq![30u32, 31, 33]);
 }
 
 /// Passes: props that differ only in `sinkLabels` are not `Equal`, and absent `sinkLabels` come

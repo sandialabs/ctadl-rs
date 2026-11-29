@@ -190,12 +190,10 @@ pub struct CanonStep<A> {
     pub summarized: Option<bool>,
 }
 
-/// A thread flow: all its steps in order, or, when only endpoints are compared, its first and
-/// last.
+/// A thread flow: all its steps in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonThreadFlow<A> {
     Steps(Vec<CanonStep<A>>),
-    Endpoints(CanonStep<A>, CanonStep<A>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,12 +208,11 @@ pub struct CanonResult<A> {
     pub rule: Option<A>,
     pub kind: A,
     pub level: A,
-    /// A bag; empty when only endpoints are compared.
+    /// A bag.
     pub locations: Vec<CanonLocation<A>>,
     /// A bag.
     pub code_flows: Vec<CanonCodeFlow<A>>,
-    /// Its bags sorted. When only endpoints are compared, only `labels`, `sink_labels`,
-    /// `source_fns` and `sink_fns` are kept; the rest are `None`.
+    /// Its bags sorted.
     pub props: Props<A>,
 }
 
@@ -305,7 +302,6 @@ pub struct CanonStepV<A> {
 
 pub enum CanonThreadFlowV<A> {
     Steps(Seq<CanonStepV<A>>),
-    Endpoints(CanonStepV<A>, CanonStepV<A>),
 }
 
 pub struct CanonCodeFlowV<A> {
@@ -439,7 +435,6 @@ impl<A> CanonThreadFlow<A> {
             CanonThreadFlow::Steps(s) => CanonThreadFlowV::Steps(
                 s@.map_values(|x: CanonStep<A>| x@),
             ),
-            CanonThreadFlow::Endpoints(a, b) => CanonThreadFlowV::Endpoints(a@, b@),
         }
     }
 }

@@ -529,7 +529,6 @@ fn json_matches_text() {
             r.more_in_a.rows.len()
         );
         assert_eq!(j["a"], json!(x.display().to_string()));
-        assert_eq!(j["endpoints_only"], json!(false));
     }
     let r = diff(&a, &b);
     assert_eq!((r.notifications_differ(), r.invocations_differ()), (2, 2));
@@ -539,84 +538,6 @@ fn json_matches_text() {
         j["queries_more_in_a"]["rows"][0]["row"],
         json!(r#"{"text":"source -> sink"}"#)
     );
-}
-
-#[test]
-fn endpoints_only() {
-    let f = Files::new();
-    let a = f.write("a.sarif", &doc(vec![flow(&[3, 5, 6, 7])]));
-    let b = f.write("b.sarif", &doc(vec![flow(&[3, 6, 5, 7])]));
-    let ends = Options {
-        mode: Mode::EndpointsOnly,
-        ..Options::default()
-    };
-    assert!(!diff(&a, &b).identical());
-    let r = diff_query(&a, &b, &ends).unwrap();
-    assert!(r.identical());
-    assert!(r.to_text().contains("\nflag: --endpoints-only\n"));
-
-    // Two flows with the same endpoints still count twice.
-    let two = f.write("two.sarif", &doc(vec![flow(&[3, 5, 7]), flow(&[3, 6, 7])]));
-    let one = f.write("one.sarif", &doc(vec![flow(&[3, 4, 7])]));
-    let r = diff_query(&two, &one, &ends).unwrap();
-    assert_eq!(counts(&r), (vec![(2, 1)], vec![]));
-    assert!(r.more_in_a.rows[0].row.contains("\"endpoints\":["));
-
-    // Other rules are compared in full.
-    let a = f.write("sa.sarif", &doc(vec![source(3)]));
-    let b = f.write("sb.sarif", &doc(vec![source(4)]));
-    assert!(!diff_query(&a, &b, &ends).unwrap().identical());
-
-    // Each endpoint's properties are compared; an interior step's are not.
-    let props = |vertex: [u32; 3], callee: [&str; 3]| {
-        let ps: Vec<Option<Value>> = vertex
-            .iter()
-            .zip(callee)
-            .map(|(&v, c)| Some(json!({"taintVertex": format!("call-arg(1, {v})"), "callee": c})))
-            .collect();
-        doc(vec![flow_with(&[3, 5, 7], &ps)])
-    };
-    let a = f.write("pa.sarif", &props([0, 0, 0], ["f", "g", "h"]));
-    for (name, b, same) in [
-        ("interior.sarif", props([0, 1, 0], ["f", "g", "h"]), true),
-        ("first.sarif", props([1, 0, 0], ["f", "g", "h"]), false),
-        ("last.sarif", props([0, 0, 0], ["f", "g", "k"]), false),
-    ] {
-        let b = f.write(name, &b);
-        assert!(!diff(&a, &b).identical(), "{name}");
-        let r = diff_query(&a, &b, &ends).unwrap();
-        assert_eq!(r.identical(), same, "{name}");
-        if !same {
-            assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{name}");
-        }
-    }
-
-    // Notifications and statuses are compared as without the flag.
-    let with = |ok: bool, level: &str| {
-        invoked(
-            doc(vec![flow(&[3, 5, 7])]),
-            vec![invocation(
-                ok,
-                Some(0),
-                vec![notification("N1", level, "f")],
-            )],
-        )
-    };
-    let a = f.write("na.sarif", &with(true, "warning"));
-    for (name, b, want) in [
-        ("nb.sarif", with(true, "error"), (2, 0)),
-        ("ib.sarif", with(false, "warning"), (0, 2)),
-    ] {
-        let b = f.write(name, &b);
-        let r = diff_query(&a, &b, &ends).unwrap();
-        assert!(!r.identical(), "{name}");
-        assert_eq!(r.results_differ(), 0, "{name}");
-        assert_eq!(
-            (r.notifications_differ(), r.invocations_differ()),
-            want,
-            "{name}"
-        );
-    }
 }
 
 #[test]
@@ -685,68 +606,6 @@ fn summarized_compared() {
         let r = diff(&a, &b);
         assert!(!r.identical(), "{name}");
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{name}");
-    }
-}
-
-/// Under `--endpoints-only`, a step's `callee` and `summarized` are compared on the first and
-/// the last step only.
-#[test]
-fn endpoints_only_reads_first_and_last() {
-    let f = Files::new();
-    let ends = Options {
-        mode: Mode::EndpointsOnly,
-        ..Options::default()
-    };
-    let vertex = |k: u32| format!("call-arg({k}, 0)");
-    let called = |k: u32, c: &str| json!({"taintVertex": vertex(k), "callee": c});
-    let summarized = |k: u32| json!({"taintVertex": vertex(k), "summarized": true});
-    let bare = |k: u32| json!({"taintVertex": vertex(k)});
-    let with = |props: [Value; 4]| doc(vec![flow_with(&[3, 5, 6, 7], &props.map(Some))]);
-    // The interior steps are a call step and a summarized one; so is the last, in turn.
-    let base = |last: Value| [called(1, "f"), called(2, "g"), summarized(3), last];
-    for (last, edited, same) in [
-        (
-            summarized(4),
-            [
-                called(1, "f"),
-                called(2, "g2"),
-                summarized(3),
-                summarized(4),
-            ],
-            true,
-        ),
-        (
-            summarized(4),
-            [called(1, "f"), called(2, "g"), bare(3), summarized(4)],
-            true,
-        ),
-        (
-            called(4, "h"),
-            [
-                called(1, "f"),
-                called(2, "g"),
-                summarized(3),
-                called(4, "h2"),
-            ],
-            false,
-        ),
-        (
-            summarized(4),
-            [called(1, "f"), called(2, "g"), summarized(3), bare(4)],
-            false,
-        ),
-    ] {
-        let what = format!("{edited:?}");
-        let a = f.write("a.sarif", &with(base(last)));
-        let b = f.write("b.sarif", &with(edited));
-        let r = diff(&a, &b);
-        assert!(!r.identical(), "{what}");
-        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
-        let r = diff_query(&a, &b, &ends).unwrap();
-        assert_eq!(r.identical(), same, "{what}");
-        if !same {
-            assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
-        }
     }
 }
 
@@ -823,7 +682,7 @@ fn query_compared() {
     let mut same = with(json!({"text": "source -> sink", "name": "q", "results": 7}));
     same["runs"][0]["properties"]["other"] = json!(1);
     let same = f.write("same.sarif", &same);
-    for mode in [Mode::Full, Mode::EndpointsOnly, Mode::LabelPairs] {
+    for mode in [Mode::Full, Mode::LabelPairs] {
         let opts = Options {
             mode,
             ..Options::default()
@@ -891,54 +750,45 @@ fn errors_are_errors() {
         bad_step("summarized_null.sarif", json!({"summarized": null})),
     ];
 
-    for mode in [Mode::Full, Mode::EndpointsOnly] {
-        let opts = Options {
-            mode,
-            ..Options::default()
-        };
-        for (bad, canon) in [
-            (&missing, None),
-            (&not_json, None),
-            (&bad_callee, None),
-            (&out_of_range, Some(CanonError::OutOfRange)),
-            (&not_increasing, Some(CanonError::NotIncreasing)),
-            (&empty, Some(CanonError::EmptyFlow)),
-        ] {
-            for (x, y) in [(&good, bad), (bad, &good)] {
-                let e = diff_query(x, y, &opts).unwrap_err();
-                assert_eq!(&e.file, bad);
-                match (&e.kind, canon) {
-                    (ErrorKind::Parse(_), None) => {}
-                    (ErrorKind::Canon(k), Some(c)) => assert_eq!(*k, c),
-                    (k, c) => panic!("{k:?} for {c:?}"),
-                }
-                assert!(e.to_string().starts_with(&bad.display().to_string()));
+    let opts = Options::default();
+    for (bad, canon) in [
+        (&missing, None),
+        (&not_json, None),
+        (&bad_callee, None),
+        (&out_of_range, Some(CanonError::OutOfRange)),
+        (&not_increasing, Some(CanonError::NotIncreasing)),
+        (&empty, Some(CanonError::EmptyFlow)),
+    ] {
+        for (x, y) in [(&good, bad), (bad, &good)] {
+            let e = diff_query(x, y, &opts).unwrap_err();
+            assert_eq!(&e.file, bad);
+            match (&e.kind, canon) {
+                (ErrorKind::Parse(_), None) => {}
+                (ErrorKind::Canon(k), Some(c)) => assert_eq!(*k, c),
+                (k, c) => panic!("{k:?} for {c:?}"),
             }
+            assert!(e.to_string().starts_with(&bad.display().to_string()));
         }
-        for bad in &bad_summarized {
-            for (x, y) in [(&good, bad), (bad, &good)] {
-                let e = diff_query(x, y, &opts).unwrap_err();
-                assert_eq!(&e.file, bad);
-                assert!(matches!(e.kind, ErrorKind::Parse(_)), "{e}");
-                assert!(
-                    e.to_string()
-                        .ends_with("step property `summarized` is not a boolean"),
-                    "{e}"
-                );
-            }
+    }
+    for bad in &bad_summarized {
+        for (x, y) in [(&good, bad), (bad, &good)] {
+            let e = diff_query(x, y, &opts).unwrap_err();
+            assert_eq!(&e.file, bad);
+            assert!(matches!(e.kind, ErrorKind::Parse(_)), "{e}");
+            assert!(
+                e.to_string()
+                    .ends_with("step property `summarized` is not a boolean"),
+                "{e}"
+            );
         }
     }
 }
 
 /// `sinkLabels` is a bag: its order is no difference, a changed element is, and so is having
-/// it against lacking it. It is compared under `--endpoints-only` too, and printed.
+/// it against lacking it. It is printed.
 #[test]
 fn sink_labels_compared() {
     let f = Files::new();
-    let ends = Options {
-        mode: Mode::EndpointsOnly,
-        ..Options::default()
-    };
     let with = |labels: Option<Value>| {
         let mut r = flow(&[3, 5, 7]);
         if let Some(l) = labels {
@@ -948,22 +798,16 @@ fn sink_labels_compared() {
     };
     let a = f.write("a.sarif", &with(Some(json!(["S", "T"]))));
     let permuted = f.write("permuted.sarif", &with(Some(json!(["T", "S"]))));
-    for opts in [Options::default(), ends.clone()] {
-        assert!(diff_query(&a, &permuted, &opts).unwrap().identical());
-    }
+    assert!(diff(&a, &permuted).identical());
 
     let lacking = f.write("lacking.sarif", &with(None));
     let lacking_too = f.write("lacking_too.sarif", &with(None));
     assert!(diff(&lacking, &lacking_too).identical());
 
     let changed = f.write("changed.sarif", &with(Some(json!(["S", "U"]))));
-    for (b, opts) in [
-        (&lacking, Options::default()),
-        (&changed, Options::default()),
-        (&changed, ends.clone()),
-    ] {
-        let r = diff_query(&a, b, &opts).unwrap();
-        let what = format!("{} {:?}", b.display(), opts.mode);
+    for b in [&lacking, &changed] {
+        let r = diff(&a, b);
+        let what = b.display().to_string();
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
         let j: Value = serde_json::from_str(&r.to_json()).unwrap();
         let row = j["more_in_a"]["rows"][0]["row"].as_str().unwrap();
@@ -1452,7 +1296,6 @@ fn label_pairs_json() {
         assert_eq!(j["result"], json!(first));
         assert_eq!(j["label_pairs_differ"], json!(r.label_pairs_differ()));
         assert_eq!(j["results_differ"], json!(r.results_differ()));
-        assert_eq!(j["endpoints_only"], json!(false));
         let jl = &j["label_pairs"];
         assert_eq!(jl["pairs_a"], json!(l.pairs_a));
         assert_eq!(jl["pairs_b"], json!(l.pairs_b));
@@ -1567,7 +1410,7 @@ fn label_pairs_swap_is_mirror() {
 }
 
 #[test]
-fn old_modes_have_no_label_pairs() {
+fn full_mode_has_no_label_pairs() {
     let f = Files::new();
     let a = f.write(
         "a.sarif",
@@ -1577,21 +1420,15 @@ fn old_modes_have_no_label_pairs() {
         "b.sarif",
         &doc(vec![flow_labelled(&[3, 6, 7], &["b"], &["y"]), source(3)]),
     );
-    for mode in [Mode::Full, Mode::EndpointsOnly] {
-        let opts = Options {
-            mode,
-            ..Options::default()
-        };
-        for (x, y) in [(&a, &a), (&a, &b)] {
-            let r = diff_query(x, y, &opts).unwrap();
-            assert_eq!(r.label_pairs, None, "{mode:?}");
-            assert_eq!(r.label_pairs_differ(), 0, "{mode:?}");
-            let j: Value = serde_json::from_str(&r.to_json()).unwrap();
-            assert!(j.get("label_pairs").is_none(), "{mode:?}");
-            assert!(j.get("label_pairs_differ").is_none(), "{mode:?}");
-            let text = r.to_text();
-            assert!(!text.contains("label pairs"), "{mode:?}");
-            assert!(!text.contains("--label-pairs-only"), "{mode:?}");
-        }
+    for (x, y) in [(&a, &a), (&a, &b)] {
+        let r = diff(x, y);
+        assert_eq!(r.label_pairs, None);
+        assert_eq!(r.label_pairs_differ(), 0);
+        let j: Value = serde_json::from_str(&r.to_json()).unwrap();
+        assert!(j.get("label_pairs").is_none());
+        assert!(j.get("label_pairs_differ").is_none());
+        let text = r.to_text();
+        assert!(!text.contains("label pairs"));
+        assert!(!text.contains("--label-pairs-only"));
     }
 }

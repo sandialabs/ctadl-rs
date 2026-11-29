@@ -13,8 +13,8 @@ use sarif_canon::u32_atoms::{canon_runs_u32, cmp_pair_u32, cmp_result_u32, label
 use crate::report::{LabelPairs, Report};
 use crate::{Atoms, Error, ErrorKind, read_runs, render};
 
-/// The rule whose results `--endpoints-only` compares by their thread flows' endpoints.
-pub const ENDPOINTS_RULE: &str = "C0001.tainted-path";
+/// The rule of path results.
+pub const PATH_RULE: &str = "C0001.tainted-path";
 
 /// What a comparison compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,11 +22,7 @@ pub enum Mode {
     /// Every result whole.
     #[default]
     Full,
-    /// Results of [`ENDPOINTS_RULE`] by the endpoints of their thread flows, leaving out their
-    /// interior steps, primary locations and result taint vertices. Each endpoint is compared
-    /// whole, its step properties included.
-    EndpointsOnly,
-    /// The path results, those of [`ENDPOINTS_RULE`] and kind `fail`, as the set of label
+    /// The path results, those of [`PATH_RULE`] and kind `fail`, as the set of label
     /// pairs they witness: each pair of a label in a path result's `taintLabels` and one in
     /// its `sinkLabels`. Nothing else of a path result is compared, nor how many there are.
     /// Every other result is compared whole, as in [`Mode::Full`]. A property that is absent
@@ -76,24 +72,18 @@ pub(crate) fn diff_with(
     let pa = parse(a, &mut atoms)?;
     let pb = parse(b, &mut atoms)?;
 
-    let canon = |file: &Path, runs: Vec<RawRun<u32>>, endpoints_rule: Option<u32>| {
-        canon_runs_u32(&runs, endpoints_rule).map_err(|e| error(file, ErrorKind::Canon(e)))
+    let canon = |file: &Path, runs: Vec<RawRun<u32>>| {
+        canon_runs_u32(&runs).map_err(|e| error(file, ErrorKind::Canon(e)))
     };
     let (ca, cb, pairs) = match opts.mode {
-        Mode::Full => (canon(a, pa.runs, None)?, canon(b, pb.runs, None)?, None),
-        Mode::EndpointsOnly => {
-            // An absent atom means neither file has a result of the rule, so there is nothing
-            // to cut.
-            let rule = atoms.get_id(ENDPOINTS_RULE);
-            (canon(a, pa.runs, rule)?, canon(b, pb.runs, rule)?, None)
-        }
+        Mode::Full => (canon(a, pa.runs)?, canon(b, pb.runs)?, None),
         Mode::LabelPairs => {
             // Interned even when absent, so a file without them gets atoms no result holds.
-            let rule = atoms.intern(ENDPOINTS_RULE);
+            let rule = atoms.intern(PATH_RULE);
             let fail = atoms.intern("fail");
             let split = |file: &Path, mut runs: Vec<RawRun<u32>>| {
                 let pairs = take_label_pairs(&mut runs, rule, fail);
-                Ok::<_, Error>((pairs, canon(file, runs, None)?))
+                Ok::<_, Error>((pairs, canon(file, runs)?))
             };
             let (pairs_a, ca) = split(a, pa.runs)?;
             let (pairs_b, cb) = split(b, pb.runs)?;
@@ -143,7 +133,6 @@ pub(crate) fn diff_with(
     Ok(Report {
         a: a.display().to_string(),
         b: b.display().to_string(),
-        endpoints_only: opts.mode == Mode::EndpointsOnly,
         limit: opts.limit,
         results_a: ca.len(),
         results_b: cb.len(),

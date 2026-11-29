@@ -68,17 +68,13 @@ impl Json<'_> {
         Value::Object(m)
     }
 
-    /// `{"locations": [steps]}`, or, cut to its endpoints, `{"endpoints": [first, last]}`.
+    /// `{"locations": [steps]}`.
     fn thread_flow(&self, t: &CanonThreadFlow<u32>) -> Value {
         let mut m = Map::new();
         match t {
             CanonThreadFlow::Steps(steps) => {
                 let ss = steps.iter().map(|s| self.step(s)).collect();
                 m.insert("locations".into(), Value::Array(ss));
-            }
-            CanonThreadFlow::Endpoints(first, last) => {
-                let ends = vec![self.step(first), self.step(last)];
-                m.insert("endpoints".into(), Value::Array(ends));
             }
         }
         Value::Object(m)

@@ -72,7 +72,7 @@ fn cmp_u32(x: &u32, y: &u32) -> (o: Ordering)
 }
 
 /// The canonical results of all of `runs`, pooled and sorted by `cmp_result_u32`.
-pub fn canon_runs_u32(runs: &[RawRun<u32>], endpoints_rule: Option<u32>) -> (r: Result<
+pub fn canon_runs_u32(runs: &[RawRun<u32>]) -> (r: Result<
     Vec<CanonResult<u32>>,
     Error,
 >)
@@ -80,7 +80,6 @@ pub fn canon_runs_u32(runs: &[RawRun<u32>], endpoints_rule: Option<u32>) -> (r: 
         lift_vec(result_view(), r) == spec_canon_runs(
             ord_u32(),
             runs@.map_values(|x: RawRun<u32>| x@),
-            endpoints_rule,
         ),
         r is Ok ==> sorted(ord_result_u32(), r->Ok_0@),
 {
@@ -92,7 +91,7 @@ pub fn canon_runs_u32(runs: &[RawRun<u32>], endpoints_rule: Option<u32>) -> (r: 
         lemma_ord_u32();
         assert(computes(cmp, ord_u32()));
     }
-    canon_runs(runs, endpoints_rule, &cmp, Ghost(ord_u32()))
+    canon_runs(runs, &cmp, Ghost(ord_u32()))
 }
 
 /// The order `canon_runs_u32` sorts by.
@@ -183,7 +182,7 @@ mod tests {
             logical: Vec::new(),
             results: vec![result(3), result(1), result(2), result(1)],
         };
-        let r = canon_runs_u32(&[run], None).unwrap();
+        let r = canon_runs_u32(&[run]).unwrap();
         let rules: Vec<_> = r.iter().map(|c| c.rule).collect();
         assert_eq!(rules, [Some(1), Some(1), Some(2), Some(3)]);
         assert!(r.windows(2).all(|w| cmp_result_u32(&w[0], &w[1]).is_le()));

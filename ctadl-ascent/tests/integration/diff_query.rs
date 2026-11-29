@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_query_diff::{ENDPOINTS_RULE, LabelPairs, Mode, Options, Report, Samples, diff_query};
+use ctadl_query_diff::{LabelPairs, Mode, Options, Report, Samples, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -327,28 +327,18 @@ fn renumber_steps(steps: &mut [Value]) {
     }
 }
 
-fn diff(a: &Path, b: &Path, endpoints_only: bool) -> Report {
+fn diff(a: &Path, b: &Path) -> Report {
     let opts = Options {
         limit: usize::MAX,
-        mode: if endpoints_only {
-            Mode::EndpointsOnly
-        } else {
-            Mode::Full
-        },
+        mode: Mode::Full,
     };
     diff_query(a, b, &opts).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Asserts `a` and `b` are identical, with and without the endpoints rule.
+/// Asserts `a` and `b` are identical.
 fn assert_identical(a: &Path, b: &Path, what: &str) {
-    for endpoints_only in [false, true] {
-        let report = diff(a, b, endpoints_only);
-        assert!(
-            report.identical(),
-            "{what} (endpoints only: {endpoints_only}):\n{}",
-            report.to_text()
-        );
-    }
+    let report = diff(a, b);
+    assert!(report.identical(), "{what}:\n{}", report.to_text());
 }
 
 /// The `(count in A, count in B)` of each result one side of a report shows.
@@ -1081,7 +1071,7 @@ fn deleted_result() {
         let mut doc = base.clone();
         results_mut(&mut doc).remove(i);
         let (_tmp, b) = write(&doc);
-        let (in_a, _) = assert_reported(&diff(&a, &b, false), 1, 0, &what);
+        let (in_a, _) = assert_reported(&diff(&a, &b), 1, 0, &what);
         assert_eq!(in_a[0].0, in_a[0].1 + 1, "{what}");
     }
 }
@@ -1099,7 +1089,7 @@ fn duplicated_result() {
         let copy = results(&doc)[i].clone();
         results_mut(&mut doc).push(copy);
         let (_tmp, b) = write(&doc);
-        let (_, in_b) = assert_reported(&diff(&a, &b, false), 0, 1, &what);
+        let (_, in_b) = assert_reported(&diff(&a, &b), 0, 1, &what);
         assert_eq!(in_b[0].1, in_b[0].0 + 1, "{what}");
         unique += usize::from(in_b[0] == (1, 2));
     }
@@ -1128,7 +1118,7 @@ fn swapped_steps() {
         renumber_steps(steps);
         assert_changed(base, &doc, &what);
         let (_tmp, b) = write(&doc);
-        assert_reported(&diff(a, &b, false), 1, 1, &what);
+        assert_reported(&diff(a, &b), 1, 1, &what);
         swapped += 1;
     }
     assert!(swapped > 0, "{name}: {swapped} flows");
@@ -1150,7 +1140,7 @@ fn changed_line() {
         };
         *line = json!(line.as_u64().unwrap() + 1);
         let (_tmp, b) = write(&doc);
-        assert_reported(&diff(&a, &b, false), 1, 1, &what);
+        assert_reported(&diff(&a, &b), 1, 1, &what);
         moved += 1;
     }
     assert!(moved > 0, "ties.c: no result has a physical location");
@@ -1168,7 +1158,7 @@ fn without_sink_labels(doc: &Value) -> Value {
 }
 
 /// Replacing one of any path result's sink labels is reported as that result removed and
-/// added, with and without the endpoints rule. With `sinkLabels` removed from every result of
+/// added. With `sinkLabels` removed from every result of
 /// both files, the two compare identical: the label was all that changed.
 #[test]
 fn changed_sink_labels_reported() {
@@ -1194,10 +1184,7 @@ fn changed_sink_labels_reported() {
         labels[0] = json!("omega");
         assert_changed(base, &doc, &what);
         let (_tmp, b) = write(&doc);
-        for endpoints_only in [false, true] {
-            let what = format!("{what} (endpoints only: {endpoints_only})");
-            assert_reported(&diff(a, &b, endpoints_only), 1, 1, &what);
-        }
+        assert_reported(&diff(a, &b), 1, 1, &what);
 
         let what = format!("{what}, then sinkLabels removed from both");
         let (_tmp_b, b_stripped) = write(&without_sink_labels(&doc));
@@ -1243,109 +1230,6 @@ fn assert_every_property_edited(edited: &BTreeMap<&str, usize>) {
             "no step has {key}: {edited:?}"
         );
     }
-}
-
-/// With the endpoints rule, a change to a thread flow's interior steps reports nothing, and a
-/// deleted result still does. A changed interior `taintVertex` or `callee`, or a removed
-/// interior `summarized`, reports nothing with the rule and is reported without it; a changed
-/// last-step `taintVertex` is reported with it.
-///
-/// The flows have at most three steps, so one interior step. Each is checked two ways:
-/// replaced by another flow's differing interior step, and, in a flow lengthened to four steps
-/// by inserting that other step, swapped with it.
-#[test]
-fn endpoints_only() {
-    let mut edited = BTreeMap::new();
-    for Base {
-        name,
-        path: a,
-        doc: base,
-    } in &step_bases()
-    {
-        let interiors: Vec<Value> = results(base)
-            .iter()
-            .filter_map(steps)
-            .filter(|s| s.len() >= 3)
-            .flat_map(|s| s[1..s.len() - 1].iter().cloned())
-            .collect();
-        let mut checked = 0;
-        for i in 0..results(base).len() {
-            if rule(&results(base)[i]) != ENDPOINTS_RULE {
-                continue;
-            }
-            let what = format!("{name}: result {i} deleted");
-            let mut doc = base.clone();
-            results_mut(&mut doc).remove(i);
-            let (_tmp, b) = write(&doc);
-            assert_reported(&diff(a, &b, true), 1, 0, &what);
-
-            let flow = steps(&results(base)[i]).unwrap();
-            if flow.len() < 3 {
-                continue;
-            }
-            let interior = &flow[1];
-            let other = interiors
-                .iter()
-                .find(|s| step_key(s) != step_key(interior))
-                .unwrap_or_else(|| panic!("{name}: every interior step is the same"));
-
-            let what = format!("{name}: interior step of result {i} replaced");
-            let mut doc = base.clone();
-            let steps = steps_mut(&mut results_mut(&mut doc)[i]).unwrap();
-            steps[1] = other.clone();
-            renumber_steps(steps);
-            assert_changed(base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            assert_reported(&diff(a, &b, false), 1, 1, &what);
-            assert_identical_endpoints(a, &b, &what);
-
-            let what = format!("{name}: interior steps of result {i} swapped");
-            let mut longer = base.clone();
-            let steps = steps_mut(&mut results_mut(&mut longer)[i]).unwrap();
-            steps.insert(2, other.clone());
-            renumber_steps(steps);
-            let mut doc = longer.clone();
-            let steps = steps_mut(&mut results_mut(&mut doc)[i]).unwrap();
-            steps.swap(1, 2);
-            renumber_steps(steps);
-            assert_changed(&longer, &doc, &what);
-            let (_tmp_a, la) = write(&longer);
-            let (_tmp_b, lb) = write(&doc);
-            assert_reported(&diff(&la, &lb, false), 1, 1, &what);
-            assert_identical_endpoints(&la, &lb, &what);
-
-            for (key, edit) in STEP_EDITS {
-                if interior["properties"].get(key).is_none() {
-                    continue;
-                }
-                let what = format!("{name}: interior {key} of result {i} edited");
-                let doc = with_step_edit(base, i, 1, edit);
-                assert_changed(base, &doc, &what);
-                let (_tmp, b) = write(&doc);
-                assert_reported(&diff(a, &b, false), 1, 1, &what);
-                assert_identical_endpoints(a, &b, &what);
-                *edited.entry(key).or_default() += 1;
-            }
-
-            let what = format!("{name}: last taintVertex of result {i} changed");
-            let doc = with_step_edit(base, i, flow.len() - 1, STEP_EDITS[0].1);
-            assert_changed(base, &doc, &what);
-            let (_tmp, b) = write(&doc);
-            assert_reported(&diff(a, &b, true), 1, 1, &what);
-            checked += 1;
-        }
-        assert!(checked > 0, "{name}: {checked} flows");
-    }
-    assert_every_property_edited(&edited);
-}
-
-fn assert_identical_endpoints(a: &Path, b: &Path, what: &str) {
-    let report = diff(a, b, true);
-    assert!(
-        report.identical(),
-        "{what} (endpoints only):\n{}",
-        report.to_text()
-    );
 }
 
 /// Asserts that `report` differs in one row more in A and one more in B of the section whose
@@ -1408,12 +1292,9 @@ fn changed_notification() {
         for (what, doc) in edits {
             assert_changed(&base, &doc, &what);
             let (_tmp, b) = write(&doc);
-            for endpoints_only in [false, true] {
-                let [in_a, in_b] =
-                    assert_one_row_each_side(&diff(&a, &b, endpoints_only), 2, &what);
-                assert_eq!(in_a.0, in_a.1 + 1, "{what}");
-                assert_eq!(in_b.1, in_b.0 + 1, "{what}");
-            }
+            let [in_a, in_b] = assert_one_row_each_side(&diff(&a, &b), 2, &what);
+            assert_eq!(in_a.0, in_a.1 + 1, "{what}");
+            assert_eq!(in_b.1, in_b.0 + 1, "{what}");
         }
     }
     assert!(
@@ -1448,10 +1329,8 @@ fn changed_status() {
         f(doc["runs"][0]["invocations"][0].as_object_mut().unwrap());
         assert_changed(&base, &doc, &what);
         let (_tmp, b) = write(&doc);
-        for endpoints_only in [false, true] {
-            let rows = assert_one_row_each_side(&diff(&a, &b, endpoints_only), 4, &what);
-            assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
-        }
+        let rows = assert_one_row_each_side(&diff(&a, &b), 4, &what);
+        assert_eq!(rows, [(1, 0), (0, 1)], "{what}");
     }
 }
 
@@ -1486,7 +1365,7 @@ fn changed_query() {
         assert_changed(&base, &doc, &what);
         let (_tmp, b) = write(&doc);
         let removed = doc["runs"][0]["properties"].get("query").is_none();
-        let reports = [diff(&a, &b, false), diff(&a, &b, true), diff_pairs(&a, &b)];
+        let reports = [diff(&a, &b), diff_pairs(&a, &b)];
         for report in &reports {
             if removed {
                 let text = report.to_text();
@@ -1512,9 +1391,8 @@ fn changed_query() {
 }
 
 /// Changing the formal of a flow's first `taintVertex` or the name of its first `callee`, or
-/// removing its first `summarized`, is reported as that result changed, and with the endpoints
-/// rule too when that step is the flow's first or last; renumbering the instruction ids in the
-/// step properties reports nothing.
+/// removing its first `summarized`, is reported as that result changed; renumbering the
+/// instruction ids in the step properties reports nothing.
 #[test]
 fn changed_step_property() {
     let mut edited = BTreeMap::new();
@@ -1540,12 +1418,7 @@ fn changed_step_property() {
                 let doc = with_step_edit(base, i, s, edit);
                 assert_changed(base, &doc, &what);
                 let (_tmp, b) = write(&doc);
-                assert_reported(&diff(a, &b, false), 1, 1, &what);
-                if s == 0 || s == flow.len() - 1 {
-                    assert_reported(&diff(a, &b, true), 1, 1, &what);
-                } else {
-                    assert_identical_endpoints(a, &b, &what);
-                }
+                assert_reported(&diff(a, &b), 1, 1, &what);
                 *edited.entry(key).or_default() += 1;
             }
             checked += 1;
@@ -1737,7 +1610,7 @@ fn label_pairs_duplicated_path_result() {
         assert_eq!(wit(&doc), pairs, "{what}");
         let (_tmp, b) = write(&doc);
         assert_pairs_identical(&base.path, &b, &pairs, &what);
-        assert_reported(&diff(&base.path, &b, false), 0, 1, &what);
+        assert_reported(&diff(&base.path, &b), 0, 1, &what);
     }
 }
 
@@ -1757,7 +1630,7 @@ fn label_pairs_deleted_path_result() {
         }
         let (_tmp, b) = write(&doc);
         assert_pairs_identical(&base.path, &b, &pairs, &what);
-        assert_reported(&diff(&base.path, &b, false), 1, 0, &what);
+        assert_reported(&diff(&base.path, &b), 1, 0, &what);
         covered += 1;
     }
     assert!(
@@ -1825,7 +1698,7 @@ fn label_pairs_changed_step_or_line() {
         assert_eq!(wit(&doc), pairs, "{what}");
         let (_tmp, b) = write(&doc);
         assert_pairs_identical(&base.path, &b, &pairs, &what);
-        assert_reported(&diff(&base.path, &b, false), 1, 1, &what);
+        assert_reported(&diff(&base.path, &b), 1, 1, &what);
     }
 }
 
@@ -1920,7 +1793,7 @@ fn label_pairs_rest_as_full() {
         assert_eq!(wit(&doc), pairs, "{what}");
         let (_tmp, b) = write(&doc);
         let report = diff_pairs(&base.path, &b);
-        let full = diff(&base.path, &b, false);
+        let full = diff(&base.path, &b);
         assert!(!full.identical(), "{what}");
         assert!(!report.identical(), "{what}");
         let none_differ = LabelPairs {
