@@ -166,7 +166,7 @@ pub fn query_file(dir: &Path, form: &str) -> PathBuf {
 /// word, has neither `callee` nor `summarized`; every other step has exactly one: `callee`, a
 /// string, or `summarized`, `true`.
 ///
-/// `xtask`'s regression suite has the same check (`check_step_properties`), for the flows it
+/// `xtask`'s regression suite has the same check (`check_result_properties`), for the flows it
 /// queries.
 pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
@@ -211,7 +211,7 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
 /// `saturating` of source results and the recorded query's form are as [`ends_problem`] says.
 ///
 /// `xtask`'s regression suite has the same check of labels and ends
-/// (`check_label_properties`), for the flows it queries.
+/// (`check_result_properties`), for the flows it queries.
 pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     let items = |v: &Value, key: &str| -> Vec<Value> {

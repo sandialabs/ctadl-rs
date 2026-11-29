@@ -1257,17 +1257,13 @@ fn run_jvm(case_name: &str, java: &Path, config: &Path, models: &Path) -> Result
 ///     visit ([`reached_lines`]).
 ///  3. *Unexpected lines*: no `unexpected_lines` entry is among the reached lines.
 ///
-/// Every step of every code flow must also say what it should
-/// ([`assertions::check_step_properties`]), and every path result carry its labels
-/// ([`assertions::check_label_properties`]), in a negative case too.
+/// Every step of every code flow must also say what it should, and every path result carry its
+/// labels and ends ([`assertions::check_result_properties`]), in a negative case too.
 fn check_flow_case(config: &Path, sarif: &Path, linemap: &Path) -> Result<Outcome> {
     let expected = assertions::read_expected_lines(config)?;
     let unexpected = assertions::read_unexpected_lines(config)?;
     let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
-    if let Some(why) = assertions::check_step_properties(sarif)? {
-        return Ok(Outcome::Fail(why));
-    }
-    if let Some(why) = assertions::check_label_properties(sarif)? {
+    if let Some(why) = assertions::check_result_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1592,10 +1588,7 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
 
     let expected = assertions::read_expected_lines(query)?;
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
-    if let Some(why) = assertions::check_step_properties(&sarif)? {
-        return Ok(Outcome::Fail(why));
-    }
-    if let Some(why) = assertions::check_label_properties(&sarif)? {
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1822,10 +1815,7 @@ fn check_pcode_case(
     // whose address it counts all the same. A negative case inverts it: no such
     // flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
-    if let Some(why) = assertions::check_step_properties(sarif)? {
-        return Ok(Outcome::Fail(why));
-    }
-    if let Some(why) = assertions::check_label_properties(sarif)? {
+    if let Some(why) = assertions::check_result_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {
@@ -2466,47 +2456,14 @@ fn check_jni_case(
     work: &Path,
     addr2line: &str,
 ) -> Result<Outcome> {
-    let expected = assertions::read_expected_lines(config)?;
-    let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
-    if let Some(why) = assertions::check_step_properties(sarif)? {
-        return Ok(Outcome::Fail(why));
+    let outcome = check_flow_case(config, sarif, linemap)?;
+    if !matches!(outcome, Outcome::Pass) {
+        return Ok(outcome);
     }
-    if let Some(why) = assertions::check_label_properties(sarif)? {
-        return Ok(Outcome::Fail(why));
+    // A negative case has no native lines to reach.
+    if assertions::read_expected_lines(config)?.is_empty() {
+        return Ok(Outcome::Pass);
     }
-
-    if expected.is_empty() {
-        return Ok(if connects {
-            Outcome::Fail(
-                "expected no flow, but a code flow connects a source to a sink".to_string(),
-            )
-        } else {
-            Outcome::Pass
-        });
-    }
-    if !connects {
-        return Ok(Outcome::Fail(
-            "no code flow connects a source to a sink".to_string(),
-        ));
-    }
-
-    let reached = reached_lines(sarif, linemap)?;
-    let missing: Vec<i64> = expected
-        .iter()
-        .copied()
-        .filter(|line| !reached.contains(line))
-        .collect();
-    if !missing.is_empty() {
-        return Ok(Outcome::Fail(format!(
-            "expected lines {missing:?} not reached (reached {reached:?}; all of {expected:?} required)"
-        )));
-    }
-
-    let unexpected = assertions::read_unexpected_lines(config)?;
-    if let Some(why) = assertions::check_unexpected_lines(&unexpected, &reached) {
-        return Ok(Outcome::Fail(why));
-    }
-
     let expected_native = assertions::read_expected_native_lines(config)?;
     if let (Some(lib), false) = (lib, expected_native.is_empty()) {
         let native = native_lines(sarif, lib, work, addr2line)?;
@@ -2591,10 +2548,7 @@ fn run_c(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outco
     // `check_flow_case`): a code flow must connect a source to a sink. A negative
     // case inverts it -- no such flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
-    if let Some(why) = assertions::check_step_properties(&sarif)? {
-        return Ok(Outcome::Fail(why));
-    }
-    if let Some(why) = assertions::check_label_properties(&sarif)? {
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {

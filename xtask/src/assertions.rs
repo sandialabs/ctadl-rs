@@ -205,6 +205,13 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// What is wrong with the SARIF document at `sarif`, by [`first_bad_step`] and then
+/// [`first_bad_labels`], or `None` when nothing is.
+pub fn check_result_properties(sarif: &Path) -> Result<Option<String>> {
+    let doc = read_json(sarif)?;
+    Ok(first_bad_step(&doc).or_else(|| first_bad_labels(&doc)))
+}
+
 /// Known-answer check of every code-flow step of a SARIF document: what is wrong with the
 /// first step that does not say what it should, naming its result and its place in the flow,
 /// or `None` when every step does.
@@ -214,11 +221,6 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
 /// word as [`codeflow_connects_source_and_sink`] tells them, has neither `callee` nor
 /// `summarized`; every other step has exactly one: `callee`, a string, or `summarized`,
 /// `true`.
-pub fn check_step_properties(sarif: &Path) -> Result<Option<String>> {
-    Ok(first_bad_step(&read_json(sarif)?))
-}
-
-/// [`check_step_properties`] on a parsed document.
 fn first_bad_step(doc: &Value) -> Option<String> {
     let all = |v: &Value, key: &str| -> Vec<Value> {
         v.get(key)
@@ -258,11 +260,6 @@ fn first_bad_step(doc: &Value) -> Option<String> {
 /// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
 /// array of strings, sorted and distinct. The ends of path results, the `saturating` of source
 /// results and the recorded query's form are as [`ends_problem`] says.
-pub fn check_label_properties(sarif: &Path) -> Result<Option<String>> {
-    Ok(first_bad_labels(&read_json(sarif)?))
-}
-
-/// [`check_label_properties`] on a parsed document.
 fn first_bad_labels(doc: &Value) -> Option<String> {
     let all = |v: &Value, key: &str| -> Vec<Value> {
         v.get(key)
@@ -759,12 +756,12 @@ mod tests {
     }
 
     #[test]
-    fn check_step_properties_accepts_what_query_writes() {
+    fn first_bad_step_accepts_what_query_writes() {
         assert_eq!(first_bad_step(&flow()), None);
     }
 
     #[test]
-    fn check_step_properties_rejects_a_bad_step() {
+    fn first_bad_step_rejects_a_bad_step() {
         let edits: [(&str, fn(&mut Value)); 4] = [
             ("a call step given summarized too", |d| {
                 props(d, 0).insert("summarized".into(), Value::Bool(true));
@@ -813,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn check_label_properties_accepts_what_query_writes() {
+    fn first_bad_labels_accepts_what_query_writes() {
         assert_eq!(first_bad_labels(&flow()), None);
         let edits: [(&str, fn(&mut Value)); 3] = [
             ("sinkLabels empty", |d| {
@@ -835,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn check_label_properties_rejects_bad_labels() {
+    fn first_bad_labels_rejects_bad_labels() {
         let edits: [(&str, fn(&mut Value)); 8] = [
             ("sinkLabels removed", |d| {
                 result_props(d).remove("sinkLabels");
@@ -877,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn check_label_properties_rejects_bad_ends() {
+    fn first_bad_labels_rejects_bad_ends() {
         let edits: [(&str, fn(&mut Value)); 12] = [
             ("a path result with no source", |d| {
                 result_props(d).remove("source");
@@ -928,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn check_label_properties_ignores_other_results() {
+    fn first_bad_labels_ignores_other_results() {
         let mut doc = flow();
         doc["runs"][0]["results"][0]["ruleId"] = json!("C0002.tainted-instruction");
         result_props(&mut doc).remove("sinkLabels");
