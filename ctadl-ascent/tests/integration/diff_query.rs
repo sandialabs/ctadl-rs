@@ -710,6 +710,8 @@ fn one_output_has_expected_rules() {
         "{query}"
     );
     assert!(query.get("name").is_none(), "{query}");
+    assert_eq!(query["eachSource"], json!(true), "{query}");
+    assert_eq!(query["eachSink"], json!(true), "{query}");
     let fails = results(&doc)
         .iter()
         .filter(|r| r["kind"].as_str() == Some("fail"))

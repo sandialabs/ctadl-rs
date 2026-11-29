@@ -766,6 +766,12 @@ fn every_form_follows_from_the_table() {
         doc["runs"][0]["properties"]["query"]["text"], "query(source -> sink);",
         "labels.c: the query a run with no query answered"
     );
+    for key in ["eachSource", "eachSink"] {
+        assert_eq!(
+            doc["runs"][0]["properties"]["query"][key], false,
+            "labels.c: {key} of the query a run with no query answered"
+        );
+    }
     let any_any = Form {
         each_source: false,
         source: Kinds::All,

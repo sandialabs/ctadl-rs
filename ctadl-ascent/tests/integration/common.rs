@@ -208,10 +208,11 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
 /// array of strings, sorted and distinct. A path result with no `codeFlows` has a logical
 /// location, and a run's
 /// `CTADL0103.path-without-code-flow` notification counts exactly those results in
-/// `pathsWithoutCodeFlow`, and is absent when there are none.
+/// `pathsWithoutCodeFlow`, and is absent when there are none. The ends of path results, the
+/// `saturating` of source results and the recorded query's form are as [`ends_problem`] says.
 ///
-/// `xtask`'s regression suite has the same check of labels (`check_label_properties`), for the
-/// flows it queries.
+/// `xtask`'s regression suite has the same check of labels and ends
+/// (`check_label_properties`), for the flows it queries.
 pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     let items = |v: &Value, key: &str| -> Vec<Value> {
@@ -286,6 +287,148 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
                 "run {r}: {without_code_flow} path result(s) without a code flow, but \
                  CTADL0103 counts {counted:?}"
             ));
+        }
+        if let Some(problem) = ends_problem(run) {
+            return Some(format!("run {r}{problem}"));
+        }
+    }
+    None
+}
+
+/// An end as compared: its vertex, its owner, its physical locations as sorted JSON text, and
+/// a source's saturating flag (`None` for a sink).
+type End = (String, String, Vec<String>, Option<bool>);
+
+/// What is wrong with the ends of `run`'s path results, its source and sink results, or its
+/// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
+/// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source`
+/// and `sink`, objects of `taintVertex` and `owner`, strings, and `physicalLocations`, a
+/// non-empty array, or absent; `source` also has `saturating`, a boolean, and `sink` has not.
+/// Its `source` equals some source result, and its `sink` some sink result, in `taintVertex`,
+/// in its set of physical locations, in `saturating`, and in owner: `function ` or `global `
+/// followed by the name the result's logical location resolves to. A recorded query has
+/// `eachSource` and `eachSink`, booleans.
+fn ends_problem(run: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let results = run
+        .get("results")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let logical = run
+        .get("logicalLocations")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let sorted_text = |physical: Vec<&Value>| -> Vec<String> {
+        let mut text: Vec<String> = physical.iter().map(|p| p.to_string()).collect();
+        text.sort();
+        text
+    };
+    // Each source result's end (`true`) and each sink result's (`false`).
+    let mut endpoint_ends: Vec<(bool, End)> = Vec::new();
+    for (n, result) in results.iter().enumerate() {
+        let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+        let is_source = rule.starts_with("C0003");
+        if !is_source && !rule.starts_with("C0004") {
+            continue;
+        }
+        let at = |problem: String| Some(format!(", result {n} ({rule}): {problem}"));
+        let saturating = match (is_source, result.pointer("/properties/saturating")) {
+            (true, Some(Value::Bool(s))) => Some(*s),
+            (false, None) => None,
+            (true, s) => return at(format!("saturating {s:?} is not a boolean")),
+            (false, Some(s)) => return at(format!("a sink result has saturating {s}")),
+        };
+        let Some(vertex) = result
+            .pointer("/properties/taintVertex")
+            .and_then(Value::as_str)
+        else {
+            return at("no string taintVertex".to_string());
+        };
+        let Some(named) = result
+            .pointer("/locations/0/logicalLocations/0/index")
+            .and_then(Value::as_u64)
+            .and_then(|i| logical.get(i as usize))
+        else {
+            return at("its logical location resolves to nothing".to_string());
+        };
+        let Some(name) = named.get("fullyQualifiedName").and_then(Value::as_str) else {
+            return at(format!("logical location {named} has no name"));
+        };
+        let word = if named.get("kind").and_then(Value::as_str) == Some("variable") {
+            "global"
+        } else {
+            "function"
+        };
+        let physical = result
+            .get("locations")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|l| l.get("physicalLocation"))
+            .collect();
+        endpoint_ends.push((
+            is_source,
+            (
+                vertex.to_string(),
+                format!("{word} {name}"),
+                sorted_text(physical),
+                saturating,
+            ),
+        ));
+    }
+    for (n, result) in results.iter().enumerate() {
+        let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+        if !(rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"))) {
+            continue;
+        }
+        for (key, is_source) in [("source", true), ("sink", false)] {
+            let at = |problem: String| Some(format!(", result {n} ({rule}): {key} {problem}"));
+            let Some(end) = result
+                .pointer(&format!("/properties/{key}"))
+                .and_then(Value::as_object)
+            else {
+                return at("is absent or not an object".to_string());
+            };
+            if let Some(extra) = end.keys().find(|k| {
+                !matches!(
+                    k.as_str(),
+                    "taintVertex" | "owner" | "physicalLocations" | "saturating"
+                )
+            }) {
+                return at(format!("has {extra}"));
+            }
+            let (Some(vertex), Some(owner)) = (
+                end.get("taintVertex").and_then(Value::as_str),
+                end.get("owner").and_then(Value::as_str),
+            ) else {
+                return at("lacks a string taintVertex or owner".to_string());
+            };
+            let saturating = match (is_source, end.get("saturating")) {
+                (true, Some(Value::Bool(s))) => Some(*s),
+                (false, None) => None,
+                (_, s) => return at(format!("has saturating {s:?}")),
+            };
+            let physical = match end.get("physicalLocations") {
+                None => Vec::new(),
+                Some(Value::Array(p)) if !p.is_empty() => p.iter().collect(),
+                Some(p) => return at(format!("physicalLocations {p} is not a non-empty array")),
+            };
+            let end: End = (
+                vertex.to_string(),
+                owner.to_string(),
+                sorted_text(physical),
+                saturating,
+            );
+            if !endpoint_ends.contains(&(is_source, end.clone())) {
+                return at(format!("{end:?} matches no {key} result"));
+            }
+        }
+    }
+    if let Some(query) = run.pointer("/properties/query") {
+        for key in ["eachSource", "eachSink"] {
+            if !query.get(key).is_some_and(Value::is_boolean) {
+                return Some(format!(": the recorded query's {key} is not a boolean"));
+            }
         }
     }
     None

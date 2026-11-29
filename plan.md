@@ -126,6 +126,18 @@ imports grows by k locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2
     cargo test -p xtask
     cargo xtask regression
 
+**As built.** The helper is `endpoint_place`, returning an `EndpointPlace` (vertex text, owner
+from the existing `endpoint_logical_location`, and the result's full `Location`s); the `C0003`/
+`C0004` result takes those locations as they are, and `EndpointPlace::end` takes the physical
+ones from them, so the two agree by construction. `format_source_sink_results` builds each
+endpoint's end once and returns them in a map beside the results; the path loop looks up
+`sources[0]` and `sinks[0]` there instead of building an end per path. The checks are a new
+`ends_problem` in `common.rs` and a copy in `xtask/src/assertions.rs`, called per run by
+`label_properties_problem` and `first_bad_labels`; the xtask rejections are a new test,
+`check_label_properties_rejects_bad_ends`, with twelve cases. The doc comment of
+`QueryEndpoint::saturating` (`ctadl-index/src/facts/query_endpoint.rs`) still says the flag is
+never emitted; that file is outside this phase and was left as is.
+
 ## Phase 2: remove `--endpoints-only` and the endpoints cut (R12, R18, D6)
 
 Depends on: nothing.

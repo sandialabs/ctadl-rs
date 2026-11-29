@@ -33,7 +33,7 @@ use serde_sarif::sarif::{
 use source_info::FileSpanId;
 use source_info::{LineMap, offset_to_line_column};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use ctadl_import::sarif::utc_timestamp;
 use ctadl_import::sarif::{
@@ -1664,6 +1664,11 @@ fn sarif_document(
     if let Some((spec, results)) = query {
         let mut recorded = serde_json::Map::new();
         recorded.insert("text".to_string(), serde_json::json!(spec.text));
+        recorded.insert(
+            "eachSource".to_string(),
+            serde_json::json!(spec.source.each),
+        );
+        recorded.insert("eachSink".to_string(), serde_json::json!(spec.sink.each));
         if let Some(name) = &spec.name {
             recorded.insert("name".to_string(), serde_json::json!(name));
         }
@@ -2477,13 +2482,14 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     // Which sources and sinks actually matched is part of what the run *did*, so it is
     // reported beside the paths. These stay `kind: "informational"` / `level: "none"`: they are
     // context, not findings.
-    results.extend(format_source_sink_results(
+    let (source_sink_results, ends) = format_source_sink_results(
         sarif_data,
         &endpoints,
         &names,
         &global_declarations,
         &source_data.all_locations,
-    ));
+    );
+    results.extend(source_sink_results);
 
     let mut path_stats = PathStats::default();
     for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
@@ -2512,9 +2518,28 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         let source_functions: Vec<String> = source_functions.into_iter().collect();
         let sink_functions: Vec<String> = sink_functions.into_iter().collect();
 
+        // Every source of the path is on its start node and every sink on its last vertex, so
+        // they agree in vertex and saturating flag; the call site follows from the vertex. Each
+        // list therefore names one end, written as its endpoint's result is.
+        debug_assert!(sources.iter().chain(sinks).all(|ep| {
+            let first = if ep.direction == crate::facts::TaintDirection::Forward {
+                sources[0]
+            } else {
+                sinks[0]
+            };
+            (ep.infunc, ep.vertex, ep.saturating, ep.call_site)
+                == (
+                    first.infunc,
+                    first.vertex,
+                    first.saturating,
+                    first.call_site,
+                )
+        }));
         let mut additional_properties = BTreeMap::from([
             ("taintLabels".to_string(), serde_json::json!(taint_labels)),
             ("sinkLabels".to_string(), serde_json::json!(sink_labels)),
+            ("source".to_string(), ends[sources[0]].clone()),
+            ("sink".to_string(), ends[sinks[0]].clone()),
         ]);
         if !source_functions.is_empty() {
             additional_properties.insert(
@@ -2753,72 +2778,136 @@ fn endpoint_logical_location(
     )
 }
 
-/// A `C0003` result for each source and a `C0004` result for each sink.
-fn format_source_sink_results(
+/// Where an endpoint is: its vertex as written, the owner its message names, and its locations,
+/// each naming the endpoint's logical location. Its `C0003`/`C0004` result and a path's end on
+/// it are both written from this, so they agree.
+struct EndpointPlace {
+    vertex: String,
+    owner: String,
+    locations: Vec<Location>,
+}
+
+impl EndpointPlace {
+    /// A path result's `source` or `sink` property on this endpoint. `saturating` is a source's
+    /// flag, and `None` for a sink.
+    fn end(&self, saturating: Option<bool>) -> serde_json::Value {
+        let mut end = serde_json::Map::new();
+        end.insert("taintVertex".to_string(), serde_json::json!(self.vertex));
+        end.insert("owner".to_string(), serde_json::json!(self.owner));
+        if let Some(saturating) = saturating {
+            end.insert("saturating".to_string(), serde_json::json!(saturating));
+        }
+        let physical: Vec<&PhysicalLocation> = self
+            .locations
+            .iter()
+            .filter_map(|l| l.physical_location.as_ref())
+            .collect();
+        if !physical.is_empty() {
+            end.insert("physicalLocations".to_string(), serde_json::json!(physical));
+        }
+        serde_json::Value::Object(end)
+    }
+}
+
+/// Where `endpoint` is (see [`EndpointPlace`]), adding its logical location to the run's if it
+/// is new.
+///
+/// It is located by its logical location, and by a physical location as well when there is one:
+/// a global's declaration in each import that recorded one, or a call-arg vertex's call.
+fn endpoint_place(
     sarif_data: &mut SarifData,
-    endpoints: &[&QueryEndpoint],
+    endpoint: &QueryEndpoint,
     names: &EndpointNames<'_>,
     global_declarations: &BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>,
     all_locations: &BTreeMap<(u32, u64), Location>,
-) -> Vec<SarifResult> {
+) -> EndpointPlace {
+    let node = (endpoint.infunc, endpoint.vertex.0, endpoint.vertex.1);
+    // Render the full vertex (variable *and* path) so distinct
+    // endpoints on the same variable -- e.g. a model that taints both
+    // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
+    // separate sources they are, instead of collapsing to identical
+    // "formal(1) in function main" lines.
+    let vertex = vertex_text(&node.1, &node.2);
+    let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
+    let mut locations = vec![
+        Location::builder()
+            .logical_locations(vec![logical_location.clone()])
+            .build(),
+    ];
+    if let Some(declared) = node.1.as_global().and_then(|g| global_declarations.get(&g)) {
+        locations = declared
+            .iter()
+            .map(|physical| {
+                Location::builder()
+                    .physical_location(physical.clone())
+                    .logical_locations(vec![logical_location.clone()])
+                    .build()
+            })
+            .collect();
+    } else if let Some(packed) = node.1.as_call_arg()
+        && let Ok(CallArgId { insn_id, .. }) = CallArgId::try_from(packed)
+        && let Some(physical_loc) = all_locations.get(&(node.0.id, insn_id.id))
+    {
+        // A call-arg vertex is at its call, an instruction of the vertex's function.
+        let mut loc_with_phys = physical_loc.clone();
+        loc_with_phys.logical_locations = Some(vec![logical_location]);
+        locations = vec![loc_with_phys];
+    }
+    EndpointPlace {
+        vertex,
+        owner,
+        locations,
+    }
+}
+
+/// A `C0003` result for each source and a `C0004` result for each sink, and each endpoint's
+/// end, the value of a path result's `source` or `sink` property on it.
+fn format_source_sink_results<'a>(
+    sarif_data: &mut SarifData,
+    endpoints: &[&'a QueryEndpoint],
+    names: &EndpointNames<'_>,
+    global_declarations: &BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>,
+    all_locations: &BTreeMap<(u32, u64), Location>,
+) -> (
+    Vec<SarifResult>,
+    HashMap<&'a QueryEndpoint, serde_json::Value>,
+) {
     let mut source_sink_results = Vec::new();
+    let mut ends = HashMap::with_capacity(endpoints.len());
 
     for endpoint in endpoints {
         let is_source = endpoint.direction == crate::facts::TaintDirection::Forward;
-        let node = (endpoint.infunc, endpoint.vertex.0, endpoint.vertex.1);
         let rule_id = if is_source {
             TAINT_SOURCE_RULE_ID
         } else {
             TAINT_SINK_RULE_ID
         };
-        // Render the full vertex (variable *and* path) so distinct
-        // endpoints on the same variable -- e.g. a model that taints both
-        // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
-        // separate sources they are, instead of collapsing to identical
-        // "formal(1) in function main" lines. The endpoint's kinds are carried in
-        // `properties` below, not in the message.
-        let vertex = vertex_text(&node.1, &node.2);
+        let place = endpoint_place(
+            sarif_data,
+            endpoint,
+            names,
+            global_declarations,
+            all_locations,
+        );
+        // The endpoint's kinds are carried in `properties` below, not in the message.
         let labels: Vec<String> = endpoint.labels.iter().map(|l| l.to_string()).collect();
-        let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
+        let EndpointPlace { vertex, owner, .. } = &place;
         let msg_text = if is_source {
             format!("Source of tainted data: {vertex} in {owner}")
         } else {
             format!("Sink of tainted data: {vertex} in {owner}")
         };
 
-        // Use the logical location, and the physical location as well when there is one: a
-        // global's declaration in each import that recorded one, or a call-arg vertex's call.
-        let mut locations = vec![
-            Location::builder()
-                .logical_locations(vec![logical_location.clone()])
-                .build(),
-        ];
-        if let Some(declared) = node.1.as_global().and_then(|g| global_declarations.get(&g)) {
-            locations = declared
-                .iter()
-                .map(|physical| {
-                    Location::builder()
-                        .physical_location(physical.clone())
-                        .logical_locations(vec![logical_location.clone()])
-                        .build()
-                })
-                .collect();
-        } else if let Some(packed) = node.1.as_call_arg()
-            && let Ok(CallArgId { insn_id, .. }) = CallArgId::try_from(packed)
-            && let Some(physical_loc) = all_locations.get(&(node.0.id, insn_id.id))
-        {
-            // A call-arg vertex is at its call, an instruction of the vertex's function.
-            let mut loc_with_phys = physical_loc.clone();
-            loc_with_phys.logical_locations = Some(vec![logical_location]);
-            locations = vec![loc_with_phys];
+        let mut properties = BTreeMap::from([
+            ("taintLabels".to_string(), serde_json::json!(labels)),
+            ("taintVertex".to_string(), serde_json::json!(vertex)),
+        ]);
+        // A saturating and a plain source on one vertex are two results, told apart by this.
+        let saturating = is_source.then_some(endpoint.saturating);
+        if let Some(saturating) = saturating {
+            properties.insert("saturating".to_string(), serde_json::json!(saturating));
         }
-
-        let properties = PropertyBag::builder()
-            .additional_properties(BTreeMap::from([
-                ("taintLabels".to_string(), serde_json::json!(labels)),
-                ("taintVertex".to_string(), serde_json::json!(vertex)),
-            ]))
-            .build();
+        ends.insert(*endpoint, place.end(saturating));
 
         source_sink_results.push(
             SarifResult::builder()
@@ -2826,12 +2915,16 @@ fn format_source_sink_results(
                 .kind(ResultKind::Informational)
                 .level(ResultLevel::None)
                 .message(Message::builder().text(msg_text).build())
-                .locations(locations)
-                .properties(properties)
+                .locations(place.locations)
+                .properties(
+                    PropertyBag::builder()
+                        .additional_properties(properties)
+                        .build(),
+                )
                 .build(),
         );
     }
-    source_sink_results
+    (source_sink_results, ends)
 }
 
 /// Look up the sites in the index source map and return their source spans.

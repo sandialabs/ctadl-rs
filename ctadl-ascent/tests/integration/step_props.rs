@@ -354,7 +354,7 @@ fn check_rejects_a_bad_step() {
         assert_eq!(label_properties_problem(&edited), None, "{what}: reported");
     }
 
-    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 6] = [
+    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 8] = [
         (
             "a result with its sinkLabels removed",
             Box::new(|d: &mut Value| {
@@ -405,6 +405,23 @@ fn check_rejects_a_bad_step() {
                     .as_object_mut()
                     .unwrap()
                     .remove("taintLabels");
+            }),
+        ),
+        (
+            "a result with its source removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&result_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source");
+            }),
+        ),
+        (
+            "a result whose sink owner is changed",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sink/owner"))
+                    .unwrap() = Value::from("function elsewhere");
             }),
         ),
     ];
