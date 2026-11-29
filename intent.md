@@ -21,7 +21,8 @@ form and does not parse the query text.
 A path result in the SARIF does not say which source and sink it connects, and its code
 flow's first and last step are not always them. So `ctadl query` writes each path result's
 source and sink as properties, with the same vertex, owner and locations as that source's
-and sink's own results, and `diff-query` compares those.
+and sink's own results, and `diff-query` compares those. A source's own result also says
+whether it saturates, so a path's source matches exactly one of them.
 
 A file written by an older `ctadl query` has no such properties. By default `diff-query`
 refuses a file with a path result that lacks either, whatever its query, naming `--strict`,
