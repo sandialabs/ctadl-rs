@@ -596,15 +596,21 @@ impl LazyAnnotation<TaintSearchGraph> for TaintState {
         label: &FlowEdge,
         _to: &TaintNode,
     ) -> Option<Self> {
-        match label {
-            FlowEdge::Intra => Some(*self),
-            FlowEdge::Call(_) => Some(TaintState::Restricted),
-            FlowEdge::Return(_) => match self {
-                TaintState::Free => Some(TaintState::Free),
-                TaintState::Restricted => None,
-            },
-            FlowEdge::Global => Some(TaintState::Free),
-        }
+        state_after(*self, label)
+    }
+}
+
+/// The call/return state after taking `edge` in `state`, or `None` when `edge` is a return
+/// taken while `Restricted`.
+fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
+    match edge {
+        FlowEdge::Intra => Some(state),
+        FlowEdge::Call(_) => Some(TaintState::Restricted),
+        FlowEdge::Return(_) => match state {
+            TaintState::Free => Some(TaintState::Free),
+            TaintState::Restricted => None,
+        },
+        FlowEdge::Global => Some(TaintState::Free),
     }
 }
 
@@ -683,16 +689,12 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     for path in &paths {
         let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
-        let mut state = TaintState::Free;
+        let mut state = TaintState::start();
         let mut prev: Option<TaintVertex> = None;
-        let start = std::iter::once((None, (path.start.0, path.start.1, path.start.2)));
-        for (edge, v) in start.chain(path.steps.iter().map(|(e, v)| (Some(*e), *v))) {
+        let edges = std::iter::once(None).chain(path.steps.iter().map(|(e, _)| Some(*e)));
+        for (edge, v) in edges.zip(path.vertices()) {
             if let (Some(edge), Some(from)) = (edge, prev) {
-                state = match edge {
-                    FlowEdge::Intra => state,
-                    FlowEdge::Call(_) => TaintState::Restricted,
-                    FlowEdge::Return(_) | FlowEdge::Global => TaintState::Free,
-                };
+                state = state_after(state, &edge).expect("the search found the path");
                 taint_edge.insert((edge, from.0, from.1, from.2, v.0, v.1, v.2));
             }
             for tag in tags {
