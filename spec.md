@@ -88,12 +88,11 @@ and must stay consistent with both. It does not sequence the work.
   - The `CTADL0103.path-without-code-flow` notification is not compared.
 - R9. **Files with different queries are `DIFFERENT`**, as today. Pairs mode then compares the
   path results by (source, sink).
-- R10. **A needed end that is missing is an error.** In pairs mode, a file with a path result
-  that lacks an end its connection needs (`source` under an `each` source side, `sink` under
-  an `each` sink side) is refused with exit code 2 and a message that names the file and the
-  three flags that accept it. The form is the file's own, also when the
-  two files' forms differ. Under `any -> any` no end is needed, so files written by an
-  older `ctadl query` are accepted. The other modes accept every file they accept today.
+- R10. **A missing end is an error.** In pairs mode, a file with a path result that lacks
+  `source` or `sink` is refused with exit code 2 and a message that names the file and the
+  three flags that accept it, whatever the form of its query. So a file written by an older
+  `ctadl query` is refused unless it has no path result. The other modes accept every file
+  they accept today.
 
 **Flags**
 
@@ -178,8 +177,7 @@ is `each` when what follows begins with `each `. The sink side is what follows t
 begins with `each `. A text with no such ` -> ` is read as `each -> each`. `read_runs` returns the form beside the query row
 (`ctadl-query-diff/src/parse.rs:186`). When the two files' forms differ, or a file has runs
 of several forms, the connection is the full (source, sink) pair; the files are `DIFFERENT`
-by their queries anyway. What a file needs (R10) still goes by the forms of its own runs, and an end
-it lacks is no end in that comparison.
+by their queries anyway.
 
 A connection is `(Option<End>, Option<End>)`, a side `None` where the form drops it. Under
 `any -> any` every path result gives `(None, None)`, so each file has zero or one
