@@ -16,9 +16,7 @@
 //! a path result's connection is then a pair of numbers, a side `None` where the form drops it.
 //! From the distinct connections `sarif_canon` forms the sorted sequence without repeats that it
 //! forms for label pairs, and the two files' connections are compared as sets under that order.
-//! The rest of each file is compared as in the full comparison, without the `taintLabels` of
-//! source and sink results and without the notification that counts path results with no code
-//! flow.
+//! The rest of each file is compared as [`Mode::Pairs`] says.
 
 mod atoms;
 mod driver;

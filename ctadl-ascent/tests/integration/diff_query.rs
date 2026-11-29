@@ -1232,8 +1232,8 @@ fn without_sink_labels(doc: &Value) -> Value {
 }
 
 /// Replacing one of any path result's sink labels is reported as that result removed and
-/// added. With `sinkLabels` removed from every result of
-/// both files, the two compare identical: the label was all that changed.
+/// added. With `sinkLabels` removed from every result of both files, the two compare identical:
+/// the label was all that changed.
 #[test]
 fn changed_sink_labels_reported() {
     let Base {

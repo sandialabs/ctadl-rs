@@ -13,8 +13,6 @@ sink(F::arg(0), kind = "TaintedData") :-
 sink(F::arg(0), kind = "TaintedData") :-
   fun(F, name = "sinkBytes", parent = "LJniEnv;");
 
-// The native `keep` call is the line `expected_native_lines` names: a path reaches its
-// argument only if the taint crossed into the library.
 sink(F::arg(0), kind = "TaintedData") :-
   fun(F, name = "keep");
 sink(F::arg(0), kind = "TaintedData") :-

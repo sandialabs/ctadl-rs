@@ -20,11 +20,10 @@ use crate::{Atoms, Error, ErrorKind, read_runs, render};
 /// The rule of path results.
 pub const PATH_RULE: &str = "C0001.tainted-path";
 
-/// The rules of source and sink results, whose `taintLabels` [`Mode::Pairs`] does not compare.
+/// The rules of source and sink results.
 const ENDPOINT_RULES: [&str; 2] = ["C0003.taint-source", "C0004.taint-sink"];
 
-/// The notification that counts path results with no code flow, which [`Mode::Pairs`] does
-/// not compare.
+/// The notification that counts path results with no code flow.
 const PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
 
 /// What a comparison compares.
@@ -144,7 +143,6 @@ pub(crate) fn diff_with(
     let (queries_more_in_a, queries_more_in_b) = rows(&pa.queries, &pb.queries);
     let connections = taken.map(|t| {
         let end = |n: Option<u32>| n.map(|n| &t.ends[n as usize]);
-        // A side the form drops is `None`, and left out.
         let render = |c: &Connection| render::connection(end(c.0), end(c.1), &atoms);
         let by_text = |x: &Connection, y: &Connection| render(x).cmp(&render(y));
         let (only_in_a, only_in_b) =

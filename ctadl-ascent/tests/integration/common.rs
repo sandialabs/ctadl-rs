@@ -206,9 +206,8 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
 /// result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
 /// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
 /// array of strings, sorted and distinct. A path result with no `codeFlows` has a logical
-/// location, and a run's
-/// `CTADL0103.path-without-code-flow` notification counts exactly those results in
-/// `pathsWithoutCodeFlow`, and is absent when there are none. The ends of path results, the
+/// location, and a run's `CTADL0103.path-without-code-flow` notification counts exactly those
+/// results in `pathsWithoutCodeFlow`, and is absent when there are none. The ends of path results, the
 /// `saturating` of source results and the recorded query's form are as [`ends_problem`] says.
 ///
 /// `xtask`'s regression suite has the same check of labels and ends
