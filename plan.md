@@ -59,12 +59,13 @@ files outside the repo.
 
 **Gate.** All three commands pass. No commit.
 
-## Phase 1: `ctadl query` writes each path result's ends and its query's form (R1-R4, R19, D1)
+## Phase 1: `ctadl query` writes each path result's ends and its query's form (R1-R4, R19, R20, D1)
 
 Depends on: nothing.
 
 **What.** Every path result gains a `source` and a `sink` property, and the recorded query
-gains `eachSource` and `eachSink`. Nothing reads them yet, so `diff-query` output does not
+gains `eachSource` and `eachSink`, and every `C0003` result gains `saturating`. Nothing reads
+them yet, so `diff-query` output does not
 change. Nothing else in the SARIF changes. Decided: a global's end carries all its
 declarations' locations, as D1 says, so a path result that ends at a global declared in k
 imports grows by k locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2805`).
@@ -74,7 +75,8 @@ imports grows by k locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2
   of its loop body one helper that returns an endpoint's vertex text (`vertex_text`,
   `formatter.rs:2780`), owner (`endpoint_logical_location`, `formatter.rs:2707`) and bare
   physical locations (the global-declaration and call-arg cases, `formatter.rs:2796-2814`).
-  The `C0003`/`C0004` results are built from the helper's values and come out byte-identical.
+  The `C0003`/`C0004` results are built from the helper's values and come out as before,
+  except that a `C0003` result's properties (`formatter.rs:2816`) gain `saturating`.
 - `ctadl-ascent/src/query_engine/formatter.rs:2489` — the path loop. Before the bag is attached
   (`formatter.rs:2574`), insert `source` from `sources[0]` and `sink` from `sinks[0]`, in D1's
   shape: `taintVertex`, `owner`, `physicalLocations` (left out when empty), and on `source`
@@ -100,7 +102,8 @@ imports grows by k locations (`ctadl-ascent/src/query_engine/formatter.rs:2796-2
   each equals some `C0003` (for `source`) or `C0004` (for `sink`) result of the run in
   `taintVertex`, in its set of physical locations, and in owner, the owner being `function ` or
   `global ` followed by the name the endpoint result's logical location resolves to (R2).
-  `sink` has no `saturating`. A run that records a query records both flags as booleans (R19).
+  `source.saturating` equals that `C0003` result's `saturating`, which every `C0003` result
+  has as a boolean and no `C0004` result has (R20). `sink` has no `saturating`. A run that records a query records both flags as booleans (R19).
 - *Extends* `check_label_properties` (`xtask/src/assertions.rs:260`) with the same checks, so
   the regression suite runs them on every program it queries. Its unit tests' hand-written
   document (`xtask/src/assertions.rs:555`) gains the properties, and one case that a path
@@ -179,7 +182,7 @@ complete. If a remaining proof needs more than the deletion, stop and report.
     cargo fmt --all -- --check && cargo clippy --workspace -- -Dwarnings
     cargo test --workspace
 
-## Phase 3: statements of what comparing an end means (R7, R11, R18, D2)
+## Phase 3: statements of what comparing an end means (R7, R11, R18, R20, D2)
 
 Depends on: 2.
 
@@ -190,11 +193,11 @@ longer verify are admitted, each marked `STUB`, as commit `9ba655f5c` did.
 **Files.**
 - `sarif-canon/src/types.rs:70` — new `End<A>`: `vertex: A`, `owner: A`,
   `physical: Vec<Physical<A>>` (a bag; absent read as empty), `saturating: Option<bool>`. New
-  view `EndV<A>`. `Props` and `PropsV` (`types.rs:246`) gain `source` and `sink`, each
-  `Option<End<A>>`, after `import`. Nothing existing holds a vertex, an owner and a bag of
+  view `EndV<A>`. `Props` and `PropsV` (`types.rs:246`) gain, after `import`, `saturating:
+  Option<bool>` (a source result's), then `source` and `sink`, each `Option<End<A>>`. Nothing existing holds a vertex, an owner and a bag of
   physical locations; `Physical` (`types.rs:51`) is reused for the bag.
 - `sarif-canon/src/order.rs:152` — `ord_end`, from `ord_physical` (`order.rs:134`) and
-  `ord_opt_bool` (`order.rs:71`); `ord_props` compares `source` then `sink` last. Signatures:
+  `ord_opt_bool` (`order.rs:71`); `ord_props` compares `saturating`, then `source`, then `sink`, last. Signatures:
   `lemma_ord_end` (total, and `Equal` exactly on equal views), `cmp_end` with
   `o == ord_end(oa)(x@, y@)`. `lemma_ord_props` (`order.rs:502`) and `cmp_props`
   (`order.rs:1289`) keep their contracts.
@@ -208,7 +211,7 @@ longer verify are admitted, each marked `STUB`, as commit `9ba655f5c` did.
   by value, as `canon_bag` (`sarif-canon/src/prims.rs:220`) takes its `Vec`, so no end is
   copied.
 - `sarif-canon/src/smoke.rs` — smoke proofs, below.
-- `ctadl-query-diff/src/parse.rs:397` and its test literals — `source: None, sink: None`,
+- `ctadl-query-diff/src/parse.rs:397` and its test literals — `saturating: None, source: None, sink: None`,
   marked `STUB`, so the workspace builds. The `Props` literals in `sarif-canon`'s own tests
   likewise.
 
@@ -218,7 +221,8 @@ longer verify are admitted, each marked `STUB`, as commit `9ba655f5c` did.
   `lemma_props_permuted`'s hypothesis.
 - *passes:* the canonical form sorts an end's physical bag; the order tells apart props that
   differ only in `source` vertex, only in owner, only in saturating, only in a physical
-  location; an absent `source` orders before a present one.
+  location; an absent `source` orders before a present one; the order tells
+  apart props that differ only in the result's `saturating`.
 - *fails:* ends with different owners, or bags of different size, are not permuted; a `source`
   and a `sink` with swapped values do not have the same canonical form.
 - Existing: `cargo test --workspace` passes unchanged.
@@ -256,7 +260,7 @@ parser still writes `None`, so `diff-query` does not change.
 
 **Tests.**
 - *Extends* `cmp_result_matches_derived_ord` (`sarif-canon/src/order.rs:1746`): its mirror
-  type, generator and mutations gain the two ends.
+  type, generator and mutations gain the two ends and `saturating`.
 - *Extends* the `canon.rs` test of sorted label bags (`canon.rs:1308`, as Phase 2 leaves it):
   an end's physical bag is sorted.
 - *Extends* `sorted_by_cmp_result_u32` (`sarif-canon/src/u32_atoms.rs:181`) with results that
@@ -274,22 +278,23 @@ parser still writes `None`, so `diff-query` does not change.
 The controller diffs the statements against Phase 3's commit. Compare the `sarif_canon`
 proof time with Phase 0; a large rise is reported, not hidden by raising limits silently.
 
-## Phase 5: `diff-query` reads and prints the two properties (R7, R11, D2)
+## Phase 5: `diff-query` reads and prints the new properties (R7, R11, R20, D2)
 
 Depends on: 1, 4.
 
-**What.** The parser reads `source` and `sink`; the printed form of a result shows them. This
+**What.** The parser reads `source`, `sink` and a result's `saturating`; the printed form of a
+result shows them. This
 changes behavior: today's default now compares them. `--label-pairs-only` still does not (it
 drops path results before they are made canonical, `ctadl-query-diff/src/driver.rs:185`). A
 file without the properties parses as before.
 
 **Files.**
-- `ctadl-query-diff/src/parse.rs:395` — `props` reads each end: `taintVertex` through
+- `ctadl-query-diff/src/parse.rs:395` — `props` reads `saturating`, a boolean, and each end: `taintVertex` through
   `without_call_site` (`parse.rs:515`), `owner`, `physicalLocations` (absent is empty) through
   `physical` (`parse.rs:343`), `saturating`. A wrong shape is `Error::Property`, as for the
   other properties. Remove the `STUB` marks.
-- `ctadl-query-diff/src/render.rs:154` — `props` prints `source` and `sink` under their SARIF
-  names, physical locations by `physical` (`render.rs:122`).
+- `ctadl-query-diff/src/render.rs:154` — `props` prints `saturating`, `source` and `sink` under
+  their SARIF names, physical locations by `physical` (`render.rs:122`).
 - `ctadl-query-diff/src/tests.rs`, `ctadl-ascent/tests/integration/diff_query.rs`.
 
 **Tests.**
@@ -299,7 +304,8 @@ file without the properties parses as before.
   (`tests.rs:936`), which it is modelled on; new because no existing test edits a nested
   property. Under `Full`: a changed `source.owner`, `sink.taintVertex`, `source.saturating` or
   physical location is one result more on each side; a reordered `physicalLocations` and a
-  changed `call-arg` instruction id are identical. Under `LabelPairs` all are identical.
+  changed `call-arg` instruction id are identical. Under `LabelPairs` all are identical. Two
+  `C0003` results that differ only in `saturating` differ under both modes.
 - *Extends* `shuffle` (`ctadl-ascent/tests/integration/diff_query.rs:478`) to shuffle
   `source.physicalLocations` and `sink.physicalLocations`, so `shuffled_arrays` covers them.
 - Existing, now covering the ends on real output with no edit: `renumbered_ids`,
@@ -396,7 +402,7 @@ added to:
   are identical, and one path against none differs; files of different forms differ by query
   and are compared by full pair; two `C0003` results differing only in `taintLabels`, and a
   `CTADL0103` notification in one file only, are identical under `Pairs` and differ under
-  `Full`.
+  `Full`; two `C0003` results differing only in `saturating` differ under both.
 
 Integration, `ctadl-ascent/tests/integration/diff_query.rs`, on `ctadl query` output (R17):
 - *Extends* `assert_identical` (`diff_query.rs:343`) to loop over `Full` and `Pairs`, so
@@ -493,7 +499,8 @@ changes. No document cites a requirement, design or phase number.
   regenerated from real runs, exit code 2 for a missing end or form. The sections on
   `--endpoints-only` (`docs/debugging.md:322`) and `--label-pairs-only`
   (`docs/debugging.md:331`), and the label-pair report, go.
-- `docs/query.md:105` — *Reading the output* gains `source`, `sink` and the two flags, and that
+- `docs/query.md:105` — *Reading the output* gains `source`, `sink`, the two flags and
+  `saturating` on source results, and that
   each end matches its source or sink result. `docs/query.md:179` — *Equivalence of outputs*:
   two correct outputs of one query compare identical by default under every form.
 - `ctadl-ascent/tests/integration/diff_query.rs:1` — the module doc describes the default.
