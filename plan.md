@@ -14,11 +14,6 @@ Code, help text and documents never cite an R*, D*, P* or phase number.
   that ends there, so the SARIF and the results held in memory grow by paths x k. Assumed: D1
   as written, since k is the number of imports that declare one global. The alternative is to
   leave `physicalLocations` out of a global's end and compare it by vertex and owner.
-- J2. **Which form decides what a file needs (R9 with R10).** When two files' forms differ,
-  D3 compares by the full (source, sink) pair. Assumed: the missing-end check still goes by
-  each file's own form, so an older `any -> any` file compared with an `each -> each` file is
-  accepted and reported `DIFFERENT` by its query, not refused. In the full-pair comparison an
-  end the file lacks is no end (`None`).
 
 ## Order
 
@@ -301,7 +296,7 @@ not change. The report records its mode and, in pairs mode, the connections. The
   Before the rest is made canonical: clear `props.labels` on results of
   `C0003.taint-source` and `C0004.taint-sink`, and drop `CTADL0103.path-without-code-flow`
   notifications; `notifications_a` and `notifications_b` count what is left.
-- `ctadl-query-diff/src/lib.rs:48` — `ErrorKind::MissingEnd`, raised per J2, with a message
+- `ctadl-query-diff/src/lib.rs:48` — `ErrorKind::MissingEnd`, raised when a file lacks an end its own form needs (R10), with a message
   naming the file and `--strict`, `--endpoints-only`, `--label-pairs-only`. The crate doc
   (`lib.rs:1`) describes the mode.
 - `ctadl-query-diff/src/report.rs:12` — `mode` replaces `endpoints_only` (`report.rs:17`);
@@ -328,7 +323,7 @@ not change. The report records its mode and, in pairs mode, the connections. The
   `each -> any` a changed sink is identical and a changed source is one connection only in
   each; `any -> each` the mirror; `any -> any` paths with different ends are identical, and one
   path against none differs; files of different forms differ by query and are compared by full
-  pair; a missing needed end is `MissingEnd` and a missing unneeded end is accepted (R10, J2);
+  pair; a missing needed end is `MissingEnd` and a missing unneeded end is accepted (R10);
   two `C0003` results differing only in `taintLabels`, and a `CTADL0103` notification in one
   file only, are identical under `Pairs` and differ under `Full`.
 
