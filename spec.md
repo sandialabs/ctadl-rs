@@ -58,8 +58,10 @@ and must stay consistent with both. It does not sequence the work.
 - R3. **Ends are stable.** Two runs over indexes of the same program that differ only in
   instruction, function or logical-location numbering write ends that `diff-query` compares
   equal.
-- R4. **Nothing else in the SARIF changes.** Labels, code flows, messages, other results,
-  notifications and the recorded query are as before.
+- R4. **Nothing else in the SARIF changes**, apart from R19. Labels, code flows, messages,
+  other results, notifications and the recorded query's text and name are as before.
+- R19. **A run records its query's form.** `runs[].properties.query` gains `eachSource` and
+  `eachSink`, booleans, always written: whether that side of the query is `each`.
 
 **The default comparison**
 
@@ -89,20 +91,20 @@ and must stay consistent with both. It does not sequence the work.
 - R9. **Files with different queries are `DIFFERENT`**, as today. Pairs mode then compares the
   path results by (source, sink).
 - R10. **A missing end is an error.** In pairs mode, a file with a path result that lacks
-  `source` or `sink` is refused with exit code 2 and a message that names the file and the
-  three flags that accept it, whatever the form of its query. So a file written by an older
-  `ctadl query` is refused unless it has no path result. The other modes accept every file
-  they accept today.
+  `source` or `sink` is refused with exit code 2 and a message that names the file and
+  `--strict`, whatever the form of its query. So a file written by an older `ctadl query` is
+  refused unless it has no path result. A recorded query without `eachSource` or `eachSink`
+  is refused the same way. `--strict` accepts every file the default accepts today.
 
 **Flags**
 
 - R11. **`--strict` compares every result whole**, exactly as the default does today: same
   report, same exit code, for every pair of files. It reads `source` and `sink` as part of a
   path result.
-- R12. **`--endpoints-only` and `--label-pairs-only` keep their meaning**, except that
-  `--endpoints-only` leaves `source` and `sink` in the comparison and `--label-pairs-only`
-  leaves them out. `--strict`, `--endpoints-only` and `--label-pairs-only` are mutually
-  exclusive.
+- R12. **`--endpoints-only` and `--label-pairs-only` are removed.** So are the library modes
+  behind them, the report's `label_pairs`, and in `sarif-canon` the endpoints cut with its
+  statements and proofs. Giving either flag is a usage error. The proved code that forms
+  sorted, repeat-free pairs stays, since connections use it (D3).
 - R13. **Exit codes do not change**: 0 identical, 1 different, 2 error, independent of
   `--limit` and `--json`.
 
@@ -120,9 +122,9 @@ and must stay consistent with both. It does not sequence the work.
 - R16. **The documents state the new default.** `docs/spec.md` F12, `docs/debugging.md`
   (*Comparing two query outputs*, and the pointer at `docs/debugging.md:185`), `docs/query.md`
   (*Reading the output* gains `source` and `sink`; *Equivalence of outputs* names the default)
-  and `--help` describe pairs mode, `--strict` and the two properties. The sentence that a flag never changes whether
-  a file is accepted (`docs/debugging.md:329`) states the exception of the default mode. None
-  cites a requirement number.
+  and `--help` describe pairs mode, `--strict`, the two properties and the recorded form, and
+  no longer describe the two removed flags or the label-pair report. None cites a requirement
+  number.
 - R17. **Tests cover the default on real output.** On `ctadl query` output: a changed
   interior step, a changed label on a path, source or sink result, a duplicated path result and a path that takes another
   route between the same ends report nothing; a path result removed with its connection, and
@@ -131,7 +133,7 @@ and must stay consistent with both. It does not sequence the work.
   compare identical.
 - R18. **The proved cores stay proved.** The canonical form of a result still carries
   everything `--strict` compares, `source` and `sink` included, and the `sarif-canon` proofs
-  hold of it. The comparison of connections uses the proved multiset merge on sorted,
+  hold of it, with the endpoints cut gone from its statements. The comparison of connections uses the proved multiset merge on sorted,
   repeat-free sequences.
 
 ## Design
@@ -159,22 +161,21 @@ the endpoint's vertex, saturating flag and call site only, never of the path.
 `Props` (`sarif-canon/src/types.rs:70`) gains `source` and `sink`, each an optional end: the
 vertex atom (rewritten as `taintVertex` is), the owner atom, the physical locations as a bag
 of `Physical`, and the saturating flag. The canonical form sorts the bag, and the result
-order compares the two ends like any other property, so `--strict` and `--endpoints-only`
-see them. `render` prints them under their SARIF names.
+order compares the two ends like any other property, so `--strict` sees
+them. `render` prints them under their SARIF names.
 
 ### D3. Pairs mode (R5-R10)
 
 `Mode` gains `Pairs`, the default, and `Full` is what `--strict` selects
-(`ctadl-query-diff/src/driver.rs:21`, `ctadl-query-diff/src/driver.rs:47`). `Pairs` follows
-the shape of `LabelPairs` (`ctadl-query-diff/src/driver.rs:90-101`,
+(`ctadl-query-diff/src/driver.rs:21`, `ctadl-query-diff/src/driver.rs:47`). `Pairs` replaces
+`LabelPairs` and takes its shape (`ctadl-query-diff/src/driver.rs:90-101`,
 `ctadl-query-diff/src/driver.rs:172`): the path results are taken out of the parsed runs,
 each gives its connection, the rest is made canonical and compared as in `Full`.
 
-The form comes from the query text of each file, which is `query(<source> -> <sink>);`
-(`ctadl-ascent/src/models/portcullis/ast.rs:98-104`). Drop a leading `query(`. The source side
-is `each` when what follows begins with `each `. The sink side is what follows the first
-` -> ` outside double quotes, a backslash escaping the next character, and is `each` when it
-begins with `each `. A text with no such ` -> ` is read as `each -> each`. `read_runs` returns the form beside the query row
+The form comes from `eachSource` and `eachSink` of each run's recorded query (R19), which
+`ctadl query` writes from the query it answered
+(`ctadl-ascent/src/query_engine/formatter.rs:1664-1679`). The query text is not parsed.
+`read_runs` returns the form beside the query row
 (`ctadl-query-diff/src/parse.rs:186`). When the two files' forms differ, or a file has runs
 of several forms, the connection is the full (source, sink) pair; the files are `DIFFERENT`
 by their queries anyway.
@@ -182,14 +183,14 @@ by their queries anyway.
 A connection is `(Option<End>, Option<End>)`, a side `None` where the form drops it. Under
 `any -> any` every path result gives `(None, None)`, so each file has zero or one
 connection. Connections are sorted by a total order on ends, made repeat-free, and compared
-with `multiset_diff`, as label pairs are. Samples are ordered by their printed form.
+with `multiset_diff`, as label pairs were. Samples are ordered by their printed form.
 
 Before the rest is made canonical, pairs mode clears `labels` on results of the source and
 sink rules, and drops the `CTADL0103` rows from the notifications `read_runs` returns, by
 descriptor id. Two `C0003` results that differed only in labels then count as two equal
 results, in both files alike.
 
-Cost: one pass over the path results and a sort of the distinct connections. No path
+Cost: one pass over the path results and a sort of the ends the form keeps. No path
 result's code flow is made canonical in pairs mode, so it is cheaper than strict.
 
 ### D4. Report and CLI (R11-R15)
@@ -197,14 +198,22 @@ result's code flow is made canonical in pairs mode, so it is cheaper than strict
 `Report` (`ctadl-query-diff/src/report.rs:12`) gains `connections: Option<Connections>`,
 shaped like `LabelPairs` (`ctadl-query-diff/src/report.rs:58`), and a `mode` field that
 replaces `endpoints_only`. `identical` (`ctadl-query-diff/src/report.rs:72`) includes the
-connections. `DiffQueryArgs` (`ctadl-ascent/src/main.rs:161`) gains `--strict`, in one
-conflict group with the two older flags.
+connections. `Connections` replaces `LabelPairs`. `DiffQueryArgs` (`ctadl-ascent/src/main.rs:161`) gains
+`--strict` and loses the two older flags.
 
 ### D5. Documents (R16)
 
 `docs/spec.md` F12 and the proof paragraph (`docs/spec.md:270-281`) name pairs mode as the
 default. `docs/query.md` *Equivalence of outputs* (`docs/query.md:179-186`) says that two
 correct outputs of one query compare identical by default under every form.
+
+### D6. What is removed (R12)
+
+`Mode::EndpointsOnly` and `Mode::LabelPairs` (`ctadl-query-diff/src/driver.rs:21`), their CLI
+flags, and `Report::label_pairs`. In `sarif-canon`: `CanonThreadFlow::Endpoints`
+(`sarif-canon/src/types.rs:198`), the `endpoints_rule` argument of `canon_runs` and of the
+specs and theorems that carry it, and the endpoints functions of `canon.rs` and `prims.rs`.
+`sarif-canon/src/label_pairs.rs` stays as it is.
 
 ## Concerns
 
