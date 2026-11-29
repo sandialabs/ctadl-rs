@@ -1,10 +1,10 @@
-//! `diff-query` on SARIF from real `ctadl query` runs. An edit that changes nothing compared
-//! (order where SARIF gives it none, including the order of execution notifications; the
-//! numbering of `run.logicalLocations`; instruction and function ids, also inside a step's
-//! `taintVertex`; message text, and a notification's message arguments) reports nothing. An
-//! edit that changes something compared (a result, a step's `taintVertex`, `callee` or
-//! `summarized`, a notification's level or property, an invocation's `executionSuccessful` or
-//! `exitCode`) is reported as exactly what it changed, and nothing else.
+//! `diff-query` on SARIF from real `ctadl query` runs. Compared whole, as under `--strict`, an
+//! edit that changes nothing compared (order where SARIF gives it none, including the order of
+//! execution notifications; the numbering of `run.logicalLocations`; instruction and function
+//! ids, also inside a step's `taintVertex`; message text, and a notification's message
+//! arguments) reports nothing. An edit that changes something compared (a result, a step's
+//! `taintVertex`, `callee` or `summarized`, a notification's level or property, an invocation's
+//! `executionSuccessful` or `exitCode`) is reported as exactly what it changed, and nothing else.
 //!
 //! The fixture is `ties.c` indexed with `ties.json` and queried for a path per connected pair.
 //! Its interior steps are all summarized, so the tests of step properties also run on a Flowy
@@ -14,10 +14,10 @@
 //! program whose one call site has two callees is indexed twice with the two callees' ids in
 //! opposite orders.
 //!
-//! Compared by connections, the same files differ only in the connections their path results
-//! give, which the tests compute from the JSON on their own, and in everything that is not a
-//! path result, as in the full comparison but for the labels of source and sink results and the
-//! count of paths with no code flow.
+//! Compared by connections, as by default, the same files differ only in the connections their
+//! path results give, which the tests compute from the JSON on their own, and in everything that
+//! is not a path result, as in the full comparison but for the labels of source and sink results
+//! and the count of paths with no code flow.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

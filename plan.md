@@ -609,6 +609,20 @@ binary.
     grep -nE '\b(R|D)[0-9]+\b|Phase [0-9]' docs/spec.md docs/query.md docs/debugging.md   # no new hit
     grep -rn 'endpoints-only\|label-pairs-only\|endpoints_only\|label_pairs' docs/ nightly/README.md   # empty
 
+**As built.** Also changed, outside the list: the doc comment of `QueryEndpoint::saturating`
+(`ctadl-index/src/facts/query_endpoint.rs`), which said the flag is never written out, now
+says `ctadl query` writes it on source results and a path result's `source`; and the
+`formatter.rs` line citations of `docs/query.md` *Reading the output*, stale since Phase 1.
+`docs/query.md` also gains `eachSource` and `eachSink` where it lists the recorded query's
+fields. `nightly/README.md` is unchanged: it does not name the removed cut. The examples in
+`docs/debugging.md` come from `ctadl go -m xfer.json -m q.ctadl` on `xfer.c` and on a copy
+with `sink(s);` added, `q.ctadl` holding `query(source -> each sink);`; the default and
+`--strict` reports, a relabeled path result (identical by default, different under
+`--strict`), and the refusal message. `docs/debugging.md` says that by default a path result
+is not made canonical, so its out-of-range index, empty thread flow or non-increasing
+`executionOrder` is an error only under `--strict`. The module doc of `diff_query.rs` says
+which mode each paragraph is about.
+
 ## Files that change
 
 | File | Change | Phase |

@@ -92,11 +92,17 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 - F12. Inspect the store, print imported IR, report call-graph statistics, and dump the index
   and taint graphs (Graphviz). Compare two index runs table by table, by content
   (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications,
-  invocation status and the query each run answered (`ctadl diff-query`). `C0001` path results
-  are compared whole, by their endpoints only (`--endpoints-only`), or as the set of label
-  pairs they witness (`--label-pairs-only`), an end with no kind pairing as "no label": the
-  equivalence of outputs of [query.md](query.md) between runs of one `any -> any` query over a
-  single pair of kinds. No file is refused for lacking labels.
+  invocation status and the query each run answered (`ctadl diff-query`). By default the
+  `C0001` path results are compared as the set of connections they give: each path result's
+  `source` and `sink`, cut down by the form of the recorded query to the pair under
+  `each -> each`, the source under `each -> any`, the sink under `any -> each`, and nothing
+  under `any -> any`, so that only whether a file has a path is compared. Labels, interior
+  steps and how many paths give one connection are ignored, as are the kinds on source and sink
+  results and the count of paths with no code flow: the equivalence of outputs of
+  [query.md](query.md), under which two correct outputs of one query compare identical. The
+  default refuses a file with a path result that lacks `source` or `sink`, or whose recorded
+  query lacks its form, as an older `ctadl query` wrote; `--strict` accepts it, and compares
+  every result whole.
 - F13. Run import, index and query in one command (`ctadl go`).
 
 ### 3.2 Non-functional
@@ -244,8 +250,11 @@ steps of native code a flow through the callee passes, at their addresses. A pat
 which has a location is still reported, without a code flow. The result carries the kinds of
 the path's source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`,
 each a sorted array, empty when that end has none, and, with a code flow, its vertices at its
-location as the array `taintVertices`. No message names a kind.
-The run records the query it answered in its `query` property. `CTADL0xxx` notifications
+location as the array `taintVertices`. No message names a kind. It names its source and sink
+as `source` and `sink`, each the end's vertex, owner and physical locations, and for the source
+whether it saturates, as that source's or sink's own result does; a source result carries
+`saturating` too. The run records the query it answered in its `query` property, with
+`eachSource` and `eachSink`, whether each side of it is `each`. `CTADL0xxx` notifications
 report on the run itself. A file written by an older `ctadl query` may hold the rules `C0002`,
 `C0005`, `C0006` and `C0007`, or come from one of the SARIF profiles that build had; this one
 writes neither. [query.md](query.md) states what the `C0001` results guarantee.
@@ -274,11 +283,12 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   when they have one set of input facts (`index-canon`); a SARIF run's canonical
   results are unchanged by reordering what SARIF leaves unordered or renumbering its logical
   locations, and are sorted by a total order, so the merge reports nothing exactly when two
-  files hold the same canonical results (`sarif-canon`); and the label pairs computed for a
-  file are exactly those its `C0001` path results witness, an absent or empty `taintLabels` or
-  `sinkLabels` standing for "no label", sorted and without repeats, for every file, and the
-  merge of two such sequences reports exactly the pairs in one and not the other, each once, so
-  nothing exactly when the two sets are equal (`sarif-canon`).
+  files hold the same canonical results (`sarif-canon`), a path result's `source` and `sink`
+  among what the canonical form compares; and the sequence of pairs formed for a file is
+  sorted and without repeats, and the merge of two such sequences reports exactly the pairs in
+  one and not the other, each once, so nothing exactly when the two sets are equal
+  (`sarif-canon`). The default comparison forms each file's connections, as pairs of numbered
+  ends, with that code.
 - Metamorphic tests of `ctadl diff-index` on real indexes: shuffled rows, split row groups,
   renumbered function, instruction, span and import ids, and opposite interning orders report
   no difference; a deleted row or two swapped call targets are reported as exactly that.
@@ -288,18 +298,22 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   difference; a deleted or duplicated result, two swapped steps of a flow, a changed line, a
   notification's changed level or property, a changed `executionSuccessful` or `exitCode`, and
   a run's query with a changed text, a name given or the query removed are reported as exactly
-  that, in every mode; a changed count of the query's results is not. In the step properties `ctadl query` writes, renumbered
-  instruction and function ids report no difference, also at a call site with several
-  callees, and a changed `taintVertex` or `callee` or a removed `summarized` is reported, at
-  an interior step only without `--endpoints-only`. With `--label-pairs-only`: a file against itself reports as many pairs as an independent reading of its
-  `taintLabels` and `sinkLabels` gives; shuffled arrays, a duplicated path result, a deleted
-  path result whose pairs another witnesses, two swapped steps and a changed line report no
-  difference; a source or sink label replaced is reported as exactly the pairs it adds and
-  removes; a changed notification, a changed status and a deleted result of another rule are
-  reported as the full comparison reports them; and a file with `sinkLabels` removed, as A or
-  as B, pairs each of its source labels with no label. A file whose `taintVertices` is an object
-  keyed by label, as an older `ctadl query` wrote it, compares equal to one with the same
-  vertices as an array.
+  that, under `--strict`; a changed count of the query's results is not. In the step
+  properties `ctadl query` writes, renumbered instruction and function ids report no
+  difference, also at a call site with several callees, and a changed `taintVertex` or
+  `callee` or a removed `summarized` is reported under `--strict`. A changed label or end of a
+  path result is reported under `--strict`. By default: a file against itself reports as many
+  connections as an independent reading of its `source` and `sink` gives; shuffled arrays, a
+  duplicated path result, a path result deleted whose connection another gives, swapped steps,
+  a changed line, another route between the same ends, and a changed label of a path, source or
+  sink result report no difference; a path result deleted with its connection, and a changed
+  end, are reported as exactly the connections they remove and add; a changed notification,
+  status or query and a deleted result of another rule are reported as `--strict` reports them
+  once the path results, the labels of source and sink results and the count of paths with no
+  code flow are left out; a path result without `sink` is refused, naming the file and
+  `--strict`; and the connections follow the form, so under `any -> any` changing every end
+  reports nothing. A file whose `taintVertices` is an object keyed by label, as an older
+  `ctadl query` wrote it, compares equal to one with the same vertices as an array.
 - Tests of the query's contract: for each of the four forms, bare and selecting by kind, the
   reported paths are checked against an independent table of which sources reach which sinks,
   under a model with kinds and under one with no `kind`.

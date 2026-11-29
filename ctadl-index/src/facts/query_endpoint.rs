@@ -30,9 +30,9 @@ pub struct QueryEndpoint {
     pub call_site: Option<PackedInsnSiteId>,
     /// Source-only: when `true`, this source is *saturating* — the seeded vertex is tainted
     /// and reading any subfield/offset off it is also tainted (recursively). Declared per
-    /// source in the model (`"saturating": true`), defaulting to `false`. Purely internal to
-    /// the search graph: it selects the seed's [`TaintLevel`](crate::facts::TaintLevel) and is
-    /// never emitted downstream.
+    /// source in the model (`"saturating": true`), defaulting to `false`. In the search graph it
+    /// selects the seed's [`TaintLevel`](crate::facts::TaintLevel). `ctadl query` also writes
+    /// it, as `saturating`, on every source result and on a path result's `source`.
     pub saturating: bool,
 }
 
