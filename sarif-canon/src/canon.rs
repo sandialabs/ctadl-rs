@@ -134,6 +134,16 @@ pub open spec fn spec_canon_keyeds<A>(
     }
 }
 
+/// An end with its physical locations sorted.
+pub open spec fn spec_canon_end<A>(oa: spec_fn(A, A) -> Ordering, e: EndV<A>) -> EndV<A> {
+    EndV {
+        vertex: e.vertex,
+        owner: e.owner,
+        physical: spec_canon_bag(ord_physical(oa), e.physical),
+        saturating: e.saturating,
+    }
+}
+
 pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>) -> PropsV<A> {
     PropsV {
         labels: spec_canon_atoms(oa, p.labels),
@@ -144,6 +154,15 @@ pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>
         sink_fns: spec_canon_atoms(oa, p.sink_fns),
         tainted_formals: spec_canon_keyeds(oa, p.tainted_formals),
         import: p.import,
+        saturating: p.saturating,
+        source: match p.source {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
+        sink: match p.sink {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
     }
 }
 
@@ -775,6 +794,9 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     ensures
         r@ == spec_canon_props(oa, p@),
 {
+    proof {
+        admit(); // STUB
+    }
     Props {
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
         sink_labels: canon_opt_atoms(&p.sink_labels, cmp, Ghost(oa)),
@@ -784,6 +806,9 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
         sink_fns: canon_opt_atoms(&p.sink_fns, cmp, Ghost(oa)),
         tainted_formals: canon_opt_keyeds(&p.tainted_formals, cmp, Ghost(oa)),
         import: p.import,
+        saturating: p.saturating,
+        source: None, // STUB
+        sink: None, // STUB
     }
 }
 
@@ -934,6 +959,9 @@ mod tests {
             sink_fns: None,
             tainted_formals: None,
             import: None,
+            saturating: None, // STUB
+            source: None,     // STUB
+            sink: None,       // STUB
         }
     }
 

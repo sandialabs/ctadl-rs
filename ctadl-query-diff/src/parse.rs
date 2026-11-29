@@ -419,6 +419,9 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
         import: get("import")
             .map(|v| string(v, "import", atoms, as_is))
             .transpose()?,
+        saturating: None, // STUB
+        source: None,     // STUB
+        sink: None,       // STUB
     })
 }
 
@@ -789,6 +792,9 @@ mod tests {
             sink_fns: None,
             tainted_formals: None,
             import: None,
+            saturating: None, // STUB
+            source: None,     // STUB
+            sink: None,       // STUB
         };
         let no_region = Region {
             start_line: None,

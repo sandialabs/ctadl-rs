@@ -70,6 +70,14 @@ pub open spec fn opt_keyeds_permuted<A>(x: Option<Seq<KeyedV<A>>>, y: Option<Seq
     )
 }
 
+/// The same end, its physical locations permuted.
+pub open spec fn end_permuted<A>(x: EndV<A>, y: EndV<A>) -> bool {
+    &&& x.vertex == y.vertex
+    &&& x.owner == y.owner
+    &&& bag_rel(x.physical, y.physical, same())
+    &&& x.saturating == y.saturating
+}
+
 pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& opt_atoms_permuted(x.labels, y.labels)
     &&& opt_atoms_permuted(x.sink_labels, y.sink_labels)
@@ -79,6 +87,9 @@ pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& opt_atoms_permuted(x.sink_fns, y.sink_fns)
     &&& opt_keyeds_permuted(x.tainted_formals, y.tainted_formals)
     &&& x.import == y.import
+    &&& x.saturating == y.saturating
+    &&& opt_rel(x.source, y.source, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
+    &&& opt_rel(x.sink, y.sink, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
 }
 
 pub open spec fn location_permuted<A>(x: RawLocationV<A>, y: RawLocationV<A>) -> bool {
@@ -693,6 +704,7 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
     lemma_opt_atoms_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
+    admit(); // STUB
 }
 
 proof fn lemma_result_permuted<A>(

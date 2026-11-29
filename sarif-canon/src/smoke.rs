@@ -79,6 +79,9 @@ spec fn no_props() -> PropsV<u32> {
         sink_fns: None,
         tainted_formals: None,
         import: None,
+        saturating: None,
+        source: None,
+        sink: None,
     }
 }
 
@@ -1316,6 +1319,129 @@ proof fn smoke_sink_labels_apart()
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Ends: a path result's `source` and `sink`, each a vertex, an owner, a bag of physical
+// locations and a saturating flag; and a source result's `saturating`. Atoms as above, 70 and
+// 71 vertices.
+
+/// An end with vertex `v`, owner `o`, physical locations at `lines` and saturating flag `sat`.
+spec fn end(v: u32, o: u32, lines: Seq<i64>, sat: Option<bool>) -> EndV<u32> {
+    EndV { vertex: v, owner: o, physical: lines.map_values(|l: i64| physical(l)), saturating: sat }
+}
+
+/// `no_props()` with this `source` and `sink`.
+spec fn end_props(source: Option<EndV<u32>>, sink: Option<EndV<u32>>) -> PropsV<u32> {
+    PropsV { source, sink, ..no_props() }
+}
+
+/// Not vacuous: `lemma_props_permuted`'s requirement holds of props whose `source` differs only
+/// by the order of its physical locations.
+proof fn smoke_end_permuted_holds()
+    ensures
+        props_permuted(
+            end_props(Some(end(70, 20, seq![1i64, 2], Some(false))), None),
+            end_props(Some(end(70, 20, seq![2i64, 1], Some(false))), None),
+        ),
+{
+    assert(end(70, 20, seq![1i64, 2], Some(false)).physical =~= seq![physical(1), physical(2)]);
+    assert(end(70, 20, seq![2i64, 1], Some(false)).physical =~= seq![physical(2), physical(1)]);
+    calc_bag_rel_swap(physical(1), physical(2), same());
+}
+
+/// Passes: the canonical form sorts an end's physical locations.
+proof fn smoke_end_physical_sorted()
+    ensures
+        spec_canon_props(ou(), end_props(Some(end(70, 20, seq![2i64, 1], None)), None))
+            == end_props(Some(end(70, 20, seq![1i64, 2], None)), None),
+{
+    let (p1, p2) = (physical(1), physical(2));
+    assert(end(70, 20, seq![2i64, 1], None).physical =~= seq![p2, p1]);
+    assert(end(70, 20, seq![1i64, 2], None).physical =~= seq![p1, p2]);
+    assert(ord_region()(region(1), region(2)) == Ordering::Less);
+    assert(ord_physical(ou())(p1, p2) == Ordering::Less);
+    reveal_with_fuel(insert_sorted, 2);
+    calc_bag_one(ord_physical(ou()), p1);
+    assert(seq![p2, p1].drop_first() =~= seq![p1]);
+    assert(seq![p1].drop_first() =~= Seq::<Physical<u32>>::empty());
+    assert(seq![p1] + seq![p2] =~= seq![p1, p2]);
+}
+
+/// Passes: props that differ only in their `source`'s vertex, owner, saturating flag or a
+/// physical location are not `Equal`, and an absent `source` comes before a present one.
+proof fn smoke_end_ordered()
+    ensures
+        ord_props(ou())(
+            end_props(Some(end(70, 20, seq![1i64], None)), None),
+            end_props(Some(end(71, 20, seq![1i64], None)), None),
+        ) != Ordering::Equal,
+        ord_props(ou())(
+            end_props(Some(end(70, 20, seq![1i64], None)), None),
+            end_props(Some(end(70, 21, seq![1i64], None)), None),
+        ) != Ordering::Equal,
+        ord_props(ou())(
+            end_props(Some(end(70, 20, seq![1i64], Some(false))), None),
+            end_props(Some(end(70, 20, seq![1i64], Some(true))), None),
+        ) != Ordering::Equal,
+        ord_props(ou())(
+            end_props(Some(end(70, 20, seq![1i64], None)), None),
+            end_props(Some(end(70, 20, seq![2i64], None)), None),
+        ) != Ordering::Equal,
+        ord_props(ou())(end_props(None, None), end_props(Some(end(70, 20, seq![1i64], None)), None))
+            == Ordering::Less,
+{
+    let (p1, p2) = (physical(1), physical(2));
+    assert(end(70, 20, seq![1i64], None).physical =~= seq![p1]);
+    assert(end(70, 20, seq![2i64], None).physical =~= seq![p2]);
+    assert(ord_physical(ou())(p1, p1) == Ordering::Equal);
+    assert(lex(ord_physical(ou()), seq![p1], seq![p1]) == Ordering::Equal) by {
+        reveal_with_fuel(lex, 2);
+        assert(seq![p1].drop_first() =~= Seq::<Physical<u32>>::empty());
+    }
+    assert(ord_region()(region(1), region(2)) == Ordering::Less);
+    assert(ord_physical(ou())(p1, p2) == Ordering::Less);
+    assert(lex(ord_physical(ou()), seq![p1], seq![p2]) == Ordering::Less);
+}
+
+/// Passes: props that differ only in the result's `saturating` are not `Equal`.
+proof fn smoke_saturating_ordered()
+    ensures
+        ord_props(ou())(
+            PropsV { saturating: Some(false), ..no_props() },
+            PropsV { saturating: Some(true), ..no_props() },
+        ) != Ordering::Equal,
+{
+}
+
+/// Fails: props whose `source`s have different owners, or physical bags of different sizes,
+/// are not permutations of each other.
+proof fn smoke_end_permuted_needs_same_end()
+    ensures
+        !props_permuted(
+            end_props(Some(end(70, 20, seq![1i64], None)), None),
+            end_props(Some(end(70, 21, seq![1i64], None)), None),
+        ),
+        !props_permuted(
+            end_props(Some(end(70, 20, seq![1i64, 1], None)), None),
+            end_props(Some(end(70, 20, seq![1i64], None)), None),
+        ),
+{
+    assert(end(70, 20, seq![1i64, 1], None).physical.len() == 2);
+    assert(end(70, 20, seq![1i64], None).physical.len() == 1);
+}
+
+/// Fails: the canonical form keeps `source` and `sink` apart, so swapping them changes it.
+proof fn smoke_ends_apart()
+    ensures
+        spec_canon_props(
+            ou(),
+            end_props(Some(end(70, 20, Seq::empty(), None)), Some(end(71, 21, Seq::empty(), None))),
+        ) != spec_canon_props(
+            ou(),
+            end_props(Some(end(71, 21, Seq::empty(), None)), Some(end(70, 20, Seq::empty(), None))),
+        ),
+{
+}
 
 // ---------------------------------------------------------------------------
 // Label pairs. Atoms as above, 3 `open`, 11 another rule; labels 50 `a`, 51 `b`, 60 `x`,

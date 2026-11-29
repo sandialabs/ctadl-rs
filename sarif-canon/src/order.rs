@@ -148,6 +148,20 @@ pub open spec fn ord_keyed<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(KeyedV<A
     |x: KeyedV<A>, y: KeyedV<A>| then(oa(x.key, y.key), lex(oa, x.values, y.values))
 }
 
+pub open spec fn ord_end<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(EndV<A>, EndV<A>) -> Ordering {
+    |x: EndV<A>, y: EndV<A>|
+        then(
+            oa(x.vertex, y.vertex),
+            then(
+                oa(x.owner, y.owner),
+                then(
+                    lex(ord_physical(oa), x.physical, y.physical),
+                    ord_opt_bool(x.saturating, y.saturating),
+                ),
+            ),
+        )
+}
+
 pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A>, PropsV<A>) -> Ordering {
     |x: PropsV<A>, y: PropsV<A>|
         then(
@@ -164,7 +178,16 @@ pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A
                                 ord_opt_atoms(oa, x.sink_fns, y.sink_fns),
                                 then(
                                     ord_opt_keyeds(oa, x.tainted_formals, y.tainted_formals),
-                                    ord_opt_atom(oa, x.import, y.import),
+                                    then(
+                                        ord_opt_atom(oa, x.import, y.import),
+                                        then(
+                                            ord_opt_bool(x.saturating, y.saturating),
+                                            then(
+                                                ord_option(ord_end(oa), x.source, y.source),
+                                                ord_option(ord_end(oa), x.sink, y.sink),
+                                            ),
+                                        ),
+                                    ),
                                 ),
                             ),
                         ),
@@ -492,6 +515,17 @@ pub proof fn lemma_ord_keyed<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_pull(ord_pair(oa, lex_ord(oa)), key, ord_keyed(oa));
 }
 
+pub proof fn lemma_ord_end<A>(oa: spec_fn(A, A) -> Ordering)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+    ensures
+        total_order(ord_end(oa)),
+        equal_means_eq(ord_end(oa)),
+{
+    admit(); // STUB
+}
+
 pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
     requires
         total_order(oa),
@@ -524,6 +558,7 @@ pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
                 (x.vertex, (x.vertices, (x.source_fns, (x.sink_fns, (x.tainted_formals, x.import))))),
             ),
         );
+    admit(); // STUB
     lemma_pull(o, key, ord_props(oa));
 }
 
@@ -1266,6 +1301,24 @@ pub fn cmp_keyed<A, F: Fn(&A, &A) -> Ordering>(
     cmp_atoms(&x.values, &y.values, cmp, Ghost(oa))
 }
 
+#[allow(unused_variables)] // STUB
+pub fn cmp_end<A, F: Fn(&A, &A) -> Ordering>(
+    x: &End<A>,
+    y: &End<A>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (o: Ordering)
+    requires
+        computes(*cmp, oa),
+    ensures
+        o == ord_end(oa)(x@, y@),
+{
+    proof {
+        admit(); // STUB
+    }
+    Ordering::Equal // STUB
+}
+
 pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     x: &Props<A>,
     y: &Props<A>,
@@ -1277,6 +1330,9 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     ensures
         o == ord_props(oa)(x@, y@),
 {
+    proof {
+        admit(); // STUB
+    }
     let c = cmp_opt_atoms(&x.labels, &y.labels, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
@@ -1683,6 +1739,9 @@ mod tests {
                     sink_fns: self.opt(Self::atoms),
                     tainted_formals: self.keyeds(),
                     import: self.opt(Self::atom),
+                    saturating: None, // STUB
+                    source: None,     // STUB
+                    sink: None,       // STUB
                 },
             }
         }

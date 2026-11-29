@@ -1,5 +1,6 @@
-//! `canon_runs`, `cmp_result` and `label_pairs` with `u32` atoms under `u32`'s usual order, for
-//! unverified callers, which cannot supply the ghost atom order the generic forms take.
+//! `canon_runs`, `cmp_result`, `label_pairs`, and the order and canonical form of an end, with
+//! `u32` atoms under `u32`'s usual order, for unverified callers, which cannot supply the ghost
+//! atom order the generic forms take.
 //!
 //! `canon_runs_u32`'s output is sorted by exactly the order `cmp_result_u32` computes, so a
 //! caller that hands both to `multiset_diff` meets its precondition.
@@ -15,16 +16,18 @@ use order_laws::{computes, total_order};
 
 use crate::canon::canon_runs;
 #[cfg(verus_keep_ghost)]
-use crate::canon::{result_view, spec_canon_runs};
+use crate::canon::{result_view, spec_canon_end, spec_canon_runs};
 use crate::label_pairs::{LabelRow, cmp_pair, label_pairs};
 #[cfg(verus_keep_ghost)]
 use crate::label_pairs::{spec_wit, strictly_sorted};
-use crate::order::{cmp_opt_atom, cmp_result};
+use crate::order::{cmp_end, cmp_opt_atom, cmp_result};
 #[cfg(verus_keep_ghost)]
-use crate::order::{equal_means_eq, lemma_ord_result_exec, ord_opt, ord_pair, ord_result_exec};
+use crate::order::{
+    equal_means_eq, lemma_ord_result_exec, ord_end, ord_opt, ord_pair, ord_result_exec,
+};
 #[cfg(verus_keep_ghost)]
 use crate::prims::lift_vec;
-use crate::types::{CanonResult, Error, RawRun};
+use crate::types::{CanonResult, End, Error, RawRun};
 
 verus! {
 
@@ -109,6 +112,32 @@ pub fn cmp_result_u32(x: &CanonResult<u32>, y: &CanonResult<u32>) -> (o: Orderin
     cmp_result(x, y, &cmp, Ghost(ord_u32()))
 }
 
+/// The order on ends with `u32` atoms.
+pub fn cmp_end_u32(x: &End<u32>, y: &End<u32>) -> (o: Ordering)
+    ensures
+        o == ord_end(ord_u32())(x@, y@),
+{
+    let cmp = |x: &u32, y: &u32| -> (o: Ordering)
+        ensures
+            o == ord_u32()(*x, *y),
+        { cmp_u32(x, y) };
+    proof {
+        assert(computes(cmp, ord_u32()));
+    }
+    cmp_end(x, y, &cmp, Ghost(ord_u32()))
+}
+
+/// The canonical form of an end with `u32` atoms: its physical locations sorted.
+pub fn canon_end_u32(e: End<u32>) -> (r: End<u32>)
+    ensures
+        r@ == spec_canon_end(ord_u32(), e@),
+{
+    proof {
+        admit(); // STUB
+    }
+    e // STUB
+}
+
 /// The label pairs the path rows of `rows` witness, each once, sorted by `cmp_pair_u32`.
 pub fn label_pairs_u32(rows: &[LabelRow<u32>], rule: u32, fail: u32) -> (r: Vec<
     (Option<u32>, Option<u32>),
@@ -172,6 +201,9 @@ mod tests {
                 sink_fns: None,
                 tainted_formals: None,
                 import: None,
+                saturating: None, // STUB
+                source: None,     // STUB
+                sink: None,       // STUB
             },
         }
     }

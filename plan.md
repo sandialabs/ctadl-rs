@@ -260,6 +260,13 @@ longer verify are admitted, each marked `STUB`, as commit `9ba655f5c` did.
 
 **Review.** The user checks the statements against the spec before Phase 4 starts.
 
+**As built.** `types.rs` also gains `opt_end`, the view of an `Option<End>`, beside
+`opt_keyed`. `canon_props` already copies the result's `saturating`; only its `source` and
+`sink` are `None` (STUB). The stub `cmp_end` returns `Equal` under
+`#[allow(unused_variables)]`, and the stub `canon_end_u32` returns its end unchanged; both go in
+Phase 4. `cmp_end_u32` is implemented, by `cmp_end`. `lib.rs` still says every proof is
+complete until Phase 4. `sarif_canon` verifies 261 items, up from 250.
+
 ## Phase 4: the code and proofs for ends (R11, R18, D2)
 
 Depends on: 3.

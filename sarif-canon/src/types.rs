@@ -10,7 +10,7 @@
 //! canonical form keeps sorted; a thread flow's steps keep their order.
 //!
 //! Types that hold no reference and no order number (`Physical`, `Region`, `Address`,
-//! `Keyed`, `Props`) are shared by both forms; the canonical form sorts their bags.
+//! `Keyed`, `End`, `Props`) are shared by both forms; the canonical form sorts their bags.
 //!
 //! Absence follows SARIF. An array SARIF defaults to empty (`locations`, `codeFlows`,
 //! `threadFlows`, `kinds`, `logicalLocations`) is a `Vec`, absent read as empty. A field SARIF
@@ -64,6 +64,19 @@ pub struct Keyed<A> {
     pub values: Vec<A>,
 }
 
+/// A path result's `source` or `sink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End<A> {
+    /// `taintVertex`, rewritten as [`Props::vertex`] is.
+    pub vertex: A,
+    /// `owner`, the name of the function or global that owns the vertex.
+    pub owner: A,
+    /// `physicalLocations`, a bag; absent read as empty.
+    pub physical: Vec<Physical<A>>,
+    /// `saturating`, which a source has and a sink does not.
+    pub saturating: Option<bool>,
+}
+
 /// The `properties` of a result that are compared. Each is `None` when the key is absent.
 /// `sourceCallee`, `sinkCallee` and the ids of the debug profile are not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +97,12 @@ pub struct Props<A> {
     pub tainted_formals: Option<Vec<Keyed<A>>>,
     /// `import`, the debug profile's import name.
     pub import: Option<A>,
+    /// `saturating`, which a source result has.
+    pub saturating: Option<bool>,
+    /// `source`, a path result's source.
+    pub source: Option<End<A>>,
+    /// `sink`, a path result's sink.
+    pub sink: Option<End<A>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +259,13 @@ pub struct KeyedV<A> {
     pub values: Seq<A>,
 }
 
+pub struct EndV<A> {
+    pub vertex: A,
+    pub owner: A,
+    pub physical: Seq<Physical<A>>,
+    pub saturating: Option<bool>,
+}
+
 pub struct PropsV<A> {
     pub labels: Option<Seq<A>>,
     pub sink_labels: Option<Seq<A>>,
@@ -249,6 +275,9 @@ pub struct PropsV<A> {
     pub sink_fns: Option<Seq<A>>,
     pub tainted_formals: Option<Seq<KeyedV<A>>>,
     pub import: Option<A>,
+    pub saturating: Option<bool>,
+    pub source: Option<EndV<A>>,
+    pub sink: Option<EndV<A>>,
 }
 
 pub struct RawRunV<A> {
@@ -331,9 +360,27 @@ pub open spec fn opt_keyed<A>(v: Option<Vec<Keyed<A>>>) -> Option<Seq<KeyedV<A>>
     }
 }
 
+pub open spec fn opt_end<A>(e: Option<End<A>>) -> Option<EndV<A>> {
+    match e {
+        Some(e) => Some(e@),
+        None => None,
+    }
+}
+
 impl<A> Keyed<A> {
     pub open spec fn view(&self) -> KeyedV<A> {
         KeyedV { key: self.key, values: self.values@ }
+    }
+}
+
+impl<A> End<A> {
+    pub open spec fn view(&self) -> EndV<A> {
+        EndV {
+            vertex: self.vertex,
+            owner: self.owner,
+            physical: self.physical@,
+            saturating: self.saturating,
+        }
     }
 }
 
@@ -348,6 +395,9 @@ impl<A> Props<A> {
             sink_fns: opt_seq(self.sink_fns),
             tainted_formals: opt_keyed(self.tainted_formals),
             import: self.import,
+            saturating: self.saturating,
+            source: opt_end(self.source),
+            sink: opt_end(self.sink),
         }
     }
 }
