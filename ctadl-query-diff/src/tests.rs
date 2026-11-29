@@ -185,8 +185,16 @@ impl Files {
     }
 }
 
+/// The options of the full comparison, `--strict`.
+fn full_opts() -> Options {
+    Options {
+        mode: Mode::Full,
+        ..Options::default()
+    }
+}
+
 fn diff(a: &Path, b: &Path) -> Report {
-    diff_query(a, b, &Options::default()).unwrap()
+    diff_query(a, b, &full_opts()).unwrap()
 }
 
 type Counts = (Vec<(usize, usize)>, Vec<(usize, usize)>);
@@ -424,7 +432,7 @@ fn output_is_deterministic() {
         "b.sarif",
         &doc(vec![source(4), flow(&[1, 2]), source(2), flow(&[9, 8])]),
     );
-    let opts = Options::default();
+    let opts = full_opts();
     let first = diff(&a, &b);
     assert!(!first.identical());
     assert_eq!(first.to_text(), diff(&a, &b).to_text());
@@ -467,7 +475,7 @@ fn limit_bounds_samples() {
             &b,
             &Options {
                 limit,
-                ..Options::default()
+                ..full_opts()
             },
         )
         .unwrap()
@@ -500,7 +508,7 @@ fn limit_bounds_samples() {
             &a,
             &Options {
                 limit,
-                ..Options::default()
+                ..full_opts()
             },
         )
         .unwrap();
@@ -1632,6 +1640,12 @@ fn connections_swap_is_mirror() {
     );
     assert_eq!(ba.more_in_a, swap(&ab.more_in_b));
     assert!(!cab.only_in_a.rows.is_empty() && !cab.only_in_b.rows.is_empty());
+}
+
+#[test]
+fn pairs_is_the_default() {
+    assert_eq!(Mode::default(), Mode::Pairs);
+    assert_eq!(Options::default().mode, Mode::Pairs);
 }
 
 #[test]

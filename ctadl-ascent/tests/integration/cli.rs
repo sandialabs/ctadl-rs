@@ -1631,20 +1631,66 @@ fn diff_query_malformed_exit_2() {
             "the error names the file: {err}"
         );
     }
+
+    // A path result without `source`, as an older `ctadl query` wrote, is refused by default,
+    // even under this `source -> sink` query, which compares no end, and compared under
+    // `--strict`.
+    let (_tmp_no_source, no_source) = sarif_edited(|doc| {
+        let path = path_results_mut(doc)
+            .into_iter()
+            .next()
+            .expect("the fixture has a path result");
+        path["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source")
+            .expect("a path result has a `source`");
+    });
+    let sarif = diff_query_file();
+    for (a, b) in [(sarif, &no_source), (&no_source, sarif)] {
+        let (code, out, err) = run_diff_query([a, b]);
+        assert_eq!(code, 2, "{out}{err}");
+        assert!(out.is_empty(), "no report is printed: {out}");
+        assert!(
+            err.contains(no_source.to_str().unwrap()),
+            "the error names the file: {err}"
+        );
+        assert!(
+            err.contains("--strict"),
+            "the error names `--strict`: {err}"
+        );
+
+        let (code, out, err) = run_diff_query([a.as_os_str(), b.as_os_str(), "--strict".as_ref()]);
+        assert_eq!(code, 1, "{out}{err}");
+        assert_eq!(out.lines().next(), Some("DIFFERENT"), "{out}");
+    }
 }
 
 /// `--limit 0` and `--json` change what is printed, never the exit code, whether results or
 /// notifications differ.
 #[test]
 fn diff_query_exit_independent_of_limit_and_json() {
+    // Both edits are differences under the default too: neither touches a path result or the
+    // notification that counts paths without a code flow.
     let (_tmp_removed, removed) = sarif_edited(|doc| {
         let results = doc["runs"][0]["results"].as_array_mut().unwrap();
-        assert!(results.len() > 1, "the fixture has results to remove");
-        results.remove(0);
+        let i = results
+            .iter()
+            .position(|r| r["ruleId"] != "C0001.tainted-path")
+            .expect("the fixture has a result that is not a path result");
+        results.remove(i);
     });
     let (_tmp_level, level) = sarif_edited(|doc| {
         let level = doc
-            .pointer_mut("/runs/0/invocations/0/toolExecutionNotifications/0/level")
+            .pointer_mut("/runs/0/invocations/0/toolExecutionNotifications")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("the fixture has notifications")
+            .iter_mut()
+            .find(|n| {
+                n.pointer("/descriptor/id")
+                    .is_none_or(|id| id != "CTADL0103.path-without-code-flow")
+            })
+            .and_then(|n| n.get_mut("level"))
             .expect("the fixture has a notification with a level");
         *level = serde_json::json!(if *level == "warning" {
             "note"
@@ -1665,6 +1711,10 @@ fn diff_query_exit_independent_of_limit_and_json() {
             &["--limit", "0"],
             &["--json"],
             &["--limit", "0", "--json"],
+            &["--strict"],
+            &["--strict", "--limit", "0"],
+            &["--strict", "--json"],
+            &["--strict", "--limit", "0", "--json"],
         ] {
             let args: Vec<&str> = [sarif, b]
                 .into_iter()
@@ -1697,11 +1747,13 @@ fn path_results_mut(doc: &mut serde_json::Value) -> Vec<&mut serde_json::Value> 
         .collect()
 }
 
-/// With no flag, swapping a path result's first and last steps is a difference: every result
-/// is compared whole. `--label-pairs-only` and `--endpoints-only` are no longer arguments, so
-/// either is a usage error that exits 2 and prints no report.
+/// With no flag, a path result is compared by the source and sink it connects, so swapping
+/// its first and last steps or changing its `sinkLabels` is no difference; under `--strict`,
+/// which says so in its report, every result is compared whole and the swap is one. The
+/// removed `--label-pairs-only` and `--endpoints-only` are usage errors that exit 2 and print
+/// no report.
 #[test]
-fn diff_query_label_pairs_exit_codes() {
+fn diff_query_default_exit_codes() {
     let (_tmp_swapped, swapped) = sarif_edited(|doc| {
         let path = path_results_mut(doc)
             .into_iter()
@@ -1718,12 +1770,32 @@ fn diff_query_label_pairs_exit_codes() {
         path[0]["executionOrder"] = path[last]["executionOrder"].take();
         path[last]["executionOrder"] = order;
     });
+    let (_tmp_labels, labels) = sarif_edited(|doc| {
+        let path = path_results_mut(doc)
+            .into_iter()
+            .next()
+            .expect("the fixture has a path result");
+        let labels = path
+            .pointer_mut("/properties/sinkLabels")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("a path result has `sinkLabels`");
+        labels.push(serde_json::json!("another-label"));
+    });
     let sarif = diff_query_file().to_str().unwrap();
     let swapped = swapped.to_str().unwrap();
+    let labels = labels.to_str().unwrap();
 
-    let (code, out, err) = run_diff_query([sarif, swapped]);
+    for b in [swapped, labels] {
+        let (code, out, err) = run_diff_query([sarif, b]);
+        assert_eq!(code, 0, "{b}: {out}{err}");
+        assert_eq!(out.lines().next(), Some("IDENTICAL"), "{out}");
+        assert!(!out.contains("flag: --strict"), "{out}");
+    }
+
+    let (code, out, err) = run_diff_query([sarif, swapped, "--strict"]);
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(out.lines().next(), Some("DIFFERENT"), "{out}");
+    assert!(out.lines().any(|l| l == "flag: --strict"), "{out}");
 
     for flag in ["--label-pairs-only", "--endpoints-only"] {
         let (code, out, err) = run_diff_query([sarif, sarif, flag]);

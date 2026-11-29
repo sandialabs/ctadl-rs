@@ -564,6 +564,16 @@ Depends on: 6.
     cargo test -p ctadl-ascent --test integration diff_query
     cargo test --workspace
 
+**As built.** `diff_query_label_pairs_exit_codes` is renamed `diff_query_default_exit_codes`;
+it also asserts the default report has no `flag: --strict` line. In `ctadl-query-diff`'s
+tests, `full_opts()` names `Mode::Full`, and `diff()`, `output_is_deterministic` and
+`limit_bounds_samples` use it; new `pairs_is_the_default` checks `Mode::default()` and
+`Options::default()`. `diff_query_exit_independent_of_limit_and_json` now removes the first
+result that is not a path result and changes the level of the first notification that is not
+`CTADL0103`, so each edit differs under both modes. `diff_query_parses` checks that the
+paragraph of the help that states the refusal says `--strict` accepts the file, with
+whitespace normalized so that wrapping does not matter.
+
 ## Phase 8: documents (R16, D5)
 
 Depends on: 7.

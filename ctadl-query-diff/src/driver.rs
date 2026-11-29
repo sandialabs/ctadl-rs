@@ -32,7 +32,6 @@ const PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     /// Every result whole.
-    #[default]
     Full,
     /// The path results, those of [`PATH_RULE`] and kind `fail`, as the set of connections
     /// they give: each path result's `source` and `sink`, cut down by the form of the query the
@@ -47,6 +46,7 @@ pub enum Mode {
     /// `taintLabels` of source and sink results are not, and neither is the notification that
     /// counts path results with no code flow. A path result without `source` or `sink`, or a
     /// recorded query without its form, is an error.
+    #[default]
     Pairs,
 }
 
@@ -64,7 +64,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             limit: 20,
-            mode: Mode::Full,
+            mode: Mode::Pairs,
         }
     }
 }
