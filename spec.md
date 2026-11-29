@@ -53,15 +53,18 @@ and must stay consistent with both. It does not sequence the work.
   property. Each holds the end's `taintVertex`, the name of the function or global that owns
   it, and its physical locations when it has any; `source` also holds `saturating`.
 - R2. **An end matches its endpoint result.** A path result's `source` has the same vertex,
-  owner name and physical locations as the `C0003` result of that source, and its `sink` as
+  owner name, physical locations and saturating flag as the `C0003` result of that source, and its `sink` as
   the `C0004` result of that sink.
 - R3. **Ends are stable.** Two runs over indexes of the same program that differ only in
   instruction, function or logical-location numbering write ends that `diff-query` compares
   equal.
-- R4. **Nothing else in the SARIF changes**, apart from R19. Labels, code flows, messages,
+- R4. **Nothing else in the SARIF changes**, apart from R19 and R20. Labels, code flows, messages,
   other results, notifications and the recorded query's text and name are as before.
 - R19. **A run records its query's form.** `runs[].properties.query` gains `eachSource` and
   `eachSink`, booleans, always written: whether that side of the query is `each`.
+- R20. **A source result says whether it saturates.** Every `C0003` result has a `saturating`
+  property, a boolean. A `C0004` result has none. `diff-query` compares it as part of the
+  result, in every mode.
 
 **The default comparison**
 
@@ -158,7 +161,8 @@ the endpoint's vertex, saturating flag and call site only, never of the path.
 
 ### D2. Parsing and the canonical form (R7, R11, R18)
 
-`Props` (`sarif-canon/src/types.rs:70`) gains `source` and `sink`, each an optional end: the
+`Props` (`sarif-canon/src/types.rs:70`) gains `saturating`, an optional boolean (R20), and
+`source` and `sink`, each an optional end: the
 vertex atom (rewritten as `taintVertex` is), the owner atom, the physical locations as a bag
 of `Physical`, and the saturating flag. The canonical form sorts the bag, and the result
 order compares the two ends like any other property, so `--strict` sees
