@@ -2778,12 +2778,14 @@ fn endpoint_logical_location(
     )
 }
 
-/// Where an endpoint is: its vertex as written, the owner its message names, and its locations,
-/// each naming the endpoint's logical location. Its `C0003`/`C0004` result and a path's end on
-/// it are both written from this, so they agree.
+/// Where an endpoint is: its vertex as written, the owner its message names, the function that
+/// holds its call when it is at one, and its locations, each naming the endpoint's logical
+/// location. Its `C0003`/`C0004` result and a path's end on it are both written from this, so
+/// they agree.
 struct EndpointPlace {
     vertex: String,
     owner: String,
+    caller: Option<String>,
     locations: Vec<Location>,
 }
 
@@ -2794,6 +2796,9 @@ impl EndpointPlace {
         let mut end = serde_json::Map::new();
         end.insert("taintVertex".to_string(), serde_json::json!(self.vertex));
         end.insert("owner".to_string(), serde_json::json!(self.owner));
+        if let Some(caller) = &self.caller {
+            end.insert("caller".to_string(), serde_json::json!(caller));
+        }
         if let Some(saturating) = saturating {
             end.insert("saturating".to_string(), serde_json::json!(saturating));
         }
@@ -2829,6 +2834,15 @@ fn endpoint_place(
     // "formal(1) in function main" lines.
     let vertex = vertex_text(&node.1, &node.2);
     let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
+    // The owner of an endpoint at a call is the callee, so only this tells apart two calls of
+    // one function from different functions when neither has a location.
+    let caller = endpoint.call_site.map(|_| {
+        names
+            .id_to_name
+            .get(&endpoint.infunc.id)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string())
+    });
     let mut locations = vec![
         Location::builder()
             .logical_locations(vec![logical_location.clone()])
@@ -2856,6 +2870,7 @@ fn endpoint_place(
     EndpointPlace {
         vertex,
         owner,
+        caller,
         locations,
     }
 }

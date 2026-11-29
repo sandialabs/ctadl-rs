@@ -313,8 +313,8 @@ type End = (String, String, Vec<String>, Option<bool>);
 /// What is wrong with the ends of `run`'s path results, its source and sink results, or its
 /// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
 /// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source`
-/// and `sink`, objects of `taintVertex` and `owner`, strings, and `physicalLocations`, a
-/// non-empty array, or absent; `source` also has `saturating`, a boolean, and `sink` has not.
+/// and `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end
+/// at a call has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a boolean, and `sink` has not.
 /// Its `source` equals some source result, and its `sink` some sink result, in `taintVertex`,
 /// in its set of physical locations, in `saturating`, and in owner: `function ` or `global `
 /// followed by the name the result's logical location resolves to. A recorded query has
@@ -402,7 +402,7 @@ fn ends_problem(run: &Value) -> Option<String> {
             if let Some(extra) = end.keys().find(|k| {
                 !matches!(
                     k.as_str(),
-                    "taintVertex" | "owner" | "physicalLocations" | "saturating"
+                    "taintVertex" | "owner" | "caller" | "physicalLocations" | "saturating"
                 )
             }) {
                 return at(format!("has {extra}"));
@@ -413,6 +413,11 @@ fn ends_problem(run: &Value) -> Option<String> {
             ) else {
                 return at("lacks a string taintVertex or owner".to_string());
             };
+            match end.get("caller") {
+                Some(Value::String(_)) => {}
+                None if !vertex.starts_with("call-arg(") => {}
+                c => return at(format!("at {vertex} has caller {c:?}")),
+            }
             let saturating = match (is_source, end.get("saturating")) {
                 (true, Some(Value::Bool(s))) => Some(*s),
                 (false, None) => None,
@@ -705,10 +710,11 @@ mod tests {
                 "sinkLabels": ["Exec"],
                 "taintVertices": ["call-arg(7, 0)", "call-arg(7, 1)"],
                 "source": {
-                    "taintVertex": "call-arg(3, 1)", "owner": "function get_a", "saturating": false,
+                    "taintVertex": "call-arg(3, 1)", "owner": "function get_a", "caller": "main",
+                    "saturating": false,
                 },
                 "sink": {
-                    "taintVertex": "call-arg(7, 0)", "owner": "function sink_a",
+                    "taintVertex": "call-arg(7, 0)", "owner": "function sink_a", "caller": "main",
                     "physicalLocations": [sink_at],
                 },
             },
