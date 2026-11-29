@@ -296,7 +296,8 @@ not change. The report records its mode and, in pairs mode, the connections. The
   Before the rest is made canonical: clear `props.labels` on results of
   `C0003.taint-source` and `C0004.taint-sink`, and drop `CTADL0103.path-without-code-flow`
   notifications; `notifications_a` and `notifications_b` count what is left.
-- `ctadl-query-diff/src/lib.rs:48` — `ErrorKind::MissingEnd`, raised when a file lacks an end its own form needs (R10), with a message
+- `ctadl-query-diff/src/lib.rs:48` — `ErrorKind::MissingEnd`, raised when a path result of either file lacks `source`
+  or `sink`, whatever the form (R10), checked as the results are taken, with a message
   naming the file and `--strict`, `--endpoints-only`, `--label-pairs-only`. The crate doc
   (`lib.rs:1`) describes the mode.
 - `ctadl-query-diff/src/report.rs:12` — `mode` replaces `endpoints_only` (`report.rs:17`);
@@ -318,12 +319,16 @@ not change. The report records its mode and, in pairs mode, the connections. The
 - *New* `form_of_query_text` in `ctadl-query-diff/src/parse.rs` tests, a table: the four
   canonical texts, each with and without `query(`; a kind holding ` -> ` and `each `; an
   escaped quote; no separator. New because nothing parses the text today.
+- *Extends* the builders `flow_with` (`tests.rs:35`) and `flow_labelled` (`tests.rs:976`) to
+  write a `source` and a `sink`, since `Pairs` refuses a path result without them; a variant
+  without them serves the refusal rows.
 - *New* `connections_by_form`, a table over the four forms on hand-built files; new because the
   subject is a new mode. Rows: `each -> each` two paths with one pair count once;
   `each -> any` a changed sink is identical and a changed source is one connection only in
   each; `any -> each` the mirror; `any -> any` paths with different ends are identical, and one
   path against none differs; files of different forms differ by query and are compared by full
-  pair; a missing needed end is `MissingEnd` and a missing unneeded end is accepted (R10);
+  pair; a path result without `source`, or without `sink`, is `MissingEnd` under every form,
+  `any -> any` included, and is accepted under the three other modes (R10);
   two `C0003` results differing only in `taintLabels`, and a `CTADL0103` notification in one
   file only, are identical under `Pairs` and differ under `Full`.
 
@@ -343,8 +348,8 @@ Integration, `ctadl-ascent/tests/integration/diff_query.rs`, on `ctadl query` ou
   the same project queried with `source -> sink` and `each source -> sink` through `query_one`
   (`diff_query.rs:50`); new because no fixture has those forms. *New* test
   `connections_follow_the_form`: under `any -> any`, changing the one path's `source` and
-  `sink` is identical, and removing both properties is accepted; under `each -> any`, a changed
-  `sink` is identical and a removed `source` is `MissingEnd`.
+  `sink` is identical, and removing `sink` is `MissingEnd`; under `each -> any`, a changed
+  `sink` is identical and a changed `source` is one connection only in each file.
 
 **Gate.**
 
@@ -380,9 +385,9 @@ Depends on: 5.
   `--strict` and 0 with no flag; `--strict` output has the line `flag: --strict`.
 - *Extends* `diff_query_exit_independent_of_limit_and_json` (`cli.rs:1639`) to run with no flag
   and with `--strict` (R13).
-- *Extends* `diff_query_malformed_exit_2` (`cli.rs:1616`): a file from an `each source -> sink`
-  query with `source` removed exits 2 with no flag, stderr naming the file and the three flags,
-  and exits 0 or 1 under each of the three flags.
+- *Extends* `diff_query_malformed_exit_2` (`cli.rs:1616`): the `xfer` output, an `any -> any`
+  query, with `source` removed from its path result exits 2 with no flag, stderr naming the
+  file and the three flags, and exits 0 or 1 under each of the three flags.
 - Existing: every `ctadl-query-diff` unit test passes with only the mode named.
 
 **Gate.**
