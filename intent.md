@@ -1,7 +1,8 @@
 # Intent
 
-Make `ctadl diff-query` compare, by default, whether two query outputs connect the same
-sources to the same sinks.
+Make `ctadl diff-query` compare, by default, whether two query outputs connect
+the same sources to the same sinks, according to the `query` semantics in the
+Portcullis model (or the default query's equivalent semantics).
 
 By default, `diff-query` compares the set of (source, sink) pairs that each file's path
 results connect, where the sources and sinks are those of the model. It ignores labels,
