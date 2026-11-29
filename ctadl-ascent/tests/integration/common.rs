@@ -23,6 +23,58 @@ pub fn store_dir() -> &'static Path {
     .path()
 }
 
+/// The checked-in fixture `tests/<dir>/<name>`.
+pub fn fixture(dir: &str, name: &str) -> PathBuf {
+    [env!("CARGO_MANIFEST_DIR"), "tests", dir, name]
+        .iter()
+        .collect()
+}
+
+/// The C fixture `tests/c/<name>`.
+pub fn c_fixture(name: &str) -> PathBuf {
+    fixture("c", name)
+}
+
+/// The Flowy fixture `tests/tnt/<name>`.
+pub fn tnt_fixture(name: &str) -> PathBuf {
+    fixture("tnt", name)
+}
+
+/// The project `<name>_proj` of `src`, imported in `language` as `name` and indexed with
+/// `models` as `ctadl index` does with no flags, in the store. `name` must be one no other test
+/// in this binary uses.
+pub fn indexed_project(
+    name: &str,
+    language: ctadl_ascent::project::ArtifactLanguage,
+    src: &Path,
+    models: &[PathBuf],
+) -> ctadl_ascent::project::AnalysisProject {
+    use ctadl_ascent::cli;
+    use ctadl_ascent::project::{AnalysisProject, ArtifactImport, SubImports};
+    store_dir();
+    let import = ArtifactImport::try_create(name, language, src).unwrap();
+    cli::import(&import, cli::ImportOptions::default()).unwrap();
+    let project =
+        AnalysisProject::try_create(&format!("{name}_proj"), &[name], SubImports::All).unwrap();
+    cli::index(&project, &[], models, false, cli::IndexOptions::default()).unwrap();
+    project
+}
+
+/// [`query`] of `project` with `models` and a [`query_file`] holding `form`, written beside
+/// `sarif`, into `sarif`: the run's status and the SARIF it wrote.
+pub fn query_form(
+    project: &ctadl_ascent::project::AnalysisProject,
+    models: &[PathBuf],
+    form: &str,
+    sarif: &Path,
+) -> (ctadl_ascent::cli::QueryStatus, serde_json::Value) {
+    let mut models = models.to_vec();
+    models.push(query_file(sarif.parent().unwrap(), form));
+    let status = query(project, &models, sarif, None).unwrap();
+    let doc = serde_json::from_slice(&std::fs::read(sarif).unwrap()).unwrap();
+    (status, doc)
+}
+
 /// A copy of the index directory `src`, its files only, as `index` in a temporary directory.
 pub fn copy_index(src: &Path) -> (TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();

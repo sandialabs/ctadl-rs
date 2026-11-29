@@ -30,13 +30,13 @@ use ctadl_ascent::facts::{
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{IndexConfig, IndexFacts, func_name, taint_index_with_config};
 use ctadl_ascent::models::portcullis::{QuerySpec, parse::parse_program};
-use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
+use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage};
 use ctadl_ascent::query_engine::{
     QueryEndpoint, QueryFacts, merge_endpoints, reach_projection, taint_analysis,
 };
 use serde_json::Value;
 
-use crate::common::{self, reference_observable, store_dir};
+use crate::common::{self, c_fixture, reference_observable, store_dir, tnt_fixture};
 
 /// A side's selection by kind, as the test reads it: written out here, not taken from the
 /// product's evaluation of the query.
@@ -216,12 +216,6 @@ fn check_forms(
 
 // `labels.c`, through `ctadl query`.
 
-fn c_fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-        .iter()
-        .collect()
-}
-
 /// A model of `labels.c`.
 #[derive(Clone, Copy, Debug)]
 enum LabelsModel {
@@ -268,17 +262,12 @@ impl LabelsModel {
             LabelsModel::NoKind => (&NO_KIND, "query_contract_labels_no_kind"),
         };
         cell.get_or_init(|| {
-            store_dir();
-            let import =
-                ArtifactImport::try_create(name, ArtifactLanguage::C, &c_fixture("labels.c"))
-                    .unwrap();
-            cli::import(&import, cli::ImportOptions::default()).unwrap();
-            let project =
-                AnalysisProject::try_create(&format!("{name}_proj"), &[name], SubImports::All)
-                    .unwrap();
-            let models = [self.path()];
-            cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
-            project
+            common::indexed_project(
+                name,
+                ArtifactLanguage::C,
+                &c_fixture("labels.c"),
+                &[self.path()],
+            )
         })
     }
 
@@ -577,10 +566,7 @@ fn flowy(name: &str) -> &'static Flowy {
 
 impl Flowy {
     fn new(name: &str) -> Self {
-        let file: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt"]
-            .iter()
-            .collect::<PathBuf>()
-            .join(format!("{name}.tnt"));
+        let file = tnt_fixture(&format!("{name}.tnt"));
         store_dir();
         // The import holds the program's declared endpoints, which `get_endpoints` resolves.
         let import = ArtifactImport::try_create(

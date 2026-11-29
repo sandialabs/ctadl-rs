@@ -5,53 +5,36 @@
 //! `.tnt` `source(...)` statement is anchored at no call, so it gives no source step; the
 //! endpoint steps these tests see are sinks'.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use ctadl_ascent::cli;
-use ctadl_ascent::codegen::CallResolutionStrategy;
-use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
+use ctadl_ascent::project::ArtifactLanguage;
 use serde_json::Value;
 
-use crate::common::{label_properties_problem, step_properties_problem, store_dir};
+use crate::common::{self, label_properties_problem, step_properties_problem, tnt_fixture};
 
 /// The SARIF `ctadl query` writes for the fixture `tests/tnt/<fixture>`, imported
 /// and indexed under names made from `name`, which no other test in this binary uses. The query
 /// asks for a path to each sink a source reaches: the tests pick a result by its sink.
 fn query_fixture(fixture: &str, name: &str) -> Value {
-    let tnt: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", fixture]
-        .iter()
-        .collect();
-    query_tnt(&tnt, name)
+    query_tnt(&tnt_fixture(fixture), name)
 }
 
 /// [`query_fixture`] for the program in the file `tnt`.
 fn query_tnt(tnt: &Path, name: &str) -> Value {
-    store_dir();
-    let import_name = format!("step_props_{name}");
-    let import = ArtifactImport::try_create(&import_name, ArtifactLanguage::Flowy, tnt).unwrap();
-    cli::import(&import, cli::ImportOptions::default()).unwrap();
-    let project = AnalysisProject::try_create(
-        &format!("step_props_{name}_proj"),
-        &[import_name.as_str()],
-        SubImports::All,
-    )
-    .unwrap();
-    cli::index(
+    let project = common::indexed_project(
+        &format!("step_props_{name}"),
+        ArtifactLanguage::Flowy,
+        tnt,
+        &[],
+    );
+    let out = tempfile::tempdir().unwrap();
+    common::query_form(
         &project,
         &[],
-        &[],
-        false,
-        cli::IndexOptions {
-            strategy: CallResolutionStrategy::default(),
-            ..Default::default()
-        },
+        "source -> each sink",
+        &out.path().join("out.sarif"),
     )
-    .unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let sarif = out.path().join("out.sarif");
-    let models = [crate::common::query_file(out.path(), "source -> each sink")];
-    crate::common::query(&project, &models, &sarif, None).unwrap();
-    serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap()
+    .1
 }
 
 /// The `C0001` path results of `doc`.

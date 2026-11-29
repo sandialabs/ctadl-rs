@@ -463,31 +463,24 @@ fn one_model_file_across_two_imports_keeps_its_endpoint_paths() {
 /// and counts the two among the statements it ignores.
 #[test]
 fn a_second_query_fails_the_load() {
-    use ctadl_ascent::cli;
-    use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
+    use crate::common::c_fixture;
+    use ctadl_ascent::project::ArtifactLanguage;
 
     crate::common::capture_warnings();
     let store = crate::common::store_dir();
-    let fixture = |name: &str| -> std::path::PathBuf {
-        [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-            .iter()
-            .collect()
-    };
-    let import = "second_query_ties";
-    let artifact =
-        ArtifactImport::try_create(import, ArtifactLanguage::C, &fixture("ties.c")).unwrap();
-    cli::import(&artifact, cli::ImportOptions::default()).unwrap();
-    let project =
-        AnalysisProject::try_create("second_query_ties_proj", &[import], SubImports::All).unwrap();
-
     let first = store.join("second_query_first.ctadl");
     let second = store.join("second_query_second.ctadl");
     std::fs::write(&first, "query(source -> sink);\n").unwrap();
     std::fs::write(&second, "\n  query(each source -> sink);\n").unwrap();
-    let models = vec![fixture("ties.json"), first.clone(), second.clone()];
+    let models = vec![c_fixture("ties.json"), first.clone(), second.clone()];
 
-    cli::index(&project, &[], &models, false, cli::IndexOptions::default())
-        .expect("ctadl index ignores queries");
+    // `ctadl index` ignores the queries.
+    let project = crate::common::indexed_project(
+        "second_query_ties",
+        ArtifactLanguage::C,
+        &c_fixture("ties.c"),
+        &models,
+    );
     assert!(
         crate::common::warnings()
             .iter()

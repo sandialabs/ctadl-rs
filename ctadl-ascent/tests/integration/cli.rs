@@ -18,6 +18,8 @@ use tempfile::tempdir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::*;
 
+use crate::common::c_fixture;
+
 /// Wrap the body of your store tests in this. See the note at the top of the file.
 fn run_store_test<F>(test: F)
 where
@@ -81,13 +83,6 @@ fn test_cli_import_c_directory() {
         let data = std::fs::read(import.program_path()).unwrap();
         assert!(ctadl_ir::encode::decode_program(&data).is_ok());
     });
-}
-
-/// Absolute path to a checked-in C test fixture under `tests/c/`.
-fn c_fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-        .iter()
-        .collect()
 }
 
 /// End-to-end: import `xfer.c`, index it, and run the `xfer.json` taint query. This

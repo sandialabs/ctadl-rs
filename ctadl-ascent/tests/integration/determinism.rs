@@ -16,6 +16,8 @@ use ctadl_ascent::cli;
 use ctadl_ascent::facts::{Path as FactPath, PathId, Str};
 use ctadl_ascent::project::*;
 
+use crate::common::c_fixture;
+
 /// Selects the child's role: `collect`, `forward` or `reverse`.
 const ROLE_ENV: &str = "CTADL_TEST_INTERN_ROLE";
 /// The child's output directory.
@@ -161,21 +163,15 @@ fn pre_intern(kind: Kind, values: &[serde_json::Value]) {
     }
 }
 
-fn fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-        .iter()
-        .collect()
-}
-
 /// Imports, indexes and queries `ties.c` into a store under `out`, writing every rendering
 /// the test compares into `out`.
 fn run_pipeline(out: &Path) {
     init_store_path(Some(&out.join("store"))).unwrap();
     let import =
-        ArtifactImport::try_create("ties", ArtifactLanguage::C, &fixture("ties.c")).unwrap();
+        ArtifactImport::try_create("ties", ArtifactLanguage::C, &c_fixture("ties.c")).unwrap();
     cli::import(&import, cli::ImportOptions::default()).unwrap();
     let project = AnalysisProject::try_create("ties_proj", &["ties"], SubImports::All).unwrap();
-    let mut models = vec![fixture("ties.json")];
+    let mut models = vec![c_fixture("ties.json")];
     cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
     cli::inspect_index_graph(&project, &out.join("index.dot")).unwrap();
     // A path per connected pair, so the SARIF compared holds every pair's.

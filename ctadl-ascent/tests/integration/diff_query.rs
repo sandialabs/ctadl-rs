@@ -21,21 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use ctadl_ascent::cli;
-use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
+use ctadl_ascent::project::{AnalysisProject, ArtifactLanguage};
 use ctadl_query_diff::{Connections, Mode, Options, Report, Samples, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
-use crate::common::{self, store_dir};
-
-const IMPORT: &str = "diff_query_ties";
-
-fn fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-        .iter()
-        .collect()
-}
+use crate::common::{self, c_fixture, store_dir, tnt_fixture};
 
 /// The query of `ties.c`'s SARIF: the tests of connections read every pair that has a flow.
 const TIES_QUERY: &str = "each source -> each sink";
@@ -47,9 +38,7 @@ const FLOWY_QUERY: &str = "source -> each sink";
 /// store, and returns its path.
 fn query_one(project: &AnalysisProject, models: &[PathBuf], query: &str, out: &str) -> PathBuf {
     let sarif = store_dir().join(format!("{out}.sarif"));
-    let mut models = models.to_vec();
-    models.push(common::query_file(store_dir(), query));
-    common::query(project, &models, &sarif, None).unwrap();
+    common::query_form(project, models, query, &sarif);
     sarif
 }
 
@@ -57,87 +46,41 @@ fn query_one(project: &AnalysisProject, models: &[PathBuf], query: &str, out: &s
 fn ties_project() -> &'static AnalysisProject {
     static PROJECT: OnceLock<AnalysisProject> = OnceLock::new();
     PROJECT.get_or_init(|| {
-        store_dir();
-        let import =
-            ArtifactImport::try_create(IMPORT, ArtifactLanguage::C, &fixture("ties.c")).unwrap();
-        cli::import(&import, cli::ImportOptions::default()).unwrap();
-        let project =
-            AnalysisProject::try_create("diff_query_ties_proj", &[IMPORT], SubImports::All)
-                .unwrap();
-        cli::index(
-            &project,
-            &[],
-            &[fixture("ties.json")],
-            false,
-            cli::IndexOptions::default(),
+        common::indexed_project(
+            "diff_query_ties",
+            ArtifactLanguage::C,
+            &c_fixture("ties.c"),
+            &[c_fixture("ties.json")],
         )
-        .unwrap();
-        project
     })
+}
+
+/// `ties.c`'s SARIF for `query`, written to `<out>.sarif` in the store.
+fn ties_query(query: &str, out: &str) -> PathBuf {
+    query_one(ties_project(), &[c_fixture("ties.json")], query, out)
 }
 
 /// `ties.c`'s SARIF.
 fn ties() -> &'static Path {
     static TIES: OnceLock<PathBuf> = OnceLock::new();
-    TIES.get_or_init(|| {
-        let models = [fixture("ties.json")];
-        query_one(ties_project(), &models, TIES_QUERY, "diff_query_ties")
-    })
+    TIES.get_or_init(|| ties_query(TIES_QUERY, "diff_query_ties"))
 }
 
 /// `ties.c`'s SARIF for `source -> sink`.
 fn ties_any() -> &'static Path {
     static TIES: OnceLock<PathBuf> = OnceLock::new();
-    TIES.get_or_init(|| {
-        let models = [fixture("ties.json")];
-        query_one(
-            ties_project(),
-            &models,
-            "source -> sink",
-            "diff_query_ties_any",
-        )
-    })
+    TIES.get_or_init(|| ties_query("source -> sink", "diff_query_ties_any"))
 }
 
 /// `ties.c`'s SARIF for `each source -> sink`.
 fn ties_each_source() -> &'static Path {
     static TIES: OnceLock<PathBuf> = OnceLock::new();
-    TIES.get_or_init(|| {
-        let models = [fixture("ties.json")];
-        query_one(
-            ties_project(),
-            &models,
-            "each source -> sink",
-            "diff_query_ties_each_source",
-        )
-    })
+    TIES.get_or_init(|| ties_query("each source -> sink", "diff_query_ties_each_source"))
 }
 
 /// `ties.c`'s SARIF.
 fn sarif() -> PathBuf {
     ties().to_path_buf()
-}
-
-/// Imports the Flowy program `src` as `name`.
-fn import_flowy(name: &str, src: &Path) {
-    store_dir();
-    let import = ArtifactImport::try_create(name, ArtifactLanguage::Flowy, src).unwrap();
-    cli::import(&import, cli::ImportOptions::default()).unwrap();
-}
-
-/// Indexes the project `<name>_proj` of `imports`, which hold their own sources and sinks, and
-/// queries it into `<name>.sarif` in the store.
-fn index_flowy(name: &str, imports: &[&str]) -> PathBuf {
-    let project =
-        AnalysisProject::try_create(&format!("{name}_proj"), imports, SubImports::All).unwrap();
-    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
-    query_one(&project, &[], FLOWY_QUERY, name)
-}
-
-fn tnt_fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", name]
-        .iter()
-        .collect()
 }
 
 /// The fixture [`one_frame_down`] queries: a function pointer called one frame below `main`,
@@ -149,9 +92,15 @@ const ONE_FRAME_DOWN: &str = "funcptr_one_frame_down.tnt";
 fn one_frame_down() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        // The program holds its own sources and sinks.
         let name = "diff_query_one_frame_down";
-        import_flowy(name, &tnt_fixture(ONE_FRAME_DOWN));
-        index_flowy(name, &[name])
+        let project = common::indexed_project(
+            name,
+            ArtifactLanguage::Flowy,
+            &tnt_fixture(ONE_FRAME_DOWN),
+            &[],
+        );
+        query_one(&project, &[], FLOWY_QUERY, name)
     })
 }
 
@@ -1488,10 +1437,7 @@ fn connections_at_two_calls_of_one_source() {
     let name = "diff_query_two_calls";
     let src = store_dir().join(format!("{name}.tnt"));
     std::fs::write(&src, TWO_CALLS_TNT).unwrap();
-    import_flowy(name, &src);
-    let project =
-        AnalysisProject::try_create(&format!("{name}_proj"), &[name], SubImports::All).unwrap();
-    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
+    let project = common::indexed_project(name, ArtifactLanguage::Flowy, &src, &[]);
     let models = store_dir().join(format!("{name}.ctadl"));
     std::fs::write(&models, TWO_CALLS_MODELS).unwrap();
     let doc = read(&query_one(&project, &[models], "each source -> sink", name));
