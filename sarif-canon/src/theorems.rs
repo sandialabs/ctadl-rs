@@ -690,6 +690,23 @@ proof fn lemma_opt_atoms_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: Option<Se
     }
 }
 
+/// Ends, if present, whose physical locations are permuted give the same canonical end.
+proof fn lemma_opt_end_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: Option<EndV<A>>, y: Option<EndV<A>>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        opt_rel(x, y, |a: EndV<A>, b: EndV<A>| end_permuted(a, b)),
+    ensures
+        x is None <==> y is None,
+        x is Some ==> spec_canon_end(oa, x->Some_0) == spec_canon_end(oa, y->Some_0),
+{
+    if let (Some(a), Some(b)) = (x, y) {
+        assert(end_permuted(a, b));
+        lemma_ord_physical(oa);
+        lemma_atoms_permuted(ord_physical(oa), a.physical, b.physical);
+    }
+}
+
 proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y: PropsV<A>)
     requires
         total_order(oa),
@@ -704,7 +721,8 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
     lemma_opt_atoms_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
-    admit(); // STUB
+    lemma_opt_end_permuted(oa, x.source, y.source);
+    lemma_opt_end_permuted(oa, x.sink, y.sink);
 }
 
 proof fn lemma_result_permuted<A>(

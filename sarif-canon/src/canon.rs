@@ -782,6 +782,96 @@ fn canon_opt_keyeds<A: Copy, F: Fn(&A, &A) -> Ordering>(
     }
 }
 
+/// A copy of a bag of physical locations.
+fn copy_physicals<A: Copy>(v: &[Physical<A>]) -> (r: Vec<Physical<A>>)
+    ensures
+        r@ == v@,
+{
+    let mut r: Vec<Physical<A>> = Vec::new();
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant
+            i <= v@.len(),
+            r@ == v@.subrange(0, i as int),
+        decreases v@.len() - i,
+    {
+        r.push(copy_physical(&v[i]));
+        i += 1;
+        proof {
+            assert(r@ =~= v@.subrange(0, i as int));
+        }
+    }
+    proof {
+        assert(r@ =~= v@);
+    }
+    r
+}
+
+/// An end with its physical locations sorted. It takes the end by value, so its bag is sorted
+/// in place.
+pub fn canon_end<A, F: Fn(&A, &A) -> Ordering>(
+    e: End<A>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (r: End<A>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        computes(*cmp, oa),
+    ensures
+        r@ == spec_canon_end(oa, e@),
+{
+    let goa = Ghost(oa);
+    let c = |x: &Physical<A>, y: &Physical<A>| -> (o: Ordering)
+        ensures
+            o == by_view(atom_view(), ord_physical(goa@))(*x, *y),
+        { cmp_physical(x, y, cmp, goa) };
+    proof {
+        lemma_ord_physical(oa);
+        assert(e.physical@.map_values(atom_view()) =~= e.physical@);
+    }
+    let physical = canon_bag::<Physical<A>, Physical<A>, _>(
+        e.physical,
+        &c,
+        Ghost(atom_view()),
+        Ghost(ord_physical(oa)),
+    );
+    proof {
+        assert(physical@.map_values(atom_view()) =~= physical@);
+    }
+    End { vertex: e.vertex, owner: e.owner, physical, saturating: e.saturating }
+}
+
+/// An end, if present, with its physical locations sorted.
+fn canon_opt_end<A: Copy, F: Fn(&A, &A) -> Ordering>(
+    e: &Option<End<A>>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (r: Option<End<A>>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        computes(*cmp, oa),
+    ensures
+        opt_end(r) == match opt_end(*e) {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
+{
+    match e {
+        None => None,
+        Some(e) => {
+            let copy = End {
+                vertex: e.vertex,
+                owner: e.owner,
+                physical: copy_physicals(&e.physical),
+                saturating: e.saturating,
+            };
+            Some(canon_end(copy, cmp, Ghost(oa)))
+        },
+    }
+}
+
 fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     p: &Props<A>,
     cmp: &F,
@@ -794,9 +884,6 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     ensures
         r@ == spec_canon_props(oa, p@),
 {
-    proof {
-        admit(); // STUB
-    }
     Props {
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
         sink_labels: canon_opt_atoms(&p.sink_labels, cmp, Ghost(oa)),
@@ -807,8 +894,8 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
         tainted_formals: canon_opt_keyeds(&p.tainted_formals, cmp, Ghost(oa)),
         import: p.import,
         saturating: p.saturating,
-        source: None, // STUB
-        sink: None, // STUB
+        source: canon_opt_end(&p.source, cmp, Ghost(oa)),
+        sink: canon_opt_end(&p.sink, cmp, Ghost(oa)),
     }
 }
 
@@ -959,9 +1046,9 @@ mod tests {
             sink_fns: None,
             tainted_formals: None,
             import: None,
-            saturating: None, // STUB
-            source: None,     // STUB
-            sink: None,       // STUB
+            saturating: None,
+            source: None,
+            sink: None,
         }
     }
 
@@ -1005,8 +1092,23 @@ mod tests {
                 vertices: Some(vec![17, 16]),
                 source_fns: Some(vec![19, 18]),
                 sink_fns: Some(vec![20]),
+                source: Some(end(23, &[2, 1], Some(false))),
+                sink: Some(end(24, &[3], None)),
                 ..no_props()
             },
+        }
+    }
+
+    /// An end with vertex `vertex`, physical locations on `lines` and saturating flag `sat`.
+    fn end(vertex: u32, lines: &[i64], sat: Option<bool>) -> End<u32> {
+        End {
+            vertex,
+            owner: 25,
+            physical: lines
+                .iter()
+                .map(|&l| location(l, vec![]).physical.unwrap())
+                .collect(),
+            saturating: sat,
         }
     }
 
@@ -1024,6 +1126,8 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].props.labels, Some(vec![11, 12]));
         assert_eq!(c[0].props.sink_labels, Some(vec![21, 22]));
+        assert_eq!(c[0].props.source, Some(end(23, &[1, 2], Some(false))));
+        assert_eq!(c[0].props.sink, Some(end(24, &[3], None)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use multiset_diff::sorted;
 #[cfg(verus_keep_ghost)]
 use order_laws::{computes, total_order};
 
-use crate::canon::canon_runs;
+use crate::canon::{canon_end, canon_runs};
 #[cfg(verus_keep_ghost)]
 use crate::canon::{result_view, spec_canon_end, spec_canon_runs};
 use crate::label_pairs::{LabelRow, cmp_pair, label_pairs};
@@ -132,10 +132,15 @@ pub fn canon_end_u32(e: End<u32>) -> (r: End<u32>)
     ensures
         r@ == spec_canon_end(ord_u32(), e@),
 {
+    let cmp = |x: &u32, y: &u32| -> (o: Ordering)
+        ensures
+            o == ord_u32()(*x, *y),
+        { cmp_u32(x, y) };
     proof {
-        admit(); // STUB
+        lemma_ord_u32();
+        assert(computes(cmp, ord_u32()));
     }
-    e // STUB
+    canon_end(e, &cmp, Ghost(ord_u32()))
 }
 
 /// The label pairs the path rows of `rows` witness, each once, sorted by `cmp_pair_u32`.
@@ -183,7 +188,36 @@ pub fn cmp_pair_u32(x: &(Option<u32>, Option<u32>), y: &(Option<u32>, Option<u32
 mod tests {
     use super::*;
     use crate::label_pairs::side;
-    use crate::types::{Props, RawResult};
+    use crate::types::{Physical, Props, RawResult, Region};
+
+    /// An end with vertex `vertex` and physical locations on `lines`.
+    fn end(vertex: u32, lines: &[i64]) -> End<u32> {
+        let physical = |line: i64| Physical {
+            base: None,
+            uri: Some(1),
+            region: Region {
+                start_line: Some(line),
+                start_column: None,
+                end_line: None,
+                end_column: None,
+                byte_offset: None,
+                byte_length: None,
+            },
+            address: None,
+        };
+        End {
+            vertex,
+            owner: 2,
+            physical: lines.iter().map(|&l| physical(l)).collect(),
+            saturating: Some(false),
+        }
+    }
+
+    fn with_source(rule: u32, source: End<u32>) -> RawResult<u32> {
+        let mut r = result(rule);
+        r.props.source = Some(source);
+        r
+    }
 
     fn result(rule: u32) -> RawResult<u32> {
         RawResult {
@@ -201,9 +235,9 @@ mod tests {
                 sink_fns: None,
                 tainted_formals: None,
                 import: None,
-                saturating: None, // STUB
-                source: None,     // STUB
-                sink: None,       // STUB
+                saturating: None,
+                source: None,
+                sink: None,
             },
         }
     }
@@ -219,6 +253,30 @@ mod tests {
         assert_eq!(rules, [Some(1), Some(1), Some(2), Some(3)]);
         assert!(r.windows(2).all(|w| cmp_result_u32(&w[0], &w[1]).is_le()));
         assert_eq!(cmp_result_u32(&r[0], &r[1]), Ordering::Equal);
+
+        // Results that differ only in their source sort by it.
+        let run = RawRun {
+            logical: Vec::new(),
+            results: vec![
+                with_source(1, end(5, &[1])),
+                with_source(1, end(4, &[2])),
+                with_source(1, end(4, &[1, 2])),
+            ],
+        };
+        let r = canon_runs_u32(&[run]).unwrap();
+        let sources: Vec<_> = r.iter().map(|c| c.props.source.clone().unwrap()).collect();
+        assert_eq!(sources, [end(4, &[1, 2]), end(4, &[2]), end(5, &[1])]);
+        assert!(r.windows(2).all(|w| cmp_result_u32(&w[0], &w[1]).is_lt()));
+    }
+
+    #[test]
+    fn canon_end_u32_sorts_physical_locations() {
+        let (a, b) = (end(4, &[2, 1, 2]), end(4, &[1, 2, 2]));
+        assert_ne!(cmp_end_u32(&a, &b), Ordering::Equal);
+        let (a, b) = (canon_end_u32(a), canon_end_u32(b));
+        assert_eq!(a, end(4, &[1, 2, 2]));
+        assert_eq!(cmp_end_u32(&a, &b), Ordering::Equal);
+        assert_eq!(cmp_end_u32(&end(4, &[1]), &end(5, &[1])), Ordering::Less);
     }
 
     #[test]

@@ -309,6 +309,16 @@ parser still writes `None`, so `diff-query` does not change.
 The controller diffs the statements against Phase 3's commit. Compare the `sarif_canon`
 proof time with Phase 0; a large rise is reported, not hidden by raising limits silently.
 
+**As built.** `lemma_ord_props` goes through a new key, `PropsKey` with `props_key` and
+`ord_props_key`, and `lemma_ord_props_by_key` proves `ord_props` equal to it with no order law
+in context, as `lemma_ord_result_by_key` does; unfolding it beside the laws took 35 s. New
+helpers: `cmp_physicals` and `cmp_opt_end` in `order.rs`; `copy_physicals`, `canon_end` (by
+value, which `canon_end_u32` calls) and `canon_opt_end` in `canon.rs`;
+`lemma_opt_end_permuted` in `theorems.rs`, by `lemma_atoms_permuted` on physical locations
+rather than `lemma_bag_eq` directly. The `u32_atoms.rs` check of `canon_end_u32` is its own
+test, `canon_end_u32_sorts_physical_locations`. No rlimit changed. `sarif_canon` verifies 271
+items in about 8 s.
+
 ## Phase 5: `diff-query` reads and prints the new properties (R7, R11, R20, D2)
 
 Depends on: 1, 4.
