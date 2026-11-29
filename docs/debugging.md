@@ -83,11 +83,13 @@ from globals.parquet g join import_id.parquet i on g.import_id = i.id;
 Get functions endpoints are in:
 
 ```sql
-SELECT DISTINCT f.name AS endpoint_function, t.endpoint_label
+SELECT DISTINCT f.name AS endpoint_function, t.endpoint_labels
 FROM read_parquet('taint.parquet')      AS t
 JOIN read_parquet('function_id.parquet') AS f
 ON t.endpoint_infunc = f.id;
 ```
+
+`endpoint_labels` holds the endpoint's kinds as the text of a JSON array, `[]` when it has none.
 
 # Dumping the index graph
 
@@ -254,12 +256,14 @@ The results of every run in a file are compared as one multiset, each by its con
 kind and level (absent compares equal to SARIF's default), its locations, its code flows, and
 the properties ctadl writes (`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`,
 `sourceFunctions`, `sinkFunctions`), and the `taintedFormals` and `import` that files written
-by an older `ctadl query` may hold. `taintLabels` on a `C0001` result holds the labels of the
-path's source, `sinkLabels` those of its sink, and `taintVertices` maps each of its source
-labels to the path's vertices at the result's location; `taintLabels` on a `C0003` or `C0004`
-result holds the labels of that source or sink. In a file written by an older `ctadl query`,
-`taintVertices`, `taintLabels` on a `C0002` result and `taintedFormals` hold source and sink
-labels mixed. A logical location is
+by an older `ctadl query` may hold. `taintLabels` on a `C0001` result holds the kinds of the
+path's source, `sinkLabels` those of its sink, either empty when that end has no kind, and
+`taintVertices` the path's vertices at the result's location; `taintLabels` on a `C0003` or
+`C0004` result holds the kinds of that source or sink, possibly none. `taintVertices` is read as
+an array or, as a file written by an older `ctadl query` holds it, an object that maps each
+label to the same vertices, and is compared as its set of vertices in either shape. In a file
+written by an older `ctadl query`, `taintLabels` on a `C0002` result and `taintedFormals` hold
+source and sink labels mixed. A logical location is
 compared by the name it resolves to, not by its index; a physical location by its `uriBaseId`
 name, `uri`, region and address. The order of results, of a result's locations and code flows,
 of a code flow's thread flows, of a location's logical locations and of the set- and map-valued
@@ -327,7 +331,11 @@ invocations as without the flag. The flag changes what is compared, never whethe
 `--label-pairs-only` compares the path results, the `C0001.tainted-path` results of kind
 `fail` (an absent kind is `fail`), only by the label pairs they witness: each pair of a label
 in a path result's `taintLabels` and one in its `sinkLabels`, pooled over the path results of
-every run as a set. This is the equivalence of outputs of [query.md](query.md), which holds
+every run as a set. An empty or absent `taintLabels` or `sinkLabels` counts as one element, no
+label, which pairs as a label does: a path result with no kind on its sink witnesses each of its
+source labels paired with no label, and one with no kind at either end witnesses the one pair of
+no label with no label. So outputs with no kinds compare too, and a run with a path differs from
+one with none. This is the equivalence of outputs of [query.md](query.md), which holds
 between runs of one `any -> any` query that selects a single pair of kinds: two engines that
 meet its contract may report different paths and still compare equal. Under other queries two
 correct outputs may witness different pairs. Nothing else of a
@@ -337,10 +345,8 @@ path results there are; a pair witnessed twice counts once. Every other result, 
 the queries are compared as without the flag, so `IDENTICAL` says a change to path finding kept
 the contract and moved nothing else. A path result is not made canonical, so an out-of-range
 logical location index, an empty thread flow or a non-increasing `executionOrder` in one is
-not an error. A file with a path result that lacks `taintLabels` or `sinkLabels`, as one
-written before `ctadl query` wrote `sinkLabels` does, does not say which pairs it witnesses:
-the command exits 2 with a message that names the file and the missing property, `sinkLabels`
-if some path result lacks it, else `taintLabels`. The flag cannot be given with
+not an error, and neither is a path result without `taintLabels` or `sinkLabels`, as a file
+written before `ctadl query` wrote `sinkLabels` holds. The flag cannot be given with
 `--endpoints-only`. The pairs are computed, and the two sets compared, by code proved with
 Verus (`sarif-canon`).
 
@@ -367,7 +373,7 @@ A: a.sarif
 B: b.sarif
 results: A 3, B 5
 more in B: 2 results, 0 not shown
-  [A 0, B 1] {"ruleId":"C0001.tainted-path","kind":"fail","level":"warning","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":14,"startColumn":3,"endLine":14,"endColumn":10}},"logicalLocations":["main"]}],"codeFlows":[{"threadFlows":[{"locations":[{"kinds":["taint"],"location":{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":11,"startColumn":3,"endLine":11,"endColumn":15}},"logicalLocations":["main"]},"properties":{"taintVertex":"call-arg(_, -1)"}},{"kinds":["taint"],"location":{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":14,"startColumn":3,"endLine":14,"endColumn":10}},"logicalLocations":["main"]},"properties":{"taintVertex":"call-arg(_, 0)"}}]}]}],"properties":{"taintLabels":["xfer"],"sinkLabels":["xfer"],"taintVertices":[["xfer",["call-arg(_, 0)"]]],"sourceFunctions":["source"],"sinkFunctions":["sink"]}}
+  [A 0, B 1] {"ruleId":"C0001.tainted-path","kind":"fail","level":"warning","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":14,"startColumn":3,"endLine":14,"endColumn":10}},"logicalLocations":["main"]}],"codeFlows":[{"threadFlows":[{"locations":[{"kinds":["taint"],"location":{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":11,"startColumn":3,"endLine":11,"endColumn":15}},"logicalLocations":["main"]},"properties":{"taintVertex":"call-arg(_, -1)"}},{"kinds":["taint"],"location":{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":14,"startColumn":3,"endLine":14,"endColumn":10}},"logicalLocations":["main"]},"properties":{"taintVertex":"call-arg(_, 0)"}}]}]}],"properties":{"taintLabels":["xfer"],"sinkLabels":["xfer"],"taintVertices":["call-arg(_, 0)"],"sourceFunctions":["source"],"sinkFunctions":["sink"]}}
   [A 0, B 1] {"ruleId":"C0004.taint-sink","kind":"informational","level":"none","locations":[{"physicalLocation":{"artifactLocation":{"uriBaseId":"IMPORT_xfer.c","uri":"xfer.c"},"region":{"startLine":14,"startColumn":3,"endLine":14,"endColumn":10}},"logicalLocations":["sink"]}],"properties":{"taintLabels":["xfer"],"taintVertex":"call-arg(_, 0)"}}
 notifications: A 3, B 3
 more in A: 2 notifications, 0 not shown
@@ -407,7 +413,9 @@ message is dropped, hence `[A 2, B 1]`.
 With `--label-pairs-only`, a section follows the results: `label pairs: A n, B m`, the number
 of distinct pairs each file witnesses, then, for each side that witnesses pairs the other does
 not, `only in A: k label pairs, j not shown` and at most `--limit` of those pairs, first by their
-taint label and then their sink label, each as `{"taintLabel":"a","sinkLabel":"b"}`. For
+taint label and then their sink label, no label first, each as
+`{"taintLabel":"a","sinkLabel":"b"}`, with `null` for no label, as in
+`{"taintLabel":"a","sinkLabel":null}`. For
 example, with A holding one path result with taint labels `a` and `b` and sink label `x`, and B
 one with taint label `a` and sink labels `x` and `y`, and an extra `C0003.taint-source`
 result:
@@ -445,8 +453,8 @@ stdout: a missing or unreadable file; a file that is not SARIF 2.1.0 (an unknown
 is not an object, or whose `text`, or `name` when present, is not a string; a logical location
 with neither `fullyQualifiedName` nor `name`; a logical location `index` that is negative or
 past the end of the run's `logicalLocations`; a thread flow with no steps; `executionOrder`
-values that do not increase; or, with `--label-pairs-only`, a path result without `taintLabels`
-or `sinkLabels`. Neither `--limit`, even 0, nor `--json` changes the exit code.
+values that do not increase. Nothing is an error for lacking labels. Neither `--limit`, even 0,
+nor `--json` changes the exit code.
 
 A result is compared by the locations ctadl writes. Where ctadl writes a source or sink result
 (`C0003.taint-source`, `C0004.taint-sink`) with only a logical location, naming the function,

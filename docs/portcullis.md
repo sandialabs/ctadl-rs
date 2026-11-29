@@ -27,11 +27,11 @@ migrated to this one as it is loaded; see [§9](#9-migrating-from-the-json-forma
 
 ```
 // The value Request.getParameter returns is attacker-controlled.
-source(F::return, kind = "UserInput") :-
+source(F::return) :-
   fun(F, name = "getParameter", parent = "Ljavax/servlet/ServletRequest;");
 
 // Whatever reaches the first argument of Runtime.exec is a command injection.
-sink(F::arg(1), kind = "CommandInjection") :-
+sink(F::arg(1)) :-
   fun(F, name = "exec", parent = "Ljava/lang/Runtime;");
 ```
 
@@ -43,9 +43,10 @@ ctadl query my-app --models first.ctadl --output results.sarif
 
 CTADL reports a flow from a value `getParameter` returns to the command `exec` runs, if there is
 one. With no `query` statement, a run reports one path from some source to some sink; a `query`
-statement asks for more, such as one path per sink, or selects sources and sinks by kind (see
-[Queries](#queries)). A kind names what the source or the sink is. `ctadl init-model` writes a
-starter file with a source, a sink and a propagation to edit.
+statement asks for more, such as one path per sink (see [Queries](#queries)). A source or a sink
+may also carry a `kind`, an optional annotation that a query can select by (see
+[Kinds](#kinds)). `ctadl init-model` writes a starter file with a source, a sink and a
+propagation to edit.
 
 ### Which command reads what
 
@@ -86,19 +87,14 @@ query(source -> each sink);
 
 // One path for each connected pair.
 query(each source -> each sink);
-
-// Restricted by kind, and named.
-query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
-      name = "injection");
 ```
 
 A query is a statement with no body, ended by `;` like a fact. Its argument is two sides joined
 by `->`, the source side on the left. Each side has a quantifier, `each` or `any`, and leaving it
 off means `any`. Each side names a relation, `source` on the left and `sink` on the right. Bare,
 a side is every source or every sink the run matched, from any model file and from the import (a
-Flowy program declares its own). A side may select by `kind`, with the attribute operators of a
-body atom: `=`, `!=` and `in { … }` over strings, several constraints all holding. `kind` is the
-only attribute a side takes. `name` is an optional attribute of the query, a string.
+Flowy program declares its own). A side may also select by kind (see [Kinds](#kinds)). `name` is
+an optional attribute of the query, a string.
 
 Write `S` and `T` for the sources and sinks the two sides select:
 
@@ -156,6 +152,33 @@ one canonical spelling (`any` left out, set members sorted, no name), `name` whe
 one, and `results`, the number of path results. A result does not name the query, and every path
 result is a `C0001.tainted-path` result. A model check (below) answers no query and records none.
 
+### Kinds
+
+A source or a sink may carry a `kind`, a string that names what it is. Nothing requires one, and
+there is no default: a head without `kind` gives its endpoints none. A kind changes which paths
+are reported only through a query that selects by it, and the output reports it.
+
+```
+source(F::return, kind = "UserInput") :-
+  fun(F, name = "getParameter", parent = "Ljavax/servlet/ServletRequest;");
+sink(F::arg(1), kind = "CommandInjection") :-
+  fun(F, name = "exec", parent = "Ljava/lang/Runtime;");
+
+// Restricted by kind, and named.
+query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
+      name = "injection");
+```
+
+A side selects by `kind` with the attribute operators of a body atom: `=`, `!=` and `in { … }`
+over strings, several constraints all holding. `kind` is the only attribute a side takes. A side
+with constraints selects a source or a sink when one of its kinds satisfies every constraint, so
+it never selects one with no kind: neither `sink(kind = "Log")` nor `sink(kind != "Log")`
+selects a sink with no kind. A bare side selects every source or every sink, with kinds or
+without. A path result lists the kinds of its source in `taintLabels` and those of its sink in
+`sinkLabels`, each empty when that end has none; [query.md](query.md#reading-the-output) says
+more. [Output relations](#6-output-relations) says how the kinds of several heads on one port
+combine.
+
 ### The built-in defaults
 
 CTADL ships **propagation-only** defaults in `ctadl-ascent/src/models/defaults/`, one file per
@@ -199,7 +222,7 @@ The output is ordinary SARIF, and its notifications say what the rules selected:
 | `CTADL0010` | A bridge rule paired no functions in the programs checked. |
 | `CTADL0011` | What each live rule matched: the count, and a few of the names. |
 | `CTADL0012` | A model file that could not be read, a malformed rule or `query`, or a second `query`. The rest of the file is still checked. |
-| `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. Only a run on an index writes it: a model check answers no query. |
+| `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. A side that selects by kind selects nothing when no endpoint it faces has a kind that satisfies it, as when none has a kind at all. Only a run on an index writes it: a model check answers no query. |
 | `CTADL0100` | The totals. |
 
 Rules are numbered from 0 in file order. The run exits non-zero, because the query asked for
@@ -482,14 +505,17 @@ The point of a model file is to derive these.
 | `mem2reg_full(F)`, `mem2reg_window(F)` | a function | `priority` (default `0`) |
 | `frame_store(F)`, `frame_update(F)` | a function | `priority` (default `0`) |
 
-- **`kind`** is the taint label. It names what the source or the sink is. It changes which
-  paths are reported only through a query that selects by it (see [Queries](#queries)). A path
-  result carries the kinds of its source in `taintLabels` and those of its sink in `sinkLabels`.
-  By convention a
-  source's kind names what an adversary controls (`UserInput`), a sink's kind names the effect of
-  reaching the sink (`CommandInjection`), and a model should not use one kind for both. Nothing
-  checks this. `kind` defaults to `"taint"` for both directions, so the smallest useful pair of
-  rules works without inventing a vocabulary first.
+- **`kind`** is optional: an annotation that names what the source or the sink is. A head
+  without it gives its endpoints no kind; there is no default. Kinds do not make endpoints:
+  heads that match one port, with kinds or without, give one source or sink carrying every kind
+  they gave (a saturating and a plain source on one port stay two sources), so a port with two
+  kinds is one `C0003` or `C0004` result and counts once in the matched totals of a query run's
+  `CTADL0100`. The model check still counts each rule's matches. A kind changes which paths are
+  reported only through a query that selects by it, and a side that selects by kind never
+  selects an endpoint with no kind, `!=` included (see [Kinds](#kinds)). A path result carries the kinds of its source in
+  `taintLabels` and those of its sink in `sinkLabels`. By convention a source's kind names what
+  an adversary controls (`UserInput`), a sink's kind names the effect of reaching the sink
+  (`CommandInjection`), and a model should not use one kind for both. Nothing checks this.
 - **`saturating`** (source only): any path *extending* the source port's path is tainted too,
   recursively. Reach for it when callers index into the value. C's `argv` is the motivating
   case: `argv[1]` is read at an offset path (`[8].deref`) that is a sibling of the `.deref` the
@@ -848,6 +874,7 @@ How the JSON constructs map:
 | `number_parameters` | `fun(F, arity <op> …)` |
 | `uses_field` | `uses_field(F, …)` |
 | `Variable(buf).p` source or sink port | `F::local(L).p` with `local(F, L, name = "buf")`, in a rule of its own so the generator's other ports do not depend on it |
+| a source's or sink's `kind` | `kind = …` on its head, written exactly when the JSON gives one: an entry with no `kind` becomes a head with none, `source(F::return)` |
 | `parent` / `extends` | `fun(F, parent = P)` and one formula over `P` (`!`, `&&`, `\|\|` for a nested `not` / `all_of` / `any_of`), plus `subclass(P, S)` for `extends`, over `S` |
 | `any_of` | **several rules with the same head** — that is how Datalog spells "or" |
 | `all_of` | more atoms in one body |
@@ -939,8 +966,9 @@ looks exactly like a clean program.
   in one rule.
 - **Get the ports right for the language.** Java taints through `return` and `arg(N)`; C through
   `.deref` out-parameters.
-- **Kinds are your vocabulary.** A `kind` names what the source or the sink is, and a query
-  can select by it. Keep source kinds and sink kinds apart, and consistent across files.
+- **Kinds are your vocabulary, when you want one.** A model needs no `kind`. When you give one,
+  it names what the source or the sink is, and a query can select by it. Keep source kinds and
+  sink kinds apart, and consistent across files.
 - **Ask for what you want reported.** The default is one path. Write `query(source -> each
   sink);` for a path to every reached sink, and keep the query in a file of its own.
 - **Do not name lua functions by `%anonN`.** A function with no name of its own is numbered by a

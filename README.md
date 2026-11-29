@@ -26,13 +26,17 @@ are written in [Portcullis](docs/portcullis.md), CTADL's model language:
 
 ```
 // The value Request.getParameter returns is attacker-controlled...
-source(F::return, kind = "UserInput") :-
+source(F::return) :-
   fun(F, name = "getParameter", parent = "Ljavax/servlet/ServletRequest;");
 
 // ...and must not reach the command Runtime.exec runs.
-sink(F::arg(1), kind = "CommandInjection") :-
+sink(F::arg(1)) :-
   fun(F, name = "exec", parent = "Ljava/lang/Runtime;");
 ```
+
+That is a whole model: `ctadl query` reports a path from a source to a sink, if there is one.
+A source or a sink may also carry a `kind`, such as `kind = "UserInput"`, an optional annotation
+that a query can select by and the output reports ([Kinds](docs/portcullis.md#kinds)).
 
 One-shot APK analysis:
 

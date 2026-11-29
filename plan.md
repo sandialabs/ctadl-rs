@@ -705,6 +705,17 @@ text.
 
 The grep's hits are read: none may describe a default kind or a refusal for lacking labels.
 
+**As built.**
+- `parses_example_rules` needed no change: the text it copies is unchanged. The named
+  `kind`-restricted query moved into a new "Kinds" subsection of `docs/portcullis.md`.
+- No code changed. The stale `ast.rs` doc was already removed in Phase 7.
+- Beyond the plan's list:
+  - The JSON doc's `taint` shape sentence is fixed, and so is a wrong claim that a sink's
+    `kind` must match a source's.
+  - `docs/spec.md` §4.5 says no message names a kind.
+  - `docs/query.md` says how splitting labels treats `⊥`.
+- Citations in the touched passages of `docs/query.md` were rechecked and renumbered.
+
 ## Files that change
 
 | File | Change | Phase |
