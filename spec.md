@@ -83,9 +83,11 @@ and must stay consistent with both. It does not sequence the work.
   notifications, invocation statuses and run queries as in every mode.
 - R9. **Files with different queries are `DIFFERENT`**, as today. Pairs mode then compares the
   path results by (source, sink).
-- R10. **A path result without ends is an error.** In pairs mode, a file with a path result
-  that lacks `source` or `sink` is refused with exit code 2 and a message that names the file
-  and `--strict`.
+- R10. **A needed end that is missing is an error.** In pairs mode, a file with a path result
+  that lacks an end its connection needs (`source` under an `each` source side, `sink` under
+  an `each` sink side) is refused with exit code 2 and a message that names the file and the
+  three flags that accept it. Under `any -> any` no end is needed, so files written by an
+  older `ctadl query` are accepted. The other modes accept every file they accept today.
 
 **Flags**
 
@@ -113,8 +115,9 @@ and must stay consistent with both. It does not sequence the work.
 - R16. **The documents state the new default.** `docs/spec.md` F12, `docs/debugging.md`
   (*Comparing two query outputs*, and the pointer at `docs/debugging.md:185`), `docs/query.md`
   (*Reading the output* gains `source` and `sink`; *Equivalence of outputs* names the default)
-  and `--help` describe pairs mode, `--strict` and the two properties. None cites a
-  requirement number.
+  and `--help` describe pairs mode, `--strict` and the two properties. The sentence that a flag never changes whether
+  a file is accepted (`docs/debugging.md:329`) states the exception of the default mode. None
+  cites a requirement number.
 - R17. **Tests cover the default on real output.** On `ctadl query` output: a changed
   interior step, a changed label, a duplicated path result and a path that takes another
   route between the same ends report nothing; a path result removed with its connection, and
@@ -192,13 +195,7 @@ correct outputs of one query compare identical by default under every form.
 
 ## Concerns
 
-- C1. **Files written before this change have no ends.** Options: (a) refuse them in pairs
-  mode with exit 2, pointing at `--strict` (R10); this breaks the rule that a flag never
-  changes whether a file is accepted (`docs/debugging.md:329`). (b) Fall back to the thread
-  flows' endpoints for such results; accepts every file, but compares something weaker
-  without saying so. (c) Treat a missing end as "unknown", which equals itself; two old
-  files with any paths then compare identical. The spec assumes (a).
-- C2. **What else the default compares.** The intent says the default ignores labels. The
+- C1. **What else the default compares.** The intent says the default ignores labels. The
   spec keeps `C0003`/`C0004` results compared whole (R8), so a renamed kind still makes two
   files `DIFFERENT` through their `taintLabels`, and a path that loses its code flow does so
   through the `CTADL0103` notification's count. Options: (a) keep R8; the default still says

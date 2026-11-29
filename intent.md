@@ -16,6 +16,10 @@ flow's first and last step are not always them. So `ctadl query` writes each pat
 source and sink as properties, with the same vertex, owner and locations as that source's
 and sink's own results, and `diff-query` compares those.
 
+A file written by an older `ctadl query` has no such properties. By default `diff-query`
+refuses it, naming the flags that accept it, when the comparison needs a source or sink the
+file lacks; under `any -> any` it needs neither and accepts the file.
+
 A new `--strict` flag compares each result as a whole, as the default does today.
 
 Why: what a query finds is which sources reach which sinks. Two runs that find the same
