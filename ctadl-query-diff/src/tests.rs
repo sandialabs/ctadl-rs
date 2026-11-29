@@ -816,6 +816,100 @@ fn sink_labels_compared() {
     }
 }
 
+/// A path result's end, located at `lines` of `a.c`.
+fn end(vertex: &str, owner: &str, lines: &[i64]) -> Value {
+    let physical: Vec<Value> = lines
+        .iter()
+        .map(|l| {
+            json!({
+                "artifactLocation": {"uri": "a.c", "uriBaseId": "SRC0"},
+                "region": {"startLine": l}
+            })
+        })
+        .collect();
+    json!({"taintVertex": vertex, "owner": owner, "physicalLocations": physical})
+}
+
+#[test]
+fn ends_compared() {
+    let f = Files::new();
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut r = flow(&[3, 5, 7]);
+        let mut src = end("call-arg(12, 0)", "function main", &[3, 4]);
+        src["saturating"] = json!(false);
+        r["properties"]["source"] = src;
+        r["properties"]["sink"] = end("local(x)", "function main", &[7]);
+        edit(&mut r);
+        doc(vec![r, source(3)])
+    };
+    let a = f.write("a.sarif", &with(&|_| {}));
+    let label_pairs = |a: &Path, b: &Path| diff_pairs(a, b).identical();
+
+    let same: [(&str, &dyn Fn(&mut Value)); 2] = [
+        ("reordered", &|r| {
+            r["properties"]["source"]["physicalLocations"]
+                .as_array_mut()
+                .unwrap()
+                .reverse()
+        }),
+        ("renumbered", &|r| {
+            r["properties"]["source"]["taintVertex"] = json!("call-arg(99, 0)")
+        }),
+    ];
+    for (name, e) in same {
+        let b = f.write(&format!("{name}.sarif"), &with(e));
+        assert!(diff(&a, &b).identical(), "{name}");
+        assert!(label_pairs(&a, &b), "{name}");
+    }
+
+    let changed: [(&str, &dyn Fn(&mut Value)); 5] = [
+        ("owner", &|r| {
+            r["properties"]["source"]["owner"] = json!("global g")
+        }),
+        ("vertex", &|r| {
+            r["properties"]["sink"]["taintVertex"] = json!("local(y)")
+        }),
+        ("saturating", &|r| {
+            r["properties"]["source"]["saturating"] = json!(true)
+        }),
+        ("physical", &|r| {
+            r["properties"]["sink"]["physicalLocations"][0]["region"]["startLine"] = json!(8)
+        }),
+        ("no_physical", &|r| {
+            r["properties"]["sink"]
+                .as_object_mut()
+                .unwrap()
+                .remove("physicalLocations");
+        }),
+    ];
+    for (name, e) in changed {
+        let b = f.write(&format!("{name}.sarif"), &with(e));
+        let r = diff(&a, &b);
+        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{name}");
+        let row = &r.more_in_a.rows[0].row;
+        assert!(
+            row.contains(
+                r#""source":{"taintVertex":"call-arg(_, 0)","owner":"function main","saturating":false,"physicalLocations":["#
+            ),
+            "{name}: {row}"
+        );
+        assert!(label_pairs(&a, &b), "{name}");
+    }
+
+    // A source result's `saturating` is compared in every mode.
+    let sat = |s: bool| {
+        let mut r = source(3);
+        r["properties"]["saturating"] = json!(s);
+        doc(vec![flow(&[3, 5, 7]), r])
+    };
+    let unsat = f.write("unsat.sarif", &sat(false));
+    let sat = f.write("sat.sarif", &sat(true));
+    for r in [diff(&unsat, &sat), diff_pairs(&unsat, &sat)] {
+        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]));
+        assert!(r.more_in_b.rows[0].row.contains(r#""saturating":true"#));
+    }
+}
+
 /// [`flow`] with `taint` as its `taintLabels` and `sink` as its `sinkLabels`.
 fn flow_labelled(lines: &[i64], taint: &[&str], sink: &[&str]) -> Value {
     let mut r = flow(lines);

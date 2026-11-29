@@ -12,9 +12,10 @@ use std::fmt;
 use std::path::Path;
 
 use sarif_canon::types::{
-    Address, Keyed, Physical, Props, RawCodeFlow, RawLocation, RawLogical, RawLogicalRef,
+    Address, End, Keyed, Physical, Props, RawCodeFlow, RawLocation, RawLogical, RawLogicalRef,
     RawResult, RawRun, RawStep, RawThreadFlow, Region,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use serde_sarif::sarif;
 
@@ -419,9 +420,105 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
         import: get("import")
             .map(|v| string(v, "import", atoms, as_is))
             .transpose()?,
-        saturating: None, // STUB
-        source: None,     // STUB
-        sink: None,       // STUB
+        saturating: get("saturating")
+            .map(|v| flag(v, "saturating"))
+            .transpose()?,
+        source: get("source").map(|v| end(v, &SOURCE, atoms)).transpose()?,
+        sink: get("sink").map(|v| end(v, &SINK, atoms)).transpose()?,
+    })
+}
+
+/// The keys of an end and its fields, as an error names them.
+struct EndKeys {
+    end: &'static str,
+    vertex: &'static str,
+    owner: &'static str,
+    physical: &'static str,
+    saturating: &'static str,
+}
+
+const SOURCE: EndKeys = EndKeys {
+    end: "source",
+    vertex: "source.taintVertex",
+    owner: "source.owner",
+    physical: "source.physicalLocations",
+    saturating: "source.saturating",
+};
+
+const SINK: EndKeys = EndKeys {
+    end: "sink",
+    vertex: "sink.taintVertex",
+    owner: "sink.owner",
+    physical: "sink.physicalLocations",
+    saturating: "sink.saturating",
+};
+
+/// A path result's `source` or `sink`: an object with a `taintVertex`, rewritten by
+/// [`without_call_site`], an `owner`, and optionally `physicalLocations` (absent is empty) and
+/// `saturating`.
+fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> {
+    let Value::Object(m) = v else {
+        return Err(Error::Property {
+            key: keys.end,
+            expected: "an object",
+            owner: Owner::Result,
+        });
+    };
+    let field = |key: &'static str, f: &str| {
+        m.get(f).ok_or(Error::Property {
+            key,
+            expected: "a string",
+            owner: Owner::Result,
+        })
+    };
+    let vertex = string(
+        field(keys.vertex, "taintVertex")?,
+        keys.vertex,
+        atoms,
+        without_call_site,
+    )?;
+    let owner = string(field(keys.owner, "owner")?, keys.owner, atoms, as_is)?;
+    let physical = m
+        .get("physicalLocations")
+        .map(|v| physicals(v, keys.physical, atoms))
+        .transpose()?
+        .unwrap_or_default();
+    let saturating = m
+        .get("saturating")
+        .map(|v| flag(v, keys.saturating))
+        .transpose()?;
+    Ok(End {
+        vertex,
+        owner,
+        physical,
+        saturating,
+    })
+}
+
+/// An array of SARIF physical locations.
+fn physicals(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<Physical<u32>>, Error> {
+    let err = || Error::Property {
+        key,
+        expected: "an array of physical locations",
+        owner: Owner::Result,
+    };
+    let Value::Array(xs) = v else {
+        return Err(err());
+    };
+    xs.iter()
+        .map(|x| {
+            sarif::PhysicalLocation::deserialize(x)
+                .map(|p| physical(&p, atoms))
+                .map_err(|_| err())
+        })
+        .collect()
+}
+
+fn flag(v: &Value, key: &'static str) -> Result<bool, Error> {
+    v.as_bool().ok_or(Error::Property {
+        key,
+        expected: "a boolean",
+        owner: Owner::Result,
     })
 }
 
@@ -545,7 +642,7 @@ mod tests {
     /// A run with one result per shape ctadl writes, every kept field present, and dropped
     /// fields set to values the tests change.
     fn doc() -> Value {
-        json!({
+        let mut d = json!({
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
             "properties": {"parquet_dirs": ["/a/b"]},
@@ -691,7 +788,11 @@ mod tests {
                         "level": "none",
                         "message": {"text": "a source"},
                         "locations": [{"logicalLocations": [{"index": 1}]}],
-                        "properties": {"taintLabels": ["L"], "taintVertex": "call-arg(99, -1)"}
+                        "properties": {
+                            "taintLabels": ["L"],
+                            "taintVertex": "call-arg(99, -1)",
+                            "saturating": true
+                        }
                     },
                     {
                         "ruleId": "C0007",
@@ -704,7 +805,21 @@ mod tests {
                     {"message": {"text": "no rule, no kind, no level"}}
                 ]
             }]
-        })
+        });
+        // A path result's ends, set apart because one `json!` of the whole is too deep.
+        d["runs"][0]["results"][0]["properties"]["source"] = json!({
+            "taintVertex": "call-arg(12, 0).f",
+            "owner": "function main",
+            "saturating": false,
+            "physicalLocations": [{
+                "artifactLocation": {"uri": "a.c", "index": 0},
+                "region": {"startLine": 3, "snippet": {"text": "f(x)"}}
+            }],
+            "other": 1
+        });
+        d["runs"][0]["results"][0]["properties"]["sink"] =
+            json!({"taintVertex": "local(x)", "owner": "global g"});
+        d
     }
 
     fn parse(v: &Value, atoms: &mut Atoms) -> Result<Parsed, Error> {
@@ -792,9 +907,9 @@ mod tests {
             sink_fns: None,
             tainted_formals: None,
             import: None,
-            saturating: None, // STUB
-            source: None,     // STUB
-            sink: None,       // STUB
+            saturating: None,
+            source: None,
+            sink: None,
         };
         let no_region = Region {
             start_line: None,
@@ -887,6 +1002,26 @@ mod tests {
                         source_fns: Some(vec![a("src")]),
                         sink_fns: Some(vec![a("snk")]),
                         import: Some(a("imp")),
+                        source: Some(End {
+                            vertex: a("call-arg(_, 0).f"),
+                            owner: a("function main"),
+                            physical: vec![Physical {
+                                base: None,
+                                uri: Some(a("a.c")),
+                                region: Region {
+                                    start_line: Some(3),
+                                    ..no_region.clone()
+                                },
+                                address: None,
+                            }],
+                            saturating: Some(false),
+                        }),
+                        sink: Some(End {
+                            vertex: a("local(x)"),
+                            owner: a("global g"),
+                            physical: vec![],
+                            saturating: None,
+                        }),
                         ..none.clone()
                     },
                 },
@@ -899,6 +1034,7 @@ mod tests {
                     props: Props {
                         labels: Some(vec![a("L")]),
                         vertex: Some(a("call-arg(_, -1)")),
+                        saturating: Some(true),
                         ..none.clone()
                     },
                 },
@@ -1284,6 +1420,9 @@ mod tests {
             ("sinkFunctions", json!(null)),
             ("taintedFormals", json!({"0": [0]})),
             ("import", json!(3)),
+            ("saturating", json!("true")),
+            ("source", json!("x")),
+            ("sink", json!(["x"])),
         ] {
             let bad = edit(&[(&format!("{FIRST}/properties/{key}"), value)]);
             match parse(&bad, &mut atoms) {
@@ -1302,6 +1441,47 @@ mod tests {
                 other => panic!("{key}: {other:?}"),
             }
         }
+        let ends = [
+            (
+                "source/physicalLocations",
+                json!({}),
+                "source.physicalLocations",
+            ),
+            (
+                "source/physicalLocations",
+                json!([3]),
+                "source.physicalLocations",
+            ),
+            ("source/taintVertex", json!(1), "source.taintVertex"),
+            ("source/owner", json!(null), "source.owner"),
+            ("source/saturating", json!(0), "source.saturating"),
+            ("sink/owner", json!([]), "sink.owner"),
+        ];
+        for (ptr, value, key) in ends {
+            let bad = edit(&[(&format!("{FIRST}/properties/{ptr}"), value)]);
+            match parse(&bad, &mut atoms) {
+                Err(Error::Property { key: k, owner, .. }) => {
+                    assert_eq!(k, key, "{ptr}");
+                    assert_eq!(owner, Owner::Result, "{ptr}");
+                }
+                other => panic!("{ptr}: {other:?}"),
+            }
+        }
+        for (path, key) in [
+            ("source/taintVertex", "source.taintVertex"),
+            ("sink/owner", "sink.owner"),
+        ] {
+            match parse(
+                &remove(&[&format!("{FIRST}/properties/{path}")]),
+                &mut atoms,
+            ) {
+                Err(Error::Property { key: k, .. }) => assert_eq!(k, key),
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        // An end without physical locations is read, as one with none.
+        let pl = format!("{FIRST}/properties/source/physicalLocations");
+        assert!(parse(&remove(&[&pl]), &mut atoms).is_ok());
         // An array of vertices is read.
         let vs = format!("{FIRST}/properties/taintVertices");
         assert!(parse(&edit(&[(&vs, json!(["x"]))]), &mut atoms).is_ok());

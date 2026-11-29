@@ -6,7 +6,7 @@
 //! `summarized` go under its `properties`, which is left out when it has none of them.
 
 use sarif_canon::types::{
-    Address, CanonCodeFlow, CanonLocation, CanonResult, CanonStep, CanonThreadFlow, Keyed,
+    Address, CanonCodeFlow, CanonLocation, CanonResult, CanonStep, CanonThreadFlow, End, Keyed,
     Physical, Props, Region,
 };
 use serde_json::{Map, Value};
@@ -177,7 +177,26 @@ impl Json<'_> {
             p.tainted_formals.as_deref().map(|xs| self.keyed(xs)),
         );
         put("import", p.import.map(|a| self.atom(a)));
+        put("saturating", p.saturating.map(Value::Bool));
+        put("source", p.source.as_ref().map(|e| self.end(e)));
+        put("sink", p.sink.as_ref().map(|e| self.end(e)));
         m
+    }
+
+    fn end(&self, e: &End<u32>) -> Value {
+        let mut m = Map::new();
+        m.insert("taintVertex".into(), self.atom(e.vertex));
+        m.insert("owner".into(), self.atom(e.owner));
+        if let Some(s) = e.saturating {
+            m.insert("saturating".into(), Value::Bool(s));
+        }
+        if !e.physical.is_empty() {
+            m.insert(
+                "physicalLocations".into(),
+                e.physical.iter().map(|p| self.physical(p)).collect(),
+            );
+        }
+        Value::Object(m)
     }
 }
 

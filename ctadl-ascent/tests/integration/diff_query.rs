@@ -504,6 +504,15 @@ fn shuffle(doc: &mut Value, rng: &mut Rng) -> Reordered {
             ] {
                 shuffle_array(props.get_mut(key), key, rng, &mut out);
             }
+            for (end, what) in [
+                ("source", "source.physicalLocations"),
+                ("sink", "sink.physicalLocations"),
+            ] {
+                let locs = props
+                    .get_mut(end)
+                    .and_then(|e| e.get_mut("physicalLocations"));
+                shuffle_array(locs, what, rng, &mut out);
+            }
             let vertices = props.get_mut("taintVertices");
             if vertices.as_deref().is_some_and(Value::is_array) {
                 shuffle_array(vertices, "taintVertices values", rng, &mut out);
@@ -627,11 +636,23 @@ fn for_each_location(v: &mut Value, f: &mut dyn FnMut(&mut Value)) {
 /// `doc` with a second, different element in each collection that has one, so that shuffling
 /// has something to reorder at every level: each location names a second function, each
 /// result has a second location, each code flow a second thread flow, each result a second
-/// code flow, and each step a second kind.
+/// code flow, each step a second kind, and each end with a physical location a second one.
 fn widened(doc: &Value) -> Value {
     let mut doc = doc.clone();
     let n = logical_count(&doc);
     for result in results_mut(&mut doc) {
+        for end in ["source", "sink"] {
+            if let Some(locs) = result
+                .pointer_mut(&format!("/properties/{end}/physicalLocations"))
+                .and_then(Value::as_array_mut)
+                && let Some(first) = locs.first()
+            {
+                let mut other = first.clone();
+                let line = other["region"]["startLine"].as_i64().unwrap_or(0);
+                other["region"]["startLine"] = json!(line + 1000);
+                locs.push(other);
+            }
+        }
         for_each_location(result, &mut |loc| {
             let refs = loc["logicalLocations"].as_array_mut().unwrap();
             if let Some(i) = refs.first().and_then(|r| r["index"].as_u64()) {
@@ -826,6 +847,7 @@ fn shuffled_arrays() {
         "notifications",
     ];
     expected.extend(["codeFlows", "threadFlows", "step.kinds"]);
+    expected.extend(["source.physicalLocations", "sink.physicalLocations"]);
     for k in expected {
         assert!(
             reordered.contains_key(k),
@@ -1194,6 +1216,39 @@ fn changed_sink_labels_reported() {
         replaced += 1;
     }
     assert!(replaced > 0, "{name}: {replaced} path results");
+}
+
+/// Changing one path result's `sink.owner` is one result more in each file.
+#[test]
+fn changed_end_reported() {
+    let Base {
+        name,
+        path: a,
+        doc: base,
+    } = &base();
+    let i = results(base)
+        .iter()
+        .position(|r| rule(r).starts_with("C0001"))
+        .unwrap_or_else(|| panic!("{name}: no path result"));
+    let what = format!("{name}: the sink owner of result {i} changed");
+    let mut doc = base.clone();
+    let owner = &mut results_mut(&mut doc)[i]["properties"]["sink"]["owner"];
+    assert!(owner.is_string(), "{what}: no sink.owner");
+    *owner = json!("function omega");
+    assert_changed(base, &doc, &what);
+    let (_tmp, b) = write(&doc);
+    let report = diff(a, &b);
+    assert_eq!(
+        assert_one_row_each_side(&report, 0, &what),
+        [(1, 0), (0, 1)]
+    );
+    assert!(
+        report.more_in_b.rows[0]
+            .row
+            .contains(r#""owner":"function omega""#),
+        "{what}:\n{}",
+        report.to_text()
+    );
 }
 
 /// `doc` with `edit` applied to the properties of step `s` of result `i`.

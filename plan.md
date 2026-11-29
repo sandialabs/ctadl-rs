@@ -363,6 +363,15 @@ file without the properties parses as before.
     cargo test -p ctadl-ascent --test integration diff_query
     cargo test --workspace
 
+**As built.** An end's errors name the nested key (`source.owner`, `sink.physicalLocations`
+and so on); an end without `taintVertex` or `owner` is an error too. Each physical location is
+read by deserializing it as `serde-sarif`'s `PhysicalLocation`. `reads_kept_fields` also
+covers both ends and a source result's `saturating`, which `doc()` in `parse.rs` now has; the
+ends are set after the `json!` literal, which would otherwise pass the macro recursion limit.
+`ends_compared` also checks that removing an end's `physicalLocations` is a change. `widened`
+in `diff_query.rs` gives each end with a physical location a second one, so `shuffled_arrays`
+asserts both ends' lists were reordered.
+
 ## Phase 6: pairs mode replaces label-pairs mode; not yet the default (R5-R10, R12, R14, R15, R18, D3, D4, D6)
 
 Depends on: 5.
