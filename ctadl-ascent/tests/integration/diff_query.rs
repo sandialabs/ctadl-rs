@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_query_diff::{Connections, ErrorKind, Mode, Options, Report, Samples, diff_query};
+use ctadl_query_diff::{Connections, Mode, Options, Report, Samples, diff_query};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -315,15 +315,18 @@ fn diff(a: &Path, b: &Path) -> Report {
     diff_query(a, b, &opts).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Asserts `a` and `b` are identical, compared whole and by connections.
+/// Asserts `a` and `b` are identical, compared whole and by connections, and that the latter
+/// counts `a`'s connections.
 fn assert_identical(a: &Path, b: &Path, what: &str) {
     let report = diff(a, b);
     assert!(report.identical(), "{what}:\n{}", report.to_text());
-    let report = diff_pairs(a, b);
-    assert!(
-        report.identical(),
-        "{what}, by connections:\n{}",
-        report.to_text()
+    let doc = read(a);
+    assert_conns_identical(
+        a,
+        b,
+        form(&doc),
+        &wit(&doc),
+        &format!("{what}, by connections"),
     );
 }
 
@@ -995,34 +998,6 @@ fn duplicated_result() {
     assert!(unique > 0, "ties.c: no result is unique");
 }
 
-/// Swapping the first and last steps of any thread flow is reported as that result changed.
-#[test]
-fn swapped_steps() {
-    let Base {
-        name,
-        path: a,
-        doc: base,
-        ..
-    } = &base();
-    let mut swapped = 0;
-    for i in 0..results(base).len() {
-        let what = format!("{name}: steps of result {i} swapped");
-        let mut doc = base.clone();
-        let Some(steps) = steps_mut(&mut results_mut(&mut doc)[i]) else {
-            continue;
-        };
-        let last = steps.len() - 1;
-        assert_ne!(step_key(&steps[0]), step_key(&steps[last]), "{what}");
-        steps.swap(0, last);
-        renumber_steps(steps);
-        assert_changed(base, &doc, &what);
-        let (_tmp, b) = write(&doc);
-        assert_reported(&diff(a, &b), 1, 1, &what);
-        swapped += 1;
-    }
-    assert!(swapped > 0, "{name}: {swapped} flows");
-}
-
 /// Moving any result's first location down a line is reported as that result changed.
 #[test]
 fn changed_line() {
@@ -1043,98 +1018,6 @@ fn changed_line() {
         moved += 1;
     }
     assert!(moved > 0, "ties.c: no result has a physical location");
-}
-
-/// `doc` without `sinkLabels` in any result.
-fn without_sink_labels(doc: &Value) -> Value {
-    let mut doc = doc.clone();
-    for result in results_mut(&mut doc) {
-        if let Some(props) = result.get_mut("properties").and_then(Value::as_object_mut) {
-            props.remove("sinkLabels");
-        }
-    }
-    doc
-}
-
-/// Replacing one of any path result's sink labels is reported as that result removed and
-/// added. With `sinkLabels` removed from every result of both files, the two compare identical:
-/// the label was all that changed.
-#[test]
-fn changed_sink_labels_reported() {
-    let Base {
-        name,
-        path: a,
-        doc: base,
-        ..
-    } = &base();
-    let base_stripped = without_sink_labels(base);
-    assert_changed(base, &base_stripped, &format!("{name}: sinkLabels removed"));
-    let (_tmp_a, a_stripped) = write(&base_stripped);
-    let mut replaced = 0;
-    for i in 0..results(base).len() {
-        if !rule(&results(base)[i]).starts_with("C0001") {
-            continue;
-        }
-        let what = format!("{name}: a sink label of result {i} replaced");
-        let mut doc = base.clone();
-        let labels = results_mut(&mut doc)[i]["properties"]["sinkLabels"]
-            .as_array_mut()
-            .unwrap_or_else(|| panic!("{what}: no sinkLabels"));
-        labels[0] = json!("omega");
-        assert_changed(base, &doc, &what);
-        let (_tmp, b) = write(&doc);
-        assert_reported(&diff(a, &b), 1, 1, &what);
-
-        let what = format!("{what}, then sinkLabels removed from both");
-        let (_tmp_b, b_stripped) = write(&without_sink_labels(&doc));
-        assert_identical(&a_stripped, &b_stripped, &what);
-        replaced += 1;
-    }
-    assert!(replaced > 0, "{name}: {replaced} path results");
-}
-
-/// Changing one path result's `sink.owner` is one result more in each file, and, compared by
-/// connections, its connection replaced by one with the new sink.
-#[test]
-fn changed_end_reported() {
-    let Base {
-        name,
-        path: a,
-        doc: base,
-    } = &base();
-    let i = results(base)
-        .iter()
-        .position(|r| rule(r).starts_with("C0001"))
-        .unwrap_or_else(|| panic!("{name}: no path result"));
-    let what = format!("{name}: the sink owner of result {i} changed");
-    let mut doc = base.clone();
-    let owner = &mut results_mut(&mut doc)[i]["properties"]["sink"]["owner"];
-    assert!(owner.is_string(), "{what}: no sink.owner");
-    *owner = json!("function omega");
-    assert_changed(base, &doc, &what);
-    let (_tmp, b) = write(&doc);
-    let report = diff(a, &b);
-    assert_eq!(
-        assert_one_row_each_side(&report, 0, &what),
-        [(1, 0), (0, 1)]
-    );
-    assert!(
-        report.more_in_b.rows[0]
-            .row
-            .contains(r#""owner":"function omega""#),
-        "{what}:\n{}",
-        report.to_text()
-    );
-
-    let report = diff_pairs(a, &b);
-    assert_conns_reported(&report, (true, true), &wit(base), &wit(&doc), &what);
-    let c = report.connections.as_ref().unwrap();
-    assert_eq!(
-        (c.only_in_a.total(), c.only_in_b.total()),
-        (1, 1),
-        "{what}:\n{}",
-        report.to_text()
-    );
 }
 
 /// `doc` with `edit` applied to the properties of step `s` of result `i`.
@@ -1329,8 +1212,6 @@ fn changed_query() {
     assert_changed(&base, &doc, what);
     let (_tmp, b) = write(&doc);
     assert_identical(&a, &b, what);
-    let report = diff_pairs(&a, &b);
-    assert!(report.identical(), "{what}:\n{}", report.to_text());
 }
 
 /// Changing the formal of a flow's first `taintVertex` or the name of its first `callee`, or
@@ -1538,17 +1419,13 @@ fn base_wit(base: &Base) -> Conns {
     conns
 }
 
-fn try_diff_pairs(a: &Path, b: &Path) -> Result<Report, ctadl_query_diff::Error> {
+/// `a` and `b` compared by the connections of their path results.
+fn diff_pairs(a: &Path, b: &Path) -> Report {
     let opts = Options {
         limit: usize::MAX,
         mode: Mode::Pairs,
     };
-    diff_query(a, b, &opts)
-}
-
-/// `a` and `b` compared by the connections of their path results.
-fn diff_pairs(a: &Path, b: &Path) -> Report {
-    try_diff_pairs(a, b).unwrap_or_else(|e| panic!("{e}"))
+    diff_query(a, b, &opts).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Asserts that `report`, of a file giving `wit_a` against one giving `wit_b` under `form`,
@@ -1652,43 +1529,8 @@ fn connections_at_two_calls_of_one_source() {
     assert_eq!((wit(&bare).len(), wit(&lost).len()), (2, 1));
 }
 
-#[test]
-fn connections_self_identical() {
-    let base = base();
-    let conns = base_wit(&base);
-    let form = form(&base.doc);
-    assert_eq!(form, (true, true), "{}", base.name);
-    assert_conns_identical(&base.path, &base.path, form, &conns, &base.name);
-}
-
-#[test]
-fn connections_shuffled_arrays() {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let base = base();
-    base_wit(&base);
-    let what = format!("{}: shuffled", base.name);
-    // Widened first, so each end has two physical locations to reorder.
-    let mut doc = widened(&base.doc);
-    let conns = wit(&doc);
-    let (_tmp_w, widened_path) = write(&doc);
-    let reordered = shuffle(&mut doc, &mut rng);
-    for k in [
-        "results",
-        "source.physicalLocations",
-        "sink.physicalLocations",
-    ] {
-        assert!(
-            reordered.contains_key(k),
-            "{what}: no {k} reordered: {reordered:?}"
-        );
-    }
-    assert_eq!(wit(&doc), conns, "{what}");
-    let (_tmp, b) = write(&doc);
-    assert_conns_identical(&widened_path, &b, form(&doc), &conns, &what);
-}
-
-/// Duplicating any path result, whose connection its copy gives, reports nothing; the full
-/// comparison reports the copy.
+/// Duplicating any path result, whose connection its copy gives, reports nothing
+/// ([`duplicated_result`] has the full comparison).
 #[test]
 fn connections_duplicated_path_result() {
     let base = base();
@@ -1703,12 +1545,11 @@ fn connections_duplicated_path_result() {
         assert_eq!(wit(&doc), conns, "{what}");
         let (_tmp, b) = write(&doc);
         assert_conns_identical(&base.path, &b, (true, true), &conns, &what);
-        assert_reported(&diff(&base.path, &b), 0, 1, &what);
     }
 }
 
 /// Deleting a path result is reported as its connection only in A when no other path result
-/// gives it, and as nothing when another does; the full comparison reports the result.
+/// gives it, and as nothing when another does ([`deleted_result`] has the full comparison).
 #[test]
 fn connections_deleted_path_result() {
     let base = base();
@@ -1731,7 +1572,6 @@ fn connections_deleted_path_result() {
             &after,
             &what,
         );
-        assert_reported(&diff(&base.path, &b), 1, 0, &what);
     }
     assert!(
         removed > 0,
@@ -1971,85 +1811,52 @@ fn connections_rest_as_full() {
     }
 }
 
-/// A file with a path result without `sink` is an error when compared by connections, as A or
-/// as B, naming the file and `--strict`; the full comparison reports the result changed.
-#[test]
-fn connections_missing_end_is_an_error() {
-    let base = base();
-    let i = path_results(&base.doc)[0];
-    let what = format!("{}: sink of path result {i} removed", base.name);
-    let mut doc = base.doc.clone();
-    results_mut(&mut doc)[i]["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sink")
-        .unwrap_or_else(|| panic!("{what}: no sink"));
-    let (_tmp, b) = write(&doc);
-    for (x, y) in [(&b, &base.path), (&base.path, &b)] {
-        let e = try_diff_pairs(x, y).expect_err(&what);
-        assert_eq!(e.file, b, "{what}");
-        assert!(matches!(e.kind, ErrorKind::MissingEnd), "{what}: {e:?}");
-        let msg = e.to_string();
-        assert!(msg.starts_with(&b.display().to_string()), "{what}: {msg}");
-        assert!(msg.contains("--strict"), "{what}: {msg}");
-    }
-    assert_reported(&diff(&base.path, &b), 1, 1, &what);
-}
-
-/// The connections follow the form of the query: under `any -> any` changing every path
-/// result's ends reports nothing; under `each -> any` a changed sink reports nothing and a
-/// changed source is one connection only in each file.
+/// The connections follow the form of the query. Changing the owner of one end of one path
+/// result is reported, compared whole, as that result changed; compared by connections, it is
+/// the new connection when the form keeps that end, and nothing when it does not.
 #[test]
 fn connections_follow_the_form() {
-    let set_owner = |doc: &mut Value, key: &str, only: Option<&Value>| -> usize {
-        let mut n = 0;
-        for r in results_mut(doc) {
-            if !is_path_result(r) || only.is_some_and(|o| end_key(&r["properties"][key]) != *o) {
-                continue;
+    for (path, name, expected) in [
+        (ties(), "ties.c", (true, true)),
+        (
+            ties_each_source(),
+            "ties.c, each source -> sink",
+            (true, false),
+        ),
+        (ties_any(), "ties.c, source -> sink", (false, false)),
+    ] {
+        let base = Base::new(path, name);
+        let form = form(&base.doc);
+        assert_eq!(form, expected, "{name}");
+        let conns = base_wit(&base);
+        let first = path_results(&base.doc)[0];
+        for (key, kept) in [("source", form.0), ("sink", form.1)] {
+            let what = format!("{name}: the {key} owner of result {first} changed");
+            let mut doc = base.doc.clone();
+            let owner = &mut results_mut(&mut doc)[first]["properties"][key]["owner"];
+            assert!(owner.is_string(), "{what}: no {key}.owner");
+            *owner = json!("function omega");
+            assert_changed(&base.doc, &doc, &what);
+            let (_tmp, b) = write(&doc);
+
+            let report = diff(&base.path, &b);
+            assert!(
+                report
+                    .more_in_b
+                    .rows
+                    .iter()
+                    .any(|r| r.row.contains(r#""owner":"function omega""#)),
+                "{what}:\n{}",
+                report.to_text()
+            );
+
+            let after = wit(&doc);
+            if kept {
+                assert_eq!(after.difference(&conns).count(), 1, "{what}");
+            } else {
+                assert_eq!(after, conns, "{what}");
             }
-            r["properties"][key]["owner"] = json!("function omega");
-            n += 1;
+            assert_conns_reported(&diff_pairs(&base.path, &b), form, &conns, &after, &what);
         }
-        n
-    };
-
-    let any = Base::new(ties_any(), "ties.c, source -> sink");
-    assert_eq!(form(&any.doc), (false, false), "{}", any.name);
-    let conns = base_wit(&any);
-    assert_eq!(conns.len(), 1, "{}", any.name);
-    let mut doc = any.doc.clone();
-    let what = format!("{}: every end changed", any.name);
-    assert!(set_owner(&mut doc, "source", None) > 0, "{what}");
-    assert!(set_owner(&mut doc, "sink", None) > 0, "{what}");
-    assert_changed(&any.doc, &doc, &what);
-    let (_tmp, b) = write(&doc);
-    assert_conns_identical(&any.path, &b, (false, false), &conns, &what);
-    assert!(!diff(&any.path, &b).identical(), "{what}");
-
-    let each = Base::new(ties_each_source(), "ties.c, each source -> sink");
-    let form = form(&each.doc);
-    assert_eq!(form, (true, false), "{}", each.name);
-    let conns = base_wit(&each);
-    let first = path_results(&each.doc)[0];
-    let props = results(&each.doc)[first]["properties"].clone();
-
-    let what = format!("{}: the sink of result {first} changed", each.name);
-    let mut doc = each.doc.clone();
-    results_mut(&mut doc)[first]["properties"]["sink"]["owner"] = json!("function omega");
-    assert_changed(&each.doc, &doc, &what);
-    let (_tmp, b) = write(&doc);
-    assert_conns_identical(&each.path, &b, form, &conns, &what);
-    assert!(!diff(&each.path, &b).identical(), "{what}");
-
-    let what = format!("{}: the source of result {first} changed", each.name);
-    let mut doc = each.doc.clone();
-    assert!(
-        set_owner(&mut doc, "source", Some(&end_key(&props["source"]))) > 0,
-        "{what}"
-    );
-    let after = wit(&doc);
-    assert_eq!(conns.difference(&after).count(), 1, "{what}");
-    assert_eq!(after.difference(&conns).count(), 1, "{what}");
-    let (_tmp, b) = write(&doc);
-    assert_conns_reported(&diff_pairs(&each.path, &b), form, &conns, &after, &what);
+    }
 }

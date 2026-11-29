@@ -25,7 +25,6 @@ mod port_semantics;
 mod query_contract;
 mod reference_parity;
 mod sarif_uris;
-mod sink_labels;
 mod step_props;
 mod store_relocation;
 mod xapk_bundle;

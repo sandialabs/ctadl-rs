@@ -364,18 +364,9 @@ fn labels_sarif(model: LabelsModel, query: Option<&str>) -> String {
 /// table says select nothing.
 fn labels_answer(model: LabelsModel, form: &Form) -> Vec<(String, String)> {
     let doc: Value = serde_json::from_str(&labels_sarif(model, Some(&form.text()))).unwrap();
-    let warned: BTreeSet<String> =
-        doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|n| {
-                n["descriptor"]["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("CTADL0013"))
-            })
-            .map(|n| n["properties"]["side"].as_str().unwrap().to_string())
-            .collect();
+    let warned: BTreeSet<String> = selects_nothing_warnings(&doc)
+        .map(|n| n["properties"]["side"].as_str().unwrap().to_string())
+        .collect();
     assert_eq!(
         warned,
         model.table().sides_selecting_nothing(form),
@@ -383,6 +374,19 @@ fn labels_answer(model: LabelsModel, form: &Form) -> Vec<(String, String)> {
         form.text()
     );
     labels_paths(&doc)
+}
+
+/// The CTADL0013 warnings of `doc`'s run, each of a side of its query that selects nothing.
+fn selects_nothing_warnings(doc: &Value) -> impl Iterator<Item = &Value> {
+    doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| {
+            n["descriptor"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("CTADL0013"))
+        })
 }
 
 /// The `(source, sink)` of each path result of `doc`, a SARIF of `labels.c`, named as
@@ -435,6 +439,87 @@ fn labels_forms() -> Vec<Form> {
             Kinds::In(&["Exec", "Nope"]),
         ],
     )
+}
+
+/// The SARIF of `labels.c` with `labels.json` under `each source -> sink`.
+fn labels_each_source() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| {
+        serde_json::from_str(&labels_sarif(
+            LabelsModel::Kinds,
+            Some("each source -> sink"),
+        ))
+        .unwrap()
+    })
+}
+
+/// The one path result of [`labels_each_source`] whose source function is `source`.
+fn labels_result_from(source: &str) -> &'static Value {
+    let doc = labels_each_source();
+    let found: Vec<&Value> = doc["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"] == "C0001.tainted-path" && r["kind"] == "fail")
+        .filter(|r| strings(r, "sourceFunctions") == [source])
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one path result from {source}: {doc}"
+    );
+    found[0]
+}
+
+/// A path result carries the labels of its sources in `taintLabels` and those of its sinks in
+/// `sinkLabels`, both of a source with two kinds on one vertex. Which sources and sinks each
+/// result connects is [`every_form_follows_from_the_table`]'s.
+#[test]
+fn a_path_result_carries_its_labels() {
+    for (source, labels) in [
+        ("src_net", &["Net"][..]),
+        ("src_net_file", &["File", "Net"]),
+    ] {
+        let result = labels_result_from(source);
+        assert_eq!(strings(result, "taintLabels"), labels, "{result}");
+        assert_eq!(strings(result, "sinkLabels"), ["Exec"], "{result}");
+        assert_eq!(strings(result, "sinkFunctions"), ["sink_exec"], "{result}");
+    }
+}
+
+/// A query whose source side selects no matched source: the run warns, naming the side and the
+/// query, records the query with no result, and reports no flow found, with the exit status of
+/// a run whose query selects every endpoint.
+#[test]
+fn a_side_that_selects_nothing_is_named() {
+    let form = r#"source(kind = "Nope") -> sink"#;
+    let doc: Value = serde_json::from_str(&labels_sarif(LabelsModel::Kinds, Some(form))).unwrap();
+    let text = format!("query({form});");
+    let run = &doc["runs"][0];
+    let warnings: Vec<&Value> = selects_nothing_warnings(&doc).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0];
+    assert_eq!(warning["level"], "warning", "{warning}");
+    assert_eq!(warning["properties"]["side"], "source", "{warning}");
+    assert_eq!(warning["properties"]["query"], text, "{warning}");
+
+    assert_eq!(run["properties"]["query"]["text"], text, "{run}");
+    assert_eq!(run["properties"]["query"]["results"], 0, "{run}");
+    let path_rule: Vec<&Value> = run["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"] == "C0001.tainted-path")
+        .collect();
+    assert_eq!(path_rule.len(), 1, "{path_rule:?}");
+    assert_eq!(path_rule[0]["kind"], "open", "{}", path_rule[0]);
+
+    let invocation = &run["invocations"][0];
+    let selecting = &labels_each_source()["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true, "{invocation}");
+    for key in ["executionSuccessful", "exitCode"] {
+        assert_eq!(invocation[key], selecting[key], "{key}");
+    }
 }
 
 // The Flowy fixtures, on the engine.
