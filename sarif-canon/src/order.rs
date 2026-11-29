@@ -1401,55 +1401,6 @@ pub fn cmp_keyed<A, F: Fn(&A, &A) -> Ordering>(
     cmp_atoms(&x.values, &y.values, cmp, Ghost(oa))
 }
 
-/// `lex` over physical locations.
-fn cmp_physicals<A, F: Fn(&A, &A) -> Ordering>(
-    x: &[Physical<A>],
-    y: &[Physical<A>],
-    cmp: &F,
-    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
-) -> (o: Ordering)
-    requires
-        computes(*cmp, oa),
-    ensures
-        o == lex(ord_physical(oa), x@, y@),
-{
-    let mut i: usize = 0;
-    proof {
-        lemma_lex_skip(ord_physical(oa), x@, y@, 0);
-    }
-    while i < x.len() && i < y.len()
-        invariant
-            i <= x.len(),
-            i <= y.len(),
-            computes(*cmp, oa),
-            lex(ord_physical(oa), x@, y@) == lex(
-                ord_physical(oa),
-                x@.skip(i as int),
-                y@.skip(i as int),
-            ),
-        decreases x.len() - i,
-    {
-        proof {
-            lemma_lex_skip(ord_physical(oa), x@, y@, i as int);
-        }
-        let c = cmp_physical(&x[i], &y[i], cmp, Ghost(oa));
-        if !is_equal(c) {
-            return c;
-        }
-        i += 1;
-    }
-    proof {
-        lemma_lex_skip(ord_physical(oa), x@, y@, i as int);
-    }
-    if i < x.len() {
-        Ordering::Greater
-    } else if i < y.len() {
-        Ordering::Less
-    } else {
-        Ordering::Equal
-    }
-}
-
 pub fn cmp_end<A, F: Fn(&A, &A) -> Ordering>(
     x: &End<A>,
     y: &End<A>,
@@ -1473,7 +1424,12 @@ pub fn cmp_end<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
-    let c = cmp_physicals(&x.physical, &y.physical, cmp, Ghost(oa));
+    let goa = Ghost(oa);
+    let cp = |p: &Physical<A>, q: &Physical<A>| -> (o: Ordering)
+        ensures
+            o == ord_physical(goa@)(*p, *q),
+        { cmp_physical(p, q, cmp, goa) };
+    let c = cmp_atoms(&x.physical, &y.physical, &cp, Ghost(ord_physical(oa)));
     if !is_equal(c) {
         return c;
     }
