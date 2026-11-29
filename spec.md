@@ -79,8 +79,12 @@ and must stay consistent with both. It does not sequence the work.
 - R7. **End identity.** Two ends are equal when their vertex (with a `call-arg` instruction id
   replaced, as today), owner name, set of physical locations and, for a source, saturating
   flag are equal.
-- R8. **The rest is compared as today.** Non-path results are compared whole as a multiset;
-  notifications, invocation statuses and run queries as in every mode.
+- R8. **The rest is compared as today, with two exceptions.** Non-path results are compared
+  whole as a multiset; notifications, invocation statuses and run queries as in every mode.
+  In pairs mode only:
+  - `taintLabels` on `C0003` and `C0004` results is not compared. Their vertex, owner and
+    locations are, so a source or sink that appears or disappears is reported.
+  - The `CTADL0103.path-without-code-flow` notification is not compared.
 - R9. **Files with different queries are `DIFFERENT`**, as today. Pairs mode then compares the
   path results by (source, sink).
 - R10. **A needed end that is missing is an error.** In pairs mode, a file with a path result
@@ -119,7 +123,7 @@ and must stay consistent with both. It does not sequence the work.
   a file is accepted (`docs/debugging.md:329`) states the exception of the default mode. None
   cites a requirement number.
 - R17. **Tests cover the default on real output.** On `ctadl query` output: a changed
-  interior step, a changed label, a duplicated path result and a path that takes another
+  interior step, a changed label on a path, source or sink result, a duplicated path result and a path that takes another
   route between the same ends report nothing; a path result removed with its connection, and
   one with a changed end, are reported as exactly that. Under `--strict` each of the first
   four is reported. Under `any -> any`, two files whose one path connects different pairs
@@ -176,6 +180,11 @@ A connection is `(Option<End>, Option<End>)`, a side `None` where the form drops
 connection. Connections are sorted by a total order on ends, made repeat-free, and compared
 with `multiset_diff`, as label pairs are. Samples are ordered by their printed form.
 
+Before the rest is made canonical, pairs mode clears `labels` on results of the source and
+sink rules, and drops the `CTADL0103` rows from the notifications `read_runs` returns, by
+descriptor id. Two `C0003` results that differed only in labels then count as two equal
+results, in both files alike.
+
 Cost: one pass over the path results and a sort of the distinct connections. No path
 result's code flow is made canonical in pairs mode, so it is cheaper than strict.
 
@@ -195,9 +204,4 @@ correct outputs of one query compare identical by default under every form.
 
 ## Concerns
 
-- C1. **What else the default compares.** The intent says the default ignores labels. The
-  spec keeps `C0003`/`C0004` results compared whole (R8), so a renamed kind still makes two
-  files `DIFFERENT` through their `taintLabels`, and a path that loses its code flow does so
-  through the `CTADL0103` notification's count. Options: (a) keep R8; the default still says
-  when the matched sources and sinks changed. (b) Also drop `taintLabels` from `C0003` and
-  `C0004` results, and the `CTADL0103` notification, in pairs mode. The spec assumes (a).
+None open. Each was decided and folded into the requirements.

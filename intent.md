@@ -9,7 +9,8 @@ where the sources and sinks are those of the model: the set of (source, sink) pa
 `each -> each`, the set of sources under `each -> any`, the set of sinks under `any -> each`,
 and only whether there is a path under `any -> any`. A file that records no query is compared
 as `source -> sink`. It ignores labels, interior steps, and how many paths give one of these.
-This combines `--endpoints-only` and `--label-pairs-only`, without the labels.
+It also ignores the kinds on the results that list each source and sink, and the
+notification that counts paths with no code flow. This combines `--endpoints-only` and `--label-pairs-only`, without the labels.
 
 A path result in the SARIF does not say which source and sink it connects, and its code
 flow's first and last step are not always them. So `ctadl query` writes each path result's
