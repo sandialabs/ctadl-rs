@@ -1,22 +1,10 @@
 # diff-query compares connections by default: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec. R* and D* numbers are the
-spec's, and the spec wins where the two disagree, except for the corrections listed below.
+spec's, and the spec wins where the two disagree.
 Each phase builds, passes the gate named in it, and is one commit.
 
 Code, help text and documents never cite an R*, D*, P* or phase number.
-
-## Corrections to the spec
-
-- P1. **The form cannot be read as "begins with `each `".** D3 says a side is `each` when it
-  begins with `each `. The recorded text is `query(<source> -> <sink>);`
-  (`ctadl-ascent/src/models/portcullis/ast.rs:98-104`), so it begins with `query(`, and a kind
-  constraint is a quoted string that may itself hold ` -> ` or `each `. This plan assumes: drop
-  a leading `query(`; the source side is `each` when what follows begins with `each `; the sink
-  side is what follows the first ` -> ` outside double quotes (a backslash escapes the next
-  character), and is `each` when it begins with `each `. A text with no such ` -> ` is read as
-  `each -> each`, the form that compares most. Hand-written texts without `query(`, as the unit
-  tests use (`ctadl-query-diff/src/tests.rs:297`), read the same way.
 
 ## Judgment calls, assumed until the interview settles them
 
@@ -298,7 +286,7 @@ not change. The report records its mode and, in pairs mode, the connections. The
 `endpoints_only` is replaced by `mode`, and a `Full` text report gains `flag: --strict`.
 
 **Files.**
-- `ctadl-query-diff/src/parse.rs:186` — the form of each run's query, read as P1 says, returned
+- `ctadl-query-diff/src/parse.rs:186` — the form of each run's query, read by D3's quote-aware scan, returned
   in `Parsed` (`parse.rs:94`) beside the query rows; a run with no query is `any -> any`.
   `Parsed` also keeps each notification's descriptor id beside its row (`parse.rs:124`), so the
   driver can drop rows by id.
