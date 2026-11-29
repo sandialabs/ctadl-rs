@@ -116,21 +116,9 @@ fn line_array(array: &Value, key: &str, config: &Path) -> Result<Vec<i64>> {
         .collect()
 }
 
-/// Collect every `byteOffset` value anywhere in a SARIF document's results. Meant for
-/// the machine profile, whose results are the tainted *instructions* (there are no code
-/// flows to scope to).
-///
-/// Endpoint results (`C0003.taint-source` / `C0004.taint-sink`) are excluded. They are
-/// emitted in every profile, and their locations are the *declared* source and sink lines
-/// rather than lines a flow reached -- counting them would make a sink's own line satisfy
-/// `expected_lines`, and would let it trip `unexpected_lines` for a case whose point is
-/// that a modeled endpoint stays clean.
-pub fn collect_byte_offsets(sarif: &Path) -> Result<BTreeSet<i64>> {
-    collect_non_endpoint_ints(sarif, "byteOffset")
-}
-
-/// Every integer `key` in a SARIF document's results other than the endpoint results, for
-/// the reason [`collect_byte_offsets`] gives.
+/// Every integer `key` in a SARIF document's results other than the endpoint results
+/// (`C0003.taint-source` / `C0004.taint-sink`). Their locations are the *declared* source and
+/// sink lines rather than lines a flow reached.
 fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     let value = read_json(sarif)?;
     let mut out = BTreeSet::new();
@@ -156,7 +144,7 @@ fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
-/// Whether some human-profile code flow connects a source to a sink: a single thread
+/// Whether some code flow connects a source to a sink: a single thread
 /// flow that carries both a `source ...` step and a `sink ...` step (the step messages
 /// the formatter emits for the two endpoints). This is the code-flow *integrity* check,
 /// distinct from `expected_lines` coverage: a flow collapsed to its lone source step has
@@ -217,6 +205,13 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// What is wrong with the SARIF document at `sarif`, by [`first_bad_step`] and then
+/// [`first_bad_labels`], or `None` when nothing is.
+pub fn check_result_properties(sarif: &Path) -> Result<Option<String>> {
+    let doc = read_json(sarif)?;
+    Ok(first_bad_step(&doc).or_else(|| first_bad_labels(&doc)))
+}
+
 /// Known-answer check of every code-flow step of a SARIF document: what is wrong with the
 /// first step that does not say what it should, naming its result and its place in the flow,
 /// or `None` when every step does.
@@ -226,11 +221,6 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
 /// word as [`codeflow_connects_source_and_sink`] tells them, has neither `callee` nor
 /// `summarized`; every other step has exactly one: `callee`, a string, or `summarized`,
 /// `true`.
-pub fn check_step_properties(sarif: &Path) -> Result<Option<String>> {
-    Ok(first_bad_step(&read_json(sarif)?))
-}
-
-/// [`check_step_properties`] on a parsed document.
 fn first_bad_step(doc: &Value) -> Option<String> {
     let all = |v: &Value, key: &str| -> Vec<Value> {
         v.get(key)
@@ -258,6 +248,218 @@ fn first_bad_step(doc: &Value) -> Option<String> {
                 }
             }
         }
+    }
+    None
+}
+
+/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) and every
+/// `C0003`/`C0004` source or sink result of a SARIF document: what is wrong with the first result
+/// whose labels are not as they should be, naming it, or `None` when every one's are. A path
+/// result has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source
+/// or sink result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
+/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
+/// array of strings, sorted and distinct. The ends of path results, the `saturating` of source
+/// results and the recorded query's form are as [`ends_problem`] says.
+fn first_bad_labels(doc: &Value) -> Option<String> {
+    let all = |v: &Value, key: &str| -> Vec<Value> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for (r, run) in all(doc, "runs").iter().enumerate() {
+        for (n, result) in all(run, "results").iter().enumerate() {
+            let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
+            // that no path was found, and carries no labels.
+            let is_path =
+                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
+            let keys: &[&str] = if is_path {
+                &["taintLabels", "sinkLabels"]
+            } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
+                &["taintLabels"]
+            } else {
+                continue;
+            };
+            for key in keys {
+                if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
+                {
+                    return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
+                }
+            }
+            if is_path
+                && let Some(vertices) = result.pointer("/properties/taintVertices")
+                && let Some(problem) = labels_problem(Some(vertices))
+            {
+                return Some(format!(
+                    "run {r}, result {n} ({rule}): taintVertices {problem}"
+                ));
+            }
+        }
+        if let Some(problem) = ends_problem(run) {
+            return Some(format!("run {r}{problem}"));
+        }
+    }
+    None
+}
+
+/// An end as compared: its vertex, its owner, its physical locations as sorted JSON text, and
+/// a source's saturating flag (`None` for a sink).
+type End = (String, String, Vec<String>, Option<bool>);
+
+/// What is wrong with the ends of `run`'s path results, its source and sink results, or its
+/// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
+/// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source` and
+/// `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end at a call
+/// has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a
+/// boolean, and `sink` has not. Its `source` equals some source result, and its `sink` some sink
+/// result, in `taintVertex`, in its set of physical locations, in `saturating`, and in owner:
+/// `function ` or `global ` followed by the name the result's logical location resolves to. A
+/// recorded query has `eachSource` and `eachSink`, booleans.
+fn ends_problem(run: &Value) -> Option<String> {
+    let results = run
+        .get("results")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let logical = run
+        .get("logicalLocations")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let sorted_text = |physical: Vec<&Value>| -> Vec<String> {
+        let mut text: Vec<String> = physical.iter().map(|p| p.to_string()).collect();
+        text.sort();
+        text
+    };
+    // Each source result's end (`true`) and each sink result's (`false`).
+    let mut endpoint_ends: Vec<(bool, End)> = Vec::new();
+    for (n, result) in results.iter().enumerate() {
+        let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+        let is_source = rule.starts_with("C0003");
+        if !is_source && !rule.starts_with("C0004") {
+            continue;
+        }
+        let at = |problem: String| Some(format!(", result {n} ({rule}): {problem}"));
+        let saturating = match (is_source, result.pointer("/properties/saturating")) {
+            (true, Some(Value::Bool(s))) => Some(*s),
+            (false, None) => None,
+            (true, s) => return at(format!("saturating {s:?} is not a boolean")),
+            (false, Some(s)) => return at(format!("a sink result has saturating {s}")),
+        };
+        let Some(vertex) = result
+            .pointer("/properties/taintVertex")
+            .and_then(Value::as_str)
+        else {
+            return at("no string taintVertex".to_string());
+        };
+        let Some(named) = result
+            .pointer("/locations/0/logicalLocations/0/index")
+            .and_then(Value::as_u64)
+            .and_then(|i| logical.get(i as usize))
+        else {
+            return at("its logical location resolves to nothing".to_string());
+        };
+        let Some(name) = named.get("fullyQualifiedName").and_then(Value::as_str) else {
+            return at(format!("logical location {named} has no name"));
+        };
+        let word = if named.get("kind").and_then(Value::as_str) == Some("variable") {
+            "global"
+        } else {
+            "function"
+        };
+        let physical = result
+            .get("locations")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(|l| l.get("physicalLocation"))
+            .collect();
+        endpoint_ends.push((
+            is_source,
+            (
+                vertex.to_string(),
+                format!("{word} {name}"),
+                sorted_text(physical),
+                saturating,
+            ),
+        ));
+    }
+    for (n, result) in results.iter().enumerate() {
+        let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+        if !(rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"))) {
+            continue;
+        }
+        for (key, is_source) in [("source", true), ("sink", false)] {
+            let at = |problem: String| Some(format!(", result {n} ({rule}): {key} {problem}"));
+            let Some(end) = result
+                .pointer(&format!("/properties/{key}"))
+                .and_then(Value::as_object)
+            else {
+                return at("is absent or not an object".to_string());
+            };
+            if let Some(extra) = end.keys().find(|k| {
+                !matches!(
+                    k.as_str(),
+                    "taintVertex" | "owner" | "caller" | "physicalLocations" | "saturating"
+                )
+            }) {
+                return at(format!("has {extra}"));
+            }
+            let (Some(vertex), Some(owner)) = (
+                end.get("taintVertex").and_then(Value::as_str),
+                end.get("owner").and_then(Value::as_str),
+            ) else {
+                return at("lacks a string taintVertex or owner".to_string());
+            };
+            match end.get("caller") {
+                Some(Value::String(_)) => {}
+                None if !vertex.starts_with("call-arg(") => {}
+                c => return at(format!("at {vertex} has caller {c:?}")),
+            }
+            let saturating = match (is_source, end.get("saturating")) {
+                (true, Some(Value::Bool(s))) => Some(*s),
+                (false, None) => None,
+                (_, s) => return at(format!("has saturating {s:?}")),
+            };
+            let physical = match end.get("physicalLocations") {
+                None => Vec::new(),
+                Some(Value::Array(p)) if !p.is_empty() => p.iter().collect(),
+                Some(p) => return at(format!("physicalLocations {p} is not a non-empty array")),
+            };
+            let end: End = (
+                vertex.to_string(),
+                owner.to_string(),
+                sorted_text(physical),
+                saturating,
+            );
+            if !endpoint_ends.contains(&(is_source, end.clone())) {
+                return at(format!("{end:?} matches no {key} result"));
+            }
+        }
+    }
+    if let Some(query) = run.pointer("/properties/query") {
+        for key in ["eachSource", "eachSink"] {
+            if !query.get(key).is_some_and(Value::is_boolean) {
+                return Some(format!(": the recorded query's {key} is not a boolean"));
+            }
+        }
+    }
+    None
+}
+
+/// What is wrong with a property whose value is `labels`, which should be an array of strings,
+/// sorted and distinct, possibly empty; or `None`.
+fn labels_problem(labels: Option<&Value>) -> Option<String> {
+    let Some(labels) = labels else {
+        return Some("is absent".to_string());
+    };
+    let Some(items) = labels.as_array() else {
+        return Some(format!("{labels} is not an array"));
+    };
+    let Some(strings) = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
+        return Some(format!("{labels} holds a non-string"));
+    };
+    if !strings.windows(2).all(|w| w[0] < w[1]) {
+        return Some(format!("{labels} is not sorted and distinct"));
     }
     None
 }
@@ -413,13 +615,13 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
 }
 
 /// Collect every `absoluteAddress` value in a SARIF document's results but the endpoint
-/// results (the pcode tests' tainted-instruction addresses).
+/// results (the addresses the pcode tests map to lines).
 pub fn collect_absolute_addresses(sarif: &Path) -> Result<BTreeSet<i64>> {
     collect_non_endpoint_ints(sarif, "absoluteAddress")
 }
 
 /// Collect every `relativeAddress` value in a SARIF document's results but the endpoint
-/// results: the tainted-instruction addresses with the disassembler's image base already
+/// results: the addresses with the disassembler's image base already
 /// subtracted, i.e. the section-relative offsets `addr2line` expects. This is robust to
 /// whatever base Ghidra chose for the artifact.
 pub fn collect_relative_addresses(sarif: &Path) -> Result<BTreeSet<i64>> {
@@ -488,15 +690,31 @@ fn read_config(path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_bad_step;
+    use super::{first_bad_labels, first_bad_step};
     use serde_json::{Value, json};
 
-    /// One flow: a call step, a summarized step and a sink step, each as `ctadl query` writes
-    /// it.
+    /// One path result, with its labels, its ends and one flow: a call step, a summarized step
+    /// and a sink step; its source and sink results; and the query recorded: each as
+    /// `ctadl query` writes it.
     fn flow() -> Value {
         let step = |message: &str, props: Value| json!({ "location": { "message": { "text": message } }, "properties": props });
+        let sink_at = json!({ "artifactLocation": { "uri": "a.c" }, "region": { "startLine": 7 } });
         json!({ "runs": [{ "results": [{
             "ruleId": "C0001.tainted-path",
+            "kind": "fail",
+            "properties": {
+                "taintLabels": ["File", "Net"],
+                "sinkLabels": ["Exec"],
+                "taintVertices": ["call-arg(7, 0)", "call-arg(7, 1)"],
+                "source": {
+                    "taintVertex": "call-arg(3, 1)", "owner": "function get_a", "caller": "main",
+                    "saturating": false,
+                },
+                "sink": {
+                    "taintVertex": "call-arg(7, 0)", "owner": "function sink_a", "caller": "main",
+                    "physicalLocations": [sink_at],
+                },
+            },
             "codeFlows": [{ "threadFlows": [{ "locations": [
                 step("call call-arg(3, 1) in get_a",
                      json!({ "taintVertex": "call-arg(3, 1)", "callee": "get_a" })),
@@ -505,7 +723,27 @@ mod tests {
                 step("sink call-arg(7, 0) in sink_a",
                      json!({ "taintVertex": "call-arg(7, 0)" })),
             ]}]}],
-        }]}]})
+        }, {
+            "ruleId": "C0003.taint-source",
+            "kind": "informational",
+            "locations": [{ "logicalLocations": [{ "index": 0 }] }],
+            "properties": {
+                "taintLabels": ["File"], "taintVertex": "call-arg(3, 1)", "saturating": false,
+            },
+        }, {
+            "ruleId": "C0004.taint-sink",
+            "kind": "informational",
+            "locations": [{ "physicalLocation": sink_at, "logicalLocations": [{ "index": 1 }] }],
+            "properties": { "taintLabels": ["Exec"], "taintVertex": "call-arg(7, 0)" },
+        }],
+        "logicalLocations": [
+            { "kind": "member", "name": "get_a", "fullyQualifiedName": "get_a" },
+            { "kind": "member", "name": "sink_a", "fullyQualifiedName": "sink_a" },
+        ],
+        "properties": { "query": {
+            "text": "query(source -> sink);", "eachSource": false, "eachSink": false, "results": 1,
+        }},
+        }]})
     }
 
     fn props(doc: &mut Value, step: usize) -> &mut serde_json::Map<String, Value> {
@@ -518,12 +756,12 @@ mod tests {
     }
 
     #[test]
-    fn check_step_properties_accepts_what_query_writes() {
+    fn first_bad_step_accepts_what_query_writes() {
         assert_eq!(first_bad_step(&flow()), None);
     }
 
     #[test]
-    fn check_step_properties_rejects_a_bad_step() {
+    fn first_bad_step_rejects_a_bad_step() {
         let edits: [(&str, fn(&mut Value)); 4] = [
             ("a call step given summarized too", |d| {
                 props(d, 0).insert("summarized".into(), Value::Bool(true));
@@ -545,5 +783,157 @@ mod tests {
             let problem = first_bad_step(&doc);
             assert!(problem.is_some(), "{what}: not reported");
         }
+    }
+    fn result_props(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+        doc.pointer_mut("/runs/0/results/0/properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+    }
+
+    fn source_props(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+        doc.pointer_mut("/runs/0/results/1/properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+    }
+
+    fn sink_props(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+        doc.pointer_mut("/runs/0/results/2/properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+    }
+
+    fn end<'a>(doc: &'a mut Value, key: &str) -> &'a mut serde_json::Map<String, Value> {
+        result_props(doc)[key].as_object_mut().unwrap()
+    }
+
+    #[test]
+    fn first_bad_labels_accepts_what_query_writes() {
+        assert_eq!(first_bad_labels(&flow()), None);
+        let edits: [(&str, fn(&mut Value)); 3] = [
+            ("sinkLabels empty", |d| {
+                result_props(d).insert("sinkLabels".into(), json!([]));
+            }),
+            ("taintLabels empty", |d| {
+                result_props(d).insert("taintLabels".into(), json!([]));
+            }),
+            ("a source result's taintLabels empty", |d| {
+                source_props(d).insert("taintLabels".into(), json!([]));
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = flow();
+            edit(&mut doc);
+            assert_ne!(doc, flow(), "{what}: the edit changed nothing");
+            assert_eq!(first_bad_labels(&doc), None, "{what}: reported");
+        }
+    }
+
+    #[test]
+    fn first_bad_labels_rejects_bad_labels() {
+        let edits: [(&str, fn(&mut Value)); 8] = [
+            ("sinkLabels removed", |d| {
+                result_props(d).remove("sinkLabels");
+            }),
+            ("taintLabels removed", |d| {
+                result_props(d).remove("taintLabels");
+            }),
+            ("taintLabels unsorted", |d| {
+                result_props(d).insert("taintLabels".into(), json!(["Net", "File"]));
+            }),
+            ("sinkLabels repeating a label", |d| {
+                result_props(d).insert("sinkLabels".into(), json!(["Exec", "Exec"]));
+            }),
+            ("sinkLabels holding a non-string", |d| {
+                result_props(d).insert("sinkLabels".into(), json!([1]));
+            }),
+            ("taintVertices an object", |d| {
+                result_props(d).insert(
+                    "taintVertices".into(),
+                    json!({ "File": ["call-arg(7, 0)"], "Net": ["call-arg(7, 0)"] }),
+                );
+            }),
+            ("taintVertices unsorted", |d| {
+                result_props(d).insert(
+                    "taintVertices".into(),
+                    json!(["call-arg(7, 1)", "call-arg(7, 0)"]),
+                );
+            }),
+            ("a source result with no taintLabels", |d| {
+                source_props(d).remove("taintLabels");
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = flow();
+            edit(&mut doc);
+            assert_ne!(doc, flow(), "{what}: the edit changed nothing");
+            assert!(first_bad_labels(&doc).is_some(), "{what}: not reported");
+        }
+    }
+
+    #[test]
+    fn first_bad_labels_rejects_bad_ends() {
+        let edits: [(&str, fn(&mut Value)); 12] = [
+            ("a path result with no source", |d| {
+                result_props(d).remove("source");
+            }),
+            ("a path result with no sink", |d| {
+                result_props(d).remove("sink");
+            }),
+            ("a source with another owner", |d| {
+                end(d, "source").insert("owner".into(), json!("function get_b"));
+            }),
+            ("a sink with another vertex", |d| {
+                end(d, "sink").insert("taintVertex".into(), json!("call-arg(7, 1)"));
+            }),
+            ("a sink with no physical locations", |d| {
+                end(d, "sink").remove("physicalLocations");
+            }),
+            ("a sink with empty physical locations", |d| {
+                end(d, "sink").insert("physicalLocations".into(), json!([]));
+            }),
+            ("a source that saturates, unlike its result", |d| {
+                end(d, "source").insert("saturating".into(), json!(true));
+            }),
+            ("a sink with saturating", |d| {
+                end(d, "sink").insert("saturating".into(), json!(false));
+            }),
+            ("a source result with no saturating", |d| {
+                source_props(d).remove("saturating");
+            }),
+            ("a sink result with saturating", |d| {
+                sink_props(d).insert("saturating".into(), json!(false));
+            }),
+            ("a recorded query with no eachSource", |d| {
+                d["runs"][0]["properties"]["query"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("eachSource");
+            }),
+            ("a recorded query whose eachSink is not a boolean", |d| {
+                d["runs"][0]["properties"]["query"]["eachSink"] = json!("each");
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = flow();
+            edit(&mut doc);
+            assert_ne!(doc, flow(), "{what}: the edit changed nothing");
+            assert!(first_bad_labels(&doc).is_some(), "{what}: not reported");
+        }
+    }
+
+    #[test]
+    fn first_bad_labels_ignores_other_results() {
+        let mut doc = flow();
+        doc["runs"][0]["results"][0]["ruleId"] = json!("C0002.tainted-instruction");
+        result_props(&mut doc).remove("sinkLabels");
+        assert_eq!(first_bad_labels(&doc), None);
+        // The rule's result when it found no path.
+        let none_found = json!({ "runs": [{ "results": [
+            { "ruleId": "C0001.tainted-path", "kind": "open", "level": "none" },
+        ]}]});
+        assert_eq!(first_bad_labels(&none_found), None);
     }
 }

@@ -48,6 +48,7 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 | **Global** | A variable a program declares outside any function, written `$name` ([ir.md](ir.md#globals)). One variable for the whole project, shared by every function and every program that declares the name. |
 | **Access path** | A variable followed by a path of fields, offsets, `deref` and `#value` (`x.f.g`, `p.[8].deref`); the unit of taint. Defined, with the IR's semantics, in [ir.md](ir.md). |
 | **Port** | The part of a matched program element that a model attaches to: an argument, the return, or an access path through one. |
+| **Query** | What a run of `ctadl query` reports: one path, or one per source, per sink or per connected pair, between the sources and the sinks it selects: all of them, or those of some kinds. A model file states it; with none, a run reports one path. Defined in [query.md](query.md). |
 | **Model generator** | A declarative rule that finds program elements and attaches sources, sinks, propagations or bridges. See [portcullis.md](portcullis.md), a guide to the current model language, not part of this spec. |
 
 ## 3. Requirements
@@ -76,19 +77,33 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 
 **Query**
 
-- F9. Find flows from sources to sinks given by model generators, and report them as SARIF:
-  source-to-sink paths or all tainted instructions, each step located in the artifact.
+- F9. Find flows from sources to sinks given by model generators, and report as SARIF the
+  paths a query asks for: one path, one per source, one per sink, or one per connected pair,
+  each over all the sources and sinks or those selected by kind, each step located in the
+  artifact. A source or sink needs no kind.
 - F10. Check model files against imported programs before indexing, reporting generators and
   ports that match nothing.
 - F11. Make a vacuous run visible: a query that could not be answered, or whose endpoints
-  matched nothing, says so in the SARIF and exits non-zero.
+  matched nothing, says so in the SARIF and exits non-zero, and a query a side of which selects
+  none of the matched endpoints says so in the SARIF.
 
 **Inspection**
 
 - F12. Inspect the store, print imported IR, report call-graph statistics, and dump the index
   and taint graphs (Graphviz). Compare two index runs table by table, by content
-  (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications
-  and invocation status (`ctadl diff-query`).
+  (`ctadl diff-index`), and two SARIF files by content: their results, execution notifications,
+  invocation status and the query each run answered (`ctadl diff-query`), for two runs of
+  `ctadl query` on one index: instruction ids, which an index numbers for itself, are compared,
+  and nothing is promised of files from two indexes. By default the `C0001` path results are
+  compared as the set of connections they give: each path result's `source` and `sink`, cut down
+  by the form of the recorded query to the pair under `each -> each`, the source under
+  `each -> any`, the sink under `any -> each`, and nothing under `any -> any`, so that only
+  whether a file has a path is compared. Labels, interior steps and how many paths give one
+  connection are ignored, as are the kinds on source and sink results and the count of paths
+  with no code flow: the equivalence of outputs of [query.md](query.md), under which two correct
+  outputs of one query on one index compare identical. The default refuses a file with a path
+  result that lacks `source` or `sink`, or whose recorded query lacks its form, as an older
+  `ctadl query` wrote; `--strict` accepts it, and compares every result whole.
 - F13. Run import, index and query in one command (`ctadl go`).
 
 ### 3.2 Non-functional
@@ -124,7 +139,7 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
                                          Datalog fixpoint)            formatter)
                             ▲                   ▲                         ▲
                             │                   │                         │
-                         models: propagation, bridge, dispatch      models: sources, sinks
+                         models: propagation, bridge, dispatch      models: sources, sinks, query
 ```
 
 Each stage reads only what the previous one saved, so stages can be rerun and debugged
@@ -140,9 +155,9 @@ separately.
    propagation models into Datalog facts; the index engine runs them to fixpoint, producing
    the call graph and summaries, saved as parquet.
 3. **Query.** Source and sink models are matched by name and signature against the programs,
-   then resolved against the index to call sites and access paths. The query engine computes
-   taint, and the formatter maps it to source locations and writes SARIF. Query results are
-   not persisted.
+   then resolved against the index to call sites and access paths. The query engine answers
+   the run's query with a search over the index, and the formatter maps the paths it found to
+   source locations and writes SARIF. Query results are not persisted.
 
 ### 4.2 Analysis
 
@@ -193,7 +208,8 @@ A model generator selects program elements (functions or individual call sites),
 limited to some imports and filtered by name, signature and structure, and attaches one or
 more of these to a port of each match:
 
-- a **source** or **sink**, labelled with a kind the user chooses;
+- a **source** or **sink**, optionally annotated with kinds the user chooses. Heads on one
+  port give one source or sink carrying all their kinds, possibly none;
 - a **propagation**: how data flows through a function, standing in for code that is absent
   or too costly to analyze;
 - a **bridge**: a call edge the code does not show (a callback, a framework hook, a call into
@@ -202,7 +218,13 @@ more of these to a port of each match:
 - a **dispatch**: the targets a virtual call resolves to, replacing call resolution there.
 
 Propagation, bridge and dispatch models are consumed at index time; sources and sinks at query
-time. Per-language defaults ship in `ctadl-ascent/src/models/defaults`.
+time. A model file may also state the run's query, at most one among the files a run loads: one
+path in all, or one per source, per sink or per connected pair, from the sources one side
+selects to the sinks the other selects, all of them or by kind. With no query a run reports one
+path from some source to some sink ([portcullis.md](portcullis.md#queries)). A kind changes
+what is reported only through a query that selects by it, and a side that selects by kind never
+selects a source or sink with no kind. The built-in defaults, per language
+in `ctadl-ascent/src/models/defaults`, declare no source, sink or query.
 
 ### 4.4 Source info
 
@@ -218,15 +240,24 @@ front of them is the one that was analyzed.
 
 ### 4.5 Output
 
-One SARIF run, one rule per kind of result: `C0001` source-to-sink paths (a code flow with a
-step at each call the path passes through; each step carries its tainted vertex as
-`taintVertex`, and each step but the source's and the sink's carries either `callee`, the
-function entered or returned from, or `summarized`, where the path crosses the call by a
-summary or a model), `C0002` tainted instructions, `C0003`/`C0004` source and sink
-vertices, `C0005` tainted vertices, `C0006` functions holding both source- and sink-tainted
-data (an "almost" path), `C0007` external functions that absorb taint. `CTADL0xxx`
-notifications report on the run itself. `--sarif-profile` (`human`, `agent`, `machine`,
-`debug`) selects what is emitted.
+One SARIF output, one run, and three rules: `C0001` source-to-sink paths, one result per path
+the query asks for, and `C0003`/`C0004`, one result per matched source and sink with its kinds
+as `taintLabels`. A path result has a code flow with a step at each call the path passes
+through; each step carries its tainted vertex as `taintVertex`, and each step but the source's
+and the sink's carries either `callee`, the function entered or returned from, or `summarized`,
+where the path crosses the call by a summary or a model. A call crossed by a summary shows
+nothing of the callee's body, whatever language the body is in. A path no step of which has a
+location is still reported, without a code flow. The result carries the kinds of the path's
+source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`, each a sorted
+array, empty when that end has none, and, with a code flow, its vertices at its location as the
+array `taintVertices`. No message names a kind. It names its source and sink as `source` and
+`sink`, each the end's vertex, owner, caller when it is at a call, and physical locations, and
+for the source whether it saturates, as that source's or sink's own result does; a source result
+carries `saturating` too. The run records the query it answered in its `query` property, with
+`eachSource` and `eachSink`, whether each side of it is `each`. `CTADL0xxx` notifications report
+on the run itself. A file written by an older `ctadl query` may hold the rules `C0002`, `C0005`,
+`C0006` and `C0007`, or come from one of the SARIF profiles that build had; this one writes
+neither. [query.md](query.md) states what the `C0001` results guarantee.
 
 ### 4.6 Storage
 
@@ -249,22 +280,43 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
   `ctadl diff-index` and `ctadl diff-query`, for inputs of any length: the merge that compares
   two sorted sequences as multisets reports exactly the values whose counts differ, with those
   counts, once each (`multiset-diff`); two instructions, on either side, get one name exactly
-  when they have one set of input facts (`index-canon`); and a SARIF run's canonical
+  when they have one set of input facts (`index-canon`); a SARIF run's canonical
   results are unchanged by reordering what SARIF leaves unordered or renumbering its logical
   locations, and are sorted by a total order, so the merge reports nothing exactly when two
-  files hold the same canonical results (`sarif-canon`).
+  files hold the same canonical results (`sarif-canon`), a path result's `source` and `sink`
+  among what the canonical form compares; and the sequence of pairs formed for a file is
+  sorted and without repeats, and the merge of two such sequences reports exactly the pairs in
+  one and not the other, each once, so nothing exactly when the two sets are equal
+  (`sarif-canon`). The default comparison forms each file's connections, as pairs of numbered
+  ends, with that code.
 - Metamorphic tests of `ctadl diff-index` on real indexes: shuffled rows, split row groups,
   renumbered function, instruction, span and import ids, and opposite interning orders report
   no difference; a deleted row or two swapped call targets are reported as exactly that.
-- Metamorphic tests of `ctadl diff-query` on real `ctadl query` output in every SARIF profile:
-  shuffled arrays (notifications included), renumbered logical locations, renumbered
-  instruction and function ids, and changed message text (notifications' included) report no
-  difference; a deleted or duplicated result, two swapped steps of a flow, a changed line, a
-  notification's changed level or property, and a changed `executionSuccessful` or `exitCode`
-  are reported as exactly that. In the step properties `ctadl query` writes, renumbered
-  instruction and function ids report no difference, also at a call site with several
-  callees, and a changed `taintVertex` or `callee` or a removed `summarized` is reported, at
-  an interior step only without `--endpoints-only`.
+- Metamorphic tests of `ctadl diff-query` on real `ctadl query` output: shuffled arrays
+  (notifications included), renumbered logical locations and changed message text
+  (notifications' included) report no difference; a deleted or duplicated result, two swapped
+  steps of a flow, a changed line, a notification's changed level or property, a changed
+  `executionSuccessful` or `exitCode`, and a run's query with a changed text, a name given or
+  the query removed are reported as exactly that, under `--strict`; a changed count of the
+  query's results is not. In the step properties `ctadl query` writes, a changed `taintVertex`,
+  another instruction id in one included, a changed `callee` or a removed `summarized` is
+  reported under `--strict`. A changed label or end of a path result is reported under
+  `--strict`. By default: a file against itself reports as many connections as an independent
+  reading of its `source` and `sink` gives; shuffled arrays, a duplicated path result, a path
+  result deleted whose connection another gives, swapped steps, a changed line, another route
+  between the same ends, and a changed label of a path, source or sink result report no
+  difference; a path result deleted with its connection, and a changed end, are reported as
+  exactly the connections they remove and add, also where the lost path comes from one of two
+  calls of a source whose ends differ only in their instruction id; a changed notification,
+  status or query and a deleted result of another rule are reported as `--strict` reports them
+  once the path results, the labels of source and sink results and the count of paths with no
+  code flow are left out; a path result without `sink` is refused, naming the file and
+  `--strict`; and the connections follow the form, so under `any -> any` changing every end
+  reports nothing. A file whose `taintVertices` is an object keyed by label, as an older
+  `ctadl query` wrote it, compares equal to one with the same vertices as an array.
+- Tests of the query's contract: for each of the four forms, bare and selecting by kind, the
+  reported paths are checked against an independent table of which sources reach which sinks,
+  under a model with kinds and under one with no `kind`.
 
 ## 6. Known limitations
 

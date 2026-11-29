@@ -3,7 +3,9 @@
 A model file is a list of rules. Each derives one or more *output* atoms — `source`, `sink`,
 `propagation`, `bridge`, `access_paths`, `dispatch`, and the mode heads such as `skip_analysis` —
 from a conjunction of atoms over the *input* relations the analyzer already has: `fun`,
-`name_of`, `callsig`, `param`, `local`, `callsite`, `subclass`, `uses_field`.
+`name_of`, `callsig`, `param`, `local`, `callsite`, `subclass`, `uses_field`. A file may also
+hold a `query` statement, which is not a rule: it says which paths `ctadl query` reports
+([`ast::Query`]), and a run answers one ([`PortcullisModelSet::query_spec`]).
 
 ```text
 // java.net.URL.openConnection: the receiver flows to the return value, which is a source
@@ -359,6 +361,12 @@ impl PortcullisFile {
         format!("{}:{}", name.to_string_lossy(), self.label(rule))
     }
 
+    /// `path:line:col` of `span` in this file.
+    pub fn location(&self, span: Span) -> String {
+        let (line, col) = span.line_col(&self.source);
+        format!("{}:{line}:{col}", self.path.display())
+    }
+
     /// `errors`, rendered against this file. A migrated file's errors name the generator their
     /// rule came from, rather than a line of text its author has never seen.
     pub fn error(&self, errors: PortcullisErrors) -> Error {
@@ -384,6 +392,41 @@ impl PortcullisFile {
             }
         });
         Error::PortcullisModel(format!("{rendered}{}", migrated_note(&self.path)))
+    }
+}
+
+/// The query a run answers, resolved from the model files: what the engine reads of a
+/// [`ast::Query`].
+#[derive(Clone, Debug)]
+pub struct QuerySpec {
+    pub name: Option<String>,
+    /// [`ast::Query::canonical_text`].
+    pub text: String,
+    pub source: ast::Side,
+    pub sink: ast::Side,
+}
+
+impl QuerySpec {
+    /// The query a run answers when no model file holds one: `source -> sink`, one path.
+    pub fn default_query() -> Self {
+        const DEFAULT: &str = "query(source -> sink);";
+        let program = parse::parse_program(DEFAULT).expect("the default query parses");
+        Self::from_query(&program.queries[0])
+    }
+
+    pub fn from_query(query: &ast::Query) -> Self {
+        Self {
+            name: query.name.clone(),
+            text: query.canonical_text(),
+            source: query.source.clone(),
+            sink: query.sink.clone(),
+        }
+    }
+}
+
+impl Default for QuerySpec {
+    fn default() -> Self {
+        Self::default_query()
     }
 }
 
@@ -480,6 +523,37 @@ impl PortcullisModelSet {
                 })
             })
             .map(|f| &f.path)
+    }
+
+    /// Every `query` statement of the set, with its file: files in order, then statements.
+    pub fn queries(&self) -> impl Iterator<Item = (&PortcullisFile, &ast::Query)> {
+        self.files
+            .iter()
+            .flat_map(|f| f.program.queries.iter().map(move |q| (f, q)))
+    }
+
+    /// The query the run answers: [`QuerySpec::default_query`] when no file holds one, the one
+    /// query when one does. A run answers one query, so a second is an error naming each, even
+    /// one that says the same as the first.
+    pub fn query_spec(&self) -> Result<QuerySpec, Error> {
+        let mut queries = self.queries();
+        let Some((file, first)) = queries.next() else {
+            return Ok(QuerySpec::default_query());
+        };
+        let first_at = file.location(first.span);
+        let mut rendered = String::new();
+        for (other_file, other) in queries {
+            rendered.push_str(&format!(
+                "> {}: a second 'query' statement; a run answers one query, and {first_at} \
+                 holds one already\n",
+                other_file.location(other.span)
+            ));
+        }
+        if rendered.is_empty() {
+            Ok(QuerySpec::from_query(first))
+        } else {
+            Err(Error::PortcullisModel(rendered))
+        }
     }
 
     /// The input relations some rule in the set reads, so an import builds only those.
@@ -658,6 +732,7 @@ impl<'a> PortcullisMatcher<'a> {
                     rules: Vec::with_capacity(rules.len()),
                     labels: (0..rules.len()).map(|ri| file.label(ri)).collect(),
                     skipped_rules: 0,
+                    queries: file.program.queries.len(),
                 };
                 let mut emitted = PortcullisErrors::default();
                 for (ri, state) in rules.into_iter().enumerate() {
@@ -776,21 +851,42 @@ impl PortcullisReport {
         out
     }
 
+    /// `query` statements across every file.
+    pub fn queries(&self) -> usize {
+        self.files.iter().map(|f| f.queries).sum()
+    }
+
     /// The one-line summary each phase logs. `None` when there is nothing to say.
+    ///
+    /// The index phase ignores `query` statements as it ignores a rule with only source/sink
+    /// heads, and counts them beside those.
     pub fn phase_warning(&self) -> Option<String> {
+        let phase = self.files.first().map(|f| f.phase)?;
         let skipped = self.skipped_rules();
-        if skipped == 0 {
+        let queries = match phase {
+            Phase::Index => self.queries(),
+            Phase::Query | Phase::All => 0,
+        };
+        if skipped == 0 && queries == 0 {
             return None;
         }
-        let phase = self.files.first().map(|f| f.phase)?;
         let (running, other) = match phase {
             Phase::Index => ("index", "source/sink"),
             Phase::Query => ("query", "propagation/bridge/access_paths/dispatch/mode"),
             Phase::All => return None,
         };
+        let mut ignored = Vec::new();
+        if skipped > 0 {
+            ignored.push(format!(
+                "{skipped} model rule(s) that declare only {other} heads"
+            ));
+        }
+        if queries > 0 {
+            ignored.push(format!("{queries} 'query' statement(s)"));
+        }
         Some(format!(
-            "ctadl {running} is ignoring {skipped} model rule(s) that declare only {other} \
-             heads; they take effect in the other phase"
+            "ctadl {running} is ignoring {}; they take effect in the other phase",
+            ignored.join(" and ")
         ))
     }
 
@@ -818,6 +914,8 @@ pub struct PortcullisFileReport {
     /// Rules whose heads all belong to the other phase. Counted by label, so a JSON generator
     /// migrated to several rules counts once.
     pub skipped_rules: usize,
+    /// The file's `query` statements, which only `ctadl query` reads.
+    pub queries: usize,
 }
 
 impl PortcullisFileReport {

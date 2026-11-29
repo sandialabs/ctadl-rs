@@ -1,4 +1,5 @@
-//! A canonical result printed as compact JSON, its atoms replaced by their strings.
+//! A canonical result, or a connection, printed as compact JSON, its atoms replaced by their
+//! strings.
 //!
 //! Keys follow SARIF's names. A field that is `None`, and a collection the canonical form
 //! reads as empty when absent, are left out; a property that is present but empty is kept,
@@ -6,7 +7,7 @@
 //! `summarized` go under its `properties`, which is left out when it has none of them.
 
 use sarif_canon::types::{
-    Address, CanonCodeFlow, CanonLocation, CanonResult, CanonStep, CanonThreadFlow, Keyed,
+    Address, CanonCodeFlow, CanonLocation, CanonResult, CanonStep, CanonThreadFlow, End, Keyed,
     Physical, Props, Region,
 };
 use serde_json::{Map, Value};
@@ -16,6 +17,24 @@ use crate::Atoms;
 /// `r` as one line of JSON.
 pub(crate) fn result(r: &CanonResult<u32>, atoms: &Atoms) -> String {
     Value::Object(Json { atoms }.result(r)).to_string()
+}
+
+/// A connection as one line of JSON: `source` and `sink`, each when given, as a path result's
+/// properties print them; `{}` when neither is.
+pub(crate) fn connection(
+    source: Option<&End<u32>>,
+    sink: Option<&End<u32>>,
+    atoms: &Atoms,
+) -> String {
+    let json = Json { atoms };
+    let mut m = Map::new();
+    if let Some(e) = source {
+        m.insert("source".into(), json.end(e));
+    }
+    if let Some(e) = sink {
+        m.insert("sink".into(), json.end(e));
+    }
+    Value::Object(m).to_string()
 }
 
 struct Json<'a> {
@@ -68,17 +87,13 @@ impl Json<'_> {
         Value::Object(m)
     }
 
-    /// `{"locations": [steps]}`, or, cut to its endpoints, `{"endpoints": [first, last]}`.
+    /// `{"locations": [steps]}`.
     fn thread_flow(&self, t: &CanonThreadFlow<u32>) -> Value {
         let mut m = Map::new();
         match t {
             CanonThreadFlow::Steps(steps) => {
                 let ss = steps.iter().map(|s| self.step(s)).collect();
                 m.insert("locations".into(), Value::Array(ss));
-            }
-            CanonThreadFlow::Endpoints(first, last) => {
-                let ends = vec![self.step(first), self.step(last)];
-                m.insert("endpoints".into(), Value::Array(ends));
             }
         }
         Value::Object(m)
@@ -159,10 +174,14 @@ impl Json<'_> {
             }
         };
         put("taintLabels", p.labels.as_deref().map(|xs| self.atoms(xs)));
+        put(
+            "sinkLabels",
+            p.sink_labels.as_deref().map(|xs| self.atoms(xs)),
+        );
         put("taintVertex", p.vertex.map(|a| self.atom(a)));
         put(
             "taintVertices",
-            p.vertices.as_deref().map(|xs| self.keyed(xs)),
+            p.vertices.as_deref().map(|xs| self.atoms(xs)),
         );
         put(
             "sourceFunctions",
@@ -177,7 +196,29 @@ impl Json<'_> {
             p.tainted_formals.as_deref().map(|xs| self.keyed(xs)),
         );
         put("import", p.import.map(|a| self.atom(a)));
+        put("saturating", p.saturating.map(Value::Bool));
+        put("source", p.source.as_ref().map(|e| self.end(e)));
+        put("sink", p.sink.as_ref().map(|e| self.end(e)));
         m
+    }
+
+    fn end(&self, e: &End<u32>) -> Value {
+        let mut m = Map::new();
+        m.insert("taintVertex".into(), self.atom(e.vertex));
+        m.insert("owner".into(), self.atom(e.owner));
+        if let Some(c) = e.caller {
+            m.insert("caller".into(), self.atom(c));
+        }
+        if let Some(s) = e.saturating {
+            m.insert("saturating".into(), Value::Bool(s));
+        }
+        if !e.physical.is_empty() {
+            m.insert(
+                "physicalLocations".into(),
+                e.physical.iter().map(|p| self.physical(p)).collect(),
+            );
+        }
+        Value::Object(m)
     }
 }
 

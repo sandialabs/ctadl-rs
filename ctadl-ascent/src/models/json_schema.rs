@@ -496,7 +496,8 @@ impl Walk {
     }
 
     fn source(&mut self, value: &Value) {
-        if self.required_str(value, "kind").is_none() {
+        if value.get("kind").is_some_and(|v| !v.is_string()) {
+            self.not_string("kind");
             return;
         }
         let Some(port) = self.required_str(value, "port") else {
@@ -514,7 +515,8 @@ impl Walk {
     }
 
     fn sink(&mut self, value: &Value) {
-        if self.required_str(value, "kind").is_none() {
+        if value.get("kind").is_some_and(|v| !v.is_string()) {
+            self.not_string("kind");
             return;
         }
         let Some(port) = self.required_str(value, "port") else {

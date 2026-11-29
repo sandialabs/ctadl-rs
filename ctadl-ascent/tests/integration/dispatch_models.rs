@@ -233,7 +233,7 @@ fn endpoint(function: &str) -> ctadl_ascent::models::EndpointMatch {
         selector_ty: ctadl_ascent::models::FormalIndexTypeTag::Index,
         index: Some(1),
         path: fx::Path::empty(),
-        label: fx::Str::from("test-sink"),
+        label: Some(fx::Str::from("test-sink")),
         direction: fx::TaintDirection::Backward,
         wildcard: true,
         saturating: false,

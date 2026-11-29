@@ -247,7 +247,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {
-          "description": "The taint label (your choice) to associate with the source/sink",
+          "description": "Optional. A label (your choice) to annotate the source/sink with; a query can select by it and the output reports it. Without it the source/sink has no label.",
           "type": "string", "minLength": 1 },
         "port": {
           "description": "The part of the matched SUT element to designate as source/sink. Positional (Argument(n)/Argument(*)/Return) or, for a local, by source name via Variable(name) (e.g. Variable(buf)).",

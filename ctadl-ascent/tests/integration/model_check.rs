@@ -12,7 +12,7 @@ use ctadl_ascent::facts::TaintDirection;
 use ctadl_ascent::models::ImportScope;
 use ctadl_ascent::models::test_vmt;
 use ctadl_ascent::project::{AnalysisProject, SubImports};
-use ctadl_ascent::query_engine::formatter::{SarifProfile, format_model_check_sarif};
+use ctadl_ascent::query_engine::formatter::format_model_check_sarif;
 use ctadl_ir::cir::ProgramInfo;
 use tempfile::NamedTempFile;
 
@@ -160,12 +160,20 @@ fn an_error_in_one_file_does_not_suppress_the_others() {
         ]}"#,
     );
 
-    let outcome = check(&["sink"], &[&bad, &good]);
+    // A malformed query is that file's error, like a malformed rule.
+    let bad_query = model_file(".ctadl", r#"query(source(label = "k") -> sink);"#);
+
+    let outcome = check(&["sink"], &[&bad, &good, &bad_query]);
 
     let errors = &outcome.check.file_errors;
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(errors[0].file.as_deref(), Some(bad.path()));
     assert!(errors[0].message.contains("wehre"));
+    assert_eq!(errors[1].file.as_deref(), Some(bad_query.path()));
+    assert!(
+        errors[1].message.contains("selects by 'kind' only"),
+        "{errors:?}"
+    );
 
     let matched_in = |path: &std::path::Path, index: usize| {
         outcome
@@ -325,7 +333,10 @@ fn the_check_is_reported_as_sarif() {
              "model": {"sources": [{"kind": "k", "port": "Return"}]}}
         ]}"#,
     );
-    let outcome = check(&["sink"], &[&file]);
+    // A query whose source side selects nothing: a run with no index answers no query, so the
+    // file records none and does not warn about its side.
+    let query = model_file(".ctadl", r#"query(source(kind = "Nope") -> sink);"#);
+    let outcome = check(&["sink"], &[&file, &query]);
     let diagnostics = outcome.into_diagnostics();
     let out = NamedTempFile::with_suffix(".sarif").unwrap();
 
@@ -334,9 +345,7 @@ fn the_check_is_reported_as_sarif() {
     let project_name = "test_project";
     let project = AnalysisProject::ephemeral(project_name, &[] as &[&str], SubImports::All);
 
-    let successful =
-        format_model_check_sarif(&project, out.path(), SarifProfile::Machine, &diagnostics)
-            .unwrap();
+    let successful = format_model_check_sarif(&project, out.path(), &diagnostics).unwrap();
     assert!(
         !successful,
         "a run that could not answer the query is not a success"
@@ -369,7 +378,19 @@ fn the_check_is_reported_as_sarif() {
         ids.iter().any(|id| id.starts_with("CTADL0011")),
         "the live sink generator: {ids:?}"
     );
+    assert!(
+        !ids.iter().any(|id| id.starts_with("CTADL0013")),
+        "no query was answered: {ids:?}"
+    );
     assert_eq!(invocation["executionSuccessful"], false);
+    assert!(
+        sarif["runs"][0]
+            .get("properties")
+            .and_then(|p| p.get("query"))
+            .is_none(),
+        "a run with no index records no query: {}",
+        sarif["runs"][0]
+    );
 
     // Path search did not run, and the file says which of the two reasons that is: not
     // applicable, rather than "ran to completion and found nothing".
@@ -411,4 +432,35 @@ fn a_mode_tie_between_two_files_is_reported() {
     );
     let outcome = check(&["f"], &[&skip, &keep]);
     assert!(!outcome.has_file_errors());
+
+    // A query in each of two files belongs to neither: one error, naming both.
+    let first = model_file(".ctadl", "query(source -> sink);");
+    let second = model_file(".ctadl", "query(each source -> sink);");
+    let outcome = check(&["f"], &[&first, &second]);
+    let errors = &outcome.check.file_errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].file, None);
+    for file in [&first, &second] {
+        let at = format!("{}:1:1", file.path().display());
+        assert!(errors[0].message.contains(&at), "{at}: {errors:?}");
+    }
+    let out = NamedTempFile::with_suffix(".sarif").unwrap();
+    let project = AnalysisProject::ephemeral("query_tie", &[] as &[&str], SubImports::All);
+    format_model_check_sarif(&project, out.path(), &outcome.into_diagnostics()).unwrap();
+    let sarif: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(out.path()).unwrap()).unwrap();
+    let ctadl0012: Vec<&serde_json::Value> =
+        sarif["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+            .as_array()
+            .expect("configuration notifications")
+            .iter()
+            .filter(|n| {
+                n["descriptor"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("CTADL0012"))
+            })
+            .collect();
+    assert_eq!(ctadl0012.len(), 1, "{ctadl0012:?}");
+    let text = ctadl0012[0]["message"]["text"].as_str().unwrap();
+    assert!(text.contains("a second 'query' statement"), "{text}");
 }

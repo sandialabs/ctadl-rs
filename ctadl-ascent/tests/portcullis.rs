@@ -432,7 +432,10 @@ fn several_heads_fire_from_one_body() {
              fun(F, name = "emit");"#,
     );
     assert_eq!(matches.endpoints.len(), 1);
-    assert_eq!(matches.endpoints[0].label.to_string(), "UserInput");
+    assert_eq!(
+        matches.endpoints[0].label.map(|l| l.to_string()).as_deref(),
+        Some("UserInput")
+    );
     assert_eq!(matches.propagations.len(), 1);
     assert_eq!(matches.propagations[0].dst.tag, FormalIndexTypeTag::Return);
     assert_eq!(matches.propagations[0].src.index, Some(0));
@@ -609,22 +612,43 @@ fn language_scopes_a_rule_to_one_import() {
 // ---------------------------------------------------------------------------
 
 /// Each phase keeps its own heads, and reports how many rules it ignored. A rule contributing
-/// at least one head to the running phase is never counted.
+/// at least one head to the running phase is never counted. A `query` statement is not a rule:
+/// the index phase counts it among what it ignores, and it takes no rule number.
 #[test]
 fn each_phase_keeps_its_own_heads_and_counts_the_rest() {
     let program_info = java_program();
     let source = r#"
         source(F::return) :- fun(F, name = "emit");
+        query(each source -> sink);
         propagation(F::return <- F::arg(0)) :- fun(F, name = "emit");
         source(F::return), propagation(F::return <- F::arg(0)) :- fun(F, name = "run");
     "#;
     let file = portcullis::PortcullisFile::from_text("test.ctadl", source).expect("loads");
     let set = portcullis::PortcullisModelSet { files: vec![file] };
 
-    for (phase, endpoints, summaries, skipped) in [
-        (portcullis::Phase::Index, 0usize, 2usize, 1usize),
-        (portcullis::Phase::Query, 2usize, 0usize, 1usize),
-        (portcullis::Phase::All, 2usize, 2usize, 0usize),
+    for (phase, endpoints, summaries, skipped, warning) in [
+        (
+            portcullis::Phase::Index,
+            0usize,
+            2usize,
+            1usize,
+            Some(
+                "ctadl index is ignoring 1 model rule(s) that declare only source/sink heads and \
+                 1 'query' statement(s); they take effect in the other phase",
+            ),
+        ),
+        (
+            portcullis::Phase::Query,
+            2usize,
+            0usize,
+            1usize,
+            Some(
+                "ctadl query is ignoring 1 model rule(s) that declare only \
+                 propagation/bridge/access_paths/dispatch/mode heads; they take effect in the \
+                 other phase",
+            ),
+        ),
+        (portcullis::Phase::All, 2usize, 2usize, 0usize, None),
     ] {
         let mut out = ProgramModelMatches::default();
         let mut matcher = portcullis::PortcullisMatcher::new(&set, phase);
@@ -634,7 +658,108 @@ fn each_phase_keeps_its_own_heads_and_counts_the_rest() {
         assert_eq!(out.endpoints.len(), endpoints, "{phase:?}");
         assert_eq!(out.propagations.len(), summaries, "{phase:?}");
         assert_eq!(report.skipped_rules(), skipped, "{phase:?}");
+        assert_eq!(report.phase_warning().as_deref(), warning, "{phase:?}");
+        // The rules are numbered 0, 1, 2 around the query, as they would be without it.
+        assert_eq!(report.files[0].labels, vec![0, 1, 2], "{phase:?}");
+        assert!(report.dead_rules().is_empty(), "{phase:?}");
     }
+
+    // A file that holds only a query has nothing for the index phase, and says so.
+    let file = portcullis::PortcullisFile::from_text("query.ctadl", "query(source -> sink);")
+        .expect("a file holding only a query loads");
+    let set = portcullis::PortcullisModelSet { files: vec![file] };
+    let (_, index_report) = run_set(&set, portcullis::Phase::Index);
+    assert_eq!(
+        index_report.phase_warning().as_deref(),
+        Some("ctadl index is ignoring 1 'query' statement(s); they take effect in the other phase")
+    );
+    assert!(index_report.dead_rules().is_empty());
+    let (_, query_report) = run_set(&set, portcullis::Phase::Query);
+    assert_eq!(query_report.phase_warning(), None);
+}
+
+/// Runs every rule of `set` for `phase` against the Java program.
+fn run_set(
+    set: &portcullis::PortcullisModelSet,
+    phase: portcullis::Phase,
+) -> (ProgramModelMatches, portcullis::PortcullisReport) {
+    let program_info = java_program();
+    let mut out = ProgramModelMatches::default();
+    let mut matcher = portcullis::PortcullisMatcher::new(set, phase);
+    let index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
+    matcher.observe_import(&index, &mut out);
+    let report = matcher.finish(&mut out).expect("finishes");
+    (out, report)
+}
+
+/// A run answers one query: none written is the default, one is that one, and a second,
+/// in the same file or another, and even one that says the same, is an error naming each.
+#[test]
+fn one_query_per_set() {
+    let set = |files: &[(&str, &str)]| portcullis::PortcullisModelSet {
+        files: files
+            .iter()
+            .map(|(name, text)| {
+                portcullis::PortcullisFile::from_text(*name, *text)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            })
+            .collect(),
+    };
+    let rules = r#"source(F::return) :- fun(F, name = "emit");"#;
+
+    let none = set(&[("a.ctadl", rules)]).query_spec().expect("no query");
+    assert_eq!(none.text, "query(source -> sink);");
+    assert_eq!(none.name, None);
+    assert!(!none.source.each && !none.sink.each);
+
+    let one = set(&[
+        ("a.ctadl", rules),
+        (
+            "b.ctadl",
+            r#"query(each source(kind = "A") -> sink, name = "mine");"#,
+        ),
+    ])
+    .query_spec()
+    .expect("one query");
+    assert_eq!(one.text, r#"query(each source(kind = "A") -> sink);"#);
+    assert_eq!(one.name.as_deref(), Some("mine"));
+    let kind = |k: &str| [ctadl_ascent::facts::Label(k.into())];
+    assert!(one.source.selects(&kind("A")) && !one.source.selects(&kind("B")));
+
+    let second = |files: &[(&str, &str)]| match set(files).query_spec() {
+        Ok(spec) => panic!("expected an error, got {spec:?}"),
+        Err(e) => e.to_string(),
+    };
+    let err = second(&[(
+        "a.ctadl",
+        "query(source -> sink);\nquery(each source -> sink);\n",
+    )]);
+    assert!(
+        err.contains("> a.ctadl:2:1: a second 'query' statement"),
+        "{err}"
+    );
+    assert!(err.contains("a.ctadl:1:1 holds one already"), "{err}");
+
+    let err = second(&[
+        ("a.ctadl", "\n  query(source -> each sink);"),
+        ("b.ctadl", rules),
+        ("c.ctadl", "query(each source -> each sink);"),
+    ]);
+    assert!(
+        err.contains("> c.ctadl:1:1: a second 'query' statement"),
+        "{err}"
+    );
+    assert!(err.contains("a.ctadl:2:3 holds one already"), "{err}");
+
+    let err = second(&[
+        ("a.ctadl", "query(source -> sink);"),
+        ("b.ctadl", "query(source -> sink);"),
+    ]);
+    assert!(
+        err.contains("> b.ctadl:1:1: a second 'query' statement"),
+        "{err}"
+    );
+    assert!(err.contains("a.ctadl:1:1 holds one already"), "{err}");
 }
 
 /// A rule the phase skipped is reported as *skipped*, never as *matched nothing*. The two are

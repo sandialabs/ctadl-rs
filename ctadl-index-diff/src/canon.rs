@@ -1,6 +1,7 @@
 //! The column types of canonical rows. None of them can hold a function, instruction, span or
 //! import id. They are plain `Copy` values: the instruction inside a call argument is a
-//! [`CanonInsn`], which is not interned, so nothing here grows a process-wide interner.
+//! [`CanonInsn`], which is not interned. The one string interned here is an endpoint's kinds as
+//! text, one entry per distinct set of kinds.
 //!
 //! Each derives `Ord`, which compares intern ids and is used to sort a whole table, and has a
 //! [`ContentOrd`], which compares what the value denotes and orders the printed samples.
@@ -77,7 +78,8 @@ pub struct CanonEndpoint {
     pub infunc: FnName,
     pub var: CanonVar,
     pub path: Path,
-    pub label: Str,
+    /// The kinds, as [`labels_text`](ctadl_index::facts::labels_text) writes them.
+    pub labels: Str,
     pub direction: TaintDirection,
     pub call_site: Option<CanonInsn>,
     pub saturating: bool,
@@ -245,7 +247,7 @@ impl ContentOrd for CanonEndpoint {
             .content_order(&other.infunc, cx)
             .then_with(|| self.var.content_order(&other.var, cx))
             .then_with(|| self.path.content_cmp(&other.path))
-            .then_with(|| self.label.content_cmp(&other.label))
+            .then_with(|| self.labels.content_cmp(&other.labels))
             .then_with(|| self.direction.cmp(&other.direction))
             .then_with(|| self.call_site.content_order(&other.call_site, cx))
             .then_with(|| self.saturating.cmp(&other.saturating))
@@ -341,7 +343,12 @@ impl Col for CanonEndpoint {
     fn col(&self, cx: &Cx<'_>, out: &mut String) {
         write!(out, "{} ", self.infunc.as_str()).unwrap();
         self.var.col(cx, out);
-        write!(out, "{} label {} {}", self.path, self.label, self.direction).unwrap();
+        write!(
+            out,
+            "{} labels {} {}",
+            self.path, self.labels, self.direction
+        )
+        .unwrap();
         if let Some(site) = &self.call_site {
             out.push_str(" at ");
             site.col(cx, out);

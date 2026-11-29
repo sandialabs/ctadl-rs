@@ -1048,7 +1048,7 @@ mod globals {
         let endpoint = |var: FlowVariable, direction| crate::query_engine::QueryEndpoint {
             infunc: main1,
             vertex: crate::facts::FlowVertex::new(var, Path::empty()),
-            label: crate::facts::Label("L".into()),
+            labels: vec![crate::facts::Label("L".into())],
             direction,
             call_site: None,
             saturating: false,
@@ -1059,7 +1059,7 @@ mod globals {
             call: facts.call,
             assign: result.assign_like,
             paths: result.paths,
-            external_function: result.external_function,
+            query: Default::default(),
             endpoints: vec![
                 (endpoint(
                     FlowVariable::formal_index(0i16.into()),

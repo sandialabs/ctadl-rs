@@ -8,7 +8,6 @@ use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
 use ctadl_ascent::index_engine::{ContextJoin, HybridContext, Parallelism, Storage};
 use ctadl_ascent::project;
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
 
@@ -84,33 +83,56 @@ pub enum Command {
     /// or unreadable index, or an index in a format other than the one this build reads.
     DiffIndex(DiffIndexArgs),
 
-    /// Compare the results, notifications and invocation status of two SARIF files written by
-    /// `ctadl query`, by content.
+    /// Compare the results, notifications, invocation status and query of two SARIF files
+    /// written by `ctadl query`, by content.
     ///
-    /// Use this to check whether two query runs found the same things. The results of every run
-    /// in a file are compared as one multiset. The steps of a thread flow are compared in order,
-    /// each by its kinds, its location, and its `taintVertex`, `callee` and `summarized`
-    /// properties. The execution notifications of every invocation are compared as one
-    /// multiset, each by all it holds but its message text and arguments; so are the
-    /// invocations, each by `executionSuccessful` and `exitCode`. Run metadata, tool,
-    /// rules, configuration notifications, the rest of an invocation and message text are not
-    /// compared, nor the order of anything SARIF leaves unordered (results, notifications,
-    /// locations, code flows, thread flows, set- and map-valued properties), nor numbers that are
-    /// local to a run (logical location indexes, `executionOrder`, instruction, function and span
-    /// ids). A logical location is compared by what it names. Equal results or notifications
-    /// count separately, so a duplicated or deleted one is a difference.
+    /// Use this to check whether two query runs on one index found the same things. The files
+    /// must come from the same index: the instruction ids in their taint vertices, which an
+    /// index numbers for itself, are compared. By default it compares which sources reach which
+    /// sinks. Each path result gives its `source` and `sink`, cut down by the form of the query
+    /// the files record: both ends under `each source -> each sink`, the source under
+    /// `each -> any`, the sink under `any -> each`, and under `any -> any`, or when no query is
+    /// recorded, nothing, so that only whether a file has a path is compared. The two files'
+    /// sets of these connections are compared. Two ends are equal when their vertex, owner,
+    /// caller, physical locations and, for a source, saturating flag are. The default ignores a
+    /// path result's labels and interior steps, how many path results give one connection, the
+    /// kinds (`taintLabels`) on source and sink results, and the notification that counts paths
+    /// without a code flow. It refuses a file with a path result that lacks
+    /// `source` or `sink`, or whose recorded query lacks its form (`eachSource`, `eachSink`),
+    /// as a file an older `ctadl query` wrote may; `--strict` accepts it.
     ///
-    /// The first line of output is `IDENTICAL` or `DIFFERENT`. Then how many results each file
-    /// holds, and at most `--limit` results per side that occur more often there, ordered by
-    /// content, each with how many times A and B hold it, and how many were not shown. Then the
-    /// same for notifications, and for invocations.
+    /// `--strict` compares each result whole, path results included. The steps of a thread
+    /// flow are compared in order, each by its kinds, its location, and its `taintVertex`,
+    /// `callee` and `summarized` properties.
     ///
-    /// Exits 0 when results, notifications and invocations are all the same, 1 when any differ,
-    /// and 2 on an error: an unreadable file, malformed SARIF, a step `taintVertex` or `callee`
-    /// that is not a string, a step `summarized` that is not a boolean, or a result with no
-    /// canonical form (a logical location index out of range, a thread flow with no steps, or
-    /// `executionOrder` values that do not increase).
-    /// Neither `--limit` nor `--json` changes the exit code.
+    /// In both, the results of every run in a file are compared as one multiset. The execution
+    /// notifications of every invocation are compared as one multiset, each by all it holds but
+    /// its message text and arguments; so are the invocations, each by `executionSuccessful` and
+    /// `exitCode`; and so are the queries the runs answered, each by the `text` and `name` of
+    /// its run's `query` property. Files that answered different queries differ, and so do a run
+    /// that records no query and one that does. The rest of the run's properties, run metadata,
+    /// tool, rules, configuration notifications, the rest of an invocation and message text are
+    /// not compared, nor the order of anything SARIF leaves unordered (results, notifications,
+    /// locations, code flows, thread flows, set- and map-valued properties), nor numbers that
+    /// are local to a run (logical location indexes, `executionOrder`). A logical location is
+    /// compared by what it names. Equal results or notifications count separately, so a
+    /// duplicated or deleted one is a difference.
+    ///
+    /// The first line of output is `IDENTICAL` or `DIFFERENT`. Then the two files, the line
+    /// `flag: --strict` under `--strict`, how many results each file holds (by default, not
+    /// counting path results), and at most `--limit` results per side that occur more often
+    /// there, ordered by content, each with how many times A and B hold it, and how many were
+    /// not shown. By default, then how many connections each file has and at most `--limit`
+    /// per side that only it has, each as one line of JSON. Then the same as for results, for
+    /// notifications, for invocations and for queries.
+    ///
+    /// Exits 0 when everything compared is the same, 1 when anything differs, and 2 on an
+    /// error: an unreadable file, malformed SARIF, a step `taintVertex` or `callee` that is not
+    /// a string, a step `summarized` that is not a boolean, a run `query` that is not an object
+    /// or whose `text`, or `name` when present, is not a string, a result with no canonical form
+    /// (a logical location index out of range, a thread flow with no steps, or `executionOrder`
+    /// values that do not increase), or a file the default refuses. Neither `--limit` nor
+    /// `--json` changes the exit code.
     DiffQuery(DiffQueryArgs),
 
     /// Generate detailed report on taint-analysis relevant program properties. (See 'import')
@@ -158,8 +180,8 @@ pub struct DiffQueryArgs {
     #[arg(value_name = "B")]
     pub b: PathBuf,
 
-    /// The most differing rows printed per side, for each of results, notifications and
-    /// invocations.
+    /// The most differing rows printed per side, for each of results, connections,
+    /// notifications, invocations and queries.
     #[arg(long, value_name = "N", default_value_t = 20)]
     pub limit: usize,
 
@@ -167,12 +189,11 @@ pub struct DiffQueryArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Compare `C0001.tainted-path` results by the first and last step of their thread flows
-    /// only, with those steps' `taintVertex` and `callee`, ignoring interior steps, primary
-    /// locations and the result's taint vertices. Other rules are compared in full, and
-    /// notifications and invocations as without the flag.
+    /// Compare each result whole, path results included, rather than which sources reach which
+    /// sinks. Accepts a file whose path result lacks `source` or `sink`, or whose recorded
+    /// query lacks its form.
     #[arg(long)]
-    pub endpoints_only: bool,
+    pub strict: bool,
 }
 
 #[derive(Debug, Args)]
@@ -685,10 +706,6 @@ pub struct QueryArgs {
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
 
-    /// SARIF profile
-    #[arg(long, short, value_enum, default_value_t = SarifProfile::Human)]
-    pub sarif_profile: SarifProfile,
-
     /// Dump the taint graph to a dot file
     #[arg(long)]
     pub dump_taint_graph: Option<PathBuf>,
@@ -729,10 +746,6 @@ pub struct GoArgs {
     /// Output file path (defaults to results.sarif)
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
-
-    /// SARIF profile
-    #[arg(long, short, value_enum, default_value_t = SarifProfile::Human)]
-    pub sarif_profile: SarifProfile,
 
     /// Dump the taint graph to a dot file
     #[arg(long)]
@@ -888,7 +901,6 @@ fn main() -> anyhow::Result<()> {
                 name: name.clone(),
                 models: args.models.clone(),
                 output: args.output.clone(),
-                sarif_profile: args.sarif_profile,
                 dump_taint_graph: args.dump_taint_graph.clone(),
             })
             .with_context(|| format!("running 'query' project: {:?}", name))?;
@@ -967,22 +979,30 @@ const MODEL_TEMPLATE: &str = r#"// A Portcullis model file. The language referen
 // Pass this file to `ctadl query --models` for its sources and sinks, and to
 // `ctadl index --models` for its propagations.
 
-// A source: the return value of every method named `readData` is untrusted. `kind` is a label
-// you choose; a flow is reported when a source's kind reaches a sink of the same kind.
-source(F::return, kind = "input_data") :-
+// A source: the return value of every method named `readData` is untrusted.
+source(F::return) :-
   fun(F, name = N), regex_match(N, "readData");
 
 // A sink: the first argument of `executeQuery`. `name` is the simple name, so this selects every
 // `executeQuery` in the program. To pin down one method, test its full name instead:
 //   fun(F), F = "Lcom/example/Db;->executeQuery(Ljava/lang/String;)V"
 // On an instance method arg(0) is the receiver, so the first argument is arg(1).
-sink(F::arg(1), kind = "input_data") :-
+sink(F::arg(1)) :-
   fun(F, name = "executeQuery");
 
 // A propagation: `canonicalize_url` returns what its first argument carries. This is a summary
 // for code CTADL cannot see, and takes effect at `ctadl index`.
 propagation(F::return <- F::arg(0)) :-
   fun(F, name = "canonicalize_url");
+
+// A query says which paths `ctadl query` reports. With none, it reports one path from some
+// source to some sink, as if this were written:
+//   query(source -> sink);
+// For one path to each sink that a source reaches instead:
+//   query(source -> each sink);
+// A run answers one query. Keep it in a file of its own, passed beside this one to
+// `ctadl query --models`: `ctadl query` asks to re-index when a file that declares sources or
+// sinks differs from the one `ctadl index` saw, even when only a query in it changed.
 "#;
 
 /// Runs `ctadl diff-index` and returns its exit code, as [`Command::DiffIndex`] documents it.
@@ -1022,7 +1042,11 @@ fn diff_query(args: &DiffQueryArgs) -> i32 {
 
     let opts = ctadl_query_diff::Options {
         limit: args.limit,
-        endpoints_only: args.endpoints_only,
+        mode: if args.strict {
+            ctadl_query_diff::Mode::Full
+        } else {
+            ctadl_query_diff::Mode::Pairs
+        },
     };
     let report = match ctadl_query_diff::diff_query(&args.a, &args.b, &opts) {
         Ok(report) => report,
@@ -1202,7 +1226,6 @@ fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
         &project,
         &args.models,
         &args.output,
-        args.sarif_profile,
         args.dump_taint_graph.as_deref(),
     )?;
     // SARIF §3.58.6: a run carrying an error-level notification SHOULD exit non-zero. This
@@ -1476,6 +1499,23 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(file.program.rules.len(), 3);
+        assert!(file.program.queries.is_empty());
+        // The simplest model needs only sources and sinks.
+        assert!(!MODEL_TEMPLATE.contains("kind"), "{MODEL_TEMPLATE}");
+
+        // Each commented query parses, uncommented.
+        let queries: Vec<&str> = MODEL_TEMPLATE
+            .lines()
+            .filter_map(|l| l.strip_prefix("//   query("))
+            .collect();
+        assert_eq!(queries.len(), 2);
+        for q in queries {
+            let text = format!("query({q}");
+            let program = ctadl_ascent::models::portcullis::parse::parse_program(&text)
+                .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(program.queries.len(), 1, "{text}");
+            assert!(program.rules.is_empty(), "{text}");
+        }
     }
 
     #[test]
@@ -1570,7 +1610,6 @@ mod tests {
             "--limit",
             "0",
             "--json",
-            "--endpoints-only",
         ])
         .expect("must parse");
         let Command::DiffQuery(args) = cli.cmd else {
@@ -1581,19 +1620,61 @@ mod tests {
             (Path::new("a.sarif"), Path::new("some/b.sarif"))
         );
         assert_eq!(args.limit, 0);
-        assert!(args.json && args.endpoints_only);
+        assert!(args.json);
+        assert!(!args.strict);
 
         let cli = Cli::try_parse_from(["ctadl", "diff-query", "a", "b"]).expect("must parse");
         let Command::DiffQuery(args) = cli.cmd else {
             panic!("expected the diff-query subcommand");
         };
         assert_eq!(args.limit, 20);
-        assert!(!args.json && !args.endpoints_only);
+        assert!(!args.json);
+        assert!(!args.strict);
+
+        let cli =
+            Cli::try_parse_from(["ctadl", "diff-query", "a", "b", "--strict"]).expect("must parse");
+        let Command::DiffQuery(args) = cli.cmd else {
+            panic!("expected the diff-query subcommand");
+        };
+        assert!(args.strict);
 
         assert!(
             Cli::try_parse_from(["ctadl", "diff-query", "a"]).is_err(),
             "two files are required"
         );
+
+        let help = Cli::try_parse_from(["ctadl", "diff-query", "--help"])
+            .expect_err("help is not a parse")
+            .to_string();
+        assert!(!help.contains("label pair"), "{help}");
+        assert!(!help.contains("pairs-only"), "{help}");
+        assert!(help.contains("--strict"), "{help}");
+        // The paragraph that states the refusal names `--strict`, however the help is wrapped.
+        let refusal = help.find("refuses").expect("the help states the refusal");
+        let paragraph = help[refusal..].split("\n\n").next().unwrap();
+        let paragraph = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            paragraph.contains("`--strict` accepts it"),
+            "the refusal names `--strict`: {help}"
+        );
+    }
+
+    /// `query` and `go` write one output, so there is no profile to pick.
+    #[test]
+    fn query_and_go_refuse_sarif_profile() {
+        for args in [&["ctadl", "query", "p"][..], &["ctadl", "go", "a.apk"][..]] {
+            Cli::try_parse_from(args).expect("must parse without the flag");
+            for flag in [&["--sarif-profile", "human"][..], &["-s", "human"][..]] {
+                let err = Cli::try_parse_from(args.iter().chain(flag))
+                    .expect_err("a profile flag must be refused")
+                    .kind();
+                assert_eq!(
+                    err,
+                    clap::error::ErrorKind::UnknownArgument,
+                    "{args:?} {flag:?}"
+                );
+            }
+        }
     }
 
     #[test]

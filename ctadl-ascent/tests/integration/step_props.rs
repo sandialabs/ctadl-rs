@@ -1,51 +1,40 @@
 //! What `ctadl query` writes on each step of a code flow: `taintVertex` on every step, and
 //! `callee` or `summarized` on every step but a source or sink step.
 //!
-//! Each test queries a `.tnt` fixture under `tests/tnt` in the `human` profile and reads the
-//! steps of its flows. A `.tnt` `source(...)` statement is anchored at no call, so it gives no
-//! source step; the endpoint steps these tests see are sinks'.
+//! Each test queries a `.tnt` fixture under `tests/tnt` and reads the steps of its flows. A
+//! `.tnt` `source(...)` statement is anchored at no call, so it gives no source step; the
+//! endpoint steps these tests see are sinks'.
 
-use std::path::PathBuf;
+use std::path::Path;
 
-use ctadl_ascent::cli;
-use ctadl_ascent::codegen::CallResolutionStrategy;
-use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
+use ctadl_ascent::project::ArtifactLanguage;
 use serde_json::Value;
 
-use crate::common::{step_properties_problem, store_dir};
+use crate::common::{self, label_properties_problem, step_properties_problem, tnt_fixture};
 
-/// The SARIF `ctadl query` writes in `profile` for the fixture `tests/tnt/<fixture>`, imported
-/// and indexed under names made from `name`, which no other test in this binary uses.
-fn query_fixture(fixture: &str, name: &str, profile: SarifProfile) -> Value {
-    store_dir();
-    let tnt: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt", fixture]
-        .iter()
-        .collect();
-    let import_name = format!("step_props_{name}");
-    let import = ArtifactImport::try_create(&import_name, ArtifactLanguage::Flowy, &tnt).unwrap();
-    cli::import(&import, cli::ImportOptions::default()).unwrap();
-    let project = AnalysisProject::try_create(
-        &format!("step_props_{name}_proj"),
-        &[import_name.as_str()],
-        SubImports::All,
-    )
-    .unwrap();
-    cli::index(
+/// The SARIF `ctadl query` writes for the fixture `tests/tnt/<fixture>`, imported
+/// and indexed under names made from `name`, which no other test in this binary uses. The query
+/// asks for a path to each sink a source reaches: the tests pick a result by its sink.
+fn query_fixture(fixture: &str, name: &str) -> Value {
+    query_tnt(&tnt_fixture(fixture), name)
+}
+
+/// [`query_fixture`] for the program in the file `tnt`.
+fn query_tnt(tnt: &Path, name: &str) -> Value {
+    let project = common::indexed_project(
+        &format!("step_props_{name}"),
+        ArtifactLanguage::Flowy,
+        tnt,
+        &[],
+    );
+    let out = tempfile::tempdir().unwrap();
+    common::query_form(
         &project,
         &[],
-        &[],
-        false,
-        cli::IndexOptions {
-            strategy: CallResolutionStrategy::default(),
-            ..Default::default()
-        },
+        "source -> each sink",
+        &out.path().join("out.sarif"),
     )
-    .unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let sarif = out.path().join("out.sarif");
-    crate::common::query(&project, &[], &sarif, profile, None).unwrap();
-    serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap()
+    .1
 }
 
 /// The `C0001` path results of `doc`.
@@ -112,11 +101,7 @@ fn props(step: &Value) -> &serde_json::Map<String, Value> {
 /// its message.
 #[test]
 fn call_step_names_the_function_entered() {
-    let doc = query_fixture(
-        "funcptr_two_targets.tnt",
-        "funcptr_two_targets",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("funcptr_two_targets.tnt", "funcptr_two_targets");
     for (sink, entered) in [("sink_a", "get_a"), ("sink_b", "get_b")] {
         let result = result_with_sinks(&doc, &[sink]);
         let at_call: Vec<_> = steps(result).iter().filter(|s| line(s) == 45).collect();
@@ -133,7 +118,7 @@ fn call_step_names_the_function_entered() {
 /// the one returned into.
 #[test]
 fn return_step_names_the_function_returned_from() {
-    let doc = query_fixture("callsite_paths.tnt", "callsite_paths", SarifProfile::Human);
+    let doc = query_fixture("callsite_paths.tnt", "callsite_paths");
     let results = path_results(&doc);
     assert_eq!(results.len(), 2, "{doc}");
     let mut lines = Vec::new();
@@ -157,7 +142,7 @@ fn return_step_names_the_function_returned_from() {
 /// step, at that call, is summarized and names no callee.
 #[test]
 fn summarized_step_between_arguments() {
-    let doc = query_fixture("ex4.tnt", "ex4", SarifProfile::Human);
+    let doc = query_fixture("ex4.tnt", "ex4");
     let results = path_results(&doc);
     assert_eq!(results.len(), 1, "{doc}");
     let steps = steps(results[0]);
@@ -178,7 +163,7 @@ fn summarized_step_between_arguments() {
 /// summarized and names no callee.
 #[test]
 fn summarized_step_into_global() {
-    let doc = query_fixture("step_props_global.tnt", "global", SarifProfile::Human);
+    let doc = query_fixture("step_props_global.tnt", "global");
     let result = result_with_sinks(&doc, &["snk"]);
     let at_call: Vec<_> = steps(result).iter().filter(|s| line(s) == 22).collect();
     assert_eq!(at_call.len(), 1, "one step at the call to put: {result}");
@@ -198,11 +183,7 @@ fn summarized_step_into_global() {
 /// target each.
 #[test]
 fn endpoint_step_at_two_callees() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("step_props_two_callees.tnt", "two_callees");
     let result = result_with_sinks(&doc, &["get_a", "get_b"]);
     let sink = steps(result).last().unwrap();
     assert!(message(sink).starts_with("sink "), "{sink}");
@@ -223,31 +204,11 @@ fn endpoint_step_at_two_callees() {
     }
 }
 
-/// The `machine` profile writes no code flows, so no steps.
-#[test]
-fn machine_profile_has_no_steps() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees_machine",
-        SarifProfile::Machine,
-    );
-    let results = doc["runs"][0]["results"].as_array().unwrap();
-    assert!(!results.is_empty(), "{doc}");
-    assert!(
-        results.iter().all(|r| r.get("codeFlows").is_none()),
-        "{doc}"
-    );
-}
-
-/// The check every query in this binary runs reports a step that says the wrong thing, and
-/// nothing on a file as `ctadl query` wrote it.
+/// The checks every query in this binary runs report a step that says the wrong thing and a
+/// path result whose labels are wrong, and nothing on a file as `ctadl query` wrote it.
 #[test]
 fn check_rejects_a_bad_step() {
-    let doc = query_fixture(
-        "step_props_two_callees.tnt",
-        "two_callees_check",
-        SarifProfile::Human,
-    );
+    let doc = query_fixture("step_props_two_callees.tnt", "two_callees_check");
     assert_eq!(step_properties_problem(&doc), None);
 
     // The first step with `callee`, and the first sink step, as JSON pointers.
@@ -322,4 +283,189 @@ fn check_rejects_a_bad_step() {
             "{what}: not reported"
         );
     }
+
+    // The labels of the first path result, the rule's `fail`, and of the first source result.
+    assert_eq!(label_properties_problem(&doc), None);
+    let first = |is: &dyn Fn(&Value) -> bool| {
+        doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(is)
+            .unwrap()
+    };
+    let n = first(&|r| {
+        r["ruleId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("C0001"))
+            && r["kind"] == "fail"
+    });
+    let source = first(&|r| {
+        r["ruleId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("C0003"))
+    });
+    let result_props = format!("/runs/0/results/{n}/properties");
+    let source_props = format!("/runs/0/results/{source}/properties");
+    let vertices = doc
+        .pointer(&format!("{result_props}/taintVertices"))
+        .and_then(Value::as_array)
+        .unwrap()
+        .clone();
+    assert!(!vertices.is_empty(), "the path result has no taintVertices");
+
+    let accepted_edits: [(&str, Box<dyn Fn(&mut Value)>); 2] = [
+        (
+            "a result whose sinkLabels is empty",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
+                    .unwrap() = serde_json::json!([]);
+            }),
+        ),
+        (
+            "a source result whose taintLabels is empty",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{source_props}/taintLabels"))
+                    .unwrap() = serde_json::json!([]);
+            }),
+        ),
+    ];
+    for (what, edit) in accepted_edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(edited, doc, "{what}: the edit changed nothing");
+        assert_eq!(label_properties_problem(&edited), None, "{what}: reported");
+    }
+
+    let label_edits: [(&str, Box<dyn Fn(&mut Value)>); 8] = [
+        (
+            "a result with its sinkLabels removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&result_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sinkLabels");
+            }),
+        ),
+        (
+            "a result whose sinkLabels is unsorted",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sinkLabels"))
+                    .unwrap() = serde_json::json!(["Width", "Height"]);
+            }),
+        ),
+        (
+            "a result whose taintLabels repeats a label",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/taintLabels"))
+                    .unwrap() = serde_json::json!(["Height", "Height"]);
+            }),
+        ),
+        (
+            "a result whose taintVertices is an object",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/taintVertices"))
+                    .unwrap() = serde_json::json!({ "Height": vertices.clone() });
+            }),
+        ),
+        (
+            "a result whose taintVertices is unsorted",
+            Box::new(|d: &mut Value| {
+                // `~` sorts after every vertex text.
+                let mut unsorted = vertices.clone();
+                unsorted.push(Value::from("~"));
+                unsorted.reverse();
+                *d.pointer_mut(&format!("{result_props}/taintVertices"))
+                    .unwrap() = Value::Array(unsorted);
+            }),
+        ),
+        (
+            "a source result with its taintLabels removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&source_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("taintLabels");
+            }),
+        ),
+        (
+            "a result with its source removed",
+            Box::new(|d: &mut Value| {
+                d.pointer_mut(&result_props)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source");
+            }),
+        ),
+        (
+            "a result whose sink owner is changed",
+            Box::new(|d: &mut Value| {
+                *d.pointer_mut(&format!("{result_props}/sink/owner"))
+                    .unwrap() = Value::from("function elsewhere");
+            }),
+        ),
+    ];
+    for (what, edit) in label_edits {
+        let mut edited = doc.clone();
+        edit(&mut edited);
+        assert_ne!(edited, doc, "{what}: the edit changed nothing");
+        assert!(
+            label_properties_problem(&edited).is_some(),
+            "{what}: not reported"
+        );
+    }
+}
+
+/// A source in `put` is stored to a global that `take` reads into a sink. No call carries the
+/// flow and neither end is anchored at a call, so no step of the path resolves to a location.
+/// The path is still reported: a `fail` result with no code flow, located at its sink's function
+/// by name, counted by `CTADL0103`, and no `open` result says no flow was found.
+///
+/// The program is written here rather than under `tests/tnt`, whose every file is also a program
+/// of the reference parity corpus.
+#[test]
+fn a_path_with_no_location_is_reported() {
+    const PROGRAM: &str = "\
+var g;
+
+def put() {
+start:
+  x = source(Secret);
+  g.deref = x;
+  return;
+}
+
+def take() {
+start:
+  sink(g.deref, Secret);
+  return;
+}
+";
+    let dir = tempfile::tempdir().unwrap();
+    let tnt = dir.path().join("no_location.tnt");
+    std::fs::write(&tnt, PROGRAM).unwrap();
+    let doc = query_tnt(&tnt, "no_location");
+    let results = path_results(&doc);
+    assert_eq!(results.len(), 1, "{doc}");
+    let result = results[0];
+    assert_eq!(result["kind"], "fail", "{result}");
+    assert!(result.get("codeFlows").is_none(), "{result}");
+    assert!(
+        result.pointer("/locations/0/logicalLocations/0").is_some(),
+        "{result}"
+    );
+    assert_eq!(sink_functions(result), ["take"], "{result}");
+    let counted: Vec<&Value> = doc["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["descriptor"]["id"] == "CTADL0103.path-without-code-flow")
+        .collect();
+    assert_eq!(counted.len(), 1, "{doc}");
+    assert_eq!(counted[0]["properties"]["pathsWithoutCodeFlow"], 1, "{doc}");
+    assert_eq!(label_properties_problem(&doc), None);
+    assert_eq!(step_properties_problem(&doc), None);
 }

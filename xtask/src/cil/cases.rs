@@ -5,8 +5,10 @@
 //! beside each assembly), imported with `ctadl import -l cil` (the output directory, for a
 //! multi-assembly case), indexed and queried. The query model is generated from the config:
 //! `Source()` and `SourceInt()` return a source, and each function the config names among
-//! `expected_sinks` and `unexpected_sinks` sinks its argument 0. A case may add rules of its own
-//! in a Portcullis file beside the config, `<name>-query.ctadl`, which the query loads too.
+//! `expected_sinks` and `unexpected_sinks` sinks its argument 0, and the model states the query,
+//! `each source -> each sink`. A case may add rules of its own in a Portcullis file beside the
+//! config, `<name>-query.ctadl`, which the query loads too; it holds no `query`, since a run
+//! answers one.
 //!
 //! A case is judged twice. By the sinks its code flows end in: every simple name in
 //! `expected_sinks` must be the sink of a code flow that starts at a source, and no name in
@@ -79,6 +81,8 @@ pub fn query_model(config: &Config) -> String {
             sinks.join(", ")
         ));
     }
+    // The case judges every expected sink, so the run reports a path for each pair.
+    model.push_str("\nquery(each source -> each sink);\n");
     model
 }
 
@@ -250,13 +254,17 @@ mod tests {
              fun(F, name in {\"Source\", \"SourceInt\"});\n\
              \n\
              sink(F::arg(0), kind = \"Output\") :-\n  \
-             fun(F, name in {\"Sink1\", \"Sink2\", \"Clean1\"});\n"
+             fun(F, name in {\"Sink1\", \"Sink2\", \"Clean1\"});\n\
+             \n\
+             query(each source -> each sink);\n"
         );
         let program = parse_program(&model).expect("the query model parses");
         assert_eq!(program.rules.len(), 2);
+        assert_eq!(program.queries.len(), 1);
 
         let sinkless = query_model(&config(&[], &[]));
         let program = parse_program(&sinkless).expect("the query model parses");
         assert_eq!(program.rules.len(), 1, "no sinks named, so no sink rule");
+        assert_eq!(program.queries.len(), 1);
     }
 }

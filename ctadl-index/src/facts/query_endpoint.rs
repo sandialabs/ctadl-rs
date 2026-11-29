@@ -9,25 +9,18 @@ use crate::index_engine::func_name;
 
 /// A [`TaintEndpoint`] keyed by [`FunctionId`], plus the call site it is anchored at and
 /// whether it saturates.
-#[derive(
-    Clone,
-    Eq,
-    PartialEq,
-    Ord,
-    PartialOrd,
-    Hash,
-    Debug,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
+///
+/// Its kinds, `labels`, annotate it and are not part of what it is: `Eq`, `Ord`, `Hash` and
+/// [`content_cmp`](Self::content_cmp) read every field but `labels`.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct QueryEndpoint {
     /// The function the vertex lives in. For a call-site-anchored endpoint this is the
     /// *caller* (the function containing `call_site`); for a function-anchored endpoint it
     /// is the function the source/sink was declared on.
     pub infunc: FunctionId,
     pub vertex: FlowVertex,
-    pub label: Label,
+    /// The kinds the model gave this endpoint, sorted by [`Label::content_cmp`] and distinct.
+    pub labels: Vec<Label>,
     pub direction: TaintDirection,
     /// The call site this endpoint is anchored at, if any. When `Some`, `vertex` is a
     /// call-arg vertex in `infunc` and `call_site`'s function is `infunc`. `None` denotes a
@@ -37,10 +30,68 @@ pub struct QueryEndpoint {
     pub call_site: Option<PackedInsnSiteId>,
     /// Source-only: when `true`, this source is *saturating* — the seeded vertex is tainted
     /// and reading any subfield/offset off it is also tainted (recursively). Declared per
-    /// source in the model (`"saturating": true`), defaulting to `false`. Purely internal to
-    /// the search graph: it selects the seed's [`TaintLevel`](crate::facts::TaintLevel) and is
-    /// never emitted downstream.
+    /// source in the model (`"saturating": true`), defaulting to `false`. In the search graph it
+    /// selects the seed's [`TaintLevel`](crate::facts::TaintLevel).
     pub saturating: bool,
+}
+
+impl QueryEndpoint {
+    /// The fields that make the endpoint what it is, in `Ord`'s order.
+    fn identity(
+        &self,
+    ) -> (
+        FunctionId,
+        FlowVertex,
+        TaintDirection,
+        Option<PackedInsnSiteId>,
+        bool,
+    ) {
+        (
+            self.infunc,
+            self.vertex,
+            self.direction,
+            self.call_site,
+            self.saturating,
+        )
+    }
+}
+
+impl PartialEq for QueryEndpoint {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for QueryEndpoint {}
+
+impl Ord for QueryEndpoint {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.identity().cmp(&other.identity())
+    }
+}
+
+impl PartialOrd for QueryEndpoint {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::hash::Hash for QueryEndpoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.identity().hash(state)
+    }
+}
+
+/// `labels` as text: a JSON array of the kinds' names in the order given, `[]` for none.
+pub fn labels_text(labels: &[Label]) -> String {
+    let names: Vec<&str> = labels.iter().map(|l| l.0.as_ref()).collect();
+    serde_json::to_string(&names).expect("a list of strings serializes")
+}
+
+/// The kinds [`labels_text`] wrote, or `None` when `text` is not a JSON array of strings.
+pub fn labels_from_text(text: &str) -> Option<Vec<Label>> {
+    let names: Vec<String> = serde_json::from_str(text).ok()?;
+    Some(names.iter().map(|n| Label(n.as_str().into())).collect())
 }
 
 impl QueryEndpoint {
@@ -55,17 +106,17 @@ impl QueryEndpoint {
         TaintEndpoint {
             infunc: sites.get_function(self.infunc).unwrap().clone(),
             vertex: self.vertex,
-            label: self.label,
+            labels: self.labels,
             direction: self.direction,
         }
     }
 
-    /// `Ord`'s field order, with the vertex and label compared by content rather than by id.
+    /// `Ord`'s field order, with the vertex compared by content rather than by id. Like `Ord`,
+    /// it does not read `labels`.
     pub fn content_cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.infunc
             .cmp(&other.infunc)
             .then_with(|| self.vertex.content_cmp(&other.vertex))
-            .then_with(|| self.label.content_cmp(&other.label))
             .then_with(|| self.direction.cmp(&other.direction))
             .then_with(|| self.call_site.cmp(&other.call_site))
             .then_with(|| self.saturating.cmp(&other.saturating))
@@ -75,7 +126,7 @@ impl QueryEndpoint {
         QueryEndpoint {
             infunc: sites.get_function_id(endpoint.infunc).unwrap(),
             vertex: endpoint.vertex,
-            label: endpoint.label,
+            labels: endpoint.labels,
             direction: endpoint.direction,
             call_site: None,
             // `TaintEndpoint` does not carry the saturating flag; it is a search-graph
@@ -115,7 +166,7 @@ impl QueryEndpoint {
             out.push(QueryEndpoint {
                 infunc: insn_site.func_id,
                 vertex: FlowVertex::new(FlowVariable::call_arg_packed(call_arg), self.vertex.1),
-                label: self.label.clone(),
+                labels: self.labels.clone(),
                 direction: self.direction,
                 call_site: Some(*site),
                 saturating: self.saturating,
@@ -161,7 +212,7 @@ impl QueryEndpoint {
             out.push(QueryEndpoint {
                 infunc: insn_site.func_id,
                 vertex: FlowVertex::new(FlowVariable::call_arg_packed(call_arg), self.vertex.1),
-                label: self.label.clone(),
+                labels: self.labels.clone(),
                 direction: self.direction,
                 call_site: Some(*site),
                 saturating: self.saturating,
@@ -185,7 +236,7 @@ pub struct QueryEndpointDisplay<'a> {
 impl<'a> std::fmt::Display for QueryEndpointDisplay<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let QueryEndpoint {
-            label,
+            labels,
             direction,
             infunc,
             vertex,
@@ -197,7 +248,8 @@ impl<'a> std::fmt::Display for QueryEndpointDisplay<'a> {
 
         write!(
             f,
-            "{label} {direction} {name}({}) {}{}",
+            "{} {direction} {name}({}) {}{}",
+            labels_text(labels),
             infunc.id,
             vertex.0,
             vertex.1.to_dot_string()

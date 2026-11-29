@@ -10,7 +10,7 @@
 //! canonical form keeps sorted; a thread flow's steps keep their order.
 //!
 //! Types that hold no reference and no order number (`Physical`, `Region`, `Address`,
-//! `Keyed`, `Props`) are shared by both forms; the canonical form sorts their bags.
+//! `Keyed`, `End`, `Props`) are shared by both forms; the canonical form sorts their bags.
 //!
 //! Absence follows SARIF. An array SARIF defaults to empty (`locations`, `codeFlows`,
 //! `threadFlows`, `kinds`, `logicalLocations`) is a `Vec`, absent read as empty. A field SARIF
@@ -55,13 +55,28 @@ pub struct Physical<A> {
     pub address: Option<Address<A>>,
 }
 
-/// One entry of a property that maps a key to a set of atoms: a taint label to its vertices
-/// (`taintVertices`), or a formal to its labels (`taintedFormals`).
+/// One entry of a property that maps a key to a set of atoms: a formal to its labels
+/// (`taintedFormals`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyed<A> {
     pub key: A,
     /// A bag.
     pub values: Vec<A>,
+}
+
+/// A path result's `source` or `sink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End<A> {
+    /// `taintVertex`.
+    pub vertex: A,
+    /// `owner`, the name of the function or global that owns the vertex.
+    pub owner: A,
+    /// `caller`, the name of the function that holds the call of an end at a call.
+    pub caller: Option<A>,
+    /// `physicalLocations`, a bag; absent read as empty.
+    pub physical: Vec<Physical<A>>,
+    /// `saturating`, which a source has and a sink does not.
+    pub saturating: Option<bool>,
 }
 
 /// The `properties` of a result that are compared. Each is `None` when the key is absent.
@@ -70,11 +85,12 @@ pub struct Keyed<A> {
 pub struct Props<A> {
     /// `taintLabels`, a bag.
     pub labels: Option<Vec<A>>,
-    /// `taintVertex`, with the instruction id of a `call-arg` vertex already replaced.
+    /// `sinkLabels`, a bag.
+    pub sink_labels: Option<Vec<A>>,
+    /// `taintVertex`.
     pub vertex: Option<A>,
-    /// `taintVertices`, a bag of entries, each a label and a bag of vertices, the vertices
-    /// rewritten as `vertex` is.
-    pub vertices: Option<Vec<Keyed<A>>>,
+    /// `taintVertices`, a bag of vertices.
+    pub vertices: Option<Vec<A>>,
     /// `sourceFunctions`, a bag.
     pub source_fns: Option<Vec<A>>,
     /// `sinkFunctions`, a bag.
@@ -83,6 +99,12 @@ pub struct Props<A> {
     pub tainted_formals: Option<Vec<Keyed<A>>>,
     /// `import`, the debug profile's import name.
     pub import: Option<A>,
+    /// `saturating`, which a source result has.
+    pub saturating: Option<bool>,
+    /// `source`, a path result's source.
+    pub source: Option<End<A>>,
+    /// `sink`, a path result's sink.
+    pub sink: Option<End<A>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -128,7 +150,7 @@ pub struct RawStep<A> {
     /// `kinds`, in file order.
     pub kinds: Vec<A>,
     pub location: Option<RawLocation<A>>,
-    /// `properties.taintVertex`, rewritten as [`Props::vertex`] is.
+    /// `properties.taintVertex`.
     pub vertex: Option<A>,
     /// `properties.callee`.
     pub callee: Option<A>,
@@ -189,12 +211,10 @@ pub struct CanonStep<A> {
     pub summarized: Option<bool>,
 }
 
-/// A thread flow: all its steps in order, or, when only endpoints are compared, its first and
-/// last.
+/// A thread flow: all its steps in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonThreadFlow<A> {
     Steps(Vec<CanonStep<A>>),
-    Endpoints(CanonStep<A>, CanonStep<A>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,12 +229,11 @@ pub struct CanonResult<A> {
     pub rule: Option<A>,
     pub kind: A,
     pub level: A,
-    /// A bag; empty when only endpoints are compared.
+    /// A bag.
     pub locations: Vec<CanonLocation<A>>,
     /// A bag.
     pub code_flows: Vec<CanonCodeFlow<A>>,
-    /// Its bags sorted. When only endpoints are compared, only `labels`, `source_fns` and
-    /// `sink_fns` are kept; the rest are `None`.
+    /// Its bags sorted.
     pub props: Props<A>,
 }
 
@@ -242,14 +261,26 @@ pub struct KeyedV<A> {
     pub values: Seq<A>,
 }
 
+pub struct EndV<A> {
+    pub vertex: A,
+    pub owner: A,
+    pub caller: Option<A>,
+    pub physical: Seq<Physical<A>>,
+    pub saturating: Option<bool>,
+}
+
 pub struct PropsV<A> {
     pub labels: Option<Seq<A>>,
+    pub sink_labels: Option<Seq<A>>,
     pub vertex: Option<A>,
-    pub vertices: Option<Seq<KeyedV<A>>>,
+    pub vertices: Option<Seq<A>>,
     pub source_fns: Option<Seq<A>>,
     pub sink_fns: Option<Seq<A>>,
     pub tainted_formals: Option<Seq<KeyedV<A>>>,
     pub import: Option<A>,
+    pub saturating: Option<bool>,
+    pub source: Option<EndV<A>>,
+    pub sink: Option<EndV<A>>,
 }
 
 pub struct RawRunV<A> {
@@ -303,7 +334,6 @@ pub struct CanonStepV<A> {
 
 pub enum CanonThreadFlowV<A> {
     Steps(Seq<CanonStepV<A>>),
-    Endpoints(CanonStepV<A>, CanonStepV<A>),
 }
 
 pub struct CanonCodeFlowV<A> {
@@ -333,9 +363,28 @@ pub open spec fn opt_keyed<A>(v: Option<Vec<Keyed<A>>>) -> Option<Seq<KeyedV<A>>
     }
 }
 
+pub open spec fn opt_end<A>(e: Option<End<A>>) -> Option<EndV<A>> {
+    match e {
+        Some(e) => Some(e@),
+        None => None,
+    }
+}
+
 impl<A> Keyed<A> {
     pub open spec fn view(&self) -> KeyedV<A> {
         KeyedV { key: self.key, values: self.values@ }
+    }
+}
+
+impl<A> End<A> {
+    pub open spec fn view(&self) -> EndV<A> {
+        EndV {
+            vertex: self.vertex,
+            owner: self.owner,
+            caller: self.caller,
+            physical: self.physical@,
+            saturating: self.saturating,
+        }
     }
 }
 
@@ -343,12 +392,16 @@ impl<A> Props<A> {
     pub open spec fn view(&self) -> PropsV<A> {
         PropsV {
             labels: opt_seq(self.labels),
+            sink_labels: opt_seq(self.sink_labels),
             vertex: self.vertex,
-            vertices: opt_keyed(self.vertices),
+            vertices: opt_seq(self.vertices),
             source_fns: opt_seq(self.source_fns),
             sink_fns: opt_seq(self.sink_fns),
             tainted_formals: opt_keyed(self.tainted_formals),
             import: self.import,
+            saturating: self.saturating,
+            source: opt_end(self.source),
+            sink: opt_end(self.sink),
         }
     }
 }
@@ -436,7 +489,6 @@ impl<A> CanonThreadFlow<A> {
             CanonThreadFlow::Steps(s) => CanonThreadFlowV::Steps(
                 s@.map_values(|x: CanonStep<A>| x@),
             ),
-            CanonThreadFlow::Endpoints(a, b) => CanonThreadFlowV::Endpoints(a@, b@),
         }
     }
 }

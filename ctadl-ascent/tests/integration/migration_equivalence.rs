@@ -706,10 +706,10 @@ fn normalize(m: &ProgramModelMatches, sites: &BTreeSet<(String, String)>) -> Mat
     }
     for e in &m.endpoints {
         let what = format!(
-            "{:?} {} kind={} wildcard={} saturating={} local={:?}",
+            "{:?} {}{} wildcard={} saturating={} local={:?}",
             e.direction,
             port_text(e.selector_ty, e.index, &e.path),
-            e.label,
+            e.label.map_or(String::new(), |k| format!(" kind={k}")),
             e.wildcard,
             e.saturating,
             e.local_index,
@@ -2247,12 +2247,6 @@ faithful! {
         "taint": [], "forward_self": true,
         "sources": [{"kind": "S", "port": "Return"}],
     }));
-    java,
-}
-
-faithful! {
-    /// A source with no `kind` is refused, not defaulted.
-    model_source_without_kind = with_model(json!([sig_name("get")]), json!({"sources": [{"port": "Return"}]}));
     java,
 }
 

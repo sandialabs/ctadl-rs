@@ -1200,7 +1200,7 @@ impl EncodeColumn<QueryEndpoint> for DefaultEncoder {
                 &(name.to_owned() + "_infunc"),
                 &(name.to_owned() + "_var"),
                 &(name.to_owned() + "_path"),
-                &(name.to_owned() + "_label"),
+                &(name.to_owned() + "_labels"),
                 &(name.to_owned() + "_direction"),
                 &(name.to_owned() + "_call_site"),
             ],
@@ -1210,7 +1210,7 @@ impl EncodeColumn<QueryEndpoint> for DefaultEncoder {
                         e.infunc,
                         e.vertex.0,
                         e.vertex.1,
-                        e.label,
+                        facts::labels_text(&e.labels),
                         e.direction,
                         e.call_site,
                     )
@@ -1231,7 +1231,7 @@ impl DecodeColumn<QueryEndpoint> for DefaultDecoder {
                 &(name.to_owned() + "_infunc"),
                 &(name.to_owned() + "_var"),
                 &(name.to_owned() + "_path"),
-                &(name.to_owned() + "_label"),
+                &(name.to_owned() + "_labels"),
                 &(name.to_owned() + "_direction"),
                 &(name.to_owned() + "_call_site"),
             ],
@@ -1239,15 +1239,22 @@ impl DecodeColumn<QueryEndpoint> for DefaultDecoder {
         )
         .into_iter()
         .map(
-            |(infunc, var, path, label, direction, call_site)| QueryEndpoint {
-                infunc,
-                vertex: facts::FlowVertex::new(var, path),
-                label,
-                direction,
-                call_site,
-                // Not persisted: `saturating` is a search-graph concern re-derived from the
-                // model each query.
-                saturating: false,
+            move |(infunc, var, path, labels, direction, call_site): (_, _, _, String, _, _)| {
+                QueryEndpoint {
+                    infunc,
+                    vertex: facts::FlowVertex::new(var, path),
+                    labels: facts::labels_from_text(&labels).unwrap_or_else(|| {
+                        panic!(
+                            "corrupt kinds {labels:?} in fact column \"{name}_labels\"\n\
+                         this index was written by an incompatible build; re-run `ctadl index`"
+                        )
+                    }),
+                    direction,
+                    call_site,
+                    // Not persisted: `saturating` is a search-graph concern re-derived from the
+                    // model each query.
+                    saturating: false,
+                }
             },
         )
     }

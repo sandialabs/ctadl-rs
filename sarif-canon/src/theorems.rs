@@ -1,14 +1,15 @@
-//! What the canonical form is for, end to end: `theorem_canon_invariant` and
-//! `theorem_diff_empty_iff_equal`.
+//! What the canonical form and the label pairs are for, end to end: `theorem_canon_invariant`,
+//! `theorem_diff_empty_iff_equal` and `theorem_label_pairs_diff`.
 
 use crate::canon::*;
+use crate::label_pairs::strictly_sorted;
 use crate::order::*;
 use crate::prims::*;
 use crate::sort::lemma_sorted_unique;
 use crate::types::*;
-use multiset_diff::proofs::theorem_reports_exactly_count_differences;
+use multiset_diff::proofs::{theorem_no_value_twice, theorem_reports_exactly_count_differences};
 use multiset_diff::{count, count_all, diff_from, sorted};
-use order_laws::{eqv, le, total_order};
+use order_laws::{eqv, le, lt, total_order};
 use std::cmp::Ordering;
 use vstd::prelude::*;
 
@@ -69,14 +70,27 @@ pub open spec fn opt_keyeds_permuted<A>(x: Option<Seq<KeyedV<A>>>, y: Option<Seq
     )
 }
 
+/// The same end, its physical locations permuted.
+pub open spec fn end_permuted<A>(x: EndV<A>, y: EndV<A>) -> bool {
+    &&& x.vertex == y.vertex
+    &&& x.owner == y.owner
+    &&& x.caller == y.caller
+    &&& bag_rel(x.physical, y.physical, same())
+    &&& x.saturating == y.saturating
+}
+
 pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& opt_atoms_permuted(x.labels, y.labels)
+    &&& opt_atoms_permuted(x.sink_labels, y.sink_labels)
     &&& x.vertex == y.vertex
-    &&& opt_keyeds_permuted(x.vertices, y.vertices)
+    &&& opt_atoms_permuted(x.vertices, y.vertices)
     &&& opt_atoms_permuted(x.source_fns, y.source_fns)
     &&& opt_atoms_permuted(x.sink_fns, y.sink_fns)
     &&& opt_keyeds_permuted(x.tainted_formals, y.tainted_formals)
     &&& x.import == y.import
+    &&& x.saturating == y.saturating
+    &&& opt_rel(x.source, y.source, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
+    &&& opt_rel(x.sink, y.sink, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
 }
 
 pub open spec fn location_permuted<A>(x: RawLocationV<A>, y: RawLocationV<A>) -> bool {
@@ -422,27 +436,27 @@ spec fn flat<V>(ss: Seq<Seq<V>>) -> Seq<V>
     }
 }
 
-spec fn per_run<A>(oa: spec_fn(A, A) -> Ordering, runs: Seq<RawRunV<A>>, endpoints_rule: Option<A>) -> Seq<
+spec fn per_run<A>(oa: spec_fn(A, A) -> Ordering, runs: Seq<RawRunV<A>>) -> Seq<
     Result<Seq<CanonResultV<A>>, Error>,
 > {
-    spec_canon_seq(runs, |r: RawRunV<A>| spec_run_results(oa, r, endpoints_rule))
+    spec_canon_seq(runs, |r: RawRunV<A>| spec_run_results(oa, r))
 }
 
-proof fn lemma_pool_flat<A>(oa: spec_fn(A, A) -> Ordering, runs: Seq<RawRunV<A>>, endpoints_rule: Option<A>)
+proof fn lemma_pool_flat<A>(oa: spec_fn(A, A) -> Ordering, runs: Seq<RawRunV<A>>)
     ensures
         ({
-            let all = spec_all_ok(per_run(oa, runs, endpoints_rule));
-            &&& spec_pool(oa, runs, endpoints_rule) is Err <==> all is Err
-            &&& all is Ok ==> spec_pool(oa, runs, endpoints_rule)->Ok_0 == flat(all->Ok_0)
+            let all = spec_all_ok(per_run(oa, runs));
+            &&& spec_pool(oa, runs) is Err <==> all is Err
+            &&& all is Ok ==> spec_pool(oa, runs)->Ok_0 == flat(all->Ok_0)
         }),
     decreases runs.len(),
 {
-    let rr = per_run(oa, runs, endpoints_rule);
+    let rr = per_run(oa, runs);
     if runs.len() == 0 {
         return;
     }
-    lemma_pool_flat(oa, runs.drop_first(), endpoints_rule);
-    assert(rr.drop_first() =~= per_run(oa, runs.drop_first(), endpoints_rule));
+    lemma_pool_flat(oa, runs.drop_first());
+    assert(rr.drop_first() =~= per_run(oa, runs.drop_first()));
     if let Ok(first) = rr[0] {
         if let Ok(rest) = spec_all_ok(rr.drop_first()) {
             let all = seq![first] + rest;
@@ -677,6 +691,23 @@ proof fn lemma_opt_atoms_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: Option<Se
     }
 }
 
+/// Ends, if present, whose physical locations are permuted give the same canonical end.
+proof fn lemma_opt_end_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: Option<EndV<A>>, y: Option<EndV<A>>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        opt_rel(x, y, |a: EndV<A>, b: EndV<A>| end_permuted(a, b)),
+    ensures
+        x is None <==> y is None,
+        x is Some ==> spec_canon_end(oa, x->Some_0) == spec_canon_end(oa, y->Some_0),
+{
+    if let (Some(a), Some(b)) = (x, y) {
+        assert(end_permuted(a, b));
+        lemma_ord_physical(oa);
+        lemma_atoms_permuted(ord_physical(oa), a.physical, b.physical);
+    }
+}
+
 proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y: PropsV<A>)
     requires
         total_order(oa),
@@ -686,16 +717,18 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
         spec_canon_props(oa, x) == spec_canon_props(oa, y),
 {
     lemma_opt_atoms_permuted(oa, x.labels, y.labels);
+    lemma_opt_atoms_permuted(oa, x.sink_labels, y.sink_labels);
     lemma_opt_atoms_permuted(oa, x.source_fns, y.source_fns);
     lemma_opt_atoms_permuted(oa, x.sink_fns, y.sink_fns);
-    lemma_keyeds_permuted(oa, x.vertices, y.vertices);
+    lemma_opt_atoms_permuted(oa, x.vertices, y.vertices);
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
+    lemma_opt_end_permuted(oa, x.source, y.source);
+    lemma_opt_end_permuted(oa, x.sink, y.sink);
 }
 
 proof fn lemma_result_permuted<A>(
     oa: spec_fn(A, A) -> Ordering,
     t: Seq<RawLogical<A>>,
-    endpoints_rule: Option<A>,
     x: RawResultV<A>,
     y: RawResultV<A>,
 )
@@ -705,8 +738,8 @@ proof fn lemma_result_permuted<A>(
         result_permuted(x, y),
     ensures
         same_outcome(
-            spec_canon_result(oa, t, endpoints_rule, x),
-            spec_canon_result(oa, t, endpoints_rule, y),
+            spec_canon_result(oa, t, x),
+            spec_canon_result(oa, t, y),
         ),
 {
     let lrel = |a: RawLocationV<A>, b: RawLocationV<A>| location_permuted(a, b);
@@ -748,7 +781,6 @@ proof fn lemma_result_permuted<A>(
 /// Permuting a run's results, at any depth: both fail, or both succeed with the same multiset.
 proof fn lemma_run_permuted<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     x: RawRunV<A>,
     y: RawRunV<A>,
 )
@@ -757,29 +789,28 @@ proof fn lemma_run_permuted<A>(
         equal_means_eq(oa),
         run_permuted(x, y),
     ensures
-        spec_run_results(oa, x, endpoints_rule) is Err <==> spec_run_results(oa, y, endpoints_rule) is Err,
-        spec_run_results(oa, x, endpoints_rule) is Ok ==> spec_run_results(
+        spec_run_results(oa, x) is Err <==> spec_run_results(oa, y) is Err,
+        spec_run_results(oa, x) is Ok ==> spec_run_results(
             oa,
             x,
-            endpoints_rule,
-        )->Ok_0.to_multiset() == spec_run_results(oa, y, endpoints_rule)->Ok_0.to_multiset(),
+        )->Ok_0.to_multiset() == spec_run_results(oa, y)->Ok_0.to_multiset(),
 {
     let rel = |a: RawResultV<A>, b: RawResultV<A>| result_permuted(a, b);
     let pi = choose|pi: Seq<int>|
         #[trigger] is_permutation(pi, x.results.len()) && y.results.len() == x.results.len()
             && forall|k: int| 0 <= k < x.results.len() ==> rel(x.results[k], y.results[#[trigger] pi[k]]);
-    let f = |r: RawResultV<A>| spec_canon_result(oa, x.logical, endpoints_rule, r);
+    let f = |r: RawResultV<A>| spec_canon_result(oa, x.logical, r);
     let rx = spec_canon_seq(x.results, f);
     let ry = spec_canon_seq(y.results, f);
     assert forall|k: int| 0 <= k < rx.len() implies same_outcome(rx[k], #[trigger] ry[pi[k]]) by {
         assert(rel(x.results[k], y.results[pi[k]]));
         assert(0 <= pi[k] < x.results.len());
-        lemma_result_permuted(oa, x.logical, endpoints_rule, x.results[k], y.results[pi[k]]);
+        lemma_result_permuted(oa, x.logical, x.results[k], y.results[pi[k]]);
     }
     lemma_ord_result(oa);
     lemma_bag_outcome(ord_result(oa), rx, ry, pi);
-    assert(spec_run_results(oa, x, endpoints_rule) == spec_all_ok(rx));
-    assert(spec_run_results(oa, y, endpoints_rule) == spec_all_ok(ry));
+    assert(spec_run_results(oa, x) == spec_all_ok(rx));
+    assert(spec_run_results(oa, y) == spec_all_ok(ry));
     if spec_all_ok(rx) is Ok {
         lemma_canon_bag(ord_result(oa), spec_all_ok(rx)->Ok_0);
         lemma_canon_bag(ord_result(oa), spec_all_ok(ry)->Ok_0);
@@ -788,7 +819,6 @@ proof fn lemma_run_permuted<A>(
 
 proof fn lemma_permuted_bags<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     xs: Seq<RawRunV<A>>,
     ys: Seq<RawRunV<A>>,
 )
@@ -797,16 +827,16 @@ proof fn lemma_permuted_bags<A>(
         equal_means_eq(oa),
         permuted_bags(xs, ys),
     ensures
-        same_outcome(spec_canon_runs(oa, xs, endpoints_rule), spec_canon_runs(oa, ys, endpoints_rule)),
+        same_outcome(spec_canon_runs(oa, xs), spec_canon_runs(oa, ys)),
 {
     let rel = |a: RawRunV<A>, b: RawRunV<A>| run_permuted(a, b);
     let pi = choose|pi: Seq<int>|
         #[trigger] is_permutation(pi, xs.len()) && ys.len() == xs.len() && forall|k: int|
             0 <= k < xs.len() ==> rel(xs[k], ys[#[trigger] pi[k]]);
-    let rx = per_run(oa, xs, endpoints_rule);
-    let ry = per_run(oa, ys, endpoints_rule);
-    lemma_pool_flat(oa, xs, endpoints_rule);
-    lemma_pool_flat(oa, ys, endpoints_rule);
+    let rx = per_run(oa, xs);
+    let ry = per_run(oa, ys);
+    lemma_pool_flat(oa, xs);
+    lemma_pool_flat(oa, ys);
     lemma_all_ok(rx);
     lemma_all_ok(ry);
     let n = xs.len();
@@ -816,7 +846,7 @@ proof fn lemma_permuted_bags<A>(
     } by {
         assert(rel(xs[k], ys[pi[k]]));
         assert(0 <= pi[k] < n);
-        lemma_run_permuted(oa, endpoints_rule, xs[k], ys[pi[k]]);
+        lemma_run_permuted(oa, xs[k], ys[pi[k]]);
     }
     if spec_all_ok(rx) is Ok {
         assert forall|j: int| 0 <= j < n implies (#[trigger] ry[j]) is Ok by {
@@ -968,7 +998,6 @@ proof fn lemma_result_renumbered<A>(
     pi: Seq<int>,
     t: Seq<RawLogical<A>>,
     u: Seq<RawLogical<A>>,
-    endpoints_rule: Option<A>,
     x: RawResultV<A>,
     y: RawResultV<A>,
 )
@@ -976,7 +1005,7 @@ proof fn lemma_result_renumbered<A>(
         renumbered_table(t, u, pi),
         result_renumbered(pi, t.len(), x, y),
     ensures
-        spec_canon_result(oa, t, endpoints_rule, x) == spec_canon_result(oa, u, endpoints_rule, y),
+        spec_canon_result(oa, t, x) == spec_canon_result(oa, u, y),
 {
     let lrel = |a: RawLocationV<A>, b: RawLocationV<A>| location_renumbered(pi, t.len(), a, b);
     let lx = spec_canon_seq(x.locations, |l: RawLocationV<A>| spec_canon_location(oa, t, l));
@@ -999,48 +1028,46 @@ proof fn lemma_result_renumbered<A>(
 
 proof fn lemma_run_renumbered<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     x: RawRunV<A>,
     y: RawRunV<A>,
 )
     requires
         renumbered(x, y),
     ensures
-        spec_run_results(oa, x, endpoints_rule) == spec_run_results(oa, y, endpoints_rule),
+        spec_run_results(oa, x) == spec_run_results(oa, y),
 {
     let pi = choose|pi: Seq<int>| #[trigger] run_renumbered(pi, x, y);
     let t = x.logical;
     let u = y.logical;
     let rel = |a: RawResultV<A>, b: RawResultV<A>| result_renumbered(pi, t.len(), a, b);
-    let rx = spec_canon_seq(x.results, |r: RawResultV<A>| spec_canon_result(oa, t, endpoints_rule, r));
-    let ry = spec_canon_seq(y.results, |r: RawResultV<A>| spec_canon_result(oa, u, endpoints_rule, r));
+    let rx = spec_canon_seq(x.results, |r: RawResultV<A>| spec_canon_result(oa, t, r));
+    let ry = spec_canon_seq(y.results, |r: RawResultV<A>| spec_canon_result(oa, u, r));
     assert forall|k: int| 0 <= k < rx.len() implies #[trigger] rx[k] == ry[k] by {
         assert(rel(x.results[k], y.results[k]));
-        lemma_result_renumbered(oa, pi, t, u, endpoints_rule, x.results[k], y.results[k]);
+        lemma_result_renumbered(oa, pi, t, u, x.results[k], y.results[k]);
     }
     assert(rx =~= ry);
 }
 
 proof fn lemma_renumbered_runs<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     xs: Seq<RawRunV<A>>,
     ys: Seq<RawRunV<A>>,
 )
     requires
         renumbered_runs(xs, ys),
     ensures
-        spec_canon_runs(oa, xs, endpoints_rule) == spec_canon_runs(oa, ys, endpoints_rule),
+        spec_canon_runs(oa, xs) == spec_canon_runs(oa, ys),
 {
     let rel = |a: RawRunV<A>, b: RawRunV<A>| renumbered(a, b);
-    let rx = per_run(oa, xs, endpoints_rule);
-    let ry = per_run(oa, ys, endpoints_rule);
+    let rx = per_run(oa, xs);
+    let ry = per_run(oa, ys);
     assert forall|k: int| 0 <= k < rx.len() implies #[trigger] rx[k] == ry[k] by {
         assert(rel(xs[k], ys[k]));
-        lemma_run_renumbered(oa, endpoints_rule, xs[k], ys[k]);
+        lemma_run_renumbered(oa, xs[k], ys[k]);
     }
     assert(rx =~= ry);
-    lemma_pool_same(oa, xs, ys, endpoints_rule);
+    lemma_pool_same(oa, xs, ys);
 }
 
 /// Runs whose results are the same have the same pool, error included.
@@ -1048,25 +1075,24 @@ proof fn lemma_pool_same<A>(
     oa: spec_fn(A, A) -> Ordering,
     xs: Seq<RawRunV<A>>,
     ys: Seq<RawRunV<A>>,
-    endpoints_rule: Option<A>,
 )
     requires
-        per_run(oa, xs, endpoints_rule) == per_run(oa, ys, endpoints_rule),
+        per_run(oa, xs) == per_run(oa, ys),
     ensures
-        spec_pool(oa, xs, endpoints_rule) == spec_pool(oa, ys, endpoints_rule),
+        spec_pool(oa, xs) == spec_pool(oa, ys),
     decreases xs.len(),
 {
-    let rx = per_run(oa, xs, endpoints_rule);
-    let ry = per_run(oa, ys, endpoints_rule);
+    let rx = per_run(oa, xs);
+    let ry = per_run(oa, ys);
     assert(xs.len() == rx.len() && ys.len() == ry.len());
     if xs.len() == 0 {
         return;
     }
-    assert(rx[0] == spec_run_results(oa, xs[0], endpoints_rule));
-    assert(ry[0] == spec_run_results(oa, ys[0], endpoints_rule));
-    assert(per_run(oa, xs.drop_first(), endpoints_rule) =~= rx.drop_first());
-    assert(per_run(oa, ys.drop_first(), endpoints_rule) =~= ry.drop_first());
-    lemma_pool_same(oa, xs.drop_first(), ys.drop_first(), endpoints_rule);
+    assert(rx[0] == spec_run_results(oa, xs[0]));
+    assert(ry[0] == spec_run_results(oa, ys[0]));
+    assert(per_run(oa, xs.drop_first()) =~= rx.drop_first());
+    assert(per_run(oa, ys.drop_first()) =~= ry.drop_first());
+    lemma_pool_same(oa, xs.drop_first(), ys.drop_first());
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,7 +1100,6 @@ proof fn lemma_pool_same<A>(
 
 proof fn lemma_one_step<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     xs: Seq<RawRunV<A>>,
     ys: Seq<RawRunV<A>>,
 )
@@ -1083,18 +1108,17 @@ proof fn lemma_one_step<A>(
         equal_means_eq(oa),
         one_step(xs, ys),
     ensures
-        same_outcome(spec_canon_runs(oa, xs, endpoints_rule), spec_canon_runs(oa, ys, endpoints_rule)),
+        same_outcome(spec_canon_runs(oa, xs), spec_canon_runs(oa, ys)),
 {
     if renumbered_runs(xs, ys) {
-        lemma_renumbered_runs(oa, endpoints_rule, xs, ys);
+        lemma_renumbered_runs(oa, xs, ys);
     } else {
-        lemma_permuted_bags(oa, endpoints_rule, xs, ys);
+        lemma_permuted_bags(oa, xs, ys);
     }
 }
 
 proof fn lemma_chain<A>(
     oa: spec_fn(A, A) -> Ordering,
-    endpoints_rule: Option<A>,
     chain: Seq<Seq<RawRunV<A>>>,
     k: int,
 )
@@ -1105,18 +1129,18 @@ proof fn lemma_chain<A>(
         0 <= k < chain.len(),
     ensures
         same_outcome(
-            spec_canon_runs(oa, chain[0], endpoints_rule),
-            spec_canon_runs(oa, chain[k], endpoints_rule),
+            spec_canon_runs(oa, chain[0]),
+            spec_canon_runs(oa, chain[k]),
         ),
     decreases k,
 {
     if k > 0 {
-        lemma_chain(oa, endpoints_rule, chain, k - 1);
-        lemma_one_step(oa, endpoints_rule, chain[k - 1], chain[k]);
+        lemma_chain(oa, chain, k - 1);
+        lemma_one_step(oa, chain[k - 1], chain[k]);
         lemma_same_outcome_trans(
-            spec_canon_runs(oa, chain[0], endpoints_rule),
-            spec_canon_runs(oa, chain[k - 1], endpoints_rule),
-            spec_canon_runs(oa, chain[k], endpoints_rule),
+            spec_canon_runs(oa, chain[0]),
+            spec_canon_runs(oa, chain[k - 1]),
+            spec_canon_runs(oa, chain[k]),
         );
     }
 }
@@ -1135,18 +1159,17 @@ pub proof fn theorem_canon_invariant<A>(
     oa: spec_fn(A, A) -> Ordering,
     xs: Seq<RawRunV<A>>,
     ys: Seq<RawRunV<A>>,
-    endpoints_rule: Option<A>,
 )
     requires
         total_order(oa),
         equal_means_eq(oa),
         rewritten(xs, ys),
     ensures
-        same_outcome(spec_canon_runs(oa, xs, endpoints_rule), spec_canon_runs(oa, ys, endpoints_rule)),
+        same_outcome(spec_canon_runs(oa, xs), spec_canon_runs(oa, ys)),
 {
     let chain = choose|chain: Seq<Seq<RawRunV<A>>>|
         #[trigger] is_chain(chain) && chain[0] == xs && chain.last() == ys;
-    lemma_chain(oa, endpoints_rule, chain, chain.len() - 1);
+    lemma_chain(oa, chain, chain.len() - 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1159,6 +1182,9 @@ pub open spec fn views<A>(s: Seq<CanonResult<A>>) -> Seq<CanonResultV<A>> {
 /// On two sorted sequences of canonical results, such as `canon_runs` returns, `multiset_diff`
 /// reports exactly the results whose numbers of occurrences differ, with those numbers, so it
 /// reports nothing exactly when the two multisets are equal.
+// In its own solver, so the proofs before it in this module cannot push it past its resource
+// limit.
+#[verifier::spinoff_prover]
 pub proof fn theorem_diff_empty_iff_equal<'a, A>(
     oa: spec_fn(A, A) -> Ordering,
     a: &'a [CanonResult<A>],
@@ -1292,6 +1318,174 @@ proof fn lemma_count_views<A>(
         lemma_count_views(oa, s, hi - 1, c);
         assert(views(s.take(hi)) =~= views(s.take(hi - 1)).push(s[hi - 1]@));
         assert(eqv(ord_result_exec(oa), s[hi - 1], c) <==> s[hi - 1]@ == c@);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The label-pair diff.
+
+/// On two strictly sorted sequences of label pairs, such as `label_pairs` returns,
+/// `multiset_diff` reports each pair in one and not the other once, with counts 1 and 0, and
+/// nothing else, so it reports nothing exactly when the two sets are equal.
+pub proof fn theorem_label_pairs_diff<'a, A>(
+    oa: spec_fn(A, A) -> Ordering,
+    a: &'a [(Option<A>, Option<A>)],
+    b: &'a [(Option<A>, Option<A>)],
+)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), a@),
+        strictly_sorted(ord_pair(ord_opt(oa), ord_opt(oa)), b@),
+        a@.len() <= usize::MAX,
+        b@.len() <= usize::MAX,
+    ensures
+        ({
+            let d = diff_from(ord_pair(ord_opt(oa), ord_opt(oa)), a, b, 0, 0);
+            &&& forall|k: int| 0 <= k < d.len() ==> {
+                ||| {
+                    &&& (#[trigger] d[k]).count_a == 1
+                    &&& d[k].count_b == 0
+                    &&& a@.contains(*d[k].row)
+                    &&& !b@.contains(*d[k].row)
+                }
+                ||| {
+                    &&& d[k].count_a == 0
+                    &&& d[k].count_b == 1
+                    &&& !a@.contains(*d[k].row)
+                    &&& b@.contains(*d[k].row)
+                }
+            }
+            &&& forall|p: (Option<A>, Option<A>)|
+                #![trigger a@.contains(p)]
+                #![trigger b@.contains(p)]
+                a@.contains(p) != b@.contains(p) ==> exists|k: int|
+                    0 <= k < d.len() && *(#[trigger] d[k]).row == p
+            &&& forall|k1: int, k2: int|
+                0 <= k1 < k2 < d.len() ==> *(#[trigger] d[k1]).row != *(#[trigger] d[k2]).row
+            &&& d.len() == 0 <==> a@.to_set() == b@.to_set()
+        }),
+{
+    let o = ord_pair(ord_opt(oa), ord_opt(oa));
+    lemma_strict_opt(oa);
+    lemma_strict_pair(ord_opt(oa), ord_opt(oa));
+    lemma_strictly_sorted_sorted(o, a@);
+    lemma_strictly_sorted_sorted(o, b@);
+    theorem_reports_exactly_count_differences(o, a, b);
+    theorem_no_value_twice(o, a, b);
+    let d = diff_from(o, a, b, 0, 0);
+    assert forall|p: (Option<A>, Option<A>)|
+        #![trigger count_all(o, a@, p)]
+        #![trigger count_all(o, b@, p)]
+        count_all(o, a@, p) == (if a@.contains(p) {
+            1nat
+        } else {
+            0nat
+        }) && count_all(o, b@, p) == (if b@.contains(p) {
+            1nat
+        } else {
+            0nat
+        }) by {
+        lemma_count_all_strictly_sorted(o, a@, p);
+        lemma_count_all_strictly_sorted(o, b@, p);
+    }
+    assert forall|k: int| 0 <= k < d.len() implies {
+        ||| {
+            &&& (#[trigger] d[k]).count_a == 1
+            &&& d[k].count_b == 0
+            &&& a@.contains(*d[k].row)
+            &&& !b@.contains(*d[k].row)
+        }
+        ||| {
+            &&& d[k].count_a == 0
+            &&& d[k].count_b == 1
+            &&& !a@.contains(*d[k].row)
+            &&& b@.contains(*d[k].row)
+        }
+    } by {
+        assert(d[k].count_a == count_all(o, a@, *d[k].row));
+        assert(d[k].count_b == count_all(o, b@, *d[k].row));
+    }
+    assert forall|p: (Option<A>, Option<A>)| #[trigger] a@.contains(p) != b@.contains(p) implies exists|k: int|
+        0 <= k < d.len() && *(#[trigger] d[k]).row == p by {
+        assert(count_all(o, a@, p) != count_all(o, b@, p));
+        let k = choose|k: int| 0 <= k < d.len() && eqv(o, *(#[trigger] d[k]).row, p);
+        assert(*d[k].row == p);
+    }
+    assert forall|k1: int, k2: int|
+        0 <= k1 < k2 < d.len() implies *(#[trigger] d[k1]).row != *(#[trigger] d[k2]).row by {
+        assert(lt(o, *d[k1].row, *d[k2].row));
+    }
+    if d.len() == 0 {
+        assert forall|p: (Option<A>, Option<A>)| a@.to_set().contains(p) == b@.to_set().contains(p) by {
+            if a@.contains(p) != b@.contains(p) {
+                let k = choose|k: int| 0 <= k < d.len() && *(#[trigger] d[k]).row == p;
+            }
+        }
+        assert(a@.to_set() =~= b@.to_set());
+    }
+    if a@.to_set() == b@.to_set() && d.len() > 0 {
+        let r = *d[0].row;
+        assert(a@.to_set().contains(r) == a@.contains(r));
+        assert(b@.to_set().contains(r) == b@.contains(r));
+    }
+}
+
+/// A strictly sorted sequence is sorted.
+proof fn lemma_strictly_sorted_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>)
+    requires
+        strictly_sorted(ord, s),
+    ensures
+        sorted(ord, s),
+{
+    assert forall|p: int, q: int| 0 <= p < q < s.len() implies le(ord, #[trigger] s[p], #[trigger] s[q]) by {
+        assert(lt(ord, s[p], s[q]));
+    }
+}
+
+/// In a strictly sorted sequence, under an order whose `Equal` is equality, a value occurs once
+/// if it is a member and not at all otherwise.
+proof fn lemma_count_all_strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>, v: T)
+    requires
+        strict(ord),
+        strictly_sorted(ord, s),
+    ensures
+        count_all(ord, s, v) == (if s.contains(v) {
+            1nat
+        } else {
+            0nat
+        }),
+{
+    lemma_count_strictly_sorted(ord, s, s.len() as int, v);
+}
+
+proof fn lemma_count_strictly_sorted<T>(ord: spec_fn(T, T) -> Ordering, s: Seq<T>, hi: int, v: T)
+    requires
+        strict(ord),
+        strictly_sorted(ord, s),
+        0 <= hi <= s.len(),
+    ensures
+        count(ord, s, 0, hi, v) == (if exists|i: int| 0 <= i < hi && s[i] == v {
+            1nat
+        } else {
+            0nat
+        }),
+    decreases hi,
+{
+    if hi > 0 {
+        lemma_count_strictly_sorted(ord, s, hi - 1, v);
+        assert(eqv(ord, s[hi - 1], v) <==> s[hi - 1] == v);
+        if s[hi - 1] == v {
+            assert forall|i: int| 0 <= i < hi - 1 implies s[i] != v by {
+                assert(lt(ord, s[i], s[hi - 1]));
+                assert(ord(v, v) == Ordering::Equal);
+            }
+        } else {
+            if exists|i: int| 0 <= i < hi && s[i] == v {
+                let i = choose|i: int| 0 <= i < hi && s[i] == v;
+                assert(0 <= i < hi - 1);
+            }
+        }
     }
 }
 

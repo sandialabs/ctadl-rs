@@ -15,7 +15,6 @@
 use crate::common::store_dir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -71,8 +70,7 @@ fn query_source_tree(case: &str) -> Value {
     let query_models = dir.join(format!("{case}-query.json"));
     std::fs::write(&query_models, QUERY_MODEL).expect("writing query model");
     let sarif: PathBuf = dir.join(format!("{case}.sarif"));
-    crate::common::query(&project, &[query_models], &sarif, SarifProfile::Human, None)
-        .expect("querying");
+    crate::common::query(&project, &[query_models], &sarif, None).expect("querying");
 
     let text = std::fs::read_to_string(&sarif).expect("reading sarif");
     serde_json::from_str(&text).expect("parsing sarif")

@@ -12,3 +12,11 @@ sink(F::arg(0), kind = "TaintedData") :-
 
 sink(F::arg(0), kind = "TaintedData") :-
   fun(F, name = "sinkBytes", parent = "LJniEnv;");
+
+sink(F::arg(0), kind = "TaintedData") :-
+  fun(F, name = "keep");
+sink(F::arg(0), kind = "TaintedData") :-
+  fun(F, language in {"pcode", "lua", "c", "flowy"}),
+  F = "keep";
+
+query(each source -> each sink);

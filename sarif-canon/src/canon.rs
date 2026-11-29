@@ -5,10 +5,6 @@
 //! locations, kinds and the set- and map-valued properties) are sorted; a thread flow's steps
 //! keep their order, after a check that their `executionOrder` values increase.
 //!
-//! With an endpoints rule, a result of that rule is cut to what `spec_endpoints_result` keeps.
-//! Its full form is still built first, so an input that cannot be canonicalized is an error
-//! with or without the endpoints rule.
-//!
 //! The errors, the first in the order the form is built (results in order; within a result,
 //! its locations, then its code flows; within a thread flow, the empty check, the
 //! `executionOrder` check, then its steps): a reference past the end of the table
@@ -138,15 +134,36 @@ pub open spec fn spec_canon_keyeds<A>(
     }
 }
 
+/// An end with its physical locations sorted.
+pub open spec fn spec_canon_end<A>(oa: spec_fn(A, A) -> Ordering, e: EndV<A>) -> EndV<A> {
+    EndV {
+        vertex: e.vertex,
+        owner: e.owner,
+        caller: e.caller,
+        physical: spec_canon_bag(ord_physical(oa), e.physical),
+        saturating: e.saturating,
+    }
+}
+
 pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>) -> PropsV<A> {
     PropsV {
         labels: spec_canon_atoms(oa, p.labels),
+        sink_labels: spec_canon_atoms(oa, p.sink_labels),
         vertex: p.vertex,
-        vertices: spec_canon_keyeds(oa, p.vertices),
+        vertices: spec_canon_atoms(oa, p.vertices),
         source_fns: spec_canon_atoms(oa, p.source_fns),
         sink_fns: spec_canon_atoms(oa, p.sink_fns),
         tainted_formals: spec_canon_keyeds(oa, p.tainted_formals),
         import: p.import,
+        saturating: p.saturating,
+        source: match p.source {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
+        sink: match p.sink {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
     }
 }
 
@@ -177,91 +194,26 @@ pub open spec fn spec_canon_result_full<A>(
 }
 
 // ---------------------------------------------------------------------------
-// Cutting a full canonical result down to what the endpoints rule compares.
-
-pub open spec fn spec_endpoints_flow<A>(f: CanonThreadFlowV<A>) -> Result<CanonThreadFlowV<A>, Error> {
-    match f {
-        CanonThreadFlowV::Steps(s) => match spec_endpoints(s) {
-            Ok((first, last)) => Ok(CanonThreadFlowV::Endpoints(first, last)),
-            Err(e) => Err(e),
-        },
-        CanonThreadFlowV::Endpoints(first, last) => Ok(CanonThreadFlowV::Endpoints(first, last)),
-    }
-}
-
-pub open spec fn spec_endpoints_code_flow<A>(
-    oa: spec_fn(A, A) -> Ordering,
-    c: CanonCodeFlowV<A>,
-) -> Result<CanonCodeFlowV<A>, Error> {
-    match spec_all_ok(spec_canon_seq(c.thread_flows, |f: CanonThreadFlowV<A>| spec_endpoints_flow(f))) {
-        Ok(flows) => Ok(CanonCodeFlowV { thread_flows: spec_canon_bag(ord_thread_flow(oa), flows) }),
-        Err(e) => Err(e),
-    }
-}
-
-/// Keeps the rule, kind, level, labels, source and sink functions, and each thread flow's
-/// endpoints; drops the locations, `taintVertex`, `taintVertices`, `taintedFormals` and
-/// `import`. The bags are sorted again, since their elements changed.
-pub open spec fn spec_endpoints_result<A>(
-    oa: spec_fn(A, A) -> Ordering,
-    c: CanonResultV<A>,
-) -> Result<CanonResultV<A>, Error> {
-    match spec_all_ok(
-        spec_canon_seq(c.code_flows, |f: CanonCodeFlowV<A>| spec_endpoints_code_flow(oa, f)),
-    ) {
-        Ok(code_flows) => Ok(
-            CanonResultV {
-                rule: c.rule,
-                kind: c.kind,
-                level: c.level,
-                locations: Seq::empty(),
-                code_flows: spec_canon_bag(ord_code_flow(oa), code_flows),
-                props: PropsV {
-                    labels: c.props.labels,
-                    vertex: None,
-                    vertices: None,
-                    source_fns: c.props.source_fns,
-                    sink_fns: c.props.sink_fns,
-                    tainted_formals: None,
-                    import: None,
-                },
-            },
-        ),
-        Err(e) => Err(e),
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Results and runs.
 
-/// A result's canonical form: the full form, cut to its endpoints when its rule is
-/// `endpoints_rule`.
+/// A result's canonical form.
 pub open spec fn spec_canon_result<A>(
     oa: spec_fn(A, A) -> Ordering,
     t: Seq<RawLogical<A>>,
-    endpoints_rule: Option<A>,
     r: RawResultV<A>,
 ) -> Result<CanonResultV<A>, Error> {
-    match spec_canon_result_full(oa, t, r) {
-        Err(e) => Err(e),
-        Ok(c) => if endpoints_rule is Some && r.rule == endpoints_rule {
-            spec_endpoints_result(oa, c)
-        } else {
-            Ok(c)
-        },
-    }
+    spec_canon_result_full(oa, t, r)
 }
 
 /// A run's canonical results in file order, each resolved against the run's own table.
 pub open spec fn spec_run_results<A>(
     oa: spec_fn(A, A) -> Ordering,
     run: RawRunV<A>,
-    endpoints_rule: Option<A>,
 ) -> Result<Seq<CanonResultV<A>>, Error> {
     spec_all_ok(
         spec_canon_seq(
             run.results,
-            |r: RawResultV<A>| spec_canon_result(oa, run.logical, endpoints_rule, r),
+            |r: RawResultV<A>| spec_canon_result(oa, run.logical, r),
         ),
     )
 }
@@ -270,16 +222,15 @@ pub open spec fn spec_run_results<A>(
 pub open spec fn spec_pool<A>(
     oa: spec_fn(A, A) -> Ordering,
     runs: Seq<RawRunV<A>>,
-    endpoints_rule: Option<A>,
 ) -> Result<Seq<CanonResultV<A>>, Error>
     decreases runs.len(),
 {
     if runs.len() == 0 {
         Ok(Seq::empty())
     } else {
-        match spec_run_results(oa, runs[0], endpoints_rule) {
+        match spec_run_results(oa, runs[0]) {
             Err(e) => Err(e),
-            Ok(first) => match spec_pool(oa, runs.drop_first(), endpoints_rule) {
+            Ok(first) => match spec_pool(oa, runs.drop_first()) {
                 Err(e) => Err(e),
                 Ok(rest) => Ok(first + rest),
             },
@@ -291,9 +242,8 @@ pub open spec fn spec_pool<A>(
 pub open spec fn spec_canon_runs<A>(
     oa: spec_fn(A, A) -> Ordering,
     runs: Seq<RawRunV<A>>,
-    endpoints_rule: Option<A>,
 ) -> Result<Seq<CanonResultV<A>>, Error> {
-    match spec_pool(oa, runs, endpoints_rule) {
+    match spec_pool(oa, runs) {
         Ok(results) => Ok(spec_canon_bag(ord_result(oa), results)),
         Err(e) => Err(e),
     }
@@ -302,9 +252,8 @@ pub open spec fn spec_canon_runs<A>(
 pub open spec fn spec_canon_run<A>(
     oa: spec_fn(A, A) -> Ordering,
     run: RawRunV<A>,
-    endpoints_rule: Option<A>,
 ) -> Result<Seq<CanonResultV<A>>, Error> {
-    spec_canon_runs(oa, seq![run], endpoints_rule)
+    spec_canon_runs(oa, seq![run])
 }
 
 pub open spec fn result_view<A>() -> spec_fn(CanonResult<A>) -> CanonResultV<A> {
@@ -312,13 +261,11 @@ pub open spec fn result_view<A>() -> spec_fn(CanonResult<A>) -> CanonResultV<A> 
 }
 
 // ---------------------------------------------------------------------------
-// The code. `endpoints_rule` is the atom of the rule whose results are compared by their
-// endpoints, or `None` to compare every result in full; `cmp` computes the atom order `oa`.
+// The code. `cmp` computes the atom order `oa`.
 
 /// One run's canonical results, sorted.
 pub fn canon_run<A: Copy, F: Fn(&A, &A) -> Ordering>(
     run: &RawRun<A>,
-    endpoints_rule: Option<A>,
     cmp: &F,
     Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
 ) -> (r: Result<Vec<CanonResult<A>>, Error>)
@@ -327,28 +274,27 @@ pub fn canon_run<A: Copy, F: Fn(&A, &A) -> Ordering>(
         equal_means_eq(oa),
         computes(*cmp, oa),
     ensures
-        lift_vec(result_view(), r) == spec_canon_run(oa, run@, endpoints_rule),
+        lift_vec(result_view(), r) == spec_canon_run(oa, run@),
         r is Ok ==> sorted(ord_result_exec(oa), r->Ok_0@),
 {
     proof {
         let runs = seq![run@];
         assert(runs.drop_first() =~= Seq::<RawRunV<A>>::empty());
-        assert(spec_pool(oa, runs.drop_first(), endpoints_rule) == Ok::<
+        assert(spec_pool(oa, runs.drop_first()) == Ok::<
             Seq<CanonResultV<A>>,
             Error,
         >(Seq::empty()));
-        if let Ok(first) = spec_run_results(oa, run@, endpoints_rule) {
+        if let Ok(first) = spec_run_results(oa, run@) {
             assert(first + Seq::<CanonResultV<A>>::empty() =~= first);
         }
     }
-    let results = run_results(run, endpoints_rule, cmp, Ghost(oa))?;
+    let results = run_results(run, cmp, Ghost(oa))?;
     Ok(bag_results(results, cmp, Ghost(oa)))
 }
 
 /// The canonical results of all of `runs`, pooled and sorted.
 pub fn canon_runs<A: Copy, F: Fn(&A, &A) -> Ordering>(
     runs: &[RawRun<A>],
-    endpoints_rule: Option<A>,
     cmp: &F,
     Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
 ) -> (r: Result<Vec<CanonResult<A>>, Error>)
@@ -360,7 +306,6 @@ pub fn canon_runs<A: Copy, F: Fn(&A, &A) -> Ordering>(
         lift_vec(result_view(), r) == spec_canon_runs(
             oa,
             runs@.map_values(|x: RawRun<A>| x@),
-            endpoints_rule,
         ),
         r is Ok ==> sorted(ord_result_exec(oa), r->Ok_0@),
 {
@@ -380,9 +325,9 @@ pub fn canon_runs<A: Copy, F: Fn(&A, &A) -> Ordering>(
             total_order(oa),
             equal_means_eq(oa),
             computes(*cmp, oa),
-            spec_pool(oa, rv, endpoints_rule) == prepend(
+            spec_pool(oa, rv) == prepend(
                 pool@.map_values(result_view()),
-                spec_pool(oa, rv.skip(i as int), endpoints_rule),
+                spec_pool(oa, rv.skip(i as int)),
             ),
         decreases runs@.len() - i,
     {
@@ -391,12 +336,12 @@ pub fn canon_runs<A: Copy, F: Fn(&A, &A) -> Ordering>(
             assert(rv.skip(i as int)[0] == runs@[i as int]@);
             assert(rv.skip(i as int).drop_first() =~= rv.skip(i + 1));
         }
-        let mut results = run_results(&runs[i], endpoints_rule, cmp, Ghost(oa))?;
+        let mut results = run_results(&runs[i], cmp, Ghost(oa))?;
         let ghost added = results@.map_values(result_view());
         pool.append(&mut results);
         proof {
             assert(pool@.map_values(result_view()) =~= before + added);
-            lemma_prepend_assoc(before, added, spec_pool(oa, rv.skip(i + 1), endpoints_rule));
+            lemma_prepend_assoc(before, added, spec_pool(oa, rv.skip(i + 1)));
         }
         i += 1;
     }
@@ -450,98 +395,6 @@ spec fn thread_flow_view<A>() -> spec_fn(CanonThreadFlow<A>) -> CanonThreadFlowV
 
 spec fn code_flow_view<A>() -> spec_fn(CanonCodeFlow<A>) -> CanonCodeFlowV<A> {
     |c: CanonCodeFlow<A>| c@
-}
-
-/// `f` of each element of `xs`, in order, or the first error `f` returns, consuming `xs`.
-/// `f` computes `sf` on views.
-// Verus does not support `while let`.
-#[allow(clippy::manual_while_let_some)]
-fn map_owned<X, C, V, F: Fn(X) -> Result<C, Error>>(
-    xs: Vec<X>,
-    f: &F,
-    Ghost(view): Ghost<spec_fn(C) -> V>,
-    Ghost(sf): Ghost<spec_fn(X) -> Result<V, Error>>,
-) -> (r: Result<Vec<C>, Error>)
-    requires
-        forall|x: X| #[trigger] f.requires((x,)),
-        forall|x: X, c: Result<C, Error>| #[trigger] f.ensures((x,), c) ==> lift(view, c) == sf(x),
-    ensures
-        lift_vec(view, r) == spec_all_ok(spec_canon_seq(xs@, sf)),
-{
-    let ghost xs0 = xs@;
-    let ghost s = spec_canon_seq(xs0, sf);
-    let ghost n = xs0.len() as int;
-    // `xs` reversed, so that popping it yields `xs` in order.
-    let mut rest = xs;
-    let mut rev: Vec<X> = Vec::new();
-    while !rest.is_empty()
-        invariant
-            xs0 == xs@,
-            n == xs0.len(),
-            rest@.len() + rev@.len() == n,
-            rest@ == xs0.take(rest@.len() as int),
-            forall|k: int| 0 <= k < rev@.len() ==> #[trigger] rev@[k] == xs0[n - 1 - k],
-        decreases rest@.len(),
-    {
-        let x = rest.pop().unwrap();
-        rev.push(x);
-        proof {
-            assert(rest@ =~= xs0.take(rest@.len() as int));
-        }
-    }
-    let mut out: Vec<C> = Vec::new();
-    let ghost mut i: int = 0;
-    while !rev.is_empty()
-        invariant
-            xs0 == xs@,
-            n == xs0.len(),
-            i + rev@.len() == n,
-            out@.len() == i,
-            s == spec_canon_seq(xs0, sf),
-            forall|k: int| 0 <= k < rev@.len() ==> #[trigger] rev@[k] == xs0[n - 1 - k],
-            forall|x: X| #[trigger] f.requires((x,)),
-            forall|x: X, c: Result<C, Error>| #[trigger]
-                f.ensures((x,), c) ==> lift(view, c) == sf(x),
-            forall|k: int| 0 <= k < i ==> (#[trigger] s[k]) is Ok && s[k]->Ok_0 == view(out@[k]),
-        decreases rev@.len(),
-    {
-        let x = rev.pop().unwrap();
-        proof {
-            assert(x == xs0[i]);
-        }
-        match f(x) {
-            Err(e) => {
-                proof {
-                    assert(s[i] == sf(xs0[i]));
-                    assert(s[i] == Err::<V, Error>(e));
-                    lemma_all_ok(s);
-                    assert(spec_all_ok(s) is Err);
-                    let k = choose|k: int|
-                        0 <= k < s.len() && (#[trigger] s[k]) is Err && s[k]->Err_0
-                            == spec_all_ok(s)->Err_0 && forall|j: int|
-                            0 <= j < k ==> (#[trigger] s[j]) is Ok;
-                    if k < i {
-                        assert(s[k] is Ok);
-                    } else if k > i {
-                        assert(s[i] is Ok);
-                    }
-                }
-                return Err(e);
-            },
-            Ok(c) => {
-                out.push(c);
-            },
-        }
-        proof {
-            i = i + 1;
-        }
-    }
-    proof {
-        lemma_all_ok(s);
-        assert(spec_all_ok(s) is Ok);
-        assert(out@.map_values(view) =~= spec_all_ok(s)->Ok_0);
-    }
-    Ok(out)
 }
 
 /// A bag of atoms, sorted.
@@ -930,6 +783,97 @@ fn canon_opt_keyeds<A: Copy, F: Fn(&A, &A) -> Ordering>(
     }
 }
 
+/// A copy of a bag of physical locations.
+fn copy_physicals<A: Copy>(v: &[Physical<A>]) -> (r: Vec<Physical<A>>)
+    ensures
+        r@ == v@,
+{
+    let mut r: Vec<Physical<A>> = Vec::new();
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant
+            i <= v@.len(),
+            r@ == v@.subrange(0, i as int),
+        decreases v@.len() - i,
+    {
+        r.push(copy_physical(&v[i]));
+        i += 1;
+        proof {
+            assert(r@ =~= v@.subrange(0, i as int));
+        }
+    }
+    proof {
+        assert(r@ =~= v@);
+    }
+    r
+}
+
+/// An end with its physical locations sorted. It takes the end by value, so its bag is sorted
+/// in place.
+pub fn canon_end<A, F: Fn(&A, &A) -> Ordering>(
+    e: End<A>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (r: End<A>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        computes(*cmp, oa),
+    ensures
+        r@ == spec_canon_end(oa, e@),
+{
+    let goa = Ghost(oa);
+    let c = |x: &Physical<A>, y: &Physical<A>| -> (o: Ordering)
+        ensures
+            o == by_view(atom_view(), ord_physical(goa@))(*x, *y),
+        { cmp_physical(x, y, cmp, goa) };
+    proof {
+        lemma_ord_physical(oa);
+        assert(e.physical@.map_values(atom_view()) =~= e.physical@);
+    }
+    let physical = canon_bag::<Physical<A>, Physical<A>, _>(
+        e.physical,
+        &c,
+        Ghost(atom_view()),
+        Ghost(ord_physical(oa)),
+    );
+    proof {
+        assert(physical@.map_values(atom_view()) =~= physical@);
+    }
+    End { vertex: e.vertex, owner: e.owner, caller: e.caller, physical, saturating: e.saturating }
+}
+
+/// An end, if present, with its physical locations sorted.
+fn canon_opt_end<A: Copy, F: Fn(&A, &A) -> Ordering>(
+    e: &Option<End<A>>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (r: Option<End<A>>)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+        computes(*cmp, oa),
+    ensures
+        opt_end(r) == match opt_end(*e) {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
+{
+    match e {
+        None => None,
+        Some(e) => {
+            let copy = End {
+                vertex: e.vertex,
+                owner: e.owner,
+                caller: e.caller,
+                physical: copy_physicals(&e.physical),
+                saturating: e.saturating,
+            };
+            Some(canon_end(copy, cmp, Ghost(oa)))
+        },
+    }
+}
+
 fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
     p: &Props<A>,
     cmp: &F,
@@ -944,12 +888,16 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
 {
     Props {
         labels: canon_opt_atoms(&p.labels, cmp, Ghost(oa)),
+        sink_labels: canon_opt_atoms(&p.sink_labels, cmp, Ghost(oa)),
         vertex: p.vertex,
-        vertices: canon_opt_keyeds(&p.vertices, cmp, Ghost(oa)),
+        vertices: canon_opt_atoms(&p.vertices, cmp, Ghost(oa)),
         source_fns: canon_opt_atoms(&p.source_fns, cmp, Ghost(oa)),
         sink_fns: canon_opt_atoms(&p.sink_fns, cmp, Ghost(oa)),
         tainted_formals: canon_opt_keyeds(&p.tainted_formals, cmp, Ghost(oa)),
         import: p.import,
+        saturating: p.saturating,
+        source: canon_opt_end(&p.source, cmp, Ghost(oa)),
+        sink: canon_opt_end(&p.sink, cmp, Ghost(oa)),
     }
 }
 
@@ -1021,148 +969,9 @@ fn canon_result_full<A: Copy, F: Fn(&A, &A) -> Ordering>(
     )
 }
 
-/// A thread flow cut to its endpoints.
-fn endpoints_flow<A: Copy>(f: CanonThreadFlow<A>) -> (r: Result<CanonThreadFlow<A>, Error>)
-    ensures
-        lift(thread_flow_view(), r) == spec_endpoints_flow(f@),
-{
-    match f {
-        CanonThreadFlow::Steps(s) => {
-            proof {
-                assert(s@.map_values(|x: CanonStep<A>| x@) =~= s@.map_values(
-                    |s: CanonStep<A>| s@,
-                ));
-            }
-            match endpoints(s) {
-                Ok((first, last)) => Ok(CanonThreadFlow::Endpoints(first, last)),
-                Err(e) => Err(e),
-            }
-        },
-        CanonThreadFlow::Endpoints(first, last) => Ok(CanonThreadFlow::Endpoints(first, last)),
-    }
-}
-
-fn endpoints_code_flow<A: Copy, F: Fn(&A, &A) -> Ordering>(
-    c: CanonCodeFlow<A>,
-    cmp: &F,
-    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
-) -> (r: Result<CanonCodeFlow<A>, Error>)
-    requires
-        total_order(oa),
-        equal_means_eq(oa),
-        computes(*cmp, oa),
-    ensures
-        lift(code_flow_view(), r) == spec_endpoints_code_flow(oa, c@),
-{
-    let ghost cv = c@;
-    let g = |f: CanonThreadFlow<A>| -> (o: Result<CanonThreadFlow<A>, Error>)
-        ensures
-            lift(thread_flow_view(), o) == spec_endpoints_flow(f@),
-        { endpoints_flow(f) };
-    proof {
-        assert(spec_canon_seq(cv.thread_flows, |f: CanonThreadFlowV<A>| spec_endpoints_flow(f))
-            =~= spec_canon_seq(
-            c.thread_flows@,
-            |f: CanonThreadFlow<A>| spec_endpoints_flow(f@),
-        ));
-    }
-    let flows = map_owned::<CanonThreadFlow<A>, CanonThreadFlow<A>, CanonThreadFlowV<A>, _>(
-        c.thread_flows,
-        &g,
-        Ghost(thread_flow_view()),
-        Ghost(|f: CanonThreadFlow<A>| spec_endpoints_flow(f@)),
-    )?;
-    let flows = bag_thread_flows(flows, cmp, Ghost(oa));
-    proof {
-        assert(flows@.map_values(|t: CanonThreadFlow<A>| t@) =~= flows@.map_values(
-            thread_flow_view(),
-        ));
-    }
-    Ok(CanonCodeFlow { thread_flows: flows })
-}
-
-/// A full canonical result cut to what the endpoints rule compares.
-fn endpoints_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
-    c: CanonResult<A>,
-    cmp: &F,
-    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
-) -> (r: Result<CanonResult<A>, Error>)
-    requires
-        total_order(oa),
-        equal_means_eq(oa),
-        computes(*cmp, oa),
-    ensures
-        lift(result_view(), r) == spec_endpoints_result(oa, c@),
-{
-    let ghost cv = c@;
-    let goa = Ghost(oa);
-    let g = |f: CanonCodeFlow<A>| -> (o: Result<CanonCodeFlow<A>, Error>)
-        ensures
-            lift(code_flow_view(), o) == spec_endpoints_code_flow(goa@, f@),
-        { endpoints_code_flow(f, cmp, goa) };
-    proof {
-        assert(spec_canon_seq(
-            cv.code_flows,
-            |f: CanonCodeFlowV<A>| spec_endpoints_code_flow(oa, f),
-        ) =~= spec_canon_seq(c.code_flows@, |f: CanonCodeFlow<A>| spec_endpoints_code_flow(oa, f@)));
-    }
-    let code_flows = map_owned::<CanonCodeFlow<A>, CanonCodeFlow<A>, CanonCodeFlowV<A>, _>(
-        c.code_flows,
-        &g,
-        Ghost(code_flow_view()),
-        Ghost(|f: CanonCodeFlow<A>| spec_endpoints_code_flow(oa, f@)),
-    )?;
-    let code_flows = bag_code_flows(code_flows, cmp, Ghost(oa));
-    let locations: Vec<CanonLocation<A>> = Vec::new();
-    proof {
-        assert(code_flows@.map_values(|c: CanonCodeFlow<A>| c@) =~= code_flows@.map_values(
-            code_flow_view(),
-        ));
-        assert(locations@.map_values(|l: CanonLocation<A>| l@) =~= Seq::<CanonLocationV<A>>::empty());
-    }
-    Ok(
-        CanonResult {
-            rule: c.rule,
-            kind: c.kind,
-            level: c.level,
-            locations,
-            code_flows,
-            props: Props {
-                labels: c.props.labels,
-                vertex: None,
-                vertices: None,
-                source_fns: c.props.source_fns,
-                sink_fns: c.props.sink_fns,
-                tainted_formals: None,
-                import: None,
-            },
-        },
-    )
-}
-
-/// Whether `rule` is `endpoints_rule`.
-fn is_endpoints_rule<A: Copy, F: Fn(&A, &A) -> Ordering>(
-    rule: Option<A>,
-    endpoints_rule: Option<A>,
-    cmp: &F,
-    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
-) -> (b: bool)
-    requires
-        equal_means_eq(oa),
-        computes(*cmp, oa),
-    ensures
-        b == (endpoints_rule is Some && rule == endpoints_rule),
-{
-    match (rule, endpoints_rule) {
-        (Some(x), Some(e)) => matches!(cmp(&x, &e), Ordering::Equal),
-        _ => false,
-    }
-}
-
 fn canon_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
     r: &RawResult<A>,
     table: &[RawLogical<A>],
-    endpoints_rule: Option<A>,
     cmp: &F,
     Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
 ) -> (res: Result<CanonResult<A>, Error>)
@@ -1171,20 +980,14 @@ fn canon_result<A: Copy, F: Fn(&A, &A) -> Ordering>(
         equal_means_eq(oa),
         computes(*cmp, oa),
     ensures
-        lift(result_view(), res) == spec_canon_result(oa, table@, endpoints_rule, r@),
+        lift(result_view(), res) == spec_canon_result(oa, table@, r@),
 {
-    let full = canon_result_full(r, table, cmp, Ghost(oa))?;
-    if is_endpoints_rule(r.rule, endpoints_rule, cmp, Ghost(oa)) {
-        endpoints_result(full, cmp, Ghost(oa))
-    } else {
-        Ok(full)
-    }
+    canon_result_full(r, table, cmp, Ghost(oa))
 }
 
 /// A run's canonical results, in file order.
 fn run_results<A: Copy, F: Fn(&A, &A) -> Ordering>(
     run: &RawRun<A>,
-    endpoints_rule: Option<A>,
     cmp: &F,
     Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
 ) -> (r: Result<Vec<CanonResult<A>>, Error>)
@@ -1193,28 +996,28 @@ fn run_results<A: Copy, F: Fn(&A, &A) -> Ordering>(
         equal_means_eq(oa),
         computes(*cmp, oa),
     ensures
-        lift_vec(result_view(), r) == spec_run_results(oa, run@, endpoints_rule),
+        lift_vec(result_view(), r) == spec_run_results(oa, run@),
 {
     let table: &[RawLogical<A>] = &run.logical;
     let goa = Ghost(oa);
     let g = |x: &RawResult<A>| -> (o: Result<CanonResult<A>, Error>)
         ensures
-            lift(result_view(), o) == spec_canon_result(goa@, table@, endpoints_rule, x@),
-        { canon_result(x, table, endpoints_rule, cmp, goa) };
+            lift(result_view(), o) == spec_canon_result(goa@, table@, x@),
+        { canon_result(x, table, cmp, goa) };
     proof {
         assert(spec_canon_seq(
             run@.results,
-            |r: RawResultV<A>| spec_canon_result(oa, run@.logical, endpoints_rule, r),
+            |r: RawResultV<A>| spec_canon_result(oa, run@.logical, r),
         ) =~= spec_canon_seq(
             run.results@,
-            |x: RawResult<A>| spec_canon_result(oa, table@, endpoints_rule, x@),
+            |x: RawResult<A>| spec_canon_result(oa, table@, x@),
         ));
     }
     canon_seq::<RawResult<A>, CanonResult<A>, CanonResultV<A>, _>(
         &run.results,
         &g,
         Ghost(result_view()),
-        Ghost(|x: RawResult<A>| spec_canon_result(oa, table@, endpoints_rule, x@)),
+        Ghost(|x: RawResult<A>| spec_canon_result(oa, table@, x@)),
     )
 }
 
@@ -1232,18 +1035,22 @@ mod tests {
     }
 
     fn canon(run: &RawRun<u32>) -> Result<Vec<CanonResult<u32>>, Error> {
-        canon_run(run, None, &by_value, ghost())
+        canon_run(run, &by_value, ghost())
     }
 
     fn no_props() -> Props<u32> {
         Props {
             labels: None,
+            sink_labels: None,
             vertex: None,
             vertices: None,
             source_fns: None,
             sink_fns: None,
             tainted_formals: None,
             import: None,
+            saturating: None,
+            source: None,
+            sink: None,
         }
     }
 
@@ -1282,21 +1089,29 @@ mod tests {
             }],
             props: Props {
                 labels: Some(vec![12, 11]),
+                sink_labels: Some(vec![22, 21]),
                 vertex: Some(13),
-                vertices: Some(vec![
-                    Keyed {
-                        key: 15,
-                        values: vec![17, 16],
-                    },
-                    Keyed {
-                        key: 14,
-                        values: vec![],
-                    },
-                ]),
+                vertices: Some(vec![17, 16]),
                 source_fns: Some(vec![19, 18]),
                 sink_fns: Some(vec![20]),
+                source: Some(end(23, &[2, 1], Some(false))),
+                sink: Some(end(24, &[3], None)),
                 ..no_props()
             },
+        }
+    }
+
+    /// An end with vertex `vertex`, physical locations on `lines` and saturating flag `sat`.
+    fn end(vertex: u32, lines: &[i64], sat: Option<bool>) -> End<u32> {
+        End {
+            vertex,
+            owner: 25,
+            caller: None,
+            physical: lines
+                .iter()
+                .map(|&l| location(l, vec![]).physical.unwrap())
+                .collect(),
+            saturating: sat,
         }
     }
 
@@ -1305,6 +1120,17 @@ mod tests {
             logical: logical.iter().map(|&fqn| RawLogical { fqn }).collect(),
             results,
         }
+    }
+
+    #[test]
+    fn label_bags_sorted() {
+        let r = run(&[], vec![result(RULE, vec![], vec![])]);
+        let c = canon(&r).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].props.labels, Some(vec![11, 12]));
+        assert_eq!(c[0].props.sink_labels, Some(vec![21, 22]));
+        assert_eq!(c[0].props.source, Some(end(23, &[1, 2], Some(false))));
+        assert_eq!(c[0].props.sink, Some(end(24, &[3], None)));
     }
 
     #[test]
@@ -1319,18 +1145,18 @@ mod tests {
             &[40],
             vec![result(RULE, vec![location(1, vec![Index(0)])], vec![])],
         );
-        let both = canon_runs(&[a.clone(), b.clone()], None, &by_value, ghost()).unwrap();
+        let both = canon_runs(&[a.clone(), b.clone()], &by_value, ghost()).unwrap();
         let mut want = canon(&a).unwrap();
         want.extend(canon(&b).unwrap());
         want.sort_by(|x, y| cmp_result(x, y, &by_value, ghost()));
         assert_eq!(both, want);
-        assert_eq!(canon_runs(&[b, a], None, &by_value, ghost()).unwrap(), both);
+        assert_eq!(canon_runs(&[b, a], &by_value, ghost()).unwrap(), both);
         let bad = run(
             &[],
             vec![result(RULE, vec![location(1, vec![Index(0)])], vec![])],
         );
         assert_eq!(
-            canon_runs(&[bad], None, &by_value, ghost()),
+            canon_runs(&[bad], &by_value, ghost()),
             Err(Error::OutOfRange)
         );
     }

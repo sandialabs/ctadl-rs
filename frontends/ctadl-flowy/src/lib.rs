@@ -64,7 +64,9 @@ s:
 
 The function `H` tests that data flows between source and sink. If the analyzer cannot conclude
 that data flows, the test will fail. If the label (`Data`) were different on either the source
-or sink, the test will fail.
+or sink, the test will fail: in this test language `sink(a, L)` asserts that source label `L`
+reaches `a`. `ctadl query` itself reports a flow from any source to any sink, whatever their
+labels.
 
 ```text
 def H(a, b) {
@@ -289,7 +291,7 @@ pub struct Endpoint {
     /// this endpoint. Supplied as a trailing integer argument to the
     /// `source`/`sink` (and `errsource`/`errsink`) intrinsic, e.g.
     /// `sink(x, Label, 2)`. When `None`, the endpoint is checked for *presence*
-    /// only (the default). When `Some(n)`, the human-profile path check asserts
+    /// only (the default). When `Some(n)`, the SARIF path check asserts
     /// that exactly `n` distinct paths reach (for a sink) or leave (for a
     /// source) this endpoint -- this is how we encode the call-site-distinct
     /// path expectation that formal-anchored endpoints currently collapse.

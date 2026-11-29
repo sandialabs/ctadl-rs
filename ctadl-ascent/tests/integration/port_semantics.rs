@@ -31,7 +31,6 @@
 use crate::common::store_dir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 use std::path::PathBuf;
 
 /// The program every case runs, with the store and the probe filled in.
@@ -123,8 +122,7 @@ fn flows(case: &str, store: &str, index_model: &str, probe: &str) -> bool {
     .expect("indexing");
 
     let sarif: PathBuf = dir.join(format!("{case}.sarif"));
-    crate::common::query(&project, &[query_models], &sarif, SarifProfile::Human, None)
-        .expect("querying");
+    crate::common::query(&project, &[query_models], &sarif, None).expect("querying");
 
     let text = std::fs::read_to_string(&sarif).expect("reading sarif");
     let value: serde_json::Value = serde_json::from_str(&text).expect("parsing sarif");

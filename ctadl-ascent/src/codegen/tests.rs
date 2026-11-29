@@ -179,7 +179,7 @@ fn test_basic2_source_sink() {
         call: facts.call,
         assign: index_result.assign_like,
         paths: facts.paths,
-        external_function: index_result.external_function,
+        query: Default::default(),
         endpoints: [ss.source.clone(), ss.sink.clone()]
             .into_iter()
             .map(|e| (QueryEndpoint::from_taint_endpoint(&source_info.sites, e),))
@@ -192,6 +192,7 @@ fn test_basic2_source_sink() {
             .iter()
             .find(|r| r.0 == h_id
                 && r.4.clone().to_taint_endpoint(&source_info.sites) == ss.source
+                && r.4.labels == ss.source.labels
                 && r.2 == ss.sink.vertex.0
                 && r.3 == ss.sink.vertex.1)
             .is_some()
@@ -202,6 +203,7 @@ fn test_basic2_source_sink() {
             .iter()
             .find(|r| r.0 == h_id
                 && r.4.clone().to_taint_endpoint(&source_info.sites) == ss.sink
+                && r.4.labels == ss.sink.labels
                 && r.2 == ss.source.vertex.0
                 && r.3 == ss.source.vertex.1)
             .is_some()
@@ -527,7 +529,7 @@ fn function_h() -> (FunctionData, SourceSinkQuery) {
         source: TaintEndpoint {
             infunc: fx::Function(f.name.clone().into()),
             vertex: FlowVertex::new(FlowVariable::formal_index(1i8.into()), fx::Path::empty()),
-            label: fx::Label("Net".into()),
+            labels: vec![fx::Label("Net".into())],
             direction: fx::TaintDirection::Forward,
         },
         sink: TaintEndpoint {
@@ -536,7 +538,7 @@ fn function_h() -> (FunctionData, SourceSinkQuery) {
                 FlowVariable::formal_index(RETURN_INDEX.into()),
                 fx::Path::empty(),
             ),
-            label: fx::Label("Net".into()),
+            labels: vec![fx::Label("Net".into())],
             direction: fx::TaintDirection::Backward,
         },
     };
@@ -1333,7 +1335,7 @@ mod ladder {
             selector_ty: crate::models::FormalIndexTypeTag::Index,
             index: Some(0),
             path: fx::Path::empty(),
-            label: Str::from("test"),
+            label: Some(Str::from("test")),
             direction: crate::facts::TaintDirection::Backward,
             wildcard: true,
             saturating: false,

@@ -273,6 +273,13 @@ pub fn check_programs(
             message: render_chain(&e),
         });
     }
+    // A second query belongs to neither file either: the error names both.
+    if let Err(e) = portcullis.query_spec() {
+        outcome.check.file_errors.push(ModelFileError {
+            file: None,
+            message: render_chain(&e),
+        });
+    }
     if imports_checked > 0 {
         for (owner, result) in portcullis_owners.into_iter().zip(portcullis_results) {
             let (load, errors) = match result {

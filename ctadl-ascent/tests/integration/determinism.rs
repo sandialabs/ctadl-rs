@@ -15,7 +15,8 @@ use std::process::Command;
 use ctadl_ascent::cli;
 use ctadl_ascent::facts::{Path as FactPath, PathId, Str};
 use ctadl_ascent::project::*;
-use ctadl_ascent::query_engine::formatter::SarifProfile;
+
+use crate::common::c_fixture;
 
 /// Selects the child's role: `collect`, `forward` or `reverse`.
 const ROLE_ENV: &str = "CTADL_TEST_INTERN_ROLE";
@@ -162,38 +163,26 @@ fn pre_intern(kind: Kind, values: &[serde_json::Value]) {
     }
 }
 
-fn fixture(name: &str) -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "tests", "c", name]
-        .iter()
-        .collect()
-}
-
 /// Imports, indexes and queries `ties.c` into a store under `out`, writing every rendering
 /// the test compares into `out`.
 fn run_pipeline(out: &Path) {
     init_store_path(Some(&out.join("store"))).unwrap();
     let import =
-        ArtifactImport::try_create("ties", ArtifactLanguage::C, &fixture("ties.c")).unwrap();
+        ArtifactImport::try_create("ties", ArtifactLanguage::C, &c_fixture("ties.c")).unwrap();
     cli::import(&import, cli::ImportOptions::default()).unwrap();
     let project = AnalysisProject::try_create("ties_proj", &["ties"], SubImports::All).unwrap();
-    let models = vec![fixture("ties.json")];
+    let mut models = vec![c_fixture("ties.json")];
     cli::index(&project, &[], &models, false, cli::IndexOptions::default()).unwrap();
     cli::inspect_index_graph(&project, &out.join("index.dot")).unwrap();
-    for (profile, name) in [
-        (SarifProfile::Human, "human"),
-        (SarifProfile::Agent, "agent"),
-        (SarifProfile::Debug, "debug"),
-    ] {
-        let taint_dot = out.join(format!("taint-{name}.dot"));
-        crate::common::query(
-            &project,
-            &models,
-            &out.join(format!("{name}.sarif")),
-            profile,
-            Some(&taint_dot),
-        )
-        .unwrap();
-    }
+    // A path per connected pair, so the SARIF compared holds every pair's.
+    models.push(crate::common::query_file(out, "each source -> each sink"));
+    crate::common::query(
+        &project,
+        &models,
+        &out.join("query.sarif"),
+        Some(&out.join("taint.dot")),
+    )
+    .unwrap();
 }
 
 fn child(role: &str) {
@@ -304,9 +293,9 @@ fn output_does_not_depend_on_intern_order() {
         b.keys().collect::<Vec<_>>(),
         "the two runs wrote different files"
     );
-    assert!(a.contains_key("index.dot") && a.contains_key("human.sarif"));
+    assert!(a.contains_key("index.dot") && a.contains_key("query.sarif"));
     assert!(
-        a["human.sarif"].contains("C0001.tainted-path"),
+        a["query.sarif"].contains("C0001.tainted-path"),
         "the fixture must report a taint flow"
     );
     let differing: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();

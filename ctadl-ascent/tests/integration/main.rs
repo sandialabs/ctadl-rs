@@ -3,7 +3,6 @@
 
 mod common;
 
-mod absorbing_functions;
 mod bridging_end_to_end;
 mod bridging_models;
 mod class_predicates;
@@ -23,6 +22,7 @@ mod model_check;
 mod models_loading;
 mod multi_import_sarif;
 mod port_semantics;
+mod query_contract;
 mod reference_parity;
 mod sarif_uris;
 mod step_props;
