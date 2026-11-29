@@ -192,20 +192,13 @@ correct outputs of one query compare identical by default under every form.
 
 ## Concerns
 
-- C1. **"According to the `query` semantics" against "the set of (source, sink) pairs".**
-  Under `any -> any`, two correct runs may report paths between different pairs; under
-  `each -> any`, to different sinks. Options: (a) cut the pair down by the query's form (R5),
-  so two correct outputs of one query always compare identical; a real regression that moves
-  the one `any -> any` path is not seen. (b) Always compare full pairs; simpler, and sees
-  every change, but two correct `any -> any` outputs can be `DIFFERENT`. The spec assumes
-  (a).
-- C2. **Files written before this change have no ends.** Options: (a) refuse them in pairs
+- C1. **Files written before this change have no ends.** Options: (a) refuse them in pairs
   mode with exit 2, pointing at `--strict` (R10); this breaks the rule that a flag never
   changes whether a file is accepted (`docs/debugging.md:329`). (b) Fall back to the thread
   flows' endpoints for such results; accepts every file, but compares something weaker
   without saying so. (c) Treat a missing end as "unknown", which equals itself; two old
   files with any paths then compare identical. The spec assumes (a).
-- C3. **What else the default compares.** The intent says the default ignores labels. The
+- C2. **What else the default compares.** The intent says the default ignores labels. The
   spec keeps `C0003`/`C0004` results compared whole (R8), so a renamed kind still makes two
   files `DIFFERENT` through their `taintLabels`, and a path that loses its code flow does so
   through the `CTADL0103` notification's count. Options: (a) keep R8; the default still says
