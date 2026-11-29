@@ -767,6 +767,23 @@ the shipped default models (R5, R20); `ctadl-ascent/tests/integration/default_mo
 
       ! grep -rnE '\b(R[0-9]{1,2}|D[1-4])\b\.' ctadl-ascent/src ctadl-query-diff/src sarif-canon/src docs README.md
 
+**As built.** On the final tree:
+- fmt, clippy, `cargo test --workspace`, `cargo xtask regression` and `scripts/verus.sh .`
+  pass. The regression suite is 247 passed and 19 xfail of 266, as at Phase 0. Verus reports
+  8, 31, 30 and 268 verified, with no `external_body`, `admit()` or `assume(` in
+  `label_pairs.rs` or `u32_atoms.rs`.
+- Against Phase 0's SARIF:
+  - `callsmear`, `pointers`, `ptrfield` and `xfer` are `IDENTICAL` in `--endpoints-only` and
+    full mode.
+  - `labels` and `ties` differ in both modes only in `C0003`/`C0004` results and the
+    `CTADL0100` matched counts. No path result differs, and the older keyed `taintVertices`
+    reads equal to the array.
+- Memory against Phase 0: 235.2 s against 237.4 s wall, 2.81 GB against 2.84 GB max RSS, and
+  2.36 GB against 2.03 GB peak footprint (+17%).
+- The name grep found the old message in two `ctadl-query-diff/src/parse.rs` test fixtures.
+  They were changed to `Taint flow`.
+- The other greps are clean.
+
 ## Deferred
 
 - A suite-wide check that `sourcesMatched` equals the number of `C0003` results.

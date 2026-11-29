@@ -606,7 +606,7 @@ mod tests {
                         "ruleIndex": 0,
                         "kind": "fail",
                         "level": "error",
-                        "message": {"text": "Taint flow labelled 'L'"},
+                        "message": {"text": "Taint flow"},
                         "locations": [{
                             "message": {"text": "here"},
                             "physicalLocation": {
@@ -933,7 +933,7 @@ mod tests {
         }
         // No dropped string was interned.
         for s in [
-            "Taint flow labelled 'L'",
+            "Taint flow",
             "here",
             "r",
             "f(x)",
