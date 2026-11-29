@@ -1,8 +1,10 @@
 /*! Answering a query: the paths a [`QuerySpec`] asks for, over the taint search graph.
 
-A query selects sources and sinks by kind and says, on each side, whether it wants one path in
-all (`any`) or one per source or sink (`each`). [`resolve`] turns the matched endpoints into
-the query's start nodes and target vertices, and [`answer`] runs the searches the form calls for:
+A query selects sources and sinks, on each side every one the run matched or, with a kind
+constraint, those with a kind that satisfies it. It says, on each side, whether it wants one
+path in all (`any`) or one per source or sink (`each`). [`resolve`] turns the matched endpoints
+into the query's start nodes and target vertices, and [`answer`] runs the searches the form
+calls for:
 
 | Form | Searches | Stops |
 |---|---|---|
