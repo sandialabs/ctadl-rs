@@ -48,7 +48,8 @@ model with no `kind` anywhere is as fully served as one with kinds.
   selects all of `Src` or all of `Snk`; a side that selects by kind selects fewer
   ([Kinds and label pairs](#kinds-and-label-pairs)).
 - `Paths`: the valid taint paths of the index. A path `π` starts at a source `src(π)`, with
-  that source's saturating flag, and ends at a sink `snk(π)`.
+  that source's saturating flag, and ends at a sink `snk(π)` on another vertex. A source whose
+  vertex is also a sink is no path to that sink, with no step or by any route back to it.
 - `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
 - `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
 
@@ -224,12 +225,14 @@ depend on it.
 
 - **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
   start nodes of the selected sources, in content order, and `T` as the distinct vertices of
-  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:128-178`). An `any` source side
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:131-180`). An `any` source side
   runs one breadth-first search from all of `S`; an `each` source side runs one per source,
   sharing nothing between them. An `any` sink side stops a search at the first sink it reaches;
   an `each` sink side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:189-245`). A search that finds no sink has explored
-  everything its start set reaches.
+  (`ctadl-ascent/src/query_engine/answer.rs:192-325`). A search that finds no sink has explored
+  everything its start set reaches. A sink on a selected source's vertex is left out of that
+  source's search; under an `any` source side each such sink gets a search of its own, from the
+  other sources.
 - **The path.** A path is the parent chain of the first state a search reaches on a sink
   vertex, so it is breadth-first shortest from that search's start set. Under `any` sources it
   starts at whichever source of `S` is nearest that sink. Among
@@ -237,7 +240,7 @@ depend on it.
   (`ctadl-ascent/src/query_engine/search.rs:264-290`). The search graph is built from every
   matched endpoint, so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:221-223`).
+  (`ctadl-ascent/src/query_engine/answer.rs:260-262`).
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.

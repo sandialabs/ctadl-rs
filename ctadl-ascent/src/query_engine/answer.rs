@@ -34,8 +34,8 @@ use crate::models::portcullis::QuerySpec;
 type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// One path of an answer: from a start node to a target vertex, through `steps`, each the edge
-/// taken and the vertex it reaches. `steps` is empty when the start node is itself on a target
-/// vertex.
+/// taken and the vertex it reaches. `steps` is never empty, and the sink is not the start's
+/// vertex: a source on a sink's vertex is not a path to that sink, by any route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryPath {
     pub start: TaintNode,
@@ -199,26 +199,63 @@ pub(crate) fn answer_counted(
         return paths;
     }
     let targets: HashSet<TaintVertex> = query.sinks.iter().copied().collect();
+    let without = |vertex: &TaintVertex| -> HashSet<TaintVertex> {
+        targets.iter().filter(|t| *t != vertex).copied().collect()
+    };
     if query.each_source {
         for source in &query.sources {
-            search(
-                graph,
-                [source.node],
-                &targets,
-                query.each_sink,
-                &mut paths,
-                stats,
-            );
+            let own = vertex_of(&source.node);
+            if targets.contains(&own) {
+                search_some(
+                    graph,
+                    [source.node],
+                    &without(&own),
+                    query.each_sink,
+                    &mut paths,
+                    stats,
+                );
+            } else {
+                search(
+                    graph,
+                    [source.node],
+                    &targets,
+                    query.each_sink,
+                    &mut paths,
+                    stats,
+                );
+            }
         }
     } else {
-        search(
+        // The sinks on a source's vertex are searched one by one, each from the other sources,
+        // since one search keeps one way into a state and that way may start on the sink.
+        let starts: HashSet<TaintVertex> =
+            query.sources.iter().map(|s| vertex_of(&s.node)).collect();
+        let (shared, apart): (Vec<TaintVertex>, Vec<TaintVertex>) =
+            query.sinks.iter().partition(|t| starts.contains(*t));
+        let all = query.sources.iter().map(|s| s.node);
+        let apart: HashSet<TaintVertex> = apart.into_iter().collect();
+        search_some(
             graph,
-            query.sources.iter().map(|s| s.node),
-            &targets,
+            all.clone(),
+            &apart,
             query.each_sink,
             &mut paths,
             stats,
         );
+        for sink in shared {
+            if !query.each_sink && !paths.is_empty() {
+                break;
+            }
+            let others = all.clone().filter(|n| vertex_of(n) != sink);
+            search_some(
+                graph,
+                others,
+                &HashSet::from_iter([sink]),
+                false,
+                &mut paths,
+                stats,
+            );
+        }
     }
     paths.sort_by(|a, b| {
         node_cmp(&a.start, &b.start).then_with(|| index_vertex_cmp(&a.sink, &b.sink))
@@ -226,8 +263,23 @@ pub(crate) fn answer_counted(
     paths
 }
 
+/// [`search`], or nothing when there is no start or no target.
+fn search_some(
+    graph: &TaintSearchGraph,
+    starts: impl IntoIterator<Item = TaintNode>,
+    targets: &HashSet<TaintVertex>,
+    each_sink: bool,
+    paths: &mut Vec<QueryPath>,
+    stats: &mut AnswerStats,
+) {
+    let mut starts = starts.into_iter().peekable();
+    if starts.peek().is_some() && !targets.is_empty() {
+        search(graph, starts, targets, each_sink, paths, stats);
+    }
+}
+
 /// One search from `starts`, appending its paths to `paths`: one per target vertex when
-/// `each_sink`, otherwise the first one found.
+/// `each_sink`, otherwise the first one found. No start is on a target vertex.
 fn search(
     graph: &TaintSearchGraph,
     starts: impl IntoIterator<Item = TaintNode>,
@@ -529,6 +581,34 @@ mod tests {
             assert_eq!(paths.len(), 1, "{text}: {paths:?}");
             assert_eq!(paths[0].start.3, TaintLevel::Saturating, "{text}");
             assert_eq!(paths[0].sink, (FunctionId::new(f), dst, Path::empty()));
+        }
+    }
+
+    /// A vertex that is both a source and a sink is no path, not even through `a`, which the
+    /// copy into `b` makes its alias; a flow that arrives at it from another source is one, also
+    /// when the query has one search for all its sources.
+    #[test]
+    fn a_source_on_a_sink_vertex_is_not_a_path() {
+        let f = FunctionId::new(0);
+        let facts = QueryFacts {
+            assign: vec![(f, local("b"), Path::empty(), local("a"), Path::empty())],
+            paths: vec![(Path::empty(),)],
+            endpoints: vec![
+                (source(0, local("a"), false),),
+                (source(0, local("b"), false),),
+                (source(0, local("c"), false),),
+                (sink(0, local("b")),),
+                (sink(0, local("c")),),
+            ],
+            ..Default::default()
+        };
+        for text in [
+            "query(source -> sink);",
+            "query(each source -> sink);",
+            "query(source -> each sink);",
+            "query(each source -> each sink);",
+        ] {
+            assert_eq!(pairs(&facts, text), [pair("a", "b")], "{text}");
         }
     }
 
