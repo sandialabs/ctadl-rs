@@ -245,8 +245,8 @@ as `taintLabels`. A path result has a
 code flow with a step at each call the path passes through; each step carries its tainted
 vertex as `taintVertex`, and each step but the source's and the sink's carries either `callee`,
 the function entered or returned from, or `summarized`, where the path crosses the call by a
-summary or a model. A call crossed by a summary into native code is followed by the `call`
-steps of native code a flow through the callee passes, at their addresses. A path no step of
+summary or a model. A call crossed by a summary shows nothing of the callee's body, whatever
+language the body is in. A path no step of
 which has a location is still reported, without a code flow. The result carries the kinds of
 the path's source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`,
 each a sorted array, empty when that end has none, and, with a code flow, its vertices at its
