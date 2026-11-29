@@ -28,8 +28,9 @@ and must stay consistent with both. It does not sequence the work.
   (`ctadl-ascent/src/query_engine/formatter.rs:2756-2835`). They do not record the saturating
   flag, so a saturating and a plain source on one vertex give two equal results.
 - A run records its query's canonical text in `runs[0].properties.query.text`
-  (`ctadl-ascent/src/query_engine/formatter.rs:1664-1679`); a side that is `each` begins with
-  `each ` (`ctadl-ascent/src/models/portcullis/ast.rs:130-145`).
+  (`ctadl-ascent/src/query_engine/formatter.rs:1664-1679`); the text is
+  `query(<source> -> <sink>);`, a side that is `each` begins with `each `, and a kind
+  constraint is a quoted string (`ctadl-ascent/src/models/portcullis/ast.rs:98-145`).
 - A `call-arg` vertex holds a per-index instruction id, which `diff-query` replaces with `_`
   (`ctadl-query-diff/src/parse.rs:510-515`). The call site is then told apart only by the
   result's location.
@@ -169,8 +170,11 @@ the shape of `LabelPairs` (`ctadl-query-diff/src/driver.rs:90-101`,
 `ctadl-query-diff/src/driver.rs:172`): the path results are taken out of the parsed runs,
 each gives its connection, the rest is made canonical and compared as in `Full`.
 
-The form comes from the parsed query text of each file: a side is `each` when it begins with
-`each `. `read_runs` returns the form beside the query row
+The form comes from the query text of each file, which is `query(<source> -> <sink>);`
+(`ctadl-ascent/src/models/portcullis/ast.rs:98-104`). Drop a leading `query(`. The source side
+is `each` when what follows begins with `each `. The sink side is what follows the first
+` -> ` outside double quotes, a backslash escaping the next character, and is `each` when it
+begins with `each `. A text with no such ` -> ` is read as `each -> each`. `read_runs` returns the form beside the query row
 (`ctadl-query-diff/src/parse.rs:186`). When the two files' forms differ, or a file has runs
 of several forms, the connection is the full (source, sink) pair; the files are `DIFFERENT`
 by their queries anyway.
