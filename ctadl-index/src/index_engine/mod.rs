@@ -1739,13 +1739,19 @@ ascent_source! {
     // The exact and wild keys of a `locals` path. Two relations rather than a flag column: a
     // literal in a clause makes Ascent index that column alone, and the planner then drives
     // whole-relation scans off a two-key index.
+    //
+    // Only the proper splits, with a non-empty `rest`: the whole-path split `(p, [])` of a
+    // `locals` path and that of an edge's source path are one match, an edge read whole at a
+    // path `locals` holds whole, which the edge rule below joins directly. Splitting both
+    // sides at it would derive every such step twice and materialize a copy of `assign_like`
+    // in `edge_split` and in `ext_dst`.
     // Held in the `locals` store: same shape, `(f, v, key)` probed exactly, `(rest, p)` leaves.
     #[ds($crate::index_engine::locals_trie)]
     relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
     locals_key(f, v, key, rest, p) <--
         reach_vp(f, v, p),
         path_set(ps),
-        for (key, rest) in ps.splits(p).exact;
+        for (key, rest) in ps.splits(p).proper();
     relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
     locals_key_wild(f, v, key, rest, p) <--
         reach_vp(f, v, p),
@@ -1769,7 +1775,7 @@ ascent_source! {
     // is not split: on a typical program that is about half of all edges.
     relation reach_v(FunctionId, FlowVariable);
     reach_v(f, v) <-- reach_vp(f, v, _);
-    // The exact and wild keys of an edge's source path.
+    // The proper exact keys and the wild keys of an edge's source path.
     // Held in the `locals` store's shape: `(f, v2, key)` probed exactly.
     #[ds($crate::index_engine::cond_trie::locals)]
     relation edge_split(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
@@ -1777,13 +1783,22 @@ ascent_source! {
         reach_v(f, v2),
         assign_like(f, v1, p1, v2, p2, c),
         path_set(ps),
-        for (key, rest) in ps.splits(p2).exact;
+        for (key, rest) in ps.splits(p2).proper();
     lattice edge_split_wild(FunctionId, FlowVariable, Path, Path, FlowVariable, Path, Cond);
     edge_split_wild(f, v2, key, rest, v1, p1, *c) <--
         reach_v(f, v2),
         assign_like(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).wild;
+
+    // Semantics: S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from
+    // `a.p4` give `v1.p1` reached from `a.p4`: the whole-path split of both sides, joined on
+    // `(f, v2, p2)` with no split relation in between. A `locals` path is a member, so the
+    // `path_set` test the split rules make is already passed.
+    locals(f, v1, p1, a, p4, c) <--
+        assign_like(f, v1, p1, v2, p2, c1),
+        locals(f, v2, p2, a, p4, c2),
+        if let Some(c) = c1.and(*c2);
 
     // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
     // `docs/limitations.md`). `ext_dst` is S6, the forward rule: the suffix `rest` of an
