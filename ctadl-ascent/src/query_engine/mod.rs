@@ -194,6 +194,7 @@ pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult 
 }
 
 mod answer;
+mod compact;
 mod endpoints;
 pub mod formatter;
 pub mod search;

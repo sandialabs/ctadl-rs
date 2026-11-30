@@ -51,8 +51,8 @@ use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit, find_annotated_path
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
 /// hold trusted, program-derived keys, so the faster hash is a free win.
-type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHasher>>;
-type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
+pub(super) type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(super) type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
     CallArgId, FlowEdge, FlowVariable, FormalType, FunctionId, GLOBAL_FRAME, IdMap, InsnSiteId,
@@ -66,7 +66,7 @@ use crate::models::portcullis::QuerySpec;
 /// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
 /// every function shares.
 #[inline]
-fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
+pub(super) fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
     if v.is_global() { GLOBAL_FRAME } else { f }
 }
 
@@ -192,7 +192,7 @@ pub(crate) struct TaintSearchGraph {
 }
 
 /// `p·#value`, when it is a materialized path and `p` does not already end in `#value`.
-fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
+pub(super) fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
     if p.iter().last().is_some_and(|s| s.is_value()) {
         return None;
     }
@@ -205,7 +205,7 @@ fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
 /// field does not; a read of a parent of `p` does only when what remains below it is
 /// exactly `.deref`, i.e. it yields a pointer whose whole pointee is saturated. Any other
 /// parent read (a struct with one saturated field) is left to the path-precise load rule.
-fn saturating_read(q: &Path, p: &Path) -> bool {
+pub(super) fn saturating_read(q: &Path, p: &Path) -> bool {
     let mut p = p.iter().filter(|s| !s.is_offset());
     let mut q = q.iter().filter(|s| !s.is_offset());
     loop {
@@ -219,7 +219,7 @@ fn saturating_read(q: &Path, p: &Path) -> bool {
 }
 
 /// True for a call's return vertex.
-fn is_call_return(v: &FlowVariable) -> bool {
+pub(super) fn is_call_return(v: &FlowVariable) -> bool {
     v.as_call_arg()
         .and_then(|c| CallArgId::try_from(c).ok())
         .is_some_and(|c| c.formal == crate::codegen::RETURN_INDEX)
