@@ -1,19 +1,10 @@
 # Block-sweep query search: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This orders the work of the spec into phases. R* and D* numbers
-are the spec's, and the spec wins where the two disagree, except for the corrections listed
-below. Each phase builds, passes the gate named in it, and is one commit.
+are the spec's, and the spec wins where the two disagree. Each phase builds, passes the gate
+named in it, and is one commit.
 
 Code, comments, help text and docs must never cite the spec's or this plan's numbers.
-
-## Corrections to the spec
-
-- P2. **D1's third item numbers keys no return step can reach.** It numbers a call-argument
-  variable for every call and every formal of its callee. `isout`
-  (`ctadl-index/src/facts.rs:1925-1936`) is false for a formal of index ≥ 0 and type `Copied`,
-  so such a formal never takes a return step (`search.rs:524-527`), and every id costs an entry
-  in each per-variable array. Until settled, this plan skips those pairs; the key still gets an
-  id if an `assign` row or an endpoint names it.
 
 ## Order
 
@@ -226,7 +217,7 @@ variable ids and array adjacency. Additive: the query still uses `TaintSearchGra
 **Files.**
 - `ctadl-ascent/src/query_engine/compact.rs` (new) and its `mod` line in
   `ctadl-ascent/src/query_engine/mod.rs:196-199`.
-  - Variable ids as D1 lists them, less the pairs of P2, given function by function in ascending `FunctionId`
+  - Variable ids as D1 lists them, given function by function in ascending `FunctionId`
     (the global frame's id is the largest, so it is last), in first-appearance order within a
     function: a count per function, then a fill, with no sort by content and no iteration of
     a hash container. A table of each function's id range gives the dense block number; a
