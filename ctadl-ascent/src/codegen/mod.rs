@@ -1725,10 +1725,15 @@ pub(crate) fn run_cha(
 /// the result does not depend on derivation order.
 fn collect(mut rows: Vec<(Symbol, Symbol, Symbol, Symbol)>) -> ChaResolvents {
     rows.sort_unstable();
-    let mut result = ChaResolvents::new();
+    // The sorted rows come grouped by key and in key order, so the groups are gathered in one
+    // pass and the map is bulk-built from them, rather than searched once per row.
+    let mut groups: Vec<(SignatureKey, SmallVec<[Symbol; 4]>)> = Vec::new();
     for (c, n, d, id) in rows {
         log::trace!("Adding entry: {c}, {n}, {d} -> {id}");
-        result.entry((c, n, d)).or_default().push(id);
+        match groups.last_mut() {
+            Some(((gc, gn, gd), ids)) if *gc == c && *gn == n && *gd == d => ids.push(id),
+            _ => groups.push(((c, n, d), smallvec::smallvec![id])),
+        }
     }
-    result
+    groups.into_iter().collect()
 }
