@@ -366,9 +366,10 @@ impl Path {
         PathIter(*self)
     }
 
-    /// Concatenates self onto other, returning new path
+    /// Concatenates self onto other, returning new path. `other` is shared, not rebuilt: see
+    /// [`prepend_onto`].
     pub fn concat(&self, other: &Self) -> Self {
-        Self::from_accesses(self.iter().chain(other.iter()).cloned())
+        prepend_onto(self, *other)
     }
 
     /// Substitutes given prefix of path with new_prefix and returns the new path.
@@ -2237,7 +2238,10 @@ mod tests {
                 mp::concat(&na, &nb),
                 "{a:?} · {b:?}"
             );
-            assert_eq!(joined, pa.concat(&pb));
+            assert_eq!(
+                joined,
+                Path::from_accesses(a.iter().chain(b.iter()).cloned())
+            );
             // `match_prefix` is a restriction of `strip_prefix`: when it answers, they agree.
             if let Some(t) = match_prefix(&pb, &pa) {
                 assert_eq!(
