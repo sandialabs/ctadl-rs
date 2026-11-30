@@ -23,11 +23,13 @@ use std::hash::BuildHasherDefault;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::{Visit, find_annotated_paths_from_set};
+use ctadl_ir::graph::Visit;
+use ctadl_ir::graph::sweep::SweepScratch;
 
 use super::QueryEndpoint;
-use super::search::{ObjectScope, TaintNode, TaintSearchGraph, TaintVertex};
-use crate::facts::{FlowEdge, TaintDirection, TaintLevel, TaintState};
+use super::compact::{CompactGraph, CompactNode, VarId};
+use super::search::{ObjectScope, TaintNode, TaintVertex};
+use crate::facts::{FlowEdge, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
@@ -72,6 +74,8 @@ pub(crate) struct AnswerStats {
     pub states_without_sink: usize,
     /// The states every search discovered.
     pub states: usize,
+    /// The sweeps of every search.
+    pub sweeps: u64,
 }
 
 /// One source of a query: a start node, with every source endpoint on it.
@@ -184,143 +188,168 @@ pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> Resol
 /// No search is cut short by a limit: one that finds no path has explored everything its start
 /// set reaches.
 #[cfg(test)]
-pub(crate) fn answer(graph: &TaintSearchGraph, query: &ResolvedQuery) -> Vec<QueryPath> {
+pub(crate) fn answer(graph: &CompactGraph, query: &ResolvedQuery) -> Vec<QueryPath> {
     answer_counted(graph, query, &mut AnswerStats::default())
+}
+
+/// A vertex of the compact graph: a variable id and a path.
+type CompactVertex = (VarId, Path);
+
+fn compact_vertex(node: &CompactNode) -> CompactVertex {
+    (node.var(), node.path())
 }
 
 /// [`answer`], adding what it cost to `stats`.
 pub(crate) fn answer_counted(
-    graph: &TaintSearchGraph,
+    graph: &CompactGraph,
     query: &ResolvedQuery,
     stats: &mut AnswerStats,
 ) -> Vec<QueryPath> {
-    let mut paths = Vec::new();
+    let mut searches = Searches {
+        graph,
+        scratch: graph.scratch(),
+        paths: Vec::new(),
+        stats,
+    };
     if query.sources.is_empty() || query.sinks.is_empty() {
-        return paths;
+        return searches.paths;
     }
-    let targets: HashSet<TaintVertex> = query.sinks.iter().copied().collect();
-    let without = |vertex: &TaintVertex| -> HashSet<TaintVertex> {
+    // The start nodes and target vertices in the graph's terms, translated once.
+    let starts: Vec<CompactNode> = query
+        .sources
+        .iter()
+        .map(|s| graph.endpoint_start(&s.node))
+        .collect();
+    let sinks: Vec<CompactVertex> = query
+        .sinks
+        .iter()
+        .map(|t| graph.endpoint_vertex(t))
+        .collect();
+    let targets: HashSet<CompactVertex> = sinks.iter().copied().collect();
+    let without = |vertex: &CompactVertex| -> HashSet<CompactVertex> {
         targets.iter().filter(|t| *t != vertex).copied().collect()
     };
     if query.each_source {
-        for source in &query.sources {
-            let own = vertex_of(&source.node);
+        for start in &starts {
+            let own = compact_vertex(start);
             if targets.contains(&own) {
-                search_some(
-                    graph,
-                    [source.node],
-                    &without(&own),
-                    query.each_sink,
-                    &mut paths,
-                    stats,
-                );
+                searches.search_some(&[*start], &without(&own), query.each_sink);
             } else {
-                search(
-                    graph,
-                    [source.node],
-                    &targets,
-                    query.each_sink,
-                    &mut paths,
-                    stats,
-                );
+                searches.search(&[*start], &targets, query.each_sink);
             }
         }
     } else {
         // The sinks on a source's vertex are searched one by one, each from the other sources,
         // since one search keeps one way into a state and that way may start on the sink.
-        let starts: HashSet<TaintVertex> =
-            query.sources.iter().map(|s| vertex_of(&s.node)).collect();
-        let (shared, apart): (Vec<TaintVertex>, Vec<TaintVertex>) =
-            query.sinks.iter().partition(|t| starts.contains(*t));
-        let all = query.sources.iter().map(|s| s.node);
-        let apart: HashSet<TaintVertex> = apart.into_iter().collect();
-        search_some(
-            graph,
-            all.clone(),
-            &apart,
-            query.each_sink,
-            &mut paths,
-            stats,
-        );
+        let start_vertices: HashSet<CompactVertex> = starts.iter().map(compact_vertex).collect();
+        let (shared, apart): (Vec<CompactVertex>, Vec<CompactVertex>) =
+            sinks.iter().partition(|t| start_vertices.contains(*t));
+        let apart: HashSet<CompactVertex> = apart.into_iter().collect();
+        searches.search_some(&starts, &apart, query.each_sink);
         for sink in shared {
-            if !query.each_sink && !paths.is_empty() {
+            if !query.each_sink && !searches.paths.is_empty() {
                 break;
             }
-            let others = all.clone().filter(|n| vertex_of(n) != sink);
-            search_some(
-                graph,
-                others,
-                &HashSet::from_iter([sink]),
-                false,
-                &mut paths,
-                stats,
-            );
+            let others: Vec<CompactNode> = starts
+                .iter()
+                .filter(|n| compact_vertex(n) != sink)
+                .copied()
+                .collect();
+            searches.search_some(&others, &HashSet::from_iter([sink]), false);
         }
     }
+    let mut paths = searches.paths;
     paths.sort_by(|a, b| {
         node_cmp(&a.start, &b.start).then_with(|| index_vertex_cmp(&a.sink, &b.sink))
     });
     paths
 }
 
-/// [`search`], or nothing when there is no start or no target.
-fn search_some(
-    graph: &TaintSearchGraph,
-    starts: impl IntoIterator<Item = TaintNode>,
-    targets: &HashSet<TaintVertex>,
-    each_sink: bool,
-    paths: &mut Vec<QueryPath>,
-    stats: &mut AnswerStats,
-) {
-    let mut starts = starts.into_iter().peekable();
-    if starts.peek().is_some() && !targets.is_empty() {
-        search(graph, starts, targets, each_sink, paths, stats);
-    }
+/// The searches of one answer: the graph, the scratch they share, and what they found.
+struct Searches<'a> {
+    graph: &'a CompactGraph,
+    scratch: SweepScratch,
+    paths: Vec<QueryPath>,
+    stats: &'a mut AnswerStats,
 }
 
-/// One search from `starts`, appending its paths to `paths`: one per target vertex when
-/// `each_sink`, otherwise the first one found. No start is on a target vertex.
-fn search(
-    graph: &TaintSearchGraph,
-    starts: impl IntoIterator<Item = TaintNode>,
-    targets: &HashSet<TaintVertex>,
-    each_sink: bool,
-    paths: &mut Vec<QueryPath>,
-    stats: &mut AnswerStats,
-) {
-    // A state is a target only on the first visit of its vertex, whatever its level, scope or
-    // call/return state, so the targets come back one per vertex.
-    let mut seen: HashSet<TaintVertex> = HashSet::default();
-    let found = find_annotated_paths_from_set(graph, starts, |n: &TaintNode, _: &TaintState| {
-        let vertex = vertex_of(n);
-        let target = targets.contains(&vertex) && seen.insert(vertex);
-        let stop = target && (!each_sink || seen.len() == targets.len());
-        Visit { target, stop }
-    });
-    stats.searches += 1;
-    stats.states += found.states.len();
-    if found.targets.is_empty() {
-        stats.searches_without_sink += 1;
-        stats.states_without_sink += found.states.len();
+impl Searches<'_> {
+    /// [`search`](Self::search), or nothing when there is no start or no target.
+    fn search_some(
+        &mut self,
+        starts: &[CompactNode],
+        targets: &HashSet<CompactVertex>,
+        each_sink: bool,
+    ) {
+        if !starts.is_empty() && !targets.is_empty() {
+            self.search(starts, targets, each_sink);
+        }
     }
-    for &t in &found.targets {
-        let chain = found.path_to(t);
-        let start = found.states[chain[0] as usize].node;
-        let steps = chain[1..]
-            .iter()
-            .map(|&i| {
-                let st = &found.states[i as usize];
-                (
-                    st.edge.expect("a state after the first has an edge"),
-                    vertex_of(&st.node),
-                )
-            })
-            .collect();
-        paths.push(QueryPath {
-            start,
-            sink: vertex_of(&found.states[t as usize].node),
-            steps,
+
+    /// One search from `starts`, appending its paths: one per target vertex when `each_sink`,
+    /// otherwise the first one found. No start is on a target vertex.
+    fn search(
+        &mut self,
+        starts: &[CompactNode],
+        targets: &HashSet<CompactVertex>,
+        each_sink: bool,
+    ) {
+        debug_assert!(
+            starts.iter().all(|n| !targets.contains(&compact_vertex(n))),
+            "a start is on a target vertex"
+        );
+        let graph = self.graph;
+        // A state is a target only on the first visit of its vertex, whatever its level, scope
+        // or call/return state, so the targets come back one per vertex.
+        let mut seen: HashSet<CompactVertex> = HashSet::default();
+        let found = graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+            let vertex = compact_vertex(n);
+            let target = targets.contains(&vertex) && seen.insert(vertex);
+            let stop = target && (!each_sink || seen.len() == targets.len());
+            Visit { target, stop }
         });
+        let search = &found.search;
+        log::debug!(
+            "search: {} start(s), {} states, {} sweeps, {} targets",
+            starts.len(),
+            search.states.len(),
+            found.sweeps,
+            search.targets.len(),
+        );
+        let stats = &mut *self.stats;
+        stats.searches += 1;
+        stats.states += search.states.len();
+        stats.sweeps += u64::from(found.sweeps);
+        if search.targets.is_empty() {
+            stats.searches_without_sink += 1;
+            stats.states_without_sink += search.states.len();
+        }
+        for &t in &search.targets {
+            let chain = search.path_to(t);
+            let first = search.states[chain[0] as usize].node;
+            let start = graph.taint_node(&first);
+            debug_assert!(starts.contains(&first), "a path starts at a start");
+            debug_assert_eq!(
+                graph.endpoint_node(&start),
+                Some(first),
+                "a start node translates back"
+            );
+            let steps = chain[1..]
+                .iter()
+                .map(|&i| {
+                    let st = &search.states[i as usize];
+                    (
+                        st.edge.expect("a state after the first has an edge"),
+                        vertex_of(&graph.taint_node(&st.node)),
+                    )
+                })
+                .collect();
+            self.paths.push(QueryPath {
+                start,
+                sink: vertex_of(&graph.taint_node(&search.states[t as usize].node)),
+                steps,
+            });
+        }
     }
 }
 
@@ -356,20 +385,25 @@ mod tests {
         ep
     }
 
+    /// The answer to `text`, checking each path is a walk of the graph.
     fn run(facts: &QueryFacts, text: &str) -> Vec<QueryPath> {
-        let graph = TaintSearchGraph::new(facts);
-        answer(&graph, &resolve(&facts.endpoints, &spec(text)))
+        let graph = CompactGraph::new(facts);
+        let paths = answer(&graph, &resolve(&facts.endpoints, &spec(text)));
+        for p in &paths {
+            assert_walk(&graph, p);
+        }
+        paths
     }
 
     /// Checks that `path` is a walk of the graph from its start node, through its steps, to its
     /// sink: each step is an edge out of some node on the previous step's vertex.
-    fn assert_walk(graph: &TaintSearchGraph, path: &QueryPath) {
-        let mut at: Vec<TaintNode> = vec![path.start];
+    fn assert_walk(graph: &CompactGraph, path: &QueryPath) {
+        let mut at: Vec<CompactNode> = vec![graph.endpoint_start(&path.start)];
         for (edge, vertex) in &path.steps {
             at = at
                 .iter()
                 .flat_map(|n| graph.labeled_successors(n))
-                .filter(|(n, e)| e == edge && vertex_of(n) == *vertex)
+                .filter(|(n, e)| e == edge && vertex_of(&graph.taint_node(n)) == *vertex)
                 .map(|(n, _)| n)
                 .collect();
             assert!(!at.is_empty(), "{path:?}: no edge {edge:?} to {vertex:?}");
@@ -414,7 +448,7 @@ mod tests {
     /// The (source, sink) variable names of each path, checking each is a walk from a selected
     /// start node to a selected sink vertex.
     fn pairs(facts: &QueryFacts, text: &str) -> Vec<(String, String)> {
-        let graph = TaintSearchGraph::new(facts);
+        let graph = CompactGraph::new(facts);
         let resolved = resolve(&facts.endpoints, &spec(text));
         let paths = answer(&graph, &resolved);
         paths

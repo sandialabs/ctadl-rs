@@ -46,7 +46,9 @@ use std::time::Instant;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit, find_annotated_paths_from_set};
+#[cfg(test)]
+use ctadl_ir::graph::LazySuccessors;
+use ctadl_ir::graph::{LazyAnnotation, Visit};
 
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
@@ -55,10 +57,13 @@ pub(super) type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHa
 pub(super) type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
-    CallArgId, FlowEdge, FlowVariable, FormalType, FunctionId, GLOBAL_FRAME, IdMap, InsnSiteId,
-    PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
+    CallArgId, FlowEdge, FlowVariable, FunctionId, GLOBAL_FRAME, IdMap, Path, TaintDirection,
+    TaintLevel, TaintState,
 };
+#[cfg(test)]
+use crate::facts::{FormalType, InsnSiteId, PackedInsnSiteId, isout};
 
+use super::compact::{CompactGraph, VarId};
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
@@ -129,6 +134,10 @@ pub(crate) type TaintVertex = (FunctionId, FlowVariable, Path);
 ///
 /// Every adjacency list is in content order: the search tries successors in list order, so it
 /// breaks ties between equal-length paths by it, and the index's row order depends on handles.
+///
+/// The query searches [`CompactGraph`](super::compact::CompactGraph), which has the same edges in
+/// the same order; this graph is kept for tests, as the reference that one is checked against.
+#[cfg(test)]
 pub(crate) struct TaintSearchGraph {
     /// `assign_like` edges indexed by source variable:
     /// `(home(f, src), src) -> [(f, dst, dst_path, src_path)]`. A global's are its loads in every
@@ -225,6 +234,7 @@ pub(super) fn is_call_return(v: &FlowVariable) -> bool {
         .is_some_and(|c| c.formal == crate::codegen::RETURN_INDEX)
 }
 
+#[cfg(test)]
 impl TaintSearchGraph {
     pub fn new(facts: &QueryFacts) -> Self {
         let mut assign_by_src: HashMap<
@@ -381,6 +391,7 @@ impl TaintSearchGraph {
     }
 }
 
+#[cfg(test)]
 impl LazySuccessors for TaintSearchGraph {
     type Node = TaintNode;
     type Label = FlowEdge;
@@ -585,6 +596,7 @@ impl LazySuccessors for TaintSearchGraph {
 /// [`TaintState`] in the formatter), applied during taint discovery itself: an
 /// `Intra` step preserves the state, a `Call` step enters `Restricted`, and a
 /// `Return` step is only traversable while `Free`.
+#[cfg(test)]
 impl LazyAnnotation<TaintSearchGraph> for TaintState {
     fn start() -> Self {
         TaintState::Free
@@ -603,7 +615,7 @@ impl LazyAnnotation<TaintSearchGraph> for TaintState {
 
 /// The call/return state after taking `edge` in `state`, or `None` when `edge` is a return
 /// taken while `Restricted`.
-fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
+pub(super) fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
     match edge {
         FlowEdge::Intra => Some(state),
         FlowEdge::Call(_) => Some(TaintState::Restricted),
@@ -639,7 +651,7 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     answer::debug_assert_merged(&facts.endpoints);
     let build_start = Instant::now();
-    let graph = TaintSearchGraph::new(&facts);
+    let graph = CompactGraph::new(&facts);
     let graph_build = build_start.elapsed();
     let resolved = answer::resolve(&facts.endpoints, &facts.query);
     let mut stats = answer::AnswerStats::default();
@@ -652,7 +664,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     drop(graph);
     let graph_drop = drop_start.elapsed();
     log::debug!(
-        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={}",
+        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
         facts.query.text,
         resolved.sources.len(),
         resolved.sinks.len(),
@@ -661,6 +673,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         stats.searches_without_sink,
         stats.states_without_sink,
         stats.states,
+        stats.sweeps,
     );
     log::debug!(
         "QUERY_TIME graph_build_ms={} search_ms={} graph_drop_ms={}",
@@ -705,7 +718,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     for path in &paths {
         let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
-        let mut state = TaintState::start();
+        let mut state = <TaintState as LazyAnnotation<CompactGraph>>::start();
         let mut prev: Option<TaintVertex> = None;
         let edges = std::iter::once(None).chain(path.steps.iter().map(|(e, _)| Some(*e)));
         for (edge, v) in edges.zip(path.vertices()) {
@@ -768,20 +781,27 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 /// compared with.
 pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     answer::debug_assert_merged(&facts.endpoints);
-    let graph = TaintSearchGraph::new(facts);
+    let graph = CompactGraph::new(facts);
 
     // With no constraint on either side, every source and every sink: the sources are the
     // distinct start nodes in content order, each with every endpoint on it.
     let resolved = answer::resolve(&facts.endpoints, &QuerySpec::default());
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
     // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let sink_nodes: HashSet<TaintVertex> = resolved.sinks.iter().copied().collect();
+    let sink_nodes: HashSet<(VarId, Path)> = resolved
+        .sinks
+        .iter()
+        .map(|vertex| graph.endpoint_vertex(vertex))
+        .collect();
 
+    let mut scratch = graph.scratch();
     let mut taint = seed_rows(facts);
     for source in &resolved.sources {
-        let search = find_annotated_paths_from_set(&graph, [source.node], |n, _s: &TaintState| {
-            Visit::target_if(sink_nodes.contains(&(n.0, n.1, n.2)))
+        let start = graph.endpoint_start(&source.node);
+        let found = graph.sweep(&mut scratch, [start], |n, _| {
+            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())))
         });
+        let search = &found.search;
         for st in &search.states {
             if st.parent.is_none() {
                 // The start state is already covered by the endpoint seed rows.
@@ -789,21 +809,21 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
             }
             // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
             // are search bookkeeping, not results.
-            if st.node.1.as_call_arg().is_none()
-                && !sink_nodes.contains(&(st.node.0, st.node.1, st.node.2))
-            {
+            let (f, v) = graph.key_of(st.node.var());
+            if v.as_call_arg().is_none() && !sink_nodes.contains(&(st.node.var(), st.node.path())) {
                 continue;
             }
             // Emission drops the level and the scope (the "collapse"): every
             // reached state is a plain tainted row.
             for ep in &source.endpoints {
-                taint.push((st.node.0, st.annot, st.node.1, st.node.2, ep.clone()));
+                taint.push((f, st.annot, v, st.node.path(), ep.clone()));
             }
         }
         log::debug!(
-            "reach projection: source with {} endpoint(s): {} states, {} sink states reached",
+            "reach projection: source with {} endpoint(s): {} states, {} sweeps, {} sink states reached",
             source.endpoints.len(),
             search.states.len(),
+            found.sweeps,
             search.targets.len(),
         );
     }

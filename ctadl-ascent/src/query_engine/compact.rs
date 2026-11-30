@@ -30,21 +30,23 @@ is a `Global` one is decided when the graph is built: it is when its two ends ar
 blocks.
 */
 
-// Nothing outside the tests calls the graph yet.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::cmp::Ordering;
 use std::mem::size_of;
-use std::ops::Range;
 
 use crate::facts::{
     FlowEdge, FlowVariable, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME, InsnSiteId,
     PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
 };
 
+use ctadl_ir::graph::sweep::{
+    BlockSuccessors, SweepScratch, SweepSearch, sweep_annotated_paths_from_set,
+};
+use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit};
+
 use super::QueryFacts;
 use super::search::{
-    HashMap, HashSet, ObjectScope, TaintNode, home, is_call_return, saturating_read, value_path,
+    HashMap, HashSet, ObjectScope, TaintNode, TaintVertex, home, is_call_return, saturating_read,
+    state_after, value_path,
 };
 
 /// The dense number of a variable key `(function, variable)`.
@@ -134,6 +136,7 @@ impl CompactNode {
     }
 }
 
+#[cfg(test)]
 impl CompactState {
     pub(crate) fn node(&self) -> CompactNode {
         CompactNode {
@@ -749,6 +752,7 @@ impl CompactGraph {
     }
 
     /// The number of variable ids.
+    #[cfg(test)]
     pub(crate) fn num_vars(&self) -> usize {
         self.keys.len()
     }
@@ -772,12 +776,14 @@ impl CompactGraph {
     }
 
     /// The function of block `block`.
+    #[cfg(test)]
     pub(crate) fn block_function(&self, block: u32) -> FunctionId {
         self.block_function[block as usize]
     }
 
     /// The ids of block `block`.
-    pub(crate) fn block_vars(&self, block: u32) -> Range<VarId> {
+    #[cfg(test)]
+    pub(crate) fn block_vars(&self, block: u32) -> std::ops::Range<VarId> {
         self.block_start[block as usize]..self.block_start[block as usize + 1]
     }
 
@@ -799,6 +805,51 @@ impl CompactGraph {
             .map(|var| CompactNode::new(var, p, level, scope))
     }
 
+    /// The compact node of a start node, whose key is a source endpoint's.
+    ///
+    /// # Panics
+    ///
+    /// If no endpoint names its key: every start node is an endpoint's, so that is a bug.
+    pub(crate) fn endpoint_start(&self, node: &TaintNode) -> CompactNode {
+        self.endpoint_node(node)
+            .unwrap_or_else(|| panic!("start node {node:?} is no endpoint's"))
+    }
+
+    /// The `(variable id, path)` of a sink vertex, whose key is a sink endpoint's.
+    ///
+    /// # Panics
+    ///
+    /// If no endpoint names its key: every target vertex is an endpoint's, so that is a bug.
+    pub(crate) fn endpoint_vertex(&self, vertex: &TaintVertex) -> (VarId, Path) {
+        let (f, v, p) = *vertex;
+        let var = self
+            .endpoint_var(f, v)
+            .unwrap_or_else(|| panic!("target vertex {vertex:?} is no endpoint's"));
+        (var, p)
+    }
+
+    /// A scratch for [`sweep`](Self::sweep), to reuse across the searches of one answer.
+    pub(crate) fn scratch(&self) -> SweepScratch {
+        SweepScratch::new(BlockSuccessors::num_blocks(self))
+    }
+
+    /// One search from `starts`, in sweep order, the blocks being functions (see
+    /// [`sweep_annotated_paths_from_set`]). A state's visited key is its [`CompactState`].
+    pub(crate) fn sweep(
+        &self,
+        scratch: &mut SweepScratch,
+        starts: impl IntoIterator<Item = CompactNode>,
+        visit: impl FnMut(&CompactNode, &TaintState) -> Visit,
+    ) -> SweepSearch<CompactNode, FlowEdge, TaintState> {
+        sweep_annotated_paths_from_set(
+            self,
+            scratch,
+            starts,
+            |n: &CompactNode, s: &TaintState| n.with_state(*s),
+            visit,
+        )
+    }
+
     /// The [`TaintNode`] of `node`.
     pub(crate) fn taint_node(&self, node: &CompactNode) -> TaintNode {
         let (f, v) = self.key_of(node.var);
@@ -807,6 +858,7 @@ impl CompactGraph {
 
     /// The number of return steps and of call steps listed, one per `(call, callee formal)`
     /// pair that has one.
+    #[cfg(test)]
     pub(crate) fn call_step_counts(&self) -> (usize, usize) {
         (self.returns.edges.len(), self.calls.edges.len())
     }
@@ -902,6 +954,54 @@ impl CompactGraph {
     }
 }
 
+impl LazySuccessors for CompactGraph {
+    type Node = CompactNode;
+    type Label = FlowEdge;
+
+    fn labeled_successors(&self, node: &CompactNode) -> Vec<(CompactNode, FlowEdge)> {
+        let mut out = Vec::new();
+        CompactGraph::successors_into(self, node, &mut out);
+        out
+    }
+}
+
+impl BlockSuccessors for CompactGraph {
+    fn num_blocks(&self) -> u32 {
+        // The blocks are functions, and a `FunctionId` is a `u32`.
+        CompactGraph::num_blocks(self) as u32
+    }
+
+    #[inline]
+    fn block(&self, node: &CompactNode) -> u32 {
+        self.block_of(node)
+    }
+
+    #[inline]
+    fn successors_into(&self, node: &CompactNode, out: &mut Vec<(CompactNode, FlowEdge)>) {
+        CompactGraph::successors_into(self, node, out);
+    }
+}
+
+/// The call/return discipline: an `Intra` step keeps the state, a `Call` step enters
+/// `Restricted`, a `Return` step is taken only while `Free`, and a `Global` step resets it to
+/// `Free`.
+impl LazyAnnotation<CompactGraph> for TaintState {
+    fn start() -> Self {
+        TaintState::Free
+    }
+
+    #[inline]
+    fn expand(
+        &self,
+        _graph: &CompactGraph,
+        _from: &CompactNode,
+        label: &FlowEdge,
+        _to: &CompactNode,
+    ) -> Option<Self> {
+        state_after(*self, label)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,13 +1061,41 @@ mod tests {
                     .map(|level| (ep.infunc, ep.vertex.0, ep.vertex.1, level, ObjectScope::All))
             })
             .collect();
-        for start in &starts {
-            let c = g.endpoint_node(start).expect("a start node translates");
-            assert_eq!(g.taint_node(&c), *start);
-        }
+        let compact_starts: Vec<CompactNode> = starts
+            .iter()
+            .map(|start| {
+                let c = g.endpoint_node(start).expect("a start node translates");
+                assert_eq!(g.taint_node(&c), *start);
+                assert_eq!(g.endpoint_start(start), c);
+                c
+            })
+            .collect();
         let search = find_annotated_paths_from_set(&reference, starts, |_, _: &TaintState| {
             Visit::target_if(false)
         });
+
+        // The sweep search over the compact graph, run to its end, reaches the states the
+        // breadth-first search over the reference reaches.
+        let swept = g.sweep(&mut g.scratch(), compact_starts, |_, _| {
+            Visit::target_if(false)
+        });
+        let swept_states: HashSet<(TaintNode, TaintState)> = swept
+            .search
+            .states
+            .iter()
+            .map(|st| (g.taint_node(&st.node), st.annot))
+            .collect();
+        assert_eq!(
+            swept_states.len(),
+            swept.search.states.len(),
+            "one state each"
+        );
+        let reached: HashSet<(TaintNode, TaintState)> =
+            search.states.iter().map(|st| (st.node, st.annot)).collect();
+        assert_eq!(
+            swept_states, reached,
+            "the sweep reaches what breadth-first reaches"
+        );
         let mut seen: HashSet<TaintNode> = HashSet::default();
         let mut buf = Vec::new();
         for st in &search.states {
