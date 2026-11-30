@@ -384,9 +384,10 @@ an `any` side may have other ends.
   `ctadl diff-query` in its default mode prints `IDENTICAL`; two runs of this build are
   `IDENTICAL` under `--strict` (R15).
 - Measurement, same run: the SARIF's bytes and its largest and total thread-flow locations,
-  against phase 0's; user time and peak against phase 0's. Put them in the commit message. If
-  the SARIF is more than twice phase 0's size, or user time or peak is above phase 0's, stop
-  and report before phase 7.
+  against phase 0's; user time and peak against phase 0's. Put them in the commit message.
+  Decided: longer paths and a larger SARIF are reported, here and in phase 8, and do not stop
+  the work, since the intent accepts paths that are valid and not shortest. If user time or
+  peak is above phase 0's, stop and report before phase 7.
 
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test --workspace`, `cargo xtask regression --frontend lua`, and the two comparisons
