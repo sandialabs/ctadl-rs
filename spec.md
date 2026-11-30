@@ -3,8 +3,7 @@
 Source: `intent.md`. This refines the query engine's search (`docs/spec.md` §4.1 step 3,
 `docs/query.md` "What the engine does beyond the contract"). It must stay consistent with
 `docs/spec.md` and with the contract of `docs/query.md`. `docs/spec.md` says nothing about
-search order, so it needs no change, and backward compatibility of on-disk formats is out of
-its scope (§1); `docs/query.md` and `docs/debugging.md` do (R19). It does
+search order, so it needs no change; `docs/query.md` and `docs/debugging.md` do (R19). It does
 not sequence the work.
 
 ## Background
@@ -45,7 +44,6 @@ not sequence the work.
 | **Sweep** | One pass over the blocks in block order, visiting only blocks with pending states. |
 | **Log** | The search's append-only list of discovery records. |
 | **Baseline** | The build at `b1eeb77fc`. |
-| **Reference build** | The baseline with only R9 and R10 added, so that it reads the new index format and searches as the baseline does. |
 
 ## Requirements
 
@@ -80,9 +78,9 @@ not sequence the work.
   order of their function column. The order within a function is not fixed. The table's
   schema and its rows as a multiset do not change: `ctadl diff-index` of an index by the
   baseline and one by the new build reports no difference.
-- R10. **Format version.** The index format version is 9, one more than the baseline's
-  (`ctadl-import/src/project.rs:189`), and an index in an older format is refused with a
-  request to re-index.
+- R10. **No format change.** The index format version stays 8
+  (`ctadl-import/src/project.rs:189`). No reader relies on the order of R9, so the query gives
+  the same answer on an index whose `assign` is in any order.
 
 **Paths**
 
@@ -95,16 +93,17 @@ not sequence the work.
 **What does not change**
 
 - R13. **Oracle.** For every input of `large-query-measurements.md` and every query the nightly
-  regression suite runs, `ctadl diff-query` of the reference build's SARIF and the new build's,
-  from one index, in its default mode, prints `IDENTICAL`. Both read the same index because
-  `diff-query` promises nothing of files from two indexes (`docs/spec.md` F12).
+  regression suite runs, `ctadl diff-query` of the baseline's SARIF and the new build's, from
+  one index, in its default mode, prints `IDENTICAL`. Both read the same index, written by
+  either build, because `diff-query` promises nothing of files from two indexes
+  (`docs/spec.md` F12).
 - R14. **Contract.** The contract of `docs/query.md` holds for all four forms: (1), (2), and
   exactly one path per query, source, sink or pair. `tests/integration/query_contract.rs`
   passes unchanged.
 - R15. **Determinism.** For a fixed build, index, models and options the SARIF is byte-identical
   across runs, and does not depend on interning order:
   `tests/integration/determinism.rs:276` passes unchanged. The search is single-threaded.
-- R16. **Interfaces.** The CLI, its flags, the index's on-disk format but for R9 and R10, the SARIF's shape, the
+- R16. **Interfaces.** The CLI, its flags, the index's on-disk format but for R9, the SARIF's shape, the
   fields of the `QUERY_STATS` and `QUERY_SIZES` log lines, and the rows of `reach_projection`
   as a set do not change. No search is cut short by a limit.
 - R17. **No pruning.** Neither the sink-reachability bitmap nor the two-ended search of the
@@ -262,7 +261,8 @@ the function that loads it, not with the global frame.
 The writer's row groups stay 64K rows (`ctadl-index/src/facts/parquet.rs:175`) and are not cut
 at function boundaries. Nothing in this work reads `assign` by row group or by function: the
 query still loads the whole table, and the grouping is for a later reader. The graph build of
-D1 may rely on it to number a function's variables as it meets them.
+D1 does not rely on it, so an index written before this work is still read correctly and the
+format version need not change.
 
 ## Concerns
 
@@ -278,6 +278,6 @@ Settled: reported paths. Paths may be longer and, under an `any` side, between o
 `diff-query --strict` against the baseline differs. Tests that pinned a path are restated, and
 a changed `unexpected_lines` check goes to the user (R21).
 
-Settled: storage. `assign` is written grouped by function, with a new format version (R9, R10,
-D8). The query still loads the whole index into memory; a block is a function of the in-memory
+Settled: storage. `assign` is written grouped by function, with no new format version, since
+nothing relies on the order (R9, R10, D8). The query still loads the whole index into memory; a block is a function of the in-memory
 graph, not a row group, and nothing is memory-mapped.
