@@ -224,6 +224,13 @@ unchanged, since that search stays.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ir`.
 
+**As built.**
+- **The API.** The trait is `BlockSuccessors` (`num_blocks`, `block`, `successors_into`). The entry point is `sweep_annotated_paths_from_set(graph, &mut SweepScratch, starts, key, visit) -> SweepSearch`, which holds `search`, `sweeps`, `block_visits` and `block_steps` (the words of the block set read).
+- **Pending FIFOs.** These are linked lists through one `next: Vec<u32>` indexed by log position, with a head and tail per block. A list of more than 4096 entries is released on clear.
+- **The block set.** It is a multi-level bitmap. The scratch is also cleared at the start of a search, which is free on a clear scratch.
+- **The chain test.** It has `n` nodes (`n - 1` backward edges), because the start takes a sweep of its own; it asserts `n` sweeps and `block_steps <= 16 n`.
+- **`LabeledGraph`.** It gained a block per node (`with_blocks`). The reach test also covers a pseudo-random graph with call and return edges.
+
 ## Phase 4: variable ids and the compact graph (R6, R7, R8, D1, D2)
 
 Depends on: nothing. (It does not implement phase 3's trait; phase 6 does.)
