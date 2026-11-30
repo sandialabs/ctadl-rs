@@ -30,5 +30,5 @@ Pruning will save more than any tuning of the search itself.
 
 ## Paths and storage
 
-- Paths: scan the log backwards once with a wanted set, exactly as in the DFS case, since a parent's record always precedes its child's. The paths are valid but not shortest.
+- Paths: scan the log backwards once with a wanted set, exactly as in the DFS case, since a parent's record always precedes its child's. The paths are valid but not shortest. `diff-query --strict` may differ from before. A test that fails only because another valid path was chosen is restated; if a nightly `unexpected_lines` check changes, ask me first.
 - Storage: either format works, with a block being a row group in Parquet or an ID range in the memory-mapped Arrow file. Arrow is faster if the edges fit in page cache; Parquet is smaller if they don't.

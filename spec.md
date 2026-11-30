@@ -117,7 +117,8 @@ not sequence the work.
   function, kept for tests only, over every state reached on the Flowy fixtures.
 - R19. **Tests that pinned a path.** A test or nightly case that fails only because another
   valid path was chosen is restated to what the contract fixes, or to the new path where the
-  test is about a path's shape. No expected connection is removed.
+  test is about a path's shape. No expected connection is removed. A nightly case whose
+  `unexpected_lines` check changes is not restated without the user's review.
 
 ## Design
 
@@ -237,12 +238,7 @@ settled by running them: `tests/integration/step_props.rs`, `cli.rs:194-212`,
 
 ## Concerns
 
-- C1. **Reported paths change.** Paths may be longer and, under an `any` side, between other
-  ends. The default `diff-query` stays `IDENTICAL`; `--strict` does not. Nightly cases check
-  lines on interior steps, so some `expected_lines` may be lost or `unexpected_lines` gained
-  with no change in connections. The spec assumes such cases are restated (R19), not that
-  shortest paths are kept.
-- C2. **Storage.** The intent says a block may be a Parquet row group or an ID range of a
+- C1. **Storage.** The intent says a block may be a Parquet row group or an ID range of a
   memory-mapped Arrow file. Today the whole index is read into memory
   (`ctadl-index/src/facts/parquet.rs:153`), `assign` is not grouped by function on disk
   (`ctadl-index/src/index_engine/cond_trie.rs:916`), and nothing uses Arrow IPC. The spec
@@ -253,3 +249,7 @@ D2); states are not, so there are no bitmaps over states.
 
 Settled: speed target. None; the change is measured and must not regress (R16). Sweep order
 expands the same states as breadth-first, so the gain to expect is the graph's (R8).
+
+Settled: reported paths. Paths may be longer and, under an `any` side, between other ends;
+`diff-query --strict` against the baseline differs. Tests that pinned a path are restated, and
+a changed `unexpected_lines` check goes to the user (R19).
