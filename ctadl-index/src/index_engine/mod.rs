@@ -1636,6 +1636,9 @@ ascent_source! {
     relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
     // Real program field-stores (`v.p = ...`, non-empty destination path). Gates the aliasing rule.
     relation prog_store(FunctionId, FlowVariable, Path);
+    // The out-formals (negative index) the program reads: the source of an assignment, or an
+    // actual parameter.
+    relation read_out_formal(FunctionId, FlowVariable);
     // A variable that whole-aliases a formal or a global through original program copies,
     // precomputed by `compute_alias_of_formal`. Unlike `locals(v, empty, formal, empty)`, it leaves
     // out inter-procedural / summary-derived copies and the write-backs onto the formal at the
@@ -1725,9 +1728,14 @@ ascent_source! {
     // `Path::wild_rest` matches a wild key.
 
     // The distinct `(f, v, p)` reached under any condition, so the splits below run once per
-    // path, not once per row (rows outnumber paths thirty to one on a dense binary).
+    // path, not once per row (rows outnumber paths thirty to one on a dense binary). The
+    // splits are read only by joins with the edges out of their vertex, so an out-formal (the
+    // return value, or a write-back onto a formal) is split only if the program reads it, which
+    // is rare: an edge derived during the run reads a call-arg vertex or a global, never a
+    // formal. Out-formals are a sixth of the reached paths on a typical app.
     relation reach_vp(FunctionId, FlowVariable, Path);
-    reach_vp(f, v, p) <-- locals(f, v, p, _, _, _);
+    reach_vp(f, v, p) <-- locals(f, v, p, _, _, _), if !v.as_formal().is_some_and(|n| *n < 0);
+    reach_vp(f, v, p) <-- read_out_formal(f, v), locals(f, v, p, _, _, _);
     // The exact and wild keys of a `locals` path. Two relations rather than a flag column: a
     // literal in a clause makes Ascent index that column alone, and the planner then drives
     // whole-relation scans off a two-key index.
@@ -2429,6 +2437,7 @@ pub struct EngineInput<'a> {
     pub config: IndexConfig,
     pub assign_like: Vec<AssignLikeRow>,
     pub prog_store: Vec<(FunctionId, FlowVariable, Path)>,
+    pub read_out_formal: Vec<(FunctionId, FlowVariable)>,
     pub alias_of_formal: Vec<(FunctionId, FlowVariable, Root)>,
     pub paths: Vec<(Path,)>,
     pub path_set: PathSetRef,
@@ -2563,6 +2572,17 @@ impl<'a> EngineInput<'a> {
             assign_like.len(),
             phys_footprint_mb()
         );
+        let read_out_formal: Vec<_> = assign_like
+            .iter()
+            .map(|(f, _, _, v, _)| (*f, *v))
+            .chain(facts.actual_param.iter().map(|(site, _, FlowVertex(v, ..))| {
+                let InsnSiteId { func_id, .. } = InsnSiteId::unpack_from_slice(&**site).unwrap();
+                (func_id, *v)
+            }))
+            .filter(|(_, v)| v.as_formal().is_some_and(|n| *n < 0))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         // Model paths = paths introduced by summaries ONLY. Do NOT fold `facts.paths` in here:
         // those are program paths (already in `program_paths`), and the one-level concat rules below
         // combine `model_paths` with `program_paths`. Adding `facts.paths` makes model_paths ≈
@@ -2658,6 +2678,7 @@ impl<'a> EngineInput<'a> {
             config,
             assign_like,
             prog_store,
+            read_out_formal,
             alias_of_formal,
             paths,
             path_set,
@@ -2901,6 +2922,7 @@ macro_rules! run_engine {
             config,
             assign_like,
             prog_store,
+            read_out_formal,
             alias_of_formal,
             paths,
             path_set,
@@ -2956,6 +2978,7 @@ macro_rules! run_engine {
         prog.config = vec![(config,)].into_iter().collect();
         prog.seed_assign_like(assign_like);
         prog.prog_store = prog_store.into_iter().collect();
+        prog.read_out_formal = read_out_formal.into_iter().collect();
         prog.alias_of_formal = alias_of_formal.into_iter().collect();
         prog.paths = paths.iter().cloned().collect();
         prog.path_set = vec![(path_set.clone(),)].into_iter().collect();
