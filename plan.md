@@ -536,6 +536,14 @@ Depends on: 6, 7.
 **Gate.** The table is complete for all four apps; the four `diff-query` runs print
 `IDENTICAL`.
 
+**As built.**
+- **Interleaved, rotating runs.** The baseline, `ctadl-p1` and the final build each ran three times per app and workload, alternating, with the order rotating each round. Workloads A (`source -> each sink`, four apps) and B (`each source -> each sink`, AccuWeather and org-wikipedia) were added beside the default query, because the default query stops at the first sink and does almost no search.
+- **Results.** CPU and median peak are at or below the baseline's everywhere, with peak lower by 0.3–4.5 GB. `graph_build_ms + search_ms` is 49–62% below `ctadl-p1`'s on AccuWeather and org-wikipedia under A and B, so no profile was taken. All 30 default-mode `diff-query` runs against phase 0, and 20 `--strict` comparisons between the final build's runs, print `IDENTICAL`.
+- **Default query.** The graph build alone is 20–30% slower than `ctadl-p1`'s, but `ctadl-p1` also spends 304–903 ms dropping its graph, and whole-query CPU is unchanged.
+- **AccuWeather B peak.** One final-build run peaked at 6.657 GB, above the baseline's three. Three more interleaved runs of each put both binaries in a range about 0.5 GB wide (baseline median 6.33 GB, final 5.86 GB), so the outlier is noise.
+- **Block visits.** These are not reported, since nothing prints `SweepSearch::block_visits`. Sweeps come from `QUERY_STATS`.
+- **Indexing.** Re-checked on org-wikipedia, twice per binary: CPU and peak are unchanged.
+
 ## Phase 9: documents and comments (R19)
 
 Depends on: 6.
