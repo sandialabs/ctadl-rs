@@ -19,7 +19,7 @@ It is deterministic by construction: visit order depends only on IDs and sorted 
 
 The output of `ctadl diff-query` must stay IDENTICAL. Compare two queries of one index, by the old build and the new.
 
-There is no speed target. Measure before and after on the large apps; time and memory must not get worse.
+Measure before and after on the large apps; time and memory must not get worse. Target: `taint_search` time, graph build included, at least 30% lower on AccuWeather and org-wikipedia v0. If it misses, report it with a profile; it does not block the work.
 
 ## Pruning (not part of the intent, recorded for later)
 

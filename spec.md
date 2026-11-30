@@ -114,8 +114,10 @@ not sequence the work.
 - R18. **Measured.** The change is reported with before and after figures, on AccuWeather,
   org-wikipedia v0, Google-Chrome v0 and Telegram v0: graph build time, `taint_search` time,
   whole-query user time, peak memory footprint, states and sweeps per search. Peak footprint
-  and user time are not higher than the baseline's beyond run-to-run noise on any of them. No
-  figure of gain is required.
+  and user time are not higher than the baseline's beyond run-to-run noise on any of them. The
+  target is a `taint_search` time, graph build included, at least 30% lower than the
+  baseline's on AccuWeather and org-wikipedia v0. A miss does not fail the work: it is
+  reported with a profile of the search that says where the time went.
 
 **Documents and tests**
 
@@ -271,7 +273,8 @@ None open.
 Settled: state IDs. Variable keys are numbered densely when the graph is built (R6–R8, D1,
 D2); states are not, so there are no bitmaps over states.
 
-Settled: speed target. None; the change is measured and must not regress (R18). Sweep order
+Settled: speed target. `taint_search` 30% lower on the two large searches, a miss reported
+with a profile, and no regression anywhere (R18). Sweep order
 expands the same states as breadth-first, so the gain to expect is the graph's (R8).
 
 Settled: reported paths. Paths may be longer and, under an `any` side, between other ends;
