@@ -109,6 +109,11 @@ graph build and `taint_search` times. Check user time and peak are within noise 
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test --workspace`, and the `--strict` comparison above.
 
+**As built.**
+- **Timed runs deferred.** Phase 1 ran alongside the other wave-1 builds, so its three-run measurements are deferred to phase 8. There, `ctadl-p1` and the final build are timed alternately on a quiet machine, with workloads A and B.
+- **Check here.** One org-wikipedia run each of workload A and of the default query, both strict-`IDENTICAL` to phase 0's.
+- **Earlier drop.** The graph is dropped right after the search, before the result rows are built, so its memory is returned earlier.
+
 ## Phase 2: write `assign` grouped by function (R9, R10, D8)
 
 Depends on: nothing.
