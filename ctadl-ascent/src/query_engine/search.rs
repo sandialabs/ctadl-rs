@@ -42,6 +42,7 @@ to its end, reporting what each reaches rather than paths. Only tests use it.
 
 use std::collections::BTreeSet;
 use std::hash::BuildHasherDefault;
+use std::time::Instant;
 
 use rustc_hash::FxHasher;
 
@@ -637,10 +638,19 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 /// Answers the run's query ([`QueryFacts::query`]) as a [`QueryResult`] (see [`super::answer`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     answer::debug_assert_merged(&facts.endpoints);
+    let build_start = Instant::now();
     let graph = TaintSearchGraph::new(&facts);
+    let graph_build = build_start.elapsed();
     let resolved = answer::resolve(&facts.endpoints, &facts.query);
     let mut stats = answer::AnswerStats::default();
+    let search_start = Instant::now();
     let paths = answer::answer_counted(&graph, &resolved, &mut stats);
+    let search = search_start.elapsed();
+    // Dropped here, not at the end of the function, so its cost is timed and its memory is
+    // given back before the rows are built.
+    let drop_start = Instant::now();
+    drop(graph);
+    let graph_drop = drop_start.elapsed();
     log::debug!(
         "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={}",
         facts.query.text,
@@ -651,6 +661,12 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         stats.searches_without_sink,
         stats.states_without_sink,
         stats.states,
+    );
+    log::debug!(
+        "QUERY_TIME graph_build_ms={} search_ms={} graph_drop_ms={}",
+        graph_build.as_millis(),
+        search.as_millis(),
+        graph_drop.as_millis(),
     );
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
