@@ -12,7 +12,7 @@
 //! fill it, so a consumer can read it without parsing prose. Counts a tool may want to check go
 //! in its `properties` too; sites go in the debug log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_sarif::sarif::{
@@ -266,6 +266,10 @@ pub struct Notifications {
     start_time_utc: Option<String>,
     descriptors: BTreeMap<String, ReportingDescriptor>,
     notifications: Vec<Notification>,
+    /// The positions in `notifications` of those with each (descriptor id, message text), which
+    /// equal notifications share: [`Notifications::insert`] compares a new one only with these
+    /// rather than with every one.
+    by_text: HashMap<(Option<String>, Option<String>), Vec<usize>>,
 }
 
 impl Notifications {
@@ -375,7 +379,16 @@ impl Notifications {
     }
 
     fn insert(&mut self, notification: Notification) {
-        if !self.notifications.contains(&notification) {
+        let key = (
+            descriptor_id(&notification).map(str::to_string),
+            notification.message.text.clone(),
+        );
+        let same_text = self.by_text.entry(key).or_default();
+        if !same_text
+            .iter()
+            .any(|&i| self.notifications[i] == notification)
+        {
+            same_text.push(self.notifications.len());
             self.notifications.push(notification);
         }
     }
