@@ -192,6 +192,96 @@ On org-wikipedia, after the change, the remaining 30 s divide like this (`paths/
 - **Conditional global-to-global summaries:** none on any of nine inputs. The data is in `/Volumes/Shampoo/ctadl-cond-global-moves/runs/<input>/dump/` (relation dumps from `CTADL_DUMP_RELATIONS`). The analysis script is `/Volumes/Shampoo/ctadl-cond-global-moves/analyze.py`, and the results table is in `PERFORMANCE.md`, under "Store global-to-global moves separately".
 - **Group-size sweep** (`cargo bench -p ctadl-index --bench locals_trie`): the output is in `/Volumes/Shampoo/ctadl-cond-global-moves/locals_trie_bench.txt`, and the table is in `PERFORMANCE.md`, section 6.
 
+## 6. Sweep-order search over the compact graph (`9af44246b`)
+
+These were taken on 2026-11-30, on the same machine, which was quiet apart from short bursts noted below. Times are CPU (user+sys) and wall, from `/usr/bin/time -l`.
+
+The binaries are in `/Volumes/Shampoo/ctadl-block-sweep/bin/`:
+
+| Name | What it is |
+|---|---|
+| `ctadl-baseline` | `b1eeb77fc`, before the change |
+| `ctadl-p1` | `9b915cffe`: the baseline plus the debug line `QUERY_TIME graph_build_ms=… search_ms=… graph_drop_ms=…` |
+| `ctadl-final` | `46f0e506a`: the sweep-order search over the compact graph, and `assign` written grouped by function |
+
+The stores are clones of §3's, in `/Volumes/Shampoo/ctadl-block-sweep/stores/<app>/store`, and the projects are as there (AccuWeather `app`, the others `v0`). Each query used `-m ~/proj/ct-bench/bench/suites/android-privacy.json`, `CTADL_QUERY_SIZES=1` and `RUST_LOG=warn,ctadl=info,ctadl_ascent::query_engine::search=debug`, under a 100 GiB guard. There are three workloads:
+- **default:** the models alone, whose query is `query(source -> sink);`. It stops at the first sink, so it does almost no search.
+- **A:** an extra `-m source-each-sink.ctadl`, which holds `query(source -> each sink);`. This is one exhaustive search.
+- **B:** an extra `-m each-each.ctadl`, which holds `query(each source -> each sink);`. This is one search per source, run on AccuWeather and org-wikipedia only.
+
+Each binary ran three times per app and workload, interleaved: run k of all three binaries, in an order that rotates with k, then run k+1. The commands are:
+
+    tools/run-interleaved.sh phase8/<workload> 3 "B0=bin/ctadl-baseline B1=bin/ctadl-p1 BF=bin/ctadl-final" [apps]   # QUERY_FILE=tools/<file>.ctadl for A and B
+    python3 -I tools/summarize-phase8.py phase8/<workload> B0 B1 BF
+
+These paths are relative to `/Volumes/Shampoo/ctadl-block-sweep/`, which also holds `tools/run-queries.sh` (one run) and `phase8/run-all.sh`. The outputs are in `phase8/<workload>/<bin>/<app>/run<k>.{sarif,time,err,exit}`, and the summary is in `phase8/<workload>/summary.tsv`. `load.log` records the load before each run, and `phase8/sampler.log` samples the top processes every 15 s.
+
+Each figure below is the median of three runs, with the range in parentheses. "Search" is `graph_build_ms + search_ms` from `QUERY_TIME`. `ctadl-baseline` has no `QUERY_TIME` line, so `ctadl-p1` stands in for it there. `ctadl-p1` drops the graph after the search, and that drop is not counted. The final build frees its graph at exit, so its drop is 0.
+
+### Default query
+
+| App | CPU s, baseline → final | Peak GB, baseline → final | Search ms, p1 → final | States, baseline → final |
+|---|---|---|---|---|
+| AccuWeather | 20.74 (20.36–20.98) → 20.02 (19.86–20.13) | 2.549 → 2.150 | 1,257 → 1,559 | 3,984 → 1,252 |
+| org-wikipedia v0 | 14.53 (14.35–14.98) → 14.46 (14.45–14.47) | 2.206 → 1.903 | 814 → 1,051 | 1,910 → 2,431 |
+| Google-Chrome v0 | 24.57 (24.16–24.66) → 24.56 (24.44–24.75) | 2.770 → 2.327 | 1,129 → 1,422 | 3,958 → 1,718 |
+| Telegram v0 | 49.96 (49.85–50.07) → 49.20 (48.67–50.26) | 4.985 → 4.139 | 2,556 → 3,302 | 7,520 → 3,017 |
+
+The final build spends more time building the graph here, because the compact graph costs more to build than the old graph. But `ctadl-p1` also spends 304–903 ms dropping its graph, which the final build does not. Each search here takes one sweep, and the query stops at a different first sink. The SARIF size changes by less than 0.02%, and Chrome's one path grows from 2 to 4 locations.
+
+### A: `query(source -> each sink);`
+
+| App | CPU s, baseline → final | Wall s, baseline → final | Peak GB, baseline → final | Search ms, p1 → final | Sweeps |
+|---|---|---|---|---|---|
+| AccuWeather | 38.43 (36.76–38.80) → 27.84 (27.65–28.34) | 36.07 → 25.27 | 8.558 → 4.081 | 1,256 + 18,338 → 1,561 + 7,213 (**−55%**) | 23 |
+| org-wikipedia v0 | 19.55 (19.43–19.83) → 16.60 (16.54–17.04) | 17.82 → 14.63 | 3.642 → 2.391 | 814 + 5,100 → 1,034 + 2,002 (**−49%**) | 18 |
+| Google-Chrome v0 | 25.86 (25.81–26.36) → 25.11 (24.95–25.61) | 23.55 → 22.69 | 3.375 → 2.533 | 1,115 + 1,683 → 1,417 + 589 (−28%) | 18 |
+| Telegram v0 | 52.40 (51.31–52.81) → 50.08 (49.83–51.14) | 46.35 → 44.98 | 5.045 → 4.237 | 2,610 + 1,486 → 3,331 + 469 (−7%) | 17 |
+
+Each app has the same number of states before and after: 29,503,823, 11,162,439, 3,678,702 and 1,998,893. `ctadl-p1`'s CPU and peak are close to the baseline's.
+
+### B: `query(each source -> each sink);`
+
+| App | CPU s, baseline → final | Wall s, baseline → final | Peak GB, baseline → final | Search ms, p1 → final | Searches | States per search | Sweeps per search |
+|---|---|---|---|---|---|---|---|
+| AccuWeather | 185.33 (183.62–187.13) → 82.23 (82.07–82.99) | 182.49 → 80.02 | 6.414 (6.289–6.424) → 5.879 (5.818–6.657) | 1,255 + 165,023 → 1,556 + 62,282 (**−62%**) | 1,212 | 237,673 | 3.3 |
+| org-wikipedia v0 | 54.54 (54.02–54.83) → 30.24 (30.19–30.49) | 52.50 → 28.21 | 4.764 (4.637–4.773) → 3.515 (3.507–3.519) | 811 + 39,641 → 1,044 + 15,483 (**−59%**) | 568 | 152,469 | 3.1 |
+
+The state counts are unchanged: 288,059,895 and 86,602,421.
+
+AccuWeather's peak under B varies by about 0.5 GB from run to run, with either binary. In one of the final build's runs it was 6.657 GB. Three more interleaved runs of each binary are in `phase8/B-extra/`. Over all six runs, the baseline's peak is 6.21–6.72 GB (median 6.33) and the final build's is 5.70–6.66 GB (median 5.86). The extra runs overlapped another user's Java and `tar` jobs, so their CPU times are not used.
+
+### Paths and SARIF
+
+The SARIF numbers are from `tools/sarif_stats.py`, as max / total thread-flow locations:
+
+| Workload, app | Before | After | SARIF bytes, before → after |
+|---|---|---|---|
+| A, AccuWeather | 40 / 1,625 | 47 / 1,825 | 20,027,730 → 20,291,255 |
+| A, org-wikipedia v0 | 25 / 690 | 25 / 713 | 17,953,480 → 17,987,876 |
+| A, Google-Chrome v0 | 14 / 1,334 | 15 / 1,387 | 25,388,119 → 25,461,281 |
+| A, Telegram v0 | 25 / 1,595 | 25 / 1,657 | 35,865,173 → 35,956,557 |
+| B, AccuWeather | 44 / 14,399 | 48 / 15,200 | 38,918,505 → 39,999,785 |
+| B, org-wikipedia v0 | 46 / 5,155 | 50 / 5,398 | 24,887,959 → 25,245,251 |
+
+Paths are valid but not shortest, so total locations grow by 3–12%. `ctadl diff-query` (default mode) of each of the final build's 30 SARIFs against the baseline's, in `/Volumes/Shampoo/ctadl-block-sweep/phase0/`, reports `IDENTICAL`. The final build's three runs of each app and workload are `IDENTICAL` under `--strict`. The output is in `phase8/diff-query.txt`.
+
+### Indexing
+
+org-wikipedia v0 was indexed by each binary twice, interleaved, each time into a fresh APFS clone of the store, using `index --jobs=10 <proj> app --no-native-libs` (`phase8/index-all.sh`, with output in `phase8/index/`):
+
+| Binary | CPU s | Wall s | Peak GB |
+|---|---|---|---|
+| `ctadl-baseline` | 117.68, 114.89 | 32.13, 31.19 | 5.541, 5.425 |
+| `ctadl-final` | 113.66, 111.79 | 31.76, 30.63 | 5.546, 5.531 |
+
+### Conclusion
+
+- **No regression.** The final build's CPU is at or below the baseline's on every app and workload. Its median peak is lower everywhere, by 0.3–4.5 GB, and indexing is unchanged.
+- **The target is met.** Search time, graph build included, is 49–62% lower on AccuWeather and org-wikipedia under both A and B, so no profile was taken.
+- **Whole queries are faster.** Under B, they take 2.3× less CPU on AccuWeather and 1.8× less on org-wikipedia. Under A, AccuWeather takes 28% less and org-wikipedia 15% less. Telegram and Chrome change little, since their search is small.
+- **Disturbances.** Short bursts of `corespotlightd`, `mediaanalysisd`, `git`, `nix` and `python3` (one to four cores, each for under a minute) overlapped some runs of this 20-core machine. Two A runs that overlapped one were redone: `ctadl-p1` on Chrome (the first try was at 27.64 s) and the baseline on Telegram. The first tries are in `phase8/A/disturbed/`. The others matched their siblings.
+
 ## Caveats
 
 - **Runs during the libtmessages import:** the AccuWeather and Telegram v0/v1 re-queries, and org-wikipedia's v0/v1 index and query, ran while the Ghidra import was going (17:55–18:12). Their wall times are noisy, so rely on user and sys.
