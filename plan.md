@@ -460,6 +460,26 @@ an `any` side may have other ends.
 `cargo test --workspace`, `cargo xtask regression --frontend lua`, and the two comparisons
 above.
 
+**As built.**
+- **Restatements.** None were needed: `cargo test --workspace` gave 2200 passed and 5 ignored, with no test restated and no connection removed.
+- **Walk checks.** `run` in the answer tests also calls `assert_walk`, so every answer test checks walks.
+- **Phase 4's tests.** Their shared helper carries the sweep-reach check and the start-translation round trip.
+- **Ambiguous `start()`.** With two annotation impls in test builds a bare call is ambiguous, so `answer_query` names the compact graph's `start()`.
+- **Regression and measurement.** One run each on a loaded machine. CPU is user+sys; phase 0's figures are its three-run range.
+  - `diff-query` against phase 0 is `IDENTICAL` for the default query, A and B on org-wikipedia, and A on AccuWeather. Two A runs are `IDENTICAL` under `--strict`.
+
+  | Run | CPU s (phase 0) | Peak GB (phase 0) | Sweeps | Graph build / search ms |
+  |---|---|---|---|---|
+  | default, wiki | 18.9 (14.4–14.9) | 1.91 (2.19–2.20) | 1 | 1340 / 0 |
+  | A, wiki | 21.0 (19.5–19.8) | 2.40 (3.63–3.64) | 18 | 1194 / 2503 |
+  | B, wiki | 40.7 (54.0–54.8) | 2.93 (4.46–4.77) | 1,783 over 568 searches | 1484 / 27950 |
+  | A, AccuWeather | 35.4 (38.0–38.6) | 4.09 (8.56) | 23 | 1862 / 8851 |
+
+  - The CPU excess on the default query and on A wiki was load: interleaved baseline runs under the same load measured 18.8–19.3 s and 21.8–27.0 s.
+  - Paths got slightly longer. Thread-flow locations, as max/total: A wiki 25/690 → 25/713, B wiki 46/5,155 → 50/5,398, A AccuWeather 40/1,625 → 47/1,825.
+  - The default query reaches 2,431 states, up from 1,910, because it stops at another first sink.
+- **The per-search debug line.** It logs under the `answer` module; `QUERY_STATS` carries total sweeps.
+
 ## Phase 7: the nightly suite against the baseline (R13, R21)
 
 Depends on: 2, 5, 6.
