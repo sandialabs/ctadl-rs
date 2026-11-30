@@ -1118,7 +1118,7 @@ pub trait CondStores {
     fn cond_heap_report(&self) -> String;
     fn locals_rows(&self) -> Box<dyn Rows<LocalsCondRow> + '_>;
     fn assign_like_rows(&self) -> Box<dyn Rows<AssignLikeCondRow> + '_>;
-    /// Writes the four relations, whose fields hold no rows, to `dump`.
+    /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
     fn dump_cond_stores(&self, dump: &mut dump::RelationDump<'_>);
 }
 
@@ -1225,6 +1225,11 @@ macro_rules! cond_stores {
                     "edge_split",
                 );
                 dump_rows(&assign::AsRows(&self.__ext_dst_ind_common), dump, "ext_dst");
+                dump_rows(
+                    &assign::AsRows(&self.__assign_sparse_ind_common),
+                    dump,
+                    "assign_sparse",
+                );
             }
         }
     };
@@ -1687,13 +1692,24 @@ ascent_source! {
         if let Some(i) = v1.as_formal(),
         let p1 = Path::empty();
 
+    // The edges that read a non-empty source path or have a global end: what the split and
+    // global rules below scan `assign_like` for. Nearly every edge is a whole-variable copy
+    // between locals, so each of those rules scanning all of `assign_like` would do one pass
+    // per rule over rows none of them keeps; this is the one pass.
+    // Held in the `assign_like` store, so a condition that grows replaces the row.
+    #[ds($crate::index_engine::cond_trie::assign)]
+    relation assign_sparse(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    assign_sparse(f, v1, p1, v2, p2, *c) <--
+        assign_like(f, v1, p1, v2, p2, c),
+        if !p2.is_empty() || v1.is_global() || v2.is_global();
+
     // Semantics: G2. A global is a root of local reachability like a formal, in every
     // function that mentions it: in its own text, or in an edge instantiated from a callee's
     // summary, or in the global frame, which mentions every global. The flows its paths reach
     // are summaries (with a formal) or program-level edges (with another global), below.
     relation global_mention(FunctionId, GlobalId);
     global_mention(f, g) <--
-        assign_like(f, v1, _, v2, _, _),
+        assign_sparse(f, v1, _, v2, _, _),
         for g in [v1.as_global(), v2.as_global()].into_iter().flatten();
     global_mention(f, g) <-- callee_info(f, _, v, _, _), if let Some(g) = v.as_global();
     global_mention(f, g) <--
@@ -1767,7 +1783,7 @@ ascent_source! {
     // edges and the expanded edges below carry the edge's condition.
     lattice assign_wild(FunctionId, FlowVariable, Path, i64, FlowVariable, Path, Cond);
     assign_wild(f, v2, key, m, v1, p1, *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         if let Some((key, m)) = ps.split_trailing_offset(p2);
     // The vertices `locals` reaches. The edge splits below are read only by a join with
@@ -1781,13 +1797,13 @@ ascent_source! {
     relation edge_split(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
     edge_split(f, v2, key, rest, (*v1, *p1), *c) <--
         reach_v(f, v2),
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).proper();
     lattice edge_split_wild(FunctionId, FlowVariable, Path, Path, FlowVariable, Path, Cond);
     edge_split_wild(f, v2, key, rest, v1, p1, *c) <--
         reach_v(f, v2),
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).wild;
 
@@ -2396,7 +2412,7 @@ ascent_source! {
     // into every function.
     relation global_read(FunctionId, GlobalId, Path);
     global_read(f, g, p) <--
-        assign_like(f, _, _, v, p, _),
+        assign_sparse(f, _, _, v, p, _),
         if *f != GLOBAL_FRAME,
         if let Some(g) = v.as_global();
     global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
