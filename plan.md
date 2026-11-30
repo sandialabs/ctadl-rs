@@ -8,21 +8,6 @@ Code, comments, help text and docs must never cite the spec's or this plan's num
 
 ## Corrections to the spec
 
-- P1. **D1 misses the keys a global is reached under.** D1 numbers "both ends of every `assign`
-  row, the source's key under `home`". The successor function also homes every destination: the
-  fix-up at `ctadl-ascent/src/query_engine/search.rs:568-576` rewrites each successor's function
-  to `home(g, w)`. So an `assign` row `(f, $g, dp, x, sp)` with `$g` a global leads to the node
-  key `(GLOBAL_FRAME, $g)`, which D1 numbers only if `$g` is also loaded somewhere or carries an
-  endpoint. A global that is stored and never loaded would have no id, against R6. In the other
-  direction, endpoint keys are never homed (`answer.rs:99-106` uses `ep.infunc` as given), and
-  `loads_by_dst` and `copies_by_dst` are keyed by the row's own `(f, dst)`
-  (`search.rs:255-259`, `search.rs:325`), so a start node on `(f, $g)` has edges the frame's
-  `(GLOBAL_FRAME, $g)` does not. Until settled, this plan numbers: every endpoint key as
-  given; both ends of every `assign` row under `home`; every `formal_param` key; the
-  call-argument keys of D1's third item. A row of the tables keyed by the row's own `(f, dst)`
-  is attached to that key's id when the key has one (it is an endpoint's, or `dst` is not a
-  global) and is dropped otherwise, since no node can have that key. It is never merged into
-  the homed key's list.
 - P2. **D1's third item numbers keys no return step can reach.** It numbers a call-argument
   variable for every call and every formal of its callee. `isout`
   (`ctadl-index/src/facts.rs:1925-1936`) is false for a formal of index ≥ 0 and type `Copied`,
