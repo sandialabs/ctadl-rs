@@ -145,8 +145,11 @@ not sequence the work.
   homes every destination (`search.rs:568-576`), so a global is reached under the global frame
   whether it is loaded or only stored;
 - every `formal_param` key;
-- for every call and every formal of its callee, the caller's call-argument variable, which
-  the return step builds today with `FlowVariable::call_actual` (`search.rs:534-543`);
+- for every call and every formal of its callee that can flow out, the caller's call-argument
+  variable, which the return step builds today with `FlowVariable::call_actual`
+  (`search.rs:534-543`). A formal of index 0 or more and type `Copied` never flows out
+  (`isout`, `ctadl-index/src/facts.rs:1925-1936`), so it takes no return step and is skipped;
+  its call-argument variable still has an id when an `assign` row or an endpoint names it;
 - every endpoint's vertex, under the function the endpoint names, which is not homed
   (`answer.rs:99-106`).
 
