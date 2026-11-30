@@ -12,6 +12,7 @@ pub mod reference;
 pub mod reversed;
 pub mod scc;
 pub mod sort;
+pub mod sweep;
 
 #[cfg(test)]
 mod tests;
