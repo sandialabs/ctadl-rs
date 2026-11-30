@@ -562,6 +562,15 @@ Depends on: 6.
 `grep -rn "breadth-first shortest\|breadth-first-shortest" docs ctadl-ascent/src PERFORMANCE.md`
 finds nothing.
 
+**As built.**
+- **Beyond the listed lines.**
+  - The contract bullet in `docs/query.md` now says the engine does not seek a shortest path, where it said "best effort".
+  - `Visit`'s doc names both searches.
+  - Stale line citations in `docs/query.md` were refreshed.
+- **`docs/query.md`.** It gained a "Sweep order" bullet.
+- **The old graph.** `search.rs` names the test-only `TaintSearchGraph` in plain text, since a doc link to it cannot resolve.
+- **Known failure.** `cargo doc` with `-D rustdoc::broken_intra_doc_links` already fails on an `Exp::Address` link in ctadl-ir. It is not in the gate and not caused here.
+
 ## Files that change
 
 | File | Change | Phase |
