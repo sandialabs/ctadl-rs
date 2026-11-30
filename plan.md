@@ -327,6 +327,29 @@ stop above are the check on that choice.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ascent`.
 
+**As built.**
+- **First version, and the stop.** It built in about 2× the reference's time: 2.7–3.0 s against 1.4–1.5 s on AccuWeather, wall time on a loaded machine. That met the stop condition, so the build was optimised.
+- **The optimisation.**
+  - Each (call, formal) pair's call-argument id is recorded where it is numbered.
+  - `call_actual` runs once per pair and `split_trailing_offset` once per row.
+  - A row whose source matches the previous row's reuses its id.
+  - The id map is presized to half the `assign` rows.
+  - Every map was already on FxHasher.
+- **Final figures.** Thread CPU time, both build orders, at the user's direction (memory first on a loaded machine, timings later on a quiet one):
+
+  | App | Footprint increase, compact | Footprint increase, reference | Build CPU, compact | Build CPU, reference | Reference drop |
+  |---|---|---|---|---|---|
+  | AccuWeather | +651–661 MB | +1044–1160 MB | 2.25–2.29 s | 1.79–1.96 s | 0.58–0.66 s |
+  | Telegram | +1284–1503 MB | +2087–2176 MB | 3.88–3.92 s | 2.76–2.94 s | 1.08–1.14 s |
+
+  Build plus drop is lower than the reference's on AccuWeather and about equal on Telegram. Accepted on memory. The build's CPU is re-measured in phase 8, and 73% of it is inserts into the id map, the place to look if it shows.
+- **Pairs and call edges.** AccuWeather has 2.26M (call, formal) pairs against 587K call edges; Telegram has 4.62M against 1.21M.
+- **Extra keys.** Each endpoint's homed key is numbered as well, for the `#value` and saturating-sink steps of an endpoint on `(f, $g)` with `f` not the frame. Endpoints are numbered before call pairs.
+- **Blocks.** Only functions with ids get a block.
+- **Call steps.** A call step carries the `call` row's site.
+- **The measurement test.** It is `#[ignore]`d and reads `CTADL_COMPACT_STORE`, `_PROJECT`, `_MODELS` and `_ORDER`. It copies the model matching of `cli::query`.
+- **Left for phase 6.** The module allows dead code outside tests; phase 6 removes that.
+
 ## Phase 5: a wrapper that compares every nightly query with the baseline (R13)
 
 Depends on: nothing.
