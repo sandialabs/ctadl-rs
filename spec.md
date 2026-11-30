@@ -102,8 +102,8 @@ not sequence the work.
 - R16. **Measured.** The change is reported with before and after figures, on AccuWeather,
   org-wikipedia v0, Google-Chrome v0 and Telegram v0: graph build time, `taint_search` time,
   whole-query user time, peak memory footprint, states and sweeps per search. Peak footprint
-  and user time are not higher than the baseline's beyond run-to-run noise on any of them.
-  (See C1: the intent gives no target.)
+  and user time are not higher than the baseline's beyond run-to-run noise on any of them. No
+  figure of gain is required.
 
 **Documents and tests**
 
@@ -237,17 +237,12 @@ settled by running them: `tests/integration/step_props.rs`, `cli.rs:194-212`,
 
 ## Concerns
 
-- C1. **No speed target.** Breadth-first and sweep order both expand each reached state once,
-  so the sweep alone gains only from locality and from stopping earlier, and may stop later
-  than breadth-first on some queries. The gain this spec can count on is the graph's: 73% of
-  the search is the successor function, whose hash lookups R8 removes, and the visited key
-  halves. The intent names no figure. The spec assumes "measure, and do not regress" (R16).
-- C2. **Reported paths change.** Paths may be longer and, under an `any` side, between other
+- C1. **Reported paths change.** Paths may be longer and, under an `any` side, between other
   ends. The default `diff-query` stays `IDENTICAL`; `--strict` does not. Nightly cases check
   lines on interior steps, so some `expected_lines` may be lost or `unexpected_lines` gained
   with no change in connections. The spec assumes such cases are restated (R19), not that
   shortest paths are kept.
-- C3. **Storage.** The intent says a block may be a Parquet row group or an ID range of a
+- C2. **Storage.** The intent says a block may be a Parquet row group or an ID range of a
   memory-mapped Arrow file. Today the whole index is read into memory
   (`ctadl-index/src/facts/parquet.rs:153`), `assign` is not grouped by function on disk
   (`ctadl-index/src/index_engine/cond_trie.rs:916`), and nothing uses Arrow IPC. The spec
@@ -255,3 +250,6 @@ settled by running them: `tests/integration/step_props.rs`, `cli.rs:194-212`,
 
 Settled: state IDs. Variable keys are numbered densely when the graph is built (R6–R8, D1,
 D2); states are not, so there are no bitmaps over states.
+
+Settled: speed target. None; the change is measured and must not regress (R16). Sweep order
+expands the same states as breadth-first, so the gain to expect is the graph's (R8).

@@ -19,6 +19,8 @@ It is deterministic by construction: visit order depends only on IDs and sorted 
 
 The output of `ctadl diff-query` must stay IDENTICAL.
 
+There is no speed target. Measure before and after on the large apps; time and memory must not get worse.
+
 ## Pruning (not part of the intent, recorded for later)
 
 Pruning will save more than any tuning of the search itself.
