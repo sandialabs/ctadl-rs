@@ -270,7 +270,9 @@ v0 and AccuWeather under the memory guard and put the figures in the commit mess
 compact build must not take longer or peak higher than `TaintSearchGraph::new`; if it does,
 stop and report with the per-array bytes. The same run prints the number of
 (call, callee formal) pairs against the number of call edges: the return-step and call-step
-lists of D2 hold one entry per pair, where today's hold one per edge.
+lists of D2 hold one entry per pair, where today's hold one per edge. Decided: the lists are
+built per formal, as D2 says, and not from contiguous call-argument ids; these counts and the
+stop above are the check on that choice.
 
 **Tests.** In `compact.rs`, as unit tests: the reference is `TaintSearchGraph`, which is
 `pub(crate)`, so an integration test cannot see it.
