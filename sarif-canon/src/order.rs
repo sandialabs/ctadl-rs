@@ -2,9 +2,8 @@
 //!
 //! Each canonical type `X` has a spec order `ord_X(oa)`, defined from an atom order `oa`, and an
 //! exec `cmp_X` that computes it. Records compare field by field in declaration order;
-//! `None` comes before `Some`; sequences compare element by element, a proper prefix first; a
-//! thread flow's `Steps` come before its `Endpoints`. The orders are stated on the views
-//! (`types`), so `Equal` means equal contents.
+//! `None` comes before `Some`; sequences compare element by element, a proper prefix first.
+//! The orders are stated on the views (`types`), so `Equal` means equal contents.
 
 use crate::types::*;
 use std::cmp::Ordering;
@@ -149,21 +148,50 @@ pub open spec fn ord_keyed<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(KeyedV<A
     |x: KeyedV<A>, y: KeyedV<A>| then(oa(x.key, y.key), lex(oa, x.values, y.values))
 }
 
+pub open spec fn ord_end<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(EndV<A>, EndV<A>) -> Ordering {
+    |x: EndV<A>, y: EndV<A>|
+        then(
+            oa(x.vertex, y.vertex),
+            then(
+                oa(x.owner, y.owner),
+                then(
+                    ord_opt_atom(oa, x.caller, y.caller),
+                    then(
+                        lex(ord_physical(oa), x.physical, y.physical),
+                        ord_opt_bool(x.saturating, y.saturating),
+                    ),
+                ),
+            ),
+        )
+}
+
 pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A>, PropsV<A>) -> Ordering {
     |x: PropsV<A>, y: PropsV<A>|
         then(
             ord_opt_atoms(oa, x.labels, y.labels),
             then(
-                ord_opt_atom(oa, x.vertex, y.vertex),
+                ord_opt_atoms(oa, x.sink_labels, y.sink_labels),
                 then(
-                    ord_opt_keyeds(oa, x.vertices, y.vertices),
+                    ord_opt_atom(oa, x.vertex, y.vertex),
                     then(
-                        ord_opt_atoms(oa, x.source_fns, y.source_fns),
+                        ord_opt_atoms(oa, x.vertices, y.vertices),
                         then(
-                            ord_opt_atoms(oa, x.sink_fns, y.sink_fns),
+                            ord_opt_atoms(oa, x.source_fns, y.source_fns),
                             then(
-                                ord_opt_keyeds(oa, x.tainted_formals, y.tainted_formals),
-                                ord_opt_atom(oa, x.import, y.import),
+                                ord_opt_atoms(oa, x.sink_fns, y.sink_fns),
+                                then(
+                                    ord_opt_keyeds(oa, x.tainted_formals, y.tainted_formals),
+                                    then(
+                                        ord_opt_atom(oa, x.import, y.import),
+                                        then(
+                                            ord_opt_bool(x.saturating, y.saturating),
+                                            then(
+                                                ord_option(ord_end(oa), x.source, y.source),
+                                                ord_option(ord_end(oa), x.sink, y.sink),
+                                            ),
+                                        ),
+                                    ),
+                                ),
                             ),
                         ),
                     ),
@@ -201,12 +229,6 @@ pub open spec fn ord_thread_flow<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(
     |x: CanonThreadFlowV<A>, y: CanonThreadFlowV<A>|
         match (x, y) {
             (CanonThreadFlowV::Steps(s), CanonThreadFlowV::Steps(t)) => lex(ord_step(oa), s, t),
-            (CanonThreadFlowV::Steps(_), CanonThreadFlowV::Endpoints(_, _)) => Ordering::Less,
-            (CanonThreadFlowV::Endpoints(_, _), CanonThreadFlowV::Steps(_)) => Ordering::Greater,
-            (CanonThreadFlowV::Endpoints(a, b), CanonThreadFlowV::Endpoints(c, d)) => then(
-                ord_step(oa)(a, c),
-                ord_step(oa)(b, d),
-            ),
         }
 }
 
@@ -309,7 +331,7 @@ proof fn lemma_strict_bool()
     ) by {}
 }
 
-proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
+pub(crate) proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
     requires
         strict(ord),
     ensures
@@ -336,7 +358,7 @@ proof fn lemma_strict_opt<T>(ord: spec_fn(T, T) -> Ordering)
     }
 }
 
-proof fn lemma_strict_pair<U, V>(o1: spec_fn(U, U) -> Ordering, o2: spec_fn(V, V) -> Ordering)
+pub(crate) proof fn lemma_strict_pair<U, V>(o1: spec_fn(U, U) -> Ordering, o2: spec_fn(V, V) -> Ordering)
     requires
         strict(o1),
         strict(o2),
@@ -496,6 +518,137 @@ pub proof fn lemma_ord_keyed<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_pull(ord_pair(oa, lex_ord(oa)), key, ord_keyed(oa));
 }
 
+pub proof fn lemma_ord_end<A>(oa: spec_fn(A, A) -> Ordering)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+    ensures
+        total_order(ord_end(oa)),
+        equal_means_eq(ord_end(oa)),
+{
+    lemma_ord_physical(oa);
+    lemma_strict_lex(ord_physical(oa));
+    lemma_strict_bool();
+    lemma_strict_opt(ord_bool_fn());
+    let (lp, ob) = (lex_ord(ord_physical(oa)), ord_opt(ord_bool_fn()));
+    lemma_strict_opt(oa);
+    let oc = ord_opt(oa);
+    lemma_strict_pair(lp, ob);
+    lemma_strict_pair(oc, ord_pair(lp, ob));
+    lemma_strict_pair(oa, ord_pair(oc, ord_pair(lp, ob)));
+    lemma_strict_pair(oa, ord_pair(oa, ord_pair(oc, ord_pair(lp, ob))));
+    let o = ord_pair(oa, ord_pair(oa, ord_pair(oc, ord_pair(lp, ob))));
+    let key = |x: EndV<A>| (x.vertex, (x.owner, (x.caller, (x.physical, x.saturating))));
+    assert forall|x: EndV<A>, y: EndV<A>| #[trigger] ord_end(oa)(x, y) == o(key(x), key(y)) by {
+        assert(ord_opt_bool(x.saturating, y.saturating) == ob(x.saturating, y.saturating));
+        assert(ord_opt_atom(oa, x.caller, y.caller) == oc(x.caller, y.caller));
+    }
+    lemma_pull(o, key, ord_end(oa));
+}
+
+/// A props' fields, in declaration order, as nested pairs.
+pub type PropsKey<A> = (
+    Option<Seq<A>>,
+    (
+        Option<Seq<A>>,
+        (
+            Option<A>,
+            (
+                Option<Seq<A>>,
+                (
+                    Option<Seq<A>>,
+                    (
+                        Option<Seq<A>>,
+                        (
+                            Option<Seq<KeyedV<A>>>,
+                            (Option<A>, (Option<bool>, (Option<EndV<A>>, Option<EndV<A>>))),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+);
+
+spec fn props_key<A>() -> spec_fn(PropsV<A>) -> PropsKey<A> {
+    |x: PropsV<A>|
+        (
+            x.labels,
+            (
+                x.sink_labels,
+                (
+                    x.vertex,
+                    (
+                        x.vertices,
+                        (
+                            x.source_fns,
+                            (
+                                x.sink_fns,
+                                (x.tainted_formals, (x.import, (x.saturating, (x.source, x.sink)))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+}
+
+/// The order on `PropsKey`: each field by its own order, as `ord_props` compares them.
+spec fn ord_props_key<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsKey<A>, PropsKey<A>) -> Ordering {
+    let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
+    let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
+    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    ord_pair(os, ord_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, tail))))))
+}
+
+proof fn lemma_strict_props_key<A>(oa: spec_fn(A, A) -> Ordering)
+    requires
+        total_order(oa),
+        equal_means_eq(oa),
+    ensures
+        strict(ord_props_key(oa)),
+{
+    lemma_ord_keyed(oa);
+    lemma_ord_end(oa);
+    lemma_strict_lex(oa);
+    lemma_strict_lex(ord_keyed(oa));
+    lemma_strict_opt(oa);
+    lemma_strict_opt(lex_ord(oa));
+    lemma_strict_opt(lex_ord(ord_keyed(oa)));
+    lemma_strict_bool();
+    lemma_strict_opt(ord_bool_fn());
+    lemma_strict_opt(ord_end(oa));
+    let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
+    let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
+    lemma_strict_pair(oe, oe);
+    lemma_strict_pair(ob, ord_pair(oe, oe));
+    lemma_strict_pair(o1, ord_pair(ob, ord_pair(oe, oe)));
+    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    lemma_strict_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    lemma_strict_pair(os, tail);
+    lemma_strict_pair(os, ord_pair(os, tail));
+    lemma_strict_pair(os, ord_pair(os, ord_pair(os, tail)));
+    lemma_strict_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, tail))));
+    lemma_strict_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, tail)))));
+    lemma_strict_pair(os, ord_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, tail))))));
+}
+
+/// `ord_props` is `ord_props_key` through `props_key`. Proved with no order law in context,
+/// since those laws make the unfolded comparisons costly.
+proof fn lemma_ord_props_by_key<A>(oa: spec_fn(A, A) -> Ordering)
+    ensures
+        forall|x: PropsV<A>, y: PropsV<A>| #[trigger]
+            ord_props(oa)(x, y) == ord_props_key(oa)(props_key()(x), props_key()(y)),
+{
+    let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
+    assert forall|x: PropsV<A>, y: PropsV<A>| #[trigger]
+        ord_props(oa)(x, y) == ord_props_key(oa)(props_key()(x), props_key()(y)) by {
+        assert(ord_opt_bool(x.saturating, y.saturating) == ob(x.saturating, y.saturating));
+        assert(ord_option(ord_end(oa), x.source, y.source) == oe(x.source, y.source));
+        assert(ord_option(ord_end(oa), x.sink, y.sink) == oe(x.sink, y.sink));
+    }
+}
+
 pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
     requires
         total_order(oa),
@@ -504,26 +657,9 @@ pub proof fn lemma_ord_props<A>(oa: spec_fn(A, A) -> Ordering)
         total_order(ord_props(oa)),
         equal_means_eq(ord_props(oa)),
 {
-    lemma_ord_keyed(oa);
-    lemma_strict_lex(oa);
-    lemma_strict_lex(ord_keyed(oa));
-    lemma_strict_opt(oa);
-    lemma_strict_opt(lex_ord(oa));
-    lemma_strict_opt(lex_ord(ord_keyed(oa)));
-    let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
-    lemma_strict_pair(ok, o1);
-    lemma_strict_pair(os, ord_pair(ok, o1));
-    lemma_strict_pair(os, ord_pair(os, ord_pair(ok, o1)));
-    lemma_strict_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))));
-    lemma_strict_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1)))));
-    lemma_strict_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
-    let o = ord_pair(os, ord_pair(o1, ord_pair(ok, ord_pair(os, ord_pair(os, ord_pair(ok, o1))))));
-    let key = |x: PropsV<A>|
-        (
-            x.labels,
-            (x.vertex, (x.vertices, (x.source_fns, (x.sink_fns, (x.tainted_formals, x.import))))),
-        );
-    lemma_pull(o, key, ord_props(oa));
+    lemma_strict_props_key(oa);
+    lemma_ord_props_by_key(oa);
+    lemma_pull(ord_props_key(oa), props_key(), ord_props(oa));
 }
 
 pub proof fn lemma_ord_location<A>(oa: spec_fn(A, A) -> Ordering)
@@ -580,27 +716,14 @@ pub proof fn lemma_ord_thread_flow<A>(oa: spec_fn(A, A) -> Ordering)
         total_order(ord_thread_flow(oa)),
         equal_means_eq(ord_thread_flow(oa)),
 {
-    // `Steps` before `Endpoints`: the key's first component is `None` for `Steps`.
     let st = ord_step(oa);
     lemma_ord_step(oa);
-    lemma_strict_pair(st, st);
-    lemma_strict_opt(ord_pair(st, st));
     lemma_strict_lex(st);
-    lemma_strict_opt(lex_ord(st));
-    lemma_strict_pair(ord_opt(ord_pair(st, st)), ord_opt(lex_ord(st)));
-    let o = ord_pair(ord_opt(ord_pair(st, st)), ord_opt(lex_ord(st)));
     let key = |x: CanonThreadFlowV<A>|
         match x {
-            CanonThreadFlowV::Steps(s) => (None, Some(s)),
-            CanonThreadFlowV::Endpoints(a, b) => (Some((a, b)), None),
+            CanonThreadFlowV::Steps(s) => s,
         };
-    assert forall|x: CanonThreadFlowV<A>, y: CanonThreadFlowV<A>| #[trigger]
-        ord_thread_flow(oa)(x, y) == o(key(x), key(y)) by {
-        if let (CanonThreadFlowV::Steps(s), CanonThreadFlowV::Steps(t)) = (x, y) {
-            assert(o(key(x), key(y)) == then(Ordering::Equal, lex(st, s, t)));
-        }
-    }
-    lemma_pull(o, key, ord_thread_flow(oa));
+    lemma_pull(lex_ord(st), key, ord_thread_flow(oa));
 }
 
 pub proof fn lemma_ord_code_flow<A>(oa: spec_fn(A, A) -> Ordering)
@@ -785,7 +908,7 @@ fn cmp_opt_bool(x: &Option<bool>, y: &Option<bool>) -> (o: Ordering)
     }
 }
 
-fn cmp_opt_atom<A, F: Fn(&A, &A) -> Ordering>(
+pub(crate) fn cmp_opt_atom<A, F: Fn(&A, &A) -> Ordering>(
     x: &Option<A>,
     y: &Option<A>,
     cmp: &F,
@@ -1278,6 +1401,61 @@ pub fn cmp_keyed<A, F: Fn(&A, &A) -> Ordering>(
     cmp_atoms(&x.values, &y.values, cmp, Ghost(oa))
 }
 
+pub fn cmp_end<A, F: Fn(&A, &A) -> Ordering>(
+    x: &End<A>,
+    y: &End<A>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (o: Ordering)
+    requires
+        computes(*cmp, oa),
+    ensures
+        o == ord_end(oa)(x@, y@),
+{
+    let c = cmp(&x.vertex, &y.vertex);
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp(&x.owner, &y.owner);
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_atom(&x.caller, &y.caller, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let goa = Ghost(oa);
+    let cp = |p: &Physical<A>, q: &Physical<A>| -> (o: Ordering)
+        ensures
+            o == ord_physical(goa@)(*p, *q),
+        { cmp_physical(p, q, cmp, goa) };
+    let c = cmp_atoms(&x.physical, &y.physical, &cp, Ghost(ord_physical(oa)));
+    if !is_equal(c) {
+        return c;
+    }
+    cmp_opt_bool(&x.saturating, &y.saturating)
+}
+
+/// `ord_option(ord_end(oa), _, _)` on optional ends.
+fn cmp_opt_end<A, F: Fn(&A, &A) -> Ordering>(
+    x: &Option<End<A>>,
+    y: &Option<End<A>>,
+    cmp: &F,
+    Ghost(oa): Ghost<spec_fn(A, A) -> Ordering>,
+) -> (o: Ordering)
+    requires
+        computes(*cmp, oa),
+    ensures
+        o == ord_option(ord_end(oa), opt_end(*x), opt_end(*y)),
+{
+    match (x, y) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => cmp_end(a, b, cmp, Ghost(oa)),
+    }
+}
+
 pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     x: &Props<A>,
     y: &Props<A>,
@@ -1293,11 +1471,15 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
+    let c = cmp_opt_atoms(&x.sink_labels, &y.sink_labels, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
     let c = cmp_opt_atom(&x.vertex, &y.vertex, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
     }
-    let c = cmp_opt_keyeds(&x.vertices, &y.vertices, cmp, Ghost(oa));
+    let c = cmp_opt_atoms(&x.vertices, &y.vertices, cmp, Ghost(oa));
     if !is_equal(c) {
         return c;
     }
@@ -1313,7 +1495,19 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
-    cmp_opt_atom(&x.import, &y.import, cmp, Ghost(oa))
+    let c = cmp_opt_atom(&x.import, &y.import, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_bool(&x.saturating, &y.saturating);
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_end(&x.source, &y.source, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    cmp_opt_end(&x.sink, &y.sink, cmp, Ghost(oa))
 }
 
 pub fn cmp_location<A, F: Fn(&A, &A) -> Ordering>(
@@ -1394,16 +1588,6 @@ pub fn cmp_thread_flow<A, F: Fn(&A, &A) -> Ordering>(
             Ghost(x@->Steps_0),
             Ghost(y@->Steps_0),
         ),
-        (CanonThreadFlow::Steps(_), CanonThreadFlow::Endpoints(_, _)) => Ordering::Less,
-        (CanonThreadFlow::Endpoints(_, _), CanonThreadFlow::Steps(_)) => Ordering::Greater,
-        (CanonThreadFlow::Endpoints(a, b), CanonThreadFlow::Endpoints(c, d)) => {
-            let first = cmp_step(a, c, cmp, Ghost(oa));
-            if let Ordering::Equal = first {
-                cmp_step(b, d, cmp, Ghost(oa))
-            } else {
-                first
-            }
-        },
     }
 }
 
@@ -1484,20 +1668,24 @@ mod tests {
     use crate::test_util::ghost;
 
     // Mirrors of the canonical types whose derived `Ord` is the documented order: fields in
-    // declaration order, `None` first, sequences lexicographic with a proper prefix first,
-    // `Steps` before `Endpoints`.
+    // declaration order, `None` first, sequences lexicographic with a proper prefix first.
     type MRegion = [Option<i64>; 6];
     type MAddress = (Option<i64>, Option<i64>, Option<u32>);
     type MPhysical = (Option<u32>, Option<u32>, MRegion, Option<MAddress>);
     type MKeyed = (u32, Vec<u32>);
+    type MEnd = (u32, u32, Option<u32>, Vec<MPhysical>, Option<bool>);
     type MProps = (
         Option<Vec<u32>>,
+        Option<Vec<u32>>,
         Option<u32>,
-        Option<Vec<MKeyed>>,
         Option<Vec<u32>>,
         Option<Vec<u32>>,
+        Option<Vec<u32>>,
         Option<Vec<MKeyed>>,
         Option<u32>,
+        Option<bool>,
+        Option<MEnd>,
+        Option<MEnd>,
     );
     type MLocation = (Option<MPhysical>, Vec<u32>);
     type MStep = (
@@ -1511,7 +1699,6 @@ mod tests {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     enum MThreadFlow {
         Steps(Vec<MStep>),
-        Endpoints(MStep, MStep),
     }
 
     type MResult = (
@@ -1542,12 +1729,25 @@ mod tests {
         v.as_ref().map(|v| v.iter().map(m_keyed).collect())
     }
 
+    fn m_physical(p: &Physical<u32>) -> MPhysical {
+        let address = p.address.as_ref().map(|a| (a.absolute, a.relative, a.kind));
+        (p.base, p.uri, m_region(&p.region), address)
+    }
+
+    fn m_end(e: &Option<End<u32>>) -> Option<MEnd> {
+        e.as_ref().map(|e| {
+            (
+                e.vertex,
+                e.owner,
+                e.caller,
+                e.physical.iter().map(m_physical).collect(),
+                e.saturating,
+            )
+        })
+    }
+
     fn m_location(l: &CanonLocation<u32>) -> MLocation {
-        let physical = l.physical.as_ref().map(|p| {
-            let address = p.address.as_ref().map(|a| (a.absolute, a.relative, a.kind));
-            (p.base, p.uri, m_region(&p.region), address)
-        });
-        (physical, l.logical.clone())
+        (l.physical.as_ref().map(m_physical), l.logical.clone())
     }
 
     fn m_step(s: &CanonStep<u32>) -> MStep {
@@ -1571,9 +1771,6 @@ mod tests {
                         CanonThreadFlow::Steps(s) => {
                             MThreadFlow::Steps(s.iter().map(m_step).collect())
                         }
-                        CanonThreadFlow::Endpoints(a, b) => {
-                            MThreadFlow::Endpoints(m_step(a), m_step(b))
-                        }
                     })
                     .collect()
             })
@@ -1587,12 +1784,16 @@ mod tests {
             flows,
             (
                 p.labels.clone(),
+                p.sink_labels.clone(),
                 p.vertex,
-                m_keyeds(&p.vertices),
+                p.vertices.clone(),
                 p.source_fns.clone(),
                 p.sink_fns.clone(),
                 m_keyeds(&p.tainted_formals),
                 p.import,
+                p.saturating,
+                m_end(&p.source),
+                m_end(&p.sink),
             ),
         )
     }
@@ -1646,21 +1847,38 @@ mod tests {
             }
         }
 
-        fn location(&mut self) -> CanonLocation<u32> {
-            let physical = self.opt(|g| Physical {
-                base: g.opt(Self::atom),
-                uri: g.opt(Self::atom),
-                region: g.region(),
-                address: g.opt(|g| Address {
+        fn physical(&mut self) -> Physical<u32> {
+            Physical {
+                base: self.opt(Self::atom),
+                uri: self.opt(Self::atom),
+                region: self.region(),
+                address: self.opt(|g| Address {
                     absolute: g.int(),
                     relative: g.int(),
                     kind: g.opt(Self::atom),
                 }),
-            });
+            }
+        }
+
+        fn location(&mut self) -> CanonLocation<u32> {
             CanonLocation {
-                physical,
+                physical: self.opt(Self::physical),
                 logical: self.atoms(),
             }
+        }
+
+        fn bool(&mut self) -> Option<bool> {
+            self.opt(|g| g.next(2) == 0)
+        }
+
+        fn end(&mut self) -> Option<End<u32>> {
+            self.opt(|g| End {
+                vertex: g.atom(),
+                owner: g.atom(),
+                caller: g.opt(|g| g.atom()),
+                physical: g.vec(2, Self::physical),
+                saturating: g.bool(),
+            })
         }
 
         fn step(&mut self) -> CanonStep<u32> {
@@ -1674,11 +1892,7 @@ mod tests {
         }
 
         fn thread_flow(&mut self) -> CanonThreadFlow<u32> {
-            if self.next(2) == 0 {
-                CanonThreadFlow::Steps(self.vec(2, Self::step))
-            } else {
-                CanonThreadFlow::Endpoints(self.step(), self.step())
-            }
+            CanonThreadFlow::Steps(self.vec(2, Self::step))
         }
 
         fn keyeds(&mut self) -> Option<Vec<Keyed<u32>>> {
@@ -1701,12 +1915,16 @@ mod tests {
                 }),
                 props: Props {
                     labels: self.opt(Self::atoms),
+                    sink_labels: self.opt(Self::atoms),
                     vertex: self.opt(Self::atom),
-                    vertices: self.keyeds(),
+                    vertices: self.opt(Self::atoms),
                     source_fns: self.opt(Self::atoms),
                     sink_fns: self.opt(Self::atoms),
                     tainted_formals: self.keyeds(),
                     import: self.opt(Self::atom),
+                    saturating: self.bool(),
+                    source: self.end(),
+                    sink: self.end(),
                 },
             }
         }
@@ -1716,7 +1934,6 @@ mod tests {
     fn last_step(r: &mut CanonResult<u32>) -> Option<&mut CanonStep<u32>> {
         match r.code_flows.first_mut()?.thread_flows.first_mut()? {
             CanonThreadFlow::Steps(s) => s.last_mut(),
-            CanonThreadFlow::Endpoints(_, b) => Some(b),
         }
     }
 
@@ -1739,23 +1956,27 @@ mod tests {
                 _ => {
                     // Change one top-level field, or a step's property, of a copy.
                     let mut y = x.clone();
-                    match g.next(9) {
+                    match g.next(13) {
                         0 => y.rule = g.opt(Gen::atom),
                         1 => y.kind = g.atom(),
                         2 => y.level = g.atom(),
                         3 => y.locations = g.vec(2, Gen::location),
-                        4 => y.props.vertices = g.keyeds(),
+                        4 => y.props.vertices = g.opt(Gen::atoms),
                         5 => y.props.labels = g.opt(Gen::atoms),
-                        6 => {
+                        6 => y.props.sink_labels = g.opt(Gen::atoms),
+                        7 => {
                             if let Some(s) = last_step(&mut y) {
                                 s.vertex = g.opt(Gen::atom);
                             }
                         }
-                        7 => {
+                        8 => {
                             if let Some(s) = last_step(&mut y) {
                                 s.callee = g.opt(Gen::atom);
                             }
                         }
+                        9 => y.props.saturating = g.bool(),
+                        10 => y.props.source = g.end(),
+                        11 => y.props.sink = g.end(),
                         _ => {
                             if let Some(s) = last_step(&mut y) {
                                 s.summarized = g.opt(|g| g.next(2) == 0);

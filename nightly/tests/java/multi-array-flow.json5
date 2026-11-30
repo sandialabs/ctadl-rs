@@ -2,5 +2,6 @@
   // `throughGrid` carries the taint past a two-dimensional `multianewarray`.
   // The stores at lines 20 and 22 are dropped: pure copies
   // (see "Pure copies" in nightly/README.md).
-  "expected_lines": [14, 28]
+  // Line 14, inside `sink`, is on no code flow, so it is not expected.
+  "expected_lines": [28]
 }

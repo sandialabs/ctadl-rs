@@ -4,3 +4,4 @@ source(F::return, kind = "UserInput") :-
 sink(F::arg(0), kind = "TaintedData") :-
   fun(F, name = "sink", parent = "LStaticLongChain;");
 
+query(each source -> each sink);

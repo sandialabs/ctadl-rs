@@ -1,23 +1,25 @@
 //! The primitives the canonical form is built from: resolving a reference, sorting a bag,
-//! mapping a sequence, a flow's endpoints and the `executionOrder` check.
+//! mapping a sequence and the `executionOrder` check.
 //!
 //! Each is a `spec fn` that says what it means, an exec function proved to compute it, and
 //! lemmas about the spec: a renumbered table resolves alike, a bag is sorted and loses nothing,
-//! a sequence keeps its order, and endpoints see only the first and last steps.
+//! and a sequence keeps its order.
 
 use crate::types::*;
 use std::cmp::Ordering;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use crate::order::{by_view, equal_means_eq};
+use crate::label_pairs::strictly_sorted;
+#[cfg(verus_keep_ghost)]
+use crate::order::{by_view, equal_means_eq, strict};
 use crate::sort::sort_by;
 #[cfg(verus_keep_ghost)]
 use crate::sort::{lemma_le_total, lemma_sorted_unique};
 #[cfg(verus_keep_ghost)]
 use multiset_diff::sorted;
 #[cfg(verus_keep_ghost)]
-use order_laws::{computes, le, total_order};
+use order_laws::{computes, le, lemma_trans, lt, total_order};
 
 verus! {
 
@@ -90,15 +92,6 @@ pub open spec fn spec_all_ok<V>(s: Seq<Result<V, Error>>) -> Result<Seq<V>, Erro
                 Ok(rest) => Ok(seq![v] + rest),
             },
         }
-    }
-}
-
-/// The first and last elements, or `EmptyFlow`. One element is both.
-pub open spec fn spec_endpoints<T>(s: Seq<T>) -> Result<(T, T), Error> {
-    if s.len() == 0 {
-        Err(Error::EmptyFlow)
-    } else {
-        Ok((s[0], s.last()))
     }
 }
 
@@ -253,38 +246,132 @@ pub fn canon_bag<C, V, F: Fn(&C, &C) -> Ordering>(
     r
 }
 
-/// A thread flow's first and last steps.
-pub fn endpoints<A: Copy>(steps: Vec<CanonStep<A>>) -> (r: Result<(CanonStep<A>, CanonStep<A>), Error>)
+/// Sorted `v` with each run of equal elements cut to one: strictly sorted, with the same
+/// elements.
+pub fn dedup_sorted<T: Copy, F: Fn(&T, &T) -> Ordering>(
+    v: Vec<T>,
+    cmp: &F,
+    Ghost(ord): Ghost<spec_fn(T, T) -> Ordering>,
+) -> (r: Vec<T>)
+    requires
+        strict(ord),
+        computes(*cmp, ord),
+        sorted(ord, v@),
     ensures
-        match r {
-            Ok((a, b)) => spec_endpoints(steps@.map_values(|s: CanonStep<A>| s@)) == Ok::<
-                (CanonStepV<A>, CanonStepV<A>),
-                Error,
-            >((a@, b@)),
-            Err(e) => spec_endpoints(steps@.map_values(|s: CanonStep<A>| s@)) == Err::<
-                (CanonStepV<A>, CanonStepV<A>),
-                Error,
-            >(e),
-        },
+        strictly_sorted(ord, r@),
+        r@.to_set() == v@.to_set(),
 {
-    let ghost s = steps@;
-    let mut steps = steps;
-    let n = steps.len();
-    if n == 0 {
-        return Err(Error::EmptyFlow);
+    let ghost v0 = v@;
+    let mut out: Vec<T> = Vec::new();
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant
+            v@ == v0,
+            i <= v0.len(),
+            strict(ord),
+            computes(*cmp, ord),
+            sorted(ord, v0),
+            strictly_sorted(ord, out@),
+            i == 0 ==> out@.len() == 0,
+            i > 0 ==> out@.len() > 0 && out@.last() == v0[i - 1],
+            forall|x: T| #[trigger] out@.contains(x) <==> exists|k: int| 0 <= k < i && v0[k] == x,
+        decreases v0.len() - i,
+    {
+        let x = v[i];
+        let keep = out.is_empty() || !matches!(cmp(&out[out.len() - 1], &x), Ordering::Equal);
+        let ghost o0 = out@;
+        if keep {
+            proof {
+                if o0.len() > 0 {
+                    // The last kept element is `v0[i - 1]`, at most `x` and not equal to it.
+                    assert(le(ord, v0[i - 1], v0[i as int]));
+                    assert(lt(ord, o0.last(), x));
+                    assert forall|k: int| 0 <= k < o0.len() implies lt(
+                        ord,
+                        #[trigger] o0[k],
+                        x,
+                    ) by {
+                        if k < o0.len() - 1 {
+                            assert(lt(ord, o0[k], o0[o0.len() - 1]));
+                            lemma_trans(ord, o0[k], o0.last(), x);
+                        }
+                    }
+                }
+            }
+            out.push(x);
+            proof {
+                lemma_push_contains(o0, x);
+                assert(out@ == o0.push(x));
+                assert(strictly_sorted(ord, out@)) by {
+                    assert forall|p: int, q: int| 0 <= p < q < out@.len() implies lt(
+                        ord,
+                        #[trigger] out@[p],
+                        #[trigger] out@[q],
+                    ) by {
+                        if q < o0.len() {
+                            assert(lt(ord, o0[p], o0[q]));
+                        } else {
+                            assert(lt(ord, o0[p], x));
+                        }
+                    }
+                }
+            }
+        } else {
+            proof {
+                // `x` equals the last kept element, so it is already in `out`.
+                assert(ord(o0.last(), x) == Ordering::Equal);
+                assert(o0.last() == x);
+                assert(o0.contains(o0[o0.len() - 1]));
+            }
+        }
+        proof {
+            assert forall|y: T| #[trigger] out@.contains(y) <==> exists|k: int|
+                0 <= k < i + 1 && v0[k] == y by {
+                if y == x {
+                    assert(v0[i as int] == y);
+                    if !keep {
+                        assert(o0.contains(o0[o0.len() - 1]));
+                    }
+                } else if exists|k: int| 0 <= k < i + 1 && v0[k] == y {
+                    let k = choose|k: int| 0 <= k < i + 1 && v0[k] == y;
+                    assert(k < i);
+                }
+            }
+        }
+        i += 1;
     }
-    let last = steps.pop().unwrap();
-    let first = if n == 1 {
-        copy_step(&last)
-    } else {
-        steps.swap_remove(0)
-    };
     proof {
-        let sv = s.map_values(|x: CanonStep<A>| x@);
-        assert(sv[0] == s[0]@);
-        assert(sv.last() == s[s.len() - 1]@);
+        broadcast use Seq::to_set_ensures;
+
+        assert forall|x: T| #[trigger] out@.to_set().contains(x) == v0.to_set().contains(x) by {
+            if v0.contains(x) {
+                let k = choose|k: int| 0 <= k < v0.len() && v0[k] == x;
+                assert(v0[k] == x);
+            }
+        }
+        assert(out@.to_set() =~= v0.to_set());
     }
-    Ok((first, last))
+    out
+}
+
+/// `s` with `x` pushed contains exactly what `s` does, and `x`.
+pub proof fn lemma_push_contains<T>(s: Seq<T>, x: T)
+    ensures
+        forall|y: T| #[trigger] s.push(x).contains(y) <==> s.contains(y) || y == x,
+{
+    assert forall|y: T| #[trigger] s.push(x).contains(y) <==> s.contains(y) || y == x by {
+        if s.contains(y) {
+            let k = choose|k: int| 0 <= k < s.len() && s[k] == y;
+            assert(s.push(x)[k] == y);
+        }
+        if y == x {
+            assert(s.push(x)[s.len() as int] == y);
+        }
+        if s.push(x).contains(y) && y != x {
+            let k = choose|k: int| 0 <= k < s.push(x).len() && s.push(x)[k] == y;
+            assert(s[k] == y);
+        }
+    }
 }
 
 /// Whether the steps' `executionOrder` values increase.
@@ -495,50 +582,7 @@ pub proof fn lemma_all_ok<V>(s: Seq<Result<V, Error>>)
 }
 
 // ---------------------------------------------------------------------------
-// Endpoints are the first and last elements, err exactly on an empty sequence, and do not see
-// anything between.
-
-pub proof fn lemma_endpoints<T>(s: Seq<T>, t: Seq<T>)
-    ensures
-        spec_endpoints(s) is Err <==> s.len() == 0,
-        s.len() == 0 ==> spec_endpoints(s) == Err::<(T, T), Error>(Error::EmptyFlow),
-        s.len() > 0 ==> spec_endpoints(s) == Ok::<(T, T), Error>((s[0], s.last())),
-        s.len() > 0 && t.len() > 0 && s[0] == t[0] && s.last() == t.last() ==> spec_endpoints(s)
-            == spec_endpoints(t),
-{
-}
-
-// ---------------------------------------------------------------------------
 // Helpers.
-
-/// A copy of a step, which the derived `Clone` gives no spec for.
-pub fn copy_step<A: Copy>(s: &CanonStep<A>) -> (r: CanonStep<A>)
-    ensures
-        r@ == s@,
-{
-    let location = match &s.location {
-        Some(l) => Some(copy_location(l)),
-        None => None,
-    };
-    CanonStep {
-        kinds: copy_atoms(&s.kinds),
-        location,
-        vertex: s.vertex,
-        callee: s.callee,
-        summarized: s.summarized,
-    }
-}
-
-fn copy_location<A: Copy>(l: &CanonLocation<A>) -> (r: CanonLocation<A>)
-    ensures
-        r@ == l@,
-{
-    let physical = match &l.physical {
-        Some(p) => Some(copy_physical(p)),
-        None => None,
-    };
-    CanonLocation { physical, logical: copy_atoms(&l.logical) }
-}
 
 pub fn copy_physical<A: Copy>(p: &Physical<A>) -> (r: Physical<A>)
     ensures
@@ -816,35 +860,6 @@ mod tests {
         }
     }
 
-    fn canon_step(kind: u32) -> CanonStep<u32> {
-        CanonStep {
-            kinds: vec![kind],
-            location: Some(CanonLocation {
-                physical: Some(Physical {
-                    base: Some(1),
-                    uri: Some(2),
-                    region: Region {
-                        start_line: Some(3),
-                        start_column: None,
-                        end_line: Some(4),
-                        end_column: None,
-                        byte_offset: None,
-                        byte_length: None,
-                    },
-                    address: Some(Address {
-                        absolute: Some(5),
-                        relative: None,
-                        kind: Some(6),
-                    }),
-                }),
-                logical: vec![7, 8],
-            }),
-            vertex: None,
-            callee: None,
-            summarized: None,
-        }
-    }
-
     #[test]
     fn sort_by_matches_std() {
         let mut g = Lcg(1);
@@ -879,15 +894,6 @@ mod tests {
         assert_eq!(ok, Ok(vec![30, 10, 20]));
         let err = canon_seq::<u32, u32, u32, _>(&[3u32, 0, 9], &f, ghost(), ghost());
         assert_eq!(err, Err(Error::OutOfRange));
-    }
-
-    #[test]
-    fn endpoints_cases() {
-        assert_eq!(endpoints::<u32>(vec![]), Err(Error::EmptyFlow));
-        let one = endpoints(vec![canon_step(1)]);
-        assert_eq!(one, Ok((canon_step(1), canon_step(1))));
-        let three = endpoints(vec![canon_step(1), canon_step(2), canon_step(3)]);
-        assert_eq!(three, Ok((canon_step(1), canon_step(3))));
     }
 
     #[test]

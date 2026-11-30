@@ -558,6 +558,10 @@ fn to_kebab_case(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use ctadl_ascent::models::PortcullisModelSet;
+
     use super::{
         Frontend, Kind, Packaging, case_models, discover, discover_android_icc, discover_jni,
         to_kebab_case,
@@ -566,8 +570,13 @@ mod tests {
     /// Every shipped case config has its `.ctadl` model beside it, so discovering the shipped
     /// tree finds every case; and a config without one stops discovery rather than being
     /// skipped, because a case run without its query would assert nothing about it.
+    ///
+    /// The model files each case's `ctadl query` loads together state exactly one query: a
+    /// second is a load-time error, and with none the case would run under the default.
     #[test]
     fn a_case_config_needs_a_sibling_model_file() {
+        let dir = std::env::temp_dir().join(format!("xtask-case-models-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -575,28 +584,55 @@ mod tests {
         if tests.is_dir() {
             let cases = discover(&tests).expect("discovering the shipped cases");
             for case in &cases {
-                let models = match &case.kind {
+                let query_models: Vec<PathBuf> = match &case.kind {
                     Kind::Dex { models, .. }
                     | Kind::Jvm { models, .. }
                     | Kind::Pcode { models, .. }
                     | Kind::C { models, .. }
                     | Kind::Lua { models, .. }
-                    | Kind::Jni { models, .. } => models,
-                    Kind::AndroidIcc { .. } | Kind::Cil { .. } | Kind::PcodeFacts { .. } => {
-                        continue;
+                    | Kind::Jni { models, .. } => {
+                        assert_eq!(
+                            models.extension().and_then(|e| e.to_str()),
+                            Some("ctadl"),
+                            "{}",
+                            case.name
+                        );
+                        vec![models.clone()]
                     }
+                    Kind::AndroidIcc { spec } => {
+                        let parsed = crate::android_icc::load_spec(spec).unwrap();
+                        vec![crate::android_icc::resolve_paths(spec, &parsed).1]
+                    }
+                    Kind::Cil { config, models, .. } => {
+                        let generated = dir.join(format!("{}.ctadl", case.name.replace(':', "_")));
+                        let config = crate::cil::cases::read_config(config).unwrap();
+                        std::fs::write(&generated, crate::cil::cases::query_model(&config))
+                            .unwrap();
+                        std::iter::once(generated).chain(models.clone()).collect()
+                    }
+                    // Checked on the facts an export writes; no query runs.
+                    Kind::PcodeFacts { .. } => continue,
                 };
+                let set = PortcullisModelSet::scan(&query_models)
+                    .unwrap_or_else(|e| panic!("{}: {e}", case.name));
                 assert_eq!(
-                    models.extension().and_then(|e| e.to_str()),
-                    Some("ctadl"),
-                    "{}",
+                    set.queries().count(),
+                    1,
+                    "{}: the files its query loads, {query_models:?}, state one query",
                     case.name
                 );
+                // A bridge model is loaded by `ctadl index` alone, which ignores a query.
+                if let Kind::Jni {
+                    bridge: Some(bridge),
+                    ..
+                } = &case.kind
+                {
+                    let set = PortcullisModelSet::scan(std::slice::from_ref(bridge)).unwrap();
+                    assert_eq!(set.queries().count(), 0, "{}: {bridge:?}", case.name);
+                }
             }
         }
 
-        let dir = std::env::temp_dir().join(format!("xtask-case-models-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("foo-query.json5");
         std::fs::write(&config, "{}").unwrap();
         let err = case_models(&config).expect_err("no foo-query.ctadl yet");
@@ -772,14 +808,15 @@ mod tests {
                 assert_eq!(*packaging, Packaging::Separate);
             }
         }
-        // Every other case builds for the default ABI and is never stripped.
+        // Every other case builds for the default ABI, and is stripped only in the `+untyped`
+        // variant of a config that names a layout: `JniEnv`'s.
         for case in cases.iter().filter(|c| !c.name.starts_with("Jni:JniWide")) {
             let Kind::Jni { abi, untyped, .. } = &case.kind else {
                 continue;
             };
             assert_eq!(
                 (abi.as_str(), *untyped),
-                ("arm64-v8a", false),
+                ("arm64-v8a", case.name == "Jni:JniEnv+untyped"),
                 "{}",
                 case.name
             );

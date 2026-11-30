@@ -1,0 +1,24 @@
+{
+  // Also run the case with the library's debug info stripped. Ghidra then computes each
+  // function-table slot with an `INT_ADD` rather than a `PTRSUB`, and the slot offsets survive
+  // only if the pcode frontend keeps the constant as an offset. On x86_64 both builds use the
+  // `Typed` layout.
+  "untyped_native_layout": "Typed",
+  // The source, the two native calls whose results reach a sink, and those sinks.
+  "expected_lines": [
+    39,
+    40,
+    41,
+    43,
+    44
+  ],
+  // `nativeFixed` returns a constant, so its result reaches the sink with no taint.
+  "unexpected_lines": [
+    46
+  ],
+  // `c = keep(c);`: `keep`'s argument holds the string's chars only if GetStringUTFChars
+  // resolved.
+  "expected_native_lines": [
+    48
+  ]
+}

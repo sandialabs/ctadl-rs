@@ -1172,28 +1172,28 @@ fn migrate_model(
     if let Some(items) = model.get("sources").and_then(|v| v.as_array()) {
         for item in items {
             let (port, local) = endpoint_port_text(item.get("port"), anchor, index, fresh)?;
-            let mut attrs = vec![format!("kind = {}", quote(kind_of(item)))];
+            let mut attrs: Vec<String> = kind_of(item)
+                .map(|k| format!("kind = {}", quote(k)))
+                .into_iter()
+                .collect();
             if item.get("saturating").and_then(|v| v.as_bool()) == Some(true) {
                 attrs.push("saturating = true".to_string());
             }
-            heads.push_endpoint(
-                format!("source({anchor}::{port}, {})", attrs.join(", ")),
-                local,
-            );
+            heads.push_endpoint(endpoint_head("source", anchor, &port, &attrs), local);
         }
     }
     if let Some(items) = model.get("sinks").and_then(|v| v.as_array()) {
         for item in items {
             let (port, local) = endpoint_port_text(item.get("port"), anchor, index, fresh)?;
-            let mut attrs = vec![format!("kind = {}", quote(kind_of(item)))];
+            let mut attrs: Vec<String> = kind_of(item)
+                .map(|k| format!("kind = {}", quote(k)))
+                .into_iter()
+                .collect();
             // `wildcard` defaults to true in both formats, so only `false` is written out.
             if item.get("wildcard").and_then(|v| v.as_bool()) == Some(false) {
                 attrs.push("wildcard = false".to_string());
             }
-            heads.push_endpoint(
-                format!("sink({anchor}::{port}, {})", attrs.join(", ")),
-                local,
-            );
+            heads.push_endpoint(endpoint_head("sink", anchor, &port, &attrs), local);
         }
     }
     if let Some(items) = model.get("propagation").and_then(|v| v.as_array()) {
@@ -1411,10 +1411,17 @@ fn migrate_bridge(
     Ok(BridgeHeads { heads, side_b })
 }
 
-fn kind_of(item: &Value) -> &str {
-    item.get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or(super::parse::default_label())
+fn kind_of(item: &Value) -> Option<&str> {
+    item.get("kind").and_then(|v| v.as_str())
+}
+
+/// `relation(anchor::port, attrs…)`, with no trailing comma when there is no attribute.
+fn endpoint_head(relation: &str, anchor: &str, port: &str, attrs: &[String]) -> String {
+    if attrs.is_empty() {
+        format!("{relation}({anchor}::{port})")
+    } else {
+        format!("{relation}({anchor}::{port}, {})", attrs.join(", "))
+    }
 }
 
 /// [`port_text`] for a source or sink port, which may also be `Variable(name)`: that becomes

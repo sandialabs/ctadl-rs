@@ -6,3 +6,4 @@ sink(F::arg(0), kind = "Output") :-
   fun(F),
   F = "main.sink";
 
+query(each source -> each sink);

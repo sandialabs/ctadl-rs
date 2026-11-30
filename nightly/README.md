@@ -75,6 +75,12 @@ The model file is the config's name with its extension replaced by `.ctadl`
 and it is what the case passes to `ctadl query -m`. A config with no model file
 beside it stops discovery with an error rather than being skipped.
 
+Each case's model states its query, `query(each source -> each sink);`: one path
+for each source and sink with a flow between them. A run answers one query, so
+the files one `ctadl query` loads together hold exactly one `query` between
+them (the discovery tests in `xtask/src/discovery.rs` check this for every
+case). A `.bridge.ctadl`, which only `ctadl index` loads, holds none.
+
 - **Java / DEX** — `tests/java/Foo.java` pairs with `tests/java/foo.json`, where
   the config name is the kebab-case of the class (`ArrayListIteratorFlow` →
   `array-list-iterator-flow.json`). A `.java` with no matching config is ignored.
@@ -111,8 +117,9 @@ beside it stops discovery with an error rather than being skipped.
   built as separate assemblies, pairs with `tests/cil/foo-query.json5`. Cases
   report as `Cil:foo`. The query model is generated from the config's
   `expected_sinks` and `unexpected_sinks` (`Source()`/`SourceInt()` return the
-  source, each named sink takes it in argument 0); an optional
-  `tests/cil/foo-query.ctadl` adds rules of the case's own. See
+  source, each named sink takes it in argument 0, and the query is
+  `each source -> each sink`); an optional `tests/cil/foo-query.ctadl` adds
+  rules of the case's own, and holds no `query`. See
   `xtask/src/cil/cases.rs`.
 
 ## Checks that are not taint cases
@@ -197,21 +204,23 @@ store paths they assert on are spelled out in `xtask/src/apk.rs` rather than imp
 
    sink(F::arg(0), kind = "TaintedData") :-
      fun(F, name = "sink", parent = "LFoo;");
+
+   query(each source -> each sink);
    ```
 
-**Pass criterion (DEX):** the runner compiles to DEX, analyzes, and maps each
-reported byte offset back to a source line via the dex linemap. A positive test
-**passes if at least one** `expected_lines` entry is among the mapped lines. An
-**empty** `expected_lines` makes it a *negative* test: it passes only if **no**
+**Pass criterion (DEX):** the runner compiles to DEX, runs one query, and maps
+each byte offset on a code flow back to a source line via the dex linemap. A
+positive test passes if a code flow connects a source to a sink and **every**
+`expected_lines` entry is among the mapped lines. An **empty** `expected_lines` makes it a *negative* test: it passes only if **no**
 flow is reported (see `Reassignment.java` / `reassignment.json`).
 
 **Pure copies drop out of the code flow.** The query collapses each pure copy
 (`local = obj.data`, `local = arr[1]`, the body of a getter, setter or other
 callee that only passes its argument through) onto what it copies, through the
 `copy_alias` union-find (`compute_copy_alias` in
-`ctadl-ascent/src/query_engine/mod.rs`). The copy's line then appears in neither
-the human code flow nor the machine tainted-instructions, though the taint still
-reaches the sink, so it does not belong in `expected_lines`. A spec that leaves
+`ctadl-ascent/src/query_engine/mod.rs`). The copy's line then does not appear in
+the code flow, though the taint still reaches the sink, so it does not belong in
+`expected_lines`. A spec that leaves
 such a line out says which one and points here.
 
 ## Adding a pcode/C test
@@ -236,6 +245,8 @@ such a line out says which one and points here.
    sink(F::arg(0), kind = "Output") :-
      fun(F),
      F = "sink";
+
+   query(each source -> each sink);
    ```
 
    A `.c` with no `foo-query.json` falls back to the shared `tests/c/query.json`
@@ -281,12 +292,9 @@ a later regression is caught. One case is quarantined today:
 
 **Pass criterion (JNI):** the DEX criterion above — a code flow connecting a
 source to a sink, plus `expected_lines` and `unexpected_lines` through the dex
-linemap — with one difference: `unexpected_lines` is checked against the lines the
-code flows actually visited, not the wider set that includes the machine profile.
-For these cases the connected flow *is* the assertion that the bridge fired, since
-the Java half alone cannot carry the taint from the source to the sink. There is
-no macOS self-skip: every criterion, native lines included, is satisfied on Darwin
-today.
+linemap, both checked against the lines the code flows visit. For these cases the
+connected flow *is* the assertion that the bridge fired, since the Java half alone cannot carry the taint from the source to the sink. There is
+no macOS self-skip.
 
 `expected_native_lines` is the same known-answer claim on the far side of the
 boundary: the addresses reported in the shared library are mapped back with
@@ -294,11 +302,15 @@ boundary: the addresses reported in the shared library are mapped back with
 says the taint is where it should be *in the artifact it should be in*, which the
 Java-side claims cannot: those hold as soon as a flow exists at all.
 
-Note what is nameable there. CTADL reports a tainted **instruction** at a call
-whose argument is tainted, so only a native *call site* can appear. A body that
-writes the tainted value straight into a global carries the flow just as well but
-contributes no located result, which is why both cases' C halves pass the value
-through a small `keep()` helper: the call is the line the case asserts on.
+A path crosses the call into the library on the callee's summary, so a flow that returns to
+Java shows only the Java calls and no address in the library. So each case's model also makes
+the argument of a native `keep()` call a sink, and `expected_native_lines` names that call: a
+path reaches it only if the taint crossed into the library, and it ends at the call's address.
+
+Only a native *call site* can be named this way. A body that writes the tainted value straight
+into a global carries the flow just as well but has no call to put a sink on, which is why the
+C halves pass the value through a small `keep()` helper: the call is the line the case asserts
+on.
 
 Shape the case so no per-function propagation model could fake it. `JniFlow` is
 the worked example: the taint enters one native function, survives in a native

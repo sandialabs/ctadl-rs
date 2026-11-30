@@ -43,7 +43,7 @@ rule: **find** some set of program elements, optionally filter them with
 > A Java `native` method is *not* one of these cases. When the library
 > implementing it is indexed alongside the app, CTADL links the two itself and
 > maps the arguments across the JNI ABI; you do not need a propagation model for
-> it. See [The JNI bridge](../README.md#the-jni-bridge).
+> it. See [The JNI bridge](jni.md).
 
 ---
 
@@ -446,8 +446,10 @@ keys instead of inlining them in the port string.
 
 ### `sources`
 
-Marks a port as an *origin* of taint. Each source has a `kind` (a taint label
-**you** choose, e.g. `UserInput`, `command_injection`) and a `port`.
+Marks a port as an *origin* of taint. Each source has a `port` and, optionally, a
+`kind`: a label **you** choose, e.g. `UserInput`, `command_injection`, that a
+Portcullis `query` can select by and the output reports. A source with no `kind`
+has none; there is no default.
 
 ```jsonc
 // A method whose return value is attacker-controlled
@@ -506,8 +508,9 @@ Source ports carry one extra knob:
 
 ### `sinks`
 
-Marks a port as a *dangerous consumer*. A flow from a source of the matching
-`kind` to a sink is what the query reports.
+Marks a port as a *dangerous consumer*. A flow from a source to a sink is what
+the query reports. Like a source, a sink has a `port` and an optional `kind`,
+which does not have to match any source's.
 
 ```jsonc
 // A method whose argument 0 is dangerous
@@ -538,7 +541,7 @@ Sink ports carry two extra knobs:
 
 ### `taint` *(schema-only, not yet implemented)*
 
-Same shape as `sources`/`sinks` (a list of `kind`+`port`). Intended to place a
+Same shape as `sources`/`sinks` (a list of `port`s, each with an optional `kind`). Intended to place a
 taint label directly. Not implemented: a `taint` entry has no effect.
 
 ### `propagation`
@@ -693,7 +696,7 @@ nothing.
 
 Connects a callee matched in one program to its implementation in another, with an explicit
 argument correspondence. This is the declarative counterpart of [the JNI
-bridge](../README.md#the-jni-bridge), for the boundaries no built-in pass can see: a Lua script
+bridge](jni.md), for the boundaries no built-in pass can see: a Lua script
 calling a C function registered in a `luaL_Reg` table, a call through a table field or a `dlsym`'d
 pointer, or a `RegisterNatives`-bound implementation whose declaring class the bridge could not
 recover (it recovers most of them, so check the `jni registry:` counts before writing one by
@@ -806,7 +809,7 @@ Two consequences worth internalizing:
 
 #### Interaction with the built-in JNI bridge
 
-A user bridge over a pair the [built-in JNI pass](../README.md#the-jni-bridge) also links
+A user bridge over a pair the [built-in JNI pass](jni.md) also links
 **double-bridges** it: two
 sites, duplicated flows. If you are writing one for a `Java_…`-named method — which you should
 not normally need to — pass `--no-jni-bridge` to `ctadl index` so exactly one mechanism is in
@@ -1030,8 +1033,10 @@ Run it:
 ctadl query my-app --models source-sink-example.json --output results.sarif
 ```
 
-CTADL reports every flow where data returned by `source()` reaches
-`Argument(0)` of `sink()`.
+CTADL reports a path where data returned by `source()` reaches `Argument(0)`
+of `sink()`, if there is one. A run reports one path unless a `query` statement,
+which only a Portcullis file can state, asks for more
+([portcullis.md](portcullis.md#queries)).
 
 ---
 
@@ -1045,8 +1050,10 @@ CTADL reports every flow where data returned by `source()` reaches
 - **Get the ports right for the language.** Java methods usually taint through
   `Return` / `Argument(n)`; C functions frequently work through `.deref`
   out-parameters.
-- **Kinds are your own vocabulary.** A flow is reported when a source's `kind`
-  reaches a sink of a matching `kind`. Keep them consistent across your models.
+- **Kinds are your own vocabulary, when you want one.** A model needs no `kind`.
+  When you give one, it names what the source or the sink is, and a Portcullis
+  `query` can select by it. Keep source kinds and sink kinds apart, and
+  consistent across your models.
 - **Reach for `saturating` when callers index into the source.** If taint should
   cover *every* element/offset/field of a value — `argv`, an array of untrusted
   strings, a struct that's wholly attacker-controlled — mark the source

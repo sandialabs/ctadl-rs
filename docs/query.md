@@ -1,0 +1,257 @@
+# The guarantee of `ctadl query`
+
+This document states what `ctadl query` promises about the paths it reports, in set
+notation. It has three parts: the contract, which is the promise; what the engine does beyond
+it, which is not promised; and the known deviations from the contract.
+
+## The query
+
+A run answers one query. The model files state it with a `query` statement
+([portcullis.md](portcullis.md#queries)):
+
+```
+query(source -> sink);                 // one path, if any source reaches any sink
+query(each source -> sink);            // one path from each source that reaches a sink
+query(source -> each sink);            // one path to each sink a source reaches
+query(each source -> each sink);       // one path for each connected source and sink
+```
+
+Each side is `any` (the quantifier left off) or `each`. A bare side, as above, is every source
+or every sink; a side may also select by kind ([Kinds and label pairs](#kinds-and-label-pairs)).
+When no loaded model file holds a `query`, the run answers `query(source -> sink);`
+(`ctadl-ascent/src/models/portcullis/mod.rs:410-415`). Two `query` statements among the loaded
+files are an error (`ctadl-ascent/src/models/portcullis/mod.rs:535-556`).
+
+The output says which query it answered. A run on an index records it in
+`runs[0].properties.query`: `text`, the query in one canonical spelling (`any` left out, set
+members sorted, no name); `name`, when the query has one; `eachSource` and `eachSink`, booleans,
+whether that side is `each`; and `results`, the number of path results
+(`ctadl-ascent/src/query_engine/formatter.rs:1664-1684`). A run with no index only checks
+the models, answers no query and records none. A path result does not name the query, and its
+rule is always `C0001.tainted-path`.
+
+## The contract
+
+The contract does not mention kinds. It holds whether or not any source or sink has one, and a
+model with no `kind` anywhere is as fully served as one with kinds.
+
+### Sets
+
+- `V`: the taint vertices of the index.
+- `Src`: the sources of the run. A source is a vertex together with whether the source
+  declared on it is saturating: a saturating and a plain source on one vertex are two sources,
+  since a saturating source also reads below its port. A source declared on a function is one
+  source per call site of the function. Every matched source endpoint counts, from any model
+  file or from the import.
+- `Snk ⊆ V`: the sinks of the run. A sink is a vertex.
+- `S ⊆ Src`, `T ⊆ Snk`: the sources and sinks the query's two sides select. A bare side
+  selects all of `Src` or all of `Snk`; a side that selects by kind selects fewer
+  ([Kinds and label pairs](#kinds-and-label-pairs)).
+- `Paths`: the valid taint paths of the index. A path `π` starts at a source `src(π)`, with
+  that source's saturating flag, and ends at a sink `snk(π)` on another vertex. A source whose
+  vertex is also a sink is no path to that sink, with no step or by any route back to it.
+- `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
+- `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
+
+### The contract
+
+For every form:
+
+```
+(1) R ⊆ Paths                       every reported path is real
+(2) src(π) ∈ S and snk(π) ∈ T       every reported path runs from a selected source
+    for every π ∈ R                 to a selected sink
+```
+
+and, by the form, with `Reach_ST = Reach ∩ (S × T)`:
+
+| Form | `R` holds | One path per |
+|---|---|---|
+| `any S -> any T` | one path if `Reach_ST ≠ ∅`, else none | query |
+| `each S -> any T` | one path from each `s` with `(s,t) ∈ Reach_ST` for some `t` | source |
+| `any S -> each T` | one path to each `t` with `(s,t) ∈ Reach_ST` for some `s` | sink |
+| `each S -> each T` | one path for each `(s,t) ∈ Reach_ST` | pair |
+
+"One path per" is exact: no two paths of `R` share their source under `each -> any`, their
+sink under `any -> each`, or their pair under `each -> each`, and nothing else adds a path
+result. So for `each S -> each T`, `{ (src(π), snk(π)) | π ∈ R } = Reach_ST` and
+`|R| = |Reach_ST|`.
+
+### Consequences
+
+- **Absence is exact.** Where the table gives no path, the index has none: an `each` source
+  with no path reaches no sink in `T`, an `each` sink with no path is reached by no source in
+  `S`, and an `any -> any` run with no path has `Reach_ST = ∅`. No form is cut short by a limit
+  on paths or on search effort. This is exact about the index, which approximates the program
+  ([limitations.md](limitations.md)), so the `open` result does not say the program has no
+  flow.
+- **The cover.** Two runs, one of `each source -> sink` and one of `source -> each sink`, give
+  a path from every source that reaches a sink and a path to every sink that is reached.
+- **Determinism.** For a fixed build, index, models and options, `R` is a function of the
+  input: the same SARIF every time (`docs/debugging.md:164-175`). Only across builds may `R`
+  move within the contract.
+- **The quality of the path is not promised.** Which path answers a query is not in the
+  contract. Shortest path, fewest summarized steps and the like are best effort. Promising them
+  would take back the freedom the contract gives.
+
+### Reading the output
+
+`R` is the set of `C0001` results of `kind: "fail"`. When no path is reported, `C0001` has one
+`open` or `notApplicable` result instead
+(`ctadl-ascent/src/query_engine/formatter.rs:873-903`); it has no path and no label
+properties, and is not in `R`. `notApplicable` means no source or no sink was configured or
+matched at all. When both matched but a side of the query selects none of them, the run reports `open` and the
+`CTADL0013.query-side-selects-nothing` notification, which names the side
+(`ctadl-ascent/src/query_engine/formatter.rs:680-705`).
+
+A path result `r` has the message `Taint flow`, whatever the kinds, and carries two
+properties, each a sorted array of distinct strings, empty when that end has no kind
+(`ctadl-ascent/src/query_engine/formatter.rs:2495-2543`,
+`ctadl-ascent/src/query_engine/formatter.rs:2611-2619`):
+
+- `taintLabels(r)`: the kinds of every source endpoint on its source, selected or not: the
+  endpoints on its first vertex with the same saturating flag. A source that shares only the
+  vertex is another source and lends no kind;
+- `sinkLabels(r)`: the kinds of every sink endpoint on its last vertex.
+
+It names its ends in two more properties, `source` for `src(r)` and `sink` for `snk(r)`
+(`ctadl-ascent/src/query_engine/formatter.rs:2780-2815`). Each holds the end's `taintVertex`,
+`owner`, the name of the function or global that owns it as its result's message names it,
+`caller`, for an end at a call the name of the function that holds the call, and
+`physicalLocations`, the end's call site or declaration, when it has any; `source` also holds
+`saturating`. Each is written from the same place as that source's `C0003.taint-source` or that
+sink's `C0004.taint-sink` result, below, and matches it: the same vertex, owner, physical
+locations and, for a source, saturating flag. The vertex of an end at a call holds the call's
+instruction id, which the index numbers, so over one index a path's source matches exactly one
+source result, even where a saturating and a plain source share its vertex. The ends are what
+`ctadl diff-query` compares by default; a path's first and last steps are not always its ends.
+
+A path result with a code flow also has `taintVertices`: the path's vertices at the result's
+location, as a sorted array of distinct strings
+(`ctadl-ascent/src/query_engine/formatter.rs:2567-2587`). A file written by an older
+`ctadl query` holds it as an object keyed by label, each entry holding the same vertices;
+`ctadl diff-query` reads both shapes as the set of vertices.
+
+Every matched source has one `C0003.taint-source` result and every matched sink one
+`C0004.taint-sink` result. Its message names the vertex and its function, `Source of tainted
+data: {vertex} in {owner}` or `Sink of tainted data: {vertex} in {owner}`, its `taintLabels`
+is the endpoint's kinds, possibly empty, and its `taintVertex` the vertex. A source result also
+has `saturating`, whether the source saturates; a sink result has none
+(`ctadl-ascent/src/query_engine/formatter.rs:2876-2941`). Heads that match one port, with
+kinds or without, give one endpoint carrying all their kinds, so one such result; only a
+saturating and a plain source on one port stay two
+(`ctadl-ascent/src/query_engine/endpoints.rs:312-316`).
+
+A path is written with a code flow when at least one of its steps resolves to a SARIF
+location. A path no step of which resolves is still reported: it has no `codeFlows`, its
+location is the logical location of its sink's function, and the
+`CTADL0103.path-without-code-flow` notification counts such paths
+(`ctadl-ascent/src/query_engine/formatter.rs:806-821`,
+`ctadl-ascent/src/query_engine/formatter.rs:2589-2598`). A found path is never turned into "no
+flow".
+
+### Kinds and label pairs
+
+A source or a sink may have kinds, the `kind`s that the model heads matching it give
+([portcullis.md](portcullis.md#kinds)); it may have none. Write `K(s)` for the kinds of the
+endpoints on a source `s`, those on its vertex with its saturating flag, and `K(t)` for those of
+the sink endpoints on a sink `t`. A kind changes what is reported only through a query that
+selects by it.
+
+**Selection.** A side with constraints, such as `source(kind = "UserInput")`,
+`sink(kind in {"A", "B"})` or `sink(kind != "Log")`, selects a source `s` when some kind in
+`K(s)` satisfies every constraint of the side, and a sink likewise. So it never selects a source
+or sink with no kind, `!=` included: `sink(kind != "Log")` selects neither a sink of kind `Log`
+nor one with no kind. A bare side selects all of `Src` or all of `Snk`, kinds or none
+(`ctadl-ascent/src/models/portcullis/ast.rs:119-128`).
+
+**Label pairs.** The label-pair contract is the account of one `any -> any` run per pair of
+kinds. A source or sink with no kind takes part as `⊥`, "no label":
+
+- `L`: the kinds the models use, and `L⊥ = L ∪ {⊥}`.
+- `X′ = X` for a non-empty set of kinds `X`, and `X′ = {⊥}` for the empty one.
+- `Src(a) = { s ∈ Src | a ∈ K(s)′ }`, `Snk(b) = { t ∈ Snk | b ∈ K(t)′ }` for `a`, `b` in `L⊥`.
+  So `Src(⊥)` is the sources with no kind.
+- `ends(X) = { (src(π), snk(π)) | π ∈ X }` for a set of paths `X`.
+
+```
+Live   = { (a,b) ∈ L⊥ × L⊥ | Reach   ∩ (Src(a) × Snk(b)) ≠ ∅ }
+Wit(R) = { (a,b) ∈ L⊥ × L⊥ | ends(R) ∩ (Src(a) × Snk(b)) ≠ ∅ }
+       = ⋃ { taintLabels(r)′ × sinkLabels(r)′ | r ∈ R }
+```
+
+The second line of `Wit(R)` is how it is read off a SARIF file: the union, over its `C0001`
+path results, of `taintLabels × sinkLabels`, an empty array standing for `⊥`. By (1),
+`Wit(R) ⊆ Live` for every run. A model with no `kind` anywhere has `L = ∅`, and its runs
+witness `(⊥,⊥)` or nothing.
+
+For kinds `a` and `b`, the run of `query(source(kind = "a") -> sink(kind = "b"));` has
+`S = Src(a)` and `T = Snk(b)`, so by the `any -> any` row it reports a path exactly when
+`(a,b) ∈ Live`. One such run per pair of kinds witnesses those pairs of `Live` exactly. No side
+selects just the sources or sinks with no kind, so a pair with `⊥` is asked this way only where
+a whole side has no kind: then the bare side selects exactly `Src(⊥)` or `Snk(⊥)`.
+
+- **Equivalence of outputs.** Two correct outputs of the same `any -> any` query over a single
+  pair `(a,b)` agree on whether they witness `(a,b)`. The other pairs each witnesses are those
+  of the other kinds on its chosen path's source and sink, which are live but depend on the path
+  chosen; where no source and no sink carries a second kind there are none, and the two witness
+  the same pairs. The same holds of `query(source -> sink);` over a model with no kind: both
+  witness `(⊥,⊥)` or nothing. Under other queries two correct outputs may witness different
+  pairs. What `ctadl diff-query A B` compares by default does not depend on the path chosen: it
+  compares the ends of the path results, cut down by the form, which the contract fixes for
+  every form. Under `any -> any` that is only whether there is a path; under `each -> any` the
+  set of sources with a path, under `any -> each` the set of sinks, and under `each -> each` the
+  set of pairs, `Reach_ST`. So two correct outputs of one query over one index compare identical
+  by default, under every form, when they agree in all else, the kinds on their source and sink
+  results and the count of paths with no code flow aside ([debugging.md](debugging.md),
+  *Comparing two query outputs*).
+- **Refinement by splitting labels.** A split is a new label set `L′` with a map
+  `σ : L′⊥ → L⊥`, `σ(⊥) = ⊥`, and finer endpoint sets that partition the old ones:
+
+  ```
+  Src(a) = ⋃ { Src′(a′) | σ(a′) = a }
+  Snk(b) = ⋃ { Snk′(b′) | σ(b′) = b }
+  ```
+
+  Then `Live = { (σ(a′), σ(b′)) | (a′,b′) ∈ Live′ }`. Splitting never loses a threat; it only
+  says more about where it is. Giving kinds to sources or sinks that had none is a split, with
+  `σ` taking the new kinds to `⊥`. Splitting sinks to one kind per vertex and running every pair
+  gives a path to each reached sink per source kind, which `source(kind = "a") -> each sink`
+  asks directly; splitting sources too gives a path per connected pair, which
+  `each source -> each sink` asks.
+
+## What the engine does beyond the contract
+
+This section describes the engine as built. None of it is promised, and a client should not
+depend on it.
+
+- **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
+  start nodes of the selected sources, in content order, and `T` as the distinct vertices of
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:131-180`). An `any` source side
+  runs one breadth-first search from all of `S`; an `each` source side runs one per source,
+  sharing nothing between them. An `any` sink side stops a search at the first sink it reaches;
+  an `each` sink side stops it when every vertex of `T` has been reached, or when nothing is left
+  (`ctadl-ascent/src/query_engine/answer.rs:192-325`). A search that finds no sink has explored
+  everything its start set reaches. A sink on a selected source's vertex is left out of that
+  source's search; under an `any` source side each such sink gets a search of its own, from the
+  other sources.
+- **The path.** A path is the parent chain of the first state a search reaches on a sink
+  vertex, so it is breadth-first shortest from that search's start set. Under `any` sources it
+  starts at whichever source of `S` is nearest that sink. Among
+  equal-length paths the tie-break is adjacency order, which is content order
+  (`ctadl-ascent/src/query_engine/search.rs:264-290`). The search graph is built from every
+  matched endpoint, so a path does not depend on what the query selects.
+- **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
+  (`ctadl-ascent/src/query_engine/answer.rs:260-262`).
+- **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
+  `each -> any` and `each -> each` are one search per source, and a source declared on a
+  function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.
+- **Summarized calls.** A path crosses a call on the callee's summary, so its code flow shows
+  the call and nothing of the callee's body, whatever language the body is in. A flow from Java
+  into a JNI library and back names the Java calls only.
+  [debugging.md](debugging.md), *Comparing two query outputs*, describes the steps of a code
+  flow.
+
+## Deviations
+
+None is known. A deviation found is a bug of the engine or of this document.

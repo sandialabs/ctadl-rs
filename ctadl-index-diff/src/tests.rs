@@ -127,13 +127,22 @@ impl Fixture {
         let f = |i| ids.f(i);
         let i = |i| ids.i(i);
         let e = Path::empty();
-        let endpoint = |site: Option<PackedInsnSiteId>| QueryEndpoint {
-            infunc: f(MAIN),
-            vertex: FlowVertex::new(ids.arg(10, 0), e),
-            label: Label(Str::from("L")),
-            direction: TaintDirection::Forward,
-            call_site: site,
-            saturating: false,
+        // The kinds are given in the other order when the rows are written backwards, and
+        // sorted by content, as a merge of endpoints leaves them.
+        let endpoint = |site: Option<PackedInsnSiteId>, kinds: &[&str]| {
+            let mut labels: Vec<Label> = kinds.iter().map(|k| Label(Str::from(*k))).collect();
+            if n.reverse {
+                labels.reverse();
+            }
+            labels.sort_by(|a, b| a.content_cmp(b));
+            QueryEndpoint {
+                infunc: f(MAIN),
+                vertex: FlowVertex::new(ids.arg(10, 0), e),
+                labels,
+                direction: TaintDirection::Forward,
+                call_site: site,
+                saturating: false,
+            }
         };
         Fixture {
             formal_param: vec![
@@ -197,14 +206,14 @@ impl Fixture {
                     TaintState::Free,
                     ids.arg(10, 0),
                     e,
-                    endpoint(Some(ids.site(MAIN, 10))),
+                    endpoint(Some(ids.site(MAIN, 10)), &["L", "K"]),
                 ),
                 (
                     f(MAIN),
                     TaintState::Restricted,
                     local("x"),
                     e,
-                    endpoint(None),
+                    endpoint(None, &["say \"hi\""]),
                 ),
             ],
             taint_edge: vec![
@@ -552,6 +561,23 @@ fn every_table_shuffled_is_identical() {
         assert!(r.identical(), "{}", r.to_text());
         assert_eq!(r.tables.len(), 1);
     }
+}
+
+/// An endpoint's kinds are one column, compared as a set: a row with a kind removed differs.
+#[test]
+fn taint_kinds_are_compared() {
+    let a = Fixture::new(PLAIN).write();
+    let mut fx = Fixture::new(SHUFFLED);
+    fx.taint[0].4.labels.pop();
+    let b = fx.write();
+    let r = diff(&a, &b, &only(Table::Taint));
+    let t = table(&r, "taint");
+    assert_eq!((t.only_in_a, t.only_in_b), (1, 1), "{}", r.to_text());
+    assert!(
+        t.more_in_a.rows[0].row.contains(r#"labels ["K","L"]"#),
+        "{}",
+        r.to_text()
+    );
 }
 
 #[test]

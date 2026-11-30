@@ -10,3 +10,4 @@ sink(F::arg(0).deref, kind = "Output") :-
   fun(F),
   F = "consume";
 
+query(each source -> each sink);

@@ -406,7 +406,7 @@ fn add_taint_tables(dir: &Path) {
         let endpoint = QueryEndpoint {
             infunc: f,
             vertex: FlowVertex::new(arg, e),
-            label: Label(Str::from("L")),
+            labels: vec![Label(Str::from("L"))],
             direction: TaintDirection::Forward,
             call_site: Some(site),
             saturating: false,

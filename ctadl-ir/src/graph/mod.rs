@@ -296,6 +296,25 @@ impl<N, L, A> AnnotatedSetSearch<N, L, A> {
     }
 }
 
+/// What [`find_annotated_paths_from_set`] does with a state it has just reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visit {
+    /// The state is a target: it is recorded in [`AnnotatedSetSearch::targets`].
+    pub target: bool,
+    /// The search returns now, without expanding this or any queued state.
+    pub stop: bool,
+}
+
+impl Visit {
+    /// A target, or not, and the search goes on.
+    pub fn target_if(target: bool) -> Self {
+        Visit {
+            target,
+            stop: false,
+        }
+    }
+}
+
 /// Find annotated paths from a *set* of start nodes to every reachable target,
 /// over a lazily-expanded graph.
 ///
@@ -306,8 +325,14 @@ impl<N, L, A> AnnotatedSetSearch<N, L, A> {
 /// [`LazySuccessors::labeled_successors`] on demand, so nothing is
 /// materialized beyond the states actually reached; and instead of stopping at
 /// the first target it reaches it explores the whole reachable state space,
-/// recording every target state it encounters. The traversal is breadth-first, so the
-/// first target entry for a node lies on a shortest path from the start set.
+/// recording every target state it encounters, unless `visit` tells it to stop.
+/// The traversal is breadth-first, so the first target entry for a node lies on
+/// a shortest path from the start set.
+///
+/// `visit` is called once on each state as it is first reached, start states
+/// included, in discovery order. Its [`Visit`] says whether the state is a
+/// target and whether to stop; on a stop the search returns at once with the
+/// states and targets found so far, the stopping state included.
 ///
 /// The returned [`AnnotatedSetSearch`] carries the full first-reach forest
 /// (every state with its parent link and traversed edge label), so callers can
@@ -317,7 +342,7 @@ impl<N, L, A> AnnotatedSetSearch<N, L, A> {
 pub fn find_annotated_paths_from_set<G, A>(
     graph: &G,
     starts: impl IntoIterator<Item = G::Node>,
-    is_target: impl Fn(&G::Node, &A) -> bool,
+    mut visit: impl FnMut(&G::Node, &A) -> Visit,
 ) -> AnnotatedSetSearch<G::Node, G::Label, A>
 where
     G: LazySuccessors,
@@ -339,7 +364,8 @@ where
         }
         let idx = states.len() as u32;
         visited.insert(key, idx);
-        if is_target(&node, &annot) {
+        let v = visit(&node, &annot);
+        if v.target {
             targets.push(idx);
         }
         states.push(SearchState {
@@ -348,6 +374,9 @@ where
             parent: None,
             edge: None,
         });
+        if v.stop {
+            return AnnotatedSetSearch { states, targets };
+        }
         queue.push_back(idx);
     }
 
@@ -367,7 +396,8 @@ where
             let idx = states.len() as u32;
             let (next, annot) = key.clone();
             visited.insert(key, idx);
-            if is_target(&next, &annot) {
+            let v = visit(&next, &annot);
+            if v.target {
                 targets.push(idx);
             }
             states.push(SearchState {
@@ -376,6 +406,9 @@ where
                 parent: Some(cur),
                 edge: Some(label),
             });
+            if v.stop {
+                return AnnotatedSetSearch { states, targets };
+            }
             queue.push_back(idx);
         }
     }

@@ -60,14 +60,7 @@ const JVM_KNOWN_FAILURES: &[&str] = &[
 
 /// CIL cases known to fail today, quarantined as XFAIL. Every other `Cil:*` case is enforced, as
 /// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
-const CIL_KNOWN_FAILURES: &[&str] = &[
-    // The frontend lowers a delegate as its target object, and the target of every lambda that
-    // captures nothing is the class's one static `<>c.<>9`, a global. So `Lambda`'s `f(..)` may
-    // call `Handler`'s lambda, and `Sink4` is reached first from `Lambda`'s source, which leaves
-    // `Handler`'s source line off the reported path. See the CIL delegate entry of
-    // `docs/limitations.md`.
-    "Cil:delegates",
-];
+const CIL_KNOWN_FAILURES: &[&str] = &[];
 
 /// Tree-sitter C cases known to fail today, quarantined as XFAIL so the suite
 /// stays green while that frontend matures.
@@ -1101,12 +1094,10 @@ fn run_dex(name: &str, java: &Path, config: &Path, models: &Path) -> Result<Outc
 
     let dex = compile_dex(&work, java, name)?;
 
-    // Analyze: import / index / query. The human profile carries the code flows
-    // (the traced source -> ... -> sink path); the machine profile carries the tainted
-    // instructions. The check reads both -- see `check_flow_case`.
+    // Analyze: import / index / query. The check reads the query's code flows -- see
+    // `check_flow_case`.
     let project = format!("{name}_test");
     let sarif = work.join(format!("{name}_output.sarif"));
-    let machine_sarif = work.join(format!("{name}_machine.sarif"));
     run_ctadl(
         &work,
         &state,
@@ -1125,20 +1116,6 @@ fn run_dex(name: &str, java: &Path, config: &Path, models: &Path) -> Result<Outc
             &sarif.to_string_lossy(),
         ],
     )?;
-    run_ctadl(
-        &work,
-        &state,
-        &[
-            "query",
-            &project,
-            "-m",
-            &models.to_string_lossy(),
-            "--sarif-profile",
-            "machine",
-            "-o",
-            &machine_sarif.to_string_lossy(),
-        ],
-    )?;
 
     // Build the offset -> line map.
     let linemap = work.join(format!("{name}_linemap.json"));
@@ -1150,8 +1127,8 @@ fn run_dex(name: &str, java: &Path, config: &Path, models: &Path) -> Result<Outc
         .arg(&linemap);
     exec::run_checked(reader, "dex-reader")?;
 
-    let outcome = check_flow_case(config, &sarif, &machine_sarif, &linemap)?;
-    with_valid_sarif(&work, &[&sarif, &machine_sarif], outcome)
+    let outcome = check_flow_case(config, &sarif, &linemap)?;
+    with_valid_sarif(&work, &[&sarif], outcome)
 }
 
 /// Compile `java` to `work/<stem>.dex`, with `work` as the scratch cwd.
@@ -1233,11 +1210,9 @@ fn run_jvm(case_name: &str, java: &Path, config: &Path, models: &Path) -> Result
         .arg(".");
     exec::run_checked(jar_cmd, "jar")?;
 
-    // Analyze: import / index / query. Human profile -> code flows; machine profile ->
-    // tainted instructions. See `check_flow_case`.
+    // Analyze: import / index / query. See `check_flow_case`.
     let project = format!("{stem}_jvm_test");
     let sarif = work.join(format!("{stem}_output.sarif"));
-    let machine_sarif = work.join(format!("{stem}_machine.sarif"));
     run_ctadl(
         &work,
         &state,
@@ -1256,20 +1231,6 @@ fn run_jvm(case_name: &str, java: &Path, config: &Path, models: &Path) -> Result
             &sarif.to_string_lossy(),
         ],
     )?;
-    run_ctadl(
-        &work,
-        &state,
-        &[
-            "query",
-            &project,
-            "-m",
-            &models.to_string_lossy(),
-            "--sarif-profile",
-            "machine",
-            "-o",
-            &machine_sarif.to_string_lossy(),
-        ],
-    )?;
 
     // Build the offset -> line map.
     let linemap = work.join(format!("{stem}_linemap.json"));
@@ -1282,36 +1243,27 @@ fn run_jvm(case_name: &str, java: &Path, config: &Path, models: &Path) -> Result
         .arg(&linemap);
     exec::run_checked(reader, "jvm-reader")?;
 
-    let outcome = check_flow_case(config, &sarif, &machine_sarif, &linemap)?;
-    with_valid_sarif(&work, &[&sarif, &machine_sarif], outcome)
+    let outcome = check_flow_case(config, &sarif, &linemap)?;
+    with_valid_sarif(&work, &[&sarif], outcome)
 }
 
-/// DEX/JVM pass criterion, over the human profile (code flows) and machine profile
-/// (tainted instructions) of one case:
+/// DEX/JVM pass criterion, over the code flows of one case's SARIF:
 ///
-///  1. *Code-flow integrity*: a human-profile code flow connects a source to a sink.
+///  1. *Code-flow integrity*: a code flow connects a source to a sink.
 ///     A lines-only check can't see a flow collapsed to its lone source step, because
 ///     the source line alone satisfies line coverage. Negative cases (`expected_lines`
 ///     empty) invert this: no such flow may exist.
-///  2. *Reached lines*: every `expected_lines` entry is among [`ReachedLines::reached`],
-///     the union of the code-flow lines and the tainted-instruction lines.
+///  2. *Reached lines*: every `expected_lines` entry is among the lines the code flows
+///     visit ([`reached_lines`]).
 ///  3. *Unexpected lines*: no `unexpected_lines` entry is among the reached lines.
 ///
-/// Every step of every code flow must also say what it should
-/// ([`assertions::check_step_properties`]), in a negative case too.
-///
-/// No DEX or JVM case uses `unexpected_lines` today. [`check_jni_case`] does, and
-/// narrows step 3 to the traced lines for the reason spelled out in [`ReachedLines`].
-fn check_flow_case(
-    config: &Path,
-    human_sarif: &Path,
-    machine_sarif: &Path,
-    linemap: &Path,
-) -> Result<Outcome> {
+/// Every step of every code flow must also say what it should, and every path result carry its
+/// labels and ends ([`assertions::check_result_properties`]), in a negative case too.
+fn check_flow_case(config: &Path, sarif: &Path, linemap: &Path) -> Result<Outcome> {
     let expected = assertions::read_expected_lines(config)?;
     let unexpected = assertions::read_unexpected_lines(config)?;
-    let connects = assertions::codeflow_connects_source_and_sink(human_sarif)?;
-    if let Some(why) = assertions::check_step_properties(human_sarif)? {
+    let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
+    if let Some(why) = assertions::check_result_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1333,7 +1285,7 @@ fn check_flow_case(
         ));
     }
 
-    let reached = reached_lines(human_sarif, machine_sarif, linemap)?.reached;
+    let reached = reached_lines(sarif, linemap)?;
 
     let missing: Vec<i64> = expected
         .iter()
@@ -1353,38 +1305,13 @@ fn check_flow_case(
     Ok(Outcome::Pass)
 }
 
-/// The two source-line sets a DEX/JVM-shaped case can be judged against.
-struct ReachedLines {
-    /// Lines the human profile's code flows actually visited. Every one of them is
-    /// on a traced source -> sink path.
-    traced: BTreeSet<i64>,
-    /// `traced` plus the lines of the machine profile's tainted instructions.
-    ///
-    /// Wider in both a useful and a useless direction. Useful: aliasing
-    /// legitimately elides a pure copy hop (`local = tainted_field`) from the
-    /// traced flow while it still shows up as a tainted instruction, so a line the
-    /// flow visits only "through" an alias is covered here. Useless: the machine
-    /// profile also carries the *backward* slice from each sink, so every sink call
-    /// site is in here whether or not any source reaches it.
-    ///
-    /// That makes it the right set for `expected_lines` (a reachability claim, where
-    /// being permissive costs nothing) and the wrong one for `unexpected_lines` (a
-    /// precision claim, which `traced` answers).
-    reached: BTreeSet<i64>,
-}
-
-fn reached_lines(human_sarif: &Path, machine_sarif: &Path, linemap: &Path) -> Result<ReachedLines> {
+/// The source lines, through the dex or jvm `linemap`, that the code flows of `sarif` visit.
+fn reached_lines(sarif: &Path, linemap: &Path) -> Result<BTreeSet<i64>> {
     let entries = assertions::load_linemap(linemap)?;
-    let to_lines = |offsets: BTreeSet<i64>| -> BTreeSet<i64> {
-        offsets
-            .iter()
-            .filter_map(|&off| assertions::map_offset_to_line(&entries, off))
-            .collect()
-    };
-    let traced = to_lines(assertions::collect_codeflow_byte_offsets(human_sarif)?);
-    let mut reached = traced.clone();
-    reached.extend(to_lines(assertions::collect_byte_offsets(machine_sarif)?));
-    Ok(ReachedLines { traced, reached })
+    Ok(assertions::collect_codeflow_byte_offsets(sarif)?
+        .iter()
+        .filter_map(|&off| assertions::map_offset_to_line(&entries, off))
+        .collect())
 }
 
 fn class_files(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1625,7 +1552,7 @@ fn run_ctadl(work: &Path, state: &Path, args: &[&str]) -> Result<()> {
 /// code-flow steps -- no compilation, linemap, or disassembler in the loop.
 ///
 /// The pass criteria mirror the other frontends (see `check_flow_case`):
-///   1. *Code-flow integrity*: a human-profile code flow connects a source to a
+///   1. *Code-flow integrity*: a code flow connects a source to a
 ///      sink. A negative case (`expected_lines` empty) inverts this: no such flow
 ///      may exist.
 ///   2. *Reached lines*: every `expected_lines` entry appears among the
@@ -1661,7 +1588,7 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
 
     let expected = assertions::read_expected_lines(query)?;
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
-    if let Some(why) = assertions::check_step_properties(&sarif)? {
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1869,7 +1796,7 @@ fn fact_rows(facts: &Path, table: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// Pcode pass criterion over one case's SARIF: every `expected_lines` entry is
-/// among the source lines the tainted instructions map back to, no
+/// among the source lines the path results' addresses map back to, no
 /// `unexpected_lines` entry is, and a code flow connects a source to a sink.
 fn check_pcode_case(
     query: &Path,
@@ -1879,18 +1806,16 @@ fn check_pcode_case(
     addr2line: &str,
 ) -> Result<Outcome> {
     // Read the known answer up front so a negative case (`expected_lines: []`)
-    // can be judged purely on code-flow connectivity, without needing any tainted
-    // instruction output at all.
+    // can be judged purely on code-flow connectivity, without reading any address.
     let expected = assertions::read_expected_lines(query)?;
 
     // Code-flow integrity, at parity with the DEX/JVM check (see `check_flow_case`):
-    // a human-profile code flow must connect a source to a sink. The whole-document
+    // a code flow must connect a source to a sink. The whole-document
     // address check below cannot see a flow collapsed to its lone source step,
-    // because the tainted-instruction result locations carry the addresses
-    // regardless of whether any flow was actually traced. A negative case inverts
-    // it: no such flow may exist.
+    // whose address it counts all the same. A negative case inverts it: no such
+    // flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(sarif)?;
-    if let Some(why) = assertions::check_step_properties(sarif)? {
+    if let Some(why) = assertions::check_result_properties(sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {
@@ -1905,7 +1830,7 @@ fn check_pcode_case(
 
     let offsets: Vec<i64> = tainted_offsets(sarif)?.into_iter().collect();
     // A positive case must carry a connected source -> sink flow. This is checked
-    // before the tainted-instruction guard below so a lost flow reports as one, on
+    // before the address guard below so a lost flow reports as one, on
     // every platform.
     if !connects {
         return Ok(Outcome::Fail(
@@ -1941,7 +1866,7 @@ fn check_pcode_case(
     Ok(Outcome::Pass)
 }
 
-/// The section-relative offsets of the tainted instructions in a pcode SARIF.
+/// The section-relative offsets of the addresses in a pcode SARIF's path results.
 ///
 /// Prefers the `relativeAddress`es the analyzer emits (image base already subtracted via
 /// the `PROGRAM_IMAGE_BASE` fact), and falls back to absolute addresses minus
@@ -2179,7 +2104,6 @@ fn run_jni(
     let summary_project = format!("{class}_xproj");
     let project = format!("{class}_jni");
     let sarif = work.join(format!("{class}_output.sarif"));
-    let machine_sarif = work.join(format!("{class}_machine.sarif"));
     let env = &worker.ghidra_env;
     // Every ctadl step's output lands beside the artifacts, so a failure can be followed up
     // without re-running the case.
@@ -2312,19 +2236,6 @@ fn run_jni(
         ],
         "query.log",
     )?;
-    ctadl(
-        &[
-            "query",
-            &project,
-            "-m",
-            &models.to_string_lossy(),
-            "--sarif-profile",
-            "machine",
-            "-o",
-            &machine_sarif.to_string_lossy(),
-        ],
-        "query-machine.log",
-    )?;
 
     if packaging == Packaging::SummaryApk {
         let failed = check_summary_workflow(
@@ -2340,7 +2251,7 @@ fn run_jni(
             &index_log,
         )?;
         if let Some(why) = failed {
-            return with_valid_sarif(&work, &[&sarif, &machine_sarif], Outcome::Fail(why));
+            return with_valid_sarif(&work, &[&sarif], Outcome::Fail(why));
         }
     }
 
@@ -2360,13 +2271,12 @@ fn run_jni(
     let outcome = check_jni_case(
         config,
         &sarif,
-        &machine_sarif,
         &linemap,
         native_claims.then_some(lines_lib.as_path()),
         &work,
         &addr2line,
     )?;
-    with_valid_sarif(&work, &[&sarif, &machine_sarif], outcome)
+    with_valid_sarif(&work, &[&sarif], outcome)
 }
 
 /// How a JNI case builds and packages its library.
@@ -2520,16 +2430,14 @@ fn from_summary_links(index_log: &str) -> Option<usize> {
 /// JNI pass criterion. Claims 1-3 are about *Java* source lines; claim 4 crosses the
 /// boundary and is about the case's C source:
 ///
-///  1. *Code-flow integrity*: a human-profile code flow connects a source to a sink.
+///  1. *Code-flow integrity*: a code flow connects a source to a sink.
 ///     For these cases that is the whole assertion that the bridge fired at all --
 ///     the Java half alone cannot carry the taint from the source to the sink, so a
 ///     connected flow exists only if the native half was linked in with its
 ///     arguments mapped correctly.
-///  2. *Reached lines*: as [`check_flow_case`], against the wider `reached` set.
-///  3. *Unexpected lines*: against `traced`, the lines a code flow actually visited,
-///     rather than `check_flow_case`'s wider set. A JNI case's negative claim is
-///     naturally "the taint did not reach *that* sink", and every sink call site is
-///     in the wider set whether or not a source reaches it (see [`ReachedLines`]).
+///  2. *Reached lines*: as [`check_flow_case`].
+///  3. *Unexpected lines*: as [`check_flow_case`]. A JNI case's negative claim is
+///     naturally "the taint did not reach *that* sink".
 ///  4. *Native lines*: every `expected_native_lines` entry is among the C source lines
 ///     the reported native addresses map back to, via [`native_lines`]. This is the
 ///     claim that the taint is where it should be on the far side, in the artifact it
@@ -2542,65 +2450,34 @@ fn from_summary_links(index_log: &str) -> Option<usize> {
 /// is the truth and is worth failing on.
 fn check_jni_case(
     config: &Path,
-    human_sarif: &Path,
-    machine_sarif: &Path,
+    sarif: &Path,
     linemap: &Path,
     lib: Option<&Path>,
     work: &Path,
     addr2line: &str,
 ) -> Result<Outcome> {
-    let expected = assertions::read_expected_lines(config)?;
-    let connects = assertions::codeflow_connects_source_and_sink(human_sarif)?;
-    if let Some(why) = assertions::check_step_properties(human_sarif)? {
-        return Ok(Outcome::Fail(why));
+    let outcome = check_flow_case(config, sarif, linemap)?;
+    if !matches!(outcome, Outcome::Pass) {
+        return Ok(outcome);
     }
-
-    if expected.is_empty() {
-        return Ok(if connects {
-            Outcome::Fail(
-                "expected no flow, but a code flow connects a source to a sink".to_string(),
-            )
-        } else {
-            Outcome::Pass
-        });
+    // A negative case has no native lines to reach.
+    if assertions::read_expected_lines(config)?.is_empty() {
+        return Ok(Outcome::Pass);
     }
-    if !connects {
-        return Ok(Outcome::Fail(
-            "no code flow connects a source to a sink".to_string(),
-        ));
-    }
-
-    let lines = reached_lines(human_sarif, machine_sarif, linemap)?;
-    let missing: Vec<i64> = expected
-        .iter()
-        .copied()
-        .filter(|line| !lines.reached.contains(line))
-        .collect();
-    if !missing.is_empty() {
-        return Ok(Outcome::Fail(format!(
-            "expected lines {missing:?} not reached (reached {:?}; all of {expected:?} required)",
-            lines.reached
-        )));
-    }
-
-    let unexpected = assertions::read_unexpected_lines(config)?;
-    if let Some(why) = assertions::check_unexpected_lines(&unexpected, &lines.traced) {
-        return Ok(Outcome::Fail(why));
-    }
-
     let expected_native = assertions::read_expected_native_lines(config)?;
     if let (Some(lib), false) = (lib, expected_native.is_empty()) {
-        let native = native_lines(human_sarif, machine_sarif, lib, work, addr2line)?;
+        let native = native_lines(sarif, lib, work, addr2line)?;
         let missing: Vec<i64> = expected_native
             .iter()
             .copied()
             .filter(|line| !native.contains(line))
             .collect();
         if !missing.is_empty() {
-            return Ok(Outcome::Fail(format!(
+            let why = format!(
                 "expected native lines {missing:?} not reached (reached {native:?}; \
                  all of {expected_native:?} required)"
-            )));
+            );
+            return Ok(Outcome::Fail(why));
         }
     }
     Ok(Outcome::Pass)
@@ -2608,22 +2485,12 @@ fn check_jni_case(
 
 /// The C source lines the flow reached inside the case's shared library.
 ///
-/// Reads the *addresses* out of both profiles' SARIF and maps them with `addr2line`, the same
+/// Reads the *addresses* out of the SARIF and maps them with `addr2line`, the same
 /// way [`check_pcode_case`] does for a single-import pcode case. Only a pcode import carries
 /// an `address`, and the formatter resolves each span only in the import that numbered it, so
 /// every address in a JNI case's output is native by construction.
-fn native_lines(
-    human_sarif: &Path,
-    machine_sarif: &Path,
-    lib: &Path,
-    work: &Path,
-    addr2line: &str,
-) -> Result<BTreeSet<i64>> {
-    let mut offsets: BTreeSet<i64> = BTreeSet::new();
-    for sarif in [human_sarif, machine_sarif] {
-        offsets.extend(tainted_offsets(sarif)?);
-    }
-    let offsets: Vec<i64> = offsets.into_iter().collect();
+fn native_lines(sarif: &Path, lib: &Path, work: &Path, addr2line: &str) -> Result<BTreeSet<i64>> {
+    let offsets: Vec<i64> = tainted_offsets(sarif)?.into_iter().collect();
     addr2line_lines(&offsets, lib, work, addr2line)
 }
 
@@ -2681,7 +2548,7 @@ fn run_c(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outco
     // `check_flow_case`): a code flow must connect a source to a sink. A negative
     // case inverts it -- no such flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
-    if let Some(why) = assertions::check_step_properties(&sarif)? {
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {

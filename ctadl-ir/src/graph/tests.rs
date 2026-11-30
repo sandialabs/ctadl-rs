@@ -358,8 +358,9 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
     );
 
     let targets = [3usize, 4, 5];
-    let search =
-        find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| targets.contains(n));
+    let search = find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| {
+        Visit::target_if(targets.contains(n))
+    });
 
     // 3 and 4 are found; 5 is pruned (return while a call is pending).
     let found: Vec<usize> = search
@@ -389,9 +390,55 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
     assert_eq!(search.states.len(), 6);
 
     // A start that is itself a target is reported as a trivial path.
-    let search = find_annotated_paths_from_set(&g, [3usize], |n, _a: &Pending| *n == 3);
+    let search =
+        find_annotated_paths_from_set(&g, [3usize], |n, _a: &Pending| Visit::target_if(*n == 3));
     assert_eq!(search.targets.len(), 1);
     assert_eq!(search.path_to(search.targets[0]).len(), 1);
+
+    let nodes_of = |search: &AnnotatedSetSearch<usize, Edge, Pending>| -> Vec<usize> {
+        search
+            .targets
+            .iter()
+            .map(|&t| search.states[t as usize].node)
+            .collect()
+    };
+
+    // Stopping at the first target returns it alone, before the whole
+    // reachable space is explored.
+    let search = find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| {
+        let target = targets.contains(n);
+        Visit {
+            target,
+            stop: target,
+        }
+    });
+    assert_eq!(nodes_of(&search), vec![3]);
+    assert!(search.states.len() < 6);
+    let path = search.path_to(search.targets[0]);
+    assert_eq!(search.states[*path.last().unwrap() as usize].node, 3);
+
+    // Stopping once both reachable targets are seen returns both.
+    let mut seen = Vec::new();
+    let search = find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| {
+        let target = targets.contains(n);
+        if target {
+            seen.push(*n);
+        }
+        Visit {
+            target,
+            stop: seen.contains(&3) && seen.contains(&4),
+        }
+    });
+    assert_eq!(nodes_of(&search), vec![3, 4]);
+    assert_eq!(seen, vec![3, 4]);
+
+    // A start that is a target can stop the search before anything is expanded.
+    let search = find_annotated_paths_from_set(&g, [3usize, 0], |n, _a: &Pending| Visit {
+        target: *n == 3,
+        stop: *n == 3,
+    });
+    assert_eq!(nodes_of(&search), vec![3]);
+    assert_eq!(search.states.len(), 1);
 }
 
 #[test]
@@ -408,7 +455,8 @@ fn find_annotated_paths_from_set_revisits_node_under_new_annotation() {
         ],
     );
 
-    let search = find_annotated_paths_from_set(&g, [0usize, 3], |n, _a: &Pending| *n == 2);
+    let search =
+        find_annotated_paths_from_set(&g, [0usize, 3], |n, _a: &Pending| Visit::target_if(*n == 2));
     assert_eq!(search.targets.len(), 1);
     let path = search.path_to(search.targets[0]);
     let nodes: Vec<usize> = path

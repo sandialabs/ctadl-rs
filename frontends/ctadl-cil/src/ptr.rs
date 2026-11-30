@@ -68,7 +68,7 @@ use ctadl_ir::*;
 use hashbrown::{HashMap, HashSet};
 
 use crate::method::{Emitter, Lower};
-use crate::names::ELEMENT;
+use ctadl_ir::cir::ELEMENT_FIELD;
 
 /// `D`: the dereference field shared with C, pcode, the index and the query.
 pub fn deref() -> PathSegment {
@@ -461,7 +461,7 @@ impl Lower<'_, '_, '_, '_, '_> {
         };
         fields.extend(steps.map(|s| match s {
             Step::Field(t) => self.field_ref(*t),
-            Step::Element => PathSegment::field(ELEMENT),
+            Step::Element => PathSegment::field(ELEMENT_FIELD),
             Step::Deref => deref(),
         }));
         PlacePath { root, fields }

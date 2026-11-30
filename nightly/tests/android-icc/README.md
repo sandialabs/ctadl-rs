@@ -22,7 +22,8 @@ Spec format:
 
 - `apk` is a file name inside `$CTADL_ANDROID_ICC_APKS`; add new APKs to `droidbenchIccApks`.
 - `model` is a Portcullis model file (`.ctadl`, see `docs/portcullis.md`) passed to
-  `ctadl query -m`, relative to the spec file.
+  `ctadl query -m`, relative to the spec file. It states the case's query,
+  `query(each source -> each sink);`.
 - `expect_flow: true` requires a SARIF code flow connecting a source to a sink.
 - `expect_flow: false` is a negative case.
 - `expected_intent_pairs` is optional and checks persisted `intent_pair.parquet` rows.

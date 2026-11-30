@@ -956,8 +956,7 @@ pub struct QueryStatus {
 /// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
-/// not persisted. The `profile` selects what the SARIF reports: path profiles enumerate
-/// source -> sink paths, closure profiles list every tainted instruction (see
+/// not persisted. The SARIF reports the source -> sink paths and the matched endpoints (see
 /// [`query_engine::formatter`]).
 ///
 /// # Without an index
@@ -968,26 +967,10 @@ pub struct QueryStatus {
 /// files match in the imported programs rather than failing outright. The SARIF is the ordinary
 /// one, carrying the same notifications and saying in `CTADL0008` what it could not determine;
 /// the run is still a failure, because the query asked for could not be answered.
-/// What the query result must list for `profile`: a profile that reports every tainted
-/// instruction (`C0002`), or a taint-graph dump, needs the closure; the others read paths.
-fn taint_emit(
-    profile: query_engine::formatter::SarifProfile,
-    dump_taint_graph: Option<&Path>,
-) -> query_engine::TaintEmit {
-    use query_engine::formatter::SarifProfile;
-    match profile {
-        SarifProfile::Human | SarifProfile::Agent if dump_taint_graph.is_none() => {
-            query_engine::TaintEmit::Paths
-        }
-        _ => query_engine::TaintEmit::Closure,
-    }
-}
-
 pub fn query(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
     output: &Path,
-    profile: query_engine::formatter::SarifProfile,
     dump_taint_graph: Option<&Path>,
 ) -> Result<QueryStatus, Error> {
     let start_time_utc = query_engine::formatter::utc_timestamp();
@@ -998,7 +981,7 @@ pub fn query(
                 project: project.name.clone(),
             }));
         }
-        return query_model_check(project, models, output, profile, start_time_utc);
+        return query_model_check(project, models, output, start_time_utc);
     }
     // Before touching a table: the parquet decoders panic on an encoding they cannot read, and
     // this is what turns that into an actionable "re-run `ctadl index`".
@@ -1030,6 +1013,7 @@ pub fn query(
         // `facts::Path`, so accumulation is an append and there is nothing to renumber.
         let mut model_matches = crate::models::ProgramModelMatches::default();
         let portcullis_models = crate::models::PortcullisModelSet::scan(models)?;
+        let query = portcullis_models.query_spec()?;
         let mut portcullis_matcher = crate::models::PortcullisMatcher::new(
             &portcullis_models,
             crate::models::PortcullisPhase::Query,
@@ -1108,9 +1092,10 @@ pub fn query(
             endpoints.extend(built.endpoints);
             formal_params.extend(built.formals);
         }
+        query_engine::merge_endpoints(&mut endpoints);
 
         // Declared: model *ports* of that direction, plus flowy's already-resolved
-        // endpoints (one port each). Matched: post-fan-out `QueryEndpoint`s. Counting
+        // endpoints (one port each). Matched: post-fan-out, merged `QueryEndpoint`s. Counting
         // (generator, direction) keys here instead would make `CTADL0100` compare a count of
         // generators against a count of endpoints.
         let count_declared = |direction| {
@@ -1143,55 +1128,45 @@ pub fn query(
             log::warn!("{reason}; see the SARIF invocation for details");
         }
 
+        let side_selects = |direction, side: &crate::models::portcullis::ast::Side| {
+            endpoints
+                .iter()
+                .any(|(ep,)| ep.direction == direction && side.selects(&ep.labels))
+        };
+        diagnostics.query = Some(query_engine::formatter::RunQuery {
+            source_selects: side_selects(crate::facts::TaintDirection::Forward, &query.source),
+            sink_selects: side_selects(crate::facts::TaintDirection::Backward, &query.sink),
+            spec: query.clone(),
+        });
+
         // `actual_param` and `call` are also needed by `FormatFacts` below, so the
-        // query facts take clones and the originals feed the formatter. `assign`,
-        // `paths`, and `external_function` are consumed only by the query engine, so
-        // they are moved.
+        // query facts take clones and the originals feed the formatter. `assign` and
+        // `paths` are consumed only by the query engine, so they are moved.
         builder
+            .query(query)
             .endpoints(endpoints)
             .formal_param(formal_params)
             .actual_param(index_facts.actual_param.clone())
             .call(final_call.clone())
             .assign(index_result.assign_like)
-            .paths(index_result.paths)
-            .external_function(index_result.external_function)
-            .emit(taint_emit(profile, dump_taint_graph));
+            .paths(index_result.paths);
         builder.build().unwrap()
     };
 
-    // A single taint pass computes the closure, the taint graph, and the
-    // instruction-level facts the formatter needs.
-    let mut result = taint_analysis(facts, Some(&ids));
-    if !result.reached.is_empty() {
-        let sites = query_engine::formatter::sites_sharing_spans(&index_path, &result.sink_sites())
-            .err_context(|| "finding the instructions paths are reported at")?;
-        result.admit_reached(&sites);
-    }
-    for import in project.iter_imports() {
-        let import = import?;
-        if import.language == ArtifactLanguage::Flowy {
-            crate::codegen::flowy::query_check(&import, &result, &ids, &final_call)?;
-        }
-    }
+    let result = taint_analysis(facts, Some(&ids));
 
-    let taint_results = query_engine::formatter::TaintAnalysisResults::from_query_result(&result);
     let mut b = query_engine::formatter::FormatFactsBuilder::default();
     b.taint(result.taint)
         .taint_edge(result.taint_edge)
+        .paths(result.paths)
         .index_actual_param(index_facts.actual_param)
         .call(final_call)
         .id_to_name(ids.get_id_to_name_map());
     let facts = b.build().unwrap();
 
-    let execution_successful = query_engine::formatter::format_sarif(
-        project,
-        &facts,
-        &taint_results,
-        output,
-        profile,
-        &diagnostics,
-    )
-    .err_context(|| "formatting sarif")?;
+    let execution_successful =
+        query_engine::formatter::format_sarif(project, &facts, output, &diagnostics)
+            .err_context(|| "formatting sarif")?;
 
     if let Some(dot_path) = dump_taint_graph {
         dump_taint_graph_dot(&facts, &index_path, dot_path)?;
@@ -1217,7 +1192,6 @@ fn query_model_check(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
     output: &Path,
-    profile: query_engine::formatter::SarifProfile,
     start_time_utc: String,
 ) -> Result<QueryStatus, Error> {
     log::warn!(
@@ -1246,7 +1220,7 @@ fn query_model_check(
     diagnostics.start_time_utc = start_time_utc;
 
     let execution_successful =
-        query_engine::formatter::format_model_check_sarif(project, output, profile, &diagnostics)
+        query_engine::formatter::format_model_check_sarif(project, output, &diagnostics)
             .err_context(|| "formatting sarif")?;
     if output.to_str() != Some("-") {
         log::info!("wrote {}", output.display());
@@ -1345,7 +1319,7 @@ fn dump_taint_graph_dot(
             .or_insert(cone);
     }
 
-    // The persisted taint edges are already in data-flow (execution) order
+    // The taint edges are already in data-flow (execution) order
     // (source → derived, matching `find_path`) and do not carry the
     // exploration direction, so draw each edge as-is and dedup. Approximate an
     // edge's cone from the cones its endpoints already carry (from the

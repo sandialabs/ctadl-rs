@@ -3,28 +3,23 @@
 Taint analysis is a matter of following direct intraprocedural flow and stitching edges
 between calls and returns.
 
-We want to enable some queries:
-
-- Path queries. Finds a path from each source to each sink.
-- Closure queries. Finds all the vertices/instructions tainted by each source or sink.
-
-The query ([`search`]) is a demand-driven graph search: sources are partitioned by label,
-and each label set runs one multi-start realizable-path search directly over the program
-tables, with sinks as targets. Only the states a search reaches exist at all, and only what
-the reporting consumes is materialized. It is the one query engine, measured against the
-reference implementation of the IR's semantics (`ctadl_ir::semantics`) by
+The query ([`search`]) is a demand-driven graph search directly over the program tables. The
+run's query ([`QueryFacts::query`]) says which sources and sinks it is about and how many paths
+it asks for, and [`taint_analysis`] answers it with explicit paths ([`QueryPath`]): one in all,
+or one per source, per sink, or per connected pair. Only the states a search reaches exist at
+all. [`reach_projection`] computes instead everything each source reaches; it is measured
+against the reference implementation of the IR's semantics (`ctadl_ir::semantics`) by
 `tests/integration/reference_parity.rs`.
 */
-
-use std::collections::BTreeSet;
 
 use derive_builder::Builder;
 
 use crate::facts::{
-    CallArgId, FlowEdge, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, IdMap,
-    Label, PackedInsnSiteId, Path, TaintDirection, TaintState,
+    FlowEdge, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, IdMap,
+    PackedInsnSiteId, Path, TaintState,
 };
 use crate::index_engine::{func_name, vertex_str};
+use crate::models::portcullis::QuerySpec;
 
 pub use crate::facts::{QueryEndpoint, QueryEndpointDisplay};
 
@@ -40,43 +35,27 @@ pub struct QueryFacts {
     pub assign: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
     #[builder(default)]
     pub paths: Vec<(Path,)>,
-    /// External (unmodeled) functions. Used to derive `absorbing_functions`: an
-    /// external function that receives tainted data as an argument absorbs it.
-    #[builder(default)]
-    pub external_function: Vec<(FunctionId,)>,
     /// Sources and sinks for query. Data flow is followed forward from sources and backward from
     /// sinks
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
-    /// Which reached states become `taint` rows. See [`TaintEmit`].
+    /// The query the run answers: which of `endpoints` are its sources and sinks.
     #[builder(default)]
-    pub emit: TaintEmit,
-}
-
-/// Which of the states a search reaches the query result lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TaintEmit {
-    /// Every reached call-argument and sink state is a `taint` row: the closure, which a
-    /// report of every tainted instruction (`C0002`) reads.
-    #[default]
-    Closure,
-    /// What a path report reads. Sink states and the rows on found paths are `taint` rows as in
-    /// `Closure`; every other reached call-argument state is held in [`QueryResult::reached`],
-    /// and only those at the instructions a path is reported at become rows, through
-    /// [`QueryResult::admit_reached`]. A query with a sink on a global keeps the closure, since
-    /// such a path is reported at any instruction its source taints.
-    Paths,
+    pub query: QuerySpec,
 }
 
 /// Every relation is in content order, never handle order: the formatter numbers graph nodes
 /// and orders results by row order.
 #[derive(Default, Debug, Clone)]
 pub struct QueryResult {
+    /// A seed row per endpoint, and for every state on a reported path one row tagged with a
+    /// source of the path and one tagged with a sink of it. It is bounded by the graph, not by
+    /// the number of paths.
     pub taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)>,
     /// Edges of the taint graph, in execution / data-flow order (source-then-destination):
     /// `(edge, src_func, src_var, src_path, dst_func, dst_var, dst_path)`. `edge` is the
     /// [`FlowEdge`] classifying the step as `Intra`, `Call`, or `Return`; call/return edges
-    /// carry the call instruction that anchors them.
+    /// carry the call instruction that anchors them. The union of the edges of `paths`.
     pub taint_edge: Vec<(
         FlowEdge,
         FunctionId,
@@ -86,61 +65,12 @@ pub struct QueryResult {
         FlowVariable,
         Path,
     )>,
-    /// Tainted call-argument vertices keyed by call instruction, for
-    /// instruction-level reporting: `(site, label, variable, path)`.
-    /// Derived from the taint closure in the same pass.
-    pub tainted_insn: Vec<(PackedInsnSiteId, Label, FlowVariable, Path)>,
-    /// External functions that receive tainted data as an argument (they "absorb"
-    /// the taint): `(function, tainting endpoint, formal index)`. Derived from the
-    /// taint closure in the same pass.
-    pub absorbing_functions: Vec<(FunctionId, QueryEndpoint, FormalIndex)>,
-    /// Under [`TaintEmit::Paths`], the reached call-argument states that are not yet `taint`
-    /// rows: `(function, state, variable, path, origin)`, `origin` indexing
-    /// [`QueryResult::reached_origins`]. Empty under `Closure`.
-    pub reached: Vec<(FunctionId, TaintState, FlowVariable, Path, u32)>,
-    /// The source endpoint each `reached` state descends from.
-    pub reached_origins: Vec<QueryEndpoint>,
+    /// The answer to the run's query, sorted by content: each path from a source to a sink the
+    /// query selects.
+    pub paths: Vec<QueryPath>,
 }
 
 impl QueryResult {
-    pub fn new() -> Self {
-        Self {
-            taint: Default::default(),
-            taint_edge: Default::default(),
-            tainted_insn: Default::default(),
-            absorbing_functions: Default::default(),
-            reached: Default::default(),
-            reached_origins: Default::default(),
-        }
-    }
-
-    /// The call sites of the call-argument vertices that carry a sink endpoint: the vertices a
-    /// path is found at (see `format_source_info_results`).
-    pub fn sink_sites(&self) -> BTreeSet<PackedInsnSiteId> {
-        self.taint
-            .iter()
-            .filter(|(.., ep)| ep.direction == TaintDirection::Backward)
-            .filter_map(|(f, _, v, _, _)| call_site(*f, v))
-            .collect()
-    }
-
-    /// Makes `taint` and `tainted_insn` rows of the held [`QueryResult::reached`] states at
-    /// `sites`, and drops the rest.
-    pub fn admit_reached(&mut self, sites: &BTreeSet<PackedInsnSiteId>) {
-        let origins = std::mem::take(&mut self.reached_origins);
-        for (f, ts, v, p, o) in std::mem::take(&mut self.reached) {
-            let Some(site) = call_site(f, &v).filter(|s| sites.contains(s)) else {
-                continue;
-            };
-            let ep = &origins[o as usize];
-            if *call_arg_formal(&v) >= 0 {
-                self.tainted_insn.push((site, ep.label.clone(), v, p));
-            }
-            self.taint.push((f, ts, v, p, ep.clone()));
-        }
-        sort_tainted_insn(&mut self.tainted_insn);
-    }
-
     pub fn display<'a>(&'a self, id_map: Option<&'a IdMap>) -> QueryResultDisplay<'a> {
         QueryResultDisplay {
             result: self,
@@ -256,43 +186,21 @@ pub(crate) fn compute_copy_alias(
     out
 }
 
-/// Runs the query-phase taint analysis: the demand-driven graph search
-/// ([`search::taint_search`]). Sources are partitioned by label, and each label set runs one
-/// multi-start realizable-path search directly over the program tables, with aliasing followed
-/// directionally along the copy graph (see [`search::ObjectScope`]).
+/// Runs the query-phase taint analysis: answers the run's query with the demand-driven graph
+/// search ([`search::answer_query`]), with aliasing followed directionally along the copy graph
+/// (see [`search::ObjectScope`]).
 pub fn taint_analysis(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
-    search::taint_search(facts, id_map)
+    search::answer_query(facts, id_map)
 }
 
-/// The call instruction of a call-argument vertex `v` of `f`.
-fn call_site(f: FunctionId, v: &FlowVariable) -> Option<PackedInsnSiteId> {
-    let id = CallArgId::try_from(v.as_call_arg()?).ok()?;
-    PackedInsnSiteId::try_from_parts(f, id.insn_id).ok()
-}
-
-/// The formal a call-argument vertex passes.
-fn call_arg_formal(v: &FlowVariable) -> FormalIndex {
-    CallArgId::try_from(v.as_call_arg().unwrap())
-        .unwrap()
-        .formal()
-}
-
-/// Orders `tainted_insn` by content and removes duplicates.
-fn sort_tainted_insn(rows: &mut Vec<(PackedInsnSiteId, Label, FlowVariable, Path)>) {
-    rows.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.content_cmp(&b.1))
-            .then_with(|| a.2.content_cmp(&b.2))
-            .then_with(|| a.3.content_cmp(&b.3))
-    });
-    rows.dedup();
-}
-
+mod answer;
 mod endpoints;
 pub mod formatter;
 pub mod search;
 
-pub use endpoints::{BuiltEndpoints, build_query_endpoints};
+pub use answer::QueryPath;
+pub use endpoints::{BuiltEndpoints, build_query_endpoints, merge_endpoints};
+pub use search::reach_projection;
 
 struct DisplayTaint<'a> {
     taint: &'a [(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)],

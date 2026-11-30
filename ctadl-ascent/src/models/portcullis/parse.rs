@@ -44,15 +44,12 @@ pub fn parse_program(text: &str) -> Result<Program, PortcullisErrors> {
         errors: PortcullisErrors::default(),
         overflows,
     };
-    let mut rules = Vec::new();
+    let mut program = Program::default();
     for raw in raw_rules {
-        let index = rules.len();
-        if let Some(rule) = builder.rule_stmt(index, raw) {
-            rules.push(rule);
-        }
+        builder.statement(raw, &mut program);
     }
     if builder.errors.is_empty() {
-        Ok(Program { rules })
+        Ok(program)
     } else {
         Err(builder.errors)
     }
@@ -62,10 +59,37 @@ pub fn parse_program(text: &str) -> Result<Program, PortcullisErrors> {
 // Syntax tree
 // ---------------------------------------------------------------------------
 
-/// A rule as written. A head with no body is a fact: `access_paths(".next.next");`
+/// A statement as written. A head with no body is a fact: `access_paths(".next.next");`
 struct RawRule<'s> {
-    heads: Vec<RawHead<'s>>,
+    heads: Vec<RawHeadItem<'s>>,
     body: Vec<RawOr<'s>>,
+    span: Span,
+}
+
+/// One head of a statement. A query is accepted wherever a head is, so that the builder can say
+/// what is wrong with one that shares a statement or has a body.
+enum RawHeadItem<'s> {
+    Atom(RawHead<'s>),
+    Query(RawQuery<'s>),
+}
+
+struct RawQuery<'s> {
+    anchor: Option<Term>,
+    source: RawSide<'s>,
+    op: FlowOp,
+    op_span: Span,
+    sink: RawSide<'s>,
+    /// What follows the two sides: `name = "..."`, or anything else a body atom accepts, for
+    /// the builder to reject by name.
+    args: Vec<RawRelArg<'s>>,
+    span: Span,
+}
+
+/// One side of a query: `each source(kind = "UserInput")`.
+struct RawSide<'s> {
+    quantifier: Option<&'s str>,
+    relation: &'s str,
+    args: Vec<RawRelArg<'s>>,
     span: Span,
 }
 
@@ -167,13 +191,40 @@ peg::parser! {
         pub rule program() -> Vec<RawRule<'input>> = _ rules:(rule_stmt() ** _) _ { rules }
 
         rule rule_stmt() -> RawRule<'input>
-            = s:position!() heads:(head_atom() ++ (_ "," _)) _
+            = s:position!() heads:(head_item() ++ (_ "," _)) _
               body:(":-" _ b:(or_expr() ++ (_ "," _)) _ { b })? ";" e:position!()
             { RawRule { heads, body: body.unwrap_or_default(), span: span(s, e) } }
 
         // -------------------------------------------------------------------
         // Heads
         // -------------------------------------------------------------------
+
+        rule head_item() -> RawHeadItem<'input>
+            = q:query_head() { RawHeadItem::Query(q) }
+            / h:head_atom() { RawHeadItem::Atom(h) }
+
+        // `query` is the word followed by `(`, so a name that starts with it is not a query.
+        // Quiet, so a mistyped head is reported as wanting an output relation.
+        rule query_head() -> RawQuery<'input>
+            = s:position!() anchor:(a:anchor() _ { a })? quiet!{"query" _ "("} _
+              source:side() _ os:position!() op:flow_op() oe:position!() _ sink:side()
+              args:(_ "," _ a:rel_arg() { a })* _ ")" e:position!()
+            {
+                RawQuery {
+                    anchor, source, op, op_span: span(os, oe), sink, args, span: span(s, e),
+                }
+            }
+
+        // The quantifier needs the lookahead: without it `each -> sink` would read `each` as a
+        // quantifier with no relation and fail at the arrow, rather than reach the builder as a
+        // side that names the wrong relation. The relation is any name, checked by the builder.
+        rule side() -> RawSide<'input>
+            = s:position!() quantifier:(q:$("each" / "any") !name_char() _ &lname() { q })?
+              relation:lname() args:(_ "(" _ a:(rel_arg() ** (_ "," _)) _ ")" { a })?
+              e:position!()
+            {
+                RawSide { quantifier, relation, args: args.unwrap_or_default(), span: span(s, e) }
+            }
 
         rule head_atom() -> RawHead<'input>
             = s:position!() anchor:(a:anchor() _ { a })? relation:out_rel() _
@@ -360,20 +411,34 @@ impl Builder {
         });
     }
 
-    fn rule_stmt(&mut self, index: usize, raw: RawRule<'_>) -> Option<Rule> {
-        let before = self.errors.len();
-        let in_rule = self
+    /// Builds one statement into `program`: a rule, or a query if any of its heads is one.
+    fn statement(&mut self, raw: RawRule<'_>, program: &mut Program) {
+        let in_stmt = self
             .overflows
             .iter()
             .take_while(|(span, _)| span.start < raw.span.end)
             .count();
-        for (span, err) in self.overflows.drain(..in_rule).collect::<Vec<_>>() {
+        for (span, err) in self.overflows.drain(..in_stmt).collect::<Vec<_>>() {
             self.error(span, format!("integer out of range: {err}"));
         }
+        if raw.heads.iter().any(|h| matches!(h, RawHeadItem::Query(_))) {
+            if let Some(query) = self.query_stmt(raw) {
+                program.queries.push(query);
+            }
+        } else if let Some(rule) = self.rule_stmt(program.rules.len(), raw) {
+            program.rules.push(rule);
+        }
+    }
+
+    fn rule_stmt(&mut self, index: usize, raw: RawRule<'_>) -> Option<Rule> {
+        let before = self.errors.len();
         let heads: Vec<Head> = raw
             .heads
             .into_iter()
-            .filter_map(|h| self.head_atom(h))
+            .filter_map(|h| match h {
+                RawHeadItem::Atom(h) => self.head_atom(h),
+                RawHeadItem::Query(_) => unreachable!("a statement with a query is a query"),
+            })
             .collect();
         let body: Vec<BodyItem> = raw
             .body
@@ -387,6 +452,199 @@ impl Builder {
             index,
             heads,
             body,
+            span: raw.span,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Queries
+    // -----------------------------------------------------------------------
+
+    /// A statement with a `query` head, which must be that head alone, unanchored, with no body.
+    fn query_stmt(&mut self, raw: RawRule<'_>) -> Option<Query> {
+        let before = self.errors.len();
+        let alone = raw.heads.len() == 1;
+        let mut query = None;
+        for item in raw.heads {
+            match item {
+                // Built only for its own errors: the statement is not a rule.
+                RawHeadItem::Atom(head) => {
+                    self.head_atom(head);
+                }
+                RawHeadItem::Query(q) => {
+                    if !alone {
+                        self.error(
+                            q.span,
+                            "a 'query' is a statement of its own; end the other heads with ';' \
+                             and write the query apart",
+                        );
+                    }
+                    if q.anchor.is_some() {
+                        self.error(
+                            q.span,
+                            "a 'query' takes no anchor; it is about the whole run, not a function",
+                        );
+                    }
+                    query = self.query(q);
+                }
+            }
+        }
+        if !raw.body.is_empty() {
+            self.error(
+                raw.span,
+                "a 'query' has no body; write it as 'query(source -> sink);' with no ':-'",
+            );
+        }
+        if self.errors.len() != before {
+            return None;
+        }
+        query
+    }
+
+    fn query(&mut self, raw: RawQuery<'_>) -> Option<Query> {
+        let before = self.errors.len();
+        if raw.op != FlowOp::ToRight {
+            self.error(
+                raw.op_span,
+                "a query joins its sides with '->', the source side on the left",
+            );
+        }
+        let source = self.side(raw.source, "source");
+        let sink = self.side(raw.sink, "sink");
+        let mut name = None;
+        for arg in raw.args {
+            match arg {
+                RawRelArg::Attr {
+                    name: "name",
+                    op,
+                    rhs,
+                    span,
+                } => {
+                    let Some(op) = self.cmp_op(&op) else { continue };
+                    match (op, rhs) {
+                        (CmpOp::Eq, Rhs::Term(Term::Lit(Literal::Str(s)))) => {
+                            if name.replace(s).is_some() {
+                                self.error(span, "a query takes one 'name'");
+                            }
+                        }
+                        (CmpOp::Eq, rhs) => self.error(
+                            span,
+                            format!("'name' must be a string; found {}", describe_rhs(&rhs)),
+                        ),
+                        (op, _) => {
+                            self.error(span, format!("'name' is given with '=', not '{op}'"))
+                        }
+                    }
+                }
+                RawRelArg::Attr { name, span, .. } => self.error(
+                    span,
+                    format!("'{name}' is not an attribute of 'query'; the one attribute is 'name'"),
+                ),
+                RawRelArg::Term(_, span) => self.error(
+                    span,
+                    "a query takes two sides joined by '->' and an optional 'name = \"...\"', \
+                     nothing else",
+                ),
+            }
+        }
+        if self.errors.len() != before {
+            return None;
+        }
+        Some(Query {
+            name,
+            source: source?,
+            sink: sink?,
+            span: raw.span,
+        })
+    }
+
+    /// One side of a query. `relation` is the one it must name: `source` on the left, `sink`
+    /// on the right.
+    fn side(&mut self, raw: RawSide<'_>, relation: &str) -> Option<Side> {
+        let before = self.errors.len();
+        if raw.relation != relation {
+            let hint = if matches!(raw.relation, "each" | "any") {
+                format!("; '{}' is a quantifier, written before it", raw.relation)
+            } else {
+                String::new()
+            };
+            self.error(
+                raw.span,
+                format!(
+                    "the {relation} side of a query names '{relation}', not '{}'{hint}",
+                    raw.relation
+                ),
+            );
+        }
+        let mut kinds = Vec::new();
+        for arg in raw.args {
+            match arg {
+                RawRelArg::Attr {
+                    name: "kind",
+                    op,
+                    rhs,
+                    span,
+                } => {
+                    let Some(op) = self.cmp_op(&op) else { continue };
+                    match (op, rhs) {
+                        (CmpOp::Eq, Rhs::Term(Term::Lit(Literal::Str(s)))) => {
+                            kinds.push(KindConstraint::Eq(s))
+                        }
+                        (CmpOp::Ne, Rhs::Term(Term::Lit(Literal::Str(s)))) => {
+                            kinds.push(KindConstraint::Ne(s))
+                        }
+                        (CmpOp::In, Rhs::Set(lits)) => {
+                            let mut set = Vec::with_capacity(lits.len());
+                            for lit in lits {
+                                match lit {
+                                    Literal::Str(s) => set.push(s),
+                                    other => self.error(
+                                        span,
+                                        format!("a kind is a string; found {other} in the set"),
+                                    ),
+                                }
+                            }
+                            kinds.push(KindConstraint::In(set));
+                        }
+                        (CmpOp::Eq | CmpOp::Ne, rhs) => self.error(
+                            span,
+                            format!(
+                                "'kind' is compared with a string; found {}",
+                                describe_rhs(&rhs)
+                            ),
+                        ),
+                        (CmpOp::In, rhs) => self.error(
+                            span,
+                            format!(
+                                "'in' takes a set of strings such as {{\"A\", \"B\"}}; found {}",
+                                describe_rhs(&rhs)
+                            ),
+                        ),
+                        (op, _) => self.error(
+                            span,
+                            format!(
+                                "a query side compares 'kind' with '=', '!=' or 'in', not '{op}'"
+                            ),
+                        ),
+                    }
+                }
+                RawRelArg::Attr { name, span, .. } => self.error(
+                    span,
+                    format!("a query side selects by 'kind' only, not by '{name}'"),
+                ),
+                RawRelArg::Term(_, span) => self.error(
+                    span,
+                    "a query side takes 'kind' constraints such as 'kind = \"UserInput\"', not a \
+                     positional term",
+                ),
+            }
+        }
+        if self.errors.len() != before {
+            return None;
+        }
+        Some(Side {
+            each: raw.quantifier == Some("each"),
+            kinds,
             span: raw.span,
         })
     }
@@ -554,11 +812,11 @@ impl Builder {
                 };
                 let mut saturating = false;
                 let mut wildcard = true;
-                let mut label = default_label().to_string();
+                let mut label = None;
                 for (name, lit, aspan) in attrs {
                     match (relation, name.as_str()) {
                         (_, "kind") => match lit {
-                            Literal::Str(s) => label = s,
+                            Literal::Str(s) => label = Some(s),
                             other => {
                                 self.error(aspan, format!("'kind' must be a string; found {other}"))
                             }
@@ -1018,6 +1276,16 @@ impl Builder {
     }
 }
 
+/// What an attribute was compared with, for a message that says why it is not a string.
+fn describe_rhs(rhs: &Rhs) -> String {
+    match rhs {
+        Rhs::Term(Term::Lit(lit)) => lit.to_string(),
+        Rhs::Term(Term::Var(v)) => format!("the variable '{v}'"),
+        Rhs::Term(Term::Wildcard) => "'_'".to_string(),
+        Rhs::Set(_) => "a set".to_string(),
+    }
+}
+
 /// One argument of an output atom, before it is sorted into the relation's own shape.
 enum HeadArg {
     Attr(String, Literal, Span),
@@ -1025,15 +1293,6 @@ enum HeadArg {
     Port(PortExpr),
     Lit(Literal, Span),
     Var(String, Span),
-}
-
-/// The taint label a `source`/`sink` head takes when it does not say.
-///
-/// One label for both directions, so the smallest useful pair of rules —
-/// `source(F::return) :- …;` and `sink(G::arg(0)) :- …;` — reports a flow without the author
-/// having to invent a vocabulary first. Give `kind = "…"` as soon as there is more than one.
-pub const fn default_label() -> &'static str {
-    "taint"
 }
 
 /// String-literal escapes: `\"`, `\\`, `\n`, `\t`, `\r`, and `\<anything>` for the literal char.

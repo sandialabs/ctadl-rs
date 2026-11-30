@@ -13,7 +13,7 @@ use ctadl_index::facts::schema::{self, Table};
 use ctadl_index::facts::{
     CallArgId, CallDispatchKey, CallTargetObject, FlowEdge, FlowVariable, FlowVariableKind,
     FormalIndex, FunctionId, GlobalId, InsnId, IntentPairKind, PackedInsnSiteId, Path,
-    QueryEndpoint, Root, Str, TaintState,
+    QueryEndpoint, Root, Str, TaintState, labels_text,
 };
 use ctadl_index::index_engine::unpack_site;
 
@@ -112,7 +112,7 @@ impl LoadCx<'_> {
             infunc,
             var: self.var(infunc, e.vertex.0)?,
             path: e.vertex.1,
-            label: e.label.0,
+            labels: Str::from(labels_text(&e.labels).as_str()),
             direction: e.direction,
             call_site: e.call_site.map(|s| self.site(s)).transpose()?,
             saturating: e.saturating,

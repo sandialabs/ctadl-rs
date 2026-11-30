@@ -7,7 +7,6 @@
 use crate::common::store_dir;
 use ctadl_ascent::cli;
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ascent::query_engine::formatter::SarifProfile;
 
 /// `consume` reads `g_data`, which nothing writes and nothing calls `consume` with; `quiet`
 /// reads `other`, which `store` writes from `input`; nothing reads `unread`.
@@ -38,7 +37,7 @@ fn run(case: &str, query: &str) -> serde_json::Value {
         AnalysisProject::try_create(case, &[case.to_string()], SubImports::All).expect("project");
     cli::index(&project, &[], &[], true, cli::IndexOptions::default()).expect("indexing");
     let sarif = dir.join("out.sarif");
-    crate::common::query(&project, &[models], &sarif, SarifProfile::Human, None).expect("querying");
+    crate::common::query(&project, &[models], &sarif, None).expect("querying");
     serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap()
 }
 

@@ -10,11 +10,11 @@
  * cross-function global flow tests/c/globalflow.c already pins -- what is new
  * here is that the write and the read are reached from Java.
  *
- * `keep` is what gives the case a native line to assert on. CTADL reports a
- * tainted *instruction* at a call whose argument is tainted, so a native
- * statement is nameable in `expected_native_lines` only if it is a call: with
- * `g_slot = data;` written directly there is no native call site at all, and the
- * C half contributes no located result however plainly the taint runs through it.
+ * `keep` is what gives the case a native line to assert on. The case's model makes
+ * its argument a sink, so a path ends at that call's address in the library, and
+ * `expected_native_lines` names it. With `g_slot = data;` written directly there
+ * is no native call site at all, and the C half has no located place to end a
+ * path however plainly the taint runs through it.
  */
 
 typedef void *JNIEnv;

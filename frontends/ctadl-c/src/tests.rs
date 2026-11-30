@@ -3185,7 +3185,7 @@ fn variable_port_selects_lowest_ssa_version() {
         selector_ty: FormalIndexTypeTag::Local,
         index: None,
         path: ctadl_ascent::facts::Path::empty(),
-        label: "K".into(),
+        label: Some("K".into()),
         direction: TaintDirection::Forward,
         wildcard: false,
         saturating: false,

@@ -166,7 +166,6 @@ fn provenance_says_when_it_cannot_check_staleness() {
 /// again without the summary project drops the summary project's.
 #[test]
 fn summary_project_notifications_reach_the_app_and_its_sarif() {
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
     use ctadl_import::notifications::{self, Level, Notifications};
 
     import_lua(
@@ -250,7 +249,7 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
     );
 
     let sarif = store_dir().join("notes_app.sarif");
-    crate::common::query(&app, &[], &sarif, SarifProfile::default(), None).expect("querying");
+    crate::common::query(&app, &[], &sarif, None).expect("querying");
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&sarif).expect("reading sarif"))
             .expect("parsing sarif");
@@ -295,7 +294,6 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
 /// index's `notifications.sarif`, and the query carries both into its SARIF.
 #[test]
 fn zero_assignment_calls_are_reported() {
-    use ctadl_ascent::query_engine::formatter::SarifProfile;
     use ctadl_import::notifications::{self, Notifications};
 
     import_lua(
@@ -319,7 +317,7 @@ fn zero_assignment_calls_are_reported() {
     }
 
     let sarif = store_dir().join("zero_calls.sarif");
-    crate::common::query(&project, &[], &sarif, SarifProfile::default(), None).expect("querying");
+    crate::common::query(&project, &[], &sarif, None).expect("querying");
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&sarif).expect("reading sarif"))
             .expect("parsing sarif");

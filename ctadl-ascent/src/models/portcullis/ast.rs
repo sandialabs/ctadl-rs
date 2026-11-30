@@ -9,6 +9,7 @@ use std::fmt;
 
 use ctadl_ir::cir::PathSegment;
 
+use crate::facts::Label;
 use crate::models::FormalIndexTypeTag;
 
 /// A byte range in the source file, for error reporting.
@@ -38,17 +39,19 @@ impl Span {
     }
 }
 
-/// A whole model file: the rules, in file order.
+/// A whole model file: the rules and the `query` statements, each in file order.
 #[derive(Clone, Debug, Default)]
 pub struct Program {
     pub rules: Vec<Rule>,
+    pub queries: Vec<Query>,
 }
 
 /// One `heads :- body;` statement. An empty `body` is a fact.
 #[derive(Clone, Debug)]
 pub struct Rule {
-    /// Position in the file, 0-based. This is what diagnostics name a rule by, and it is the
-    /// DSL's counterpart of a JSON generator index.
+    /// Position among the file's rules, 0-based; a `query` statement is not a rule and takes
+    /// no position. This is what diagnostics name a rule by, and it is the DSL's counterpart of
+    /// a JSON generator index.
     pub index: usize,
     pub heads: Vec<Head>,
     pub body: Vec<BodyItem>,
@@ -76,6 +79,105 @@ impl Rule {
     }
 }
 
+/// A `query(<side> -> <side>, name = "...");` statement: which paths a run reports, from the
+/// sources the left side selects to the sinks the right side selects.
+///
+/// It is a statement of its own, not a head: it derives nothing and no phase matches it.
+#[derive(Clone, Debug)]
+pub struct Query {
+    pub name: Option<String>,
+    pub source: Side,
+    pub sink: Side,
+    pub span: Span,
+}
+
+impl Query {
+    /// The query in one fixed spelling: `any` left out, constraints in written order, set
+    /// members sorted, and no `name`. Two queries with the same text select the same sources
+    /// and sinks under the same quantifiers.
+    pub fn canonical_text(&self) -> String {
+        format!(
+            "query({} -> {});",
+            self.source.canonical_text("source"),
+            self.sink.canonical_text("sink")
+        )
+    }
+}
+
+/// One end of a [`Query`]: a quantifier and a selection by `kind`. Which relation it names is
+/// fixed by the end: `source` on the left, `sink` on the right.
+#[derive(Clone, Debug)]
+pub struct Side {
+    /// `each`: one path per selected source (or sink). Otherwise `any`: one path in all.
+    pub each: bool,
+    /// Every constraint must hold of a kind for the side to select it. None selects every
+    /// endpoint, with kinds or without.
+    pub kinds: Vec<KindConstraint>,
+    pub span: Span,
+}
+
+impl Side {
+    /// Whether an endpoint with kinds `kinds` is selected by this side: always when the side
+    /// has no constraint, and otherwise when one of the kinds satisfies every constraint, so
+    /// never when `kinds` is empty.
+    pub fn selects(&self, kinds: &[Label]) -> bool {
+        self.kinds.is_empty()
+            || kinds
+                .iter()
+                .any(|k| self.kinds.iter().all(|c| c.holds(k.0.as_ref())))
+    }
+
+    fn canonical_text(&self, relation: &str) -> String {
+        let mut out = String::new();
+        if self.each {
+            out.push_str("each ");
+        }
+        out.push_str(relation);
+        if !self.kinds.is_empty() {
+            let kinds: Vec<String> = self
+                .kinds
+                .iter()
+                .map(KindConstraint::canonical_text)
+                .collect();
+            out.push_str(&format!("({})", kinds.join(", ")));
+        }
+        out
+    }
+}
+
+/// One constraint of a [`Side`] on an endpoint's `kind`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KindConstraint {
+    Eq(String),
+    Ne(String),
+    In(Vec<String>),
+}
+
+impl KindConstraint {
+    pub fn holds(&self, kind: &str) -> bool {
+        match self {
+            KindConstraint::Eq(k) => k == kind,
+            KindConstraint::Ne(k) => k != kind,
+            KindConstraint::In(ks) => ks.iter().any(|k| k == kind),
+        }
+    }
+
+    fn canonical_text(&self) -> String {
+        use super::migrate::quote;
+        match self {
+            KindConstraint::Eq(k) => format!("kind = {}", quote(k)),
+            KindConstraint::Ne(k) => format!("kind != {}", quote(k)),
+            KindConstraint::In(ks) => {
+                let mut ks: Vec<&String> = ks.iter().collect();
+                ks.sort();
+                ks.dedup();
+                let ks: Vec<String> = ks.into_iter().map(|k| quote(k)).collect();
+                format!("kind in {{{}}}", ks.join(", "))
+            }
+        }
+    }
+}
+
 /// One output atom.
 #[derive(Clone, Debug)]
 pub struct Head {
@@ -92,15 +194,16 @@ pub enum HeadKind {
         port: PortExpr,
         /// Any path extending the source port's path is tainted too. Default false.
         saturating: bool,
-        /// The taint label. `kind` in the JSON schema; defaults to `"UserInput"` when the rule
-        /// does not say, so a one-line model still works.
-        label: String,
+        /// The `kind`, if the head gives one. A head without one adds no kind to the endpoints
+        /// it matches.
+        label: Option<String>,
     },
     Sink {
         port: PortExpr,
         /// Match any extension of the port's path. Default true.
         wildcard: bool,
-        label: String,
+        /// As for a source.
+        label: Option<String>,
     },
     Propagation {
         flow: Flow,

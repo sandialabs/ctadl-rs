@@ -21,18 +21,31 @@
 //!   permuting a bag ([`prims`]).
 //! - [`canon_run`] and [`canon_runs`] return exactly the canonical form `spec_canon_runs`
 //!   defines, error included, sorted by the order on results ([`canon`]).
+//! - A path result's ends, its `source` and `sink`, are part of its canonical form: the order on
+//!   results compares each end's vertex, owner, caller, physical locations and saturating flag
+//!   ([`order`]), and the canonical form sorts each end's physical locations ([`canon`]), as
+//!   `canon_end_u32` does with `u32` atoms. Permuting those locations is one of the steps
+//!   `theorem_canon_invariant` allows.
 //! - End to end (`theorems`), `theorem_canon_invariant`: any number of steps each permuting
 //!   unordered collections or renumbering a run's `logicalLocations` with every reference
 //!   into it leaves the canonical form, or its absence, unchanged.
 //! - End to end (`theorems`), `theorem_diff_empty_iff_equal`: on sorted canonical results,
 //!   `multiset_diff` reports exactly the results whose numbers of occurrences differ, so
-//!   nothing exactly when the two multisets are equal.
+//!   it reports nothing exactly when the two multisets are equal.
+//! - [`label_pairs`] returns exactly the label pairs `spec_wit` says a file's path results
+//!   witness, sorted by the order on pairs and without repeats, for every file: a side with no
+//!   label, as `side` reads an absent or empty list, pairs as `None`.
+//! - End to end (`theorems`), `theorem_label_pairs_diff`: on two such sequences,
+//!   `multiset_diff` reports exactly the pairs in one and not the other, each once, so it
+//!   reports nothing exactly when the two sets are equal.
 //!
-//! `smoke` checks the statements against concrete runs. Every proof is complete.
+//! `smoke` checks the statements against concrete runs and label rows. Every proof is
+//! complete.
 //!
 //! [`multiset-diff`]: ::multiset_diff
 //! [`canon_run`]: canon::canon_run
 //! [`canon_runs`]: canon::canon_runs
+//! [`label_pairs`]: label_pairs::label_pairs
 
 use vstd::prelude::*;
 
@@ -45,6 +58,7 @@ use multiset_diff::sorted;
 use order_laws::{computes, eqv, le, lt, total_order};
 
 pub mod canon;
+pub mod label_pairs;
 pub mod order;
 pub mod prims;
 pub mod sort;

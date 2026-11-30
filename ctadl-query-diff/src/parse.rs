@@ -4,16 +4,17 @@
 //! the comparison uses are taken out of it; every other field is never looked at, whatever it
 //! holds. Strings of results are interned into the caller's [`Atoms`]. Logical location
 //! references stay numbers: resolving them, and checking their range, is the canonical form's
-//! job. Notifications and statuses become one canonical JSON string each, with no atoms.
+//! job. Notifications, statuses and run queries become one canonical JSON string each, with no
+//! atoms.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 
 use sarif_canon::types::{
-    Address, Keyed, Physical, Props, RawCodeFlow, RawLocation, RawLogical, RawLogicalRef,
+    Address, End, Keyed, Physical, Props, RawCodeFlow, RawLocation, RawLogical, RawLogicalRef,
     RawResult, RawRun, RawStep, RawThreadFlow, Region,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use serde_sarif::sarif;
 
@@ -27,12 +28,11 @@ pub enum Error {
     /// The file is not JSON, or not SARIF as `serde-sarif` reads it (an unknown `kind` or
     /// `level` is one way).
     Sarif(serde_json::Error),
-    /// A result or step property ctadl writes in one shape holds another.
+    /// A result, step or run property holds a shape ctadl does not write.
     Property {
         key: &'static str,
         expected: &'static str,
-        /// The property is a step's, not a result's.
-        on_step: bool,
+        owner: Owner,
     },
     /// A logical location reference whose `index` is negative.
     NegativeIndex(i64),
@@ -48,11 +48,8 @@ impl fmt::Display for Error {
             Error::Property {
                 key,
                 expected,
-                on_step,
-            } => {
-                let owner = if *on_step { "step" } else { "result" };
-                write!(f, "{owner} property `{key}` is not {expected}")
-            }
+                owner,
+            } => write!(f, "{owner} property `{key}` is not {expected}"),
             Error::NegativeIndex(i) => write!(f, "logical location index {i} is negative"),
             Error::UnnamedLogical => {
                 write!(
@@ -61,6 +58,24 @@ impl fmt::Display for Error {
                 )
             }
         }
+    }
+}
+
+/// What holds a property: a result, a thread flow step, or a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Result,
+    Step,
+    Run,
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Owner::Result => "result",
+            Owner::Step => "step",
+            Owner::Run => "run",
+        })
     }
 }
 
@@ -79,15 +94,50 @@ impl std::error::Error for Error {
 pub struct Parsed {
     /// The raw runs, in file order.
     pub runs: Vec<RawRun<u32>>,
+    /// The form of each run's query, in file order.
+    pub forms: Vec<RunForm>,
     /// The execution notifications of every invocation of every run, each as its
-    /// [`notification_row`], sorted.
-    pub notifications: Vec<String>,
+    /// [`notification_row`] beside its descriptor's `id`, sorted.
+    pub notifications: Vec<(String, Option<String>)>,
     /// The status of every invocation of every run, each as its [`status_row`], sorted.
     pub statuses: Vec<String>,
+    /// The query of every run that records one, each as its [`query_row`], sorted.
+    pub queries: Vec<String>,
+}
+
+/// The form of a query: whether each side is `each`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Form {
+    pub each_source: bool,
+    pub each_sink: bool,
+}
+
+impl Form {
+    /// `any -> any`, the form of the default query.
+    pub const ANY: Form = Form {
+        each_source: false,
+        each_sink: false,
+    };
+    /// `each -> each`.
+    pub const EACH: Form = Form {
+        each_source: true,
+        each_sink: true,
+    };
+}
+
+/// What a run says of the form of the query it answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunForm {
+    /// The run records no query.
+    Unrecorded,
+    /// The run records a query without `eachSource` or without `eachSink`.
+    Missing,
+    /// The run records a query with both.
+    Recorded(Form),
 }
 
 /// The raw runs of the SARIF file at `path`, their strings interned into `atoms`, and its
-/// notifications and statuses.
+/// notifications, statuses and queries.
 ///
 /// Only the [`Parsed`] outlives the call: the file's bytes and its parsed document are dropped
 /// before it returns.
@@ -104,17 +154,30 @@ fn parse_runs(bytes: &[u8], atoms: &mut Atoms) -> Result<Parsed, Error> {
         .map(|run| raw_run(run, atoms))
         .collect::<Result<_, Error>>()?;
     let invocations = || log.runs.iter().flat_map(|r| r.invocations.iter().flatten());
-    let mut notifications: Vec<String> = invocations()
+    let mut notifications: Vec<(String, Option<String>)> = invocations()
         .flat_map(|i| i.tool_execution_notifications.iter().flatten())
-        .map(notification_row)
+        .map(|n| {
+            let id = n.descriptor.as_ref().and_then(|d| d.id.clone());
+            (notification_row(n), id)
+        })
         .collect();
     notifications.sort_unstable();
     let mut statuses: Vec<String> = invocations().map(status_row).collect();
     statuses.sort_unstable();
+    let mut queries = Vec::new();
+    let mut forms = Vec::with_capacity(log.runs.len());
+    for run in &log.runs {
+        let (row, form) = query_row(run)?;
+        queries.extend(row);
+        forms.push(form);
+    }
+    queries.sort_unstable();
     Ok(Parsed {
         runs,
+        forms,
         notifications,
         statuses,
+        queries,
     })
 }
 
@@ -154,6 +217,55 @@ fn status_row(i: &sarif::Invocation) -> String {
         m.insert("exitCode".into(), Value::from(code));
     }
     Value::Object(m).to_string()
+}
+
+/// The run's `query` property as compact JSON: its `text`, and its `name` when present. The
+/// number of `results` it records and its form are left out, since the results themselves are
+/// compared and the text names the form. `None` when the run records no query. Beside it, the
+/// form its `eachSource` and `eachSink` give.
+fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
+    let Some(q) = run
+        .properties
+        .as_ref()
+        .and_then(|b| b.additional_properties.get("query"))
+    else {
+        return Ok((None, RunForm::Unrecorded));
+    };
+    let err = |key, expected| Error::Property {
+        key,
+        expected,
+        owner: Owner::Run,
+    };
+    let Value::Object(q) = q else {
+        return Err(err("query", "an object"));
+    };
+    let string = |key, field| match q.get(field) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(err(key, "a string")),
+    };
+    let text = string("query.text", "text")?.ok_or(err("query.text", "a string"))?;
+    let mut m = serde_json::Map::new();
+    if let Some(name) = string("query.name", "name")? {
+        m.insert("name".into(), Value::String(name));
+    }
+    m.insert("text".into(), Value::String(text));
+    let flag = |key, field| match q.get(field) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(err(key, "a boolean")),
+    };
+    let form = match (
+        flag("query.eachSource", "eachSource")?,
+        flag("query.eachSink", "eachSink")?,
+    ) {
+        (Some(each_source), Some(each_sink)) => RunForm::Recorded(Form {
+            each_source,
+            each_sink,
+        }),
+        _ => RunForm::Missing,
+    };
+    Ok((Some(sorted_keys(Value::Object(m)).to_string()), form))
 }
 
 fn raw_run(run: &sarif::Run, atoms: &mut Atoms) -> Result<RawRun<u32>, Error> {
@@ -225,8 +337,8 @@ fn step(s: &sarif::ThreadFlowLocation, atoms: &mut Atoms) -> Result<RawStep<u32>
             .as_ref()
             .map(|l| location(l, atoms))
             .transpose()?,
-        vertex: step_prop(s, "taintVertex", atoms, without_call_site)?,
-        callee: step_prop(s, "callee", atoms, as_is)?,
+        vertex: step_prop(s, "taintVertex", atoms)?,
+        callee: step_prop(s, "callee", atoms)?,
         summarized: step_flag(s, "summarized")?,
     })
 }
@@ -243,17 +355,15 @@ fn step_flag(s: &sarif::ThreadFlowLocation, key: &'static str) -> Result<Option<
     v.as_bool().map(Some).ok_or(Error::Property {
         key,
         expected: "a boolean",
-        on_step: true,
+        owner: Owner::Step,
     })
 }
 
-/// The step property `key`, a string, rewritten by `rw` and interned; `None` when the step has
-/// no such property.
+/// The step property `key`, a string, interned; `None` when the step has no such property.
 fn step_prop(
     s: &sarif::ThreadFlowLocation,
     key: &'static str,
     atoms: &mut Atoms,
-    rw: Rewrite,
 ) -> Result<Option<u32>, Error> {
     let Some(v) = s
         .properties
@@ -263,11 +373,11 @@ fn step_prop(
         return Ok(None);
     };
     v.as_str()
-        .map(|s| Some(atoms.intern(&rw(s))))
+        .map(|s| Some(atoms.intern(s)))
         .ok_or(Error::Property {
             key,
             expected: "a string",
-            on_step: true,
+            owner: Owner::Step,
         })
 }
 
@@ -339,77 +449,162 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
     let get = |key| bag.and_then(|b| b.additional_properties.get(key));
     Ok(Props {
         labels: get("taintLabels")
-            .map(|v| strings(v, "taintLabels", atoms, as_is))
+            .map(|v| strings(v, "taintLabels", atoms))
+            .transpose()?,
+        sink_labels: get("sinkLabels")
+            .map(|v| strings(v, "sinkLabels", atoms))
             .transpose()?,
         vertex: get("taintVertex")
-            .map(|v| string(v, "taintVertex", atoms, without_call_site))
+            .map(|v| string(v, "taintVertex", atoms))
             .transpose()?,
         vertices: get("taintVertices")
-            .map(|v| keyed(v, "taintVertices", atoms, without_call_site))
+            .map(|v| vertices(v, atoms))
             .transpose()?,
         source_fns: get("sourceFunctions")
-            .map(|v| strings(v, "sourceFunctions", atoms, as_is))
+            .map(|v| strings(v, "sourceFunctions", atoms))
             .transpose()?,
         sink_fns: get("sinkFunctions")
-            .map(|v| strings(v, "sinkFunctions", atoms, as_is))
+            .map(|v| strings(v, "sinkFunctions", atoms))
             .transpose()?,
         tainted_formals: get("taintedFormals")
-            .map(|v| keyed(v, "taintedFormals", atoms, as_is))
+            .map(|v| keyed(v, "taintedFormals", atoms))
             .transpose()?,
         import: get("import")
-            .map(|v| string(v, "import", atoms, as_is))
+            .map(|v| string(v, "import", atoms))
             .transpose()?,
+        saturating: get("saturating")
+            .map(|v| flag(v, "saturating"))
+            .transpose()?,
+        source: get("source").map(|v| end(v, &SOURCE, atoms)).transpose()?,
+        sink: get("sink").map(|v| end(v, &SINK, atoms)).transpose()?,
     })
 }
 
-type Rewrite = fn(&str) -> Cow<'_, str>;
-
-fn as_is(s: &str) -> Cow<'_, str> {
-    Cow::Borrowed(s)
+/// The keys of an end and its fields, as an error names them.
+struct EndKeys {
+    end: &'static str,
+    vertex: &'static str,
+    owner: &'static str,
+    caller: &'static str,
+    physical: &'static str,
+    saturating: &'static str,
 }
 
-fn string(v: &Value, key: &'static str, atoms: &mut Atoms, rw: Rewrite) -> Result<u32, Error> {
-    v.as_str()
-        .map(|s| atoms.intern(&rw(s)))
-        .ok_or(Error::Property {
+const SOURCE: EndKeys = EndKeys {
+    end: "source",
+    vertex: "source.taintVertex",
+    owner: "source.owner",
+    caller: "source.caller",
+    physical: "source.physicalLocations",
+    saturating: "source.saturating",
+};
+
+const SINK: EndKeys = EndKeys {
+    end: "sink",
+    vertex: "sink.taintVertex",
+    owner: "sink.owner",
+    caller: "sink.caller",
+    physical: "sink.physicalLocations",
+    saturating: "sink.saturating",
+};
+
+/// A path result's `source` or `sink`: an object with a `taintVertex`, an `owner`, and
+/// optionally `caller`, `physicalLocations` (absent is empty) and `saturating`.
+fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> {
+    let Value::Object(m) = v else {
+        return Err(Error::Property {
+            key: keys.end,
+            expected: "an object",
+            owner: Owner::Result,
+        });
+    };
+    let field = |key: &'static str, f: &str| {
+        m.get(f).ok_or(Error::Property {
             key,
             expected: "a string",
-            on_step: false,
+            owner: Owner::Result,
         })
+    };
+    let vertex = string(field(keys.vertex, "taintVertex")?, keys.vertex, atoms)?;
+    let owner = string(field(keys.owner, "owner")?, keys.owner, atoms)?;
+    let caller = m
+        .get("caller")
+        .map(|v| string(v, keys.caller, atoms))
+        .transpose()?;
+    let physical = m
+        .get("physicalLocations")
+        .map(|v| physicals(v, keys.physical, atoms))
+        .transpose()?
+        .unwrap_or_default();
+    let saturating = m
+        .get("saturating")
+        .map(|v| flag(v, keys.saturating))
+        .transpose()?;
+    Ok(End {
+        vertex,
+        owner,
+        caller,
+        physical,
+        saturating,
+    })
 }
 
-fn strings(
-    v: &Value,
-    key: &'static str,
-    atoms: &mut Atoms,
-    rw: Rewrite,
-) -> Result<Vec<u32>, Error> {
+/// An array of SARIF physical locations.
+fn physicals(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<Physical<u32>>, Error> {
+    let err = || Error::Property {
+        key,
+        expected: "an array of physical locations",
+        owner: Owner::Result,
+    };
+    let Value::Array(xs) = v else {
+        return Err(err());
+    };
+    xs.iter()
+        .map(|x| {
+            sarif::PhysicalLocation::deserialize(x)
+                .map(|p| physical(&p, atoms))
+                .map_err(|_| err())
+        })
+        .collect()
+}
+
+fn flag(v: &Value, key: &'static str) -> Result<bool, Error> {
+    v.as_bool().ok_or(Error::Property {
+        key,
+        expected: "a boolean",
+        owner: Owner::Result,
+    })
+}
+
+fn string(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<u32, Error> {
+    v.as_str().map(|s| atoms.intern(s)).ok_or(Error::Property {
+        key,
+        expected: "a string",
+        owner: Owner::Result,
+    })
+}
+
+fn strings(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
     let err = Error::Property {
         key,
         expected: "an array of strings",
-        on_step: false,
+        owner: Owner::Result,
     };
     let Value::Array(xs) = v else {
         return Err(err);
     };
     xs.iter()
-        .map(|x| x.as_str().map(|s| atoms.intern(&rw(s))))
+        .map(|x| x.as_str().map(|s| atoms.intern(s)))
         .collect::<Option<_>>()
         .ok_or(err)
 }
 
-/// An object whose values are arrays of strings, as one entry per key. `rw` applies to the
-/// values, not the keys.
-fn keyed(
-    v: &Value,
-    key: &'static str,
-    atoms: &mut Atoms,
-    rw: Rewrite,
-) -> Result<Vec<Keyed<u32>>, Error> {
+/// An object whose values are arrays of strings, as one entry per key.
+fn keyed(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<Vec<Keyed<u32>>, Error> {
     let err = || Error::Property {
         key,
         expected: "an object of arrays of strings",
-        on_step: false,
+        owner: Owner::Result,
     };
     let Value::Object(m) = v else {
         return Err(err());
@@ -418,37 +613,32 @@ fn keyed(
         .map(|(k, xs)| {
             Ok(Keyed {
                 key: atoms.intern(k),
-                values: strings(xs, key, atoms, rw).map_err(|_| err())?,
+                values: strings(xs, key, atoms).map_err(|_| err())?,
             })
         })
         .collect()
 }
 
-/// A taint vertex without the call site of a `call-arg` vertex: `call-arg(<insn id>,
-/// <formal>)<path>` becomes `call-arg(_, <formal>)<path>`. The instruction id is a per-index
-/// number, and the result's location already names the call site; the formal and the path
-/// stay, since they tell apart two endpoints on one call. A vertex is a variable followed by
-/// its access path, so `call-arg` can only be its prefix; any other string is returned as is.
-fn without_call_site(v: &str) -> Cow<'_, str> {
-    fn digits(s: &str) -> usize {
-        s.bytes().take_while(u8::is_ascii_digit).count()
-    }
-    let Some(rest) = v.strip_prefix("call-arg(") else {
-        return Cow::Borrowed(v);
+/// `taintVertices`, an array of vertices or, in an older file, an object that maps each label
+/// to the same vertices, whose values are concatenated. The list is sorted without repeats, so
+/// that the vertices are compared as a set and the two shapes of one set read the same.
+fn vertices(v: &Value, atoms: &mut Atoms) -> Result<Vec<u32>, Error> {
+    const KEY: &str = "taintVertices";
+    let read = match v {
+        Value::Array(_) => strings(v, KEY, atoms).ok(),
+        Value::Object(_) => keyed(v, KEY, atoms)
+            .ok()
+            .map(|ks| ks.into_iter().flat_map(|k| k.values).collect()),
+        _ => None,
     };
-    let n = digits(rest);
-    if n == 0 {
-        return Cow::Borrowed(v);
-    }
-    let Some(formal_on) = rest[n..].strip_prefix(", ") else {
-        return Cow::Borrowed(v);
-    };
-    let unsigned = formal_on.strip_prefix('-').unwrap_or(formal_on);
-    let m = digits(unsigned);
-    if m == 0 || !unsigned[m..].starts_with(')') {
-        return Cow::Borrowed(v);
-    }
-    Cow::Owned(format!("call-arg(_, {formal_on}"))
+    let mut xs = read.ok_or(Error::Property {
+        key: KEY,
+        expected: "an array of strings or an object of arrays of strings",
+        owner: Owner::Result,
+    })?;
+    xs.sort_unstable();
+    xs.dedup();
+    Ok(xs)
 }
 
 #[cfg(test)]
@@ -459,7 +649,7 @@ mod tests {
     /// A run with one result per shape ctadl writes, every kept field present, and dropped
     /// fields set to values the tests change.
     fn doc() -> Value {
-        json!({
+        let mut d = json!({
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
             "properties": {"parquet_dirs": ["/a/b"]},
@@ -493,19 +683,28 @@ mod tests {
                             "properties": {"function": "sink_fn", "calls": 3}
                         },
                         {
-                            "descriptor": {"id": "CTADL0101"},
+                            "descriptor": {"id": "CTADL0102"},
                             "level": "note",
                             "message": {
-                                "id": "path-generation-disabled",
+                                "id": "no-paths-found",
                                 "arguments": [],
-                                "text": "paths are not generated"
+                                "text": "no paths were found"
                             },
                             "properties": {"flags": ["a", "b"]}
                         }
                     ]
                 }],
                 "originalUriBaseIds": {"SRC0": {"uri": "file:///a/src/"}},
-                "properties": {"parquet_dir": "/a/b"},
+                "properties": {
+                    "parquet_dir": "/a/b",
+                    "query": {
+                        "text": "source(kind = \"L\") -> each sink",
+                        "name": "q",
+                        "results": 1,
+                        "eachSource": false,
+                        "eachSink": true
+                    }
+                },
                 "logicalLocations": [
                     {"kind": "member", "name": "main", "fullyQualifiedName": "main"},
                     {"kind": "function", "name": "sink_fn"}
@@ -516,7 +715,7 @@ mod tests {
                         "ruleIndex": 0,
                         "kind": "fail",
                         "level": "error",
-                        "message": {"text": "Taint flow labelled 'L'"},
+                        "message": {"text": "Taint flow"},
                         "locations": [{
                             "message": {"text": "here"},
                             "physicalLocation": {
@@ -580,6 +779,7 @@ mod tests {
                         }],
                         "properties": {
                             "taintLabels": ["L"],
+                            "sinkLabels": ["S"],
                             "taintVertices": {"L": ["call-arg(12, 0).f", "local(x)"]},
                             "sourceCallee": "src",
                             "sourceFunctions": ["src"],
@@ -597,7 +797,11 @@ mod tests {
                         "level": "none",
                         "message": {"text": "a source"},
                         "locations": [{"logicalLocations": [{"index": 1}]}],
-                        "properties": {"taintLabels": ["L"], "taintVertex": "call-arg(99, -1)"}
+                        "properties": {
+                            "taintLabels": ["L"],
+                            "taintVertex": "call-arg(99, -1)",
+                            "saturating": true
+                        }
                     },
                     {
                         "ruleId": "C0007",
@@ -610,7 +814,22 @@ mod tests {
                     {"message": {"text": "no rule, no kind, no level"}}
                 ]
             }]
-        })
+        });
+        // A path result's ends, set apart because one `json!` of the whole is too deep.
+        d["runs"][0]["results"][0]["properties"]["source"] = json!({
+            "taintVertex": "call-arg(12, 0).f",
+            "owner": "function main",
+            "caller": "run",
+            "saturating": false,
+            "physicalLocations": [{
+                "artifactLocation": {"uri": "a.c", "index": 0},
+                "region": {"startLine": 3, "snippet": {"text": "f(x)"}}
+            }],
+            "other": 1
+        });
+        d["runs"][0]["results"][0]["properties"]["sink"] =
+            json!({"taintVertex": "local(x)", "owner": "global g"});
+        d
     }
 
     fn parse(v: &Value, atoms: &mut Atoms) -> Result<Parsed, Error> {
@@ -651,28 +870,19 @@ mod tests {
 
     /// `doc()`'s notification and status rows, sorted.
     const NOTIFICATION_ROWS: [&str; 2] = [
-        r#"{"descriptor":{"id":"CTADL0101"},"level":"note","message":{"id":"path-generation-disabled"},"properties":{"flags":["a","b"]}}"#,
+        r#"{"descriptor":{"id":"CTADL0102"},"level":"note","message":{"id":"no-paths-found"},"properties":{"flags":["a","b"]}}"#,
         r#"{"descriptor":{"id":"CTADL0111"},"level":"warning","message":{"id":"call-without-body"},"properties":{"calls":3,"function":"sink_fn"}}"#,
     ];
     const STATUS_ROW: &str = r#"{"executionSuccessful":true,"exitCode":0}"#;
-
-    #[test]
-    fn call_arg_rewrite() {
-        for (v, want) in [
-            ("call-arg(123, 0).f", "call-arg(_, 0).f"),
-            ("call-arg(7, -2)", "call-arg(_, -2)"),
-            ("call-arg(0, 3).f.g", "call-arg(_, 3).f.g"),
-            ("local(call-arg(1, 0))", "local(call-arg(1, 0))"),
-            ("formal(1).x", "formal(1).x"),
-            ("call-arg(_, 0)", "call-arg(_, 0)"),
-            ("call-arg(1,0)", "call-arg(1,0)"),
-            ("call-arg(1, x)", "call-arg(1, x)"),
-            ("call-arg(1, -)", "call-arg(1, -)"),
-            ("call-arg(1, 2", "call-arg(1, 2"),
-        ] {
-            assert_eq!(without_call_site(v), want, "{v}");
-        }
-    }
+    /// `doc()`'s query row.
+    const QUERY_ROW: &str = r#"{"name":"q","text":"source(kind = \"L\") -> each sink"}"#;
+    /// `doc()`'s run query.
+    const QUERY: &str = "/runs/0/properties/query";
+    /// The form of `doc()`'s run query.
+    const FORM: RunForm = RunForm::Recorded(Form {
+        each_source: false,
+        each_sink: true,
+    });
 
     /// Every kept field of `doc()` lands where the raw types say.
     #[test]
@@ -680,18 +890,35 @@ mod tests {
         use sarif_canon::types::RawLogicalRef::{Index, Inline};
         let mut atoms = Atoms::new();
         let parsed = parse(&doc(), &mut atoms).unwrap();
-        assert_eq!(parsed.notifications, NOTIFICATION_ROWS);
+        let rows: Vec<&str> = parsed
+            .notifications
+            .iter()
+            .map(|(r, _)| r.as_str())
+            .collect();
+        assert_eq!(rows, NOTIFICATION_ROWS);
+        let ids: Vec<Option<&str>> = parsed
+            .notifications
+            .iter()
+            .map(|(_, id)| id.as_deref())
+            .collect();
+        assert_eq!(ids, [Some("CTADL0102"), Some("CTADL0111")]);
+        assert_eq!(parsed.forms, [FORM]);
         assert_eq!(parsed.statuses, [STATUS_ROW]);
+        assert_eq!(parsed.queries, [QUERY_ROW]);
         let runs = parsed.runs;
         let a = |s: &str| atoms.get_id(s).unwrap_or_else(|| panic!("no atom {s}"));
         let none = Props {
             labels: None,
+            sink_labels: None,
             vertex: None,
             vertices: None,
             source_fns: None,
             sink_fns: None,
             tainted_formals: None,
             import: None,
+            saturating: None,
+            source: None,
+            sink: None,
         };
         let no_region = Region {
             start_line: None,
@@ -738,7 +965,7 @@ mod tests {
                                     order: Some(1),
                                     kinds: vec![a("taint")],
                                     location: Some(logical_only(0)),
-                                    vertex: Some(a("call-arg(_, 0).f")),
+                                    vertex: Some(a("call-arg(12, 0).f")),
                                     callee: Some(a("snk")),
                                     summarized: None,
                                 },
@@ -775,13 +1002,37 @@ mod tests {
                     }],
                     props: Props {
                         labels: Some(vec![a("L")]),
-                        vertices: Some(vec![Keyed {
-                            key: a("L"),
-                            values: vec![a("call-arg(_, 0).f"), a("local(x)")],
-                        }]),
+                        sink_labels: Some(vec![a("S")]),
+                        vertices: Some({
+                            let mut v = vec![a("call-arg(12, 0).f"), a("local(x)")];
+                            v.sort_unstable();
+                            v
+                        }),
                         source_fns: Some(vec![a("src")]),
                         sink_fns: Some(vec![a("snk")]),
                         import: Some(a("imp")),
+                        source: Some(End {
+                            vertex: a("call-arg(12, 0).f"),
+                            owner: a("function main"),
+                            caller: Some(a("run")),
+                            physical: vec![Physical {
+                                base: None,
+                                uri: Some(a("a.c")),
+                                region: Region {
+                                    start_line: Some(3),
+                                    ..no_region.clone()
+                                },
+                                address: None,
+                            }],
+                            saturating: Some(false),
+                        }),
+                        sink: Some(End {
+                            vertex: a("local(x)"),
+                            owner: a("global g"),
+                            caller: None,
+                            physical: vec![],
+                            saturating: None,
+                        }),
                         ..none.clone()
                     },
                 },
@@ -793,7 +1044,8 @@ mod tests {
                     code_flows: vec![],
                     props: Props {
                         labels: Some(vec![a("L")]),
-                        vertex: Some(a("call-arg(_, -1)")),
+                        vertex: Some(a("call-arg(99, -1)")),
+                        saturating: Some(true),
                         ..none.clone()
                     },
                 },
@@ -822,16 +1074,24 @@ mod tests {
             ],
         }];
         assert_eq!(runs, want);
+        // `taintVertices` reads the same as an array and as an object with two keys holding
+        // the same vertices.
+        let vs = format!("{FIRST}/properties/taintVertices");
+        for value in [
+            json!(["local(x)", "call-arg(12, 0).f"]),
+            json!({"L": ["call-arg(12, 0).f", "local(x)"], "M": ["local(x)", "call-arg(12, 0).f"]}),
+        ] {
+            let other = parse(&edit(&[(&vs, value.clone())]), &mut atoms).unwrap();
+            assert_eq!(other.runs, want, "{value}");
+        }
         // No dropped string was interned.
         for s in [
-            "Taint flow labelled 'L'",
+            "Taint flow",
             "here",
             "r",
             "f(x)",
             "member",
             "n",
-            "call-arg(12, 0).f",
-            "call-arg(99, -1)",
             "file:///a/src/",
             "/a/b",
             "ctadl",
@@ -840,6 +1100,8 @@ mod tests {
             "call-without-body",
             "sink_fn has no body, called 3 times",
             "CFG1",
+            "q",
+            "source(kind = \"L\") -> each sink",
         ] {
             assert_eq!(atoms.get_id(s), None, "{s}");
         }
@@ -906,6 +1168,7 @@ mod tests {
             (format!("{tf}/1/properties/callee"), json!("snk3")),
             (format!("{tf}/1/properties/summarized"), json!(true)),
             (format!("{props}/taintLabels/0"), json!("M")),
+            (format!("{props}/sinkLabels/0"), json!("T")),
             (format!("{props}/taintVertices/L/1"), json!("local(y)")),
             (
                 format!("{props}/taintVertices/L/0"),
@@ -933,6 +1196,10 @@ mod tests {
             (format!("{NOTE}/descriptor/id"), json!("CTADL0112")),
             (format!("{NOTE}/message/id"), json!("other")),
             (format!("{NOTE}/properties/calls"), json!(4)),
+            (format!("{QUERY}/text"), json!("source -> sink")),
+            (format!("{QUERY}/name"), json!("r")),
+            (format!("{QUERY}/eachSource"), json!(true)),
+            (format!("{QUERY}/eachSink"), json!(false)),
         ];
         let mut atoms = Atoms::new();
         let base = parse(&doc(), &mut atoms).unwrap();
@@ -946,9 +1213,23 @@ mod tests {
             format!("{tf}/0/properties/taintVertex"),
             format!("{tf}/0/properties/callee"),
             format!("{tf}/1/properties/callee"),
+            format!("{QUERY}/name"),
+            format!("{QUERY}/eachSource"),
+            format!("{QUERY}/eachSink"),
+            QUERY.into(),
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
             assert_ne!(parse(&removed, &mut atoms).unwrap(), base, "{ptr}");
+        }
+        // `taintVertices` is its set of vertices: which label holds a vertex, and how many do,
+        // makes no difference.
+        for value in [
+            json!({"M": ["call-arg(12, 0).f", "local(x)"]}),
+            json!({"L": ["call-arg(12, 0).f"], "M": ["local(x)", "call-arg(12, 0).f"]}),
+        ] {
+            let edited = edit(&[(&format!("{props}/taintVertices"), value.clone())]);
+            assert_ne!(edited, doc(), "{value}: the edit changed nothing");
+            assert_eq!(parse(&edited, &mut atoms).unwrap(), base, "{value}");
         }
         let mut one_fewer = doc();
         one_fewer
@@ -980,10 +1261,6 @@ mod tests {
                 format!("{tf}/locations/0/location/message/text"),
                 json!("changed"),
             ),
-            (
-                format!("{tf}/locations/0/properties/taintVertex"),
-                json!("call-arg(13, 0).f"),
-            ),
             (format!("{tf}/locations/0/properties/other"), json!(2)),
             (format!("{FIRST}/ruleIndex"), json!(7)),
             (format!("{phys}/artifactLocation/index"), json!(3)),
@@ -1000,14 +1277,6 @@ mod tests {
             (format!("{props}/insnId"), json!(60)),
             (format!("{props}/sourceCallee"), json!("other")),
             (format!("{props}/sinkCallee"), json!("other")),
-            (
-                format!("{props}/taintVertices/L/0"),
-                json!("call-arg(13, 0).f"),
-            ),
-            (
-                "/runs/0/results/1/properties/taintVertex".into(),
-                json!("call-arg(1, -1)"),
-            ),
             (format!("{INV}/commandLine"), json!("ctadl query /c")),
             (format!("{INV}/startTimeUtc"), json!("2026-02-02T00:00:00Z")),
             (format!("{NOTE}/message/text"), json!("changed")),
@@ -1031,7 +1300,14 @@ mod tests {
                 json!("file:///c/src/"),
             ),
             ("/runs/0/properties/parquet_dir".into(), json!("/c")),
+            ("/runs/0/properties/other".into(), json!(1)),
+            (format!("{QUERY}/results"), json!(2)),
+            (format!("{QUERY}/other"), json!("x")),
             ("/properties/parquet_dirs".into(), json!(["/c"])),
+            (
+                "/properties/query".into(),
+                json!({"text": "source -> sink"}),
+            ),
         ];
         let mut atoms = Atoms::new();
         let base = parse(&doc(), &mut atoms).unwrap();
@@ -1056,7 +1332,8 @@ mod tests {
             format!("{INV}/ruleConfigurationOverrides"),
             format!("{INV}/commandLine"),
             "/runs/0/originalUriBaseIds".into(),
-            "/runs/0/properties".into(),
+            "/runs/0/properties/parquet_dir".into(),
+            format!("{QUERY}/results"),
         ]);
         assert_eq!(parse(&removed, &mut atoms).unwrap(), base);
     }
@@ -1109,15 +1386,12 @@ mod tests {
     #[test]
     fn absent_and_empty_differ() {
         let mut atoms = Atoms::new();
-        let empty = parse(
-            &edit(&[(&format!("{FIRST}/properties/taintLabels"), json!([]))]),
-            &mut atoms,
-        );
-        let absent = parse(
-            &remove(&[&format!("{FIRST}/properties/taintLabels")]),
-            &mut atoms,
-        );
-        assert_ne!(empty.unwrap(), absent.unwrap());
+        for key in ["taintLabels", "sinkLabels"] {
+            let ptr = format!("{FIRST}/properties/{key}");
+            let empty = parse(&edit(&[(&ptr, json!([]))]), &mut atoms);
+            let absent = parse(&remove(&[&ptr]), &mut atoms);
+            assert_ne!(empty.unwrap(), absent.unwrap(), "{key}");
+        }
     }
 
     #[test]
@@ -1137,28 +1411,81 @@ mod tests {
         for (key, value) in [
             ("taintLabels", json!("L")),
             ("taintLabels", json!([1])),
+            ("sinkLabels", json!("S")),
+            ("sinkLabels", json!([1])),
             ("taintVertex", json!(["x"])),
-            ("taintVertices", json!(["x"])),
             ("taintVertices", json!({"L": "x"})),
+            ("taintVertices", json!([1])),
+            ("taintVertices", json!("x")),
             ("sourceFunctions", json!({})),
             ("sinkFunctions", json!(null)),
             ("taintedFormals", json!({"0": [0]})),
             ("import", json!(3)),
+            ("saturating", json!("true")),
+            ("source", json!("x")),
+            ("sink", json!(["x"])),
         ] {
             let bad = edit(&[(&format!("{FIRST}/properties/{key}"), value)]);
             match parse(&bad, &mut atoms) {
-                Err(
-                    e @ Error::Property {
-                        key: k, on_step, ..
-                    },
-                ) => {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
                     assert_eq!(k, key);
-                    assert!(!on_step, "{key}");
+                    assert_eq!(owner, Owner::Result, "{key}");
                     assert!(e.to_string().starts_with("result property"), "{e}");
+                    if key == "taintVertices" {
+                        assert_eq!(
+                            e.to_string(),
+                            "result property `taintVertices` is not an array of strings or \
+                             an object of arrays of strings"
+                        );
+                    }
                 }
                 other => panic!("{key}: {other:?}"),
             }
         }
+        let ends = [
+            (
+                "source/physicalLocations",
+                json!({}),
+                "source.physicalLocations",
+            ),
+            (
+                "source/physicalLocations",
+                json!([3]),
+                "source.physicalLocations",
+            ),
+            ("source/taintVertex", json!(1), "source.taintVertex"),
+            ("source/owner", json!(null), "source.owner"),
+            ("source/saturating", json!(0), "source.saturating"),
+            ("sink/owner", json!([]), "sink.owner"),
+        ];
+        for (ptr, value, key) in ends {
+            let bad = edit(&[(&format!("{FIRST}/properties/{ptr}"), value)]);
+            match parse(&bad, &mut atoms) {
+                Err(Error::Property { key: k, owner, .. }) => {
+                    assert_eq!(k, key, "{ptr}");
+                    assert_eq!(owner, Owner::Result, "{ptr}");
+                }
+                other => panic!("{ptr}: {other:?}"),
+            }
+        }
+        for (path, key) in [
+            ("source/taintVertex", "source.taintVertex"),
+            ("sink/owner", "sink.owner"),
+        ] {
+            match parse(
+                &remove(&[&format!("{FIRST}/properties/{path}")]),
+                &mut atoms,
+            ) {
+                Err(Error::Property { key: k, .. }) => assert_eq!(k, key),
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        // An end without physical locations is read, as one with none.
+        let pl = format!("{FIRST}/properties/source/physicalLocations");
+        assert!(parse(&remove(&[&pl]), &mut atoms).is_ok());
+        // An array of vertices is read.
+        let vs = format!("{FIRST}/properties/taintVertices");
+        assert!(parse(&edit(&[(&vs, json!(["x"]))]), &mut atoms).is_ok());
         let tf = format!("{FIRST}/codeFlows/0/threadFlows/0/locations");
         for (key, value, expected) in [
             ("taintVertex", json!(["x"]), "a string"),
@@ -1170,16 +1497,65 @@ mod tests {
             let what = format!("step {key} {value}");
             let bad = edit(&[(&format!("{tf}/0/properties/{key}"), value)]);
             match parse(&bad, &mut atoms) {
-                Err(
-                    e @ Error::Property {
-                        key: k, on_step, ..
-                    },
-                ) => {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
                     assert_eq!(k, key, "{what}");
-                    assert!(on_step, "{what}");
+                    assert_eq!(owner, Owner::Step, "{what}");
                     assert_eq!(
                         e.to_string(),
                         format!("step property `{key}` is not {expected}")
+                    );
+                }
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+        for (ptr, value, key, expected) in [
+            (
+                QUERY.to_string(),
+                json!("source -> sink"),
+                "query",
+                "an object",
+            ),
+            (QUERY.to_string(), json!(null), "query", "an object"),
+            (
+                QUERY.to_string(),
+                json!({"name": "q"}),
+                "query.text",
+                "a string",
+            ),
+            (format!("{QUERY}/text"), json!(3), "query.text", "a string"),
+            (
+                format!("{QUERY}/name"),
+                json!(null),
+                "query.name",
+                "a string",
+            ),
+            (
+                format!("{QUERY}/name"),
+                json!(["q"]),
+                "query.name",
+                "a string",
+            ),
+            (
+                format!("{QUERY}/eachSource"),
+                json!("true"),
+                "query.eachSource",
+                "a boolean",
+            ),
+            (
+                format!("{QUERY}/eachSink"),
+                json!(null),
+                "query.eachSink",
+                "a boolean",
+            ),
+        ] {
+            let what = format!("{ptr} {value}");
+            match parse(&edit(&[(ptr, value)]), &mut atoms) {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
+                    assert_eq!(k, key, "{what}");
+                    assert_eq!(owner, Owner::Run, "{what}");
+                    assert_eq!(
+                        e.to_string(),
+                        format!("run property `{key}` is not {expected}")
                     );
                 }
                 other => panic!("{what}: {other:?}"),
@@ -1251,15 +1627,39 @@ mod tests {
         assert_eq!(parsed.runs[0], parsed.runs[1]);
         assert_eq!(parsed.runs[0], one.runs[0]);
         // Each run's rows, pooled and sorted.
-        let twice = |rows: &[String]| {
+        fn twice<T: Clone + Ord>(rows: &[T]) -> Vec<T> {
             let mut xs = [rows, rows].concat();
             xs.sort();
             xs
-        };
+        }
         assert_eq!(parsed.notifications, twice(&one.notifications));
         assert_eq!(parsed.statuses, twice(&one.statuses));
+        assert_eq!(parsed.queries, twice(&one.queries));
         assert_eq!(parsed.notifications.len(), 4);
         assert_eq!(parsed.statuses.len(), 2);
+        assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW]);
+        assert_eq!(parsed.forms, [FORM, FORM]);
+        // A run that records no query adds no row; the other run's stays. Each run has its
+        // form, in file order.
+        let mut one_without = two_runs.clone();
+        one_without["runs"][0]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("query");
+        let parsed = parse(&one_without, &mut atoms).unwrap();
+        assert_eq!(parsed.queries, [QUERY_ROW]);
+        assert_eq!(parsed.forms, [RunForm::Unrecorded, FORM]);
+        // A query without either flag has no form, and its row is as with them.
+        for flag in ["eachSource", "eachSink"] {
+            let mut lacking = two_runs.clone();
+            lacking["runs"][1]["properties"]["query"]
+                .as_object_mut()
+                .unwrap()
+                .remove(flag);
+            let parsed = parse(&lacking, &mut atoms).unwrap();
+            assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW], "{flag}");
+            assert_eq!(parsed.forms, [FORM, RunForm::Missing], "{flag}");
+        }
     }
 
     fn notification(v: Value) -> sarif::Notification {

@@ -394,7 +394,12 @@ fn accumulated_endpoint_paths(
     }
     acc.endpoints
         .iter()
-        .map(|ep| (ep.label.to_string(), ep.path))
+        .map(|ep| {
+            (
+                ep.label.expect("every head here gives a kind").to_string(),
+                ep.path,
+            )
+        })
         .collect()
 }
 
@@ -451,4 +456,49 @@ fn one_model_file_across_two_imports_keeps_its_endpoint_paths() {
 
     assert_eq!(got.get("A"), Some(&path_of(&["headers"])));
     assert_eq!(got.get("B"), Some(&path_of(&["body", "raw"])));
+}
+
+/// A run answers one query, so a query in each of two model files fails `ctadl query` before it
+/// writes anything, naming both. `ctadl index` ignores queries: it indexes with the same files
+/// and counts the two among the statements it ignores.
+#[test]
+fn a_second_query_fails_the_load() {
+    use crate::common::c_fixture;
+    use ctadl_ascent::project::ArtifactLanguage;
+
+    crate::common::capture_warnings();
+    let store = crate::common::store_dir();
+    let first = store.join("second_query_first.ctadl");
+    let second = store.join("second_query_second.ctadl");
+    std::fs::write(&first, "query(source -> sink);\n").unwrap();
+    std::fs::write(&second, "\n  query(each source -> sink);\n").unwrap();
+    let models = vec![c_fixture("ties.json"), first.clone(), second.clone()];
+
+    // `ctadl index` ignores the queries.
+    let project = crate::common::indexed_project(
+        "second_query_ties",
+        ArtifactLanguage::C,
+        &c_fixture("ties.c"),
+        &models,
+    );
+    assert!(
+        crate::common::warnings()
+            .iter()
+            .any(|w| w.starts_with("ctadl index is ignoring")
+                && w.contains("and 2 'query' statement(s)")),
+        "{:?}",
+        crate::common::warnings()
+    );
+
+    let output = store.join("second_query.sarif");
+    let err = crate::common::query(&project, &models, &output, None)
+        .expect_err("a second query fails the load");
+    let message = err.to_string();
+    for at in [
+        format!("{}:1:1", first.display()),
+        format!("{}:2:3", second.display()),
+    ] {
+        assert!(message.contains(&at), "{at}: {message}");
+    }
+    assert!(!output.exists(), "a failed load writes no SARIF");
 }

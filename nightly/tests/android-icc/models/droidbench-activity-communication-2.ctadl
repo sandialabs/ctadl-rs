@@ -7,3 +7,4 @@ source(S::arg(2), kind = "DroidBenchIccExtra") :-
 sink(F::arg(1), kind = "LogLeak") :-
   fun(F, name = "i", parent = "Landroid/util/Log;");
 
+query(each source -> each sink);
