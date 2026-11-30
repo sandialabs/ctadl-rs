@@ -5,8 +5,8 @@ use std::{fs::File, sync::Arc};
 
 use arrow::{
     array::{
-        Array, ArrayRef, BooleanArray, GenericStringArray, Int8Array, Int16Array, Int32Array,
-        Int64Array, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+        Array, ArrayRef, BooleanArray, GenericStringArray, GenericStringBuilder, Int8Array,
+        Int16Array, Int32Array, Int64Array, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
     },
     datatypes as arrowd,
     record_batch::RecordBatch,
@@ -555,8 +555,16 @@ macro_rules! impl_encode_newtype {
 impl EncodeColumn<facts::Path> for DefaultEncoder {
     #[inline]
     fn encode_column(name: &str, col: Vec<facts::Path>) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
-        let strings: Vec<String> = col.iter().map(facts::Path::to_dot_string).collect();
-        <Self as EncodeColumn<String>>::encode_column(name, strings)
+        // A column repeats a few distinct paths over many rows: spell each one once.
+        let mut spelled: hashbrown::HashMap<facts::Path, String, rustc_hash::FxBuildHasher> =
+            Default::default();
+        let mut builder = GenericStringBuilder::<i64>::with_capacity(col.len(), 0);
+        for p in &col {
+            builder.append_value(spelled.entry(*p).or_insert_with(|| p.to_dot_string()));
+        }
+        let array = Arc::new(builder.finish());
+        let f = arrowd::Field::new(name, arrowd::DataType::LargeUtf8, false);
+        (vec![f], vec![array])
     }
 }
 
