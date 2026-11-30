@@ -17,7 +17,7 @@ It is deterministic by construction: visit order depends only on IDs and sorted 
 
 ## Oracle of acceptance
 
-The output of `ctadl diff-query` must stay IDENTICAL.
+The output of `ctadl diff-query` must stay IDENTICAL. Compare two queries of one index: the old search, built to read the new index format, against the new search.
 
 There is no speed target. Measure before and after on the large apps; time and memory must not get worse.
 
@@ -31,4 +31,4 @@ Pruning will save more than any tuning of the search itself.
 ## Paths and storage
 
 - Paths: scan the log backwards once with a wanted set, exactly as in the DFS case, since a parent's record always precedes its child's. The paths are valid but not shortest. `diff-query --strict` may differ from before. A test that fails only because another valid path was chosen is restated; if a nightly `unexpected_lines` check changes, ask me first.
-- Storage: either format works, with a block being a row group in Parquet or an ID range in the memory-mapped Arrow file. Arrow is faster if the edges fit in page cache; Parquet is smaller if they don't.
+- Storage: either format works, with a block being a row group in Parquet or an ID range in the memory-mapped Arrow file. Arrow is faster if the edges fit in page cache; Parquet is smaller if they don't. For now: the index writes `assign` grouped by function, with a format version bump, so a later reader can load by block. The query still loads the whole index into memory, and a block is a function of the in-memory graph.

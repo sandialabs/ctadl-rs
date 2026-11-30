@@ -3,7 +3,8 @@
 Source: `intent.md`. This refines the query engine's search (`docs/spec.md` §4.1 step 3,
 `docs/query.md` "What the engine does beyond the contract"). It must stay consistent with
 `docs/spec.md` and with the contract of `docs/query.md`. `docs/spec.md` says nothing about
-search order, so it needs no change; `docs/query.md` and `docs/debugging.md` do (R17). It does
+search order, so it needs no change, and backward compatibility of on-disk formats is out of
+its scope (§1); `docs/query.md` and `docs/debugging.md` do (R19). It does
 not sequence the work.
 
 ## Background
@@ -44,6 +45,7 @@ not sequence the work.
 | **Sweep** | One pass over the blocks in block order, visiting only blocks with pending states. |
 | **Log** | The search's append-only list of discovery records. |
 | **Baseline** | The build at `b1eeb77fc`. |
+| **Reference build** | The baseline with only R9 and R10 added, so that it reads the new index format and searches as the baseline does. |
 
 ## Requirements
 
@@ -72,34 +74,45 @@ not sequence the work.
   state, in at most 12 bytes. The successor function finds a variable's edges by its id, with
   no hash lookup keyed by function or variable.
 
+**Storage**
+
+- R9. **`assign` grouped by function.** In a saved index the rows of `assign` are in ascending
+  order of their function column. The order within a function is not fixed. The table's
+  schema and its rows as a multiset do not change: `ctadl diff-index` of an index by the
+  baseline and one by the new build reports no difference.
+- R10. **Format version.** The index format version is 9, one more than the baseline's
+  (`ctadl-import/src/project.rs:189`), and an index in an older format is refused with a
+  request to re-index.
+
 **Paths**
 
-- R9. **Valid paths.** Every reported path is a walk of the graph from a selected source's start
+- R11. **Valid paths.** Every reported path is a walk of the graph from a selected source's start
   node to a selected sink vertex, with call/return matching respected. It has at least one step
   and its sink is not on its start's vertex. It need not be shortest.
-- R10. **The log suffices.** Paths are recovered from the log alone. A state's record follows
+- R12. **The log suffices.** Paths are recovered from the log alone. A state's record follows
   its parent's.
 
 **What does not change**
 
-- R11. **Oracle.** For every input of `large-query-measurements.md` and every query the nightly
-  regression suite runs, `ctadl diff-query` of the baseline's SARIF and the new build's, in its
-  default mode, prints `IDENTICAL`.
-- R12. **Contract.** The contract of `docs/query.md` holds for all four forms: (1), (2), and
+- R13. **Oracle.** For every input of `large-query-measurements.md` and every query the nightly
+  regression suite runs, `ctadl diff-query` of the reference build's SARIF and the new build's,
+  from one index, in its default mode, prints `IDENTICAL`. Both read the same index because
+  `diff-query` promises nothing of files from two indexes (`docs/spec.md` F12).
+- R14. **Contract.** The contract of `docs/query.md` holds for all four forms: (1), (2), and
   exactly one path per query, source, sink or pair. `tests/integration/query_contract.rs`
   passes unchanged.
-- R13. **Determinism.** For a fixed build, index, models and options the SARIF is byte-identical
+- R15. **Determinism.** For a fixed build, index, models and options the SARIF is byte-identical
   across runs, and does not depend on interning order:
   `tests/integration/determinism.rs:276` passes unchanged. The search is single-threaded.
-- R14. **Interfaces.** The CLI, its flags, the index's on-disk format, the SARIF's shape, the
+- R16. **Interfaces.** The CLI, its flags, the index's on-disk format but for R9 and R10, the SARIF's shape, the
   fields of the `QUERY_STATS` and `QUERY_SIZES` log lines, and the rows of `reach_projection`
   as a set do not change. No search is cut short by a limit.
-- R15. **No pruning.** Neither the sink-reachability bitmap nor the two-ended search of the
+- R17. **No pruning.** Neither the sink-reachability bitmap nor the two-ended search of the
   intent's "Pruning" section is part of this work.
 
 **Cost**
 
-- R16. **Measured.** The change is reported with before and after figures, on AccuWeather,
+- R18. **Measured.** The change is reported with before and after figures, on AccuWeather,
   org-wikipedia v0, Google-Chrome v0 and Telegram v0: graph build time, `taint_search` time,
   whole-query user time, peak memory footprint, states and sweeps per search. Peak footprint
   and user time are not higher than the baseline's beyond run-to-run noise on any of them. No
@@ -107,22 +120,23 @@ not sequence the work.
 
 **Documents and tests**
 
-- R17. **Documents.** `docs/query.md` (the searches and the path, lines 228-243),
+- R19. **Documents.** `docs/query.md` (the searches and the path, lines 228-243),
   `docs/debugging.md` (lines 165-175) and `PERFORMANCE.md` (line 384) describe the sweep order
-  and no longer say a path is breadth-first shortest. Code comments that say so are corrected.
-- R18. **Tests of the order and the graph.** Tests check R1–R5 directly on small graphs: a
+  and no longer say a path is breadth-first shortest. `docs/debugging.md` (lines 140-143) says
+  `assign` is ordered by function and unordered within one. Code comments that say so are corrected.
+- R20. **Tests of the order and the graph.** Tests check R1–R5 directly on small graphs: a
   forward edge is followed in the same sweep and a backward edge in the next; the early stop;
   the reach of an unstopped search against the breadth-first search's; and that the answer does
   not depend on the order of the endpoints. A test checks R7 against the baseline's successor
   function, kept for tests only, over every state reached on the Flowy fixtures.
-- R19. **Tests that pinned a path.** A test or nightly case that fails only because another
+- R21. **Tests that pinned a path.** A test or nightly case that fails only because another
   valid path was chosen is restated to what the contract fixes, or to the new path where the
   test is about a path's shape. No expected connection is removed. A nightly case whose
   `unexpected_lines` check changes is not restated without the user's review.
 
 ## Design
 
-### D1. Variable ids and blocks (R1, R6, R13)
+### D1. Variable ids and blocks (R1, R6, R15)
 
 `TaintSearchGraph::new` (`search.rs:228`) numbers every variable key that can be a node:
 
@@ -198,7 +212,7 @@ There is no bitmap over states: a state's path is not dense in its variable, so 
 hash set of the compact keys of R8. Blocks are dense, so the set of blocks with work may be a
 bitmap.
 
-### D4. The log and paths (R9, R10)
+### D4. The log and paths (R11, R12)
 
 The log is the result's `states` vector: one record per discovered state, holding the node, its
 `TaintState`, the log index of its parent and the edge taken, as `SearchState` does now
@@ -208,7 +222,7 @@ first. A path to a target is its chain of parent indices, as `path_to` reads it
 needed. `answer::search` turns each node of a chain back into a `TaintNode` through the id
 table of D1, so `QueryPath` and everything the formatter reads are unchanged.
 
-### D5. Callers (R3, R4, R12, R14)
+### D5. Callers (R3, R4, R14, R16)
 
 `answer::search` (`answer.rs:283`) and `reach_projection` (`search.rs:753`) call the new search.
 Start nodes and target vertices are translated to variable ids on the way in. The targets, the
@@ -217,9 +231,9 @@ vertex (`answer.rs:229-258`) and the final sort of paths are unchanged: none dep
 order of discovery. `AnswerStats` gains the number of sweeps, logged on a new line or after
 `QUERY_STATS`'s existing fields.
 
-`find_annotated_paths_from_set` stays, as the reference the tests of R18 compare reach with.
+`find_annotated_paths_from_set` stays, as the reference the tests of R20 compare reach with.
 
-### D6. Why the oracle holds (R11, R12)
+### D6. Why the oracle holds (R13, R14)
 
 The graph is the same (R7), and reachability from a start set does not depend on the order of
 discovery (R4). Under `each -> each` every reached target vertex gets a path, so the pairs are
@@ -227,7 +241,7 @@ the same. Under an `any` side the search may reach another sink first or from an
 which changes a path's ends on that side only, and the default `diff-query` drops that side.
 Under `--strict` the two builds differ, which the intent accepts ("valid but not shortest").
 
-### D7. Tests and documents (R17–R19)
+### D7. Tests and documents (R19–R21)
 
 Known to pin the breadth-first choice: `answer.rs:628-631` (which source `any -> any` picks) and
 `ctadl-ir/src/graph/tests.rs:371,415-416,432-433` (target order). Possibly affected, to be
@@ -236,20 +250,34 @@ settled by running them: `tests/integration/step_props.rs`, `cli.rs:194-212`,
 `expected_lines` and `unexpected_lines` are checked against every step of every code flow
 (`xtask/src/regression.rs:1309`, `xtask/src/assertions.rs:550`, `assertions.rs:589`).
 
+### D8. `assign` on disk (R9, R10)
+
+The index drains `assign` from a hash map keyed by `(function, source variable)`
+(`ctadl-index/src/index_engine/cond_trie.rs:916`), so each such group is contiguous and the
+groups are in hash order. The rows are put in function order once, where every engine hands
+them over to be saved (`ctadl-index/src/index_engine/mod.rs:2867`), by a sort on the function
+column alone, in place. The function column is the row's own, so a load of a global is with
+the function that loads it, not with the global frame.
+
+The writer's row groups stay 64K rows (`ctadl-index/src/facts/parquet.rs:175`) and are not cut
+at function boundaries. Nothing in this work reads `assign` by row group or by function: the
+query still loads the whole table, and the grouping is for a later reader. The graph build of
+D1 may rely on it to number a function's variables as it meets them.
+
 ## Concerns
 
-- C1. **Storage.** The intent says a block may be a Parquet row group or an ID range of a
-  memory-mapped Arrow file. Today the whole index is read into memory
-  (`ctadl-index/src/facts/parquet.rs:153`), `assign` is not grouped by function on disk
-  (`ctadl-index/src/index_engine/cond_trie.rs:916`), and nothing uses Arrow IPC. The spec
-  assumes no change to storage: a block is a function of the in-memory graph.
+None open.
 
 Settled: state IDs. Variable keys are numbered densely when the graph is built (R6–R8, D1,
 D2); states are not, so there are no bitmaps over states.
 
-Settled: speed target. None; the change is measured and must not regress (R16). Sweep order
+Settled: speed target. None; the change is measured and must not regress (R18). Sweep order
 expands the same states as breadth-first, so the gain to expect is the graph's (R8).
 
 Settled: reported paths. Paths may be longer and, under an `any` side, between other ends;
 `diff-query --strict` against the baseline differs. Tests that pinned a path are restated, and
-a changed `unexpected_lines` check goes to the user (R19).
+a changed `unexpected_lines` check goes to the user (R21).
+
+Settled: storage. `assign` is written grouped by function, with a new format version (R9, R10,
+D8). The query still loads the whole index into memory; a block is a function of the in-memory
+graph, not a row group, and nothing is memory-mapped.
