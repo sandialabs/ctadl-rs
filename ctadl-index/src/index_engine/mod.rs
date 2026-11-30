@@ -1875,18 +1875,7 @@ ascent_source! {
 
     // Compute assignments from call sites
     //
-    // Semantics: S10's copies `p_i = a_i` and `r = ret`, written as edges in both directions
-    // between the actual and the call-arg vertex. The reverse edge stands for S8's backward rule
-    // through the copy, filtered by `isout` and the formal's `FormalType`: `SharedFields` is S8's
-    // "the empty suffix moves forward only". `Shared` also writes the whole variable back
-    // ("shared formals" row, adds), and `Copied` writes nothing back ("copied formals" row,
-    // loses).
-    assign_like(func_id, v.clone(), p, cv.clone(), Path::empty(), Cond::Always),
-    assign_like(func_id, cv.clone(), Path::empty(), v.clone(), p, Cond::Always) <--
-        actual_param(call_site_slice, n, vx),
-        let InsnSiteId {func_id, insn_id} = InsnSiteId::unpack_from_slice(&**call_site_slice).unwrap(),
-        let cv = call_arg!(insn_id, *n),
-        let FlowVertex(v, p, ..) = vx;
+    // The assignments from call sites are seeded with the program's own (`EngineInput::new`).
 
     // Compute assignments from summaries: an unconditional summary at every site that calls
     // its function, under the site's condition. A conditional one is applied by rule 3.2.
@@ -2598,6 +2587,20 @@ impl<'a> EngineInput<'a> {
                 )
             },
         ));
+        // Semantics: S10's copies `p_i = a_i` and `r = ret`, written as edges in both directions
+        // between the actual and the call-arg vertex. The reverse edge stands for S8's backward
+        // rule through the copy, filtered by `isout` and the formal's `FormalType`:
+        // `SharedFields` is S8's "the empty suffix moves forward only". `Shared` also writes the
+        // whole variable back ("shared formals" row, adds), and `Copied` writes nothing back
+        // ("copied formals" row, loses). They are facts, so they are built here, straight into
+        // the store, rather than derived in the fixpoint and merged through its delta.
+        assign_like.reserve(2 * facts.actual_param.len());
+        for (site, n, FlowVertex(v, p, ..)) in &facts.actual_param {
+            let InsnSiteId { func_id, insn_id } = InsnSiteId::unpack_from_slice(&**site).unwrap();
+            let cv = call_arg!(insn_id, *n);
+            assign_like.push((func_id, *v, *p, cv, Path::empty()));
+            assign_like.push((func_id, cv, Path::empty(), *v, *p));
+        }
         log::debug!(
             "[mem cp] + assign_like ({} rows, facts.assign consumed): {:.1} MB",
             assign_like.len(),
