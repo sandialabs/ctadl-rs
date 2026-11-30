@@ -153,6 +153,15 @@ do not. No query output changes.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test --workspace`, `cargo xtask regression --frontend lua`, and the `diff-index` above.
 
+**As built.**
+- **Answering on reversed facts.** `Flowy::answer` was split into `answer` and `answer_on(&QueryFacts, &Form)`. The reversed-`assign` check asserts that the pairs are equal exactly, not only as a set.
+- **The `cli.rs` assertion.** It also checks that the fixture's rows span more than one function.
+- **Mutation check.** Without the sort, both `parallel_engine_matches_serial` and the `cli.rs` assertion fail.
+- **Regression run.**
+  - `diff-index` of the baseline and new org-wikipedia indexes prints `IDENTICAL`.
+  - The new `assign` is in ascending function order (0 descents over 73,397 functions).
+  - The machine was busy, so two index pairs were run, in opposite orders. Wall and user time were noise. Peak was 5.18–5.41 GB for the baseline and 5.46–5.48 GB for the new build.
+
 ## Phase 3: the sweep search (R1, R2, R3, R5, R12, D3, D4)
 
 Depends on: nothing.
