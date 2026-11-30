@@ -175,6 +175,14 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
         s.hybrid_context_summary, p.hybrid_context_summary,
         "context_summary"
     );
+    // Every engine hands `assign_like` over grouped by function, before the multiset
+    // comparison below throws the order away.
+    for (side, result) in [("first", &a), ("second", &b)] {
+        assert!(
+            result.assign_like.is_sorted_by_key(|r| r.0),
+            "{side} run's assign_like is not in function order"
+        );
+    }
     assert_same_rows("", a, b);
 }
 

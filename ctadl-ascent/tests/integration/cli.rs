@@ -1880,6 +1880,16 @@ fn inspect_index_graph_matches_the_stored_assign_relation() {
         let index_path = project.index_path().unwrap();
         let assign = facts::schema::assign::try_load(&index_path).unwrap();
         assert!(!assign.is_empty(), "the fixture must index to something");
+        // The table is saved grouped by function, in ascending function order.
+        let functions: Vec<_> = assign.iter().map(|r| r.0).collect();
+        assert!(
+            functions.is_sorted(),
+            "assign rows are not in function order: {functions:?}"
+        );
+        assert!(
+            functions.first() != functions.last(),
+            "the fixture must have assign rows in more than one function: {functions:?}"
+        );
         assert_eq!(
             edge_lines(&dot).len(),
             assign.len(),
