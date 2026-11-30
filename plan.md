@@ -501,6 +501,12 @@ the baseline's on the index the new build wrote.
 
 **Gate.** `cargo xtask regression` through the wrapper, in its own target directory.
 
+**As built.** The suite ran with `ctadl-p6`, a release build of phase 6's code, against the baseline.
+- **Pass/fail list.** 262 passed and 4 xfail, identical case by case to phase 0's list.
+- **Comparisons.** 228 `diff-query` reports, all `IDENTICAL`, and the disagreement log is empty.
+- **Restatements.** No case was restated and no `unexpected_lines` changed, so there is no commit.
+- **Output.** `/Volumes/Shampoo/ctadl-block-sweep/phase7/`.
+
 ## Phase 8: measurements (R18)
 
 Depends on: 6, 7.
