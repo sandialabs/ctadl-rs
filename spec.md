@@ -141,11 +141,19 @@ not sequence the work.
 
 `TaintSearchGraph::new` (`search.rs:228`) numbers every variable key that can be a node:
 
-- both ends of every `assign` row, the source's key under `home` (`search.rs:68`);
+- both ends of every `assign` row, each under `home` (`search.rs:68`): the successor function
+  homes every destination (`search.rs:568-576`), so a global is reached under the global frame
+  whether it is loaded or only stored;
 - every `formal_param` key;
 - for every call and every formal of its callee, the caller's call-argument variable, which
   the return step builds today with `FlowVariable::call_actual` (`search.rs:534-543`);
-- every endpoint's vertex.
+- every endpoint's vertex, under the function the endpoint names, which is not homed
+  (`answer.rs:99-106`).
+
+The tables keyed by a row's own `(function, destination)`, `loads_by_dst` and `copies_by_dst`
+(`search.rs:255-259`, `search.rs:325`), attach a row to that key's id when the key has one: it
+is an endpoint's, or the destination is not a global. Otherwise the row is dropped, since no
+node has that key. It is never merged into the homed key's list.
 
 Ids are given function by function in ascending `FunctionId`, the global frame last. A table
 of each function's id range gives a variable's block, and a table from id to
