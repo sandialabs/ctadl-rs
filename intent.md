@@ -2,12 +2,14 @@
 
 The search
 
-Keep two bitmaps, visited and pending (125 MB together), and treat each function or row group as a block.
+Keep two sets, visited and pending, and treat each function or row group as a block.
 
-1. Set the source's bit in both.
-1. Sweep blocks in ascending ID order, skipping any block with no pending bits.
-1. Within a block, expand pending nodes in ID order until the block has none left. A newly discovered neighbour gets its visited and pending bits set and a (child, parent) record appended to the log.
-1. Repeat sweeps until no pending bits remain, or stop the moment the last destination is discovered.
+The first idea was two bitmaps over node IDs (125 MB together). The graph is implicit and a node has no ID before the search discovers it, so instead: number every (function, variable) densely when the graph is built, a function's numbers contiguous and functions in ID order. A node is (variable number, path, level, scope). Visited is a hash set of nodes; pending is a queue per block. Adjacency is arrays indexed by variable number.
+
+1. Put the source in both.
+1. Sweep blocks in ascending ID order, skipping any block with nothing pending.
+1. Within a block, expand pending nodes in the order they were discovered until the block has none left. A newly discovered neighbour is added to visited and pending and a (child, parent) record appended to the log.
+1. Repeat sweeps until nothing is pending, or stop the moment the last destination is discovered.
 
 A neighbour with a higher ID is picked up later in the same sweep; one with a lower ID in another block waits for the next sweep. This is the same reason dataflow iteration in reverse postorder converges quickly: with the function-contiguous layout most edges point forward, so the number of sweeps tracks how deeply the backward edges (loops, returns to earlier callers) nest, not the path length. Each sweep is a monotone pass over only the blocks that have work.
 
