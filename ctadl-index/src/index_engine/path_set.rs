@@ -97,6 +97,31 @@ fn fold(p: Path, n: usize, h: u32) -> u32 {
     suffix_hash(head, fold(tail, n - 1, h))
 }
 
+/// Every prefix of `p`, shortest first: `[]`, `p[..1]`, and so on up to `p` itself, as
+/// [`Path::prefix_keys`] has them. A prefix of `head · tail` is `[]` or `head` consed onto a
+/// prefix of `tail`, so each path's prefixes take one cons apiece from its tail's, which `memo`
+/// keeps for the members sharing that tail. A prefix of a normal path is normal, so the cons
+/// needs no renormalizing.
+fn prefixes(p: Path, memo: &mut hashbrown::HashMap<Path, Box<[Path]>>) -> &[Path] {
+    const EMPTY: &[Path] = &[Path::EMPTY];
+    // The suffixes of `p` whose prefixes are not known yet, longest first.
+    let mut todo = Vec::new();
+    let mut q = p;
+    while !q.is_empty() && !memo.contains_key(&q) {
+        todo.push(q);
+        q = q.tail();
+    }
+    for &s in todo.iter().rev() {
+        let (head, tail) = s.uncons().expect("a suffix in `todo` is not empty");
+        let below: &[Path] = if tail.is_empty() { EMPTY } else { &memo[&tail] };
+        let mut mine = Vec::with_capacity(below.len() + 1);
+        mine.push(Path::EMPTY);
+        mine.extend(below.iter().map(|&k| Path::cons(head.clone(), k)));
+        memo.insert(s, mine.into_boxed_slice());
+    }
+    if p.is_empty() { EMPTY } else { &memo[&p] }
+}
+
 /// The admissible paths. See the module docs.
 ///
 /// Members are numbered by rank, their order by handle. Each member's precomputed splits sit in
@@ -145,15 +170,33 @@ impl PathSet {
             max_depth: 0,
             split_misses: AtomicUsize::new(0),
         };
+        let mut memo = hashbrown::HashMap::new();
         for &p in &members {
             set.bits[p.raw() as usize / 64] |= 1 << (p.raw() % 64);
             set.exact_at.push(set.exact.len() as u32);
-            set.exact.extend(p.prefix_keys());
             set.wild_at.push(set.wild.len() as u32);
-            set.wild.extend(p.prefix_keys_wild());
-            set.trailing
-                .push(p.split_trailing_offset().unwrap_or((Path::EMPTY, 0)));
-            set.max_depth = set.max_depth.max(p.len());
+            // Split `k` is `(p[..k], p[k..])`: the exact splits are all of them, the wild ones
+            // those whose rest begins with an offset or `#value`, and the trailing-offset split
+            // the last one, when its rest is an offset.
+            let keys = prefixes(p, &mut memo);
+            let mut trailing = (Path::EMPTY, 0);
+            let mut rest = p;
+            for &key in keys {
+                set.exact.push((key, rest));
+                match rest.uncons() {
+                    Some((PathSegment::Offset(Offset(m)), tail)) => {
+                        set.wild.push((key, rest));
+                        if tail.is_empty() {
+                            trailing = (key, *m);
+                        }
+                    }
+                    Some((PathSegment::Value, _)) => set.wild.push((key, rest)),
+                    _ => {}
+                }
+                rest = rest.tail();
+            }
+            set.trailing.push(trailing);
+            set.max_depth = set.max_depth.max(keys.len() - 1);
             if !p.is_empty() {
                 set.table
                     .insert_unique(wide(p.suffix_hash()), p, |q| wide(q.suffix_hash()));
@@ -553,6 +596,21 @@ mod tests {
         assert_eq!(set.split_trailing_offset(&Path::empty()), None);
         assert_eq!(set.split_misses(), 0);
         assert!(set.bytes() > 0);
+        // Members sharing tails share their prefixes' construction; each still gets its own.
+        let members = [
+            ".a.[4].c.#value",
+            ".b.[4].c.#value",
+            ".[4].c.#value",
+            ".a.b.[-8]",
+            ".b.[-8]",
+        ]
+        .map(p);
+        let set = PathSet::from_paths(members);
+        for q in members {
+            assert_eq!(set.splits(&q).exact, q.prefix_keys().as_slice());
+            assert_eq!(set.splits(&q).wild, q.prefix_keys_wild().as_slice());
+            assert_eq!(set.split_trailing_offset(&q), q.split_trailing_offset());
+        }
         // An empty member splits only into itself.
         let empty = PathSet::from_paths([Path::empty()]);
         assert_eq!(
