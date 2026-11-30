@@ -23,12 +23,12 @@ however many imports run it at once.
 # Memory
 
 The memory budget is [`MEMORY_ENV`] when it is set (the JVM's `-Xmx` syntax: `48G`, `4096M`),
-else half the machine's physical memory. A Ghidra run's share is its JVM heap cap plus
-[`JVM_OVERHEAD_MIB`] for the rest of the JVM, and the heap cap is what the JVM is started
-with, so the JVMs running at once cannot together grow past the budget. The heap a library
-gets follows its size (see `apk_native`); a share bigger than the whole budget is still
-granted, but only when nothing else is running, so one huge library behaves as it would on its
-own.
+else half the machine's physical memory (8 GiB off Unix, where it is not read). A Ghidra
+run's share is its JVM heap cap plus [`JVM_OVERHEAD_MIB`] for the rest of the JVM, and the
+heap cap is what the JVM is started with, so the JVMs running at once cannot together grow
+past the budget. The heap a library gets follows its size (see `apk_native`); a share bigger
+than the whole budget is still granted, but only when nothing else is running, so one huge
+library behaves as it would on its own.
 
 Once Ghidra exits, a run keeps a smaller share, an estimate of what lowering its facts takes in
 this process. The Dex half of an APK is counted too, at an estimate from its Dex size, and only
@@ -253,6 +253,7 @@ fn default_memory_mib() -> u64 {
 }
 
 /// The machine's physical memory, in MiB.
+#[cfg(unix)]
 fn physical_memory_mib() -> Option<u64> {
     // SAFETY: `sysconf` reads a system constant and has no preconditions.
     let (pages, page_size) = unsafe {
@@ -265,6 +266,12 @@ fn physical_memory_mib() -> Option<u64> {
         .ok()?
         .checked_mul(u64::try_from(page_size).ok()?)?;
     (bytes > 0).then_some(bytes >> 20)
+}
+
+/// Unknown off Unix: `sysconf` is POSIX-only.
+#[cfg(not(unix))]
+fn physical_memory_mib() -> Option<u64> {
+    None
 }
 
 /// Parses a size in the JVM's `-Xmx` syntax into MiB, rounding down; `None` for anything else
@@ -375,6 +382,7 @@ mod tests {
         assert_eq!(parse_size_mib(""), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn physical_memory_is_known() {
         assert!(physical_memory_mib().is_some_and(|mib| mib > 0));
