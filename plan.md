@@ -67,6 +67,18 @@ Depends on: nothing.
 
 **Gate.** The files exist for all four apps; the two suites' results are recorded.
 
+**As built.**
+- At `b1eeb77fc` the query given only `-m android-privacy.json` is `query(source -> sink);`: one search stopped at the first sink, 1,910–7,520 states. It does not exercise the search, so these runs measure load, endpoints and output only. Two search-heavy workloads were added, each passed as an extra `-m` file, and they are the R18 workloads from here on:
+  - **A** is `query(source -> each sink);`, one exhaustive search, on all four apps.
+  - **B** is `query(each source -> each sink);` on AccuWeather and org-wikipedia. It does 1,212 and 568 searches, or 288M and 87M states.
+  - Baseline medians of user time: A is 37.3 / 19.0 / 24.9 / 49.1 s (AccuWeather, org-wikipedia, Chrome, Telegram), and B is 180.7 / 53.5 s.
+- AccuWeather's store holds only the whole app (project `app`), so "AccuWeather" means that project, as in `large-query-measurements.md` §3.
+- The stores were cloned to `/Volumes/Shampoo/ctadl-block-sweep/stores/`. The baseline accepted every index. The binary is built with `-p ctadl-ascent --bin ctadl`.
+- On the unchanged tree:
+  - `cargo test --workspace`: 2192 passed, 4 ignored.
+  - `cargo xtask regression`: 262 passed, 4 xfail.
+- The raw data and summary are in `/Volumes/Shampoo/ctadl-block-sweep/phase0/`.
+
 ## Phase 1: time the graph build and the search (R18)
 
 Depends on: nothing.
