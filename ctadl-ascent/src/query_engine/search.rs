@@ -18,12 +18,15 @@ The regime:
    demand-driven field-alias back-flow. No alias closure is materialized.
 2. The run's query says which searches run ([`answer_query`], see
    [`super::answer`]): one from every selected source, or one per source.
-3. Each search is [`find_annotated_paths_from_set`], a multi-start
-   realizable-path search, over the implicit graph whose edges
-   are expanded on demand from `assign_like`, `formal_param`, and `call`
-   ([`TaintSearchGraph`]). Expansion reaches the aliases of a node (the copy
-   sources holding the same object, when its scope allows the hop; the bases
-   of the loads that defined it) as well as its direct assignment successors.
+3. Each search is
+   [`sweep_annotated_paths_from_set`](ctadl_ir::graph::sweep::sweep_annotated_paths_from_set),
+   a multi-start realizable-path search in sweep order, the blocks being
+   functions, over the implicit graph whose edges are expanded on demand from
+   `assign_like`, `formal_param`, and `call` ([`CompactGraph`], which has the
+   edges of the test-only `TaintSearchGraph` in array form). Expansion reaches
+   the aliases of a node (the copy sources holding the same object, when its
+   scope allows the hop; the bases of the loads that defined it) as well as
+   its direct assignment successors.
    The search threads a [`TaintState`] annotation along the edges so
    call/return matching is respected: a `Call` edge enters `Restricted`, and a
    `Return` edge is only traversable while `Free`.
@@ -32,9 +35,9 @@ The regime:
    into any function's load of it, by a `Global` edge, which resets the
    annotation to `Free`.
 4. The selected sinks are the search targets. A path is the parent chain of
-   the first state a search reaches at a target vertex, so it is breadth-first
-   shortest from its start set. The returned [`QueryResult`] carries the paths,
-   which the SARIF formatter writes one result each.
+   the first state a search discovers at a target vertex: a valid path from
+   its start set, not necessarily a shortest one. The returned [`QueryResult`]
+   carries the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
 to its end, reporting what each reaches rather than paths. Only tests use it.
@@ -132,8 +135,8 @@ pub(crate) type TaintVertex = (FunctionId, FlowVariable, Path);
 /// hop that carries object identity (see [`ObjectScope`]), and formal/actual
 /// call-boundary steps.
 ///
-/// Every adjacency list is in content order: the search tries successors in list order, so it
-/// breaks ties between equal-length paths by it, and the index's row order depends on handles.
+/// Every adjacency list is in content order: the search tries successors in list order, so that
+/// order decides which path it finds, and the index's row order depends on handles.
 ///
 /// The query searches [`CompactGraph`](super::compact::CompactGraph), which has the same edges in
 /// the same order; this graph is kept for tests, as the reference that one is checked against.
@@ -591,11 +594,9 @@ impl LazySuccessors for TaintSearchGraph {
     }
 }
 
-/// The same one-bit call/return discipline the formatter's realizable-path
-/// search uses (see the [`Annotation`](ctadl_ir::graph::Annotation) impl for
-/// [`TaintState`] in the formatter), applied during taint discovery itself: an
-/// `Intra` step preserves the state, a `Call` step enters `Restricted`, and a
-/// `Return` step is only traversable while `Free`.
+/// The call/return discipline of [`state_after`]: an `Intra` step keeps the state, a `Call` step
+/// enters `Restricted`, a `Return` step is taken only while `Free`, and a `Global` step resets
+/// it to `Free`.
 #[cfg(test)]
 impl LazyAnnotation<TaintSearchGraph> for TaintState {
     fn start() -> Self {

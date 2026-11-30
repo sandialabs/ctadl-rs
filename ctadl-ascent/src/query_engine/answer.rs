@@ -13,9 +13,10 @@ calls for:
 | `each -> any` | one per start node | at the first target |
 | `each -> each` | one per start node | when every target vertex is reached, or nothing is left |
 
-A path is the parent chain of the first state the search reaches at a target vertex, so it is
-breadth-first shortest from its start set. Searches share nothing: each search's states are
-dropped before the next one starts, and only the paths found are kept.
+Each search runs in sweep order, the blocks being functions. A path is the parent chain of the
+first state the search discovers at a target vertex: a valid path from its start set, not
+necessarily a shortest one. Searches share nothing: each search's states are dropped before the
+next one starts, and only the paths found are kept.
 */
 
 use std::cmp::Ordering;
