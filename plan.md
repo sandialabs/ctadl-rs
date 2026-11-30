@@ -226,7 +226,7 @@ variable ids and array adjacency. Additive: the query still uses `TaintSearchGra
 **Files.**
 - `ctadl-ascent/src/query_engine/compact.rs` (new) and its `mod` line in
   `ctadl-ascent/src/query_engine/mod.rs:196-199`.
-  - Variable ids as P1 and P2 list them, given function by function in ascending `FunctionId`
+  - Variable ids as D1 lists them, less the pairs of P2, given function by function in ascending `FunctionId`
     (the global frame's id is the largest, so it is last), in first-appearance order within a
     function: a count per function, then a fill, with no sort by content and no iteration of
     a hash container. A table of each function's id range gives the dense block number; a
@@ -293,7 +293,7 @@ lists of D2 hold one entry per pair, where today's hold one per edge.
   `search.rs:931-945`, reusing `search::tests::{source, sink, field_path}` (`search.rs:812-840`):
   a global stored in one function and never loaded; a source endpoint on `(f, $g)` with `f` not
   the frame, where `f` also loads into `$g`; a call whose callee has a formal with no `assign`
-  row. Same comparison as above (P1, R6). No Flowy fixture is known to have these shapes.
+  row. Same comparison as above (R6, D1). No Flowy fixture is known to have these shapes.
 - In the same tests: the ids of each function are contiguous and functions ascend, the frame
   last (R6).
 - Existing, still passing unchanged: everything; nothing calls the new graph.
