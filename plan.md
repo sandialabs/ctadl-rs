@@ -336,6 +336,17 @@ indexes, which `diff-query` does not support. It does run whatever `$CTADL_BIN` 
 
 **Gate.** The self-test above.
 
+**As built.**
+- **Variables.** The binaries come from `CTADL_NEW_BIN` and `CTADL_BASELINE_BIN`.
+- **Disagreement log.** An optional `CTADL_VS_BASELINE_LOG` gets one line per disagreement. Some cases expect a failing query, and the xfail cases are expected to fail, so the suite's pass/fail list alone can hide a disagreement. The comparison passes only if the log is empty.
+- **Exit status.** A difference in exit status between the two builds is a disagreement.
+- **`--dump-taint-graph`.** Its path is suffixed for the baseline run, as `-o` is.
+- **Which `diff-query`.** The baseline's `diff-query` runs, with the baseline file as A and the new file as B.
+- **Self-test.**
+  - Pass/fail list: 262 passed, 4 xfail, identical case by case to phase 0's.
+  - Comparisons: 228 queries, all `IDENTICAL`, and the log is empty.
+  - Output: `/Volumes/Shampoo/ctadl-block-sweep/phase5/`.
+
 ## Phase 6: the query uses the sweep search over the compact graph (R1–R8, R11–R16, R20, R21, D4, D5, D6)
 
 Depends on: 1, 3, 4.
