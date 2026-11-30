@@ -66,6 +66,31 @@ come from the flake (`CTADL_ANDROID_ICC_APKS`, set in the dev shell); without it
 Under the hood both paths invoke the `xtask` task runner (`xtask/src/`) over the
 cases. The flake check above remains the canonical path and the one used in CI.
 
+### Comparing every query with a baseline build
+
+`nightly/scripts/ctadl-vs-baseline.sh` stands in for `ctadl`, so a change that should not
+change any answer can be checked against every query the suite runs. The harness runs
+whatever `$CTADL_BIN` names, and does not build `ctadl` when it is set:
+
+```sh
+: > /path/to/disagreements.log
+CTADL_NEW_BIN=/path/to/new/ctadl \
+CTADL_BASELINE_BIN=/path/to/baseline/ctadl \
+CTADL_VS_BASELINE_LOG=/path/to/disagreements.log \
+CTADL_BIN="$PWD/nightly/scripts/ctadl-vs-baseline.sh" \
+  cargo xtask regression
+test ! -s /path/to/disagreements.log
+```
+
+Every command but `query` runs the new build alone. A `query` runs the new build, then the
+baseline with the same arguments on the same index, writing `<output>.baseline`, then
+`ctadl diff-query` (the baseline's) of the two, in its default mode, into
+`<output>.diff-query`. Unless both builds exit alike and the report says `IDENTICAL`, the
+wrapper names both files on stderr, appends a line to `$CTADL_VS_BASELINE_LOG`, and exits
+non-zero, which fails the case. Some cases expect a query to fail, and an XFAIL case
+expects its case to fail, so the log, not the case list, is the verdict: the run agrees
+with the baseline when the log is empty.
+
 ## How discovery works
 A test case = a source file paired with its config and the config's model file.
 Drop the files in and they are picked up automatically; no list to edit.
