@@ -241,6 +241,61 @@ where
             Inner::ByPath { map, .. } => map.get(p).map(|set| Get::ByPath(set.iter())),
         }
     }
+
+    /// Each distinct path with its leaves, as [`Self::get`] gives them. Allocates nothing: in
+    /// the flat regime a path is yielded at its first leaf, found by rescanning the leaves
+    /// before it, so a group of `n` leaves costs O(n²) comparisons with `n` at most
+    /// [`SMALL_THRESHOLD`].
+    #[inline]
+    pub fn paths(&self) -> Paths<'_, P, A, B> {
+        match &self.inner {
+            Inner::Flat(set) => Paths::Flat {
+                start: set.iter(),
+                it: set.iter(),
+                seen: 0,
+            },
+            Inner::ByPath { map, .. } => Paths::ByPath(map.iter()),
+        }
+    }
+}
+
+/// Iterator over a group's distinct paths. See [`PathGroup::paths`].
+pub enum Paths<'a, P, A, B> {
+    Flat {
+        start: SetIter<'a, (P, A, B), SMALL_THRESHOLD>,
+        it: SetIter<'a, (P, A, B), SMALL_THRESHOLD>,
+        seen: usize,
+    },
+    ByPath(hashbrown::hash_map::Iter<'a, P, Set<(A, B)>>),
+}
+
+impl<'a, P, A, B> Iterator for Paths<'a, P, A, B>
+where
+    P: Clone + Eq + Hash,
+    A: Clone + Eq + Hash,
+    B: Clone + Eq + Hash,
+{
+    type Item = (&'a P, Get<'a, P, A, B>);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Paths::Flat { start, it, seen } => loop {
+                let (p, _, _) = it.next()?;
+                let before = *seen;
+                *seen += 1;
+                if !start.clone().take(before).any(|(pp, _, _)| pp == p) {
+                    return Some((
+                        p,
+                        Get::Flat {
+                            it: start.clone(),
+                            p: p.clone(),
+                        },
+                    ));
+                }
+            },
+            Paths::ByPath(it) => it.next().map(|(p, set)| (p, Get::ByPath(set.iter()))),
+        }
+    }
 }
 
 impl<P, A, B> IntoIterator for PathGroup<P, A, B>
@@ -514,6 +569,16 @@ mod model_tests {
                 g.num_paths(),
                 model.iter().map(|l| l.0).collect::<HashSet<_>>().len()
             );
+            // `paths` yields each path once, with exactly its leaves.
+            let mut by_path: Vec<(u32, u16, u64)> = Vec::new();
+            let mut seen = HashSet::new();
+            for (p, leaves) in g.paths() {
+                assert!(seen.insert(*p), "round {round}: path {p} twice");
+                by_path.extend(leaves.map(|(a, b)| (*p, *a, *b)));
+            }
+            assert_eq!(seen.len(), g.num_paths());
+            assert_eq!(by_path.len(), model.len());
+            assert_eq!(by_path.into_iter().collect::<HashSet<_>>(), model);
             let owned: HashSet<_> = g.into_iter().collect();
             assert_eq!(owned, model);
         }
