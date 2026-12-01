@@ -11,8 +11,8 @@ during the visit included, until it has none. A successor in a higher block is e
 in the same sweep, one in a lower block in the next. Sweeps repeat until nothing is pending.
 
 When most edges point to a higher block, the number of sweeps tracks how deeply the backward
-edges nest, not how long the paths are. A path to a target is still its first discoverer's chain, so it is a real walk but not
-necessarily a shortest one.
+edges nest, not how long the paths are. A path to a target is still its first discoverer's
+chain, so it is a real walk but not necessarily a shortest one.
 
 The order of discovery depends only on the order of the starts, the block numbers and the
 order of each successor list: no hash container is iterated.

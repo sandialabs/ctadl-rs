@@ -57,21 +57,13 @@ pub(super) type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHa
 pub(super) type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
-    CallArgId, FlowEdge, FlowVariable, FunctionId, GLOBAL_FRAME, IdMap, Path, TaintDirection,
-    TaintLevel, TaintState,
+    FlowEdge, FlowVariable, FunctionId, IdMap, Path, TaintDirection, TaintLevel, TaintState,
 };
 
 use super::compact::{CompactGraph, VarId};
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
-
-/// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
-/// every function shares.
-#[inline]
-pub(super) fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
-    if v.is_global() { GLOBAL_FRAME } else { f }
-}
 
 /// Which objects a taint on a *non-empty* access path `v.p` is about.
 ///
@@ -108,55 +100,15 @@ pub enum ObjectScope {
     Fixed,
 }
 
-/// A node of the implicit taint graph: an access path (variable and path) within a
-/// function, plus the [`TaintLevel`] magnitude and the [`ObjectScope`] carried
-/// in-band. Both must live in the node (not the annotation) because successor
-/// generation
-/// ([`LazySuccessors::labeled_successors`](ctadl_ir::graph::LazySuccessors::labeled_successors))
-/// sees only the node, and a saturating vertex generates extra edges a plain one does not, just
-/// as an `All`-scoped vertex generates the backward copy hop a `Fixed` one does not.
-/// The [`TaintState`] call/return discipline stays the annotation — the three
-/// are orthogonal.
+/// A node of the taint graph by its key: an access path (variable and path) within a function,
+/// with the [`TaintLevel`] and [`ObjectScope`] of a
+/// [`CompactNode`](super::compact::CompactNode).
 pub(crate) type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectScope);
 
 /// The level-agnostic vertex identity `(function, variable, path)`, used
 /// for sink matching and emission — where the taint magnitude is invisible (the
 /// lattice "collapses" to a plain reached state).
 pub(crate) type TaintVertex = (FunctionId, FlowVariable, Path);
-
-/// `p·#value`, when it is a materialized path and `p` does not already end in `#value`.
-pub(super) fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
-    if p.iter().last().is_some_and(|s| s.is_value()) {
-        return None;
-    }
-    let vp = p.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
-    paths.contains(&vp).then_some(vp)
-}
-
-/// Whether a load at `q` off a vertex saturating at `p` reads a saturated value. Offsets
-/// are ignored (`[3].deref` is below `.deref`). A read at or below `p` does; a sibling
-/// field does not; a read of a parent of `p` does only when what remains below it is
-/// exactly `.deref`, i.e. it yields a pointer whose whole pointee is saturated. Any other
-/// parent read (a struct with one saturated field) is left to the path-precise load rule.
-pub(super) fn saturating_read(q: &Path, p: &Path) -> bool {
-    let mut p = p.iter().filter(|s| !s.is_offset());
-    let mut q = q.iter().filter(|s| !s.is_offset());
-    loop {
-        match (p.next(), q.next()) {
-            (None, _) => return true,
-            (Some(a), Some(b)) if a == b => continue,
-            (Some(a), None) => return a.is_deref() && p.next().is_none(),
-            _ => return false,
-        }
-    }
-}
-
-/// True for a call's return vertex.
-pub(super) fn is_call_return(v: &FlowVariable) -> bool {
-    v.as_call_arg()
-        .and_then(|c| CallArgId::try_from(c).ok())
-        .is_some_and(|c| c.formal == crate::codegen::RETURN_INDEX)
-}
 
 /// The call/return state after taking `edge` in `state`: an `Intra` step keeps it, a `Call` step
 /// enters `Restricted`, a `Global` step resets it to `Free`, and a `Return` step is taken only

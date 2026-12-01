@@ -82,14 +82,11 @@ CTADL_BIN="$PWD/nightly/scripts/ctadl-vs-baseline.sh" \
 test ! -s /path/to/disagreements.log
 ```
 
-Every command but `query` runs the new build alone. A `query` runs the new build, then the
-baseline with the same arguments on the same index, writing `<output>.baseline`, then
-`ctadl diff-query` (the baseline's) of the two, in its default mode, into
-`<output>.diff-query`. Unless both builds exit alike and the report says `IDENTICAL`, the
-wrapper names both files on stderr, appends a line to `$CTADL_VS_BASELINE_LOG`, and exits
-non-zero, which fails the case. Some cases expect a query to fail, and an XFAIL case
-expects its case to fail, so the log, not the case list, is the verdict: the run agrees
-with the baseline when the log is empty.
+Each `query` is also answered by the baseline on the same index, and the two reports are
+compared with `ctadl diff-query`; the script's header says what it runs and writes. A
+disagreement appends a line to `$CTADL_VS_BASELINE_LOG` and fails the case. Some cases
+expect a query to fail, and an XFAIL case expects its case to fail, so the log, not the
+case list, is the verdict: the run agrees with the baseline when the log is empty.
 
 ## How discovery works
 A test case = a source file paired with its config and the config's model file.
