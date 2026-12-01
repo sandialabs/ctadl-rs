@@ -5,8 +5,8 @@ use std::{fs::File, sync::Arc};
 
 use arrow::{
     array::{
-        Array, ArrayRef, BooleanArray, GenericStringArray, Int8Array, Int16Array, Int32Array,
-        Int64Array, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+        Array, ArrayRef, BooleanArray, GenericStringArray, GenericStringBuilder, Int8Array,
+        Int16Array, Int32Array, Int64Array, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
     },
     datatypes as arrowd,
     record_batch::RecordBatch,
@@ -555,8 +555,51 @@ macro_rules! impl_encode_newtype {
 impl EncodeColumn<facts::Path> for DefaultEncoder {
     #[inline]
     fn encode_column(name: &str, col: Vec<facts::Path>) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
-        let strings: Vec<String> = col.iter().map(facts::Path::to_dot_string).collect();
-        <Self as EncodeColumn<String>>::encode_column(name, strings)
+        use ctadl_ir::cir::{PathSegment, write_segment};
+        // A column repeats a few distinct paths over many rows: spell each one once, into
+        // `spellings`, end to end. And the paths repeat a few distinct segments: spell each of
+        // those once too, `.` included, so a path's spelling is its segments' spellings end to
+        // end, as `Path::to_dot_string` writes them. With every row's spelling known, the
+        // column's bytes are allocated once.
+        let mut spelled: hashbrown::HashMap<
+            facts::Path,
+            (usize, usize),
+            rustc_hash::FxBuildHasher,
+        > = Default::default();
+        let mut segments: hashbrown::HashMap<PathSegment, (usize, usize)> = Default::default();
+        let mut segment_spellings = String::new();
+        let mut spellings = String::new();
+        let mut rows = Vec::with_capacity(col.len());
+        let mut bytes = 0;
+        for p in &col {
+            let (start, end) = *spelled.entry(*p).or_insert_with(|| {
+                let start = spellings.len();
+                for seg in p.iter() {
+                    let (a, b) = match segments.get(seg) {
+                        Some(&range) => range,
+                        None => {
+                            let a = segment_spellings.len();
+                            segment_spellings.push('.');
+                            write_segment(&mut segment_spellings, seg);
+                            let range = (a, segment_spellings.len());
+                            segments.insert(seg.clone(), range);
+                            range
+                        }
+                    };
+                    spellings.push_str(&segment_spellings[a..b]);
+                }
+                (start, spellings.len())
+            });
+            rows.push((start, end));
+            bytes += end - start;
+        }
+        let mut builder = GenericStringBuilder::<i64>::with_capacity(col.len(), bytes);
+        for (start, end) in rows {
+            builder.append_value(&spellings[start..end]);
+        }
+        let array = Arc::new(builder.finish());
+        let f = arrowd::Field::new(name, arrowd::DataType::LargeUtf8, false);
+        (vec![f], vec![array])
     }
 }
 
@@ -1353,49 +1396,51 @@ impl DecodeColumn<facts::Root> for DefaultDecoder {
     }
 }
 
+/// A [`facts::FlowVariable`] is four columns: `<name>_tag` (its kind), and `<name>_ref_name`,
+/// `<name>_ref_ind` and `<name>_ref_arg`, of which the kind's own one is set and the rest null.
+/// All four are built in one pass over the variables.
 impl EncodeColumn<facts::FlowVariable> for DefaultEncoder {
     #[inline]
     fn encode_column(
         name: &str,
         col: Vec<facts::FlowVariable>,
     ) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
+        use arrow::array::{Int16Builder, UInt64Builder};
         use facts::FlowVariableKind::*;
-        let tag_column_name = name.to_owned() + "_tag";
-        let ref_column_name = name.to_owned() + "_ref";
-        let ref_col_names = [
-            (ref_column_name.to_owned() + "_name"),
-            (ref_column_name.to_owned() + "_ind"),
-            (ref_column_name.to_owned() + "_arg"),
+        let n = col.len();
+        let mut tags = Vec::with_capacity(n);
+        let mut names = GenericStringBuilder::<i64>::with_capacity(n, 0);
+        let mut inds = Int16Builder::with_capacity(n);
+        let mut args = UInt64Builder::with_capacity(n);
+        for v in &col {
+            let (tag, name, ind, arg) = match v.kind() {
+                Local(s) => (0, Some(s.as_str()), None, None),
+                Formal(i) => (1, None, Some(*i), None),
+                CallArg(packed) => (2, None, None, Some(u64::from_be_bytes(packed.0))),
+                Uninit => (3, None, None, None),
+                Global(g) => (4, Some(g.name().as_str()), None, None),
+            };
+            tags.push(tag);
+            names.append_option(name);
+            inds.append_option(ind);
+            args.append_option(arg);
+        }
+        let fields = vec![
+            arrowd::Field::new(format!("{name}_tag"), arrowd::DataType::UInt8, false),
+            arrowd::Field::new(
+                format!("{name}_ref_name"),
+                arrowd::DataType::LargeUtf8,
+                true,
+            ),
+            arrowd::Field::new(format!("{name}_ref_ind"), arrowd::DataType::Int16, true),
+            arrowd::Field::new(format!("{name}_ref_arg"), arrowd::DataType::UInt64, true),
         ];
-        let ref_col_names = ref_col_names.iter().map(|s| s.as_ref()).collect_vec();
-
-        let (mut fields, mut arrays) = <Self as EncodeColumn<u8>>::encode_column(
-            &tag_column_name,
-            col.iter()
-                .map(|r| match r.kind() {
-                    Local(_) => 0,
-                    Formal(_) => 1,
-                    CallArg(_) => 2,
-                    Uninit => 3,
-                    Global(_) => 4,
-                })
-                .collect_vec(),
-        );
-        let (data_fields, data_arrays) =
-            <Self as EncodeColumns<FlowVariableRefEncoding>>::encode_all(
-                &ref_col_names,
-                col.into_iter()
-                    .map(|r| match r.kind() {
-                        Local(name) => (Some(name), None, None),
-                        Formal(ind) => (None, Some(ind), None),
-                        CallArg(packed) => (None, None, Some(packed)),
-                        Uninit => (None, None, None),
-                        Global(g) => (Some(g.name()), None, None),
-                    })
-                    .collect_vec(),
-            );
-        fields.extend(data_fields);
-        arrays.extend(data_arrays);
+        let arrays: Vec<ArrayRef> = vec![
+            Arc::new(UInt8Array::from(tags)),
+            Arc::new(names.finish()),
+            Arc::new(inds.finish()),
+            Arc::new(args.finish()),
+        ];
         (fields, arrays)
     }
 }
@@ -1425,5 +1470,30 @@ impl DecodeColumn<facts::FlowVariable> for DefaultDecoder {
             (4, cols) => facts::FlowVariable::global(facts::GlobalId(cols.0.unwrap())),
             _ => panic!("Bad flow variable"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path column holds each row's `Path::to_dot_string`, however its spelling was put
+    /// together, including fields that need escaping.
+    #[test]
+    fn path_column_spells_each_row() {
+        let paths: Vec<facts::Path> = ["", ".a.[4].b", ".b.[4].b", ".a.[4].b", ".deref.#value"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .chain([facts::Path::from_symbol_names(["x.y", "deref"])])
+            .collect();
+        let (_, arrays) =
+            <DefaultEncoder as EncodeColumn<facts::Path>>::encode_column("p", paths.clone());
+        let column = arrays[0]
+            .as_any()
+            .downcast_ref::<GenericStringArray<i64>>()
+            .unwrap();
+        let spelled: Vec<&str> = column.iter().map(Option::unwrap).collect();
+        let expected: Vec<String> = paths.iter().map(facts::Path::to_dot_string).collect();
+        assert_eq!(spelled, expected);
     }
 }

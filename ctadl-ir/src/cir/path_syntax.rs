@@ -239,6 +239,11 @@ pub fn write_segment(out: &mut String, seg: &PathSegment) {
             );
             // A field spelled like a segment keyword escapes its first character.
             let keyword = name == DEREF || name == VALUE;
+            if !keyword && !name.starts_with('[') && !name.contains(['\\', '.']) {
+                // Nothing to escape: the usual case, spelled in one copy.
+                out.push_str(name);
+                return;
+            }
             for (i, ch) in name.char_indices() {
                 match ch {
                     _ if i == 0 && keyword => {
