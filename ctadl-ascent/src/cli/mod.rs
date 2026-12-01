@@ -509,7 +509,7 @@ pub fn index(
             let defaults = if no_default_models {
                 None
             } else {
-                crate::models::default_portcullis_models(&program_info.vmt)?
+                crate::models::default_portcullis_models(Some(import.language), &program_info.vmt)?
             };
             // Only when some generator asks for it: collecting the keys is a pass over every
             // statement, and the defaults are language-selected, so this is decided per import.

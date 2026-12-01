@@ -144,6 +144,28 @@ fn native_program(names: &[&str]) -> ProgramInfo {
     }
 }
 
+/// [`native_program`] as the C frontend builds it: each function named as in its source, in a
+/// table with no dispatch. Imported as C, it is native code by its language alone.
+fn c_program(names: &[&str]) -> (ProgramInfo, ImportScope) {
+    let program = Program::new(Functions::new(
+        names
+            .iter()
+            .map(|n| function(n, 2, vec![]))
+            .collect::<Vec<_>>(),
+    ));
+    let info = ProgramInfo {
+        vmt: VirtualMethodTable::named_by_ir(&program),
+        program,
+        ..Default::default()
+    };
+    (info, c_scope())
+}
+
+/// The identity of a C import.
+fn c_scope() -> ImportScope {
+    ImportScope::new(ctadl_ascent::project::ArtifactLanguage::C, "c")
+}
+
 /// Runs `source` against `program_info` and returns everything it matched.
 fn run(program_info: &ProgramInfo, source: &str) -> ProgramModelMatches {
     run_scoped(&[(ImportScope::unknown(), program_info)], source)
@@ -1959,24 +1981,31 @@ fn modes_on_different_axes_are_independent() {
     assert_eq!(m.mem2reg_modes.len(), 1);
 }
 
-/// A user's `analyze` outranks the native defaults' allocator skip without naming a priority.
+/// A user's `analyze` outranks the native defaults' allocator skip without naming a priority,
+/// in a pcode import and in a C import alike.
 #[test]
 fn a_user_analyze_overrides_a_default_skip() {
-    let program_info = native_program(&["malloc", "free", "realloc"]);
-    let index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
-    let mut out = ProgramModelMatches::default();
-    ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
-    let file = portcullis::PortcullisFile::from_text(
-        "user.ctadl",
-        r#"analyze(F) :- fun(F, name = "malloc");"#,
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let set = portcullis::PortcullisModelSet { files: vec![file] };
-    let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
-    matcher.observe_import(&index, &mut out);
-    matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
-    out.check_mode_conflicts().unwrap();
-    assert_eq!(skipped(&out), ["free", "realloc"]);
+    let names = ["malloc", "free", "realloc"];
+    for (program_info, scope) in [
+        (native_program(&names), ImportScope::unknown()),
+        c_program(&names),
+    ] {
+        let index = ProgramMatchIndex::new(&program_info, scope.clone());
+        let mut out = ProgramModelMatches::default();
+        ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
+        assert_eq!(skipped(&out), ["free", "malloc", "realloc"], "{scope:?}");
+        let file = portcullis::PortcullisFile::from_text(
+            "user.ctadl",
+            r#"analyze(F) :- fun(F, name = "malloc");"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let set = portcullis::PortcullisModelSet { files: vec![file] };
+        let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
+        matcher.observe_import(&index, &mut out);
+        matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
+        out.check_mode_conflicts().unwrap();
+        assert_eq!(skipped(&out), ["free", "realloc"], "{scope:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2152,26 +2181,36 @@ fn stores_at_a_call_are_not_the_functions_own() {
     assert!(allocators(&program_info, "fun(F)").is_empty());
 }
 
-/// The native defaults skip a stripped allocator's bodies too, and an `analyze` keeps one.
+/// The native defaults skip a stripped allocator's bodies too, and an `analyze` keeps one. A C
+/// import finds the same allocators by shape: its table has no dispatch, and its language is
+/// what makes it native code.
 #[test]
 fn the_defaults_skip_an_allocator_found_by_shape() {
-    let program_info = stripped_allocator();
-    let index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
-    let mut out = ProgramModelMatches::default();
-    ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
-    let names = skipped(&out);
-    assert_eq!(names, ["FUN_free", "FUN_malloc", "FUN_realloc"]);
+    let pcode = stripped_allocator();
+    let mut c = stripped_allocator();
+    c.vmt = VirtualMethodTable::named_by_ir(&c.program);
+    for (program_info, scope) in [(pcode, ImportScope::unknown()), (c, c_scope())] {
+        let index = ProgramMatchIndex::new(&program_info, scope.clone());
+        let mut out = ProgramModelMatches::default();
+        ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
+        let names = skipped(&out);
+        assert_eq!(
+            names,
+            ["FUN_free", "FUN_malloc", "FUN_realloc"],
+            "{scope:?}"
+        );
 
-    let file = portcullis::PortcullisFile::from_text(
-        "user.ctadl",
-        r#"analyze(F) :- fun(F), F = "FUN_malloc";"#,
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let set = portcullis::PortcullisModelSet { files: vec![file] };
-    let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
-    matcher.observe_import(&index, &mut out);
-    matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
-    out.check_mode_conflicts().unwrap();
-    let names = skipped(&out);
-    assert_eq!(names, ["FUN_free", "FUN_realloc"]);
+        let file = portcullis::PortcullisFile::from_text(
+            "user.ctadl",
+            r#"analyze(F) :- fun(F), F = "FUN_malloc";"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let set = portcullis::PortcullisModelSet { files: vec![file] };
+        let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
+        matcher.observe_import(&index, &mut out);
+        matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
+        out.check_mode_conflicts().unwrap();
+        let names = skipped(&out);
+        assert_eq!(names, ["FUN_free", "FUN_realloc"], "{scope:?}");
+    }
 }

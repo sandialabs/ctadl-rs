@@ -28,11 +28,12 @@ use std::ops::Range;
 
 use hashbrown::hash_map::HashMap;
 
-use ctadl_ir::cir::call::{CallEdges, CallStyle, Dispatch};
+use ctadl_ir::cir::call::{CallEdges, CallStyle};
 use ctadl_ir::cir::{FunctionData, StatementKind, Variable};
 
 use crate::facts::Str;
 use crate::models::match_index::ProgramMatchIndex;
+use crate::models::native_code;
 use crate::models::portcullis::allocator::{self, AllocatorRow};
 use crate::models::portcullis::ast::{BodyItem, Program};
 
@@ -405,7 +406,7 @@ impl ProgramFacts {
             }
         }
 
-        let allocators = if needs.allocator && matches!(index.vmt().dispatch, Dispatch::Native) {
+        let allocators = if needs.allocator && native_code(index.scope.language, index.vmt()) {
             allocator::find(&rows, &lowered)
         } else {
             Vec::new()

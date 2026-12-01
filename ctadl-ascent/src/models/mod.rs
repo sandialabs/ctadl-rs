@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{Error, ErrorContext};
 use crate::facts::TaintDirection;
+use crate::project::ArtifactLanguage;
 use ctadl_ir::cir::call::{Dispatch, VirtualMethodTable};
 
 pub mod codegen;
@@ -61,16 +62,17 @@ pub const DEFAULT_DSL_MODELS: &[(&str, &str)] = &[
 ];
 
 /// Returns the built-in default models for the program `index` was built from, selected by its
-/// [`VirtualMethodTable`] variant.
+/// import's language and its [`VirtualMethodTable`] variant.
 ///
-/// The VMT is the key rather than [`crate::project::ArtifactLanguage`] because dex and jvm want
-/// the same file and differ only in language, and because it gives `Unknown` (flowy) the right
-/// answer -- nothing -- for free. An import never runs a match pass over another language's
+/// The VMT decides for every language but C: dex and jvm want the same file and differ only in
+/// language, and `Unknown` gets nothing. The language is consulted only because C and flowy
+/// share a `Dispatch::Unknown` table and want different answers -- C the native file, flowy
+/// nothing; see `native_code`. An import never runs a match pass over another language's
 /// generators.
 ///
-/// This is deliberately *not* how a user's `in` scope is resolved. The VMT is the right key for
+/// This is deliberately *not* how a user's `in` scope is resolved. The pair is the right key for
 /// "which shipped file"; `in` is the right key for "which import did the user mean", and it can
-/// tell `dex` from `apk` from `jar`, which the VMT variant cannot.
+/// tell `dex` from `apk` from `jar`, which no shipped file distinguishes.
 // TODO load summary parquet models as well as json. Such a decoder would build
 // `PropagationMatch`es directly.
 pub fn try_load_default_models(
@@ -78,7 +80,7 @@ pub fn try_load_default_models(
     out: &mut ProgramModelMatches,
 ) -> Result<ModelLoadReport, Error> {
     log::trace!("load_models");
-    let Some(set) = default_portcullis_models(index.vmt())? else {
+    let Some(set) = default_portcullis_models(index.scope.language, index.vmt())? else {
         return Ok(ModelLoadReport::default());
     };
     let facts = portcullis::program_facts(index, &set.needs());
@@ -125,13 +127,14 @@ static DEFAULT_DSL_SETS: std::sync::LazyLock<Vec<Result<portcullis::PortcullisMo
             .collect()
     });
 
-/// The parsed DSL default a program with this [`VirtualMethodTable`] selects; see
-/// [`default_portcullis_model_file`]. An error only if a shipped file does not parse, which is a
-/// build-time bug.
+/// The parsed DSL default an import of this language with this [`VirtualMethodTable`] selects;
+/// see [`default_portcullis_model_file`]. An error only if a shipped file does not parse, which
+/// is a build-time bug.
 pub fn default_portcullis_models(
+    language: Option<ArtifactLanguage>,
     vmt: &VirtualMethodTable,
 ) -> Result<Option<&'static portcullis::PortcullisModelSet>, Error> {
-    let Some(index) = default_portcullis_index(vmt) else {
+    let Some(index) = default_portcullis_index(language, vmt) else {
         return Ok(None);
     };
     match &DEFAULT_DSL_SETS[index] {
@@ -145,18 +148,27 @@ pub fn default_portcullis_models(
     }
 }
 
-/// The DSL default a program with this [`VirtualMethodTable`] selects: the one
-/// [`try_load_default_models`] runs.
+/// The DSL default an import of this language with this [`VirtualMethodTable`] selects: the one
+/// [`try_load_default_models`] runs. `None` for the language is a program with no import, such
+/// as a synthesized one, and leaves the choice to the table.
 pub fn default_portcullis_model_file(
+    language: Option<ArtifactLanguage>,
     vmt: &VirtualMethodTable,
 ) -> Option<(&'static str, &'static str)> {
     DEFAULT_DSL_MODELS
-        .get(default_portcullis_index(vmt)?)
+        .get(default_portcullis_index(language, vmt)?)
         .copied()
 }
 
-/// Which entry of [`DEFAULT_DSL_MODELS`] a program with this [`VirtualMethodTable`] selects.
-fn default_portcullis_index(vmt: &VirtualMethodTable) -> Option<usize> {
+/// Which entry of [`DEFAULT_DSL_MODELS`] an import of this language with this
+/// [`VirtualMethodTable`] selects.
+fn default_portcullis_index(
+    language: Option<ArtifactLanguage>,
+    vmt: &VirtualMethodTable,
+) -> Option<usize> {
+    if native_code(language, vmt) {
+        return Some(1);
+    }
     match &vmt.dispatch {
         Dispatch::Java { .. } => Some(0),
         Dispatch::Native => Some(1),
@@ -164,6 +176,18 @@ fn default_portcullis_index(vmt: &VirtualMethodTable) -> Option<usize> {
         Dispatch::Cil { .. } => Some(3),
         Dispatch::Unknown => None,
     }
+}
+
+/// Whether an import is native code: what selects `native-index.ctadl` and what populates the
+/// DSL's `allocator` relation, so the two always agree.
+///
+/// A `Dispatch::Native` table is a pcode import. A C import is native code too, but its table
+/// stays `Dispatch::Unknown`: `Dispatch::Native` means the native half of a JNI bridge, and the
+/// C frontend builds its table with [`VirtualMethodTable::named_by_ir`], as flowy does. The
+/// table cannot tell C from flowy, so the language is consulted. A program with no language
+/// falls back to the table alone.
+pub(crate) fn native_code(language: Option<ArtifactLanguage>, vmt: &VirtualMethodTable) -> bool {
+    matches!(vmt.dispatch, Dispatch::Native) || language == Some(ArtifactLanguage::C)
 }
 
 /// Load models from a file, through the DSL engine. A `.ctadl` / `.dl` file is loaded as

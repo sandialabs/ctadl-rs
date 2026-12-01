@@ -122,6 +122,23 @@ relation is copied or kept.
 
 All pass, with `default_models.golden` unmodified (`git diff --stat` shows no golden).
 
+**As built.**
+- `default_models.rs` also gains `defaults_in(program_info, scope)`, which returns the whole
+  match set; `summarized_in` is built on it. The C test needs it to read `skip_analysis`.
+- `unknown_vmt_loads_no_defaults` also asserts `skip_analysis` is empty for both scopes.
+- In `portcullis.rs` the C case of `a_user_analyze_overrides_a_default_skip` builds a fresh
+  program with the names as written (`malloc`, `free`, `realloc`) under a `named_by_ir` table,
+  via new fixtures `c_program(names)` and `c_scope()`. Swapping only the table on
+  `native_program` would match nothing, since its IR names are pcode's
+  (`<EXTERNAL>::malloc@…`). The by-shape test keeps its program and swaps only the table,
+  since its `FUN_*` names are already plain. The analyze test also checks the skips before the
+  user's `analyze`, so the C case proves the defaults loaded.
+- The `try_load_default_models` doc names `native_code` in plain backticks, not as a link:
+  `cargo doc` warns when a public item links to a private one.
+- Mutation-checked: dropping the C clause from `native_code`, or reverting only the allocator
+  gate to the table, fails the C test and both widened `portcullis.rs` tests; making flowy
+  native code fails `unknown_vmt_loads_no_defaults`.
+
 ## Phase 2: enforce `C:defaultmodels` (R8, part of R9; D4, D5)
 
 Depends on: 1.
