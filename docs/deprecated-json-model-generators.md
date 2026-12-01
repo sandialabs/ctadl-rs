@@ -79,12 +79,12 @@ the source/sink ones. Adding a `bridge` or a `propagation` after indexing means 
 
 CTADL also ships **built-in default propagation models**, in
 `ctadl-ascent/src/models/defaults/`. Exactly one file is loaded per import,
-chosen by the frontend's method table:
+chosen by the frontend:
 
 | Frontend | File |
 | --- | --- |
 | dex, apk, jvm, jar | `java-index.ctadl` |
-| pcode | `native-index.ctadl` |
+| pcode, c | `native-index.ctadl` |
 | lua | `lua-index.ctadl` |
 | cil | `cil-index.ctadl` |
 | flowy | *(none)* |

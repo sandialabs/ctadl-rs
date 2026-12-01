@@ -207,6 +207,14 @@ Depends on: 1. Runs after 2 only so the two gates do not rebuild the binary unde
 
 The grep finds nothing. Read the diff for any citation of the spec's or this plan's numbers.
 
+**As built.**
+- Two more comments in `allocator.rs` were stale and are fixed. The doc on `NAMED` now says
+  `find` strips leading underscores from every name it looks up, not only that the pcode
+  frontend strips them. The comment on own stores in `measure` says that a leading offset on
+  a global is an address in pcode (one global, `ram`) and, in a C import, a constant index
+  into a global it does not identify.
+- The `allocator` bullet in `docs/portcullis.md` was reflowed after its edit.
+
 ## Files that change
 
 | File | Change | Phase |

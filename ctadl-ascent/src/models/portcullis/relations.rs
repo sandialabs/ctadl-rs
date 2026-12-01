@@ -205,7 +205,7 @@ pub struct ProgramFacts {
     pub locals: Vec<LocalRow>,
     /// The program's declared globals, in declaration order.
     pub globals: Vec<GlobalRow>,
-    /// The allocator entry points, one row per function, sorted by name. Native programs only.
+    /// The allocator entry points, one row per function, sorted by name. pcode and C imports only.
     pub allocators: Vec<AllocatorRow>,
     /// Direct `(subclass, superclass)` edges.
     pub subclass: Vec<(Str, Str)>,
@@ -256,7 +256,7 @@ pub struct Needs {
     /// `callsig`. The universe itself is collected only when some loaded rule reads it (see
     /// `Program::uses_callsig`).
     pub callsig: bool,
-    /// `allocator`: a pass over every native function body, for the by-shape rows.
+    /// `allocator`: a pass over every function body of a pcode or C import, for the by-shape rows.
     pub allocator: bool,
     /// `global`: the program's table of globals.
     pub global: bool,

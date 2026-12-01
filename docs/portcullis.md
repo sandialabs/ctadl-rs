@@ -188,7 +188,7 @@ import, chosen by the frontend:
 | frontend | file |
 | --- | --- |
 | dex, apk, jvm, jar | `java-index.ctadl` |
-| pcode | `native-index.ctadl` |
+| pcode, c | `native-index.ctadl` |
 | lua | `lua-index.ctadl` |
 | cil | `cil-index.ctadl` |
 | flowy | *(none)* |
@@ -409,10 +409,10 @@ Notes worth having:
 - `global` lists the program's declared globals, by name. A global is its name ([ir.md](ir.md),
   G3): a name two imports declare is one global, and `import` matches each of them. A rule
   whose `global` atom matches nothing is reported as `CTADL0004` (`globalNotFound`).
-- `allocator` lists the entry points of a C heap allocator, in native code only. `kind` is
-  `"malloc"` (returns a fresh block: `malloc`, `calloc`, `memalign`, …), `"realloc"` (returns a
-  block holding its first argument's contents), `"free"`, or `"internal"` (`mallopt`,
-  `malloc_trim`, `malloc_consolidate`, …). `by` says how it was found:
+- `allocator` lists the entry points of a C heap allocator, in native code (a pcode or C
+  import) only. `kind` is `"malloc"` (returns a fresh block: `malloc`, `calloc`, `memalign`,
+  …), `"realloc"` (returns a block holding its first argument's contents), `"free"`, or
+  `"internal"` (`mallopt`, `malloc_trim`, `malloc_consolidate`, …). `by` says how it was found:
   - `"name"`: its simple name, or its full name without leading underscores, is one of the
     allocator names in `ctadl-ascent/src/models/portcullis/allocator.rs`.
   - `"shape"`: it has no allocator name, but has dlmalloc's shape. `free` and `realloc` read

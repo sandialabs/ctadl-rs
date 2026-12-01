@@ -1,5 +1,5 @@
-//! The built-in default model files (`ctadl-ascent/src/models/defaults/`) and the VMT dispatch
-//! that picks one per import.
+//! The built-in default model files (`ctadl-ascent/src/models/defaults/`) and the import's
+//! language and VMT dispatch, which pick one per import.
 //!
 //! Two things are pinned here. First, that the dispatch is *language-aware*: a Lua import must
 //! not pay for a match pass over the Java generators, and — the part that actually changes
@@ -266,7 +266,7 @@ fn cil_program() -> ProgramInfo {
     program(vmt, &names)
 }
 
-/// Flowy: no method table at all.
+/// A table with no dispatch. Read with no language, or as flowy, it selects no defaults.
 fn unknown_program() -> ProgramInfo {
     let mut info = program(
         VirtualMethodTable::default(),
