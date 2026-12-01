@@ -294,11 +294,10 @@ maturing, so a short quarantine list in `xtask/src/regression.rs`
 suite; every other `C:` case is enforced. Remove an entry once its case passes so
 a later regression is caught. One case is quarantined today:
 
-- `C:defaultmodels` — a known-answer test for the *shipped* propagation defaults,
-  which only a Native (pcode) import loads. Its chain lives in
-  `native-index.ctadl`, and a `-l c` import has no method table, so it gets no
-  default model file. The Pcode twin (`defaultmodels`) is what enforces those
-  defaults, and it is enforced.
+- `C:example` — `transfer(&x.b, y)` with the callee writing `out->d`. The address
+  of a struct member has no spelling without struct layout, so `&x.b` is a copy of
+  `x.b`, and the callee's write to `x.b.deref.d` never reaches the caller's `x.b.d`.
+  See the `&s.f` entry of `docs/limitations.md`.
 
 ## Adding a JNI test
 
