@@ -243,6 +243,32 @@ where
             let theirs = self.len();
             return theirs - usize::from(!self.insert(leaf));
         }
+        let incoming = other.len();
+        match (&mut self.inner, &mut other.inner) {
+            (Inner::Flat(set), _) if set.len() + incoming <= SMALL_THRESHOLD => {
+                // Grow once to the size the inserts below would grow to one doubling at a time.
+                // That is exact when the two share no leaf, as the delta->total merge's never
+                // do, and the union stays flat either way.
+                set.reserve(incoming);
+            }
+            (Inner::ByPath { map, len }, Inner::ByPath { map: theirs, .. }) => {
+                // Path by path: a path new to this group takes the other's set whole.
+                let before = *len;
+                for (p, set) in theirs.drain() {
+                    match map.entry(p) {
+                        hashbrown::hash_map::Entry::Occupied(mut e) => {
+                            *len += e.get_mut().merge(set)
+                        }
+                        hashbrown::hash_map::Entry::Vacant(e) => {
+                            *len += set.len();
+                            e.insert(set);
+                        }
+                    }
+                }
+                return *len - before;
+            }
+            _ => {}
+        }
         let mut added = 0;
         for leaf in other {
             if self.insert(leaf) {
