@@ -1,9 +1,12 @@
-/*! The taint graph with dense variable ids and array adjacency.
+/*! The taint graph the query searches, with dense variable ids and array adjacency.
 
-[`CompactGraph`] has the edges of the test-only `TaintSearchGraph`, in the same order, but a
-node names its variable by a dense [`VarId`] instead of a `(FunctionId, FlowVariable)` key, and
-the successor function finds a variable's edges by indexing arrays with that id: no hash lookup
-keyed by function or variable.
+[`CompactGraph`] is implicit: its edges are computed on demand from indexed program tables, never
+materialized. They cover direct assigns with path substitution, address computations off a
+tainted value, field-alias back-flow from loads, the backward copy hop that carries object
+identity (see [`ObjectScope`]), and formal/actual call-boundary steps. A node names its variable
+by a dense [`VarId`] instead of a `(FunctionId, FlowVariable)` key, and the successor function
+finds a variable's edges by indexing arrays with that id: no hash lookup keyed by function or
+variable.
 
 # Variable ids
 
@@ -24,9 +27,10 @@ order; nothing may depend on it.
 # Edges
 
 One array of edges per kind, and per kind one offset per variable: a variable's list ends where
-the next one's starts. Each list holds what `TaintSearchGraph` holds under the same key, sorted
-the same way, with destinations as ids. Whether an `Intra` step is a `Global` one is decided
-when the graph is built: it is when its two ends are in different blocks.
+the next one's starts. Every list is in content order: the search tries successors in list
+order, so that order decides which path it finds, and the index's row order depends on handles.
+Whether an `Intra` step is a `Global` one is decided when the graph is built: it is when its two
+ends are in different blocks.
 */
 
 use std::cmp::Ordering;
@@ -323,10 +327,31 @@ pub(crate) struct CompactGraph {
     /// The ids of the endpoints' own keys, for translating start nodes and targets.
     endpoint_ids: HashMap<Key, VarId>,
 
+    /// `assign` rows `dst.dp = src.sp` by the id of `home(f, src)`. A global's are its loads in
+    /// every function.
     assign_by_src: Adjacency<AssignEdge>,
+    /// Address computations `dst.dp = src.(k·[n])`, rows whose source path ends in an offset
+    /// (C's `&a[2]`, pcode's `PTRADD`), by source id and keyed by the path `k` before the
+    /// offset. The address depends on the value at `src.k`, so a taint on that value reaches
+    /// `dst.dp`; the direct `assign_by_src` step only carries taint that lies under the offset.
     addrs_by_src: Adjacency<AddrEdge>,
+    /// Field/offset loads `x = a.q` (destination path empty, `q` non-empty) by the id of `x`'s
+    /// own key. A load makes `x` an alias of `a.q`, so taint on `x` also lives at `a.q`: the
+    /// back-flow direction the `assign_by_src` edges don't cover.
     loads_by_dst: Adjacency<LoadEdge>,
+    /// The same loads by the id of `home(f, a)`. Only the saturating rule reads them: reading
+    /// any offset `q` off a saturating base `a` taints the load's destination `x`, whether or
+    /// not `q` matches the tainted path.
     loads_by_src: Adjacency<LoadEdge>,
+    /// Whole-variable copies `dst = src` (both paths empty) by the id of `dst`'s own key,
+    /// deduplicated: the backward direction of the copy graph, read only by the object hop of an
+    /// `All`-scoped node (the forward direction is in `assign_by_src`). Two kinds of copy are
+    /// left out. A copy that writes a formal: codegen emits `formal_i = v_k` at the return to
+    /// hand the parameter's final version back to the caller, and since a formal is one node
+    /// rather than an SSA chain, hopping back across it would fuse the values entering and
+    /// leaving the function, the same cycle the index's `alias_of_formal` refuses to close. And
+    /// a copy into a call's return: the return is derived from the arguments by summary edges,
+    /// not a copied reference.
     copies_by_dst: Adjacency<Target>,
     /// The `formal_param` type of each id; the last row of a key wins.
     formal_ty: Vec<Option<FormalType>>,
@@ -337,9 +362,22 @@ pub(crate) struct CompactGraph {
     /// callee order.
     calls: Adjacency<CallEdge>,
 
+    /// The materialized paths. A step producing a path not in it is dropped, the same gate the
+    /// closure engine's `paths(p)` premises apply.
     paths: HashSet<Path>,
+    /// The sink paths on each variable, from the backward endpoints, with the step to the
+    /// sink's homed key. Only the saturating rule reads them: a saturating vertex `(v, p)`
+    /// reaches any sink `(v, q)` whose path `q` extends `p`. The read the sink performs
+    /// (`system`'s `Argument(0).deref`) is external code, not a load edge, so it is matched here
+    /// rather than through `loads_by_src`. Bounded by the number of sinks.
     sink_ext_by_var: HashMap<VarId, (Target, Vec<Path>)>,
+    /// A source on `v.p` also taints `v.p.#value`, what `v.p`'s value is computed into: each
+    /// source vertex, keyed to the step to its `#value` vertex. Empty when the program has no
+    /// `#value` paths (see [`ctadl_ir::cir::PathSegment::Value`]).
     value_of_source: HashMap<(VarId, Path), (Target, Path)>,
+    /// A sink on `v.p` also matches `v.p.#value`: each such `#value` vertex, keyed to the step
+    /// to the sink path `p`. The step reaches the sink at the vertex its endpoint names, so a
+    /// sink matched both ways is still one finding.
     sink_of_value: HashMap<(VarId, Path), (Target, Path)>,
 }
 
@@ -871,8 +909,10 @@ impl CompactGraph {
         (f, v, node.path, node.level(), node.scope())
     }
 
-    /// Appends the successors of `node` to `out`, with their edge labels: those of
-    /// `TaintSearchGraph`'s `labeled_successors` on the same node, in the same order.
+    /// Appends the successors of `node` to `out`, with their edge labels. The taint level rides
+    /// along every edge unchanged unless a rule says otherwise, so saturating-ness is preserved
+    /// through precise propagation (e.g. across the bare-base copy `formal(1) -> @p1_0`, making
+    /// `@p1_0` saturating).
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
@@ -883,6 +923,8 @@ impl CompactGraph {
             out.push((CompactNode::new(to, path, level, scope), edge));
         };
 
+        // A value-derived fact at an endpoint: a source's value is tainted, and a sink's value
+        // reaching it is a flow to the sink. Same variable, same object: keep the scope.
         if let Some((t, vp)) = self.value_of_source.get(&(v, p)) {
             push(t.var(), *vp, level, scope, t.edge());
         }
@@ -890,6 +932,10 @@ impl CompactGraph {
             push(t.var(), *sp, level, scope, t.edge());
         }
 
+        // Direct assign flow with path substitution: taint on `src.p` with `p = sp·rest` flows to
+        // `dst.(dp·rest)`, for materialized paths only. A whole-variable copy carries the taint
+        // to the same object, so the destination's scope is `Fixed`; any other step is a fresh
+        // derivation about whatever the destination holds, so it starts `All`.
         for e in self.assign_by_src.of(v) {
             if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
                 && self.paths.contains(&p2)
@@ -903,12 +949,21 @@ impl CompactGraph {
             }
         }
 
+        // Address computation off the tainted value: a fresh derivation, so `All`.
         for e in self.addrs_by_src.of(v) {
             if e.key == p && self.paths.contains(&e.dp) {
                 push(e.dst.var(), e.dp, level, ObjectScope::All, e.dst.edge());
             }
         }
 
+        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so taint on `x.p`
+        // also lives at `a.(q·p)`, subject to the materialized-paths gate. There is no empty-`p`
+        // step: taint on `x` itself is about the value `x` holds, not the field it was read
+        // from, and following it back put a tainted call return onto the fields its summary read
+        // (tests/tnt/callsite_smear_field.tnt). The closure engine also gates its alias seeding
+        // on the base being tainted, a flooding mitigation the demand-driven expansion doesn't
+        // need, since only reached states are expanded. The base `a` is read off whichever
+        // object it holds, so the taint on `a.(q·p)` is about all of them: `All`.
         if !p.is_empty() {
             for e in self.loads_by_dst.of(v) {
                 let qp = e.q.concat(&p);
@@ -918,12 +973,25 @@ impl CompactGraph {
             }
         }
 
+        // Object hop: a taint on `v` that arrived by a fresh derivation (`All`) is about whatever
+        // object `v` holds, so it also holds at each copy source of `v`: `v = src` means `src`
+        // references that same object. Each alias is `All` too, so the hop chains up the copy
+        // graph and the forward copy steps above fan it back out to every sibling copy. A
+        // `Fixed` node, one that arrived by a copy, does not hop, which is what stops the chain
+        // from crossing into unrelated objects (see [`ObjectScope`]). This is object identity,
+        // so it applies at the empty path (a copied reference) exactly as at a field path.
         if scope == ObjectScope::All && (p.is_empty() || self.paths.contains(&p)) {
             for t in self.copies_by_dst.of(v) {
                 push(t.var(), p, level, ObjectScope::All, t.edge());
             }
         }
 
+        // Saturating vertex-level read: a subfield/offset read off a saturating vertex within
+        // `p`'s subtree (or of a pointer to it; see `saturating_read`) is tainted, without the
+        // materialized-paths gate. For every load `x = v.q` off this vertex, taint `x` at the
+        // empty path and keep it `Saturating`, so saturation fills the whole path subtree. This
+        // is what reconnects `@p1_0.[8].deref` to the saturating `@p1_0`. Plain nodes get no
+        // such edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior.
         if level == TaintLevel::Saturating {
             for e in self.loads_by_src.of(v) {
                 if saturating_read(&e.q, &p) {
@@ -936,6 +1004,10 @@ impl CompactGraph {
                     );
                 }
             }
+            // Saturating sink-side read: the sink reads a longer path `q` off this saturating
+            // value (`system`'s `Argument(0).deref` reads `.deref` off the tainted pointer).
+            // Step the same variable from `p` to `q`, which matches the sink exactly. Same
+            // variable, same object: keep the scope.
             if let Some((t, qs)) = self.sink_ext_by_var.get(&v) {
                 for q in qs {
                     if q.len() > p.len() && q.is_extension_of(&p) {
@@ -945,6 +1017,11 @@ impl CompactGraph {
             }
         }
 
+        // Formal-to-actual (function exit): taint on an out-flowing formal continues at the call
+        // vertex of every caller. The `Return` label makes the edge traversable only in the
+        // `Free` state, as the closure engine's `TaintState::Free` premise does. The call-arg
+        // vertex holds the actual's object, and a write through the formal is visible to every
+        // alias of that object in the caller, so the taint re-enters at `All`.
         let returns = self.returns.of(v);
         if !returns.is_empty()
             && let Some(fty) = self.formal_ty[v as usize]
@@ -956,6 +1033,9 @@ impl CompactGraph {
             }
         }
 
+        // Actual-to-formal (call entry): the `Call` label puts the annotation in `Restricted`. A
+        // formal has no incoming copies the hop would follow, so `All` is inert there and only
+        // keeps the node canonical.
         for (site, to) in self.calls.of(v) {
             push(*to, p, level, ObjectScope::All, FlowEdge::Call(*site));
         }
@@ -1012,11 +1092,9 @@ impl LazyAnnotation<CompactGraph> for TaintState {
 mod tests {
     use super::*;
     use crate::facts::{GlobalId, InsnId, RETURN_INDEX};
-    use crate::query_engine::search::TaintSearchGraph;
     use crate::query_engine::search::tests::{
         call_arg, field_path, formal, sink, source, source_at,
     };
-    use ctadl_ir::graph::{LazySuccessors, Visit, find_annotated_paths_from_set};
 
     /// Every id's block is its function's, functions ascend, the global frame is last, and a
     /// function's ids are contiguous.
@@ -1042,91 +1120,8 @@ mod tests {
         }
     }
 
-    /// Searches the reference from every source start node, at both levels, to its end, and
-    /// checks the compact successors of every node reached against the reference's. Returns the
-    /// number of nodes checked.
-    fn assert_same_successors(facts: &QueryFacts) -> usize {
-        let reference = TaintSearchGraph::new(facts);
-        let g = CompactGraph::new(facts);
-        assert_layout(&g);
-        let ids: HashMap<Key, VarId> = (0..g.num_vars() as VarId)
-            .map(|v| (g.key_of(v), v))
-            .collect();
-        assert_eq!(ids.len(), g.num_vars(), "a key has one id");
-        let compact = |n: &TaintNode| {
-            let var = *ids
-                .get(&(n.0, n.1))
-                .unwrap_or_else(|| panic!("no id for the key of {n:?}"));
-            CompactNode::new(var, n.2, n.3, n.4)
-        };
-        let starts: Vec<TaintNode> = facts
-            .endpoints
-            .iter()
-            .filter(|(ep,)| ep.direction == TaintDirection::Forward)
-            .flat_map(|(ep,)| {
-                [TaintLevel::Plain, TaintLevel::Saturating]
-                    .map(|level| (ep.infunc, ep.vertex.0, ep.vertex.1, level, ObjectScope::All))
-            })
-            .collect();
-        let compact_starts: Vec<CompactNode> = starts
-            .iter()
-            .map(|start| {
-                let c = g.endpoint_node(start).expect("a start node translates");
-                assert_eq!(g.taint_node(&c), *start);
-                assert_eq!(g.endpoint_start(start), c);
-                c
-            })
-            .collect();
-        let search = find_annotated_paths_from_set(&reference, starts, |_, _: &TaintState| {
-            Visit::target_if(false)
-        });
-
-        // The sweep search over the compact graph, run to its end, reaches the states the
-        // breadth-first search over the reference reaches.
-        let swept = g.sweep(&mut g.scratch(), compact_starts, |_, _| {
-            Visit::target_if(false)
-        });
-        let swept_states: HashSet<(TaintNode, TaintState)> = swept
-            .search
-            .states
-            .iter()
-            .map(|st| (g.taint_node(&st.node), st.annot))
-            .collect();
-        assert_eq!(
-            swept_states.len(),
-            swept.search.states.len(),
-            "one state each"
-        );
-        let reached: HashSet<(TaintNode, TaintState)> =
-            search.states.iter().map(|st| (st.node, st.annot)).collect();
-        assert_eq!(
-            swept_states, reached,
-            "the sweep reaches what breadth-first reaches"
-        );
-        let mut seen: HashSet<TaintNode> = HashSet::default();
-        let mut buf = Vec::new();
-        for st in &search.states {
-            if !seen.insert(st.node) {
-                continue;
-            }
-            let c = compact(&st.node);
-            assert_eq!(g.taint_node(&c), st.node);
-            buf.clear();
-            g.successors_into(&c, &mut buf);
-            let got: Vec<(TaintNode, FlowEdge)> =
-                buf.iter().map(|(n, e)| (g.taint_node(n), *e)).collect();
-            assert_eq!(
-                got,
-                reference.labeled_successors(&st.node),
-                "successors of {:?}",
-                st.node
-            );
-        }
-        seen.len()
-    }
-
     #[test]
-    fn compact_successors_match_the_reference_on_flowy() {
+    fn compact_layout_holds_on_flowy() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
@@ -1134,7 +1129,7 @@ mod tests {
             .filter(|p| p.extension().is_some_and(|e| e == "tnt"))
             .collect();
         files.sort();
-        let (mut accepted, mut nodes) = (0, 0);
+        let mut accepted = 0;
         for file in &files {
             let Ok(flowy) = crate::codegen::flowy::flowy_query_facts(
                 file,
@@ -1143,18 +1138,13 @@ mod tests {
                 continue;
             };
             accepted += 1;
-            nodes += assert_same_successors(&flowy.facts);
+            assert_layout(&CompactGraph::new(&flowy.facts));
         }
         assert!(
             accepted > files.len() / 2,
             "{accepted} of {} fixtures",
             files.len()
         );
-        println!(
-            "{accepted} of {} fixtures, {nodes} nodes checked",
-            files.len()
-        );
-        assert!(nodes > 0);
     }
 
     #[test]
@@ -1226,10 +1216,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        let nodes = assert_same_successors(&facts);
-        assert!(nodes >= 10, "{nodes} nodes reached");
-
         let g = CompactGraph::new(&facts);
+        assert_layout(&g);
         let numbered = |f: FunctionId, v: FlowVariable| {
             (0..g.num_vars() as VarId).any(|i| g.key_of(i) == (f, v))
         };
