@@ -1951,7 +1951,8 @@ pub fn isout(formal_index: &FormalIndex, formal_type: FormalType, path: &Path) -
 #[inline]
 fn prepend_onto(new_prefix: &Path, suffix: Path) -> Path {
     use cir::{Offset, PathSegment};
-    // `new_prefix` is a short program path prefix (usually 0–2 components).
+    // `new_prefix` is usually short (0–2 components) on the substitute-prefix paths; `concat`
+    // passes arbitrary paths.
     let comps: Vec<PathSegment> = new_prefix.iter().cloned().collect();
     if comps.is_empty() {
         return suffix; // result is exactly the shared suffix — no interning at all
