@@ -138,7 +138,7 @@ fn undecodable_method_is_imported_without_a_body() {
 #[test]
 fn undecodable_methods_of_a_jar_are_reported_once() {
     use ctadl_import::notifications::{property, property_u64, text};
-    // More than a batch of `Importer::lower_and_place`.
+    // Two classes of these are more than a batch of `Importer::lower_and_place`.
     const PER_CLASS: usize = 2100;
     let names: Vec<String> = (0..PER_CLASS).map(|i| format!("m{i:04}")).collect();
     let methods: Vec<(&str, &str, &[u8])> = names
