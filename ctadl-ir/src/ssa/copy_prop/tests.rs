@@ -304,6 +304,32 @@ fn copy_cycle_terminates_and_deletes_both() {
 }
 
 #[test]
+fn representatives_agree_with_resolve() {
+    // Chains sharing a tail (a_1 -> b_1 -> c_1, d_1 -> b_1), a chain into a cycle
+    // (e_1 -> f_1 -> g_1 -> h_1 -> f_1), and a second tail into the same cycle at another
+    // member (i_1 -> h_1), visited in every order the map yields.
+    let edges = [
+        ("a", "b"),
+        ("b", "c"),
+        ("d", "b"),
+        ("e", "f"),
+        ("f", "g"),
+        ("g", "h"),
+        ("h", "f"),
+        ("i", "h"),
+    ];
+    let mut aliases = Aliases::default();
+    for (from, to) in edges {
+        aliases.parent.insert(v(from, 1), v(to, 1));
+    }
+    let reps = aliases.representatives();
+    assert_eq!(reps.len(), aliases.parent.len());
+    for k in aliases.parent.keys() {
+        assert_eq!(reps[k], aliases.resolve(k.clone()), "representative of {k:?}");
+    }
+}
+
+#[test]
 fn rewrites_uses_that_are_not_copies() {
     // x_2 = x_1; y_2 = x_2, x_2   (a multi-source use of the copied value)
     // The copy is deleted and the multi-source assign now reads x_1 twice.

@@ -65,7 +65,7 @@ Taint-flow semantics are preserved: an eliminated copy or trivial phi induced
 only the identity edge `dest := src`, and every consumer now reads `src`
 directly.
 */
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 use crate::cir::*;
 
@@ -104,6 +104,55 @@ impl Aliases {
             steps += 1;
         }
         v
+    }
+
+    /// The representative of every aliased name, as [`resolve`](Self::resolve) gives it, in one
+    /// map. Each chain is walked once: a walk stops at the first name already settled, and every
+    /// name it passed shares that name's representative. A walk that reaches a cycle falls back
+    /// to `resolve` for each name it passed, since where the step cap stops in the cycle depends
+    /// on where the walk started.
+    fn representatives(&self) -> HashMap<VariableRef, VariableRef> {
+        let mut reps: HashMap<VariableRef, VariableRef> = HashMap::with_capacity(self.parent.len());
+        let mut cyclic: HashSet<&VariableRef> = HashSet::new();
+        let mut walked: Vec<&VariableRef> = Vec::new();
+        for start in self.parent.keys() {
+            if reps.contains_key(start) {
+                continue;
+            }
+            walked.clear();
+            let mut v = start;
+            let rep = loop {
+                if cyclic.contains(v) {
+                    break None;
+                }
+                if let Some(r) = reps.get(v) {
+                    break Some(r.clone());
+                }
+                match self.parent.get(v) {
+                    None => break Some(v.clone()),
+                    Some(_) if walked.len() > self.parent.len() => break None,
+                    Some(next) => {
+                        walked.push(v);
+                        v = next;
+                    }
+                }
+            };
+            for &w in &walked {
+                if reps.contains_key(w) {
+                    // A walk around a cycle passes its names more than once.
+                    continue;
+                }
+                let r = match &rep {
+                    Some(r) => r.clone(),
+                    None => {
+                        cyclic.insert(w);
+                        self.resolve(w.clone())
+                    }
+                };
+                reps.insert(w.clone(), r);
+            }
+        }
+        reps
     }
 }
 
@@ -189,10 +238,10 @@ pub fn propagate_copies_function(function: &mut FunctionData) -> usize {
 
     // Rewrite every use to its representative. Representatives have no `parent`
     // entry, so their defs are retained and no reference dangles.
+    let reps = aliases.representatives();
     let rewrite = |v: &mut VariableRef| {
-        let r = aliases.resolve(v.clone());
-        if r != *v {
-            *v = r;
+        if let Some(r) = reps.get(v) {
+            *v = r.clone();
         }
     };
     let blocks = function.blocks.blocks_mut_preserves_cfg();
