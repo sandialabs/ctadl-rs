@@ -1413,7 +1413,6 @@ impl EncodeColumn<facts::FlowVariable> for DefaultEncoder {
         let mut inds = Int16Builder::with_capacity(n);
         let mut args = UInt64Builder::with_capacity(n);
         for v in &col {
-            // The kind's own column gets the value; the other two get a null.
             let (tag, name, ind, arg) = match v.kind() {
                 Local(s) => (0, Some(s.as_str()), None, None),
                 Formal(i) => (1, None, Some(*i), None),
