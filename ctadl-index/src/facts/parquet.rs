@@ -1393,49 +1393,52 @@ impl DecodeColumn<facts::Root> for DefaultDecoder {
     }
 }
 
+/// A [`facts::FlowVariable`] is four columns: `<name>_tag` (its kind), and `<name>_ref_name`,
+/// `<name>_ref_ind` and `<name>_ref_arg`, of which the kind's own one is set and the rest null.
+/// All four are built in one pass over the variables.
 impl EncodeColumn<facts::FlowVariable> for DefaultEncoder {
     #[inline]
     fn encode_column(
         name: &str,
         col: Vec<facts::FlowVariable>,
     ) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
+        use arrow::array::{Int16Builder, UInt64Builder};
         use facts::FlowVariableKind::*;
-        let tag_column_name = name.to_owned() + "_tag";
-        let ref_column_name = name.to_owned() + "_ref";
-        let ref_col_names = [
-            (ref_column_name.to_owned() + "_name"),
-            (ref_column_name.to_owned() + "_ind"),
-            (ref_column_name.to_owned() + "_arg"),
+        let n = col.len();
+        let mut tags = Vec::with_capacity(n);
+        let mut names = GenericStringBuilder::<i64>::with_capacity(n, 0);
+        let mut inds = Int16Builder::with_capacity(n);
+        let mut args = UInt64Builder::with_capacity(n);
+        for v in &col {
+            // The kind's own column gets the value; the other two get a null.
+            let (tag, name, ind, arg) = match v.kind() {
+                Local(s) => (0, Some(s.as_str()), None, None),
+                Formal(i) => (1, None, Some(*i), None),
+                CallArg(packed) => (2, None, None, Some(u64::from_be_bytes(packed.0))),
+                Uninit => (3, None, None, None),
+                Global(g) => (4, Some(g.name().as_str()), None, None),
+            };
+            tags.push(tag);
+            names.append_option(name);
+            inds.append_option(ind);
+            args.append_option(arg);
+        }
+        let fields = vec![
+            arrowd::Field::new(format!("{name}_tag"), arrowd::DataType::UInt8, false),
+            arrowd::Field::new(
+                format!("{name}_ref_name"),
+                arrowd::DataType::LargeUtf8,
+                true,
+            ),
+            arrowd::Field::new(format!("{name}_ref_ind"), arrowd::DataType::Int16, true),
+            arrowd::Field::new(format!("{name}_ref_arg"), arrowd::DataType::UInt64, true),
         ];
-        let ref_col_names = ref_col_names.iter().map(|s| s.as_ref()).collect_vec();
-
-        let (mut fields, mut arrays) = <Self as EncodeColumn<u8>>::encode_column(
-            &tag_column_name,
-            col.iter()
-                .map(|r| match r.kind() {
-                    Local(_) => 0,
-                    Formal(_) => 1,
-                    CallArg(_) => 2,
-                    Uninit => 3,
-                    Global(_) => 4,
-                })
-                .collect_vec(),
-        );
-        let (data_fields, data_arrays) =
-            <Self as EncodeColumns<FlowVariableRefEncoding>>::encode_all(
-                &ref_col_names,
-                col.into_iter()
-                    .map(|r| match r.kind() {
-                        Local(name) => (Some(name), None, None),
-                        Formal(ind) => (None, Some(ind), None),
-                        CallArg(packed) => (None, None, Some(packed)),
-                        Uninit => (None, None, None),
-                        Global(g) => (Some(g.name()), None, None),
-                    })
-                    .collect_vec(),
-            );
-        fields.extend(data_fields);
-        arrays.extend(data_arrays);
+        let arrays: Vec<ArrayRef> = vec![
+            Arc::new(UInt8Array::from(tags)),
+            Arc::new(names.finish()),
+            Arc::new(inds.finish()),
+            Arc::new(args.finish()),
+        ];
         (fields, arrays)
     }
 }
