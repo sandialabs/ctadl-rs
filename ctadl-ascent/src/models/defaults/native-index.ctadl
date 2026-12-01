@@ -1,4 +1,5 @@
-// Default propagation models for native frontends (VirtualMethodTable::Native -- pcode today).
+// Default propagation models for native code: pcode imports (VirtualMethodTable::Native) and C
+// imports.
 //
 // Propagation only. CTADL ships no default sources or sinks, and `cli::index` uses only the
 // `summary` half of a loaded model batch.
@@ -26,6 +27,9 @@
 // and the case passes only because `strcpy_chk` is in the list. On a host that does not
 // fortify it arrives as plain `strcpy` and the case still passes -- so it covers the alias path
 // where it can and never depends on it.
+//
+// The stripped spellings are pcode's. A C import keeps its leading underscores and matches by
+// the name in its source, so C source that calls `__strcpy_chk` matches no rule here.
 //
 // Every `_chk` variant takes *extra* size/flag arguments, but every model covering them is
 // positional at index 0/1 or uses `arg(_)`, so no index arithmetic is needed -- extending the

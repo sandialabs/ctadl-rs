@@ -70,17 +70,6 @@ const CIL_KNOWN_FAILURES: &[&str] = &[];
 /// passes so a later regression is caught rather than silently re-quarantined.
 /// These names are the `C:`-prefixed reporting names.
 const C_KNOWN_FAILURES: &[&str] = &[
-    // A known-answer test for the *shipped* propagation defaults, so it can only
-    // pass for the frontend those defaults are written for. The chain it asserts
-    // (`strcpy`/`strcat`/`strdup`) lives in `models/defaults/native-index.ctadl`,
-    // which `models::default_portcullis_models` hands only to a
-    // `Dispatch::Native` program -- i.e. the pcode import. A `-l c`
-    // import has no method table (`Unknown`) and so gets no default file at all,
-    // leaving every step between source and sink an unmodeled external. The
-    // Pcode twin (`defaultmodels`, unprefixed) is what enforces those defaults.
-    // Delete this entry if `-l c` imports ever get a default model file of their
-    // own.
-    "C:defaultmodels",
     // `transfer(&x.b, y)` with the callee writing `out->d`: the address of a struct member has
     // no spelling without struct layout, so `&x.b` is a copy of `x.b` and the callee's write to
     // `x.b.deref.d` never reaches the caller's `x.b.d`. The `&s.f` entry of

@@ -33,6 +33,7 @@ use ctadl_ir::cir::{FunctionData, StatementKind, Variable};
 
 use crate::facts::Str;
 use crate::models::match_index::ProgramMatchIndex;
+use crate::models::native_code;
 use crate::models::portcullis::allocator::{self, AllocatorRow};
 use crate::models::portcullis::ast::{BodyItem, Program};
 
@@ -204,7 +205,7 @@ pub struct ProgramFacts {
     pub locals: Vec<LocalRow>,
     /// The program's declared globals, in declaration order.
     pub globals: Vec<GlobalRow>,
-    /// The allocator entry points, one row per function, sorted by name. Native programs only.
+    /// The allocator entry points, one row per function, sorted by name. pcode and C imports only.
     pub allocators: Vec<AllocatorRow>,
     /// Direct `(subclass, superclass)` edges.
     pub subclass: Vec<(Str, Str)>,
@@ -255,7 +256,7 @@ pub struct Needs {
     /// `callsig`. The universe itself is collected only when some loaded rule reads it (see
     /// `Program::uses_callsig`).
     pub callsig: bool,
-    /// `allocator`: a pass over every native function body, for the by-shape rows.
+    /// `allocator`: for a pcode import, a pass over every function body, for the by-shape rows.
     pub allocator: bool,
     /// `global`: the program's table of globals.
     pub global: bool,
@@ -405,8 +406,12 @@ impl ProgramFacts {
             }
         }
 
-        let allocators = if needs.allocator && matches!(index.vmt().dispatch, Dispatch::Native) {
-            allocator::find(&rows, &lowered)
+        let allocators = if needs.allocator && native_code(index.scope.language, index.vmt()) {
+            allocator::find(
+                &rows,
+                &lowered,
+                matches!(index.vmt().dispatch, Dispatch::Native),
+            )
         } else {
             Vec::new()
         };

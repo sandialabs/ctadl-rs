@@ -1,5 +1,5 @@
-//! The built-in default model files (`ctadl-ascent/src/models/defaults/`) and the VMT dispatch
-//! that picks one per import.
+//! The built-in default model files (`ctadl-ascent/src/models/defaults/`) and the import's
+//! language and VMT dispatch, which pick one per import.
 //!
 //! Two things are pinned here. First, that the dispatch is *language-aware*: a Lua import must
 //! not pay for a match pass over the Java generators, and — the part that actually changes
@@ -16,6 +16,7 @@ use ctadl_ascent::models::{
     DEFAULT_DSL_MODELS, DispatchKeys, ImportScope, ProgramMatchIndex, ProgramModelMatches,
     try_load_default_models, try_load_models,
 };
+use ctadl_ascent::project::ArtifactLanguage;
 use ctadl_ir::cir::ProgramInfo;
 use ctadl_ir::cir::Symbol;
 use ctadl_ir::cir::call::{
@@ -265,7 +266,7 @@ fn cil_program() -> ProgramInfo {
     program(vmt, &names)
 }
 
-/// Flowy: no method table at all.
+/// A table with no dispatch. Read with no language, or as flowy, it selects no defaults.
 fn unknown_program() -> ProgramInfo {
     let mut info = program(
         VirtualMethodTable::default(),
@@ -275,16 +276,51 @@ fn unknown_program() -> ProgramInfo {
     info
 }
 
-/// The set of function ids that got at least one summary row out of the defaults.
-fn summarized(program_info: &ProgramInfo) -> BTreeSet<String> {
-    let match_index = ProgramMatchIndex::new(program_info, ImportScope::unknown());
+/// Names a C import may call that the native defaults' allocator and copy rules are about.
+/// `__strcpy_chk` keeps its underscores, which pcode's naming would strip.
+const C_REALLOC: &str = "realloc";
+const C_MEMCPY: &str = "memcpy";
+const C_FORTIFIED_STRCPY: &str = "__strcpy_chk";
+
+/// A C import: the C frontend's table names each function by its IR name, with no dispatch, as
+/// flowy's does.
+fn c_program() -> ProgramInfo {
+    let mut info = program(
+        VirtualMethodTable::default(),
+        &[
+            NATIVE_PROBE,
+            LUA_PROBE,
+            JAVA_PROBE,
+            C_REALLOC,
+            C_MEMCPY,
+            C_FORTIFIED_STRCPY,
+        ],
+    );
+    info.vmt = VirtualMethodTable::named_by_ir(&info.program);
+    info
+}
+
+/// The defaults loaded for `program_info` as an import of `scope`.
+fn defaults_in(program_info: &ProgramInfo, scope: ImportScope) -> ProgramModelMatches {
+    let match_index = ProgramMatchIndex::new(program_info, scope);
     let mut matches = ProgramModelMatches::default();
     try_load_default_models(&match_index, &mut matches).expect("loading default models");
     matches
+}
+
+/// The set of function ids that got at least one summary row out of the defaults, for
+/// `program_info` as an import of `scope`.
+fn summarized_in(program_info: &ProgramInfo, scope: ImportScope) -> BTreeSet<String> {
+    defaults_in(program_info, scope)
         .propagations
         .iter()
         .map(|p| p.function.to_string())
         .collect()
+}
+
+/// [`summarized_in`] with no import identity.
+fn summarized(program_info: &ProgramInfo) -> BTreeSet<String> {
+    summarized_in(program_info, ImportScope::unknown())
 }
 
 #[test]
@@ -314,6 +350,50 @@ fn native_import_loads_only_the_native_defaults() {
     assert!(
         !summarized.contains(LUA_PROBE),
         "a native function named `format` picked up the Lua defaults: {summarized:?}"
+    );
+}
+
+/// A C import has flowy's table, `Dispatch::Unknown`, and it is the language that selects the
+/// native defaults: the copy family, `realloc`'s propagation through the `allocator` relation,
+/// and the skips. Names are matched as written, so an underscore-prefixed spelling pcode would
+/// strip matches nothing.
+#[test]
+fn c_import_loads_only_the_native_defaults() {
+    let program_info = c_program();
+    assert!(matches!(program_info.vmt.dispatch, Dispatch::Unknown));
+    let matches = defaults_in(&program_info, ImportScope::new(ArtifactLanguage::C, "c"));
+    let summarized: BTreeSet<String> = matches
+        .propagations
+        .iter()
+        .map(|p| p.function.to_string())
+        .collect();
+    let skipped: BTreeSet<String> = matches
+        .skip_analysis
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(
+        summarized.contains(NATIVE_PROBE),
+        "expected a native summary, got {summarized:?}"
+    );
+    assert!(
+        !summarized.contains(LUA_PROBE),
+        "a C function named `format` picked up the Lua defaults: {summarized:?}"
+    );
+    assert!(
+        !summarized.contains(JAVA_PROBE),
+        "a C function picked up the Java defaults: {summarized:?}"
+    );
+    for f in [C_REALLOC, C_MEMCPY] {
+        assert!(
+            summarized.contains(f),
+            "expected a summary for {f}, got {summarized:?}"
+        );
+        assert!(skipped.contains(f), "expected {f} skipped, got {skipped:?}");
+    }
+    assert!(
+        !summarized.contains(C_FORTIFIED_STRCPY),
+        "a C name is matched as written, not stripped as pcode's are: {summarized:?}"
     );
 }
 
@@ -391,16 +471,21 @@ fn cil_ports_name_the_pointee_and_the_tuple_field() {
     );
 }
 
-/// Flowy has no VMT, so there is no default file to pick and nothing is loaded. The program
-/// deliberately contains functions every other default file would model.
+/// A table with no dispatch selects no default file, whether the import is flowy or has no
+/// language at all. The program deliberately contains functions every default file would model,
+/// and its table is the one a C import has, so it is the language that keeps flowy out.
 #[test]
 fn unknown_vmt_loads_no_defaults() {
     let program_info = unknown_program();
-    let match_index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
-    let mut matches = ProgramModelMatches::default();
-    try_load_default_models(&match_index, &mut matches).expect("loading default models");
-    assert!(matches.propagations.is_empty());
-    assert!(matches.endpoints.is_empty());
+    for scope in [
+        ImportScope::unknown(),
+        ImportScope::new(ArtifactLanguage::Flowy, "flowy"),
+    ] {
+        let matches = defaults_in(&program_info, scope.clone());
+        assert!(matches.propagations.is_empty(), "{scope:?}");
+        assert!(matches.endpoints.is_empty(), "{scope:?}");
+        assert!(matches.skip_analysis.is_empty(), "{scope:?}");
+    }
 }
 
 /// The cheap guard against drift. Every shipped `.ctadl` is loaded the way any model file is,
@@ -829,18 +914,19 @@ fn the_native_portcullis_defaults_skip_memcpy_and_memset() {
 fn the_java_defaults_ask_for_the_dispatch_universe() {
     use ctadl_ascent::models::default_portcullis_models;
 
-    let uses_callsig = |info: ProgramInfo| {
-        default_portcullis_models(&info.vmt)
+    let uses_callsig = |language: Option<ArtifactLanguage>, info: ProgramInfo| {
+        default_portcullis_models(language, &info.vmt)
             .expect("the shipped defaults parse")
             .is_some_and(|set| set.uses_callsig())
     };
     assert!(
-        uses_callsig(java_program()),
+        uses_callsig(None, java_program()),
         "the Java defaults declare dispatch models, so they must open the gate"
     );
     // The other shipped defaults declare none, and must not make every import pay for a pass
     // over every statement.
-    assert!(!uses_callsig(native_program()));
-    assert!(!uses_callsig(lua_program()));
-    assert!(!uses_callsig(unknown_program()));
+    assert!(!uses_callsig(None, native_program()));
+    assert!(!uses_callsig(None, lua_program()));
+    assert!(!uses_callsig(None, unknown_program()));
+    assert!(!uses_callsig(Some(ArtifactLanguage::C), c_program()));
 }

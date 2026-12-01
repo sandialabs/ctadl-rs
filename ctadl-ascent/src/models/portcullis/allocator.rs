@@ -5,7 +5,10 @@ two ways:
 - **By shape** (`by = "shape"`): a function with no allocator name that has dlmalloc's shape. This
   is what finds the allocator in a stripped binary, where Ghidra names it `FUN_<address>`.
 
-Both are native code only: a Java method named `free` is not an allocator.
+By name is for pcode and C imports, by shape for pcode imports only: a Java method named `free`
+is not an allocator, and C source names its allocator. The shape keys a global store by its
+leading offset, which is an address only in pcode's one memory global; in C it is a constant
+index into whichever global the store names, so unrelated arrays would merge.
 
 # The shape
 
@@ -106,8 +109,9 @@ pub struct AllocatorRow {
     pub by: Evidence,
 }
 
-/// The allocator names, without leading underscores: the pcode frontend strips them from a
-/// function's simple name, so `__libc_malloc` arrives as `libc_malloc`.
+/// The allocator names, without leading underscores. The pcode frontend strips them from a
+/// function's simple name, and [`find`] strips them from every name it looks up, so
+/// `__libc_malloc` matches `libc_malloc` in a pcode or C import.
 pub const NAMED: &[(&str, AllocatorKind)] = &[
     ("malloc", AllocatorKind::Malloc),
     ("calloc", AllocatorKind::Malloc),
@@ -164,9 +168,14 @@ pub const MIN_HEAP_STORES: u32 = 100;
 /// will do.
 const MIN_MALLOC_CALL_SITES: u32 = 3;
 
-/// The `allocator` rows of a native program: `funs` is its `fun` table and `lowered` its
-/// functions with IR.
-pub fn find(funs: &[FunRow], lowered: &[(Str, &FunctionData)]) -> Vec<AllocatorRow> {
+/// The `allocator` rows of a pcode or C import: `funs` is its `fun` table and `lowered` its
+/// functions with IR. The by-shape rows are searched for only when `search_shape` holds;
+/// otherwise no body is measured.
+pub fn find(
+    funs: &[FunRow],
+    lowered: &[(Str, &FunctionData)],
+    search_shape: bool,
+) -> Vec<AllocatorRow> {
     let named: HashMap<&str, AllocatorKind> = NAMED.iter().copied().collect();
     let mut rows: Vec<AllocatorRow> = funs
         .iter()
@@ -184,12 +193,14 @@ pub fn find(funs: &[FunRow], lowered: &[(Str, &FunctionData)]) -> Vec<AllocatorR
             })
         })
         .collect();
-    let by_name: HashSet<Str> = rows.iter().map(|r| r.function).collect();
-    rows.extend(
-        by_shape(lowered)
-            .into_iter()
-            .filter(|r| !by_name.contains(&r.function)),
-    );
+    if search_shape {
+        let by_name: HashSet<Str> = rows.iter().map(|r| r.function).collect();
+        rows.extend(
+            by_shape(lowered)
+                .into_iter()
+                .filter(|r| !by_name.contains(&r.function)),
+        );
+    }
     rows.sort_unstable_by(|a, b| a.function.content_cmp(&b.function));
     rows
 }
@@ -337,7 +348,7 @@ fn measure(function: Str, data: &FunctionData, call_sites: &mut HashMap<Str, u32
             StatementKind::Assign { dest, sources } => {
                 let store = (!dest.is_pathless()).then_some(dest);
                 if let Some(dest) = store
-                    // A native program declares one global, its memory (`<import>::ram`), so
+                    // A pcode program declares one global, its memory (`<import>::ram`), so
                     // a store to a global at a leading offset is a store to the image's memory
                     // at that address.
                     && dest.base.variable.is_global()
