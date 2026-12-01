@@ -170,18 +170,53 @@ impl PathSet {
             max_depth: 0,
             split_misses: AtomicUsize::new(0),
         };
-        let mut memo = hashbrown::HashMap::new();
         for &p in &members {
             set.bits[p.raw() as usize / 64] |= 1 << (p.raw() % 64);
+            if !p.is_empty() {
+                set.table
+                    .insert_unique(wide(p.suffix_hash()), p, |q| wide(q.suffix_hash()));
+            }
+        }
+        let mut before = 0u32;
+        for (rank, word) in set.ranks.iter_mut().zip(&set.bits) {
+            *rank = before;
+            before += word.count_ones();
+        }
+        // A member's prefixes are those of its longest proper prefix, then itself. That prefix
+        // is usually a member too, found in the table without interning anything. Only where
+        // the chain of longest proper prefixes leaves the set are the rest built.
+        let lens: Vec<usize> = members.iter().map(|p| p.len()).collect();
+        let init: Vec<Option<Path>> = members
+            .iter()
+            .zip(&lens)
+            .map(|(&p, &len)| set.member_init(p, len))
+            .collect();
+        let mut memo = hashbrown::HashMap::new();
+        let mut chain = Vec::new();
+        let mut keys = Vec::new();
+        for (&p, &len) in members.iter().zip(&lens) {
             set.exact_at.push(set.exact.len() as u32);
             set.wild_at.push(set.wild.len() as u32);
+            // `chain` is `p`, its longest proper prefix, and so on, while each has a known one.
+            chain.clear();
+            let mut q = p;
+            while !q.is_empty() {
+                let Some(i) = init[set.rank(q).expect("a chain holds members")] else {
+                    break;
+                };
+                chain.push(q);
+                q = i;
+            }
+            keys.clear();
+            keys.extend_from_slice(prefixes(q, &mut memo));
+            keys.extend(chain.iter().rev());
+            debug_assert_eq!(keys.len(), len + 1);
             // Split `k` is `(p[..k], p[k..])`: the exact splits are all of them, the wild ones
             // those whose rest begins with an offset or `#value`, and the trailing-offset split
             // the last one, when its rest is an offset.
-            let keys = prefixes(p, &mut memo);
             let mut trailing = (Path::EMPTY, 0);
             let mut rest = p;
-            for &key in keys {
+            for &key in &keys {
                 set.exact.push((key, rest));
                 match rest.uncons() {
                     Some((PathSegment::Offset(Offset(m)), tail)) => {
@@ -196,20 +231,33 @@ impl PathSet {
                 rest = rest.tail();
             }
             set.trailing.push(trailing);
-            set.max_depth = set.max_depth.max(keys.len() - 1);
-            if !p.is_empty() {
-                set.table
-                    .insert_unique(wide(p.suffix_hash()), p, |q| wide(q.suffix_hash()));
-            }
+            set.max_depth = set.max_depth.max(len);
         }
         set.exact_at.push(set.exact.len() as u32);
         set.wild_at.push(set.wild.len() as u32);
-        let mut before = 0u32;
-        for (rank, word) in set.ranks.iter_mut().zip(&set.bits) {
-            *rank = before;
-            before += word.count_ones();
-        }
         set
+    }
+
+    /// The longest proper prefix of `p`, which has `len` segments, when it is empty or a member.
+    /// A prefix of a normal path is normal, so a member equal to it is the one with its
+    /// content, found by its suffix hash.
+    fn member_init(&self, p: Path, len: usize) -> Option<Path> {
+        match len {
+            0 => None,
+            1 => Some(Path::EMPTY),
+            _ => {
+                let init = Candidate {
+                    body: p,
+                    n: len - 1,
+                    junction: None,
+                    base: Path::EMPTY,
+                };
+                let h = init.hash();
+                self.table
+                    .find(wide(h), |&q| q.suffix_hash() == h && init.is(q))
+                    .copied()
+            }
+        }
     }
 
     /// `p`'s rank, if it is a member.
