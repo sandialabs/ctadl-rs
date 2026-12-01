@@ -37,9 +37,6 @@
   across the dex files of an APK, the Dex front end appends the second body to the first in one
   function, without a warning. Android runs only one of them, so flows from the other are false
   positives. This breaks the duplicate-definition rule in [frontends.md](frontends.md).
-- **Dex spans are two bytes long.** Every instruction's span starts at the instruction's offset
-  but is two bytes long, whatever the instruction's real length. A finding still points at the
-  right instruction.
 - **C and CIL report gaps outside the notifications log.** The C front end logs one warning per
   construct it cannot parse, and the CIL front end logs its counts of what it left out
   (conservatively lowered effects, lost address writes, unreadable metadata) at the end of the

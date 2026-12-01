@@ -348,10 +348,10 @@ struct Context {
     static_fields: HashMap<u32, (VariableRef, ctadl_ir::cir::PathSegment)>,
     /// What [`Context::instance_field`] returned for each field id of the dex file being lowered.
     instance_fields: HashMap<u32, ctadl_ir::cir::PathSegment>,
-    /// The offset of each instruction lowered since the last time this was taken, in order. The
-    /// statements of an instruction carry `1 +` its position here as their span id until
-    /// [`Importer::place`] interns the real one.
-    spans: Vec<u32>,
+    /// The offset and length in bytes of each instruction lowered since the last time this was
+    /// taken, in order. The statements of an instruction carry `1 +` its position here as their
+    /// span id until [`Importer::place`] interns the real one.
+    spans: Vec<(u32, u32)>,
     /// The `invoke-custom` call sites lowered since this was last reset.
     invoke_custom: usize,
 }
@@ -877,11 +877,11 @@ impl Importer {
                         .get_or_insert_with(|| builders.source_info_builder.file_for(artifact_key));
                     offsets
                         .iter()
-                        .map(|&offset| {
+                        .map(|&(offset, len)| {
                             builders.source_info_builder.span_in_file(
                                 file,
                                 offset,
-                                SpanLen::ByteLen(2),
+                                SpanLen::ByteLen(len),
                             )
                         })
                         .collect()
@@ -1243,11 +1243,17 @@ impl Context {
         for (i, bb) in bb_vec.iter().enumerate() {
             let block_idx = BasicBlockIdx::new(i);
             let range = &items[bb.start..bb.end];
-            for dci in range {
+            for (at, dci) in range.iter().enumerate() {
                 if let DecodedCodeItem::Instruction { inst, offset } = dci {
                     self.pc = *offset;
-                    let item_offset = code.absolute_offset(dci);
-                    self.spans.push(item_offset.try_into().unwrap());
+                    // An instruction runs up to the next item, a payload included.
+                    let end = items
+                        .get(bb.start + at + 1)
+                        .map_or(code.insns.len(), |next| next.offset());
+                    self.spans.push((
+                        code.absolute_offset(dci).try_into().unwrap(),
+                        ((end - offset) * 2).try_into().unwrap(),
+                    ));
                     let source_info = SourceInfo::new(source_info::FileSpanId(
                         self.spans.len().try_into().unwrap(),
                     ));
@@ -1939,9 +1945,9 @@ struct Failed {
 struct Lowered {
     /// Each function lowered, with the list in `spans` its statements' spans index.
     bodies: Vec<(FunctionIdx, FunctionData, usize)>,
-    /// Instruction offsets, in the order lowering met them. A statement's span id is, for now,
-    /// 1 + its position in its list.
-    spans: Vec<Vec<u32>>,
+    /// Instruction offsets and lengths in bytes, in the order lowering met them. A statement's span
+    /// id is, for now, 1 + its position in its list.
+    spans: Vec<Vec<(u32, u32)>>,
     /// The globals the bodies use, numbered in the order they first used them.
     globals: ctadl_ir::cir::Globals,
     clone_statements: usize,
