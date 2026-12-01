@@ -65,7 +65,7 @@ Taint-flow semantics are preserved: an eliminated copy or trivial phi induced
 only the identity edge `dest := src`, and every consumer now reads `src`
 directly.
 */
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use crate::cir::*;
 

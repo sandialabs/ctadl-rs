@@ -34,7 +34,7 @@ The pass is conservative:
 Taint-flow semantics are preserved: the fused statement induces exactly the
 dataflow edges the def/use pair induced, minus the intermediate hop.
 */
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use smallvec::SmallVec;
 
