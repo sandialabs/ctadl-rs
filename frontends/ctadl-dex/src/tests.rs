@@ -1320,3 +1320,40 @@ fn invoke_custom_in_a_merged_method_counts_once() {
         }
     }
 }
+
+/// Each instruction's span covers the whole instruction, the one before a payload too.
+#[test]
+fn an_instruction_span_is_as_long_as_the_instruction() {
+    let parser = parser_with_method_handle_invoke();
+    let code = CodeItem {
+        code_off: 0x100,
+        insns: vec![
+            0x001a, 0x0002, // 0: const-string v0, "invoke" (4 bytes)
+            0x106e, 0x0000, 0x0000, // 2: invoke-virtual {v0}, method 0 (6 bytes)
+            0x002b, 0x0005, 0x0000, // 5: packed-switch v0, +5 (6 bytes)
+            0x000e, // 8: return-void (2 bytes)
+            0x0000, // 9: nop, aligning the payload (2 bytes)
+            0x0100, 0x0000, 0x0000, 0x0000, // 10: packed-switch-payload, no targets
+        ],
+        ..dummy_code_item()
+    };
+    let mut ctx = Context::new();
+    ctx.lower_code(
+        &parser,
+        &code,
+        &mut FunctionData::default(),
+        &HashMap::new(),
+    )
+    .unwrap();
+    let insns = 0x100 + 16;
+    assert_eq!(
+        ctx.spans,
+        [
+            (insns, 4),
+            (insns + 4, 6),
+            (insns + 10, 6),
+            (insns + 16, 2),
+            (insns + 18, 2),
+        ]
+    );
+}
