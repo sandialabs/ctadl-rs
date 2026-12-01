@@ -37,6 +37,7 @@ use ctadl_import::notifications::{
 
 use dex_reader::DexParser;
 use dex_reader::basic_blocks::{basic_blocks, block_successors};
+use dex_reader::error::DexError;
 use dex_reader::instructions::{Instruction, PayloadInstruction, Reg};
 use dex_reader::parser::{DecodedCodeItem, decode_code_item};
 use dex_reader::types::{ACC_FINAL, CodeItem};
@@ -194,17 +195,15 @@ impl MergedClasses {
         let mut this = Self::default();
         use rayon::prelude::*;
         // Every class of every file is analyzed in parallel, and the results are taken file by
-        // file in order: a class defined twice keeps its last definition, and an error in a file
-        // ends that file's scan at its first failing class.
+        // file in order: a class defined twice keeps its last definition, and a class that cannot
+        // be read is skipped.
         let started = std::time::Instant::now();
         let classes: Vec<_> = parsers
             .par_iter()
             .map(|parser| Self::scan_classes(parser))
             .collect();
-        for (dex, classes) in classes.into_iter().enumerate() {
-            if let Err(e) = this.add_classes(classes) {
-                log::warn!("merged classes: skipping dex {dex}: {e}");
-            }
+        for classes in classes {
+            this.add_classes(classes);
         }
         log::debug!(target: "ctadl_dex::timing", "merged classes: classes: {:.2?}", started.elapsed());
         let started = std::time::Instant::now();
@@ -212,10 +211,8 @@ impl MergedClasses {
             .par_iter()
             .map(|parser| this.scan_sites(parser))
             .collect();
-        for (dex, sites) in sites.into_iter().enumerate() {
-            if let Err(e) = this.add_sites(sites) {
-                log::warn!("merged classes: skipping construction sites in dex {dex}: {e}");
-            }
+        for sites in sites {
+            this.add_sites(sites);
         }
         log::debug!(target: "ctadl_dex::timing", "merged classes: sites: {:.2?}", started.elapsed());
         let mut over_cap = 0;
@@ -424,15 +421,18 @@ impl MergedClasses {
             .collect()
     }
 
-    /// Records the merged classes one file's [`MergedClasses::scan_classes`] found, up to its
-    /// first error.
-    fn add_classes(&mut self, found: Vec<ClassScan>) -> Result<(), dex_reader::error::DexError> {
+    /// Records the merged classes one file's [`MergedClasses::scan_classes`] found. A class that
+    /// cannot be scanned is not split.
+    fn add_classes(&mut self, found: Vec<ClassScan>) {
         for class in found {
-            if let Some((name, class)) = class? {
-                self.classes.insert(name, class);
+            match class {
+                Ok(Some((name, class))) => {
+                    self.classes.insert(name, class);
+                }
+                Ok(None) => {}
+                Err(e) => log::debug!("merged classes: skipping a class: {e}"),
             }
         }
-        Ok(())
     }
 
     /// The merged class `class_def` defines, if it is one. Candidates: a class with a `final int`
@@ -479,7 +479,9 @@ impl MergedClasses {
                 let Some(code) = parser.method_code(enc)? else {
                     continue;
                 };
-                let mi = parser.get_method(enc.method_idx as usize).unwrap();
+                let mi = parser
+                    .get_method(enc.method_idx as usize)
+                    .ok_or(DexError::InvalidDex("method_idx out of bounds"))?;
                 if parser.method_name(mi)? != "<init>" {
                     continue;
                 }
@@ -510,7 +512,9 @@ impl MergedClasses {
                 for s in &facts.switches {
                     class.ids.extend(s.arms.iter().map(|(k, _)| *k));
                 }
-                let mi = parser.get_method(enc.method_idx as usize).unwrap();
+                let mi = parser
+                    .get_method(enc.method_idx as usize)
+                    .ok_or(DexError::InvalidDex("method_idx out of bounds"))?;
                 class
                     .switched
                     .insert(parser.method_signature(mi)?, facts.switches);
@@ -547,7 +551,8 @@ impl MergedClasses {
                 .iter()
                 .chain(class_data.virtual_methods.iter())
             {
-                let Some(code) = parser.method_code(enc)? else {
+                // A method that cannot be read is skipped, as the import leaves it out.
+                let Ok(Some(code)) = parser.method_code(enc) else {
                     continue;
                 };
                 let items = decode_code_item(&code);
@@ -571,8 +576,13 @@ impl MergedClasses {
                     continue;
                 }
                 let facts = analyze_items(parser, &code, &items, own_field);
-                let mi = parser.get_method(enc.method_idx as usize).unwrap();
-                let sig = parser.method_signature(mi)?;
+                // Its allocations are counted already, which only keeps their classes open.
+                let Some(Ok(sig)) = parser
+                    .get_method(enc.method_idx as usize)
+                    .map(|mi| parser.method_signature(mi))
+                else {
+                    continue;
+                };
                 if log::log_enabled!(log::Level::Debug) {
                     for it in &items {
                         if let DecodedCodeItem::Instruction { inst, offset } = it
@@ -666,13 +676,19 @@ impl MergedClasses {
         parser.class_defs.par_iter().map(per_class).collect()
     }
 
-    /// Records the construction sites one file's [`MergedClasses::scan_sites`] found. An error
-    /// in any of its classes leaves the whole file's sites out.
-    fn add_sites(&mut self, per_class: Vec<SiteScan>) -> Result<(), dex_reader::error::DexError> {
+    /// Records the construction sites one file's [`MergedClasses::scan_sites`] found. A class
+    /// that cannot be read is skipped, as the import leaves it out.
+    fn add_sites(&mut self, per_class: Vec<SiteScan>) {
         let mut found = Vec::new();
         let mut allocs: HashMap<String, usize> = HashMap::new();
         for class in per_class {
-            let (class_found, class_allocs) = class?;
+            let (class_found, class_allocs) = match class {
+                Ok(scan) => scan,
+                Err(e) => {
+                    log::debug!("merged classes: skipping a class's construction sites: {e}");
+                    continue;
+                }
+            };
             found.extend(class_found);
             for (class, n) in class_allocs {
                 *allocs.entry(class).or_default() += n;
@@ -697,7 +713,6 @@ impl MergedClasses {
             }
             self.sites.entry(sig).or_default().insert(pc, site);
         }
-        Ok(())
     }
 }
 

@@ -1187,6 +1187,7 @@ dependencies = [
  "smallvec",
  "source-info",
  "test-log",
+ "zip",
 ]
 
 [[package]]

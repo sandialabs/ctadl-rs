@@ -796,17 +796,6 @@ fn a_class_global_is_declared_at_its_class_def_item() {
     );
 }
 
-/// The error and each of its sources, outermost first, joined into one string.
-fn error_chain(err: &Error) -> String {
-    let mut parts = vec![err.to_string()];
-    let mut source = std::error::Error::source(err);
-    while let Some(e) = source {
-        parts.push(e.to_string());
-        source = e.source();
-    }
-    parts.join(": ")
-}
-
 /// Imports a temp file holding `contents`, which must fail; returns the path and error chain.
 fn import_apk_of_bytes_fails(name: &str, contents: &[u8]) -> (String, String) {
     let path = std::env::temp_dir().join(format!("ctadl_dex_{name}_{}.apk", std::process::id()));
@@ -816,7 +805,7 @@ fn import_apk_of_bytes_fails(name: &str, contents: &[u8]) -> (String, String) {
     let Err(err) = result else {
         panic!("{name} APK imports");
     };
-    (path.display().to_string(), error_chain(&err))
+    (path.display().to_string(), error_text(&err))
 }
 
 #[test]
@@ -825,7 +814,7 @@ fn import_apk_of_a_missing_file_names_it() {
     let Err(err) = import_apk(&path) else {
         panic!("a missing APK imports");
     };
-    let chain = error_chain(&err);
+    let chain = error_text(&err);
     assert!(chain.contains("reading APK"), "{chain}");
     assert!(chain.contains(&path.display().to_string()), "{chain}");
 }
@@ -841,4 +830,309 @@ fn import_apk_of_a_non_zip_names_it() {
 fn import_apk_of_an_empty_file_fails() {
     let (path, chain) = import_apk_of_bytes_fails("empty", b"");
     assert!(chain.contains(&path), "{chain}");
+}
+
+/// The noto APK, a real multi-dex app.
+fn noto_apk() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/tests/dex/com.noto_54.apk")
+}
+
+/// The bytes of `entry` in the noto APK.
+fn noto_entry(entry: &str) -> Vec<u8> {
+    dex_reader::apk::read_bundle_entry(&noto_apk(), entry).expect("the noto APK has the entry")
+}
+
+/// Writes `contents` to a temp file named after `name`, and returns its path.
+fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("ctadl_dex_{name}_{}", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+/// Imports `contents` as a dex file.
+fn import_dex_bytes(name: &str, contents: &[u8]) -> Result<DexImport, Error> {
+    let path = temp_file(&format!("{name}.dex"), contents);
+    let result = import_dex(&path);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// The encoded methods with code of every readable class in `parser`, in file order.
+fn methods_with_code<'p>(
+    parser: &'p DexParser<'_>,
+) -> Vec<(
+    &'p dex_reader::types::ClassDef,
+    dex_reader::types::EncodedMethod,
+    CodeItem,
+)> {
+    let mut out = Vec::new();
+    for class_def in parser.classes() {
+        // A class a test has already broken is skipped.
+        let Ok(data) = parser.class_data(class_def) else {
+            continue;
+        };
+        for enc in data.direct_methods.iter().chain(&data.virtual_methods) {
+            if let Some(code) = parser.method_code(enc).unwrap() {
+                out.push((class_def, enc.clone(), code));
+            }
+        }
+    }
+    out
+}
+
+/// Gives the first field access in a method of `dex` that another method calls directly a field
+/// index past the end of `field_ids`. Returns the signatures of that method and of a caller.
+fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
+    let parser = DexParser::new(dex).unwrap();
+    assert!(
+        parser.field_ids.len() < 0xffff,
+        "0xffff is a valid field index"
+    );
+    let methods = methods_with_code(&parser);
+    // Who calls each method, by method index, with invoke-static or invoke-direct.
+    let mut callers: HashMap<u32, u32> = HashMap::new();
+    for (_, enc, code) in &methods {
+        for item in decode_code_item(code) {
+            if let DecodedCodeItem::Instruction {
+                inst: Instruction::InvokeStatic(f) | Instruction::InvokeDirect(f),
+                ..
+            } = item
+                && f.idx.0 != enc.method_idx
+            {
+                callers.entry(f.idx.0).or_insert(enc.method_idx);
+            }
+        }
+    }
+    let (at, victim, caller) = methods
+        .iter()
+        .find_map(|(_, enc, code)| {
+            let caller = *callers.get(&enc.method_idx)?;
+            // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
+            let at = decode_code_item(code).into_iter().find_map(|item| {
+                let at = code.absolute_offset(&item);
+                (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
+            })?;
+            Some((at, enc.method_idx, caller))
+        })
+        .expect("some called method accesses a field");
+    let sig = |idx: u32| {
+        parser
+            .method_signature(parser.get_method(idx as usize).unwrap())
+            .unwrap()
+    };
+    let names = (sig(victim), sig(caller));
+    dex[at..at + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+    names
+}
+
+/// Points the `class_data_off` of the first class of `dex` with code (other than `except`)
+/// past the end of the file. Returns the class's name and the signatures of its methods.
+fn break_a_class(dex: &mut [u8], except: &[String]) -> (String, Vec<String>) {
+    let parser = DexParser::new(dex).unwrap();
+    let (class_def, _, _) = methods_with_code(&parser)
+        .into_iter()
+        .find(|(c, _, _)| !except.contains(&parser.class_name(c).unwrap()))
+        .expect("a class with code");
+    let name = parser.class_name(class_def).unwrap();
+    let data = parser.class_data(class_def).unwrap();
+    let sigs = data
+        .direct_methods
+        .iter()
+        .chain(&data.virtual_methods)
+        .map(|enc| {
+            parser
+                .method_signature(parser.get_method(enc.method_idx as usize).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let at = class_def.offset as usize + 24;
+    let past = u32::try_from(dex.len()).unwrap() + 16;
+    dex[at..at + 4].copy_from_slice(&past.to_le_bytes());
+    (name, sigs)
+}
+
+/// Gives the first class of `dex` with code (other than `except`) a new `class_data_item` at
+/// the end of the file, with one direct method whose index is past the end of `method_ids`.
+/// Returns the class's name.
+fn give_a_class_a_bad_method_index(dex: &mut Vec<u8>, except: &[String]) -> String {
+    let parser = DexParser::new(dex).unwrap();
+    let (class_def, _, _) = methods_with_code(&parser)
+        .into_iter()
+        .find(|(c, _, _)| !except.contains(&parser.class_name(c).unwrap()))
+        .expect("a class with code");
+    let name = parser.class_name(class_def).unwrap();
+    let at = class_def.offset as usize + 24;
+    let data_off = u32::try_from(dex.len()).unwrap();
+    // static, instance, direct, virtual counts; then method_idx_diff 0x0fff_ffff (ULEB128),
+    // access flags 0, code_off 0.
+    dex.extend_from_slice(&[0, 0, 1, 0, 0xff, 0xff, 0xff, 0x7f, 0, 0]);
+    dex[at..at + 4].copy_from_slice(&data_off.to_le_bytes());
+    let file_size = u32::try_from(dex.len()).unwrap();
+    dex[0x20..0x24].copy_from_slice(&file_size.to_le_bytes());
+    name
+}
+
+/// The statement count of each function with a body, by name.
+fn bodies(program: &Program) -> std::collections::BTreeMap<String, usize> {
+    program
+        .functions
+        .iter()
+        .filter(|f| !f.blocks.is_empty())
+        .map(|f| (f.name.clone(), statement_count(f)))
+        .collect()
+}
+
+/// The names in the `CTADL0112.code-dropped` notification for `kind`, which must be the
+/// only one of its kind.
+fn dropped_names(notifications: &Notifications, kind: &str) -> Vec<String> {
+    use ctadl_import::notifications::{descriptor_id, property, property_u64};
+    let found: Vec<_> = notifications
+        .notifications()
+        .iter()
+        .filter(|n| descriptor_id(n) == Some("CTADL0112.code-dropped"))
+        .filter(|n| n.message.id.as_deref() == Some(kind))
+        .collect();
+    assert_eq!(found.len(), 1, "one notification of dropped {kind}");
+    let names: Vec<String> = property(found[0], "dropped")
+        .and_then(|d| d.as_array())
+        .expect("a dropped list")
+        .iter()
+        .map(|d| d["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(property_u64(found[0], "count"), Some(names.len() as u64));
+    names
+}
+
+/// The function named `name`.
+fn function<'p>(program: &'p Program, name: &str) -> &'p FunctionData {
+    program
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no function {name}"))
+}
+
+/// Whether `f` calls `callee` directly.
+fn calls(f: &FunctionData, callee: &str) -> bool {
+    f.blocks.iter_enumerated().any(|(_, b)| {
+        b.statements.iter().any(|s| {
+            matches!(&s.kind, StatementKind::CallAssign {
+                style: CallStyle::DirectCall { call_edges: CallEdges::Explicit(edges) },
+                ..
+            } if edges.iter().any(|e| e == callee))
+        })
+    })
+}
+
+/// A method whose lowering fails is imported without a body, calls to it still reach it, every
+/// other method is lowered as without the error, and one notification names it.
+#[test]
+fn one_bad_method_drops_only_its_body() {
+    let clean = noto_entry("classes2.dex");
+    let mut dex = clean.clone();
+    let (victim, caller) = break_a_called_method(&mut dex);
+    let clean = import_dex_bytes("clean", &clean).expect("the clean dex imports");
+    let broken = import_dex_bytes("bad_method", &dex).expect("the dex imports");
+    let program = &broken.program_info.program;
+    program.verify().expect("the program verifies");
+
+    let f = function(program, &victim);
+    assert_eq!(f.blocks.len(), 1, "{victim} has empty_body's one block");
+    assert_eq!(statement_count(f), 0);
+    assert!(
+        calls(function(program, &caller), &victim),
+        "{caller} calls {victim}"
+    );
+
+    let mut expected = bodies(&clean.program_info.program);
+    expected.insert(victim.clone(), 0);
+    assert_eq!(bodies(program), expected);
+    assert_eq!(dropped_names(&broken.notifications, "methods"), [victim]);
+}
+
+/// A class that cannot be read is left out, and so is a method whose index is out of bounds;
+/// the rest of the dex file imports as without the errors.
+#[test]
+fn a_bad_class_is_left_out_and_the_rest_imports() {
+    let clean = noto_entry("classes2.dex");
+    let mut dex = clean.clone();
+    let (bad_class, sigs) = break_a_class(&mut dex, &[]);
+    let bad_index = give_a_class_a_bad_method_index(&mut dex, std::slice::from_ref(&bad_class));
+    let bad_index_sigs: Vec<String> = {
+        let parser = DexParser::new(&clean).unwrap();
+        let class_def = parser
+            .classes()
+            .find(|c| parser.class_name(c).unwrap() == bad_index)
+            .unwrap();
+        let data = parser.class_data(class_def).unwrap();
+        data.direct_methods
+            .iter()
+            .chain(&data.virtual_methods)
+            .map(|enc| {
+                parser
+                    .method_signature(parser.get_method(enc.method_idx as usize).unwrap())
+                    .unwrap()
+            })
+            .collect()
+    };
+    let clean = import_dex_bytes("clean2", &clean).expect("the clean dex imports");
+    let broken = import_dex_bytes("bad_class", &dex).expect("the dex imports");
+    let program = &broken.program_info.program;
+    program.verify().expect("the program verifies");
+
+    let mut expected = bodies(&clean.program_info.program);
+    for sig in sigs.iter().chain(&bad_index_sigs) {
+        expected.remove(sig);
+    }
+    assert_eq!(bodies(program), expected);
+    assert_eq!(dropped_names(&broken.notifications, "classes"), [bad_class]);
+    let methods = dropped_names(&broken.notifications, "methods");
+    assert_eq!(methods.len(), 1);
+    assert!(
+        methods[0].starts_with("method_ids[268435455]"),
+        "{methods:?}"
+    );
+}
+
+/// In a multi-dex APK, a bad method in the first dex file neither stops the second nor loses
+/// the first's other methods.
+#[test]
+fn a_bad_method_in_one_dex_of_an_apk_keeps_the_others() {
+    use std::io::Write;
+    let first = noto_entry("classes2.dex");
+    let second = noto_entry("classes.dex");
+    let mut broken_first = first.clone();
+    let (victim, _) = break_a_called_method(&mut broken_first);
+    let write = |name: &str, first: &[u8]| {
+        let path =
+            std::env::temp_dir().join(format!("ctadl_dex_{name}_{}.apk", std::process::id()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (entry, contents) in [("classes.dex", first), ("classes2.dex", &second[..])] {
+            zip.start_file(entry, options).unwrap();
+            zip.write_all(contents).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    };
+    let import = |name: &str, first: &[u8]| {
+        let path = write(name, first);
+        let result = import_apk(&path);
+        let _ = std::fs::remove_file(&path);
+        result
+    };
+    let clean = import("clean_apk", &first).expect("the clean APK imports");
+    let broken = import("bad_method_apk", &broken_first).expect("the APK imports");
+    assert_eq!(broken.dex_count, 2);
+    broken
+        .program_info
+        .program
+        .verify()
+        .expect("the program verifies");
+
+    let mut expected = bodies(&clean.program_info.program);
+    expected.insert(victim.clone(), 0);
+    assert_eq!(bodies(&broken.program_info.program), expected);
+    assert_eq!(dropped_names(&broken.notifications, "methods"), [victim]);
 }
