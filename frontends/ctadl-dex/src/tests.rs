@@ -1188,11 +1188,12 @@ fn import_invoke_custom(
                 clones,
             };
             let mut ctx = Context::for_file(Arc::clone(&importer.merged));
-            batch.push((ctx.lower_job(&dummy_parser(), &job), HashSet::new()));
+            let lowered = ctx
+                .lower_job(&dummy_parser(), &job)
+                .expect("the job lowers");
+            batch.push((Ok(lowered), HashSet::new()));
         }
-        importer
-            .place(batch, &key, &mut None, &mut builders, &mut HashSet::new())
-            .unwrap();
+        importer.place(batch, &key, &mut None, &mut builders, &mut HashSet::new());
     }
     importer.finish(builders).unwrap().1
 }
