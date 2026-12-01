@@ -139,6 +139,18 @@ where
         self.cond_len
     }
 
+    /// Whether the fact already holds here under `c`: Ascent's existence check.
+    #[inline]
+    fn covers_row(&self, k1: &K1, k2: &K2, p: &P, a: &A, b: &B, c: Cond) -> bool {
+        if c.is_always() {
+            // Only `Always` covers `Always`, and a fact held under `Always` is in the trie, so
+            // a derived `Always` row needs no lookup in the conditional map.
+            return self.always.contains(k1, k2, p, a, b);
+        }
+        self.cond_at(k1, k2, p, a, b)
+            .is_some_and(|held| covers(held, c))
+    }
+
     /// The condition a fact holds under here, if any.
     fn cond_at(&self, k1: &K1, k2: &K2, p: &P, a: &A, b: &B) -> Option<Cond> {
         if self.always.contains(k1, k2, p, a, b) {
@@ -909,9 +921,7 @@ pub mod locals {
         type Key = Row<T0, T1, T2, T3, T4>;
         #[inline]
         fn contains_key(&'a self, r: &Self::Key) -> bool {
-            self.0
-                .cond_at(&r.0, &r.1, &r.2, &r.3, &r.4)
-                .is_some_and(|held| covers(held, r.5))
+            self.0.covers_row(&r.0, &r.1, &r.2, &r.3, &r.4, r.5)
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
@@ -1125,9 +1135,7 @@ pub mod assign {
         type Key = Row<T0, T1, T2, T3, T4>;
         #[inline]
         fn contains_key(&'a self, r: &Self::Key) -> bool {
-            self.0
-                .cond_at(&r.0, &r.3, &r.4, &r.1, &r.2)
-                .is_some_and(|held| covers(held, r.5))
+            self.0.covers_row(&r.0, &r.3, &r.4, &r.1, &r.2, r.5)
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
