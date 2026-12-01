@@ -556,31 +556,43 @@ impl EncodeColumn<facts::Path> for DefaultEncoder {
     #[inline]
     fn encode_column(name: &str, col: Vec<facts::Path>) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
         use ctadl_ir::cir::{PathSegment, write_segment};
-        // A column repeats a few distinct paths over many rows: spell each one once. And the
-        // paths repeat a few distinct segments: spell each of those once too, `.` included, so
-        // a path's spelling is its segments' spellings end to end, as `Path::to_dot_string`
-        // writes them.
-        let mut spelled: hashbrown::HashMap<facts::Path, Box<str>, rustc_hash::FxBuildHasher> =
+        // A column repeats a few distinct paths over many rows: spell each one once, into
+        // `spellings`, end to end. And the paths repeat a few distinct segments: spell each of
+        // those once too, `.` included, so a path's spelling is its segments' spellings end to
+        // end, as `Path::to_dot_string` writes them. With every row's spelling known, the
+        // column's bytes are allocated once.
+        let mut spelled: hashbrown::HashMap<facts::Path, (usize, usize), rustc_hash::FxBuildHasher> =
             Default::default();
-        let mut segments: hashbrown::HashMap<PathSegment, Box<str>> = Default::default();
-        let mut buf = String::new();
-        let mut builder = GenericStringBuilder::<i64>::with_capacity(col.len(), 0);
+        let mut segments: hashbrown::HashMap<PathSegment, (usize, usize)> = Default::default();
+        let mut segment_spellings = String::new();
+        let mut spellings = String::new();
+        let mut rows = Vec::with_capacity(col.len());
+        let mut bytes = 0;
         for p in &col {
-            let s = spelled.entry(*p).or_insert_with(|| {
-                buf.clear();
+            let (start, end) = *spelled.entry(*p).or_insert_with(|| {
+                let start = spellings.len();
                 for seg in p.iter() {
-                    if let Some(s) = segments.get(seg) {
-                        buf.push_str(s);
-                    } else {
-                        let mut s = String::from(".");
-                        write_segment(&mut s, seg);
-                        buf.push_str(&s);
-                        segments.insert(seg.clone(), s.into_boxed_str());
-                    }
+                    let (a, b) = match segments.get(seg) {
+                        Some(&range) => range,
+                        None => {
+                            let a = segment_spellings.len();
+                            segment_spellings.push('.');
+                            write_segment(&mut segment_spellings, seg);
+                            let range = (a, segment_spellings.len());
+                            segments.insert(seg.clone(), range);
+                            range
+                        }
+                    };
+                    spellings.push_str(&segment_spellings[a..b]);
                 }
-                buf.as_str().into()
+                (start, spellings.len())
             });
-            builder.append_value(s);
+            rows.push((start, end));
+            bytes += end - start;
+        }
+        let mut builder = GenericStringBuilder::<i64>::with_capacity(col.len(), bytes);
+        for (start, end) in rows {
+            builder.append_value(&spellings[start..end]);
         }
         let array = Arc::new(builder.finish());
         let f = arrowd::Field::new(name, arrowd::DataType::LargeUtf8, false);
