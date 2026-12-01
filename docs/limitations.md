@@ -42,9 +42,6 @@
   across the dex files of an APK, the Dex front end appends the second body to the first in one
   function, without a warning. Android runs only one of them, so flows from the other are false
   positives. This breaks the duplicate-definition rule in [frontends.md](frontends.md).
-- **Dex does not report `invoke-custom` calls.** A call site whose target a bootstrap method
-  picks at run time becomes a call with an unknown target, which reaches nothing: flows through
-  it are lost, a false negative, and no notification says so.
 - **Dex spans are two bytes long.** Every instruction's span starts at the instruction's offset
   but is two bytes long, whatever the instruction's real length. A finding still points at the
   right instruction.
@@ -90,7 +87,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 |  | front ends | JVM: a method body that fails to decode is dropped whole | loses | warning per method |
 |  | front ends | Dex: a method that fails to lower is imported without a body, and a class or method definition that cannot be read is left out whole | loses | one `CTADL0112` notification per kind, listing each |
 |  | front ends | Dex: a method defined twice is one function holding both bodies | adds | no |
-|  | front ends | Dex: an `invoke-custom` call has an unknown target and reaches nothing | loses | no |
+|  | front ends | Dex: an `invoke-custom` call has an unknown target and reaches nothing | loses | `CTADL0113.invoke-custom-without-target`, one per import |
 |  | front ends | pcode: the address of a global is an inert constant, not `$<import>::ram.[A]`; a write through it is lost | loses | the list above |
 |  | front ends | CIL: a delegate is lowered as its target, so delegates over one target share their method; the target of every non-capturing lambda of a class is the one static `<>c.<>9`, so their call targets merge | adds | the list above |
 

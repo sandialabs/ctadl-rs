@@ -991,6 +991,28 @@ fn switch_at(items: &[DecodedCodeItem], pc: usize, tgt: i32) -> Option<Switch> {
 }
 
 #[cfg(test)]
+impl MergedClasses {
+    /// One merged class, `class`, with `ids`, whose `method` switches on the id (with no arms,
+    /// so every clone keeps the whole body). `closed` empties the merged method itself.
+    pub(crate) fn one_switching(class: &str, method: &str, ids: &[i64], closed: bool) -> Self {
+        let class_info = MergedClass {
+            field: 0,
+            ctors: HashMap::new(),
+            switched: HashMap::from([(method.to_string(), Vec::new())]),
+            ids: ids.iter().copied().collect(),
+            final_class: true,
+            allocs: 0,
+            known_allocs: 0,
+            closed,
+        };
+        MergedClasses {
+            classes: HashMap::from([(class.to_string(), class_info)]),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

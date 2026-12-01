@@ -217,6 +217,22 @@ pub const CODE_DROPPED: Descriptor = Descriptor {
     ],
 };
 
+/// Dex `invoke-custom` call sites, whose target a bootstrap method picks at run time. Each is a
+/// call with no target, so zero assignments (S10 of `docs/ir.md`): flows through it are missing.
+/// One per import, with the counts of call sites and of the methods holding them, and up to three
+/// of those methods, the smallest signatures, as examples.
+pub const INVOKE_CUSTOM_WITHOUT_TARGET: Descriptor = Descriptor {
+    id: "CTADL0113.invoke-custom-without-target",
+    name: "invoke-custom without a target",
+    description: "Dex invoke-custom calls have no target, so they are analyzed as doing nothing \
+                  and flows through them are missing.",
+    messages: &[(
+        DEFAULT_MESSAGE,
+        "{0} invoke-custom call(s) in {1} method(s), such as {2}, have no target; each does \
+         nothing",
+    )],
+};
+
 /// A notification's SARIF `level`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
