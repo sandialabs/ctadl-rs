@@ -15,8 +15,7 @@ their table with `VirtualMethodTable::named_by_ir` (`ctadl-ir/src/cir/call.rs:67
 
 Making the C frontend emit `Dispatch::Native` is not the fix:
 
-- The table is stored in the import, so existing C imports would need importing again.
-- `Dispatch::Native` also means "the native half of a JNI bridge": `observe_native_vmt`
+- `Dispatch::Native` means "the native half of a JNI bridge": `observe_native_vmt`
   (`ctadl-ascent/src/languages/jni.rs:711`) would register every C function as a JNI symbol
   target.
 - Code and tests read `Dispatch::Native` as "a pcode import"
@@ -50,28 +49,26 @@ simple name.
   `Dispatch::Unknown` program with no language (a synthesized test program).
 - R4. **Other languages unchanged.** Every import that is not C selects the file it selects
   today.
-- R5. **No re-import.** The C frontend's output and the stored import do not change. A C import
-  made before this change gets the defaults at its next `ctadl index`.
-- R6. **C is not `Dispatch::Native`.** A C import's table stays `Dispatch::Unknown`. It is not
+- R5. **C is not `Dispatch::Native`.** A C import's table stays `Dispatch::Unknown`. It is not
   a JNI native half, and no code that tests for `Dispatch::Native` changes its answer for C.
-- R7. **`--no-default-models` still wins.** With the flag, a C import loads no default file.
-- R8. **One selection everywhere.** `ctadl index`, `ctadl report` and the allocator relation
+- R6. **`--no-default-models` still wins.** With the flag, a C import loads no default file.
+- R7. **One selection everywhere.** `ctadl index`, `ctadl report` and the allocator relation
   agree on which imports are native-code imports.
-- R9. **The regression case is enforced.** `C:defaultmodels` passes and is not in
+- R8. **The regression case is enforced.** `C:defaultmodels` passes and is not in
   `C_KNOWN_FAILURES`. Every other `C:` case keeps its outcome.
-- R10. **Docs say what the code does.** The defaults table in `docs/portcullis.md` and in
+- R9. **Docs say what the code does.** The defaults table in `docs/portcullis.md` and in
   `docs/deprecated-json-model-generators.md` lists `c` beside `pcode`. `nightly/README.md` no
   longer lists `C:defaultmodels` as quarantined. Comments that say only a `Dispatch::Native` or
   pcode import loads `native-index.ctadl` are corrected. `docs/spec.md` F8 already says
   "per-language" and needs no change.
-- R11. **C names are matched as written.** A C import's function names keep their leading
+- R10. **C names are matched as written.** A C import's function names keep their leading
   underscores, in the stored table and in the `fun` relation. C source that calls an
   underscore-prefixed spelling (`__strcpy_chk`, `__cxa_demangle`) matches no default rule. The
   SYMBOL ALIASES note in `native-index.ctadl` says so.
 
 ## Design
 
-### D1. Select by language, then by dispatch (R1, R3, R4, R6, R7)
+### D1. Select by language, then by dispatch (R1, R3, R4, R5, R6)
 
 The key for "which shipped file" becomes the pair (import language, method table), not the
 table alone. One predicate defines a native-code import:
@@ -98,9 +95,7 @@ The doc comment at `mod.rs:66` argues the table is the right key because it give
 "nothing for free". It is rewritten: the table still decides for every language but C, and the
 language is consulted because C and flowy share a table.
 
-Invariant: the selection reads nothing stored by the C frontend that an older import lacks.
-
-### D2. The allocator relation follows the same predicate (R2, R8)
+### D2. The allocator relation follows the same predicate (R2, R7)
 
 `ProgramFacts` builds `allocators` only for `Dispatch::Native`
 (`ctadl-ascent/src/models/portcullis/relations.rs:408`). The gate becomes `native_code` over
@@ -108,15 +103,17 @@ Invariant: the selection reads nothing stored by the C frontend that an older im
 D1. `allocator::find` is called as for pcode, by name and by shape, with no per-language
 switch.
 
-### D3. What stays as it is (R5, R6)
+### D3. What stays as it is (R5)
 
-- `frontends/ctadl-c/src/lib.rs:1081` still builds the table with `named_by_ir`.
+- `frontends/ctadl-c/src/lib.rs:1081` still builds the table with `named_by_ir`. Existing C
+  imports may be imported again, but nothing here requires it: the selection reads only the
+  import's language.
 - `observe_native_vmt` (`jni.rs:711`), CHA (`ctadl-ascent/src/codegen/mod.rs:1405`) and the
   table's printed form are untouched.
 - `native-index.ctadl` gets no new rules. Its header comment, which says it is for
   `VirtualMethodTable::Native`, is updated to name C imports too.
 
-### D4. Tests (R1 to R4, R9)
+### D4. Tests (R1 to R4, R8)
 
 - `ctadl-ascent/tests/integration/default_models.rs` gains a C program: `named_by_ir` table,
   `ImportScope` with language C. It asserts the native probe (`strcpy`) is summarized, a
@@ -127,7 +124,7 @@ switch.
   program does not open the call-signature gate.
 - `C:defaultmodels` leaves `C_KNOWN_FAILURES` (`xtask/src/regression.rs:83`) with its comment.
 
-### D5. Docs and comments (R10, R11)
+### D5. Docs and comments (R9, R10)
 
 `docs/portcullis.md:191`, `docs/deprecated-json-model-generators.md:87`,
 `nightly/README.md:295`, the header of `nightly/tests/c/defaultmodels.c`, and
@@ -138,4 +135,4 @@ user-facing text cites this spec's numbers.
 
 ## Concerns
 
-None open. The three raised were settled and folded into R1, R2 and R11.
+None open. The three raised were settled and folded into R1, R2 and R10.

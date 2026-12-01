@@ -6,5 +6,5 @@ like flowy, has `Dispatch::Unknown`, so `strcpy`, `memcpy`, `realloc` and the re
 `C:defaultmodels`.
 
 C imports load `native-index.ctadl`, as pcode imports do, including `realloc`'s model. Flowy
-still loads none. Existing C imports pick the defaults up at the next `ctadl index`, without
-being imported again. `C:defaultmodels` passes and leaves the known failures.
+still loads none. Existing C imports may be imported again; they need not pick the defaults up
+in place. `C:defaultmodels` passes and leaves the known failures.
