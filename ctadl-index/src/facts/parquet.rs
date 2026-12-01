@@ -561,8 +561,11 @@ impl EncodeColumn<facts::Path> for DefaultEncoder {
         // those once too, `.` included, so a path's spelling is its segments' spellings end to
         // end, as `Path::to_dot_string` writes them. With every row's spelling known, the
         // column's bytes are allocated once.
-        let mut spelled: hashbrown::HashMap<facts::Path, (usize, usize), rustc_hash::FxBuildHasher> =
-            Default::default();
+        let mut spelled: hashbrown::HashMap<
+            facts::Path,
+            (usize, usize),
+            rustc_hash::FxBuildHasher,
+        > = Default::default();
         let mut segments: hashbrown::HashMap<PathSegment, (usize, usize)> = Default::default();
         let mut segment_spellings = String::new();
         let mut spellings = String::new();
