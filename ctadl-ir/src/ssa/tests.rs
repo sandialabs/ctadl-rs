@@ -1,6 +1,7 @@
 use super::*;
 
 use smallvec::smallvec;
+use std::collections::HashSet;
 
 use super::visit::Visitor;
 use crate::cir::call::*;

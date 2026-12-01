@@ -21,7 +21,7 @@ After SSA conversion, one may depend on a few things:
   [`ParameterType`]). Codegen writes version 0 back to the formals at the `return`.
 
 */
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use smallvec::{SmallVec, smallvec};
 
@@ -64,10 +64,10 @@ struct PhiPlace {
 struct SsaRename {
     /// S(*) in the paper is an array of stacks, one per variable, that hold the unique SSA
     /// version numbers. Top of S(V) is used to construct V_i that replaces a use of V.
-    s: HashMap<Variable, Vec<usize>>,
+    s: hashbrown::HashMap<Variable, Vec<usize>>,
     /// C(*) is an array of integers, one per variable. The count C(V) tells how many assignments
     /// to V have been processed.
-    c: HashMap<Variable, usize>,
+    c: hashbrown::HashMap<Variable, usize>,
 }
 
 /// The IR-to-IR passes that have to run after an import is read and before facts are
@@ -452,7 +452,7 @@ pub fn prune_unreachable_nodes(function: &mut FunctionData) {
         return;
     }
 
-    let mut mapping = HashMap::new();
+    let mut mapping = hashbrown::HashMap::new();
     for (new_idx, &old_idx) in reachable_indices.iter().enumerate() {
         mapping.insert(old_idx, BasicBlockIdx::new(new_idx));
     }
@@ -603,10 +603,11 @@ impl PhiPlace {
             dominators,
         };
         // Script-a in the paper. Maps variable to all the blocks that assign that variable.
-        let mut a: HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
+        let mut a: hashbrown::HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
         // Maps each variable to the blocks that read it before any assignment to it in the same
         // block: the blocks where it is live on entry because of a use inside the block.
-        let mut upward_uses: HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
+        let mut upward_uses: hashbrown::HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> =
+            Default::default();
         // Set of all variables.
         let variables = &mut phi_place.variables;
 
@@ -614,12 +615,12 @@ impl PhiPlace {
         // writes its destinations, so `x = x + 1` is an upward-exposed use of `x`. A use that
         // already names a version (a parameter's write-back from `complete`) is not a use of
         // whatever version reaches it, so it keeps nothing live.
-        let mut killed: HashSet<Variable> = HashSet::new();
-        let mut used: HashSet<Variable> = HashSet::new();
+        let mut killed: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
+        let mut used: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
         for (bb, data) in function.blocks.iter_enumerated() {
             killed.clear();
             used.clear();
-            let mut note_use = |v: &VariableRef, killed: &HashSet<_>| {
+            let mut note_use = |v: &VariableRef, killed: &hashbrown::HashSet<_>| {
                 if !killed.contains(&v.variable) && used.insert(v.variable) {
                     upward_uses.entry(v.variable).or_default().push(bb);
                 }
@@ -741,8 +742,8 @@ impl PhiPlace {
 impl SsaRename {
     /// Version 0 is the incoming version of the variable.
     fn new(blocks: &mut BasicBlocks, place: PhiPlace) -> Self {
-        let mut c: HashMap<_, _> = Default::default();
-        let mut s: HashMap<_, _> = Default::default();
+        let mut c: hashbrown::HashMap<_, _> = Default::default();
+        let mut s: hashbrown::HashMap<_, _> = Default::default();
         // Initialize so that version 0 is the already-set version of each variable.
         for v in &place.variables {
             s.insert(*v, vec![0]);
