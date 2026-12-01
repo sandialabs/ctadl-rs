@@ -1363,6 +1363,7 @@ dependencies = [
  "log",
  "memmap2",
  "rayon",
+ "serde_json",
  "smallvec",
  "source-info",
  "tempfile",

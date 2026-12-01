@@ -29,6 +29,7 @@ use smallvec::{SmallVec, smallvec};
 use source_info::{ArtifactKey, SpanLen};
 
 use ctadl_import::error::{Error, ErrorContext};
+use ctadl_import::notifications::Notifications;
 use ctadl_ir::cir::call::{
     CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
     JavaSimpleName, VirtualMethodTable, is_method_handle_invoke,
@@ -70,7 +71,13 @@ fn jvm_descriptor_to_params(descriptor: &str, is_instance: bool) -> Vec<Paramete
 #[cfg(test)]
 mod tests;
 
-pub fn import_jar(file: &Path) -> Result<ProgramInfo, Error> {
+/// A JVM import: the IR, and what the import has to say about it.
+pub struct JvmImport {
+    pub program_info: ProgramInfo,
+    pub notifications: Notifications,
+}
+
+pub fn import_jar(file: &Path) -> Result<JvmImport, Error> {
     let timer = PhaseTimer::start();
     let parser = std::fs::File::open(file)
         .and_then(|f| {
@@ -188,7 +195,7 @@ fn one_definition_per_class(file: &Path, parser: &JarFileParser) -> Result<Vec<b
         .collect())
 }
 
-pub fn import_class(file: &Path) -> Result<ProgramInfo, Error> {
+pub fn import_class(file: &Path) -> Result<JvmImport, Error> {
     let data =
         std::fs::read(file).err_context(|| format!("reading class file: {}", file.display()))?;
     let parser = ClassFileParser::parse(&data)
@@ -242,6 +249,9 @@ struct Importer {
     /// the offset of its header there: where the global is declared. Located in
     /// [`Importer::finish`], once every class has been lowered.
     class_headers: Vec<(String, ArtifactKey, u32)>,
+    /// The methods imported without a body because jvm-reader could not decode them, each with
+    /// its error. Reported by [`Importer::finish`].
+    dropped: Vec<(String, String)>,
 }
 
 /// A method some body calls, as [`Importer::finish`] stubs it if no class defines it: where its
@@ -630,6 +640,7 @@ impl Importer {
                 scope.spawn(|_| called.into_iter().for_each(|called| ext.extend(called)));
                 interned = Self::intern(
                     &mut self.globals,
+                    &mut self.dropped,
                     shared,
                     placing,
                     results,
@@ -661,12 +672,14 @@ impl Importer {
 
     /// Interns the spans of a batch of lowered bodies and declares their globals in `globals`, in
     /// the order lowering them in place would have. A body jvm-reader could not decode is left
-    /// out, which leaves its function a declaration, so calls to it still resolve.
+    /// out, which leaves its function a declaration, so calls to it still resolve, and is
+    /// recorded in `dropped`.
     ///
     /// `file` is the class file whose spans were interned last, with its id.
     #[allow(clippy::too_many_arguments)]
     fn intern(
         globals_table: &mut cir::Globals,
+        dropped: &mut Vec<(String, String)>,
         classes: &[Class],
         jobs: &[Job],
         results: Vec<Result<Lowered, ClassFileError>>,
@@ -684,8 +697,9 @@ impl Importer {
             } = match lowered {
                 Ok(lowered) => lowered,
                 Err(e) => {
-                    let name = &program[job.fidx].name;
-                    log::warn!("{name}: importing without a body: {e}");
+                    let name = program[job.fidx].name.clone();
+                    log::debug!("{name}: importing without a body: {e}");
+                    dropped.push((name, e.to_string()));
                     continue;
                 }
             };
@@ -723,7 +737,7 @@ impl Importer {
         placed
     }
 
-    fn finish(&mut self, mut builders: ProgramInfoBuilder) -> Result<ProgramInfo, Error> {
+    fn finish(&mut self, mut builders: ProgramInfoBuilder) -> Result<JvmImport, Error> {
         let mut program = builders.program;
         program.globals = std::mem::take(&mut self.globals);
         // A class's global is declared at its class header, if the program uses it.
@@ -779,12 +793,61 @@ impl Importer {
         let source_info = builders.source_info_builder.finish();
         log::trace!("source_info: {source_info}");
         let vmt = builders.vmt;
-        Ok(ProgramInfo {
-            program,
-            vmt,
-            source_info,
+        Ok(JvmImport {
+            program_info: ProgramInfo {
+                program,
+                vmt,
+                source_info,
+            },
+            notifications: dropped_notifications(std::mem::take(&mut self.dropped)),
         })
     }
+}
+
+/// The [`CODE_DROPPED`] notification of the methods in `dropped`, if there are any, with the
+/// smallest names as examples.
+///
+/// [`CODE_DROPPED`]: ctadl_import::notifications::CODE_DROPPED
+fn dropped_notifications(mut dropped: Vec<(String, String)>) -> Notifications {
+    use ctadl_import::notifications::{CODE_DROPPED, Level};
+    /// The names the message shows; the `dropped` property holds them all.
+    const SHOWN: usize = 3;
+    let mut out = Notifications::default();
+    if dropped.is_empty() {
+        return out;
+    }
+    dropped.sort_unstable();
+    log::warn!(
+        "jvm: {} method(s) imported without a body, such as {}: {}",
+        dropped.len(),
+        dropped[0].0,
+        dropped[0].1
+    );
+    let mut shown: Vec<&str> = dropped
+        .iter()
+        .take(SHOWN)
+        .map(|(n, _)| n.as_str())
+        .collect();
+    if dropped.len() > SHOWN {
+        shown.push("...");
+    }
+    let list: Vec<serde_json::Value> = dropped
+        .iter()
+        .map(|(name, error)| serde_json::json!({"name": name, "error": error}))
+        .collect();
+    out.push(
+        &CODE_DROPPED,
+        "methods",
+        Level::Warning,
+        vec![dropped.len().to_string(), shown.join(", ")],
+        [
+            ("count".to_string(), serde_json::json!(dropped.len())),
+            ("dropped".to_string(), serde_json::Value::Array(list)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    out
 }
 
 impl Context {

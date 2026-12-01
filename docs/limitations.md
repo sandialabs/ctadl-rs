@@ -33,11 +33,6 @@
   every call, but the JVM and Dex front ends do not pass a callee's escaping exception on to the
   caller's handler, so taint carried by an exception thrown in a callee and caught in a caller is
   lost, a false negative. The CIL front end accumulates them (`excout`) and is not affected.
-- **JVM drops a whole method body that fails to decode.** When `jvm-reader` cannot decode a
-  method, the JVM front end imports the method without a body, so the flows through any part of
-  it are lost, a false negative. Calls to it still resolve. Dropping the body is the safe choice
-  under [frontends.md](frontends.md), since decoding past the error would mean guessing, but each
-  dropped method is a separate warning in the debug log rather than one notification with a count.
 - **Dex merges a method defined twice.** When a method is defined twice, within one dex file or
   across the dex files of an APK, the Dex front end appends the second body to the first in one
   function, without a warning. Android runs only one of them, so flows from the other are false
@@ -84,7 +79,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 |  | front ends | Conventions (S19 of [ir.md](ir.md)); C `&s.f`; CIL value types; Lua `err` never filled | both | the list above |
 |  | front ends | pcode `merge` arithmetic | adds | config recorded |
 |  | front ends | C: a file-scope initializer is not lowered | loses | the list above |
-|  | front ends | JVM: a method body that fails to decode is dropped whole | loses | warning per method |
+|  | front ends | JVM: a method body that fails to decode is dropped whole | loses | one `CTADL0112` notification, listing each |
 |  | front ends | Dex: a method that fails to lower is imported without a body, and a class or method definition that cannot be read is left out whole | loses | one `CTADL0112` notification per kind, listing each |
 |  | front ends | Dex: a method defined twice is one function holding both bodies | adds | no |
 |  | front ends | Dex: an `invoke-custom` call has an unknown target and reaches nothing | loses | `CTADL0113.invoke-custom-without-target`, one per import |

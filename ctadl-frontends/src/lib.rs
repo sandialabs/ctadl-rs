@@ -164,7 +164,7 @@ fn import_artifact_in(
         import.name,
         import.artifact_path.display()
     );
-    #[cfg_attr(not(feature = "dex"), allow(unused_mut))]
+    #[cfg_attr(not(any(feature = "dex", feature = "jvm")), allow(unused_mut))]
     let mut notifications = Notifications::new();
     // The type is written out because in a build with no language enabled, every arm returns
     // early and there is nothing for the compiler to infer from.
@@ -197,9 +197,17 @@ fn import_artifact_in(
         Xapk => return Err(unsupported(Xapk, "xapk")),
 
         #[cfg(feature = "jvm")]
-        Jar => ctadl_jvm::import_jar(&import.artifact_path)?,
+        Jar => {
+            let jar = ctadl_jvm::import_jar(&import.artifact_path)?;
+            notifications.extend(jar.notifications, None);
+            jar.program_info
+        }
         #[cfg(feature = "jvm")]
-        Jvm => ctadl_jvm::import_class(&import.artifact_path)?,
+        Jvm => {
+            let class = ctadl_jvm::import_class(&import.artifact_path)?;
+            notifications.extend(class.notifications, None);
+            class.program_info
+        }
         #[cfg(not(feature = "jvm"))]
         Jar => return Err(unsupported(Jar, "jvm")),
         #[cfg(not(feature = "jvm"))]
