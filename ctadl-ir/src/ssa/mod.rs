@@ -56,8 +56,9 @@ pub use mem2reg::{
 
 #[derive(Debug)]
 struct PhiPlace {
-    /// Every variable that gets versions, in order.
-    variables: Vec<Variable>,
+    /// Every variable that gets versions, in order, by slot.
+    variables: Vec<usize>,
+    slots: VarSlots,
     dominators: DominatorTree<BasicBlockIdx>,
 }
 
@@ -65,10 +66,53 @@ struct PhiPlace {
 struct SsaRename {
     /// S(*) in the paper is an array of stacks, one per variable, that hold the unique SSA
     /// version numbers. Top of S(V) is used to construct V_i that replaces a use of V.
-    s: hashbrown::HashMap<Variable, Vec<usize>>,
+    s: Vec<Vec<usize>>,
     /// C(*) is an array of integers, one per variable. The count C(V) tells how many assignments
     /// to V have been processed.
-    c: hashbrown::HashMap<Variable, usize>,
+    c: Vec<usize>,
+    slots: VarSlots,
+}
+
+/// A dense numbering of a function's locals and parameters, for the per-variable tables of SSA
+/// conversion: local `i` is slot `i`, and parameter `j` is slot `j` past the last local. A global
+/// is never versioned (G4) and has no slot. Slot order is [`Variable`] order.
+#[derive(Debug, Clone, Copy)]
+struct VarSlots {
+    locals: usize,
+    params: usize,
+}
+
+impl VarSlots {
+    fn new(function: &FunctionData) -> Self {
+        VarSlots {
+            locals: function.locals.len(),
+            params: function.params.parameters.len(),
+        }
+    }
+
+    fn len(self) -> usize {
+        self.locals + self.params
+    }
+
+    #[inline]
+    fn slot(self, v: Variable) -> usize {
+        match v {
+            Variable::Local(i) => {
+                assert!(i.index() < self.locals, "undeclared local {i:?}");
+                i.index()
+            }
+            Variable::Param(j) => self.locals + j.index(),
+            Variable::Global(_) => panic!("a global is never versioned"),
+        }
+    }
+
+    fn variable(self, slot: usize) -> Variable {
+        if slot < self.locals {
+            Variable::Local(LocalIdx::new(slot))
+        } else {
+            Variable::Param(ParameterIdx::new(slot - self.locals))
+        }
+    }
 }
 
 /// The IR-to-IR passes that have to run after an import is read and before facts are
@@ -599,31 +643,31 @@ impl PhiPlace {
     /// iterated dominance frontier; liveness decides only whether a phi is inserted there.
     fn new(function: &mut FunctionData, mode: PhiMode) -> Self {
         let dominators = DominatorTree::new(&function.blocks);
-        let mut phi_place = Self {
-            variables: Default::default(),
-            dominators,
-        };
+        let slots = VarSlots::new(function);
+        let n = slots.len();
         // Script-a in the paper. Maps variable to all the blocks that assign that variable.
-        let mut a: hashbrown::HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
+        let mut a: Vec<SmallVec<[BasicBlockIdx; 4]>> = vec![SmallVec::new(); n];
         // Maps each variable to the blocks that read it before any assignment to it in the same
         // block: the blocks where it is live on entry because of a use inside the block.
-        let mut upward_uses: hashbrown::HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> =
-            Default::default();
-        // Set of all variables.
-        let mut variables: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
+        let mut upward_uses: Vec<SmallVec<[BasicBlockIdx; 4]>> = vec![SmallVec::new(); n];
+        // Whether each variable is mentioned at all.
+        let mut mentioned = vec![false; n];
 
-        // Initialize `a`, `upward_uses` and `variables`. A statement reads its sources before it
+        // Initialize `a`, `upward_uses` and `mentioned`. A statement reads its sources before it
         // writes its destinations, so `x = x + 1` is an upward-exposed use of `x`. A use that
         // already names a version (a parameter's write-back from `complete`) is not a use of
         // whatever version reaches it, so it keeps nothing live.
-        let mut killed: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
-        let mut used: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
+        //
+        // `killed[v]` and `used[v]` hold the stamp of the last block that assigned and read `v`,
+        // so they need no clearing per block.
+        let mut killed = vec![0usize; n];
+        let mut used = vec![0usize; n];
         for (bb, data) in function.blocks.iter_enumerated() {
-            killed.clear();
-            used.clear();
-            let mut note_use = |v: &VariableRef, killed: &hashbrown::HashSet<_>| {
-                if !killed.contains(&v.variable) && used.insert(v.variable) {
-                    upward_uses.entry(v.variable).or_default().push(bb);
+            let stamp = bb.index() + 1;
+            let mut note_use = |v: usize, killed: &[usize]| {
+                if killed[v] != stamp && used[v] != stamp {
+                    used[v] = stamp;
+                    upward_uses[v].push(bb);
                 }
             };
             // A global is never versioned (G4), so it gets no phi.
@@ -632,13 +676,15 @@ impl PhiPlace {
                     .iter_src_var()
                     .filter(|v| v.version.is_none() && !v.variable.is_global())
                 {
-                    variables.insert(v.variable);
+                    let v = slots.slot(v.variable);
+                    mentioned[v] = true;
                     note_use(v, &killed);
                 }
                 for v in stmt.iter_dst_var() {
-                    a.entry(v.variable).or_default().push(bb);
-                    variables.insert(v.variable);
-                    killed.insert(v.variable);
+                    let v = slots.slot(v.variable);
+                    a[v].push(bb);
+                    mentioned[v] = true;
+                    killed[v] = stamp;
                 }
             }
             for v in data
@@ -646,14 +692,11 @@ impl PhiPlace {
                 .iter_src_var()
                 .filter(|v| !v.variable.is_global())
             {
-                variables.insert(v.variable);
+                let v = slots.slot(v.variable);
+                mentioned[v] = true;
                 note_use(v, &killed);
             }
         }
-
-        let assigns_of = |variable: &Variable| -> SmallVec<[BasicBlockIdx; 4]> {
-            a.get(variable).cloned().unwrap_or_default()
-        };
 
         // Worklist of CFG nodes.
         let mut w: Vec<BasicBlockIdx> = Vec::new();
@@ -673,27 +716,23 @@ impl PhiPlace {
         let mut live_w: Vec<BasicBlockIdx> = Vec::new();
         let mut iter_count = 0;
 
-        let df = DominanceFrontier::new(&function.blocks, &phi_place.dominators);
+        let df = DominanceFrontier::new(&function.blocks, &dominators);
         // Phis are placed variable by variable, in order, so a block's phis come out in the
         // same order every run.
-        let mut variables: Vec<Variable> = variables.into_iter().collect();
-        variables.sort_unstable();
-        for &v in &variables {
+        let variables: Vec<usize> = (0..n).filter(|&v| mentioned[v]).collect();
+        for &slot in &variables {
             assert!(w.is_empty());
             iter_count += 1;
-            let defs = assigns_of(&v);
+            let v = slots.variable(slot);
+            let defs = &a[slot];
             if mode == PhiMode::Pruned {
                 // Live-in set of v: walk backward from the upward-exposed uses, and stop at
                 // blocks that assign v. A block that both assigns v and reads it first is
                 // already a seed, so stopping there loses nothing.
-                for &x in &defs {
+                for &x in defs {
                     defines[x] = iter_count;
                 }
-                for &x in upward_uses
-                    .get(&v)
-                    .map(|u| u.as_slice())
-                    .unwrap_or_default()
-                {
+                for &x in &upward_uses[slot] {
                     live_in[x] = iter_count;
                     live_w.push(x);
                 }
@@ -707,7 +746,7 @@ impl PhiPlace {
                 }
             }
             // Set up worklist with set of basic blocks with assignments to v.
-            for x in defs {
+            for &x in defs {
                 work[x] = iter_count;
                 w.push(x);
             }
@@ -740,23 +779,31 @@ impl PhiPlace {
             }
         }
 
-        phi_place.variables = variables;
-        phi_place
+        PhiPlace {
+            variables,
+            slots,
+            dominators,
+        }
     }
 }
 
 impl SsaRename {
     /// Version 0 is the incoming version of the variable.
     fn new(blocks: &mut BasicBlocks, place: PhiPlace) -> Self {
-        let mut c: hashbrown::HashMap<_, _> = Default::default();
-        let mut s: hashbrown::HashMap<_, _> = Default::default();
+        let n = place.slots.len();
+        let mut c = vec![0; n];
+        let mut s = vec![Vec::new(); n];
         // Initialize so that version 0 is the already-set version of each variable.
-        for v in &place.variables {
-            s.insert(*v, vec![0]);
-            c.insert(*v, 1);
+        for &v in &place.variables {
+            s[v] = vec![0];
+            c[v] = 1;
         }
         // Rewrite all the blocks
-        let mut result = Self { s, c };
+        let mut result = Self {
+            s,
+            c,
+            slots: place.slots,
+        };
         result.search(blocks, blocks.start_node(), &place.dominators);
         result
     }
@@ -831,21 +878,21 @@ impl SsaRename {
 
     #[inline]
     fn s(&self, v: &Variable) -> &Vec<usize> {
-        self.s.get(v).unwrap()
+        &self.s[self.slots.slot(*v)]
     }
 
     #[inline]
     fn s_mut(&mut self, v: &Variable) -> &mut Vec<usize> {
-        self.s.get_mut(v).unwrap()
+        &mut self.s[self.slots.slot(*v)]
     }
 
     #[inline]
     fn c(&self, v: &Variable) -> &usize {
-        self.c.get(v).unwrap()
+        &self.c[self.slots.slot(*v)]
     }
 
     #[inline]
     fn c_mut(&mut self, v: &Variable) -> &mut usize {
-        self.c.get_mut(v).unwrap()
+        &mut self.c[self.slots.slot(*v)]
     }
 }
