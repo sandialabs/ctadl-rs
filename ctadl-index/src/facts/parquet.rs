@@ -555,12 +555,32 @@ macro_rules! impl_encode_newtype {
 impl EncodeColumn<facts::Path> for DefaultEncoder {
     #[inline]
     fn encode_column(name: &str, col: Vec<facts::Path>) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
-        // A column repeats a few distinct paths over many rows: spell each one once.
-        let mut spelled: hashbrown::HashMap<facts::Path, String, rustc_hash::FxBuildHasher> =
+        use ctadl_ir::cir::{PathSegment, write_segment};
+        // A column repeats a few distinct paths over many rows: spell each one once. And the
+        // paths repeat a few distinct segments: spell each of those once too, `.` included, so
+        // a path's spelling is its segments' spellings end to end, as `Path::to_dot_string`
+        // writes them.
+        let mut spelled: hashbrown::HashMap<facts::Path, Box<str>, rustc_hash::FxBuildHasher> =
             Default::default();
+        let mut segments: hashbrown::HashMap<PathSegment, Box<str>> = Default::default();
+        let mut buf = String::new();
         let mut builder = GenericStringBuilder::<i64>::with_capacity(col.len(), 0);
         for p in &col {
-            builder.append_value(spelled.entry(*p).or_insert_with(|| p.to_dot_string()));
+            let s = spelled.entry(*p).or_insert_with(|| {
+                buf.clear();
+                for seg in p.iter() {
+                    if let Some(s) = segments.get(seg) {
+                        buf.push_str(s);
+                    } else {
+                        let mut s = String::from(".");
+                        write_segment(&mut s, seg);
+                        buf.push_str(&s);
+                        segments.insert(seg.clone(), s.into_boxed_str());
+                    }
+                }
+                buf.as_str().into()
+            });
+            builder.append_value(s);
         }
         let array = Arc::new(builder.finish());
         let f = arrowd::Field::new(name, arrowd::DataType::LargeUtf8, false);
@@ -1433,5 +1453,30 @@ impl DecodeColumn<facts::FlowVariable> for DefaultDecoder {
             (4, cols) => facts::FlowVariable::global(facts::GlobalId(cols.0.unwrap())),
             _ => panic!("Bad flow variable"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path column holds each row's `Path::to_dot_string`, however its spelling was put
+    /// together, including fields that need escaping.
+    #[test]
+    fn path_column_spells_each_row() {
+        let paths: Vec<facts::Path> = ["", ".a.[4].b", ".b.[4].b", ".a.[4].b", ".deref.#value"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .chain([facts::Path::from_symbol_names(["x.y", "deref"])])
+            .collect();
+        let (_, arrays) =
+            <DefaultEncoder as EncodeColumn<facts::Path>>::encode_column("p", paths.clone());
+        let column = arrays[0]
+            .as_any()
+            .downcast_ref::<GenericStringArray<i64>>()
+            .unwrap();
+        let spelled: Vec<&str> = column.iter().map(Option::unwrap).collect();
+        let expected: Vec<String> = paths.iter().map(facts::Path::to_dot_string).collect();
+        assert_eq!(spelled, expected);
     }
 }
