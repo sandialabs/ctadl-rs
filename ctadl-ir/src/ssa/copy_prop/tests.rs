@@ -325,7 +325,11 @@ fn representatives_agree_with_resolve() {
     let reps = aliases.representatives();
     assert_eq!(reps.len(), aliases.parent.len());
     for k in aliases.parent.keys() {
-        assert_eq!(reps[k], aliases.resolve(k.clone()), "representative of {k:?}");
+        assert_eq!(
+            reps[k],
+            aliases.resolve(k.clone()),
+            "representative of {k:?}"
+        );
     }
 }
 
