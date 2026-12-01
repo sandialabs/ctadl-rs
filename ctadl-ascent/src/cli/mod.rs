@@ -784,6 +784,7 @@ pub fn index(
         parallelism,
         storage,
         deref_paths,
+        copy_cycles: true,
     };
     log::info!("indexing (computing the flow relation)");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.

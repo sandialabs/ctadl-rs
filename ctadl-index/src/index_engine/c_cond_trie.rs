@@ -1080,16 +1080,28 @@ pub mod assign {
 
     /// The `Always` rows as `(F, Vd, Pd, Vs, Ps)`, consuming the store, which frees as the output
     /// fills.
-    pub fn into_always_vec<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol>(
+    pub fn into_always_vec<
+        T0: CCol,
+        T1: CCol,
+        T2: CCol,
+        T3: CCol,
+        T4: CCol,
+        W: crate::index_engine::Without<T0, (T0, T1, T2, T3, T4)>,
+    >(
         store: Store<T0, T1, T2, T3, T4>,
+        without: &W,
     ) -> Vec<(T0, T1, T2, T3, T4)> {
         let mut always = store.always;
         always.fwd.unfreeze();
         let mut out = Vec::with_capacity(always.len());
         for shard in always.fwd.unfrozen_mut().shards_mut() {
             for ((f, vs), group) in shard.get_mut().drain() {
+                let ask = without.asks(&f);
                 for (ps, vd, pd) in group.into_inner() {
-                    out.push((f.clone(), vd, pd, vs.clone(), ps));
+                    let row = (f.clone(), vd, pd, vs.clone(), ps);
+                    if !(ask && without.drops(&row)) {
+                        out.push(row);
+                    }
                 }
             }
         }

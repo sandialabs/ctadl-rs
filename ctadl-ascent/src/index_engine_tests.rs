@@ -365,6 +365,64 @@ const SRC_NESTED_TARGET: &str = r"
         return call(&c, x) + call(&b, x);
     }";
 
+/// Copies of every kind the SSA lowering makes: a chain of plain copies, loops whose phis
+/// copy each other (entered by one value and by two), a call target copied before the call
+/// through it, and a string copied before it is passed on.
+const SRC_COPIES: &str = r#"
+    struct ops { int (*f)(int); };
+    int id(int x) { return x; }
+    int first(char *p) { return p[0]; }
+    int copies(int a, int n) {
+        int x = a; int y = x; int z = y;
+        for (int i = 0; i < n; i++) { int t = x; x = z; z = t; }
+        int w = a;
+        for (int j = 0; j < n; j++) { int t = w; w = t; }
+        int p = a; int q = n;
+        for (int k = 0; k < n; k++) { int t = p; p = q; q = t; }
+        struct ops o; o.f = id;
+        int (*g)(int) = o.f;
+        int (*h)(int) = g;
+        char *s = "hello"; char *u = s;
+        return h(x) + z + w + p + q + first(u);
+    }"#;
+
+/// Collapsing copy cycles before the fixpoint derives the same index as running the fixpoint
+/// on every copy.
+#[test_log::test]
+fn copy_cycles_preserve_the_index() {
+    for src in [SRC, SRC_OFFSETS, SRC_NESTED_TARGET, SRC_COPIES] {
+        let (program, _) = program_from_string(src);
+        let (mut facts, source_info) = index_program(program);
+        // Every function an intent frame, so strings propagate.
+        let mut frames: Vec<_> = facts.formal_param.iter().map(|(f, _, _)| (*f,)).collect();
+        frames.sort();
+        frames.dedup();
+        facts.intent_frame = frames;
+        let id_map = Some(&source_info.sites);
+        let run = |copy_cycles| {
+            taint_index_with_config(
+                facts.clone(),
+                IndexConfig {
+                    copy_cycles,
+                    ..IndexConfig::default()
+                },
+                id_map,
+            )
+        };
+        let (on, off) = (run(true), run(false));
+        assert_eq!(off.stats.copy_cycle_members, 0);
+        if src == SRC_COPIES {
+            assert!(
+                on.stats.copy_cycle_members > 0,
+                "fixture collapsed no cycle"
+            );
+            assert!(!on.const_reaches.is_empty(), "fixture propagated no string");
+            assert!(!on.resolved_call.is_empty(), "fixture resolved no call");
+        }
+        assert_same_rows("copy_cycles: ", on, off);
+    }
+}
+
 /// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`, on every
 /// engine. The interners are process-wide and the other tests in this binary intern into them
 /// from other threads, so the test re-runs itself as a child process that runs nothing else,

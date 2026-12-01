@@ -913,14 +913,26 @@ pub mod assign {
 
     /// The `Always` rows as `(F, Vd, Pd, Vs, Ps)`, consuming the store, which frees as the output
     /// fills.
-    pub fn into_always_vec<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>(
+    pub fn into_always_vec<
+        T0: Col,
+        T1: Col,
+        T2: Col,
+        T3: Col,
+        T4: Col,
+        W: crate::index_engine::Without<T0, (T0, T1, T2, T3, T4)>,
+    >(
         store: Store<T0, T1, T2, T3, T4>,
+        without: &W,
     ) -> Vec<(T0, T1, T2, T3, T4)> {
         let mut always = store.always;
         let mut out = Vec::with_capacity(always.len());
         for ((f, vs), group) in always.fwd.drain() {
+            let ask = without.asks(&f);
             for (ps, vd, pd) in group {
-                out.push((f.clone(), vd, pd, vs.clone(), ps));
+                let row = (f.clone(), vd, pd, vs.clone(), ps);
+                if !(ask && without.drops(&row)) {
+                    out.push(row);
+                }
             }
         }
         out
