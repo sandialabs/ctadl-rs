@@ -62,6 +62,10 @@ simple name.
   longer lists `C:defaultmodels` as quarantined. Comments that say only a `Dispatch::Native` or
   pcode import loads `native-index.ctadl` are corrected. `docs/spec.md` F8 already says
   "per-language" and needs no change.
+- R11. **C names are matched as written.** A C import's function names keep their leading
+  underscores, in the stored table and in the `fun` relation. C source that calls an
+  underscore-prefixed spelling (`__strcpy_chk`, `__cxa_demangle`) matches no default rule. The
+  SYMBOL ALIASES note in `native-index.ctadl` says so.
 
 ## Design
 
@@ -121,24 +125,18 @@ switch.
   program does not open the call-signature gate.
 - `C:defaultmodels` leaves `C_KNOWN_FAILURES` (`xtask/src/regression.rs:83`) with its comment.
 
-### D5. Docs and comments (R10)
+### D5. Docs and comments (R10, R11)
 
 `docs/portcullis.md:191`, `docs/deprecated-json-model-generators.md:87`,
 `nightly/README.md:295`, the header of `nightly/tests/c/defaultmodels.c`, and
-`ctadl-ascent/src/codegen/flowy.rs:303`. No code or user-facing text cites this spec's
+`ctadl-ascent/src/codegen/flowy.rs:303`. The SYMBOL ALIASES note at the top of
+`native-index.ctadl` gains a sentence: the stripped spellings are pcode's, a C import matches
+by the name in its source, and the allocator finder strips underscores for both. No code or user-facing text cites this spec's
 numbers.
 
 ## Concerns
 
-- C1. **Underscore-prefixed names.** The pcode frontend strips leading underscores from simple
-  names, and the file lists names in that form (`strcpy_chk`, `Unwind_Resume`,
-  `cxa_demangle`). A C import's simple name is its IR name, unstripped, so C source that calls
-  `__strcpy_chk` or `__cxa_demangle` by that spelling matches no rule. Plain libc names match,
-  and the allocator finder strips underscores itself. Options: (a) accept it, since
-  unpreprocessed C source spells `strcpy`; (b) strip when building the `fun` relation for C,
-  which changes what `name` means for user models on C imports; (c) strip in the C frontend,
-  which needs a re-import and breaks R5. The spec assumes (a).
-- C2. **Bodies defined in C source are skipped.** The file skips the bodies of `memcpy`,
+- C1. **Bodies defined in C source are skipped.** The file skips the bodies of `memcpy`,
   `memset`, `bcopy`, the allocator entry points and the unwinder at priority -100. A C project
   that defines one of these loses that body's derived flows at its next index and gets the
   model instead. This follows from "as pcode imports do" and a user's `analyze(F)` restores the
