@@ -15,19 +15,21 @@
 //! one variable (a call argument of a summary-instantiated call, or a formal that everything
 //! reaches), and every exact probe would pay for all of them.
 //!
-//! So a group has two regimes, switched inside this one type:
+//! So a group has three regimes, switched inside this one type:
 //!
-//! - **Flat.** At most [`SMALL_THRESHOLD`] leaves, held in one [`HybridSet`] over the full leaf.
-//!   That is the overwhelmingly common case (67 to 100% of groups hold exactly one leaf), and it
-//!   keeps the group to one allocation. An exact probe scans, which at this
-//!   size is cheaper than a second hash lookup.
+//! - **One.** Exactly one leaf, held inline in the group. That is the overwhelmingly common
+//!   case (67 to 100% of groups hold exactly one leaf), so most groups allocate nothing, and a
+//!   probe of one compares the leaf where the group already is instead of following a pointer.
+//! - **Flat.** At most [`SMALL_THRESHOLD`] leaves, held in one [`HybridSet`] over the full leaf,
+//!   which keeps the group to one allocation. An exact probe scans, which at this size is
+//!   cheaper than a second hash lookup.
 //! - **By path.** Above the threshold the leaves move into a map from path to a [`HybridSet`] of
 //!   the remaining columns. An exact probe is now one hash lookup, and the leaves shrink by the
 //!   width of the path they no longer repeat.
 //!
-//! The switch is one-way and happens on the insert that would take a flat group past the
-//! threshold. Nothing outside this module sees the regime: iteration yields `(&P, &A, &B)`
-//! whichever way the group is stored.
+//! The switches are one-way and happen on the insert that would take a group past its regime:
+//! the second leaf, and the one past the threshold. Nothing outside this module sees the regime:
+//! iteration yields `(&P, &A, &B)` whichever way the group is stored.
 
 use std::hash::Hash;
 
@@ -43,6 +45,8 @@ pub struct PathGroup<P, A, B> {
 }
 
 enum Inner<P, A, B> {
+    One((P, A, B)),
+    /// Empty only before the first insert.
     Flat(Set<(P, A, B)>),
     ByPath {
         map: Map<P, Set<(A, B)>>,
@@ -69,6 +73,7 @@ where
 {
     fn clone(&self) -> Self {
         let inner = match &self.inner {
+            Inner::One(leaf) => Inner::One(leaf.clone()),
             Inner::Flat(set) => Inner::Flat(set.clone()),
             Inner::ByPath { map, len } => Inner::ByPath {
                 map: map.clone(),
@@ -95,6 +100,7 @@ where
     #[inline]
     pub fn len(&self) -> usize {
         match &self.inner {
+            Inner::One(_) => 1,
             Inner::Flat(set) => set.len(),
             Inner::ByPath { len, .. } => *len,
         }
@@ -114,6 +120,7 @@ where
     /// Number of distinct paths in the group. O(group) in the flat regime.
     pub fn num_paths(&self) -> usize {
         match &self.inner {
+            Inner::One(_) => 1,
             Inner::Flat(set) => {
                 let mut seen: Vec<&P> = Vec::with_capacity(set.len());
                 for (p, _, _) in set.iter() {
@@ -130,6 +137,7 @@ where
     /// Heap bytes the group holds, load-factor slack included.
     pub fn heap_bytes(&self) -> usize {
         match &self.inner {
+            Inner::One(_) => 0,
             Inner::Flat(set) => set.heap_bytes(),
             Inner::ByPath { map, .. } => {
                 hb_bytes(map.capacity(), std::mem::size_of::<(P, Set<(A, B)>)>())
@@ -141,6 +149,7 @@ where
     #[inline]
     pub fn contains(&self, p: &P, a: &A, b: &B) -> bool {
         match &self.inner {
+            Inner::One((pp, aa, bb)) => pp == p && aa == a && bb == b,
             Inner::Flat(set) => set.contains(&(p.clone(), a.clone(), b.clone())),
             Inner::ByPath { map, .. } => map
                 .get(p)
@@ -151,14 +160,23 @@ where
     /// Inserts a leaf. Returns true if it was new to the group.
     pub fn insert(&mut self, leaf: (P, A, B)) -> bool {
         match &mut self.inner {
+            Inner::One(one) => {
+                if *one == leaf {
+                    return false;
+                }
+            }
             Inner::Flat(set) => {
+                if set.is_empty() {
+                    self.inner = Inner::One(leaf);
+                    return true;
+                }
                 if set.len() < SMALL_THRESHOLD {
                     return set.insert(leaf);
                 }
                 // The insert that would take a flat group past the threshold promotes it. A
                 // duplicate at exactly the threshold promotes a little early, which is harmless.
                 self.promote();
-                self.insert(leaf)
+                return self.insert(leaf);
             }
             Inner::ByPath { map, len } => {
                 let (p, a, b) = leaf;
@@ -166,9 +184,22 @@ where
                 if added {
                     *len += 1;
                 }
-                added
+                return added;
             }
         }
+        // A second leaf moves the group into a set sized for both, the size growing a set one
+        // leaf at a time reaches.
+        let Inner::One(one) =
+            std::mem::replace(&mut self.inner, Inner::Flat(Set::with_capacity(2)))
+        else {
+            unreachable!()
+        };
+        let Inner::Flat(set) = &mut self.inner else {
+            unreachable!()
+        };
+        set.insert(one);
+        set.insert(leaf);
+        true
     }
 
     fn promote(&mut self) {
@@ -180,7 +211,7 @@ where
             },
         );
         let Inner::Flat(set) = old else {
-            unreachable!("promote() called on a by-path group")
+            unreachable!("promote() called on a group that is not flat")
         };
         let Inner::ByPath { map, len } = &mut self.inner else {
             unreachable!()
@@ -193,7 +224,7 @@ where
     }
 
     /// Takes the union with `other`, returning how many leaves were new. Costs O(|other|).
-    pub fn merge(&mut self, other: Self) -> usize {
+    pub fn merge(&mut self, mut other: Self) -> usize {
         if other.is_empty() {
             return 0;
         }
@@ -201,6 +232,16 @@ where
             let n = other.len();
             *self = other;
             return n;
+        }
+        if matches!(self.inner, Inner::One(_)) && !matches!(other.inner, Inner::One(_)) {
+            // Insert this group's one leaf into the other, rather than every leaf of the other
+            // into this one. The union gained `other`'s leaves less the one it may share.
+            std::mem::swap(self, &mut other);
+            let Inner::One(leaf) = other.inner else {
+                unreachable!()
+            };
+            let theirs = self.len();
+            return theirs - usize::from(!self.insert(leaf));
         }
         let mut added = 0;
         for leaf in other {
@@ -215,6 +256,7 @@ where
     #[inline]
     pub fn iter(&self) -> Iter<'_, P, A, B> {
         match &self.inner {
+            Inner::One(leaf) => Iter::One(Some(leaf)),
             Inner::Flat(set) => Iter::Flat(set.iter()),
             Inner::ByPath { map, .. } => Iter::ByPath {
                 outer: map.iter(),
@@ -229,6 +271,7 @@ where
     #[inline]
     pub fn get(&self, p: &P) -> Option<Get<'_, P, A, B>> {
         match &self.inner {
+            Inner::One((pp, a, b)) => (pp == p).then_some(Get::One(Some((a, b)))),
             Inner::Flat(set) => {
                 if !set.iter().any(|(pp, _, _)| pp == p) {
                     return None;
@@ -249,6 +292,7 @@ where
     #[inline]
     pub fn paths(&self) -> Paths<'_, P, A, B> {
         match &self.inner {
+            Inner::One(leaf) => Paths::One(Some(leaf)),
             Inner::Flat(set) => Paths::Flat {
                 start: set.iter(),
                 it: set.iter(),
@@ -261,6 +305,7 @@ where
 
 /// Iterator over a group's distinct paths. See [`PathGroup::paths`].
 pub enum Paths<'a, P, A, B> {
+    One(Option<&'a (P, A, B)>),
     Flat {
         start: SetIter<'a, (P, A, B), SMALL_THRESHOLD>,
         it: SetIter<'a, (P, A, B), SMALL_THRESHOLD>,
@@ -279,6 +324,7 @@ where
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
+            Paths::One(leaf) => leaf.take().map(|(p, a, b)| (p, Get::One(Some((a, b))))),
             Paths::Flat { start, it, seen } => loop {
                 let (p, _, _) = it.next()?;
                 let before = *seen;
@@ -308,6 +354,7 @@ where
     type IntoIter = IntoIter<P, A, B>;
     fn into_iter(self) -> IntoIter<P, A, B> {
         match self.inner {
+            Inner::One(leaf) => IntoIter::One(Some(leaf)),
             Inner::Flat(set) => IntoIter::Flat(set.into_iter()),
             Inner::ByPath { map, .. } => IntoIter::ByPath {
                 outer: map.into_iter(),
@@ -319,6 +366,7 @@ where
 
 /// Owning iterator over a group's leaves.
 pub enum IntoIter<P, A, B> {
+    One(Option<(P, A, B)>),
     Flat(SetIntoIter<(P, A, B), SMALL_THRESHOLD>),
     ByPath {
         outer: hashbrown::hash_map::IntoIter<P, Set<(A, B)>>,
@@ -335,6 +383,7 @@ where
     type Item = (P, A, B);
     fn next(&mut self) -> Option<Self::Item> {
         match self {
+            IntoIter::One(leaf) => leaf.take(),
             IntoIter::Flat(it) => it.next(),
             IntoIter::ByPath { outer, cur } => loop {
                 if let Some((p, it)) = cur {
@@ -352,6 +401,7 @@ where
 
 /// Borrowing iterator over a group's leaves.
 pub enum Iter<'a, P, A, B> {
+    One(Option<&'a (P, A, B)>),
     Flat(SetIter<'a, (P, A, B), SMALL_THRESHOLD>),
     ByPath {
         outer: hashbrown::hash_map::Iter<'a, P, Set<(A, B)>>,
@@ -369,6 +419,7 @@ where
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
+            Iter::One(leaf) => leaf.take().map(|(p, a, b)| (p, a, b)),
             Iter::Flat(it) => it.next().map(|(p, a, b)| (p, a, b)),
             Iter::ByPath { outer, cur } => loop {
                 if let Some((p, it)) = cur {
@@ -392,6 +443,7 @@ where
 {
     fn clone(&self) -> Self {
         match self {
+            Iter::One(leaf) => Iter::One(*leaf),
             Iter::Flat(it) => Iter::Flat(it.clone()),
             Iter::ByPath { outer, cur } => Iter::ByPath {
                 outer: outer.clone(),
@@ -403,6 +455,7 @@ where
 
 /// The leaves at one path, as `(&a, &b)`.
 pub enum Get<'a, P, A, B> {
+    One(Option<(&'a A, &'a B)>),
     Flat {
         it: SetIter<'a, (P, A, B), SMALL_THRESHOLD>,
         p: P,
@@ -420,6 +473,7 @@ where
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
+            Get::One(leaf) => leaf.take(),
             Get::Flat { it, p } => loop {
                 let (pp, a, b) = it.next()?;
                 if pp == p {
@@ -439,6 +493,7 @@ where
 {
     fn clone(&self) -> Self {
         match self {
+            Get::One(leaf) => Get::One(*leaf),
             Get::Flat { it, p } => Get::Flat {
                 it: it.clone(),
                 p: p.clone(),
@@ -486,6 +541,60 @@ mod tests {
         assert_eq!(g.merge(other), 1);
         assert_eq!(g.len(), 210);
         assert_eq!(g.into_iter().count(), 210);
+    }
+}
+
+#[cfg(test)]
+mod one_tests {
+    use super::*;
+
+    fn group(leaves: &[(u32, u16, u64)]) -> PathGroup<u32, u16, u64> {
+        let mut g = PathGroup::new();
+        for &l in leaves {
+            g.insert(l);
+        }
+        g
+    }
+
+    #[test]
+    fn one_leaf_is_inline() {
+        let mut g = group(&[(1, 2, 3)]);
+        assert!(matches!(g.inner, Inner::One(_)));
+        assert_eq!(g.heap_bytes(), 0);
+        assert!(g.contains(&1, &2, &3));
+        assert!(!g.contains(&1, &2, &4));
+        assert!(g.get(&2).is_none());
+        assert_eq!(g.get(&1).unwrap().collect::<Vec<_>>(), vec![(&2, &3)]);
+        assert_eq!(g.paths().count(), 1);
+        assert!(!g.insert((1, 2, 3)));
+        assert!(g.insert((1, 2, 4)));
+        assert!(matches!(g.inner, Inner::Flat(_)));
+        assert_eq!(g.len(), 2);
+        assert_eq!(g.get(&1).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn merge_counts_new_leaves() {
+        let one = [(1, 0, 1)];
+        let two = [(1, 0, 1), (2, 0, 2)];
+        let other_two = [(3, 0, 3), (4, 0, 4)];
+        for (a, b, added, len) in [
+            (&one[..], &one[..], 0, 1),
+            (&one[..], &[(5, 0, 5)][..], 1, 2),
+            (&one[..], &two[..], 1, 2),
+            (&one[..], &other_two[..], 2, 3),
+            (&two[..], &one[..], 0, 2),
+            (&two[..], &other_two[..], 2, 4),
+            (&[][..], &one[..], 1, 1),
+        ] {
+            let mut g = group(a);
+            assert_eq!(g.merge(group(b)), added, "{a:?} + {b:?}");
+            assert_eq!(g.len(), len, "{a:?} + {b:?}");
+            let got: std::collections::HashSet<_> =
+                g.iter().map(|(p, x, y)| (*p, *x, *y)).collect();
+            let want: std::collections::HashSet<_> = a.iter().chain(b).copied().collect();
+            assert_eq!(got, want, "{a:?} + {b:?}");
+        }
     }
 }
 
