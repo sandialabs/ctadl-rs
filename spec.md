@@ -40,7 +40,9 @@ simple name.
 
 - R1. **C loads the native defaults.** `ctadl index` and `ctadl go` load `native-index.ctadl`
   for an import whose language is C, the same file and the same rules a pcode import loads.
-  There is no C-specific default file.
+  There is no C-specific default file. The file's `skip_analysis` rules apply too: a
+  function the file skips (`memcpy`, `memset`, `bcopy`, allocator entry points, the unwinder)
+  that is defined in C source has its body skipped, and a user's `analyze(F)` restores it.
 - R2. **Allocator models included.** The `allocator` relation is populated for a C import, so
   the `realloc` propagation and the allocator `skip_analysis` rules apply to it. Allocators
   are found by name and by shape, as for pcode, and a by-shape pick is reported as CTADL0109.
@@ -131,13 +133,9 @@ switch.
 `nightly/README.md:295`, the header of `nightly/tests/c/defaultmodels.c`, and
 `ctadl-ascent/src/codegen/flowy.rs:303`. The SYMBOL ALIASES note at the top of
 `native-index.ctadl` gains a sentence: the stripped spellings are pcode's, a C import matches
-by the name in its source, and the allocator finder strips underscores for both. No code or user-facing text cites this spec's
-numbers.
+by the name in its source, and the allocator finder strips underscores for both. No code or
+user-facing text cites this spec's numbers.
 
 ## Concerns
 
-- C1. **Bodies defined in C source are skipped.** The file skips the bodies of `memcpy`,
-  `memset`, `bcopy`, the allocator entry points and the unwinder at priority -100. A C project
-  that defines one of these loses that body's derived flows at its next index and gets the
-  model instead. This follows from "as pcode imports do" and a user's `analyze(F)` restores the
-  body. The spec assumes it is wanted.
+None open. The three raised were settled and folded into R1, R2 and R11.
