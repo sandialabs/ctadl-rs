@@ -232,7 +232,7 @@ impl Path {
     /// `head · tail`, which the caller has normalized: `head` and `tail`'s head are not both
     /// offsets, and `head` is not a zero offset.
     #[inline]
-    fn cons(head: cir::PathSegment, tail: Path) -> Path {
+    pub(crate) fn cons(head: cir::PathSegment, tail: Path) -> Path {
         let hash = suffix_hash(&head, tail.suffix_hash());
         Path::from_id(Some(PathId::intern(&PathNode {
             head,
