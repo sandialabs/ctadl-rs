@@ -318,7 +318,7 @@ impl CopyCycles {
         for (&(f, v), &w) in &self.rep {
             copies_of.entry((f, w)).or_default().push(v);
         }
-        // `call_target_edge` and the `const_reaches` step across `v = w`.
+        // Apply `call_target_edge` and the `const_reaches` step across each `v = w`.
         let mut tags = Vec::new();
         for &(f, w, p, t) in call_target_assign_like.iter() {
             if !self.funcs.contains(f.id) {
