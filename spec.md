@@ -42,7 +42,8 @@ simple name.
   for an import whose language is C, the same file and the same rules a pcode import loads.
   There is no C-specific default file.
 - R2. **Allocator models included.** The `allocator` relation is populated for a C import, so
-  the `realloc` propagation and the allocator `skip_analysis` rules apply to it.
+  the `realloc` propagation and the allocator `skip_analysis` rules apply to it. Allocators
+  are found by name and by shape, as for pcode, and a by-shape pick is reported as CTADL0109.
 - R3. **Flowy loads none.** An import whose language is flowy loads no default file. So does a
   `Dispatch::Unknown` program with no language (a synthesized test program).
 - R4. **Other languages unchanged.** Every import that is not C selects the file it selects
@@ -98,7 +99,8 @@ Invariant: the selection reads nothing stored by the C frontend that an older im
 `ProgramFacts` builds `allocators` only for `Dispatch::Native`
 (`ctadl-ascent/src/models/portcullis/relations.rs:408`). The gate becomes `native_code` over
 `index.scope.language` and `index.vmt()`. The predicate has one definition, used here and in
-D1.
+D1. `allocator::find` is called as for pcode, by name and by shape, with no per-language
+switch.
 
 ### D3. What stays as it is (R5, R6)
 
@@ -128,13 +130,7 @@ numbers.
 
 ## Concerns
 
-- C1. **Allocator detection by shape on C source.** `allocator` finds entry points by name and,
-  for a function with no allocator name, by dlmalloc's shape, reporting each such pick as
-  CTADL0109 and skipping its body. The shape was tuned on Ghidra's output. Options: (a) C gets
-  both, as pcode does; (b) C gets by-name only. (a) keeps one definition and covers a dlmalloc
-  compiled from source; its risk is a false pick in C source, which is reported and which
-  `analyze(F)` undoes. (b) is safer but makes C differ from pcode. The spec assumes (a).
-- C2. **Underscore-prefixed names.** The pcode frontend strips leading underscores from simple
+- C1. **Underscore-prefixed names.** The pcode frontend strips leading underscores from simple
   names, and the file lists names in that form (`strcpy_chk`, `Unwind_Resume`,
   `cxa_demangle`). A C import's simple name is its IR name, unstripped, so C source that calls
   `__strcpy_chk` or `__cxa_demangle` by that spelling matches no rule. Plain libc names match,
@@ -142,7 +138,7 @@ numbers.
   unpreprocessed C source spells `strcpy`; (b) strip when building the `fun` relation for C,
   which changes what `name` means for user models on C imports; (c) strip in the C frontend,
   which needs a re-import and breaks R5. The spec assumes (a).
-- C3. **Bodies defined in C source are skipped.** The file skips the bodies of `memcpy`,
+- C2. **Bodies defined in C source are skipped.** The file skips the bodies of `memcpy`,
   `memset`, `bcopy`, the allocator entry points and the unwinder at priority -100. A C project
   that defines one of these loses that body's derived flows at its next index and gets the
   model instead. This follows from "as pcode imports do" and a user's `analyze(F)` restores the
