@@ -234,58 +234,6 @@ struct Dropped {
     externs: Vec<(String, String)>,
 }
 
-impl Dropped {
-    /// One [`CODE_DROPPED`] notification per kind of thing dropped.
-    ///
-    /// [`CODE_DROPPED`]: ctadl_import::notifications::CODE_DROPPED
-    fn notifications(&self) -> Notifications {
-        use ctadl_import::notifications::{CODE_DROPPED, Level};
-        /// The names the message shows; the `dropped` property holds them all.
-        const SHOWN: usize = 3;
-        let mut out = Notifications::default();
-        for (kind, dropped) in [
-            ("methods", &self.methods),
-            ("classes", &self.classes),
-            ("externs", &self.externs),
-        ] {
-            if dropped.is_empty() {
-                continue;
-            }
-            log::warn!(
-                "dex: {} {kind} dropped, such as {}: {}",
-                dropped.len(),
-                dropped[0].0,
-                dropped[0].1
-            );
-            let mut shown: Vec<&str> = dropped
-                .iter()
-                .take(SHOWN)
-                .map(|(n, _)| n.as_str())
-                .collect();
-            if dropped.len() > SHOWN {
-                shown.push("...");
-            }
-            let list: Vec<serde_json::Value> = dropped
-                .iter()
-                .map(|(name, error)| serde_json::json!({"name": name, "error": error}))
-                .collect();
-            out.push(
-                &CODE_DROPPED,
-                kind,
-                Level::Warning,
-                vec![dropped.len().to_string(), shown.join(", ")],
-                [
-                    ("count".to_string(), serde_json::json!(dropped.len())),
-                    ("dropped".to_string(), serde_json::Value::Array(list)),
-                ]
-                .into_iter()
-                .collect(),
-            );
-        }
-        out
-    }
-}
-
 /// The error chain of `e`, outermost first, as one line.
 fn error_text(e: &Error) -> String {
     let mut text = e.to_string();
@@ -970,7 +918,18 @@ impl Importer {
             .guardrail_notifications(self.clone_statements, || {
                 program.functions.iter().map(statement_count).sum()
             });
-        notifications.extend(std::mem::take(&mut self.dropped).notifications(), None);
+        let Dropped {
+            methods,
+            classes,
+            externs,
+        } = std::mem::take(&mut self.dropped);
+        for (kind, dropped) in [
+            ("methods", methods),
+            ("classes", classes),
+            ("externs", externs),
+        ] {
+            notifications.push_code_dropped(kind, dropped);
+        }
         push_invoke_custom(&mut notifications, &self.invoke_custom);
         let mut ext: Vec<_> = self.ext.drain().collect();
         // Sort for determinism

@@ -793,61 +793,17 @@ impl Importer {
         let source_info = builders.source_info_builder.finish();
         log::trace!("source_info: {source_info}");
         let vmt = builders.vmt;
+        let mut notifications = Notifications::default();
+        notifications.push_code_dropped("methods", std::mem::take(&mut self.dropped));
         Ok(JvmImport {
             program_info: ProgramInfo {
                 program,
                 vmt,
                 source_info,
             },
-            notifications: dropped_notifications(std::mem::take(&mut self.dropped)),
+            notifications,
         })
     }
-}
-
-/// The [`CODE_DROPPED`] notification of the methods in `dropped`, if there are any, with the
-/// smallest names as examples.
-///
-/// [`CODE_DROPPED`]: ctadl_import::notifications::CODE_DROPPED
-fn dropped_notifications(mut dropped: Vec<(String, String)>) -> Notifications {
-    use ctadl_import::notifications::{CODE_DROPPED, Level};
-    /// The names the message shows; the `dropped` property holds them all.
-    const SHOWN: usize = 3;
-    let mut out = Notifications::default();
-    if dropped.is_empty() {
-        return out;
-    }
-    dropped.sort_unstable();
-    log::warn!(
-        "jvm: {} method(s) imported without a body, such as {}: {}",
-        dropped.len(),
-        dropped[0].0,
-        dropped[0].1
-    );
-    let mut shown: Vec<&str> = dropped
-        .iter()
-        .take(SHOWN)
-        .map(|(n, _)| n.as_str())
-        .collect();
-    if dropped.len() > SHOWN {
-        shown.push("...");
-    }
-    let list: Vec<serde_json::Value> = dropped
-        .iter()
-        .map(|(name, error)| serde_json::json!({"name": name, "error": error}))
-        .collect();
-    out.push(
-        &CODE_DROPPED,
-        "methods",
-        Level::Warning,
-        vec![dropped.len().to_string(), shown.join(", ")],
-        [
-            ("count".to_string(), serde_json::json!(dropped.len())),
-            ("dropped".to_string(), serde_json::Value::Array(list)),
-        ]
-        .into_iter()
-        .collect(),
-    );
-    out
 }
 
 impl Context {

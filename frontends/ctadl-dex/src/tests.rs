@@ -880,6 +880,15 @@ fn methods_with_code<'p>(
     out
 }
 
+/// The offset in `dex` of the field index of the first field access in `code`, if it has one.
+fn first_field_index(dex: &[u8], code: &CodeItem) -> Option<usize> {
+    // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
+    decode_code_item(code).into_iter().find_map(|item| {
+        let at = code.absolute_offset(&item);
+        (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
+    })
+}
+
 /// Gives the first field access in a method of `dex` that another method calls directly a field
 /// index past the end of `field_ids`. Returns the signatures of that method and of a caller.
 fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
@@ -907,11 +916,7 @@ fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
         .iter()
         .find_map(|(_, enc, code)| {
             let caller = *callers.get(&enc.method_idx)?;
-            // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
-            let at = decode_code_item(code).into_iter().find_map(|item| {
-                let at = code.absolute_offset(&item);
-                (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
-            })?;
+            let at = first_field_index(dex, code)?;
             Some((at, enc.method_idx, caller))
         })
         .expect("some called method accesses a field");
@@ -1092,6 +1097,54 @@ fn a_bad_class_is_left_out_and_the_rest_imports() {
         methods[0].starts_with("method_ids[268435455]"),
         "{methods:?}"
     );
+}
+
+/// Methods dropped in an order that is not sorted are reported with the smallest names as
+/// examples.
+#[test]
+fn dropped_methods_are_reported_smallest_first() {
+    use ctadl_import::notifications::{CODE_DROPPED, text};
+    let mut dex = noto_entry("classes2.dex");
+    // Gives every method with a field access a field index past the end of `field_ids`, and
+    // collects their signatures in file order, the order the import meets them.
+    let met: Vec<String> = {
+        let parser = DexParser::new(&dex).unwrap();
+        assert!(
+            parser.field_ids.len() < 0xffff,
+            "0xffff is a valid field index"
+        );
+        let mut met = Vec::new();
+        let mut at = Vec::new();
+        for (_, enc, code) in methods_with_code(&parser) {
+            if let Some(i) = first_field_index(&dex, &code) {
+                met.push(
+                    parser
+                        .method_signature(parser.get_method(enc.method_idx as usize).unwrap())
+                        .unwrap(),
+                );
+                at.push(i);
+            }
+        }
+        for i in at {
+            dex[i..i + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+        }
+        met
+    };
+    let mut sorted = met.clone();
+    sorted.sort_unstable();
+    assert_ne!(met[..3], sorted[..3], "the import meets them unsorted");
+
+    let broken = import_dex_bytes("unsorted_drops", &dex).expect("the dex imports");
+    let found: Vec<_> = broken.notifications.of(&CODE_DROPPED).collect();
+    assert_eq!(
+        text(found[0]),
+        format!(
+            "{} method(s) could not be lowered and were imported without a body, such as {}, ...",
+            sorted.len(),
+            sorted[..3].join(", ")
+        )
+    );
+    assert_eq!(dropped_names(&broken.notifications, "methods"), sorted);
 }
 
 /// In a multi-dex APK, a bad method in the first dex file neither stops the second nor loses
