@@ -305,6 +305,52 @@ impl Notifications {
         ));
     }
 
+    /// Adds the [`CODE_DROPPED`] notification of `dropped`, each a name and its error, unless it
+    /// is empty. `kind` is its message id. The list is sorted by name, so the examples are the
+    /// smallest names.
+    ///
+    /// # Panics
+    /// If `kind` is not one of [`CODE_DROPPED`]'s message ids.
+    pub fn push_code_dropped(&mut self, kind: &str, mut dropped: Vec<(String, String)>) {
+        /// The names the message shows; the `dropped` property holds them all.
+        const SHOWN: usize = 3;
+        if dropped.is_empty() {
+            return;
+        }
+        dropped.sort_unstable();
+        log::warn!(
+            "{} {kind} dropped, such as {}: {}",
+            dropped.len(),
+            dropped[0].0,
+            dropped[0].1
+        );
+        let mut shown: Vec<&str> = dropped
+            .iter()
+            .take(SHOWN)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if dropped.len() > SHOWN {
+            shown.push("...");
+        }
+        let arguments = vec![dropped.len().to_string(), shown.join(", ")];
+        let list: Vec<serde_json::Value> = dropped
+            .iter()
+            .map(|(name, error)| serde_json::json!({"name": name, "error": error}))
+            .collect();
+        self.push(
+            &CODE_DROPPED,
+            kind,
+            Level::Warning,
+            arguments,
+            [
+                ("count".to_string(), serde_json::json!(dropped.len())),
+                ("dropped".to_string(), serde_json::Value::Array(list)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    }
+
     /// Adds every notification of `other`, and the descriptors they use. With `origin`, each
     /// records it in its properties unless it already names one of that kind.
     pub fn extend(&mut self, other: Notifications, origin: Option<Origin<'_>>) {
