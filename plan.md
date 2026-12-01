@@ -14,6 +14,7 @@ Code, comments and user-facing docs must not cite the spec's or this plan's numb
 | 1 | 1 | the whole behavior change: selection, allocator gate, their tests |
 | 2 | 2 | enforces the regression case, which passes only after 1 |
 | 3 | 3 | docs and comments describe what 1 and 2 built |
+| 4 | 4 | C finds allocators by name only (spec R2, D2 revised after 3) |
 
 Phase 1 holds D1 and D2 together. With D1 alone a C import would load the `realloc` and
 allocator rules over an empty `allocator` relation, which breaks R7 between two commits. The
@@ -215,22 +216,56 @@ The grep finds nothing. Read the diff for any citation of the spec's or this pla
   into a global it does not identify.
 - The `allocator` bullet in `docs/portcullis.md` was reflowed after its edit.
 
+## Phase 4: C finds allocators by name only (R2; D2)
+
+Depends on: 3.
+
+**What.** The by-shape search keys a global store by its leading offset. In pcode that is an
+address in the one memory global; in C it is a constant index into a global the key does not
+name, so unrelated arrays merge. C source names its allocator, so a C import is searched by
+name only. A pcode import is searched by name and by shape, as before.
+
+**Files.**
+- `ctadl-ascent/src/models/portcullis/allocator.rs:170` — `find` takes whether to search by
+  shape; without it, it returns the by-name rows and does not measure bodies. The module doc
+  says by shape is for pcode only. The comment in `measure` on own stores goes back to
+  describing pcode alone.
+- `ctadl-ascent/src/models/portcullis/relations.rs:409` — passes
+  `matches!(index.vmt().dispatch, Dispatch::Native)`. If the lowered bodies are built only for
+  the by-shape search, skip building them for a C import. Comments at `:207`, `:258` say the
+  by-shape pass is pcode's.
+- `docs/portcullis.md:412` — the `"shape"` bullet says it is for pcode imports.
+
+**Tests.**
+- `portcullis.rs`, *changes* the C case of `the_defaults_skip_an_allocator_found_by_shape`: the
+  same stripped program under a `named_by_ir` table and a C scope gets no by-shape rows and no
+  by-shape skips. The pcode case is unchanged.
+- `default_models.rs`, the C test still sees `realloc` skipped and propagated (by name).
+- `a_user_analyze_overrides_a_default_skip`, C case, unchanged (its allocators are named).
+
+**Gate.**
+
+    cargo test -p ctadl-ascent
+    cargo xtask regression --frontend c
+
+The regression outcomes equal Phase 2's.
+
 ## Files that change
 
 | File | Change | Phase |
 | --- | --- | --- |
 | `ctadl-ascent/src/models/mod.rs` | predicate, language parameter, doc comments | 1 |
 | `ctadl-ascent/src/cli/mod.rs` | pass the import's language | 1 |
-| `ctadl-ascent/src/models/portcullis/relations.rs` | allocator gate; comments | 1, 3 |
+| `ctadl-ascent/src/models/portcullis/relations.rs` | allocator gate; comments; shape gate | 1, 3, 4 |
 | `ctadl-ascent/tests/integration/default_models.rs` | C fixture and test, widened tests; comments | 1, 3 |
-| `ctadl-ascent/tests/portcullis.rs` | two tests widened to a C import | 1 |
+| `ctadl-ascent/tests/portcullis.rs` | two tests widened to a C import; C gets no shape rows | 1, 4 |
 | `xtask/src/regression.rs` | drop the known failure | 2 |
 | `nightly/README.md` | quarantine list | 2 |
 | `nightly/tests/c/defaultmodels.c` | header comment, line count kept | 2 |
-| `docs/portcullis.md` | defaults table, `allocator` | 3 |
+| `docs/portcullis.md` | defaults table, `allocator`; shape is pcode's | 3, 4 |
 | `docs/deprecated-json-model-generators.md` | defaults table | 3 |
 | `ctadl-ascent/src/models/defaults/native-index.ctadl` | header and SYMBOL ALIASES comments | 3 |
-| `ctadl-ascent/src/models/portcullis/allocator.rs` | comments | 3 |
+| `ctadl-ascent/src/models/portcullis/allocator.rs` | comments; `find` takes the shape switch | 3, 4 |
 | `ctadl-ascent/src/codegen/flowy.rs` | comment | 3 |
 
 Not touched: `frontends/ctadl-c/src/lib.rs:1081` (still `named_by_ir`),
@@ -244,8 +279,8 @@ Not touched: `frontends/ctadl-c/src/lib.rs:1081` (still `named_by_ir`),
 - `cargo xtask regression --frontend c` passes; against Phase 0 the only changed outcome is
   `C:defaultmodels`, now a pass.
 - `grep -n "C:defaultmodels" xtask/src/regression.rs nightly/README.md` finds nothing.
-- `grep -rn "Dispatch::Native" --include='*.rs' .` lists the same sites as before, less
-  `relations.rs:408` (R5).
+- `grep -rn "Dispatch::Native" --include='*.rs' .` lists the same code sites as before plus
+  `native_code`; `relations.rs` keeps one, now gating only the by-shape search (R5).
 - `git diff main -- frontends/ ctadl-ir/` is empty.
 
 ## Deferred

@@ -43,8 +43,11 @@ simple name.
   function the file skips (`memcpy`, `memset`, `bcopy`, allocator entry points, the unwinder)
   that is defined in C source has its body skipped, and a user's `analyze(F)` restores it.
 - R2. **Allocator models included.** The `allocator` relation is populated for a C import, so
-  the `realloc` propagation and the allocator `skip_analysis` rules apply to it. Allocators
-  are found by name and by shape, as for pcode, and a by-shape pick is reported as CTADL0109.
+  the `realloc` propagation and the allocator `skip_analysis` rules apply to it. A C import's
+  allocators are found by name only: C source names its allocator, and the by-shape search
+  keys a global store by its leading offset, which is an address only in pcode's single
+  memory global. A pcode import is still searched by name and by shape, and a by-shape pick
+  is reported as CTADL0109.
 - R3. **Flowy loads none.** An import whose language is flowy loads no default file. So does a
   `Dispatch::Unknown` program with no language (a synthesized test program).
 - R4. **Other languages unchanged.** Every import that is not C selects the file it selects
@@ -100,8 +103,9 @@ language is consulted because C and flowy share a table.
 `ProgramFacts` builds `allocators` only for `Dispatch::Native`
 (`ctadl-ascent/src/models/portcullis/relations.rs:408`). The gate becomes `native_code` over
 `index.scope.language` and `index.vmt()`. The predicate has one definition, used here and in
-D1. `allocator::find` is called as for pcode, by name and by shape, with no per-language
-switch.
+D1. `allocator::find` takes whether to search by shape, and the search runs only for a
+`Dispatch::Native` table, the stripped binary it was built for. A C import gets the by-name
+rows alone.
 
 ### D3. What stays as it is (R5)
 
