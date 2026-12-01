@@ -880,6 +880,15 @@ fn methods_with_code<'p>(
     out
 }
 
+/// The offset in `dex` of the field index of the first field access in `code`, if it has one.
+fn first_field_index(dex: &[u8], code: &CodeItem) -> Option<usize> {
+    // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
+    decode_code_item(code).into_iter().find_map(|item| {
+        let at = code.absolute_offset(&item);
+        (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
+    })
+}
+
 /// Gives the first field access in a method of `dex` that another method calls directly a field
 /// index past the end of `field_ids`. Returns the signatures of that method and of a caller.
 fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
@@ -907,11 +916,7 @@ fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
         .iter()
         .find_map(|(_, enc, code)| {
             let caller = *callers.get(&enc.method_idx)?;
-            // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
-            let at = decode_code_item(code).into_iter().find_map(|item| {
-                let at = code.absolute_offset(&item);
-                (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
-            })?;
+            let at = first_field_index(dex, code)?;
             Some((at, enc.method_idx, caller))
         })
         .expect("some called method accesses a field");
@@ -1111,11 +1116,7 @@ fn dropped_methods_are_reported_smallest_first() {
         let mut met = Vec::new();
         let mut at = Vec::new();
         for (_, enc, code) in methods_with_code(&parser) {
-            // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
-            if let Some(i) = decode_code_item(&code).into_iter().find_map(|item| {
-                let i = code.absolute_offset(&item);
-                (0x52..=0x6d).contains(&dex[i]).then_some(i + 2)
-            }) {
+            if let Some(i) = first_field_index(&dex, &code) {
                 met.push(
                     parser
                         .method_signature(parser.get_method(enc.method_idx as usize).unwrap())
