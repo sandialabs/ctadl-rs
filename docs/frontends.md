@@ -39,9 +39,11 @@ The same input should produce the same IR, regardless of thread count or hash or
 
 Every statement and global should carry its location in the input, as a byte range in the file it came from. This is the express purpose of the `source-info` crate; *all* frontends must use it. Inside an archive, the location names the entry, such as a dex file in an APK. A finding is useful only if it can be traced back to the code.
 
-## Emit simple IR
+## Emit simple IR and keep language analysis in its own passes
 
-Translate each construct into the obvious statements, keeping every copy and temporary. The shared pipeline in `ctadl index` does SSA and copy cleanup for every frontend; doing it again in one frontend duplicates work and is harder to check. Keep any precision tricks separate from the conventions.
+Translate each construct into the obvious statements, keeping every copy and temporary. The shared pipeline in `ctadl index` does SSA and copy cleanup for every frontend, so a frontend shouldn't redo that general cleanup.
+
+Some languages need analysis the shared pipeline can't do, because it needs knowledge of the language: which callbacks a framework invokes, what a closure captures, or what a runtime does on a program's behalf. That analysis belongs in the frontend. Keep it in its own passes, separate from the plain translation, so each can be read and checked on its own. The same goes for precision tricks: keep them out of the conventions.
 
 ## Make each convention once, and write it down
 
@@ -55,9 +57,13 @@ A translation needn't be complete or exact: the analysis is already unsound, and
 
 Leaving something out is fine; leaving it out silently is not. Report each kind of gap once, coarsely, in ctadl's notifications log (`notifications.sarif`; see `ctadl-import/src/notifications.rs`): one notification with a count, not one per site, and never the same one twice. A file with many parse errors gets one warning, not a ton. Per-site detail belongs in the debug log.
 
-## Never fail hard
+## Recover where it's safe, and stop where it would mean guessing
 
-A frontend should not abort on bad input. When it can't make a decision, or ends up in an inconsistent state, it should record the problem (see above) and keep what it has translated so far. An error in one place must not cost independent results: a parse error at the end of a function still yields that function, with the data flow translated before the error. A frontend may offer a debug switch, such as an environment variable, that turns these warnings into errors for hunting frontend gaps; it must be off by default.
+A frontend should not abort the whole input on bad input. When one part is damaged, it should record the problem (see above) and keep going with the parts the damage doesn't affect: an error in one function must not cost the results from independent functions. Within the damaged part, keep what was translated before the error when that translation is trustworthy, such as a function whose earlier statements were parsed cleanly.
+
+Recovery is safe only when the frontend still knows what the input means. When it doesn't, stop translating that part rather than guess. For instance, in damaged bytecode the instruction boundaries may be uncertain; decoding from a guessed offset can produce instructions that aren't there, and the IR would then have data flow that doesn't exist. A false flow is worse than a missing one, so drop the affected part and report the coverage as incomplete.
+
+A frontend may offer a debug switch, such as an environment variable, that turns these warnings into errors for hunting frontend gaps; it must be off by default.
 
 # The principles in practice
 
@@ -68,8 +74,8 @@ Dex is the most mature frontend, so it is the example wherever it meets a princi
 - **Declare every function a program calls.** Dex records each method a body calls and gives each one no class defines a body-less function, with parameters from its descriptor and the two-value return.
 - **Translate deterministically.** Dex lowers method bodies in parallel, then interns their spans and globals in program order, and sorts its callees before giving them functions.
 - **Trace every statement to its source.** Dex tags each statement with its instruction's offset in the dex file, names the dex file inside the APK, and places each class's global at its class definition.
-- **Emit simple IR.** Dex lowers each instruction to the statements its data flow implies, and keeps the splitting of R8-merged classes, a precision trick, in its own module.
+- **Emit simple IR, and keep language analysis in its own passes.** Dex lowers each instruction to the statements its data flow implies, and keeps the splitting of R8-merged classes, a precision trick, in its own module.
 - **Make each convention once, and write it down.** Dex's crate docs list its conventions for fields, globals, arrays, method handles and exceptions, and each field spelling is made by one function.
 - **Translate what you can, and leave out what's costly.** Dex calls an `invoke-custom` site with an unknown target instead of modeling bootstrap methods.
 - **Record what you leave out.** Dex reports its splitting of R8-merged classes as one notification, with the counts as properties.
-- **Never fail hard.** C keeps lowering past a construct tree-sitter can't parse, and `CTADL_ERROR_ON_AST` turns those reports into errors.
+- **Recover where it's safe, and stop where it would mean guessing.** C keeps lowering past a construct tree-sitter can't parse, and `CTADL_ERROR_ON_AST` turns those reports into errors. JVM imports a method `jvm-reader` cannot decode without a body, rather than guess at its instructions, and keeps the rest of the class.
