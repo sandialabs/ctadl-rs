@@ -4,7 +4,7 @@ use std::fmt;
 
 use smallvec::SmallVec;
 
-use crate::cir::{BasicBlockIdx, Exp, SourceInfo, VariableRef};
+use crate::cir::{BasicBlockIdx, Exp, SourceInfo, VarIter, VarIterMut};
 use crate::index::idx::Idx;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -49,14 +49,12 @@ impl Terminator {
     }
 
     #[inline]
-    pub fn iter_src_var<'s>(&'s self) -> Box<dyn DoubleEndedIterator<Item = &'s VariableRef> + 's> {
+    pub fn iter_src_var<'s>(&'s self) -> VarIter<'s> {
         self.kind.iter_src_var()
     }
 
     #[inline]
-    pub fn iter_src_var_mut<'s>(
-        &'s mut self,
-    ) -> Box<dyn DoubleEndedIterator<Item = &'s mut VariableRef> + 's> {
+    pub fn iter_src_var_mut<'s>(&'s mut self) -> VarIterMut<'s> {
         self.kind.iter_src_var_mut()
     }
 }
@@ -82,22 +80,20 @@ impl TerminatorKind {
     }
 
     /// Returns an iterator over variables referenced by this terminator.
-    pub fn iter_src_var<'s>(&'s self) -> Box<dyn DoubleEndedIterator<Item = &'s VariableRef> + 's> {
+    pub fn iter_src_var<'s>(&'s self) -> VarIter<'s> {
         use TerminatorKind::*;
         match self {
-            Return { args } => Box::new(args.iter().filter_map(Exp::base_variable)),
-            Goto { .. } => Box::new(std::iter::empty()),
+            Return { args } => VarIter::exps(args),
+            Goto { .. } => VarIter::empty(),
         }
     }
 
     /// Returns an iterator over variables referenced by this terminator.
-    pub fn iter_src_var_mut<'s>(
-        &'s mut self,
-    ) -> Box<dyn DoubleEndedIterator<Item = &'s mut VariableRef> + 's> {
+    pub fn iter_src_var_mut<'s>(&'s mut self) -> VarIterMut<'s> {
         use TerminatorKind::*;
         match self {
-            Return { args } => Box::new(args.iter_mut().filter_map(Exp::base_variable_mut)),
-            Goto { .. } => Box::new(std::iter::empty()),
+            Return { args } => VarIterMut::exps(args),
+            Goto { .. } => VarIterMut::empty(),
         }
     }
 }

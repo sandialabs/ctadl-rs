@@ -1353,8 +1353,94 @@ impl Display for BasicBlockData {
     }
 }
 
-pub type VarIter<'s> = Box<dyn DoubleEndedIterator<Item = &'s VariableRef> + 's>;
-pub type VarIterMut<'s> = Box<dyn DoubleEndedIterator<Item = &'s mut VariableRef> + 's>;
+/// Defines an iterator over the variables a statement or terminator names, in order: an
+/// optional leading variable, then the base variables of a run of expressions, the variables
+/// of a run of phi operands or a run of variables, then an optional trailing variable. Every
+/// statement's variables take this shape, so the iterator needs no allocation.
+macro_rules! var_iter {
+    ($(#[$doc:meta])* $name:ident, $run:ident, $slice_iter:ident, $($mut:ident)?; $base:ident) => {
+        $(#[$doc])*
+        pub struct $name<'s> {
+            head: Option<&'s $($mut)? VariableRef>,
+            run: $run<'s>,
+            tail: Option<&'s $($mut)? VariableRef>,
+        }
+
+        enum $run<'s> {
+            Exps(std::slice::$slice_iter<'s, Exp>),
+            Operands(std::slice::$slice_iter<'s, (BasicBlockIdx, VariableRef)>),
+            Vars(std::slice::$slice_iter<'s, VariableRef>),
+        }
+
+        impl<'s> $name<'s> {
+            #[inline]
+            fn new(
+                head: Option<&'s $($mut)? VariableRef>,
+                run: $run<'s>,
+                tail: Option<&'s $($mut)? VariableRef>,
+            ) -> Self {
+                Self { head, run, tail }
+            }
+
+            #[inline]
+            pub(crate) fn empty() -> Self {
+                Self::new(None, $run::Vars(Default::default()), None)
+            }
+
+            #[inline]
+            fn one(v: &'s $($mut)? VariableRef) -> Self {
+                Self::new(Some(v), $run::Vars(Default::default()), None)
+            }
+
+            /// The base variables of `exps`.
+            #[inline]
+            pub(crate) fn exps(exps: &'s $($mut)? [Exp]) -> Self {
+                Self::new(None, $run::Exps(exps.into_iter()), None)
+            }
+        }
+
+        impl<'s> Iterator for $name<'s> {
+            type Item = &'s $($mut)? VariableRef;
+
+            #[inline]
+            fn next(&mut self) -> Option<Self::Item> {
+                if let Some(v) = self.head.take() {
+                    return Some(v);
+                }
+                let v = match &mut self.run {
+                    $run::Exps(it) => it.find_map(Exp::$base),
+                    $run::Operands(it) => it.next().map(|(_, v)| v),
+                    $run::Vars(it) => it.next(),
+                };
+                v.or_else(|| self.tail.take())
+            }
+        }
+
+        impl<'s> DoubleEndedIterator for $name<'s> {
+            #[inline]
+            fn next_back(&mut self) -> Option<Self::Item> {
+                if let Some(v) = self.tail.take() {
+                    return Some(v);
+                }
+                let v = match &mut self.run {
+                    $run::Exps(it) => it.by_ref().rev().find_map(Exp::$base),
+                    $run::Operands(it) => it.next_back().map(|(_, v)| v),
+                    $run::Vars(it) => it.next_back(),
+                };
+                v.or_else(|| self.head.take())
+            }
+        }
+    };
+}
+
+var_iter!(
+    /// The variables a statement or terminator reads or writes.
+    VarIter, VarRun, Iter, ; base_variable
+);
+var_iter!(
+    /// The variables a statement or terminator reads or writes, mutably.
+    VarIterMut, VarRunMut, IterMut, mut; base_variable_mut
+);
 
 impl Statement {
     pub fn new(kind: StatementKind, source_info: SourceInfo) -> Self {
@@ -1440,24 +1526,16 @@ impl StatementKind {
     pub fn iter_src_var<'s>(&'s self) -> VarIter<'s> {
         use StatementKind::*;
         match self {
-            Assign { dest, sources } => {
-                let a: VarIter<'s> = if dest.is_pathless() {
-                    Box::new(std::iter::empty())
-                } else {
-                    Box::new(std::iter::once(&dest.base))
-                };
-                Box::new(a.chain(sources.iter().filter_map(Exp::base_variable)))
-            }
+            Assign { dest, sources } => VarIter::new(
+                (!dest.is_pathless()).then_some(&dest.base),
+                VarRun::Exps(sources.iter()),
+                None,
+            ),
             CallAssign { args, style, .. } => {
-                let a: VarIter<'s> = Box::new(args.iter().filter_map(Exp::base_variable));
-                let b: VarIter<'s> = match style.receiver() {
-                    Some(r) => Box::new(std::iter::once(r)),
-                    None => Box::new(std::iter::empty()),
-                };
-                Box::new(a.chain(b))
+                VarIter::new(None, VarRun::Exps(args.iter()), style.receiver())
             }
-            Phi { operands, .. } => Box::new(operands.iter().map(|(_, v)| v)),
-            Nop => Box::new(std::iter::empty()),
+            Phi { operands, .. } => VarIter::new(None, VarRun::Operands(operands.iter()), None),
+            Nop => VarIter::empty(),
         }
     }
 
@@ -1465,25 +1543,20 @@ impl StatementKind {
     pub fn iter_src_var_mut<'s>(&'s mut self) -> VarIterMut<'s> {
         use StatementKind::*;
         match self {
-            Assign { dest, sources } => {
-                let a: VarIterMut<'s> = if dest.is_pathless() {
-                    Box::new(std::iter::empty())
-                } else {
-                    Box::new(std::iter::once(&mut dest.base))
-                };
-                Box::new(a.chain(sources.iter_mut().filter_map(Exp::base_variable_mut)))
+            Assign { dest, sources } => VarIterMut::new(
+                (!dest.is_pathless()).then_some(&mut dest.base),
+                VarRunMut::Exps(sources.iter_mut()),
+                None,
+            ),
+            CallAssign { args, style, .. } => VarIterMut::new(
+                None,
+                VarRunMut::Exps(args.iter_mut()),
+                style.receiver_mut(),
+            ),
+            Phi { operands, .. } => {
+                VarIterMut::new(None, VarRunMut::Operands(operands.iter_mut()), None)
             }
-            CallAssign { args, style, .. } => {
-                let a: VarIterMut<'s> =
-                    Box::new(args.iter_mut().filter_map(Exp::base_variable_mut));
-                let b: VarIterMut<'s> = match style.receiver_mut() {
-                    Some(r) => Box::new(std::iter::once(r)),
-                    None => Box::new(std::iter::empty()),
-                };
-                Box::new(a.chain(b))
-            }
-            Phi { operands, .. } => Box::new(operands.iter_mut().map(|(_, v)| v)),
-            Nop => Box::new(std::iter::empty()),
+            Nop => VarIterMut::empty(),
         }
     }
 
@@ -1492,11 +1565,11 @@ impl StatementKind {
     pub fn iter_dst_var<'s>(&'s self) -> VarIter<'s> {
         use StatementKind::*;
         match self {
-            Assign { dest, .. } if dest.is_pathless() => Box::new(std::iter::once(&dest.base)),
-            Assign { .. } => Box::new(std::iter::empty()),
-            CallAssign { rets, .. } => Box::new(rets.iter()),
-            Phi { dest, .. } => Box::new(std::iter::once(dest)),
-            Nop => Box::new(std::iter::empty()),
+            Assign { dest, .. } if dest.is_pathless() => VarIter::one(&dest.base),
+            Assign { .. } => VarIter::empty(),
+            CallAssign { rets, .. } => VarIter::new(None, VarRun::Vars(rets.iter()), None),
+            Phi { dest, .. } => VarIter::one(dest),
+            Nop => VarIter::empty(),
         }
     }
 
@@ -1504,11 +1577,13 @@ impl StatementKind {
     pub fn iter_dst_var_mut<'s>(&'s mut self) -> VarIterMut<'s> {
         use StatementKind::*;
         match self {
-            Assign { dest, .. } if dest.is_pathless() => Box::new(std::iter::once(&mut dest.base)),
-            Assign { .. } => Box::new(std::iter::empty()),
-            CallAssign { rets, .. } => Box::new(rets.iter_mut()),
-            Phi { dest: out, .. } => Box::new(std::iter::once(out)),
-            Nop => Box::new(std::iter::empty()),
+            Assign { dest, .. } if dest.is_pathless() => VarIterMut::one(&mut dest.base),
+            Assign { .. } => VarIterMut::empty(),
+            CallAssign { rets, .. } => {
+                VarIterMut::new(None, VarRunMut::Vars(rets.iter_mut()), None)
+            }
+            Phi { dest: out, .. } => VarIterMut::one(out),
+            Nop => VarIterMut::empty(),
         }
     }
 }

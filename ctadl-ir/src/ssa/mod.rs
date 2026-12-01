@@ -21,7 +21,7 @@ After SSA conversion, one may depend on a few things:
   [`ParameterType`]). Codegen writes version 0 back to the formals at the `return`.
 
 */
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use smallvec::{SmallVec, smallvec};
 
@@ -56,7 +56,8 @@ pub use mem2reg::{
 
 #[derive(Debug)]
 struct PhiPlace {
-    variables: BTreeSet<Variable>,
+    /// Every variable that gets versions, in order.
+    variables: Vec<Variable>,
     dominators: DominatorTree<BasicBlockIdx>,
 }
 
@@ -609,7 +610,7 @@ impl PhiPlace {
         let mut upward_uses: hashbrown::HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> =
             Default::default();
         // Set of all variables.
-        let variables = &mut phi_place.variables;
+        let mut variables: hashbrown::HashSet<Variable> = hashbrown::HashSet::new();
 
         // Initialize `a`, `upward_uses` and `variables`. A statement reads its sources before it
         // writes its destinations, so `x = x + 1` is an upward-exposed use of `x`. A use that
@@ -673,7 +674,11 @@ impl PhiPlace {
         let mut iter_count = 0;
 
         let df = DominanceFrontier::new(&function.blocks, &phi_place.dominators);
-        for v in variables.clone() {
+        // Phis are placed variable by variable, in order, so a block's phis come out in the
+        // same order every run.
+        let mut variables: Vec<Variable> = variables.into_iter().collect();
+        variables.sort_unstable();
+        for &v in &variables {
             assert!(w.is_empty());
             iter_count += 1;
             let defs = assigns_of(&v);
@@ -735,6 +740,7 @@ impl PhiPlace {
             }
         }
 
+        phi_place.variables = variables;
         phi_place
     }
 }

@@ -37,7 +37,7 @@ The pass is conservative:
 Taint-flow semantics are preserved: a variable read by nothing induces no
 dataflow edge, so deleting its def removes only edges that had no sink.
 */
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 use smallvec::SmallVec;
 
