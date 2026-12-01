@@ -851,6 +851,18 @@ pub(crate) mod tests {
         )])
     }
 
+    /// The formal parameter `i`.
+    pub(crate) fn formal(i: i16) -> FlowVariable {
+        FlowVariable::formal_index(FormalIndex::new(i))
+    }
+
+    /// The call-argument variable of formal `formal` at call instruction `insn`.
+    pub(crate) fn call_arg(insn: u64, formal: i16) -> FlowVariable {
+        FlowVariable::call_arg_packed(
+            PackedCallArg::try_from_parts(InsnId::new(insn), FormalIndex::new(formal)).unwrap(),
+        )
+    }
+
     /// A forward (source) endpoint on `(func, var)` at the empty path.
     pub(crate) fn source(func: u32, var: FlowVariable, saturating: bool) -> QueryEndpoint {
         QueryEndpoint {
@@ -861,6 +873,13 @@ pub(crate) mod tests {
             call_site: None,
             saturating,
         }
+    }
+
+    /// A source on `var.path` in `func`.
+    pub(crate) fn source_at(func: u32, var: FlowVariable, path: Path) -> QueryEndpoint {
+        let mut ep = source(func, var, false);
+        ep.vertex = FlowVertex::new(var, path);
+        ep
     }
 
     /// A backward (sink) endpoint on `(func, var)` at the empty path.
@@ -1009,15 +1028,9 @@ pub(crate) mod tests {
     fn activity_get_intent_lifecycle_bridge_reaches_sink() {
         let sender = FunctionId::new(1);
         let receiver = FunctionId::new(2);
-        let put_extra_value = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(10), FormalIndex::new(2)).unwrap(),
-        );
-        let bridge_receiver = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(20), FormalIndex::new(0)).unwrap(),
-        );
-        let sink_arg = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(30), FormalIndex::new(0)).unwrap(),
-        );
+        let put_extra_value = call_arg(10, 2);
+        let bridge_receiver = call_arg(20, 0);
+        let sink_arg = call_arg(30, 0);
         let tainted = FlowVariable::local("tainted".into());
         let intent = FlowVariable::local("intent".into());
         let got_intent = FlowVariable::local("got_intent".into());
@@ -1033,11 +1046,7 @@ pub(crate) mod tests {
         let facts = QueryFacts {
             endpoints: vec![(src,), (snk,)],
             formal_param: vec![
-                (
-                    receiver,
-                    FlowVariable::formal_index(FormalIndex::new(0)),
-                    FormalType::Shared,
-                ),
+                (receiver, formal(0), FormalType::Shared),
                 (sender, put_extra_value, FormalType::Shared),
             ],
             call: vec![(
@@ -1054,13 +1063,7 @@ pub(crate) mod tests {
                 ),
                 (sender, intent, extras_k, tainted, Path::empty()),
                 (sender, bridge_receiver, intent_path, intent, Path::empty()),
-                (
-                    receiver,
-                    got_intent,
-                    Path::empty(),
-                    FlowVariable::formal_index(FormalIndex::new(0)),
-                    intent_path,
-                ),
+                (receiver, got_intent, Path::empty(), formal(0), intent_path),
                 (receiver, extra, Path::empty(), got_intent, extras_k),
                 (receiver, sink_arg, Path::empty(), extra, Path::empty()),
             ],

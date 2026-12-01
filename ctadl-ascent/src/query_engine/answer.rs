@@ -364,7 +364,7 @@ mod tests {
         PackedInsnSiteId, Path,
     };
     use crate::models::portcullis::parse::parse_program;
-    use crate::query_engine::search::tests::{field_path, sink, source};
+    use crate::query_engine::search::tests::{field_path, formal, sink, source};
     use crate::query_engine::{QueryFacts, merge_endpoints};
     use ctadl_ir::graph::LazySuccessors;
 
@@ -375,10 +375,6 @@ mod tests {
 
     fn local(name: &str) -> FlowVariable {
         FlowVariable::local(name.into())
-    }
-
-    fn formal(i: i16) -> FlowVariable {
-        FlowVariable::formal_index(FormalIndex::new(i))
     }
 
     fn with_kind(mut ep: QueryEndpoint, kind: &str) -> QueryEndpoint {
@@ -446,16 +442,13 @@ mod tests {
         facts
     }
 
-    /// The (source, sink) variable names of each path, checking each is a walk from a selected
-    /// start node to a selected sink vertex.
+    /// The (source, sink) variable names of each path of [`run`], checking each starts at a
+    /// selected start node and ends at a selected sink vertex.
     fn pairs(facts: &QueryFacts, text: &str) -> Vec<(String, String)> {
-        let graph = CompactGraph::new(facts);
         let resolved = resolve(&facts.endpoints, &spec(text));
-        let paths = answer(&graph, &resolved);
-        paths
+        run(facts, text)
             .iter()
             .map(|p| {
-                assert_walk(&graph, p);
                 assert!(resolved.sources.iter().any(|s| s.node == p.start));
                 assert!(resolved.sinks.contains(&p.sink));
                 (name(&p.start.1), name(&p.sink.1))

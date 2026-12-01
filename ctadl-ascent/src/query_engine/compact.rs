@@ -871,13 +871,6 @@ impl CompactGraph {
         (f, v, node.path, node.level(), node.scope())
     }
 
-    /// The number of return steps and of call steps listed, one per `(call, callee formal)`
-    /// pair that has one.
-    #[cfg(test)]
-    pub(crate) fn call_step_counts(&self) -> (usize, usize) {
-        (self.returns.edges.len(), self.calls.edges.len())
-    }
-
     /// Appends the successors of `node` to `out`, with their edge labels: those of
     /// `TaintSearchGraph`'s `labeled_successors` on the same node, in the same order.
     pub(crate) fn successors_into(
@@ -1018,10 +1011,11 @@ impl LazyAnnotation<CompactGraph> for TaintState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::{FlowVertex, GlobalId, InsnId, PackedCallArg, RETURN_INDEX};
-    use crate::query_engine::QueryEndpoint;
+    use crate::facts::{GlobalId, InsnId, RETURN_INDEX};
     use crate::query_engine::search::TaintSearchGraph;
-    use crate::query_engine::search::tests::{field_path, sink, source};
+    use crate::query_engine::search::tests::{
+        call_arg, field_path, formal, sink, source, source_at,
+    };
     use ctadl_ir::graph::{LazySuccessors, Visit, find_annotated_paths_from_set};
 
     /// Every id's block is its function's, functions ascend, the global frame is last, and a
@@ -1185,23 +1179,6 @@ mod tests {
         }
     }
 
-    fn call_arg(insn: u64, formal: i16) -> FlowVariable {
-        FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(insn), FormalIndex::new(formal)).unwrap(),
-        )
-    }
-
-    fn formal(i: i16) -> FlowVariable {
-        FlowVariable::formal_index(FormalIndex::new(i))
-    }
-
-    /// A source on `var.path` in `func`.
-    fn source_at(func: u32, var: FlowVariable, path: Path) -> QueryEndpoint {
-        let mut ep = source(func, var, false);
-        ep.vertex = FlowVertex::new(var, path);
-        ep
-    }
-
     #[test]
     fn compact_numbers_every_key_a_search_reaches() {
         let (caller, other, callee) = (FunctionId::new(1), FunctionId::new(2), FunctionId::new(3));
@@ -1264,164 +1241,5 @@ mod tests {
         assert!(numbered(GLOBAL_FRAME, stored));
         assert!(!numbered(caller, stored));
         assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
-    }
-
-    /// Builds both graphs from a saved index and reports each one's build time, drop time and
-    /// footprint. Run with
-    /// `CTADL_COMPACT_STORE=<store> CTADL_COMPACT_PROJECT=<project> CTADL_COMPACT_MODELS=<file>`
-    /// and `--ignored --nocapture`; `CTADL_COMPACT_ORDER=compact` builds the compact graph first.
-    #[test]
-    #[ignore]
-    fn compact_graph_cost_on_a_saved_index() {
-        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
-        let facts = load_query_facts(
-            &var("CTADL_COMPACT_STORE"),
-            &var("CTADL_COMPACT_PROJECT"),
-            &var("CTADL_COMPACT_MODELS"),
-        );
-        println!(
-            "facts: assign={} formal_param={} call={} paths={} endpoints={}  footprint {:.1} MB",
-            facts.assign.len(),
-            facts.formal_param.len(),
-            facts.call.len(),
-            facts.paths.len(),
-            facts.endpoints.len(),
-            crate::index_engine::phys_footprint_mb()
-        );
-        let compact_first = std::env::var("CTADL_COMPACT_ORDER").is_ok_and(|o| o == "compact");
-        for round in 0..2 {
-            if (round == 0) == compact_first {
-                let g = measure_build("compact", || CompactGraph::new(&facts));
-                let (returns, calls) = g.call_step_counts();
-                println!(
-                    "compact: vars={} blocks={} return_steps={returns} call_steps={calls} \
-                     call_edges={}",
-                    g.num_vars(),
-                    g.num_blocks(),
-                    facts.call.len()
-                );
-                let mb: Vec<String> = g
-                    .sizes()
-                    .iter()
-                    .map(|(name, b)| format!("{name}={:.1}", *b as f64 / (1024.0 * 1024.0)))
-                    .collect();
-                println!("compact MB: {}", mb.join(" "));
-                measure_drop("compact", g);
-            } else {
-                let g = measure_build("reference", || TaintSearchGraph::new(&facts));
-                measure_drop("reference", g);
-            }
-        }
-    }
-
-    /// The CPU time, user and system, of the calling thread.
-    fn thread_cpu() -> std::time::Duration {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `clock_gettime` writes a `timespec` the caller owns.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-        assert_eq!(rc, 0, "clock_gettime");
-        std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
-    }
-
-    /// Builds with `build`, printing the wall and CPU time, the footprint before and after, and
-    /// the highest footprint sampled during the build.
-    fn measure_build<G>(name: &str, build: impl FnOnce() -> G) -> G {
-        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-        let footprint = crate::index_engine::phys_footprint_mb;
-        let before = footprint();
-        let done = AtomicBool::new(false);
-        let (g, build_time, peak) = std::thread::scope(|s| {
-            let sampler = s.spawn(|| {
-                let mut peak = footprint();
-                while !done.load(Relaxed) {
-                    peak = peak.max(footprint());
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                peak
-            });
-            let (t, cpu) = (std::time::Instant::now(), thread_cpu());
-            let g = build();
-            let build_time = (t.elapsed(), thread_cpu() - cpu);
-            done.store(true, Relaxed);
-            let peak = sampler.join().unwrap().max(footprint());
-            (g, build_time, peak)
-        });
-        let built = footprint();
-        println!(
-            "{name}: build_ms={} build_cpu_ms={} footprint_mb before={before:.1} \
-             built={built:.1} (+{:.1}) peak={peak:.1} (+{:.1})",
-            build_time.0.as_millis(),
-            build_time.1.as_millis(),
-            built - before,
-            peak - before,
-        );
-        g
-    }
-
-    /// Drops `g`, printing the wall and CPU time and the footprint after.
-    fn measure_drop<G>(name: &str, g: G) {
-        let (t, cpu) = (std::time::Instant::now(), thread_cpu());
-        drop(g);
-        println!(
-            "{name}: drop_ms={} drop_cpu_ms={} footprint_mb dropped={:.1}",
-            t.elapsed().as_millis(),
-            (thread_cpu() - cpu).as_millis(),
-            crate::index_engine::phys_footprint_mb()
-        );
-    }
-
-    /// The query facts `ctadl query` builds for `project` in `store` with the model file
-    /// `models`, without the flowy endpoints and the diagnostics.
-    fn load_query_facts(store: &str, project: &str, models: &str) -> QueryFacts {
-        use crate::index_engine::{IndexFacts, IndexResult};
-        ctadl_import::project::init_store_path(Some(store)).unwrap();
-        let project = crate::project::AnalysisProject::try_load_name(project).unwrap();
-        let index_path = project.index_path().unwrap();
-        let ids = crate::facts::IdMap::try_load(&index_path).unwrap();
-        let index_facts = IndexFacts::try_load(&index_path).unwrap();
-        let index_result = IndexResult::try_load(&index_path).unwrap();
-        let final_call = index_result.final_call(&index_facts.call);
-        let mut model_matches = crate::models::ProgramModelMatches::default();
-        let models = [std::path::PathBuf::from(models)];
-        let portcullis_models = crate::models::PortcullisModelSet::scan(&models).unwrap();
-        let query = portcullis_models.query_spec().unwrap();
-        let mut matcher = crate::models::PortcullisMatcher::new(
-            &portcullis_models,
-            crate::models::PortcullisPhase::Query,
-        );
-        for import in project.iter_imports() {
-            let import = import.unwrap();
-            let program_info =
-                ctadl_import::load_import(&import, ctadl_import::SourceInfoMode::Skip).unwrap();
-            let match_index = crate::models::ProgramMatchIndex::new(
-                &program_info,
-                crate::models::ImportScope::new(import.language, &import.name),
-            );
-            matcher.observe_import(&match_index, &mut model_matches);
-        }
-        matcher.finish(&mut model_matches).unwrap();
-        let mut formal_param = index_facts.formal_param.clone();
-        let built = crate::query_engine::build_query_endpoints(
-            &model_matches.endpoints,
-            &index_facts,
-            &ids,
-            &index_result.assign_like,
-            &final_call,
-        );
-        let mut endpoints = built.endpoints;
-        formal_param.extend(built.formals);
-        crate::query_engine::merge_endpoints(&mut endpoints);
-        QueryFacts {
-            formal_param,
-            actual_param: index_facts.actual_param,
-            call: final_call,
-            assign: index_result.assign_like,
-            paths: index_result.paths,
-            endpoints,
-            query,
-        }
     }
 }

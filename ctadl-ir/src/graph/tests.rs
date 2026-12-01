@@ -1,5 +1,5 @@
 use std::cmp::max;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::sweep::{
     BlockSuccessors, RETAINED_PENDING, SweepScratch, SweepSearch, sweep_annotated_paths_from_set,
@@ -188,6 +188,7 @@ enum Edge {
 }
 
 /// A graph whose edges carry an [`Edge`] label.
+#[derive(Clone)]
 struct LabeledGraph {
     num_nodes: usize,
     successors: HashMap<usize, Vec<(usize, Edge)>>,
@@ -356,11 +357,10 @@ impl LazyAnnotation<LabeledGraph> for Pending {
     }
 }
 
-#[test]
-fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
-    // Two starts converge on 2, which fans out to targets 3 and 4; 5 is only
-    // reachable through an unrealizable call-then-return route.
-    let g = LabeledGraph::new(
+/// Two starts, 0 and 1, converge on 2, which fans out to 3 and 4; 5 is reachable only through
+/// an unrealizable call-then-return route, 2 =call=> 6 =return=> 5.
+fn converging_graph() -> LabeledGraph {
+    LabeledGraph::new(
         7,
         &[
             (0, 2, Edge::Intra),
@@ -370,7 +370,57 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
             (2, 6, Edge::Call(9)),
             (6, 5, Edge::Return(9)),
         ],
-    );
+    )
+}
+
+/// 0 =call=> 1 =return=> 2 is unrealizable, but 3 -> 1 reaches 1 `Free`, and from that state
+/// the return to 2 is traversable: 1 is reached under two annotations, and only the `Free` one
+/// reaches 2.
+fn revisiting_graph() -> LabeledGraph {
+    LabeledGraph::new(
+        4,
+        &[
+            (0, 1, Edge::Call(7)),
+            (3, 1, Edge::Intra),
+            (1, 2, Edge::Return(7)),
+        ],
+    )
+}
+
+/// The chain 0 -> 1 -> ... -> n-1, every node in its own block.
+fn chain_graph(n: usize) -> LabeledGraph {
+    let edges: Vec<(usize, usize, Edge)> = (0..n - 1).map(|i| (i, i + 1, Edge::Intra)).collect();
+    LabeledGraph::new(n, &edges)
+}
+
+/// The node of each target, in order.
+fn target_nodes(search: &AnnotatedSetSearch<usize, Edge, Pending>) -> Vec<usize> {
+    search
+        .targets
+        .iter()
+        .map(|&t| search.states[t as usize].node)
+        .collect()
+}
+
+/// Every state, `(node, annotation, parent, edge)`, in order, to compare two searches.
+fn state_record(
+    search: &AnnotatedSetSearch<usize, Edge, Pending>,
+) -> Vec<(usize, Pending, Option<u32>, Option<Edge>)> {
+    search
+        .states
+        .iter()
+        .map(|s| (s.node, s.annot, s.parent, s.edge))
+        .collect()
+}
+
+/// The `(node, annotation)` of every state.
+fn reached(search: &AnnotatedSetSearch<usize, Edge, Pending>) -> HashSet<(usize, Pending)> {
+    search.states.iter().map(|s| (s.node, s.annot)).collect()
+}
+
+#[test]
+fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
+    let g = converging_graph();
 
     let targets = [3usize, 4, 5];
     let search = find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| {
@@ -378,12 +428,7 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
     });
 
     // 3 and 4 are found; 5 is pruned (return while a call is pending).
-    let found: Vec<usize> = search
-        .targets
-        .iter()
-        .map(|&t| search.states[t as usize].node)
-        .collect();
-    assert_eq!(found, vec![3, 4]);
+    assert_eq!(target_nodes(&search), vec![3, 4]);
 
     // Each target's path starts at one of the starts and is a real walk.
     for &t in &search.targets {
@@ -410,14 +455,6 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
     assert_eq!(search.targets.len(), 1);
     assert_eq!(search.path_to(search.targets[0]).len(), 1);
 
-    let nodes_of = |search: &AnnotatedSetSearch<usize, Edge, Pending>| -> Vec<usize> {
-        search
-            .targets
-            .iter()
-            .map(|&t| search.states[t as usize].node)
-            .collect()
-    };
-
     // Stopping at the first target returns it alone, before the whole
     // reachable space is explored.
     let search = find_annotated_paths_from_set(&g, [0usize, 1], |n, _a: &Pending| {
@@ -427,7 +464,7 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
             stop: target,
         }
     });
-    assert_eq!(nodes_of(&search), vec![3]);
+    assert_eq!(target_nodes(&search), vec![3]);
     assert!(search.states.len() < 6);
     let path = search.path_to(search.targets[0]);
     assert_eq!(search.states[*path.last().unwrap() as usize].node, 3);
@@ -444,7 +481,7 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
             stop: seen.contains(&3) && seen.contains(&4),
         }
     });
-    assert_eq!(nodes_of(&search), vec![3, 4]);
+    assert_eq!(target_nodes(&search), vec![3, 4]);
     assert_eq!(seen, vec![3, 4]);
 
     // A start that is a target can stop the search before anything is expanded.
@@ -452,23 +489,13 @@ fn find_annotated_paths_from_set_shares_visited_and_finds_all_targets() {
         target: *n == 3,
         stop: *n == 3,
     });
-    assert_eq!(nodes_of(&search), vec![3]);
+    assert_eq!(target_nodes(&search), vec![3]);
     assert_eq!(search.states.len(), 1);
 }
 
 #[test]
 fn find_annotated_paths_from_set_revisits_node_under_new_annotation() {
-    // 0 =call=> 1 =return=> 2: unrealizable. But 3 -> 1 (intra) reaches 1 Free,
-    // and from that state the return to 2 is traversable. The node 1 is thus
-    // reached under two annotations, and only the Free one reaches 2.
-    let g = LabeledGraph::new(
-        4,
-        &[
-            (0, 1, Edge::Call(7)),
-            (3, 1, Edge::Intra),
-            (1, 2, Edge::Return(7)),
-        ],
-    );
+    let g = revisiting_graph();
 
     let search =
         find_annotated_paths_from_set(&g, [0usize, 3], |n, _a: &Pending| Visit::target_if(*n == 2));
@@ -518,33 +545,6 @@ impl BlockSuccessors for LabeledGraph {
     }
 }
 
-/// The graph of `find_annotated_paths_from_set_shares_visited_and_finds_all_targets`.
-fn converging_graph() -> LabeledGraph {
-    LabeledGraph::new(
-        7,
-        &[
-            (0, 2, Edge::Intra),
-            (1, 2, Edge::Intra),
-            (2, 3, Edge::Intra),
-            (2, 4, Edge::Intra),
-            (2, 6, Edge::Call(9)),
-            (6, 5, Edge::Return(9)),
-        ],
-    )
-}
-
-/// The graph of `find_annotated_paths_from_set_revisits_node_under_new_annotation`.
-fn revisiting_graph() -> LabeledGraph {
-    LabeledGraph::new(
-        4,
-        &[
-            (0, 1, Edge::Call(7)),
-            (3, 1, Edge::Intra),
-            (1, 2, Edge::Return(7)),
-        ],
-    )
-}
-
 /// A graph of `n` nodes and `3 n` edges of every kind, from a fixed pseudo-random sequence.
 fn tangled_graph(n: usize) -> LabeledGraph {
     let mut x: u64 = 0x2545_f491_4f6c_dd1d;
@@ -591,7 +591,7 @@ fn check_sweep(
     found: &SweepSearch<usize, Edge, Pending>,
 ) {
     let states = &found.search.states;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for (i, st) in states.iter().enumerate() {
         assert!(seen.insert((st.node, st.annot)), "state {i} appears twice");
         match (st.parent, st.edge) {
@@ -623,12 +623,7 @@ fn sweep_record(
     u64,
 ) {
     (
-        found
-            .search
-            .states
-            .iter()
-            .map(|s| (s.node, s.annot, s.parent, s.edge))
-            .collect(),
+        state_record(&found.search),
         found.search.targets.clone(),
         found.sweeps,
         found.block_visits,
@@ -668,16 +663,9 @@ fn one_block_is_discovery_order() {
         let visit = |n: &usize, _: &Pending| Visit::target_if(targets.contains(n));
         let found = sweep(&g, &mut scratch, &starts, visit);
         let bfs = find_annotated_paths_from_set(&g, starts.iter().copied(), visit);
-        let bfs: Vec<_> = bfs
-            .states
-            .iter()
-            .map(|s| (s.node, s.annot, s.parent, s.edge))
-            .collect::<Vec<_>>();
-        let (states, _, sweeps, _) = sweep_record(&found);
-        assert_eq!(states, bfs);
-        assert_eq!(sweeps, 1);
-        let bfs_targets = find_annotated_paths_from_set(&g, starts.iter().copied(), visit).targets;
-        assert_eq!(found.search.targets, bfs_targets);
+        assert_eq!(state_record(&found.search), state_record(&bfs));
+        assert_eq!(found.search.targets, bfs.targets);
+        assert_eq!(found.sweeps, 1);
     }
 }
 
@@ -697,29 +685,16 @@ fn sweep_reaches_what_breadth_first_reaches() {
             (1, &|_| 0),
             (5, &|i| (i % 5) as u32),
         ];
-        let reference: std::collections::HashSet<(usize, Pending)> =
-            find_annotated_paths_from_set(&g, starts.iter().copied(), |_, _: &Pending| {
-                Visit::target_if(false)
-            })
-            .states
-            .iter()
-            .map(|s| (s.node, s.annot))
-            .collect();
+        let reference = reached(&find_annotated_paths_from_set(
+            &g,
+            starts.iter().copied(),
+            |_, _: &Pending| Visit::target_if(false),
+        ));
         for (num_blocks, block) in block_fns {
-            let g = LabeledGraph {
-                successors: g.successors.clone(),
-                ..LabeledGraph::new(n, &[])
-            }
-            .with_blocks(num_blocks, block);
+            let g = g.clone().with_blocks(num_blocks, block);
             let mut scratch = SweepScratch::new(num_blocks);
             let found = sweep(&g, &mut scratch, &starts, |_, _| Visit::target_if(false));
-            let reached: std::collections::HashSet<(usize, Pending)> = found
-                .search
-                .states
-                .iter()
-                .map(|s| (s.node, s.annot))
-                .collect();
-            assert_eq!(reached, reference);
+            assert_eq!(reached(&found.search), reference);
             assert_eq!(found.search.states.len(), reference.len());
         }
     }
@@ -731,14 +706,6 @@ fn sweep_stops_at_discovery() {
     // found from 2's one expansion.
     let g = converging_graph().with_blocks(7, |i| [6, 5, 4, 0, 1, 3, 2][i]);
     let targets = [3usize, 4, 5];
-    let nodes_of = |found: &SweepSearch<usize, Edge, Pending>| -> Vec<usize> {
-        found
-            .search
-            .targets
-            .iter()
-            .map(|&t| found.search.states[t as usize].node)
-            .collect()
-    };
     let mut scratch = SweepScratch::new(7);
 
     // The first target stops the search: it is the last state, and nothing after it is
@@ -750,7 +717,7 @@ fn sweep_stops_at_discovery() {
             stop: target,
         }
     });
-    assert_eq!(nodes_of(&first), vec![3]);
+    assert_eq!(target_nodes(&first.search), vec![3]);
     assert_eq!(
         *first.search.targets.last().unwrap() as usize + 1,
         first.search.states.len()
@@ -768,7 +735,7 @@ fn sweep_stops_at_discovery() {
             stop: seen.contains(&3) && seen.contains(&4),
         }
     });
-    assert_eq!(nodes_of(&last), vec![3, 4]);
+    assert_eq!(target_nodes(&last.search), vec![3, 4]);
     assert_eq!(
         *last.search.targets.last().unwrap() as usize + 1,
         last.search.states.len()
@@ -779,7 +746,7 @@ fn sweep_stops_at_discovery() {
         target: *n == 3,
         stop: *n == 3,
     });
-    assert_eq!(nodes_of(&start), vec![3]);
+    assert_eq!(target_nodes(&start.search), vec![3]);
     assert_eq!(start.search.states.len(), 1);
     assert_eq!(start.sweeps, 0);
 
@@ -789,12 +756,12 @@ fn sweep_stops_at_discovery() {
         target: *n == 2,
         stop: *n == 2,
     });
-    assert_eq!(nodes_of(&stopped), vec![2]);
+    assert_eq!(target_nodes(&stopped.search), vec![2]);
     let all = |n: &usize, _: &Pending| Visit::target_if(targets.contains(n));
     let reused = sweep(&g, &mut scratch, &[0, 1], all);
     let fresh = sweep(&g, &mut SweepScratch::new(7), &[0, 1], all);
     assert_eq!(sweep_record(&reused), sweep_record(&fresh));
-    assert_eq!(nodes_of(&reused), vec![3, 4]);
+    assert_eq!(target_nodes(&reused.search), vec![3, 4]);
 }
 
 #[test]
@@ -803,9 +770,8 @@ fn sweep_cost_does_not_grow_with_blocks() {
     // blocks: one sweep per node, each a single block visit, and finding the next block costs
     // a few bitmap words per visit, not a scan of the blocks.
     let n = 1000;
-    let edges: Vec<(usize, usize, Edge)> = (0..n - 1).map(|i| (i, i + 1, Edge::Intra)).collect();
     let num_blocks = 1_000_000;
-    let g = LabeledGraph::new(n, &edges).with_blocks(num_blocks, |i| (n - 1 - i) as u32);
+    let g = chain_graph(n).with_blocks(num_blocks, |i| (n - 1 - i) as u32);
     let mut scratch = SweepScratch::new(num_blocks);
     let found = sweep(&g, &mut scratch, &[0], |_, _| Visit::target_if(false));
     assert_eq!(found.search.states.len(), n);
@@ -820,8 +786,7 @@ fn sweep_cost_does_not_grow_with_blocks() {
     // A large search does not leave its memory in the scratch: after it, a one-state search
     // leaves what it leaves in a fresh scratch.
     let big = RETAINED_PENDING * 4;
-    let edges: Vec<(usize, usize, Edge)> = (0..big - 1).map(|i| (i, i + 1, Edge::Intra)).collect();
-    let g = LabeledGraph::new(big, &edges);
+    let g = chain_graph(big);
     let mut scratch = SweepScratch::new(g.num_blocks);
     let found = sweep(&g, &mut scratch, &[0], |_, _| Visit::target_if(false));
     assert_eq!(found.search.states.len(), big);

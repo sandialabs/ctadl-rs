@@ -3085,7 +3085,8 @@ async fn build_selector_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::{FormalIndex, Label};
+    use crate::facts::Label;
+    use crate::query_engine::search::tests::formal;
 
     /// `CTADL0004` speaks Portcullis: a rule, its body, a local. A JSON file reaches the engine
     /// as its migration, so these are the words for it too.
@@ -3187,10 +3188,6 @@ mod tests {
             object_store_path(plain),
             "file:///C:/proj/store/file_spans.parquet"
         );
-    }
-
-    fn formal(i: i16) -> FlowVariable {
-        FlowVariable::formal_index(FormalIndex::new(i))
     }
 
     /// An endpoint on `formal(0)` of `func`.
