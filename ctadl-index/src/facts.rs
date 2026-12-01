@@ -366,9 +366,10 @@ impl Path {
         PathIter(*self)
     }
 
-    /// Concatenates self onto other, returning new path
+    /// Concatenates self onto other, returning new path. `other` is shared, not rebuilt: see
+    /// [`prepend_onto`].
     pub fn concat(&self, other: &Self) -> Self {
-        Self::from_accesses(self.iter().chain(other.iter()).cloned())
+        prepend_onto(self, *other)
     }
 
     /// Substitutes given prefix of path with new_prefix and returns the new path.
@@ -1950,7 +1951,8 @@ pub fn isout(formal_index: &FormalIndex, formal_type: FormalType, path: &Path) -
 #[inline]
 fn prepend_onto(new_prefix: &Path, suffix: Path) -> Path {
     use cir::{Offset, PathSegment};
-    // `new_prefix` is a short program path prefix (usually 0–2 components).
+    // `new_prefix` is usually short (0–2 components) on the substitute-prefix paths; `concat`
+    // passes arbitrary paths.
     let comps: Vec<PathSegment> = new_prefix.iter().cloned().collect();
     if comps.is_empty() {
         return suffix; // result is exactly the shared suffix — no interning at all
@@ -2237,7 +2239,10 @@ mod tests {
                 mp::concat(&na, &nb),
                 "{a:?} · {b:?}"
             );
-            assert_eq!(joined, pa.concat(&pb));
+            assert_eq!(
+                joined,
+                Path::from_accesses(a.iter().chain(b.iter()).cloned())
+            );
             // `match_prefix` is a restriction of `strip_prefix`: when it answers, they agree.
             if let Some(t) = match_prefix(&pb, &pa) {
                 assert_eq!(
