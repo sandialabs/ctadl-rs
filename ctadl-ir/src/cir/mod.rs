@@ -1548,11 +1548,9 @@ impl StatementKind {
                 VarRunMut::Exps(sources.iter_mut()),
                 None,
             ),
-            CallAssign { args, style, .. } => VarIterMut::new(
-                None,
-                VarRunMut::Exps(args.iter_mut()),
-                style.receiver_mut(),
-            ),
+            CallAssign { args, style, .. } => {
+                VarIterMut::new(None, VarRunMut::Exps(args.iter_mut()), style.receiver_mut())
+            }
             Phi { operands, .. } => {
                 VarIterMut::new(None, VarRunMut::Operands(operands.iter_mut()), None)
             }
