@@ -231,7 +231,7 @@ depend on it.
   runs one search from all of `S`; an `each` source side runs one per source, sharing nothing
   between them. An `any` sink side stops a search at the first sink it reaches; an `each` sink
   side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:202-354`). A search that finds no sink has explored
+  (`ctadl-ascent/src/query_engine/answer.rs:203-354`). A search that finds no sink has explored
   everything its start set reaches. A sink on a selected source's vertex is left out of that
   source's search; under an `any` source side each such sink gets a search of its own, from the
   other sources.
@@ -249,7 +249,7 @@ depend on it.
   necessarily the one nearest that sink. The search graph is built from every matched endpoint,
   so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:283-286`).
+  (`ctadl-ascent/src/query_engine/answer.rs:263-265`).
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.

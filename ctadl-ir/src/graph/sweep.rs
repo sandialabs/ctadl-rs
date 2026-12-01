@@ -10,9 +10,8 @@ block expands its pending states in discovery order, the states of that block di
 during the visit included, until it has none. A successor in a higher block is expanded later
 in the same sweep, one in a lower block in the next. Sweeps repeat until nothing is pending.
 
-When most edges point to a higher block, as they do when blocks are functions numbered in
-order, the number of sweeps tracks how deeply the backward edges nest, not how long the paths
-are. A path to a target is still its first discoverer's chain, so it is a real walk but not
+When most edges point to a higher block, the number of sweeps tracks how deeply the backward
+edges nest, not how long the paths are. A path to a target is still its first discoverer's chain, so it is a real walk but not
 necessarily a shortest one.
 
 The order of discovery depends only on the order of the starts, the block numbers and the

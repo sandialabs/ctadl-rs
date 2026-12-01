@@ -22,11 +22,10 @@ The regime:
    [`sweep_annotated_paths_from_set`](ctadl_ir::graph::sweep::sweep_annotated_paths_from_set),
    a multi-start realizable-path search in sweep order, the blocks being
    functions, over the implicit graph whose edges are expanded on demand from
-   `assign_like`, `formal_param`, and `call` ([`CompactGraph`], which has the
-   edges of the test-only `TaintSearchGraph` in array form). Expansion reaches
-   the aliases of a node (the copy sources holding the same object, when its
-   scope allows the hop; the bases of the loads that defined it) as well as
-   its direct assignment successors.
+   `assign_like`, `formal_param`, and `call` ([`CompactGraph`]). Expansion
+   reaches the aliases of a node (the copy sources holding the same object,
+   when its scope allows the hop; the bases of the loads that defined it) as
+   well as its direct assignment successors.
    The search threads a [`TaintState`] annotation along the edges so
    call/return matching is respected: a `Call` edge enters `Restricted`, and a
    `Return` edge is only traversable while `Free`.
@@ -49,9 +48,9 @@ use std::time::Instant;
 
 use rustc_hash::FxHasher;
 
+use ctadl_ir::graph::Visit;
 #[cfg(test)]
-use ctadl_ir::graph::LazySuccessors;
-use ctadl_ir::graph::{LazyAnnotation, Visit};
+use ctadl_ir::graph::{LazyAnnotation, LazySuccessors};
 
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
@@ -116,9 +115,10 @@ pub enum ObjectScope {
 /// A node of the implicit taint graph: an access path (variable and path) within a
 /// function, plus the [`TaintLevel`] magnitude and the [`ObjectScope`] carried
 /// in-band. Both must live in the node (not the annotation) because successor
-/// generation ([`LazySuccessors::labeled_successors`]) sees only the node, and
-/// a saturating vertex generates extra edges a plain one does not, just as an
-/// `All`-scoped vertex generates the backward copy hop a `Fixed` one does not.
+/// generation
+/// ([`LazySuccessors::labeled_successors`](ctadl_ir::graph::LazySuccessors::labeled_successors))
+/// sees only the node, and a saturating vertex generates extra edges a plain one does not, just
+/// as an `All`-scoped vertex generates the backward copy hop a `Fixed` one does not.
 /// The [`TaintState`] call/return discipline stays the annotation — the three
 /// are orthogonal.
 pub(crate) type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectScope);
@@ -594,9 +594,7 @@ impl LazySuccessors for TaintSearchGraph {
     }
 }
 
-/// The call/return discipline of [`state_after`]: an `Intra` step keeps the state, a `Call` step
-/// enters `Restricted`, a `Return` step is taken only while `Free`, and a `Global` step resets
-/// it to `Free`.
+/// The call/return discipline of [`state_after`].
 #[cfg(test)]
 impl LazyAnnotation<TaintSearchGraph> for TaintState {
     fn start() -> Self {
@@ -614,8 +612,9 @@ impl LazyAnnotation<TaintSearchGraph> for TaintState {
     }
 }
 
-/// The call/return state after taking `edge` in `state`, or `None` when `edge` is a return
-/// taken while `Restricted`.
+/// The call/return state after taking `edge` in `state`: an `Intra` step keeps it, a `Call` step
+/// enters `Restricted`, a `Global` step resets it to `Free`, and a `Return` step is taken only
+/// while `Free` (`None` otherwise).
 pub(super) fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
     match edge {
         FlowEdge::Intra => Some(state),
@@ -719,7 +718,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     for path in &paths {
         let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
-        let mut state = <TaintState as LazyAnnotation<CompactGraph>>::start();
+        let mut state = TaintState::Free;
         let mut prev: Option<TaintVertex> = None;
         let edges = std::iter::once(None).chain(path.steps.iter().map(|(e, _)| Some(*e)));
         for (edge, v) in edges.zip(path.vertices()) {

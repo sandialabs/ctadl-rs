@@ -1,9 +1,9 @@
 /*! The taint graph with dense variable ids and array adjacency.
 
-[`CompactGraph`] has the edges of [`TaintSearchGraph`](super::search::TaintSearchGraph), in the
-same order, but a node names its variable by a dense [`VarId`] instead of a
-`(FunctionId, FlowVariable)` key, and the successor function finds a variable's edges by
-indexing arrays with that id: no hash lookup keyed by function or variable.
+[`CompactGraph`] has the edges of the test-only `TaintSearchGraph`, in the same order, but a
+node names its variable by a dense [`VarId`] instead of a `(FunctionId, FlowVariable)` key, and
+the successor function finds a variable's edges by indexing arrays with that id: no hash lookup
+keyed by function or variable.
 
 # Variable ids
 
@@ -24,10 +24,9 @@ order; nothing may depend on it.
 # Edges
 
 One array of edges per kind, and per kind one offset per variable: a variable's list ends where
-the next one's starts. Each list holds what [`TaintSearchGraph`](super::search::TaintSearchGraph)
-holds under the same key, sorted the same way, with destinations as ids. Whether an `Intra` step
-is a `Global` one is decided when the graph is built: it is when its two ends are in different
-blocks.
+the next one's starts. Each list holds what `TaintSearchGraph` holds under the same key, sorted
+the same way, with destinations as ids. Whether an `Intra` step is a `Global` one is decided
+when the graph is built: it is when its two ends are in different blocks.
 */
 
 use std::cmp::Ordering;
@@ -362,8 +361,8 @@ impl CompactGraph {
         };
         let mut src_id: Vec<u32> = Vec::with_capacity(facts.assign.len());
         let mut dst_id: Vec<u32> = Vec::with_capacity(facts.assign.len());
-        // The index hands rows over grouped by function and source, so a row's source is most
-        // often the previous row's.
+        // The index saves rows grouped by function, so a row's source is most often the previous
+        // row's.
         let mut last_src: Option<(Key, u32)> = None;
         for (f, dst, _, src, _) in &facts.assign {
             dst_id.push(num.number((home(*f, dst), *dst)));
@@ -511,7 +510,7 @@ impl CompactGraph {
             }
         };
 
-        // The edge kinds, one at a time, each list in the order the reference sorts it in.
+        // The edge kinds, one at a time.
         let assign = &facts.assign;
         let assign_by_src = bucketed(
             n,
@@ -620,8 +619,6 @@ impl CompactGraph {
         );
         drop((src_id, dst_id));
 
-        // A formal's return steps in call-site order; a call-argument variable's call steps in
-        // callee order.
         let returns = bucketed(
             n,
             |push| {
@@ -713,6 +710,24 @@ impl CompactGraph {
         if !log::log_enabled!(log::Level::Debug) {
             return;
         }
+        let bytes: Vec<String> = self
+            .sizes()
+            .iter()
+            .map(|(name, b)| format!("{name}={b}"))
+            .collect();
+        log::debug!(
+            "COMPACT_GRAPH vars={} blocks={} return_steps={} call_steps={} call_edges={} bytes: {}",
+            self.keys.len(),
+            self.num_blocks(),
+            self.returns.edges.len(),
+            self.calls.edges.len(),
+            call_edges,
+            bytes.join(" "),
+        );
+    }
+
+    /// The bytes each part of the graph holds, by name.
+    fn sizes(&self) -> [(&'static str, usize); 16] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -721,34 +736,34 @@ impl CompactGraph {
             .values()
             .map(|(_, ps)| ps.capacity() * size_of::<Path>())
             .sum();
-        log::debug!(
-            "COMPACT_GRAPH vars={} blocks={} return_steps={} call_steps={} call_edges={} \
-             bytes: keys={} block_of={} blocks={} endpoint_ids={} assign_by_src={} \
-             addrs_by_src={} loads_by_dst={} loads_by_src={} copies_by_dst={} formal_ty={} \
-             returns={} calls={} paths={} sink_ext_by_var={} value_of_source={} sink_of_value={}",
-            self.keys.len(),
-            self.num_blocks(),
-            self.returns.edges.len(),
-            self.calls.edges.len(),
-            call_edges,
-            self.keys.capacity() * size_of::<Key>(),
-            self.block_of.capacity() * size_of::<u32>(),
-            self.block_start.capacity() * size_of::<VarId>()
-                + self.block_function.capacity() * size_of::<FunctionId>(),
-            table(&self.endpoint_ids),
-            self.assign_by_src.bytes(),
-            self.addrs_by_src.bytes(),
-            self.loads_by_dst.bytes(),
-            self.loads_by_src.bytes(),
-            self.copies_by_dst.bytes(),
-            self.formal_ty.capacity() * size_of::<Option<FormalType>>(),
-            self.returns.bytes(),
-            self.calls.bytes(),
-            self.paths.capacity() * (size_of::<Path>() + 1),
-            table(&self.sink_ext_by_var) + sink_ext_paths,
-            table(&self.value_of_source),
-            table(&self.sink_of_value),
-        );
+        [
+            ("keys", self.keys.capacity() * size_of::<Key>()),
+            ("block_of", self.block_of.capacity() * size_of::<u32>()),
+            (
+                "blocks",
+                self.block_start.capacity() * size_of::<VarId>()
+                    + self.block_function.capacity() * size_of::<FunctionId>(),
+            ),
+            ("endpoint_ids", table(&self.endpoint_ids)),
+            ("assign_by_src", self.assign_by_src.bytes()),
+            ("addrs_by_src", self.addrs_by_src.bytes()),
+            ("loads_by_dst", self.loads_by_dst.bytes()),
+            ("loads_by_src", self.loads_by_src.bytes()),
+            ("copies_by_dst", self.copies_by_dst.bytes()),
+            (
+                "formal_ty",
+                self.formal_ty.capacity() * size_of::<Option<FormalType>>(),
+            ),
+            ("returns", self.returns.bytes()),
+            ("calls", self.calls.bytes()),
+            ("paths", self.paths.capacity() * (size_of::<Path>() + 1)),
+            (
+                "sink_ext_by_var",
+                table(&self.sink_ext_by_var) + sink_ext_paths,
+            ),
+            ("value_of_source", table(&self.value_of_source)),
+            ("sink_of_value", table(&self.sink_of_value)),
+        ]
     }
 
     /// The number of variable ids.
@@ -863,8 +878,8 @@ impl CompactGraph {
         (self.returns.edges.len(), self.calls.edges.len())
     }
 
-    /// Appends the successors of `node` to `out`, with their edge labels: those of the
-    /// reference's `labeled_successors` on the same node, in the same order.
+    /// Appends the successors of `node` to `out`, with their edge labels: those of
+    /// `TaintSearchGraph`'s `labeled_successors` on the same node, in the same order.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
@@ -982,9 +997,7 @@ impl BlockSuccessors for CompactGraph {
     }
 }
 
-/// The call/return discipline: an `Intra` step keeps the state, a `Call` step enters
-/// `Restricted`, a `Return` step is taken only while `Free`, and a `Global` step resets it to
-/// `Free`.
+/// The call/return discipline of [`state_after`].
 impl LazyAnnotation<CompactGraph> for TaintState {
     fn start() -> Self {
         TaintState::Free
@@ -1253,8 +1266,8 @@ mod tests {
         assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
     }
 
-    /// The figures of the commit that added the graph, on a saved index: build both graphs and
-    /// report each one's build time, drop time and footprint. Run with
+    /// Builds both graphs from a saved index and reports each one's build time, drop time and
+    /// footprint. Run with
     /// `CTADL_COMPACT_STORE=<store> CTADL_COMPACT_PROJECT=<project> CTADL_COMPACT_MODELS=<file>`
     /// and `--ignored --nocapture`; `CTADL_COMPACT_ORDER=compact` builds the compact graph first.
     #[test]
@@ -1287,49 +1300,17 @@ mod tests {
                     g.num_blocks(),
                     facts.call.len()
                 );
-                g.print_sizes();
+                let mb: Vec<String> = g
+                    .sizes()
+                    .iter()
+                    .map(|(name, b)| format!("{name}={:.1}", *b as f64 / (1024.0 * 1024.0)))
+                    .collect();
+                println!("compact MB: {}", mb.join(" "));
                 measure_drop("compact", g);
             } else {
                 let g = measure_build("reference", || TaintSearchGraph::new(&facts));
                 measure_drop("reference", g);
             }
-        }
-    }
-
-    impl CompactGraph {
-        fn print_sizes(&self) {
-            let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
-            let table = |cap: usize, entry: usize| mb(cap * (entry + 1));
-            println!(
-                "compact MB: keys={:.1} block_of={:.1} endpoint_ids={:.1} assign_by_src={:.1} \
-                 addrs_by_src={:.1} loads_by_dst={:.1} loads_by_src={:.1} copies_by_dst={:.1} \
-                 formal_ty={:.1} returns={:.1} calls={:.1} paths={:.1} sink_ext_by_var={:.1} \
-                 value_of_source={:.1} sink_of_value={:.1}",
-                mb(self.keys.capacity() * size_of::<Key>()),
-                mb(self.block_of.capacity() * size_of::<u32>()),
-                table(self.endpoint_ids.capacity(), size_of::<(Key, VarId)>()),
-                mb(self.assign_by_src.bytes()),
-                mb(self.addrs_by_src.bytes()),
-                mb(self.loads_by_dst.bytes()),
-                mb(self.loads_by_src.bytes()),
-                mb(self.copies_by_dst.bytes()),
-                mb(self.formal_ty.capacity() * size_of::<Option<FormalType>>()),
-                mb(self.returns.bytes()),
-                mb(self.calls.bytes()),
-                table(self.paths.capacity(), size_of::<Path>()),
-                table(
-                    self.sink_ext_by_var.capacity(),
-                    size_of::<(VarId, (Target, Vec<Path>))>()
-                ),
-                table(
-                    self.value_of_source.capacity(),
-                    size_of::<((VarId, Path), (Target, Path))>()
-                ),
-                table(
-                    self.sink_of_value.capacity(),
-                    size_of::<((VarId, Path), (Target, Path))>()
-                ),
-            );
         }
     }
 
@@ -1345,8 +1326,8 @@ mod tests {
         std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
     }
 
-    /// Builds with `build`, printing the wall and CPU time, the footprint before and after, and the highest
-    /// footprint sampled during the build.
+    /// Builds with `build`, printing the wall and CPU time, the footprint before and after, and
+    /// the highest footprint sampled during the build.
     fn measure_build<G>(name: &str, build: impl FnOnce() -> G) -> G {
         use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
         let footprint = crate::index_engine::phys_footprint_mb;
