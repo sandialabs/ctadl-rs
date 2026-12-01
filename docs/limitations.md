@@ -35,12 +35,14 @@
   lost, a false negative. The CIL front end accumulates them (`excout`) and is not affected.
 - **JVM drops a whole method body that fails to decode.** When `jvm-reader` cannot decode a
   method, the JVM front end imports the method without a body, so the flows through any part of
-  it are lost, a false negative. Calls to it still resolve. This breaks the "Never fail hard"
-  principle in [frontends.md](frontends.md), which asks for the flow translated before the error.
+  it are lost, a false negative. Calls to it still resolve. Dropping the body is the safe choice
+  under [frontends.md](frontends.md), since decoding past the error would mean guessing, but each
+  dropped method is a separate warning in the debug log rather than one notification with a count.
 - **Dex fails the whole import on one bad method.** An error reading a class name, a method's
   code or a field name while lowering one method fails the import of the whole dex file or APK,
-  losing every independent result. This breaks the "Never fail hard" principle in
-  [frontends.md](frontends.md).
+  losing every independent result. This breaks the recovery principle in
+  [frontends.md](frontends.md), which asks a frontend to keep going with the parts an error
+  doesn't affect.
 - **Dex merges a method defined twice.** When a method is defined twice, within one dex file or
   across the dex files of an APK, the Dex front end appends the second body to the first in one
   function, without a warning. Android runs only one of them, so flows from the other are false
