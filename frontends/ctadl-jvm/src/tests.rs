@@ -1,10 +1,12 @@
-use ctadl_ir::ProgramInfo;
+use ctadl_import::notifications::CODE_DROPPED;
+
+use super::JvmImport;
 
 /// [`super::import_class`], with its program verified, as the store does when it saves one.
-fn import_class(path: &std::path::Path) -> Result<ProgramInfo, ctadl_import::error::Error> {
-    let info = super::import_class(path)?;
-    info.program.verify()?;
-    Ok(info)
+fn import_class(path: &std::path::Path) -> Result<JvmImport, ctadl_import::error::Error> {
+    let import = super::import_class(path)?;
+    import.program_info.program.verify()?;
+    Ok(import)
 }
 use ctadl_ir::cir::TerminatorKind;
 use ctadl_ir::cir::call::Dispatch;
@@ -18,6 +20,11 @@ fn class_with_methods(methods: &[(&str, &str, &[u8])]) -> Vec<u8> {
 /// [`class_with_methods`], with `pool` appended to the constant pool. Its
 /// entries are numbered from `6 + 2 * methods.len()`.
 fn class_with_pool(pool: &[&[u8]], methods: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    named_class_with_pool("Demo", pool, methods)
+}
+
+/// [`class_with_pool`] for a class named `name` rather than `Demo`.
+fn named_class_with_pool(name: &str, pool: &[&[u8]], methods: &[(&str, &str, &[u8])]) -> Vec<u8> {
     fn utf8(out: &mut Vec<u8>, s: &str) {
         out.push(1);
         out.extend((s.len() as u16).to_be_bytes());
@@ -29,8 +36,8 @@ fn class_with_pool(pool: &[&[u8]], methods: &[(&str, &str, &[u8])]) -> Vec<u8> {
     out.extend(49u16.to_be_bytes());
     // Entries 1..=5, then a name and a descriptor per method.
     out.extend((6 + 2 * methods.len() as u16 + pool.len() as u16).to_be_bytes());
-    utf8(&mut out, "Demo"); // 1
-    out.extend([7, 0, 1]); // 2: Class Demo
+    utf8(&mut out, name); // 1
+    out.extend([7, 0, 1]); // 2: Class name
     utf8(&mut out, "java/lang/Object"); // 3
     out.extend([7, 0, 3]); // 4: Class java/lang/Object
     utf8(&mut out, "Code"); // 5
@@ -66,15 +73,22 @@ fn class_with_pool(pool: &[&[u8]], methods: &[(&str, &str, &[u8])]) -> Vec<u8> {
     out
 }
 
-/// A method jvm-reader cannot decode is imported without a body, and the rest
-/// of the class still imports.
+/// A method jvm-reader cannot decode: its `return` is reached with stack height 0 and 1.
+///
+/// ```text
+/// 0: iconst_0
+/// 1: ifeq 5
+/// 4: iconst_1
+/// 5: return
+/// ```
+const UNDECODABLE: [u8; 6] = [0x03, 0x99, 0x00, 0x04, 0x04, 0xb1];
+
+/// A method jvm-reader cannot decode is imported without a body, the rest of
+/// the class still imports, and one warning reports it. A class with no such
+/// method gets no warning.
 #[test]
 fn undecodable_method_is_imported_without_a_body() {
-    // 0: iconst_0
-    // 1: ifeq 5
-    // 4: iconst_1
-    // 5: return     reached with stack height 0 and 1
-    let bad = [0x03, 0x99, 0x00, 0x04, 0x04, 0xb1];
+    let bad = UNDECODABLE;
     let good = [0xb1];
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("Demo.class");
@@ -84,7 +98,8 @@ fn undecodable_method_is_imported_without_a_body() {
     )
     .expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let import = import_class(&path).expect("the class imports");
+    let info = &import.program_info;
     let body_len = |name: &str| {
         let f = info
             .program
@@ -97,6 +112,65 @@ fn undecodable_method_is_imported_without_a_body() {
     };
     assert!(body_len("->good()V") > 0, "good keeps its body");
     assert_eq!(body_len("->bad()V"), 0, "bad has no body");
+
+    use ctadl_import::notifications::{property, property_u64, text};
+    let dropped: Vec<_> = import.notifications.of(&CODE_DROPPED).collect();
+    assert_eq!(dropped.len(), 1, "one notification");
+    assert_eq!(dropped[0].message.id.as_deref(), Some("methods"));
+    assert_eq!(dropped[0].level, Some(serde_json::json!("warning")));
+    assert_eq!(property_u64(dropped[0], "count"), Some(1));
+    assert_eq!(
+        text(dropped[0]),
+        "1 method(s) could not be lowered and were imported without a body, such as LDemo;->bad()V"
+    );
+    let listed = property(dropped[0], "dropped").expect("a dropped list");
+    assert_eq!(listed[0]["name"], "LDemo;->bad()V");
+    assert!(listed[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+
+    std::fs::write(&path, class_with_methods(&[("good", "()V", &good)])).expect("write class");
+    let import = import_class(&path).expect("the class imports");
+    assert_eq!(import.notifications.of(&CODE_DROPPED).count(), 0);
+}
+
+/// A jar's undecodable methods are reported in one notification for the whole
+/// import, whatever the class and batch they are in, and its examples are the
+/// smallest names.
+#[test]
+fn undecodable_methods_of_a_jar_are_reported_once() {
+    use ctadl_import::notifications::{property, property_u64, text};
+    // Two classes of these are more than a batch of `Importer::lower_and_place`.
+    const PER_CLASS: usize = 2100;
+    let names: Vec<String> = (0..PER_CLASS).map(|i| format!("m{i:04}")).collect();
+    let methods: Vec<(&str, &str, &[u8])> = names
+        .iter()
+        .map(|n| (n.as_str(), "()V", &UNDECODABLE[..]))
+        .collect();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("many.jar");
+    write_jar(
+        &path,
+        &[
+            ("B.class", named_class_with_pool("B", &[], &methods)),
+            ("A.class", named_class_with_pool("A", &[], &methods)),
+        ],
+    );
+
+    let import = super::import_jar(&path).expect("the jar imports");
+    let dropped: Vec<_> = import.notifications.of(&CODE_DROPPED).collect();
+    assert_eq!(dropped.len(), 1, "one notification for the jar");
+    assert_eq!(dropped[0].message.id.as_deref(), Some("methods"));
+    assert_eq!(dropped[0].level, Some(serde_json::json!("warning")));
+    assert_eq!(
+        property_u64(dropped[0], "count"),
+        Some(2 * PER_CLASS as u64)
+    );
+    assert_eq!(
+        text(dropped[0]),
+        "4200 method(s) could not be lowered and were imported without a body, such as \
+         LA;->m0000()V, LA;->m0001()V, LA;->m0002()V, ..."
+    );
+    let listed = property(dropped[0], "dropped").expect("a dropped list");
+    assert_eq!(listed.as_array().map(Vec::len), Some(2 * PER_CLASS));
 }
 
 /// A value return returns the top of the stack, not its bottom: verified
@@ -121,7 +195,7 @@ fn value_return_returns_the_top_of_the_stack() {
     )
     .expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let info = import_class(&path).expect("the class imports").program_info;
     let returned = |name: &str| {
         let f = info
             .program
@@ -176,7 +250,7 @@ fn receiverless_invokedynamic_extern_class_matches_its_signature() {
     )
     .expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let info = import_class(&path).expect("the class imports").program_info;
     let Dispatch::Java { methods, .. } = &info.vmt.dispatch else {
         panic!("a Java VMT");
     };
@@ -245,7 +319,7 @@ fn arithmetic_and_comparisons_supply_values_only() {
     )
     .expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let info = import_class(&path).expect("the class imports").program_info;
     let is_value = |s: &String| s.starts_with("value(");
 
     let add = copies(&info, "->add(II)I");
@@ -312,7 +386,7 @@ fn method_handle_constant_is_a_function_reference() {
         )
         .expect("write class");
 
-        let info = import_class(&path).expect("the class imports");
+        let info = import_class(&path).expect("the class imports").program_info;
         let flows = copies(&info, "->mh()V");
         assert_eq!(flows[0].1, [expected], "kind {kind}: {flows:?}");
         let declared = info
@@ -358,7 +432,7 @@ fn method_handle_invoke_is_an_indirect_call_through_the_handle() {
     let path = dir.path().join("Demo.class");
     std::fs::write(&path, class_with_pool(&pool, &[("mh", "(I)V", &code)])).expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let info = import_class(&path).expect("the class imports").program_info;
     let f = info
         .program
         .functions
@@ -419,7 +493,7 @@ fn a_static_field_is_a_field_of_its_class_global() {
     )
     .expect("write class");
 
-    let info = import_class(&path).expect("the class imports");
+    let info = import_class(&path).expect("the class imports").program_info;
     let globals: Vec<String> = info
         .program
         .globals
@@ -467,7 +541,9 @@ fn write_jar(path: &std::path::Path, entries: &[(&str, Vec<u8>)]) {
 
 /// The names of the functions of a jar's import.
 fn function_names(path: &std::path::Path) -> Vec<String> {
-    let info = super::import_jar(path).expect("the jar imports");
+    let info = super::import_jar(path)
+        .expect("the jar imports")
+        .program_info;
     info.program.verify().expect("the jar's program verifies");
     info.program
         .functions

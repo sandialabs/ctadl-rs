@@ -11,6 +11,7 @@ jvm-reader.workspace = true
 log = "0.4"
 memmap2 = "0.9"
 rayon = "1.10"
+serde_json = "1"
 smallvec = "1"
 source-info = { workspace = true, features = ["serde"] }
 
