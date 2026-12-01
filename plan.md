@@ -211,9 +211,9 @@ The grep finds nothing. Read the diff for any citation of the spec's or this pla
 **As built.**
 - Two more comments in `allocator.rs` were stale and are fixed. The doc on `NAMED` now says
   `find` strips leading underscores from every name it looks up, not only that the pcode
-  frontend strips them. The comment on own stores in `measure` says that a leading offset on
-  a global is an address in pcode (one global, `ram`) and, in a C import, a constant index
-  into a global it does not identify.
+  frontend strips them. The comment on own stores in `measure` said, for a while, that in a C
+  import a leading offset is a constant index into a global it does not identify; that
+  finding led to Phase 4, which dropped the sentence again.
 - The `allocator` bullet in `docs/portcullis.md` was reflowed after its edit.
 
 ## Phase 4: C finds allocators by name only (R2; D2)
@@ -249,6 +249,17 @@ name only. A pcode import is searched by name and by shape, as before.
     cargo xtask regression --frontend c
 
 The regression outcomes equal Phase 2's.
+
+**As built.**
+- `find`'s switch is named `search_shape`; `by_shape` is the function it calls.
+- The lowered bodies are still built for a C import: the `fun` table's arity and has-code,
+  `scan_bodies` and the `local` table read them. Only the by-shape measuring is skipped.
+- The C case is its own test, `a_c_import_finds_no_allocator_by_shape`, rather than a second
+  iteration of `the_defaults_skip_an_allocator_found_by_shape`, which is pcode-only again. It
+  uses a new helper `allocators_in(scope, …)`; `allocators` calls it with no scope.
+- The `allocators` field doc in `relations.rs` ("pcode and C imports only") stays: it is true
+  of the relation as a whole.
+- Mutation-checked: forcing the shape search on for C fails the new test.
 
 ## Files that change
 

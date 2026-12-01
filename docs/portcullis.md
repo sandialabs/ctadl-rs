@@ -415,15 +415,16 @@ Notes worth having:
   `"internal"` (`mallopt`, `malloc_trim`, `malloc_consolidate`, …). `by` says how it was found:
   - `"name"`: its simple name, or its full name without leading underscores, is one of the
     allocator names in `ctadl-ascent/src/models/portcullis/allocator.rs`.
-  - `"shape"`: it has no allocator name, but has dlmalloc's shape. `free` and `realloc` read
-    the header word just before the pointer they are passed. Every entry point writes the
-    memory those two write themselves, at constant addresses, hundreds of times. The kind comes from the signature and the
-    number of callers. This is what finds the allocator in a stripped binary. A pick is a
-    heuristic, so `ctadl index` reports every one as `CTADL0109`, saying whether its body was
-    skipped.
+  - `"shape"`, for a pcode import only: it has no allocator name, but has dlmalloc's shape.
+    `free` and `realloc` read the header word just before the pointer they are passed. Every
+    entry point writes the memory those two write themselves, at constant addresses, hundreds
+    of times. The kind comes from the signature and the number of callers. This is what finds
+    the allocator in a stripped binary. A pick is a heuristic, so `ctadl index` reports every
+    one as `CTADL0109`, saying whether its body was skipped. C source names its allocator, so
+    a C import is searched by name only.
 
   A function has at most one row; a name wins over a shape. Finding the by-shape rows costs a
-  pass over every native function body, so an import pays for it only when some rule reads
+  pass over every function body of a pcode import, which pays for it only when some rule reads
   `allocator`. The native defaults do: they skip every allocator's body, found either way.
 
 Every relation name is built in. A file cannot define one, so a name that is not in the table is a

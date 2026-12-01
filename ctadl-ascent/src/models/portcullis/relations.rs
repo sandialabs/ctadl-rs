@@ -28,7 +28,7 @@ use std::ops::Range;
 
 use hashbrown::hash_map::HashMap;
 
-use ctadl_ir::cir::call::{CallEdges, CallStyle};
+use ctadl_ir::cir::call::{CallEdges, CallStyle, Dispatch};
 use ctadl_ir::cir::{FunctionData, StatementKind, Variable};
 
 use crate::facts::Str;
@@ -256,7 +256,7 @@ pub struct Needs {
     /// `callsig`. The universe itself is collected only when some loaded rule reads it (see
     /// `Program::uses_callsig`).
     pub callsig: bool,
-    /// `allocator`: a pass over every function body of a pcode or C import, for the by-shape rows.
+    /// `allocator`: for a pcode import, a pass over every function body, for the by-shape rows.
     pub allocator: bool,
     /// `global`: the program's table of globals.
     pub global: bool,
@@ -407,7 +407,11 @@ impl ProgramFacts {
         }
 
         let allocators = if needs.allocator && native_code(index.scope.language, index.vmt()) {
-            allocator::find(&rows, &lowered)
+            allocator::find(
+                &rows,
+                &lowered,
+                matches!(index.vmt().dispatch, Dispatch::Native),
+            )
         } else {
             Vec::new()
         };

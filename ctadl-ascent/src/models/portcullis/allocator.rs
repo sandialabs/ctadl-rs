@@ -5,7 +5,10 @@ two ways:
 - **By shape** (`by = "shape"`): a function with no allocator name that has dlmalloc's shape. This
   is what finds the allocator in a stripped binary, where Ghidra names it `FUN_<address>`.
 
-Both are for pcode and C imports only: a Java method named `free` is not an allocator.
+By name is for pcode and C imports, by shape for pcode imports only: a Java method named `free`
+is not an allocator, and C source names its allocator. The shape keys a global store by its
+leading offset, which is an address only in pcode's one memory global; in C it is a constant
+index into whichever global the store names, so unrelated arrays would merge.
 
 # The shape
 
@@ -166,8 +169,13 @@ pub const MIN_HEAP_STORES: u32 = 100;
 const MIN_MALLOC_CALL_SITES: u32 = 3;
 
 /// The `allocator` rows of a pcode or C import: `funs` is its `fun` table and `lowered` its
-/// functions with IR.
-pub fn find(funs: &[FunRow], lowered: &[(Str, &FunctionData)]) -> Vec<AllocatorRow> {
+/// functions with IR. The by-shape rows are searched for only when `search_shape` holds (a pcode
+/// import); otherwise no body is measured.
+pub fn find(
+    funs: &[FunRow],
+    lowered: &[(Str, &FunctionData)],
+    search_shape: bool,
+) -> Vec<AllocatorRow> {
     let named: HashMap<&str, AllocatorKind> = NAMED.iter().copied().collect();
     let mut rows: Vec<AllocatorRow> = funs
         .iter()
@@ -185,12 +193,14 @@ pub fn find(funs: &[FunRow], lowered: &[(Str, &FunctionData)]) -> Vec<AllocatorR
             })
         })
         .collect();
-    let by_name: HashSet<Str> = rows.iter().map(|r| r.function).collect();
-    rows.extend(
-        by_shape(lowered)
-            .into_iter()
-            .filter(|r| !by_name.contains(&r.function)),
-    );
+    if search_shape {
+        let by_name: HashSet<Str> = rows.iter().map(|r| r.function).collect();
+        rows.extend(
+            by_shape(lowered)
+                .into_iter()
+                .filter(|r| !by_name.contains(&r.function)),
+        );
+    }
     rows.sort_unstable_by(|a, b| a.function.content_cmp(&b.function));
     rows
 }
@@ -340,8 +350,7 @@ fn measure(function: Str, data: &FunctionData, call_sites: &mut HashMap<Str, u32
                 if let Some(dest) = store
                     // A pcode program declares one global, its memory (`<import>::ram`), so
                     // a store to a global at a leading offset is a store to the image's memory
-                    // at that address. In a C import it is a constant index into whichever
-                    // global it names, and the key does not say which.
+                    // at that address.
                     && dest.base.variable.is_global()
                     && !call_spans.contains(&stmt.source_info.span_id)
                     && let Some(PathSegment::Offset(addr)) = dest.segments.first()

@@ -2015,11 +2015,16 @@ fn a_user_analyze_overrides_a_default_skip() {
 /// The `allocator` rows `source` selects, as `name kind by` lines. Each rule's head is
 /// `skip_analysis(F)`, and the `kind` and `by` it reads come back through a second pass.
 fn allocators(program_info: &ProgramInfo, select: &str) -> Vec<String> {
+    allocators_in(ImportScope::unknown(), program_info, select)
+}
+
+/// [`allocators`], for an import with identity `scope`.
+fn allocators_in(scope: ImportScope, program_info: &ProgramInfo, select: &str) -> Vec<String> {
     let mut rows = Vec::new();
     for kind in ["malloc", "realloc", "free", "internal"] {
         for by in ["name", "shape"] {
-            let m = run(
-                program_info,
+            let m = run_scoped(
+                &[(scope.clone(), program_info)],
                 &format!(
                     r#"skip_analysis(F) :- allocator(F, kind = "{kind}", by = "{by}"), {select};"#
                 ),
@@ -2181,36 +2186,38 @@ fn stores_at_a_call_are_not_the_functions_own() {
     assert!(allocators(&program_info, "fun(F)").is_empty());
 }
 
-/// The native defaults skip a stripped allocator's bodies too, and an `analyze` keeps one. A C
-/// import finds the same allocators by shape: its table has no dispatch, and its language is
-/// what makes it native code.
+/// The native defaults skip a stripped allocator's bodies too, and an `analyze` keeps one.
 #[test]
 fn the_defaults_skip_an_allocator_found_by_shape() {
-    let pcode = stripped_allocator();
-    let mut c = stripped_allocator();
-    c.vmt = VirtualMethodTable::named_by_ir(&c.program);
-    for (program_info, scope) in [(pcode, ImportScope::unknown()), (c, c_scope())] {
-        let index = ProgramMatchIndex::new(&program_info, scope.clone());
-        let mut out = ProgramModelMatches::default();
-        ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
-        let names = skipped(&out);
-        assert_eq!(
-            names,
-            ["FUN_free", "FUN_malloc", "FUN_realloc"],
-            "{scope:?}"
-        );
+    let program_info = stripped_allocator();
+    let index = ProgramMatchIndex::new(&program_info, ImportScope::unknown());
+    let mut out = ProgramModelMatches::default();
+    ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
+    assert_eq!(skipped(&out), ["FUN_free", "FUN_malloc", "FUN_realloc"]);
 
-        let file = portcullis::PortcullisFile::from_text(
-            "user.ctadl",
-            r#"analyze(F) :- fun(F), F = "FUN_malloc";"#,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-        let set = portcullis::PortcullisModelSet { files: vec![file] };
-        let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
-        matcher.observe_import(&index, &mut out);
-        matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
-        out.check_mode_conflicts().unwrap();
-        let names = skipped(&out);
-        assert_eq!(names, ["FUN_free", "FUN_realloc"], "{scope:?}");
-    }
+    let file = portcullis::PortcullisFile::from_text(
+        "user.ctadl",
+        r#"analyze(F) :- fun(F), F = "FUN_malloc";"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let set = portcullis::PortcullisModelSet { files: vec![file] };
+    let mut matcher = portcullis::PortcullisMatcher::new(&set, portcullis::Phase::All);
+    matcher.observe_import(&index, &mut out);
+    matcher.finish(&mut out).unwrap_or_else(|e| panic!("{e}"));
+    out.check_mode_conflicts().unwrap();
+    assert_eq!(skipped(&out), ["FUN_free", "FUN_realloc"]);
+}
+
+/// A C import finds allocators by name only: the program a pcode import finds by shape gets no
+/// rows, and the native defaults skip none of it.
+#[test]
+fn a_c_import_finds_no_allocator_by_shape() {
+    let mut program_info = stripped_allocator();
+    program_info.vmt = VirtualMethodTable::named_by_ir(&program_info.program);
+    assert!(allocators_in(c_scope(), &program_info, "fun(F)").is_empty());
+
+    let index = ProgramMatchIndex::new(&program_info, c_scope());
+    let mut out = ProgramModelMatches::default();
+    ctadl_ascent::models::try_load_default_models(&index, &mut out).unwrap();
+    assert!(skipped(&out).is_empty(), "{:?}", skipped(&out));
 }
