@@ -1986,6 +1986,28 @@ fn prepend_onto(new_prefix: &Path, suffix: Path) -> Path {
     acc
 }
 
+/// `head · suffix`, normalized: [`prepend_onto`] for a one-segment prefix, without
+/// building that prefix as a path. `head` is a segment of some normal path, so not a zero
+/// offset.
+pub(crate) fn prepend_segment(head: &cir::PathSegment, suffix: Path) -> Path {
+    use cir::{Offset, PathSegment};
+    match (head, suffix.head()) {
+        (PathSegment::Offset(Offset(a)), Some(PathSegment::Offset(Offset(b)))) => {
+            let sum = a + b;
+            if sum == 0 {
+                suffix.tail()
+            } else {
+                suffix.with_head(PathSegment::Offset(Offset(sum)))
+            }
+        }
+        (PathSegment::Offset(_), Some(PathSegment::Value)) => suffix,
+        (PathSegment::Value, Some(PathSegment::Offset(_) | PathSegment::Value)) => {
+            Path::cons(PathSegment::Value, suffix.tail())
+        }
+        _ => Path::cons(head.clone(), suffix),
+    }
+}
+
 /// Returns the suffix solving the equation path = prefix + suffix, if there is one. The suffix may
 /// be empty. Otherwise returns none.
 ///
@@ -2233,6 +2255,13 @@ mod tests {
             let na = mp::normalize(a.clone());
             let nb = mp::normalize(b.clone());
             assert_eq!(pa.iter().cloned().collect::<Vec<_>>(), na, "{a:?}");
+            if let Some(head) = pa.head() {
+                assert_eq!(
+                    prepend_segment(head, pb),
+                    Path::from_accesses(std::iter::once(head).chain(&b).cloned()),
+                    "{head:?} · {b:?}"
+                );
+            }
             let joined = prepend_onto(&pa, pb);
             assert_eq!(
                 joined.iter().cloned().collect::<Vec<_>>(),

@@ -1501,10 +1501,25 @@ fn with_value_paths(paths: Vec<(Path,)>) -> Vec<(Path,)> {
     base.sort_unstable();
     base.dedup();
     let value = Path::from_accesses([PathSegment::Value]);
+    // `p·#value` is `head · (tail·#value)`, so each path's is one segment prepended onto its
+    // tail's, which `with_value` keeps for the paths sharing that tail.
+    let mut with_value: HashMap<Path, Path> = HashMap::new();
+    with_value.insert(Path::EMPTY, value);
     let mut out: Vec<(Path,)> = Vec::with_capacity(2 * base.len());
+    let mut todo = Vec::new();
     for p in base {
+        let mut q = p;
+        while !with_value.contains_key(&q) {
+            todo.push(q);
+            q = q.tail();
+        }
+        while let Some(s) = todo.pop() {
+            let (head, tail) = s.uncons().expect("the empty path is in `with_value`");
+            let v = crate::facts::prepend_segment(head, with_value[&tail]);
+            with_value.insert(s, v);
+        }
         out.push((p,));
-        out.push((p.concat(&value),));
+        out.push((with_value[&p],));
     }
     // `p.[k]·#value` and `p·#value` are one path.
     out.sort_unstable();
