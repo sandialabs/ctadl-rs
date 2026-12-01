@@ -1268,8 +1268,7 @@ fn invoke_custom_in_a_merged_method_counts_once() {
     }
 }
 
-/// Each instruction's span covers the whole instruction: it runs from the instruction to the next
-/// decoded item, a payload included, or to the end of the code.
+/// Each instruction's span covers the whole instruction, the one before a payload too.
 #[test]
 fn an_instruction_span_is_as_long_as_the_instruction() {
     let parser = parser_with_method_handle_invoke();
