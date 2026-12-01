@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::cir::path::{self, PathClass};
 use crate::cir::{
     AccessPath, BasicBlockData, BasicBlockIdx, CallStyle, Exp, FunctionData, FunctionIdx,
-    GlobalIdx, LocalIdx, Location, ParameterIdx, PathSegment, Program, StatementKind,
+    GlobalIdx, LocalIdx, Location, ParameterIdx, PathSegment, Program, Statement, StatementKind,
     TerminatorKind, Variable, VariableRef, path_syntax, visit::Visitor,
 };
 use crate::index::idx::Idx;
@@ -296,18 +296,31 @@ impl CirVerify {
     /// In SSA form a store reads its base, so the base's version must be defined somewhere (or
     /// be version 0, the incoming value). See [`VerifyError::StoreDefinesBase`].
     fn check_store_bases(&mut self, idx: FunctionIdx, data: &FunctionData) {
-        let mut defined: HashSet<VariableRef> = HashSet::new();
-        for (_, block) in data.blocks.iter_enumerated() {
-            for s in block.statements.iter() {
-                defined.extend(s.iter_dst_var().cloned());
+        /// The base `s` reads that must be defined, if `s` is a store.
+        fn checked_base(s: &Statement) -> Option<&VariableRef> {
+            match &s.kind {
+                StatementKind::Assign { dest, .. }
+                    if !dest.is_pathless() && dest.base.version.is_some_and(|v| v != 0) =>
+                {
+                    Some(&dest.base)
+                }
+                _ => None,
             }
         }
+        // Of the definitions, only those of the checked bases are kept.
+        let statements = || data.blocks.iter().flat_map(|b| b.statements.iter());
+        let bases: HashSet<&VariableRef> = statements().filter_map(checked_base).collect();
+        if bases.is_empty() {
+            return;
+        }
+        let defined: HashSet<&VariableRef> = statements()
+            .flat_map(|s| s.iter_dst_var())
+            .filter(|v| bases.contains(v))
+            .collect();
         for (bb, block) in data.blocks.iter_enumerated() {
             for (i, s) in block.statements.iter().enumerate() {
-                if let StatementKind::Assign { dest, .. } = &s.kind
-                    && !dest.is_pathless()
-                    && dest.base.version.is_some_and(|v| v != 0)
-                    && !defined.contains(&dest.base)
+                if let Some(base) = checked_base(s)
+                    && !defined.contains(base)
                 {
                     self.add_error(VerifyError::StoreDefinesBase {
                         function: data.name.clone(),
@@ -316,7 +329,7 @@ impl CirVerify {
                             block: bb,
                             statement_index: i,
                         },
-                        base: dest.base.to_string(),
+                        base: base.to_string(),
                     });
                 }
             }
