@@ -1152,7 +1152,7 @@ impl Context {
         self.retag.clear();
         self.invoke_custom = 0;
         let info = self.lower_code(parser, &job.code, &mut template, &HashMap::new())?;
-        // The clones lower the body again; its call sites count once, as the template has them.
+        // A clone lowered in full below counts the sites again; keep the template's count.
         let invoke_custom = self.invoke_custom;
         let template_spans = out.spans.len();
         out.spans.push(std::mem::take(&mut self.spans));
@@ -1945,7 +1945,8 @@ struct Lowered {
     /// The globals the bodies use, numbered in the order they first used them.
     globals: ctadl_ir::cir::Globals,
     clone_statements: usize,
-    /// The method's signature and its `invoke-custom` call sites, if it has any.
+    /// The method's signature and its `invoke-custom` call sites, if it has any: each site once,
+    /// however many clones lower the body.
     invoke_custom: Option<(String, usize)>,
     /// Whether the method body is [`empty_body`]'s.
     empty_union: bool,

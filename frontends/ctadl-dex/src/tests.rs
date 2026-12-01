@@ -1137,9 +1137,9 @@ fn a_bad_method_in_one_dex_of_an_apk_keeps_the_others() {
     assert_eq!(dropped_names(&broken.notifications, "methods"), [victim]);
 }
 
-/// A body of `sites` `invoke-custom {}`s, then `return-void`.
-fn invoke_custom_code(sites: usize) -> CodeItem {
-    let mut insns = Vec::new();
+/// A body of the code units `prefix`, `sites` `invoke-custom {}`s, then `return-void`.
+fn invoke_custom_code(prefix: &[u16], sites: usize) -> CodeItem {
+    let mut insns = prefix.to_vec();
     for _ in 0..sites {
         insns.extend([0x00fc, 0, 0]);
     }
@@ -1150,11 +1150,13 @@ fn invoke_custom_code(sites: usize) -> CodeItem {
     }
 }
 
-/// Imports `files` -- dex file after dex file, each a list of methods of class `class` with the
-/// count of `invoke-custom`s in each -- through [`Importer::finish`], lowering each method on
-/// its own [`Context`] as [`Importer::process`] does.
+/// Imports `files` through [`Importer::finish`], dex file after dex file, lowering each method on
+/// its own [`Context`] as [`Importer::process`] does. Each file is a list of methods `()V`, as
+/// their class, name and count of `invoke-custom`s; each body begins with the code units
+/// `prefix`.
 fn import_invoke_custom(
     merged: merged::MergedClasses,
+    prefix: &[u16],
     files: &[Vec<(&str, &str, usize)>],
 ) -> Notifications {
     let mut importer = Importer::new(merged);
@@ -1180,7 +1182,7 @@ fn import_invoke_custom(
                     .is_some_and(|c| c.empties_union(&sig)),
                 sig,
                 class: class.to_string(),
-                code: invoke_custom_code(sites),
+                code: invoke_custom_code(prefix, sites),
                 params: Default::default(),
                 enclosing: Default::default(),
                 clones,
@@ -1211,7 +1213,7 @@ fn invoke_custom_notification(notes: &Notifications) -> (String, u64, u64) {
 
 /// The invoke-custom call sites of every dex file of an import make one warning, with their
 /// totals and the three smallest signatures among the methods that hold them, whatever the order
-/// the methods and the files are lowered in.
+/// the methods and the files are lowered in. Without any there is no notification.
 #[test]
 fn invoke_custom_sites_make_one_notification_per_import() {
     let files = vec![
@@ -1225,7 +1227,7 @@ fn invoke_custom_sites_make_one_notification_per_import() {
         7,
         4,
     );
-    let notes = import_invoke_custom(Default::default(), &files);
+    let notes = import_invoke_custom(Default::default(), &[], &files);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(invoke_custom_notification(&notes), expected);
 
@@ -1234,26 +1236,33 @@ fn invoke_custom_sites_make_one_notification_per_import() {
         .rev()
         .map(|f| f.iter().rev().copied().collect())
         .collect();
-    let notes = import_invoke_custom(Default::default(), &reversed);
+    let notes = import_invoke_custom(Default::default(), &[], &reversed);
     assert_eq!(invoke_custom_notification(&notes), expected);
-}
 
-#[test]
-fn no_invoke_custom_no_notification() {
-    let files = vec![vec![("La;", "a", 0)], vec![("Lb;", "b", 0)]];
-    let notes = import_invoke_custom(Default::default(), &files);
+    let none = vec![vec![("La;", "a", 0)], vec![("Lb;", "b", 0)]];
+    let notes = import_invoke_custom(Default::default(), &[], &none);
     assert!(notes.is_empty(), "{notes:?}");
 }
 
 /// A merged method's clones lower its body again, once per class id; its call sites still count
-/// once, whether or not the merged method itself is emptied.
+/// once, whether or not the merged method itself is emptied, and whether the clones are copied
+/// from one lowering of the body or each lowered in full.
 #[test]
 fn invoke_custom_in_a_merged_method_counts_once() {
+    // `new-instance v0, type@0`: the type cannot be read, so the clones are lowered in full.
+    let unreadable_new_instance: &[u16] = &[0x0022, 0x0000];
     for closed in [false, true] {
-        let merged = merged::MergedClasses::one_switching("Lm;", "Lm;->f()V", &[0, 1, 2], closed);
-        let notes = import_invoke_custom(merged, &[vec![("Lm;", "f", 2)]]);
-        let (text, calls, methods) = invoke_custom_notification(&notes);
-        assert_eq!((calls, methods), (2, 1), "closed: {closed}: {text}");
-        assert!(text.contains("such as Lm;->f()V,"), "{text}");
+        for prefix in [&[][..], unreadable_new_instance] {
+            let merged =
+                merged::MergedClasses::one_switching("Lm;", "Lm;->f()V", &[0, 1, 2], closed);
+            let notes = import_invoke_custom(merged, prefix, &[vec![("Lm;", "f", 2)]]);
+            let (text, calls, methods) = invoke_custom_notification(&notes);
+            assert_eq!(
+                (calls, methods),
+                (2, 1),
+                "closed: {closed}, prefix: {prefix:?}: {text}"
+            );
+            assert!(text.contains("such as Lm;->f()V,"), "{text}");
+        }
     }
 }
