@@ -408,7 +408,7 @@ macro_rules! dump_relations {
             summary, config, intent_frame, locals, assign_like, assign_sparse, prog_store, read_out_formal, alias_of_formal,
             resolvable_target, call_target_assign_like, call_target_vp, call_target_key, call_target_key_wild, call_target_edge, const_reaches, resolved_call, fnptr_call, intent_pair,
             critical_summary, critical_call, resolvent, establishes_direct, establishes_via,
-            call_site, reach_vp, reach_v, locals_key,
+            call_site, reach_vp, locals_key,
             locals_key_wild, locals_wild, assign_wild, edge_split, edge_split_wild, ext_dst,
             ext_fml, critical_arg, critical_reach, context_summary_set, set_member,
             context_summary_top, set_establishes_direct, set_establishes_via, context_summary_d,

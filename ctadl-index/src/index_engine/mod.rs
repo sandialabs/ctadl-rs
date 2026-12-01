@@ -1786,23 +1786,16 @@ ascent_source! {
         assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         if let Some((key, m)) = ps.split_trailing_offset(p2);
-    // The vertices `locals` reaches. The edge splits below are read only by a join with
-    // `locals` at the edge's source, so an edge whose source no `locals` row reaches (yet)
-    // is not split: on a typical program that is about half of all edges.
-    relation reach_v(FunctionId, FlowVariable);
-    reach_v(f, v) <-- reach_vp(f, v, _);
     // The proper exact keys and the wild keys of an edge's source path.
     // Held in the `locals` store's shape: `(f, v2, key)` probed exactly.
     #[ds($crate::index_engine::cond_trie::locals)]
     relation edge_split(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
     edge_split(f, v2, key, rest, (*v1, *p1), *c) <--
-        reach_v(f, v2),
         assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).proper();
     lattice edge_split_wild(FunctionId, FlowVariable, Path, Path, FlowVariable, Path, Cond);
     edge_split_wild(f, v2, key, rest, v1, p1, *c) <--
-        reach_v(f, v2),
         assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).wild;
