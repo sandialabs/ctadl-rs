@@ -2864,9 +2864,13 @@ macro_rules! run_engine {
             }
         );
 
-        let assign_like_out = prog.take_assign_like();
+        let mut assign_like_out = prog.take_assign_like();
         let summary_out = $crate::index_engine::always_rows(&prog.summary);
         let global_flow_out = $crate::index_engine::global_flow_rows(&assign_like_out);
+        // Saved grouped by function, so a reader can find one function's rows without the
+        // whole table. The order within a function stays the drain's; nothing relies on it.
+        // Sorted after `global_flow_rows` so that table keeps the drain's order.
+        assign_like_out.sort_unstable_by_key(|r| r.0);
 
         let stats = $crate::index_engine::IndexStats {
             profile,

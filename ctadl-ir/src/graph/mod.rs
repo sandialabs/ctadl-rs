@@ -12,6 +12,7 @@ pub mod reference;
 pub mod reversed;
 pub mod scc;
 pub mod sort;
+pub mod sweep;
 
 #[cfg(test)]
 mod tests;
@@ -267,8 +268,9 @@ pub struct SearchState<N, L, A> {
     pub edge: Option<L>,
 }
 
-/// The result of [`find_annotated_paths_from_set`]: every state the search
-/// reached, in discovery (breadth-first) order, plus which of them were targets.
+/// The result of [`find_annotated_paths_from_set`] or
+/// [`sweep_annotated_paths_from_set`](sweep::sweep_annotated_paths_from_set): every state the
+/// search reached, in discovery order, plus which of them were targets.
 pub struct AnnotatedSetSearch<N, L, A> {
     /// Reached states in discovery order. A state's parent always precedes it,
     /// so a single forward pass can propagate per-state data (e.g. which start
@@ -276,8 +278,8 @@ pub struct AnnotatedSetSearch<N, L, A> {
     pub states: Vec<SearchState<N, L, A>>,
     /// Indices into `states` of every state satisfying the target predicate, in
     /// discovery order. A node reached with several annotations can appear once
-    /// per annotation; because discovery is breadth-first, the first entry for a
-    /// node is on a shortest path to it.
+    /// per annotation; the first entry for a node is its first discovery, which
+    /// under [`find_annotated_paths_from_set`] lies on a shortest path to it.
     pub targets: Vec<u32>,
 }
 
@@ -296,7 +298,9 @@ impl<N, L, A> AnnotatedSetSearch<N, L, A> {
     }
 }
 
-/// What [`find_annotated_paths_from_set`] does with a state it has just reached.
+/// What [`find_annotated_paths_from_set`] or
+/// [`sweep_annotated_paths_from_set`](sweep::sweep_annotated_paths_from_set) does with a state
+/// it has just reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Visit {
     /// The state is a target: it is recorded in [`AnnotatedSetSearch::targets`].

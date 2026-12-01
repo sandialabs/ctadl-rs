@@ -684,9 +684,15 @@ impl Flowy {
 
     /// The `(source, sink)` of each path the engine answers `form` with.
     fn answer(&self, form: &Form) -> Vec<(String, String)> {
+        self.answer_on(&self.facts, form)
+    }
+
+    /// As [`Flowy::answer`], on `facts` in place of the fixture's own: a copy of them that
+    /// differs only in the order of a table's rows.
+    fn answer_on(&self, facts: &QueryFacts, form: &Form) -> Vec<(String, String)> {
         let text = format!("query({});", form.text());
         let program = parse_program(&text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-        let mut facts = self.facts.clone();
+        let mut facts = facts.clone();
         facts.query = QuerySpec::from_query(&program.queries[0]);
         let result = taint_analysis(facts, Some(&self.sites));
         result
@@ -857,10 +863,21 @@ fn every_form_follows_from_the_table() {
         "labels.c, with no query"
     );
 
+    // The index saves `assign` in function order, but no reader may rely on that: an index in
+    // any other row order gets the same answer. Reversed, the rows are in descending order.
     for (name, sources, sinks) in flowy_fixtures() {
         let flowy = flowy(name);
+        let mut reversed = flowy.facts.clone();
+        reversed.assign.reverse();
         check_forms(name, &flowy.table(), &forms(sources, sinks), |form| {
-            flowy.answer(form)
+            let pairs = flowy.answer(form);
+            assert_eq!(
+                flowy.answer_on(&reversed, form),
+                pairs,
+                "{name}: {} depends on the order of assign's rows",
+                form.text()
+            );
+            pairs
         });
     }
 }

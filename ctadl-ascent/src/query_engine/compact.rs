@@ -1,0 +1,1262 @@
+/*! The taint graph the query searches, with dense variable ids and array adjacency.
+
+[`CompactGraph`] is implicit: its edges are computed on demand from indexed program tables, never
+materialized. They cover direct assigns with path substitution, address computations off a
+tainted value, field-alias back-flow from loads, the backward copy hop that carries object
+identity (see [`ObjectScope`]), and formal/actual call-boundary steps. A node names its variable
+by a dense [`VarId`] instead of a `(FunctionId, FlowVariable)` key, and the successor function
+finds a variable's edges by indexing arrays with that id: no hash lookup keyed by function or
+variable.
+
+# Variable ids
+
+Every variable key a search can reach is numbered when the graph is built:
+
+- both ends of every `assign` row, each under [`home`]: a global is the global frame's;
+- every `formal_param` key;
+- for every call and every formal of its callee that can flow out, the caller's call-argument
+  variable the return step lands on;
+- every endpoint's own key, which is not homed, and its homed key, where the steps an endpoint
+  adds (a source's or sink's `#value`, a saturating sink's longer path) land.
+
+The ids of one function are contiguous, and functions are in ascending [`FunctionId`] order, so
+the global frame, whose id is the largest, comes last. A function with ids is a *block*, and
+blocks are numbered densely in that same order. Within a function, ids are in first-appearance
+order; nothing may depend on it.
+
+# Edges
+
+One array of edges per kind, and per kind one offset per variable: a variable's list ends where
+the next one's starts. Every list is in content order: the search tries successors in list
+order, so that order decides which path it finds, and the index's row order depends on handles.
+Whether an `Intra` step is a `Global` one is decided when the graph is built: it is when its two
+ends are in different blocks.
+*/
+
+use std::cmp::Ordering;
+use std::mem::size_of;
+
+use crate::facts::{
+    CallArgId, FlowEdge, FlowVariable, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME,
+    InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
+};
+
+use ctadl_ir::graph::sweep::{
+    BlockSuccessors, SweepScratch, SweepSearch, sweep_annotated_paths_from_set,
+};
+use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit};
+
+use super::QueryFacts;
+use super::search::{HashMap, HashSet, ObjectScope, TaintNode, TaintVertex, state_after};
+
+/// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
+/// every function shares.
+#[inline]
+fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
+    if v.is_global() { GLOBAL_FRAME } else { f }
+}
+
+/// `p·#value`, when it is a materialized path and `p` does not already end in `#value`.
+fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
+    if p.iter().last().is_some_and(|s| s.is_value()) {
+        return None;
+    }
+    let vp = p.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
+    paths.contains(&vp).then_some(vp)
+}
+
+/// Whether a load at `q` off a vertex saturating at `p` reads a saturated value. Offsets
+/// are ignored (`[3].deref` is below `.deref`). A read at or below `p` does; a sibling
+/// field does not; a read of a parent of `p` does only when what remains below it is
+/// exactly `.deref`, i.e. it yields a pointer whose whole pointee is saturated. Any other
+/// parent read (a struct with one saturated field) is left to the path-precise load rule.
+fn saturating_read(q: &Path, p: &Path) -> bool {
+    let mut p = p.iter().filter(|s| !s.is_offset());
+    let mut q = q.iter().filter(|s| !s.is_offset());
+    loop {
+        match (p.next(), q.next()) {
+            (None, _) => return true,
+            (Some(a), Some(b)) if a == b => continue,
+            (Some(a), None) => return a.is_deref() && p.next().is_none(),
+            _ => return false,
+        }
+    }
+}
+
+/// True for a call's return vertex.
+fn is_call_return(v: &FlowVariable) -> bool {
+    v.as_call_arg()
+        .and_then(|c| CallArgId::try_from(c).ok())
+        .is_some_and(|c| c.formal == crate::codegen::RETURN_INDEX)
+}
+
+/// The dense number of a variable key `(function, variable)`.
+pub(crate) type VarId = u32;
+
+type Key = (FunctionId, FlowVariable);
+
+const LEVEL_MASK: u8 = 0b11;
+const FIXED_BIT: u8 = 0b100;
+const RESTRICTED_BIT: u8 = 0b1000;
+
+fn level_bits(level: TaintLevel) -> u8 {
+    match level {
+        TaintLevel::Bottom => 0,
+        TaintLevel::Saturating => 1,
+        TaintLevel::Plain => 2,
+    }
+}
+
+/// A node of the compact graph: a variable, a path, a [`TaintLevel`] and an [`ObjectScope`],
+/// the last two in one byte. The level and scope live in the node, not the annotation, because
+/// successor generation sees only the node, and a saturating node generates extra edges a plain
+/// one does not, just as an `All`-scoped node generates the backward copy hop a `Fixed` one does
+/// not. The [`TaintState`] call/return discipline stays the annotation: the three are orthogonal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CompactNode {
+    var: VarId,
+    path: Path,
+    bits: u8,
+}
+
+/// A [`CompactNode`] with the [`TaintState`] it is reached in, in the node's byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CompactState {
+    var: VarId,
+    path: Path,
+    bits: u8,
+}
+
+const _: () = assert!(size_of::<CompactNode>() <= 12);
+const _: () = assert!(size_of::<CompactState>() <= 12);
+
+impl CompactNode {
+    pub(crate) fn new(var: VarId, path: Path, level: TaintLevel, scope: ObjectScope) -> Self {
+        let scope = match scope {
+            ObjectScope::All => 0,
+            ObjectScope::Fixed => FIXED_BIT,
+        };
+        CompactNode {
+            var,
+            path,
+            bits: level_bits(level) | scope,
+        }
+    }
+
+    pub(crate) fn var(&self) -> VarId {
+        self.var
+    }
+
+    pub(crate) fn path(&self) -> Path {
+        self.path
+    }
+
+    pub(crate) fn level(&self) -> TaintLevel {
+        match self.bits & LEVEL_MASK {
+            0 => TaintLevel::Bottom,
+            1 => TaintLevel::Saturating,
+            _ => TaintLevel::Plain,
+        }
+    }
+
+    pub(crate) fn scope(&self) -> ObjectScope {
+        if self.bits & FIXED_BIT == 0 {
+            ObjectScope::All
+        } else {
+            ObjectScope::Fixed
+        }
+    }
+
+    pub(crate) fn with_state(&self, state: TaintState) -> CompactState {
+        let state = match state {
+            TaintState::Free => 0,
+            TaintState::Restricted => RESTRICTED_BIT,
+        };
+        CompactState {
+            var: self.var,
+            path: self.path,
+            bits: self.bits | state,
+        }
+    }
+}
+
+#[cfg(test)]
+impl CompactState {
+    pub(crate) fn node(&self) -> CompactNode {
+        CompactNode {
+            var: self.var,
+            path: self.path,
+            bits: self.bits & !RESTRICTED_BIT,
+        }
+    }
+
+    pub(crate) fn state(&self) -> TaintState {
+        if self.bits & RESTRICTED_BIT == 0 {
+            TaintState::Free
+        } else {
+            TaintState::Restricted
+        }
+    }
+}
+
+/// The destination of an `Intra` step, and whether the step is a `Global` one.
+#[derive(Clone, Copy, Debug)]
+struct Target(u32);
+
+const GLOBAL_BIT: u32 = 1 << 31;
+
+impl Target {
+    fn new(var: VarId, global: bool) -> Self {
+        Target(var | if global { GLOBAL_BIT } else { 0 })
+    }
+
+    fn var(self) -> VarId {
+        self.0 & !GLOBAL_BIT
+    }
+
+    fn edge(self) -> FlowEdge {
+        if self.0 & GLOBAL_BIT == 0 {
+            FlowEdge::Intra
+        } else {
+            FlowEdge::Global
+        }
+    }
+}
+
+/// An `assign` row from its source: the destination and the paths `dst.dp = src.sp`.
+#[derive(Clone, Copy, Debug)]
+struct AssignEdge {
+    dst: Target,
+    dp: Path,
+    sp: Path,
+}
+
+/// An address computation `dst.dp = src.(key·[n])` from its source.
+#[derive(Clone, Copy, Debug)]
+struct AddrEdge {
+    key: Path,
+    dst: Target,
+    dp: Path,
+}
+
+/// A load `x = a.q`, from either end: `other` is the end it is not listed under.
+#[derive(Clone, Copy, Debug)]
+struct LoadEdge {
+    other: Target,
+    q: Path,
+}
+
+/// A call or return step: the call site and the variable it lands on.
+type CallEdge = (PackedInsnSiteId, VarId);
+
+/// A call and a formal of its callee, as ids: `actual` is the caller's call-argument variable
+/// for the formal, or [`NO_VAR`] when it has no id, and `out` is whether the formal can flow out.
+struct Pair {
+    site: PackedInsnSiteId,
+    callee: FunctionId,
+    formal: VarId,
+    actual: VarId,
+    out: bool,
+}
+
+const NO_VAR: VarId = VarId::MAX;
+
+/// Lists of edges per variable: `edges[offsets[v]..offsets[v + 1]]` is `v`'s.
+struct Adjacency<E> {
+    offsets: Vec<u32>,
+    edges: Vec<E>,
+}
+
+impl<E> Adjacency<E> {
+    #[inline]
+    fn of(&self, v: VarId) -> &[E] {
+        let v = v as usize;
+        &self.edges[self.offsets[v] as usize..self.offsets[v + 1] as usize]
+    }
+
+    fn bytes(&self) -> usize {
+        self.offsets.len() * size_of::<u32>() + self.edges.len() * size_of::<E>()
+    }
+}
+
+/// Builds an [`Adjacency`] over `n` variables from the items `each` yields, each with the
+/// variable it is listed under: a count per variable, then a fill. Each list is sorted by `cmp`,
+/// runs of items `same` calls equal keep their first, and `emit` turns an item into an edge.
+/// `each` is called twice and must yield the same items both times.
+fn bucketed<T: Copy, E>(
+    n: usize,
+    each: impl Fn(&mut dyn FnMut(VarId, T)),
+    cmp: impl Fn(&T, &T) -> Ordering,
+    same: impl Fn(&T, &T) -> bool,
+    mut emit: impl FnMut(VarId, T) -> E,
+) -> Adjacency<E> {
+    // `ends[v]` is where `v`'s list ends, then, after the fill, where it starts.
+    let mut ends = vec![0u32; n + 1];
+    let mut first: Option<T> = None;
+    each(&mut |v, t| {
+        ends[v as usize] += 1;
+        first.get_or_insert(t);
+    });
+    let mut total: u32 = 0;
+    for e in &mut ends[..n] {
+        total = total
+            .checked_add(*e)
+            .expect("fewer than 2^32 edges of a kind");
+        *e = total;
+    }
+    ends[n] = total;
+    let mut items = first.map_or_else(Vec::new, |t| vec![t; total as usize]);
+    each(&mut |v, t| {
+        let end = &mut ends[v as usize];
+        *end -= 1;
+        items[*end as usize] = t;
+    });
+
+    let mut offsets = ends;
+    let mut edges = Vec::with_capacity(items.len());
+    let mut start = 0usize;
+    for v in 0..n {
+        let end = offsets[v + 1] as usize;
+        offsets[v] = edges.len() as u32;
+        let list = &mut items[start..end];
+        list.sort_unstable_by(&cmp);
+        for (i, t) in list.iter().enumerate() {
+            if i == 0 || !same(&list[i - 1], t) {
+                edges.push(emit(v as VarId, *t));
+            }
+        }
+        start = end;
+    }
+    offsets[n] = edges.len() as u32;
+    edges.shrink_to_fit();
+    Adjacency { offsets, edges }
+}
+
+/// Whether a formal of type `ty` can flow out of its function at some path.
+fn may_flow_out(formal: FormalIndex, ty: FormalType) -> bool {
+    *formal < 0 || ty != FormalType::Copied
+}
+
+/// The ids given so far, in first-appearance order.
+#[derive(Default)]
+struct Numbering {
+    ids: HashMap<Key, u32>,
+    keys: Vec<Key>,
+}
+
+impl Numbering {
+    fn number(&mut self, key: Key) -> u32 {
+        let next = self.keys.len() as u32;
+        let keys = &mut self.keys;
+        *self.ids.entry(key).or_insert_with(|| {
+            keys.push(key);
+            next
+        })
+    }
+}
+
+/// The taint graph over dense variable ids (see the module docs).
+pub(crate) struct CompactGraph {
+    /// The key of each id.
+    keys: Vec<Key>,
+    /// The block of each id.
+    block_of: Vec<u32>,
+    /// The first id of each block, and one past the last id at the end.
+    block_start: Vec<VarId>,
+    /// The function of each block.
+    block_function: Vec<FunctionId>,
+    /// The ids of the endpoints' own keys, for translating start nodes and targets.
+    endpoint_ids: HashMap<Key, VarId>,
+
+    /// `assign` rows `dst.dp = src.sp` by the id of `home(f, src)`. A global's are its loads in
+    /// every function.
+    assign_by_src: Adjacency<AssignEdge>,
+    /// Address computations `dst.dp = src.(k·[n])`, rows whose source path ends in an offset
+    /// (C's `&a[2]`, pcode's `PTRADD`), by source id and keyed by the path `k` before the
+    /// offset.
+    addrs_by_src: Adjacency<AddrEdge>,
+    /// Field/offset loads `x = a.q` (destination path empty, `q` non-empty) by the id of `x`'s
+    /// own key.
+    loads_by_dst: Adjacency<LoadEdge>,
+    /// The same loads by the id of `home(f, a)`.
+    loads_by_src: Adjacency<LoadEdge>,
+    /// Whole-variable copies `dst = src` (both paths empty) by the id of `dst`'s own key,
+    /// deduplicated: the backward direction of the copy graph (the forward direction is in
+    /// `assign_by_src`). Two kinds of copy are left out. A copy that writes a formal: codegen emits `formal_i = v_k` at the return to
+    /// hand the parameter's final version back to the caller, and since a formal is one node
+    /// rather than an SSA chain, hopping back across it would fuse the values entering and
+    /// leaving the function, the same cycle the index's `alias_of_formal` refuses to close. And
+    /// a copy into a call's return: the return is derived from the arguments by summary edges,
+    /// not a copied reference.
+    copies_by_dst: Adjacency<Target>,
+    /// The `formal_param` type of each id; the last row of a key wins.
+    formal_ty: Vec<Option<FormalType>>,
+    /// Per formal that can flow out, a return step to each caller's call-argument variable, in
+    /// call-site order.
+    returns: Adjacency<CallEdge>,
+    /// Per call-argument variable, a call step to the formal of each callee that has one, in
+    /// callee order.
+    calls: Adjacency<CallEdge>,
+
+    /// The materialized paths.
+    paths: HashSet<Path>,
+    /// The sink paths on each variable, from the backward endpoints, with the step to the
+    /// sink's homed key. Bounded by the number of sinks.
+    sink_ext_by_var: HashMap<VarId, (Target, Vec<Path>)>,
+    /// Each source vertex `v.p`, keyed to the step to its `#value` vertex `v.p.#value`. Empty
+    /// when the program has no `#value` paths (see [`ctadl_ir::cir::PathSegment::Value`]).
+    value_of_source: HashMap<(VarId, Path), (Target, Path)>,
+    /// Each `#value` vertex `v.p.#value` of a sink vertex `v.p`, keyed to the step to `v.p`.
+    sink_of_value: HashMap<(VarId, Path), (Target, Path)>,
+}
+
+/// The sorted `(key, value)` rows whose key is `k`.
+fn rows_of<K: Ord + Copy, V>(rows: &[(K, V)], k: K) -> &[(K, V)] {
+    let lo = rows.partition_point(|(r, _)| *r < k);
+    let hi = lo + rows[lo..].partition_point(|(r, _)| *r <= k);
+    &rows[lo..hi]
+}
+
+impl CompactGraph {
+    pub(crate) fn new(facts: &QueryFacts) -> Self {
+        // Number the keys, recording each `assign` row's two ends.
+        // Half the `assign` rows: below the number of keys on large programs, so the table
+        // skips its early rehashes, and not so far above it on small ones that it wastes memory.
+        let mut num = Numbering {
+            ids: HashMap::with_capacity_and_hasher(facts.assign.len() / 2, Default::default()),
+            keys: Vec::with_capacity(facts.assign.len() / 2),
+        };
+        let mut src_id: Vec<u32> = Vec::with_capacity(facts.assign.len());
+        let mut dst_id: Vec<u32> = Vec::with_capacity(facts.assign.len());
+        // The index saves rows grouped by function, so a row's source is most often the previous
+        // row's.
+        let mut last_src: Option<(Key, u32)> = None;
+        for (f, dst, _, src, _) in &facts.assign {
+            dst_id.push(num.number((home(*f, dst), *dst)));
+            let key = (home(*f, src), *src);
+            let id = match last_src {
+                Some((k, id)) if k == key => id,
+                _ => num.number(key),
+            };
+            last_src = Some((key, id));
+            src_id.push(id);
+        }
+        let mut formal_ty_given: Vec<Option<FormalType>> = Vec::new();
+        let mut formals: Vec<(FunctionId, i16, u32)> = Vec::new();
+        for (f, v, ty) in &facts.formal_param {
+            let i = num.number((*f, *v));
+            if formal_ty_given.len() <= i as usize {
+                formal_ty_given.resize(i as usize + 1, None);
+            }
+            formal_ty_given[i as usize] = Some(*ty);
+            if let Some(formal) = v.as_formal() {
+                formals.push((*f, *formal, i));
+            }
+        }
+        formals.sort_unstable();
+        formals.dedup();
+        for (ep,) in &facts.endpoints {
+            let (f, v) = (ep.infunc, ep.vertex.0);
+            num.number((f, v));
+            num.number((home(f, &v), v));
+        }
+        // Every (call, callee formal) pair with its caller's call-argument variable: numbered
+        // when the formal can flow out, since the return step lands on it, and otherwise looked
+        // up once every other key has its number.
+        let mut callers: Vec<(FunctionId, PackedInsnSiteId)> =
+            facts.call.iter().map(|(site, f)| (*f, *site)).collect();
+        callers.sort_unstable();
+        let mut pairs: Vec<Pair> = Vec::new();
+        let mut unnumbered: Vec<(usize, Key)> = Vec::new();
+        for &(callee, i, formal) in &formals {
+            let index = FormalIndex::new(i);
+            let out = formal_ty_given[formal as usize].is_some_and(|ty| may_flow_out(index, ty));
+            for (_, site) in rows_of(&callers, callee) {
+                let InsnSiteId { func_id, insn_id } = InsnSiteId::try_from(site).unwrap();
+                let key = (func_id, FlowVariable::call_actual(insn_id, index));
+                let actual = if out {
+                    num.number(key)
+                } else {
+                    unnumbered.push((pairs.len(), key));
+                    NO_VAR
+                };
+                pairs.push(Pair {
+                    site: *site,
+                    callee,
+                    formal,
+                    actual,
+                    out,
+                });
+            }
+        }
+        drop((callers, formals));
+        for (i, key) in unnumbered {
+            if let Some(actual) = num.ids.get(&key) {
+                pairs[i].actual = *actual;
+            }
+        }
+
+        // Give the final ids, function by function.
+        let n = num.keys.len();
+        assert!(n < GLOBAL_BIT as usize, "fewer than 2^31 variables");
+        let n_functions = num
+            .keys
+            .iter()
+            .filter(|(f, _)| *f != GLOBAL_FRAME)
+            .map(|(f, _)| f.id as usize + 1)
+            .max()
+            .unwrap_or(0);
+        // A slot per function id, and the last for the global frame.
+        let slot = |f: FunctionId| {
+            if f == GLOBAL_FRAME {
+                n_functions
+            } else {
+                f.id as usize
+            }
+        };
+        let mut next_of_slot = vec![0u32; n_functions + 1];
+        for (f, _) in &num.keys {
+            next_of_slot[slot(*f)] += 1;
+        }
+        let mut block_start: Vec<VarId> = Vec::new();
+        let mut block_function: Vec<FunctionId> = Vec::new();
+        let mut start = 0u32;
+        for (s, count) in next_of_slot.iter_mut().enumerate() {
+            if *count > 0 {
+                block_start.push(start);
+                block_function.push(if s == n_functions {
+                    GLOBAL_FRAME
+                } else {
+                    FunctionId::new(s as u32)
+                });
+                let c = *count;
+                *count = start;
+                start += c;
+            }
+        }
+        block_start.push(start);
+        let mut perm: Vec<VarId> = Vec::with_capacity(n);
+        let mut keys: Vec<Key> = num.keys.clone();
+        for key in &num.keys {
+            let next = &mut next_of_slot[slot(key.0)];
+            perm.push(*next);
+            keys[*next as usize] = *key;
+            *next += 1;
+        }
+        drop(next_of_slot);
+        num.keys = Vec::new();
+        let mut block_of = vec![0u32; n];
+        for b in 0..block_function.len() {
+            block_of[block_start[b] as usize..block_start[b + 1] as usize].fill(b as u32);
+        }
+        for i in src_id.iter_mut().chain(dst_id.iter_mut()) {
+            *i = perm[*i as usize];
+        }
+        for pair in &mut pairs {
+            pair.formal = perm[pair.formal as usize];
+            if pair.actual != NO_VAR {
+                pair.actual = perm[pair.actual as usize];
+            }
+        }
+        let mut formal_ty = vec![None; n];
+        for (i, ty) in formal_ty_given.into_iter().enumerate() {
+            formal_ty[perm[i] as usize] = ty;
+        }
+        let id = |k: &Key| num.ids.get(k).map(|i| perm[*i as usize]);
+        let target = |from: VarId, to: VarId| {
+            Target::new(to, block_of[from as usize] != block_of[to as usize])
+        };
+        // The id of a row's own `(function, destination)` key, when it has one: a global's
+        // is an endpoint's or none.
+        let own_dst = |row: usize| {
+            let (f, dst, ..) = &facts.assign[row];
+            if home(*f, dst) == *f {
+                Some(dst_id[row])
+            } else {
+                id(&(*f, *dst))
+            }
+        };
+
+        // The edge kinds, one at a time.
+        let assign = &facts.assign;
+        let assign_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, dst, dp, _, sp)) in assign.iter().enumerate() {
+                    push(src_id[row], (*dst, *f, *dp, *sp, row as u32));
+                }
+            },
+            |a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| a.0.content_cmp(&b.0))
+                    .then_with(|| a.2.content_cmp(&b.2))
+                    .then_with(|| a.3.content_cmp(&b.3))
+            },
+            |_, _| false,
+            |v, (_, _, dp, sp, row)| AssignEdge {
+                dst: target(v, dst_id[row as usize]),
+                dp,
+                sp,
+            },
+        );
+        let addr_keys: Vec<Option<Path>> = assign
+            .iter()
+            .map(|(.., sp)| sp.split_trailing_offset().map(|(k, _)| k))
+            .collect();
+        let addrs_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, dst, dp, ..)) in assign.iter().enumerate() {
+                    if let Some(k) = addr_keys[row] {
+                        push(src_id[row], (*dst, k, *f, *dp, row as u32));
+                    }
+                }
+            },
+            |a, b| {
+                a.1.content_cmp(&b.1)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.0.content_cmp(&b.0))
+                    .then_with(|| a.3.content_cmp(&b.3))
+            },
+            |_, _| false,
+            |v, (_, key, _, dp, row)| AddrEdge {
+                key,
+                dst: target(v, dst_id[row as usize]),
+                dp,
+            },
+        );
+        drop(addr_keys);
+        let is_load = |dp: &Path, sp: &Path| dp.is_empty() && !sp.is_empty();
+        let loads_by_dst = bucketed(
+            n,
+            |push| {
+                for (row, (_, _, dp, src, sp)) in assign.iter().enumerate() {
+                    if is_load(dp, sp)
+                        && let Some(v) = own_dst(row)
+                    {
+                        push(v, (*src, *sp, row as u32));
+                    }
+                }
+            },
+            |a, b| a.0.content_cmp(&b.0).then_with(|| a.1.content_cmp(&b.1)),
+            |_, _| false,
+            |v, (_, q, row)| LoadEdge {
+                other: target(v, src_id[row as usize]),
+                q,
+            },
+        );
+        let loads_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, dst, dp, _, sp)) in assign.iter().enumerate() {
+                    if is_load(dp, sp) {
+                        push(src_id[row], (*dst, *f, *sp, row as u32));
+                    }
+                }
+            },
+            |a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| a.0.content_cmp(&b.0))
+                    .then_with(|| a.2.content_cmp(&b.2))
+            },
+            |_, _| false,
+            |v, (_, _, q, row)| LoadEdge {
+                other: target(v, dst_id[row as usize]),
+                q,
+            },
+        );
+        let copies_by_dst = bucketed(
+            n,
+            |push| {
+                for (row, (_, dst, dp, src, sp)) in assign.iter().enumerate() {
+                    if dp.is_empty()
+                        && sp.is_empty()
+                        && dst.as_formal().is_none()
+                        && dst != src
+                        && !is_call_return(dst)
+                        && let Some(v) = own_dst(row)
+                    {
+                        push(v, (*src, row as u32));
+                    }
+                }
+            },
+            |a, b| a.0.content_cmp(&b.0),
+            |a, b| a.0 == b.0,
+            |v, (_, row)| target(v, src_id[row as usize]),
+        );
+        drop((src_id, dst_id));
+
+        let returns = bucketed(
+            n,
+            |push| {
+                for p in pairs.iter().filter(|p| p.out) {
+                    push(p.formal, (p.site, p.actual));
+                }
+            },
+            |a, b| a.0.cmp(&b.0),
+            |_, _| false,
+            |_, step| step,
+        );
+        let calls = bucketed(
+            n,
+            |push| {
+                for p in pairs.iter().filter(|p| p.actual != NO_VAR) {
+                    push(p.actual, (p.callee, p.site, p.formal));
+                }
+            },
+            |a, b| a.0.cmp(&b.0),
+            |_, _| false,
+            |_, (_, site, formal)| (site, formal),
+        );
+        drop(pairs);
+
+        let paths: HashSet<Path> = facts.paths.iter().map(|(p,)| *p).collect();
+
+        // The endpoints' own keys, and the steps an endpoint adds.
+        let mut endpoint_ids: HashMap<Key, VarId> =
+            HashMap::with_capacity_and_hasher(facts.endpoints.len(), Default::default());
+        let mut sink_ext_by_var: HashMap<VarId, (Target, Vec<Path>)> = HashMap::default();
+        let mut value_of_source: HashMap<(VarId, Path), (Target, Path)> = HashMap::default();
+        let mut sink_of_value: HashMap<(VarId, Path), (Target, Path)> = HashMap::default();
+        for (ep,) in &facts.endpoints {
+            let (f, v, p) = (ep.infunc, ep.vertex.0, ep.vertex.1);
+            let own = id(&(f, v)).expect("an endpoint's key is numbered");
+            let to = target(
+                own,
+                id(&(home(f, &v), v)).expect("an endpoint's homed key is numbered"),
+            );
+            endpoint_ids.insert((f, v), own);
+            if ep.direction == TaintDirection::Backward {
+                sink_ext_by_var
+                    .entry(own)
+                    .or_insert_with(|| (to, Vec::new()))
+                    .1
+                    .push(p);
+            }
+            let Some(vp) = value_path(&p, &paths) else {
+                continue;
+            };
+            match ep.direction {
+                TaintDirection::Forward => {
+                    value_of_source.insert((own, p), (to, vp));
+                }
+                TaintDirection::Backward => {
+                    sink_of_value.insert((own, vp), (to, p));
+                }
+            }
+        }
+        for (_, sinks) in sink_ext_by_var.values_mut() {
+            sinks.sort_unstable_by(|a, b| a.content_cmp(b));
+        }
+        drop(num);
+
+        let graph = CompactGraph {
+            keys,
+            block_of,
+            block_start,
+            block_function,
+            endpoint_ids,
+            assign_by_src,
+            addrs_by_src,
+            loads_by_dst,
+            loads_by_src,
+            copies_by_dst,
+            formal_ty,
+            returns,
+            calls,
+            paths,
+            sink_ext_by_var,
+            value_of_source,
+            sink_of_value,
+        };
+        graph.log_sizes(facts.call.len());
+        graph
+    }
+
+    fn log_sizes(&self, call_edges: usize) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let bytes: Vec<String> = self
+            .sizes()
+            .iter()
+            .map(|(name, b)| format!("{name}={b}"))
+            .collect();
+        log::debug!(
+            "COMPACT_GRAPH vars={} blocks={} return_steps={} call_steps={} call_edges={} bytes: {}",
+            self.keys.len(),
+            self.num_blocks(),
+            self.returns.edges.len(),
+            self.calls.edges.len(),
+            call_edges,
+            bytes.join(" "),
+        );
+    }
+
+    /// The bytes each part of the graph holds, by name.
+    fn sizes(&self) -> [(&'static str, usize); 16] {
+        fn table<K, V>(m: &HashMap<K, V>) -> usize {
+            m.capacity() * (size_of::<(K, V)>() + 1)
+        }
+        let sink_ext_paths: usize = self
+            .sink_ext_by_var
+            .values()
+            .map(|(_, ps)| ps.capacity() * size_of::<Path>())
+            .sum();
+        [
+            ("keys", self.keys.capacity() * size_of::<Key>()),
+            ("block_of", self.block_of.capacity() * size_of::<u32>()),
+            (
+                "blocks",
+                self.block_start.capacity() * size_of::<VarId>()
+                    + self.block_function.capacity() * size_of::<FunctionId>(),
+            ),
+            ("endpoint_ids", table(&self.endpoint_ids)),
+            ("assign_by_src", self.assign_by_src.bytes()),
+            ("addrs_by_src", self.addrs_by_src.bytes()),
+            ("loads_by_dst", self.loads_by_dst.bytes()),
+            ("loads_by_src", self.loads_by_src.bytes()),
+            ("copies_by_dst", self.copies_by_dst.bytes()),
+            (
+                "formal_ty",
+                self.formal_ty.capacity() * size_of::<Option<FormalType>>(),
+            ),
+            ("returns", self.returns.bytes()),
+            ("calls", self.calls.bytes()),
+            ("paths", self.paths.capacity() * (size_of::<Path>() + 1)),
+            (
+                "sink_ext_by_var",
+                table(&self.sink_ext_by_var) + sink_ext_paths,
+            ),
+            ("value_of_source", table(&self.value_of_source)),
+            ("sink_of_value", table(&self.sink_of_value)),
+        ]
+    }
+
+    /// The number of variable ids.
+    #[cfg(test)]
+    pub(crate) fn num_vars(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// The number of blocks: the functions with at least one variable id, the global frame
+    /// last.
+    pub(crate) fn num_blocks(&self) -> usize {
+        self.block_function.len()
+    }
+
+    /// The block of `var`.
+    #[inline]
+    pub(crate) fn block_of_var(&self, var: VarId) -> u32 {
+        self.block_of[var as usize]
+    }
+
+    /// The block of `node`.
+    #[inline]
+    pub(crate) fn block_of(&self, node: &CompactNode) -> u32 {
+        self.block_of_var(node.var)
+    }
+
+    /// The function of block `block`.
+    #[cfg(test)]
+    pub(crate) fn block_function(&self, block: u32) -> FunctionId {
+        self.block_function[block as usize]
+    }
+
+    /// The ids of block `block`.
+    #[cfg(test)]
+    pub(crate) fn block_vars(&self, block: u32) -> std::ops::Range<VarId> {
+        self.block_start[block as usize]..self.block_start[block as usize + 1]
+    }
+
+    /// The `(function, variable)` key of `var`.
+    pub(crate) fn key_of(&self, var: VarId) -> (FunctionId, FlowVariable) {
+        self.keys[var as usize]
+    }
+
+    /// The id of an endpoint's own key `(function, variable)`, the key its start node or sink
+    /// vertex is on; `None` for a key no endpoint names.
+    pub(crate) fn endpoint_var(&self, f: FunctionId, v: FlowVariable) -> Option<VarId> {
+        self.endpoint_ids.get(&(f, v)).copied()
+    }
+
+    /// The compact node of `node`, whose key is an endpoint's.
+    pub(crate) fn endpoint_node(&self, node: &TaintNode) -> Option<CompactNode> {
+        let (f, v, p, level, scope) = *node;
+        self.endpoint_var(f, v)
+            .map(|var| CompactNode::new(var, p, level, scope))
+    }
+
+    /// The compact node of a start node, whose key is a source endpoint's.
+    ///
+    /// # Panics
+    ///
+    /// If no endpoint names its key: every start node is an endpoint's, so that is a bug.
+    pub(crate) fn endpoint_start(&self, node: &TaintNode) -> CompactNode {
+        self.endpoint_node(node)
+            .unwrap_or_else(|| panic!("start node {node:?} is no endpoint's"))
+    }
+
+    /// The `(variable id, path)` of a sink vertex, whose key is a sink endpoint's.
+    ///
+    /// # Panics
+    ///
+    /// If no endpoint names its key: every target vertex is an endpoint's, so that is a bug.
+    pub(crate) fn endpoint_vertex(&self, vertex: &TaintVertex) -> (VarId, Path) {
+        let (f, v, p) = *vertex;
+        let var = self
+            .endpoint_var(f, v)
+            .unwrap_or_else(|| panic!("target vertex {vertex:?} is no endpoint's"));
+        (var, p)
+    }
+
+    /// A scratch for [`sweep`](Self::sweep), to reuse across the searches of one answer.
+    pub(crate) fn scratch(&self) -> SweepScratch {
+        SweepScratch::new(BlockSuccessors::num_blocks(self))
+    }
+
+    /// One search from `starts`, in sweep order, the blocks being functions (see
+    /// [`sweep_annotated_paths_from_set`]). A state's visited key is its [`CompactState`].
+    pub(crate) fn sweep(
+        &self,
+        scratch: &mut SweepScratch,
+        starts: impl IntoIterator<Item = CompactNode>,
+        visit: impl FnMut(&CompactNode, &TaintState) -> Visit,
+    ) -> SweepSearch<CompactNode, FlowEdge, TaintState> {
+        sweep_annotated_paths_from_set(
+            self,
+            scratch,
+            starts,
+            |n: &CompactNode, s: &TaintState| n.with_state(*s),
+            visit,
+        )
+    }
+
+    /// The [`TaintNode`] of `node`.
+    pub(crate) fn taint_node(&self, node: &CompactNode) -> TaintNode {
+        let (f, v) = self.key_of(node.var);
+        (f, v, node.path, node.level(), node.scope())
+    }
+
+    /// Appends the successors of `node` to `out`, with their edge labels. The taint level rides
+    /// along every edge unchanged unless a rule says otherwise, so saturating-ness is preserved
+    /// through precise propagation (e.g. across the bare-base copy `formal(1) -> @p1_0`, making
+    /// `@p1_0` saturating).
+    pub(crate) fn successors_into(
+        &self,
+        node: &CompactNode,
+        out: &mut Vec<(CompactNode, FlowEdge)>,
+    ) {
+        let (v, p, level, scope) = (node.var, node.path, node.level(), node.scope());
+        let mut push = |to: VarId, path: Path, level, scope, edge| {
+            out.push((CompactNode::new(to, path, level, scope), edge));
+        };
+
+        // A value-derived fact at an endpoint: a source on `v.p` also taints `v.p.#value`, what
+        // its value is computed into, and a sink on `v.p` also matches `v.p.#value`. The step
+        // reaches the sink at the vertex its endpoint names, so a sink matched both ways is
+        // still one finding. Same variable, same object: keep the scope.
+        if let Some((t, vp)) = self.value_of_source.get(&(v, p)) {
+            push(t.var(), *vp, level, scope, t.edge());
+        }
+        if let Some((t, sp)) = self.sink_of_value.get(&(v, p)) {
+            push(t.var(), *sp, level, scope, t.edge());
+        }
+
+        // Direct assign flow with path substitution: taint on `src.p` with `p = sp·rest` flows to
+        // `dst.(dp·rest)`, for materialized paths only. A whole-variable copy carries the taint
+        // to the same object, so the destination's scope is `Fixed`; any other step is a fresh
+        // derivation about whatever the destination holds, so it starts `All`.
+        for e in self.assign_by_src.of(v) {
+            if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
+                && self.paths.contains(&p2)
+            {
+                let scope2 = if e.dp.is_empty() && e.sp.is_empty() {
+                    ObjectScope::Fixed
+                } else {
+                    ObjectScope::All
+                };
+                push(e.dst.var(), p2, level, scope2, e.dst.edge());
+            }
+        }
+
+        // Address computation off the tainted value: the address `dst.dp` depends on the value
+        // at `src.k`, so a taint on that value reaches it, where the direct assign step above
+        // only carries taint that lies under the offset. A fresh derivation, so `All`.
+        for e in self.addrs_by_src.of(v) {
+            if e.key == p && self.paths.contains(&e.dp) {
+                push(e.dst.var(), e.dp, level, ObjectScope::All, e.dst.edge());
+            }
+        }
+
+        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so taint on `x.p`
+        // also lives at `a.(q·p)`, subject to the materialized-paths gate: the back-flow
+        // direction the assign steps don't cover. There is no empty-`p` step: taint on `x`
+        // itself is about the value `x` holds, not the field it was read from, and following it
+        // back would put a tainted call return onto the fields its summary read
+        // (tests/tnt/callsite_smear_field.tnt). The base `a` is read off whichever object it
+        // holds, so the taint on `a.(q·p)` is about all of them: `All`.
+        if !p.is_empty() {
+            for e in self.loads_by_dst.of(v) {
+                let qp = e.q.concat(&p);
+                if self.paths.contains(&qp) {
+                    push(e.other.var(), qp, level, ObjectScope::All, e.other.edge());
+                }
+            }
+        }
+
+        // Object hop: a taint on `v` that arrived by a fresh derivation (`All`) is about whatever
+        // object `v` holds, so it also holds at each copy source of `v`: `v = src` means `src`
+        // references that same object. Each alias is `All` too, so the hop chains up the copy
+        // graph and the forward copy steps above fan it back out to every sibling copy. A
+        // `Fixed` node, one that arrived by a copy, does not hop, which is what stops the chain
+        // from crossing into unrelated objects (see [`ObjectScope`]). This is object identity,
+        // so it applies at the empty path (a copied reference) exactly as at a field path.
+        if scope == ObjectScope::All && (p.is_empty() || self.paths.contains(&p)) {
+            for t in self.copies_by_dst.of(v) {
+                push(t.var(), p, level, ObjectScope::All, t.edge());
+            }
+        }
+
+        // Saturating vertex-level read: a subfield/offset read off a saturating vertex within
+        // `p`'s subtree (or of a pointer to it; see `saturating_read`) is tainted, whether or not
+        // its path matches the tainted one, and without the materialized-paths gate. For every
+        // load `x = v.q` off this vertex, taint `x` at the empty path and keep it `Saturating`, so saturation fills the whole path subtree. This
+        // is what reconnects `@p1_0.[8].deref` to the saturating `@p1_0`. Plain nodes get no
+        // such edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior.
+        if level == TaintLevel::Saturating {
+            for e in self.loads_by_src.of(v) {
+                if saturating_read(&e.q, &p) {
+                    push(
+                        e.other.var(),
+                        Path::empty(),
+                        TaintLevel::Saturating,
+                        ObjectScope::All,
+                        e.other.edge(),
+                    );
+                }
+            }
+            // Saturating sink-side read: the sink reads a longer path `q` off this saturating
+            // value (`system`'s `Argument(0).deref` reads `.deref` off the tainted pointer). That
+            // read is external code, not a load edge, so step the same variable from `p` to `q`,
+            // which matches the sink exactly. Same variable, same object: keep the scope.
+            if let Some((t, qs)) = self.sink_ext_by_var.get(&v) {
+                for q in qs {
+                    if q.len() > p.len() && q.is_extension_of(&p) {
+                        push(t.var(), *q, TaintLevel::Saturating, scope, t.edge());
+                    }
+                }
+            }
+        }
+
+        // Formal-to-actual (function exit): taint on an out-flowing formal continues at the call
+        // vertex of every caller. The call-arg vertex holds the actual's object, and a write through the formal is visible to every
+        // alias of that object in the caller, so the taint re-enters at `All`.
+        let returns = self.returns.of(v);
+        if !returns.is_empty()
+            && let Some(fty) = self.formal_ty[v as usize]
+            && let Some(formal) = self.keys[v as usize].1.as_formal()
+            && isout(&formal, fty, &p)
+        {
+            for (site, to) in returns {
+                push(*to, p, level, ObjectScope::All, FlowEdge::Return(*site));
+            }
+        }
+
+        // Actual-to-formal (call entry). A formal has no incoming copies the hop would follow, so
+        // `All` is inert there and only keeps the node canonical.
+        for (site, to) in self.calls.of(v) {
+            push(*to, p, level, ObjectScope::All, FlowEdge::Call(*site));
+        }
+    }
+}
+
+impl LazySuccessors for CompactGraph {
+    type Node = CompactNode;
+    type Label = FlowEdge;
+
+    fn labeled_successors(&self, node: &CompactNode) -> Vec<(CompactNode, FlowEdge)> {
+        let mut out = Vec::new();
+        CompactGraph::successors_into(self, node, &mut out);
+        out
+    }
+}
+
+impl BlockSuccessors for CompactGraph {
+    fn num_blocks(&self) -> u32 {
+        // The blocks are functions, and a `FunctionId` is a `u32`.
+        CompactGraph::num_blocks(self) as u32
+    }
+
+    #[inline]
+    fn block(&self, node: &CompactNode) -> u32 {
+        self.block_of(node)
+    }
+
+    #[inline]
+    fn successors_into(&self, node: &CompactNode, out: &mut Vec<(CompactNode, FlowEdge)>) {
+        CompactGraph::successors_into(self, node, out);
+    }
+}
+
+/// The call/return discipline of [`state_after`].
+impl LazyAnnotation<CompactGraph> for TaintState {
+    fn start() -> Self {
+        TaintState::Free
+    }
+
+    #[inline]
+    fn expand(
+        &self,
+        _graph: &CompactGraph,
+        _from: &CompactNode,
+        label: &FlowEdge,
+        _to: &CompactNode,
+    ) -> Option<Self> {
+        state_after(*self, label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::{GlobalId, InsnId, RETURN_INDEX};
+    use crate::query_engine::search::tests::{
+        call_arg, field_path, formal, sink, source, source_at,
+    };
+
+    /// Every id's block is its function's, functions ascend, the global frame is last, and a
+    /// function's ids are contiguous.
+    fn assert_layout(g: &CompactGraph) {
+        assert_eq!(g.block_start.len(), g.num_blocks() + 1);
+        assert_eq!(*g.block_start.last().unwrap() as usize, g.num_vars());
+        for b in 0..g.num_blocks() as u32 {
+            let f = g.block_function(b);
+            if b > 0 {
+                assert!(g.block_function(b - 1).id < f.id, "functions ascend");
+            }
+            if f == GLOBAL_FRAME {
+                assert_eq!(b as usize, g.num_blocks() - 1, "the global frame is last");
+            }
+            let vars = g.block_vars(b);
+            assert!(!vars.is_empty());
+            for v in vars {
+                assert_eq!(g.key_of(v).0, f);
+                assert_eq!(g.block_of_var(v), b);
+                let n = CompactNode::new(v, Path::empty(), TaintLevel::Plain, ObjectScope::All);
+                assert_eq!(g.block_of(&n), b);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_layout_holds_on_flowy() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "tnt"))
+            .collect();
+        files.sort();
+        let mut accepted = 0;
+        for file in &files {
+            let Ok(flowy) = crate::codegen::flowy::flowy_query_facts(
+                file,
+                crate::index_engine::IndexConfig::default(),
+            ) else {
+                continue;
+            };
+            accepted += 1;
+            assert_layout(&CompactGraph::new(&flowy.facts));
+        }
+        assert!(
+            accepted > files.len() / 2,
+            "{accepted} of {} fixtures",
+            files.len()
+        );
+    }
+
+    #[test]
+    fn a_state_key_round_trips() {
+        let p = field_path("k");
+        for level in [
+            TaintLevel::Bottom,
+            TaintLevel::Saturating,
+            TaintLevel::Plain,
+        ] {
+            for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                for state in [TaintState::Free, TaintState::Restricted] {
+                    let n = CompactNode::new(7, p, level, scope);
+                    assert_eq!(
+                        (n.var(), n.path(), n.level(), n.scope()),
+                        (7, p, level, scope)
+                    );
+                    let s = n.with_state(state);
+                    assert_eq!((s.node(), s.state()), (n, state));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_numbers_every_key_a_search_reaches() {
+        let (caller, other, callee) = (FunctionId::new(1), FunctionId::new(2), FunctionId::new(3));
+        let x = FlowVariable::local("x".into());
+        let y = FlowVariable::local("y".into());
+        let a = FlowVariable::local("a".into());
+        let stored = FlowVariable::global(GlobalId::new("stored"));
+        let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
+        let e = Path::empty();
+        let k = field_path("k");
+        let fld = field_path("fld");
+        let fld_k = fld.concat(&k);
+        let k_value = k.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
+        let site = PackedInsnSiteId::try_from_parts(caller, InsnId::new(10)).unwrap();
+        let ret = call_arg(10, RETURN_INDEX);
+        let facts = QueryFacts {
+            assign: vec![
+                // A global stored in one function and never loaded.
+                (caller, stored, e, x, e),
+                // A duplicate row is a duplicate edge.
+                (caller, y, e, x, e),
+                (caller, y, e, x, e),
+                // A load into a global, in the function a source on that global names.
+                (other, loaded_into, e, a, fld),
+                // Actuals of a call whose callee's formal 1 and 2 have no `assign` row.
+                (caller, call_arg(10, 0), e, x, e),
+                (caller, call_arg(10, 1), e, x, e),
+                (caller, call_arg(10, 2), e, x, e),
+                (callee, formal(RETURN_INDEX), e, formal(0), e),
+            ],
+            formal_param: vec![
+                // The last row of a key wins: formal 1 is shared.
+                (callee, formal(1), FormalType::Copied),
+                (callee, formal(0), FormalType::Shared),
+                (callee, formal(1), FormalType::Shared),
+                (callee, formal(RETURN_INDEX), FormalType::Shared),
+                (callee, formal(2), FormalType::Copied),
+            ],
+            call: vec![(site, callee)],
+            paths: vec![(e,), (k,), (fld,), (fld_k,), (k_value,)],
+            endpoints: vec![
+                (source(caller.id, x, false),),
+                (source_at(other.id, loaded_into, k),),
+                (sink(caller.id, ret),),
+            ],
+            ..Default::default()
+        };
+        let g = CompactGraph::new(&facts);
+        assert_layout(&g);
+        let numbered = |f: FunctionId, v: FlowVariable| {
+            (0..g.num_vars() as VarId).any(|i| g.key_of(i) == (f, v))
+        };
+        // The return value's actual is numbered by the return step alone.
+        assert!(numbered(caller, ret));
+        // The source's own key, and the global frame's, which its `#value` step lands on.
+        assert!(numbered(other, loaded_into));
+        assert!(numbered(GLOBAL_FRAME, loaded_into));
+        assert!(numbered(GLOBAL_FRAME, stored));
+        assert!(!numbered(caller, stored));
+        assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
+    }
+}

@@ -1444,16 +1444,20 @@ pub fn format_model_check_sarif(
 
 /// Writes the assembled document to `output`, or to stdout for `-`.
 fn write_sarif(sarif: &serde_json::Value, output: &path::Path) -> Result<(), Error> {
-    let writer: Box<dyn std::io::Write> = if output.to_str() == Some("-") {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(
-            File::create(output)
-                .err_context(|| format!("creating sarif output file: {}", output.display()))?,
-        )
-    };
+    // serde_json writes token by token, so an unbuffered writer makes a syscall per token.
+    let mut writer: std::io::BufWriter<Box<dyn std::io::Write>> =
+        std::io::BufWriter::new(if output.to_str() == Some("-") {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(
+                File::create(output)
+                    .err_context(|| format!("creating sarif output file: {}", output.display()))?,
+            )
+        });
 
-    serde_json::to_writer_pretty(writer, sarif)
+    serde_json::to_writer_pretty(&mut writer, sarif)
+        .err_context(|| format!("writing sarif: {}", output.display()))?;
+    std::io::Write::flush(&mut writer)
         .err_context(|| format!("writing sarif: {}", output.display()))?;
     Ok(())
 }
@@ -3081,7 +3085,8 @@ async fn build_selector_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::{FormalIndex, Label};
+    use crate::facts::Label;
+    use crate::query_engine::search::tests::formal;
 
     /// `CTADL0004` speaks Portcullis: a rule, its body, a local. A JSON file reaches the engine
     /// as its migration, so these are the words for it too.
@@ -3183,10 +3188,6 @@ mod tests {
             object_store_path(plain),
             "file:///C:/proj/store/file_spans.parquet"
         );
-    }
-
-    fn formal(i: i16) -> FlowVariable {
-        FlowVariable::formal_index(FormalIndex::new(i))
     }
 
     /// An endpoint on `formal(0)` of `func`.

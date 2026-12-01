@@ -443,6 +443,47 @@ pub fn engine_observable<P: AsRef<Path>>(
     file: P,
     config: IndexConfig,
 ) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let FlowyQueryFacts {
+        facts: query_facts,
+        sinks,
+        sites,
+        final_call,
+    } = flowy_query_facts(file, config)?;
+    let reach = crate::query_engine::reach_projection(&query_facts);
+    let mut out = std::collections::BTreeSet::new();
+    for (function, name, endpoint) in sinks {
+        let label = fx::Label(endpoint.label.clone().into());
+        let qes = from_flowy_endpoint(&sites, &final_call, &endpoint);
+        let reached = reach.iter().any(|r| {
+            r.4.labels.contains(&label)
+                && r.4.direction == fx::TaintDirection::Forward
+                && qes
+                    .iter()
+                    .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
+        });
+        if reached {
+            out.insert(format!("{function}: {name} <- {}", endpoint.label));
+        }
+    }
+    Ok(out)
+}
+
+/// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
+/// it needs to name the sinks.
+pub(crate) struct FlowyQueryFacts {
+    pub facts: QueryFacts,
+    /// Each named sink: `(function, name, endpoint)`.
+    pub sinks: Vec<(String, String, flowy::Endpoint)>,
+    pub sites: fx::IdMap,
+    pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
+}
+
+/// Compiles and indexes a flowy file (several programs are one project) and builds the query
+/// facts of its declared endpoints.
+pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
+    file: P,
+    config: IndexConfig,
+) -> anyhow::Result<FlowyQueryFacts> {
     let programs = flowy::compile_programs(file.as_ref())?;
     let mut sinks: Vec<(String, String, flowy::Endpoint)> = Vec::new();
     let mut index_facts = IndexFacts::default();
@@ -486,7 +527,7 @@ pub fn engine_observable<P: AsRef<Path>>(
         })
         .collect();
     crate::query_engine::merge_endpoints(&mut endpoints);
-    let query_facts = QueryFacts {
+    let facts = QueryFacts {
         formal_param: index_facts.formal_param,
         actual_param: index_facts.actual_param,
         call: final_call.clone(),
@@ -495,23 +536,12 @@ pub fn engine_observable<P: AsRef<Path>>(
         endpoints,
         ..Default::default()
     };
-    let reach = crate::query_engine::reach_projection(&query_facts);
-    let mut out = std::collections::BTreeSet::new();
-    for (function, name, endpoint) in sinks {
-        let label = fx::Label(endpoint.label.clone().into());
-        let qes = from_flowy_endpoint(&source_info.sites, &final_call, &endpoint);
-        let reached = reach.iter().any(|r| {
-            r.4.labels.contains(&label)
-                && r.4.direction == fx::TaintDirection::Forward
-                && qes
-                    .iter()
-                    .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
-        });
-        if reached {
-            out.insert(format!("{function}: {name} <- {}", endpoint.label));
-        }
-    }
-    Ok(out)
+    Ok(FlowyQueryFacts {
+        facts,
+        sinks,
+        sites: source_info.sites,
+        final_call,
+    })
 }
 
 fn taint_endpoint(e: &flowy::Endpoint) -> fx::TaintEndpoint {

@@ -18,12 +18,14 @@ The regime:
    demand-driven field-alias back-flow. No alias closure is materialized.
 2. The run's query says which searches run ([`answer_query`], see
    [`super::answer`]): one from every selected source, or one per source.
-3. Each search is [`find_annotated_paths_from_set`], a multi-start
-   realizable-path search, over the implicit graph whose edges
-   are expanded on demand from `assign_like`, `formal_param`, and `call`
-   ([`TaintSearchGraph`]). Expansion reaches the aliases of a node (the copy
-   sources holding the same object, when its scope allows the hop; the bases
-   of the loads that defined it) as well as its direct assignment successors.
+3. Each search is
+   [`sweep_annotated_paths_from_set`](ctadl_ir::graph::sweep::sweep_annotated_paths_from_set),
+   a multi-start realizable-path search in sweep order, the blocks being
+   functions, over the implicit graph whose edges are expanded on demand from
+   `assign_like`, `formal_param`, and `call` ([`CompactGraph`]). Expansion
+   reaches the aliases of a node (the copy sources holding the same object,
+   when its scope allows the hop; the bases of the loads that defined it) as
+   well as its direct assignment successors.
    The search threads a [`TaintState`] annotation along the edges so
    call/return matching is respected: a `Call` edge enters `Restricted`, and a
    `Return` edge is only traversable while `Free`.
@@ -32,9 +34,9 @@ The regime:
    into any function's load of it, by a `Global` edge, which resets the
    annotation to `Free`.
 4. The selected sinks are the search targets. A path is the parent chain of
-   the first state a search reaches at a target vertex, so it is breadth-first
-   shortest from its start set. The returned [`QueryResult`] carries the paths,
-   which the SARIF formatter writes one result each.
+   the first state a search discovers at a target vertex: a valid path from
+   its start set, not necessarily a shortest one. The returned [`QueryResult`]
+   carries the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
 to its end, reporting what each reaches rather than paths. Only tests use it.
@@ -42,32 +44,26 @@ to its end, reporting what each reaches rather than paths. Only tests use it.
 
 use std::collections::BTreeSet;
 use std::hash::BuildHasherDefault;
+use std::time::Instant;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit, find_annotated_paths_from_set};
+use ctadl_ir::graph::Visit;
 
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
 /// hold trusted, program-derived keys, so the faster hash is a free win.
-type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHasher>>;
-type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
+pub(super) type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(super) type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
-    CallArgId, FlowEdge, FlowVariable, FormalType, FunctionId, GLOBAL_FRAME, IdMap, InsnSiteId,
-    PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
+    FlowEdge, FlowVariable, FunctionId, IdMap, Path, TaintDirection, TaintLevel, TaintState,
 };
 
+use super::compact::{CompactGraph, VarId};
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
-
-/// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
-/// every function shares.
-#[inline]
-fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
-    if v.is_global() { GLOBAL_FRAME } else { f }
-}
 
 /// Which objects a taint on a *non-empty* access path `v.p` is about.
 ///
@@ -104,14 +100,9 @@ pub enum ObjectScope {
     Fixed,
 }
 
-/// A node of the implicit taint graph: an access path (variable and path) within a
-/// function, plus the [`TaintLevel`] magnitude and the [`ObjectScope`] carried
-/// in-band. Both must live in the node (not the annotation) because successor
-/// generation ([`LazySuccessors::labeled_successors`]) sees only the node, and
-/// a saturating vertex generates extra edges a plain one does not, just as an
-/// `All`-scoped vertex generates the backward copy hop a `Fixed` one does not.
-/// The [`TaintState`] call/return discipline stays the annotation — the three
-/// are orthogonal.
+/// A node of the taint graph by its key: an access path (variable and path) within a function,
+/// with the [`TaintLevel`] and [`ObjectScope`] of a
+/// [`CompactNode`](super::compact::CompactNode).
 pub(crate) type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectScope);
 
 /// The level-agnostic vertex identity `(function, variable, path)`, used
@@ -119,490 +110,10 @@ pub(crate) type TaintNode = (FunctionId, FlowVariable, Path, TaintLevel, ObjectS
 /// lattice "collapses" to a plain reached state).
 pub(crate) type TaintVertex = (FunctionId, FlowVariable, Path);
 
-/// The implicit taint dataflow graph: edges are computed on demand from indexed
-/// program tables, never materialized. Edge expansion covers direct assigns
-/// with path substitution, address computations off a tainted value,
-/// field-alias back-flow from loads, the backward copy
-/// hop that carries object identity (see [`ObjectScope`]), and formal/actual
-/// call-boundary steps.
-///
-/// Every adjacency list is in content order: the search tries successors in list order, so it
-/// breaks ties between equal-length paths by it, and the index's row order depends on handles.
-pub(crate) struct TaintSearchGraph {
-    /// `assign_like` edges indexed by source variable:
-    /// `(home(f, src), src) -> [(f, dst, dst_path, src_path)]`. A global's are its loads in every
-    /// function.
-    assign_by_src: HashMap<(FunctionId, FlowVariable), Vec<(FunctionId, FlowVariable, Path, Path)>>,
-    /// Field/offset loads `x = a.q` (destination path empty, `q` non-empty)
-    /// indexed by destination: `(f, x) -> [(a, q)]`. A load makes `x` an
-    /// *alias* of `a.q`, so taint on `x` also lives at `a.q` — the back-flow
-    /// direction the direct `assign_by_src` edges don't cover.
-    loads_by_dst: HashMap<(FunctionId, FlowVariable), Vec<(FlowVariable, Path)>>,
-    /// The same loads `x = a.q` indexed by *base*: `(home(f, a), a) -> [(f, x, q)]`. The
-    /// mirror of `loads_by_dst`, consulted only by the saturating rule: reading
-    /// any offset `q` off a saturating base `a` taints the load's destination
-    /// `x`, regardless of whether `q` matches the tainted path.
-    loads_by_src: HashMap<(FunctionId, FlowVariable), Vec<(FunctionId, FlowVariable, Path)>>,
-    /// Address computations `dst.dp = src.(k·[n])` -- edges whose source path
-    /// ends in an offset, like C's `&a[2]` or pcode's `PTRADD` -- indexed by
-    /// source and keyed by the path `k` before the offset:
-    /// `(home(f, src), src) -> [(k, f, dst, dp)]`. The address depends on the
-    /// value at `src.k`, so a taint on that value reaches `dst.dp`; the direct
-    /// `assign_by_src` step only carries taint that lies under the offset.
-    addrs_by_src: HashMap<(FunctionId, FlowVariable), Vec<(Path, FunctionId, FlowVariable, Path)>>,
-    /// `formal_param`, keyed by `(function, formal variable)`.
-    formal_ty: HashMap<(FunctionId, FlowVariable), FormalType>,
-    /// Call sites indexed by callee, for formal-to-actual (function exit) steps.
-    callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>>,
-    /// Callees of each call site, for actual-to-formal (call entry) steps. Several when the
-    /// index resolved an indirect or virtual call to more than one target.
-    callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>>,
-    /// The materialized paths; a step producing a non-materialized path
-    /// is dropped, the same gate the closure engine's `paths(p)` premises apply.
-    paths: HashSet<Path>,
-    /// Whole-variable copies `dst = src` (both paths empty) indexed by
-    /// destination: `(f, dst) -> [src]`, sorted and deduplicated so successor
-    /// order — and therefore search tie-breaking — is deterministic. This is
-    /// the backward direction of the copy graph, consulted only by the object
-    /// hop of an `All`-scoped node on a non-empty path (the forward direction
-    /// is already in `assign_by_src`). Copies that *write a formal* are left
-    /// out: codegen emits `formal_i = v_k` at the return to hand the parameter's
-    /// final version back to the caller, and since a formal is one node rather
-    /// than an SSA chain, hopping back across that edge would fuse the values
-    /// entering and leaving the function -- the same cycle the index's
-    /// `alias_of_formal` refuses to close.
-    copies_by_dst: HashMap<(FunctionId, FlowVariable), Vec<FlowVariable>>,
-    /// Sink paths per `(function, variable)`, from the backward
-    /// endpoints. Consulted only by the saturating rule: a saturating vertex
-    /// `(v, p)` reaches any sink `(v, q)` whose path `q` extends `p` (reading
-    /// further off the saturating value is tainted). This is the sink-side of
-    /// saturation — the read the sink performs (`system`'s `Argument(0).deref`)
-    /// is external code, so it is not a `load` edge and must be matched here
-    /// rather than through `loads_by_src`. Bounded by the number of sinks.
-    sink_ext_by_var: HashMap<(FunctionId, FlowVariable), Vec<Path>>,
-    /// A source on `v.p` also taints `v.p.#value`, what `v.p`'s value is computed into: each
-    /// source vertex, keyed to its `#value` vertex. Empty when the program has no `#value`
-    /// paths (see [`ctadl_ir::cir::PathSegment::Value`]).
-    value_of_source: HashMap<TaintVertex, Path>,
-    /// A sink on `v.p` also matches `v.p.#value`: each such `#value` vertex, keyed to the sink
-    /// path `p` it steps to. The step reaches the sink at the vertex its endpoint names, so a
-    /// sink matched both ways is still one finding.
-    sink_of_value: HashMap<TaintVertex, Path>,
-}
-
-/// `p·#value`, when it is a materialized path and `p` does not already end in `#value`.
-fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
-    if p.iter().last().is_some_and(|s| s.is_value()) {
-        return None;
-    }
-    let vp = p.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
-    paths.contains(&vp).then_some(vp)
-}
-
-/// Whether a load at `q` off a vertex saturating at `p` reads a saturated value. Offsets
-/// are ignored (`[3].deref` is below `.deref`). A read at or below `p` does; a sibling
-/// field does not; a read of a parent of `p` does only when what remains below it is
-/// exactly `.deref`, i.e. it yields a pointer whose whole pointee is saturated. Any other
-/// parent read (a struct with one saturated field) is left to the path-precise load rule.
-fn saturating_read(q: &Path, p: &Path) -> bool {
-    let mut p = p.iter().filter(|s| !s.is_offset());
-    let mut q = q.iter().filter(|s| !s.is_offset());
-    loop {
-        match (p.next(), q.next()) {
-            (None, _) => return true,
-            (Some(a), Some(b)) if a == b => continue,
-            (Some(a), None) => return a.is_deref() && p.next().is_none(),
-            _ => return false,
-        }
-    }
-}
-
-/// True for a call's return vertex.
-fn is_call_return(v: &FlowVariable) -> bool {
-    v.as_call_arg()
-        .and_then(|c| CallArgId::try_from(c).ok())
-        .is_some_and(|c| c.formal == crate::codegen::RETURN_INDEX)
-}
-
-impl TaintSearchGraph {
-    pub fn new(facts: &QueryFacts) -> Self {
-        let mut assign_by_src: HashMap<
-            (FunctionId, FlowVariable),
-            Vec<(FunctionId, FlowVariable, Path, Path)>,
-        > = HashMap::default();
-        let mut loads_by_dst: HashMap<(FunctionId, FlowVariable), Vec<(FlowVariable, Path)>> =
-            HashMap::default();
-        let mut loads_by_src: HashMap<
-            (FunctionId, FlowVariable),
-            Vec<(FunctionId, FlowVariable, Path)>,
-        > = HashMap::default();
-        let mut addrs_by_src: HashMap<
-            (FunctionId, FlowVariable),
-            Vec<(Path, FunctionId, FlowVariable, Path)>,
-        > = HashMap::default();
-        for (f, dst, dp, src, sp) in &facts.assign {
-            let key = (home(*f, src), *src);
-            if let Some((k, _)) = sp.split_trailing_offset() {
-                addrs_by_src
-                    .entry(key)
-                    .or_default()
-                    .push((k, *f, *dst, *dp));
-            }
-            assign_by_src
-                .entry(key)
-                .or_default()
-                .push((*f, *dst, *dp, *sp));
-            if dp.is_empty() && !sp.is_empty() {
-                loads_by_dst
-                    .entry((*f, *dst))
-                    .or_default()
-                    .push((*src, *sp));
-                loads_by_src.entry(key).or_default().push((*f, *dst, *sp));
-            }
-        }
-
-        for succs in assign_by_src.values_mut() {
-            succs.sort_unstable_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.content_cmp(&b.1))
-                    .then_with(|| a.2.content_cmp(&b.2))
-                    .then_with(|| a.3.content_cmp(&b.3))
-            });
-        }
-        for succs in loads_by_dst.values_mut() {
-            succs
-                .sort_unstable_by(|a, b| a.0.content_cmp(&b.0).then_with(|| a.1.content_cmp(&b.1)));
-        }
-        for succs in loads_by_src.values_mut() {
-            succs.sort_unstable_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.content_cmp(&b.1))
-                    .then_with(|| a.2.content_cmp(&b.2))
-            });
-        }
-        for succs in addrs_by_src.values_mut() {
-            succs.sort_unstable_by(|a, b| {
-                a.0.content_cmp(&b.0)
-                    .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.content_cmp(&b.2))
-                    .then_with(|| a.3.content_cmp(&b.3))
-            });
-        }
-
-        let formal_ty: HashMap<_, _> = facts
-            .formal_param
-            .iter()
-            .map(|(f, v, ty)| ((*f, *v), *ty))
-            .collect();
-
-        let mut callers_by_callee: HashMap<FunctionId, Vec<PackedInsnSiteId>> = HashMap::default();
-        let mut callee_by_site: HashMap<PackedInsnSiteId, Vec<FunctionId>> = HashMap::default();
-        for (site, callee) in &facts.call {
-            callers_by_callee.entry(*callee).or_default().push(*site);
-            callee_by_site.entry(*site).or_default().push(*callee);
-        }
-
-        for sites in callers_by_callee.values_mut() {
-            sites.sort_unstable();
-        }
-        for callees in callee_by_site.values_mut() {
-            callees.sort_unstable();
-        }
-
-        let paths = facts.paths.iter().map(|(p,)| *p).collect();
-
-        let mut copies_by_dst: HashMap<(FunctionId, FlowVariable), Vec<FlowVariable>> =
-            HashMap::default();
-        for (f, dst, dp, src, sp) in &facts.assign {
-            if dp.is_empty()
-                && sp.is_empty()
-                && dst.as_formal().is_none()
-                && dst != src
-                // A call's return is derived from the arguments by summary edges, not a copied
-                // reference, so the object hop must not cross it.
-                && !is_call_return(dst)
-            {
-                copies_by_dst.entry((*f, *dst)).or_default().push(*src);
-            }
-        }
-        for srcs in copies_by_dst.values_mut() {
-            srcs.sort_unstable_by(|a, b| a.content_cmp(b));
-            srcs.dedup();
-        }
-
-        // Sink paths per variable, for the saturating rule's sink-side
-        // read. Only backward endpoints contribute.
-        let mut sink_ext_by_var: HashMap<(FunctionId, FlowVariable), Vec<Path>> =
-            HashMap::default();
-        for (ep,) in &facts.endpoints {
-            if ep.direction == TaintDirection::Backward {
-                sink_ext_by_var
-                    .entry((ep.infunc, ep.vertex.0))
-                    .or_default()
-                    .push(ep.vertex.1);
-            }
-        }
-        for paths in sink_ext_by_var.values_mut() {
-            paths.sort_unstable_by(|a, b| a.content_cmp(b));
-        }
-
-        let mut value_of_source: HashMap<TaintVertex, Path> = HashMap::default();
-        let mut sink_of_value: HashMap<TaintVertex, Path> = HashMap::default();
-        for (ep,) in &facts.endpoints {
-            let (v, p) = (ep.vertex.0, ep.vertex.1);
-            let Some(vp) = value_path(&p, &paths) else {
-                continue;
-            };
-            match ep.direction {
-                TaintDirection::Forward => {
-                    value_of_source.insert((ep.infunc, v, p), vp);
-                }
-                TaintDirection::Backward => {
-                    sink_of_value.insert((ep.infunc, v, vp), p);
-                }
-            }
-        }
-
-        TaintSearchGraph {
-            assign_by_src,
-            loads_by_dst,
-            loads_by_src,
-            addrs_by_src,
-            formal_ty,
-            callers_by_callee,
-            callee_by_site,
-            paths,
-            copies_by_dst,
-            sink_ext_by_var,
-            value_of_source,
-            sink_of_value,
-        }
-    }
-}
-
-impl LazySuccessors for TaintSearchGraph {
-    type Node = TaintNode;
-    type Label = FlowEdge;
-
-    fn labeled_successors(&self, node: &TaintNode) -> Vec<(TaintNode, FlowEdge)> {
-        let (f, v, p, level, scope) = *node;
-        let mut out = Vec::new();
-
-        // A value-derived fact at an endpoint: a source's value is tainted, and a sink's value
-        // reaching it is a flow to the sink. Same variable, same object: keep the scope.
-        if let Some(vp) = self.value_of_source.get(&(f, v, p)) {
-            out.push(((f, v, *vp, level, scope), FlowEdge::Intra));
-        }
-        if let Some(sp) = self.sink_of_value.get(&(f, v, p)) {
-            out.push(((f, v, *sp, level, scope), FlowEdge::Intra));
-        }
-
-        // The taint level rides along every existing edge unchanged, so
-        // saturating-ness is preserved through precise propagation (e.g. across
-        // the bare-base copy `formal(1) -> @p1_0`, making `@p1_0` saturating).
-
-        // Direct assign-like flow with path substitution: taint on `src.p` with
-        // `p = sp·rest` flows to `dst.(dp·rest)`, for materialized paths only.
-        // A whole-variable copy carries the taint to the same object, so the
-        // destination's scope is `Fixed`; any other step is a fresh derivation
-        // about whatever the destination holds, so it starts `All`.
-        if let Some(edges) = self.assign_by_src.get(&(f, v)) {
-            for (g, dst, dp, sp) in edges {
-                if let Some(p2) = p.substitute_prefix(sp, dp)
-                    && self.paths.contains(&p2)
-                {
-                    let scope2 = if dp.is_empty() && sp.is_empty() {
-                        ObjectScope::Fixed
-                    } else {
-                        ObjectScope::All
-                    };
-                    out.push(((*g, *dst, p2, level, scope2), FlowEdge::Intra));
-                }
-            }
-        }
-
-        // Address computation off the tainted value: a fresh derivation, so
-        // `All`.
-        if let Some(addrs) = self.addrs_by_src.get(&(f, v)) {
-            for (key, g, dst, dp) in addrs {
-                if *key == p && self.paths.contains(dp) {
-                    out.push(((*g, *dst, *dp, level, ObjectScope::All), FlowEdge::Intra));
-                }
-            }
-        }
-
-        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`,
-        // so taint on `x.p` also lives at `a.(q·p)`, subject to the
-        // materialized-paths gate. There is no empty-`p` step: taint on `x`
-        // itself is about the value `x` holds, not the field it was read from,
-        // and following it back put a tainted call return onto the fields its
-        // summary read (tests/tnt/callsite_smear_field.tnt). The
-        // closure engine additionally gates its alias seeding on the base being
-        // tainted — a flooding mitigation the demand-driven expansion doesn't
-        // need, since only reached states are ever expanded.
-        // The base `a` is read off whichever object it holds, so the taint on
-        // `a.(q·p)` is about all of them: `All`.
-        if let Some(loads) = self.loads_by_dst.get(&(f, v)) {
-            for (a, q) in loads {
-                if !p.is_empty() {
-                    let qp = q.concat(&p);
-                    if self.paths.contains(&qp) {
-                        out.push(((f, *a, qp, level, ObjectScope::All), FlowEdge::Intra));
-                    }
-                }
-            }
-        }
-
-        // Object hop: a taint on `v` that arrived by a fresh derivation (`All`)
-        // is about whatever object `v` holds, so it also holds at each copy
-        // *source* of `v` -- `v = src` means `src` references that same object,
-        // an alias. Each alias is `All` too, so the hop chains up the copy graph
-        // and the forward copy steps above fan it back out to every sibling copy.
-        // A `Fixed` node -- one that arrived *by* a copy -- does not hop, which is
-        // what stops the chain from crossing into unrelated objects (see
-        // [`ObjectScope`]). This is object identity, so it applies at the empty
-        // path (a copied reference) exactly as at a field path.
-        if scope == ObjectScope::All
-            && (p.is_empty() || self.paths.contains(&p))
-            && let Some(srcs) = self.copies_by_dst.get(&(f, v))
-        {
-            for src in srcs {
-                out.push(((f, *src, p, level, ObjectScope::All), FlowEdge::Intra));
-            }
-        }
-
-        // Saturating vertex-level read: a subfield/offset read off a saturating vertex
-        // within `p`'s subtree (or of a pointer to it; see `saturating_read`) is tainted,
-        // without the materialized-paths gate. For every load `x = v.q` off this vertex,
-        // taint the destination `x` (at the empty path) and keep it `Saturating`, so
-        // saturation fills the whole path subtree (recursively). This is what
-        // reconnects `@p1_0.[8].deref` to the saturating `@p1_0`. Plain nodes get no such
-        // edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior and
-        // cannot over-taint.
-        if level == TaintLevel::Saturating {
-            if let Some(loads) = self.loads_by_src.get(&(f, v)) {
-                for (g, dst, q) in loads {
-                    if !saturating_read(q, &p) {
-                        continue;
-                    }
-                    out.push((
-                        (
-                            *g,
-                            *dst,
-                            Path::empty(),
-                            TaintLevel::Saturating,
-                            ObjectScope::All,
-                        ),
-                        FlowEdge::Intra,
-                    ));
-                }
-            }
-
-            // Saturating sink-side read: the sink reads a subfield/offset `q`
-            // off this saturating value (`system`'s `Argument(0).deref` reads
-            // `.deref` off the tainted pointer). That read is external code, not
-            // a `load` edge, so step the same vertex `v` from the tainted path
-            // `p` to the (strictly longer) sink path `q` that extends it. The
-            // resulting `(v, q)` vertex exact-matches the sink, is emitted as a
-            // sink-vertex row, and the `(v, p) -> (v, q)` edge joins the flow
-            // graph the formatter walks. Bounded by the sinks on `v`.
-            if let Some(qs) = self.sink_ext_by_var.get(&(f, v)) {
-                for q in qs {
-                    if q.len() > p.len() && q.is_extension_of(&p) {
-                        // Same variable, same object, longer path: keep the scope.
-                        out.push(((f, v, *q, TaintLevel::Saturating, scope), FlowEdge::Intra));
-                    }
-                }
-            }
-        }
-
-        // Formal-to-actual (function exit): taint on an out-flowing formal
-        // continues at the corresponding call vertex of every caller. The
-        // `Return` label makes the edge traversable only in the `Free` state,
-        // enforcing call/return matching exactly as the closure engine's
-        // `TaintState::Free` premise does.
-        if let Some(fty) = self.formal_ty.get(&(f, v))
-            && let Some(formal) = v.as_formal()
-            && isout(&formal, *fty, &p)
-            && let Some(sites) = self.callers_by_callee.get(&f)
-        {
-            for site in sites {
-                let InsnSiteId { func_id, insn_id } = InsnSiteId::try_from(site).unwrap();
-                // The call-arg vertex holds the actual's object, and an out-flowing
-                // write through the formal is visible to every alias of that
-                // object in the caller, so the taint re-enters at `All`.
-                out.push((
-                    (
-                        func_id,
-                        FlowVariable::call_actual(insn_id, formal),
-                        p,
-                        level,
-                        ObjectScope::All,
-                    ),
-                    FlowEdge::Return(*site),
-                ));
-            }
-        }
-
-        // Actual-to-formal (call entry): taint on a call-arg vertex enters the
-        // callee's formal. The `Call` label puts the annotation in `Restricted`.
-        if let Some(packed) = v.as_call_arg() {
-            let call_arg_id = CallArgId::try_from(packed).unwrap();
-            let site = PackedInsnSiteId::try_from_parts(f, call_arg_id.insn_id).unwrap();
-            for callee in self.callee_by_site.get(&site).into_iter().flatten() {
-                let formal_var = FlowVariable::formal_index(call_arg_id.formal());
-                if self.formal_ty.contains_key(&(*callee, formal_var)) {
-                    // A formal has no incoming copies the hop would follow (its
-                    // write-backs at the return are excluded), so `All` is inert here
-                    // and merely keeps the node canonical.
-                    out.push((
-                        (*callee, formal_var, p, level, ObjectScope::All),
-                        FlowEdge::Call(site),
-                    ));
-                }
-            }
-        }
-
-        // A global vertex is the frame's, whichever function stored to it or loads from it:
-        // the step between a function and the frame is a `Global` edge.
-        for ((g, w, ..), edge) in &mut out {
-            let to = home(*g, w);
-            if to != *g || (*g != f && f == GLOBAL_FRAME) {
-                *g = to;
-                if *edge == FlowEdge::Intra && to != f {
-                    *edge = FlowEdge::Global;
-                }
-            }
-        }
-
-        out
-    }
-}
-
-/// The same one-bit call/return discipline the formatter's realizable-path
-/// search uses (see the [`Annotation`](ctadl_ir::graph::Annotation) impl for
-/// [`TaintState`] in the formatter), applied during taint discovery itself: an
-/// `Intra` step preserves the state, a `Call` step enters `Restricted`, and a
-/// `Return` step is only traversable while `Free`.
-impl LazyAnnotation<TaintSearchGraph> for TaintState {
-    fn start() -> Self {
-        TaintState::Free
-    }
-
-    fn expand(
-        &self,
-        _graph: &TaintSearchGraph,
-        _from: &TaintNode,
-        label: &FlowEdge,
-        _to: &TaintNode,
-    ) -> Option<Self> {
-        state_after(*self, label)
-    }
-}
-
-/// The call/return state after taking `edge` in `state`, or `None` when `edge` is a return
-/// taken while `Restricted`.
-fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
+/// The call/return state after taking `edge` in `state`: an `Intra` step keeps it, a `Call` step
+/// enters `Restricted`, a `Global` step resets it to `Free`, and a `Return` step is taken only
+/// while `Free` (`None` otherwise).
+pub(super) fn state_after(state: TaintState, edge: &FlowEdge) -> Option<TaintState> {
     match edge {
         FlowEdge::Intra => Some(state),
         FlowEdge::Call(_) => Some(TaintState::Restricted),
@@ -637,12 +148,21 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 /// Answers the run's query ([`QueryFacts::query`]) as a [`QueryResult`] (see [`super::answer`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     answer::debug_assert_merged(&facts.endpoints);
-    let graph = TaintSearchGraph::new(&facts);
+    let build_start = Instant::now();
+    let graph = CompactGraph::new(&facts);
+    let graph_build = build_start.elapsed();
     let resolved = answer::resolve(&facts.endpoints, &facts.query);
     let mut stats = answer::AnswerStats::default();
+    let search_start = Instant::now();
     let paths = answer::answer_counted(&graph, &resolved, &mut stats);
+    let search = search_start.elapsed();
+    // Dropped here, not at the end of the function, so its cost is timed and its memory is
+    // given back before the rows are built.
+    let drop_start = Instant::now();
+    drop(graph);
+    let graph_drop = drop_start.elapsed();
     log::debug!(
-        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={}",
+        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
         facts.query.text,
         resolved.sources.len(),
         resolved.sinks.len(),
@@ -651,6 +171,13 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         stats.searches_without_sink,
         stats.states_without_sink,
         stats.states,
+        stats.sweeps,
+    );
+    log::debug!(
+        "QUERY_TIME graph_build_ms={} search_ms={} graph_drop_ms={}",
+        graph_build.as_millis(),
+        search.as_millis(),
+        graph_drop.as_millis(),
     );
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
@@ -689,7 +216,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     for path in &paths {
         let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
-        let mut state = TaintState::start();
+        let mut state = TaintState::Free;
         let mut prev: Option<TaintVertex> = None;
         let edges = std::iter::once(None).chain(path.steps.iter().map(|(e, _)| Some(*e)));
         for (edge, v) in edges.zip(path.vertices()) {
@@ -752,20 +279,27 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 /// compared with.
 pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     answer::debug_assert_merged(&facts.endpoints);
-    let graph = TaintSearchGraph::new(facts);
+    let graph = CompactGraph::new(facts);
 
     // With no constraint on either side, every source and every sink: the sources are the
     // distinct start nodes in content order, each with every endpoint on it.
     let resolved = answer::resolve(&facts.endpoints, &QuerySpec::default());
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
     // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let sink_nodes: HashSet<TaintVertex> = resolved.sinks.iter().copied().collect();
+    let sink_nodes: HashSet<(VarId, Path)> = resolved
+        .sinks
+        .iter()
+        .map(|vertex| graph.endpoint_vertex(vertex))
+        .collect();
 
+    let mut scratch = graph.scratch();
     let mut taint = seed_rows(facts);
     for source in &resolved.sources {
-        let search = find_annotated_paths_from_set(&graph, [source.node], |n, _s: &TaintState| {
-            Visit::target_if(sink_nodes.contains(&(n.0, n.1, n.2)))
+        let start = graph.endpoint_start(&source.node);
+        let found = graph.sweep(&mut scratch, [start], |n, _| {
+            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())))
         });
+        let search = &found.search;
         for st in &search.states {
             if st.parent.is_none() {
                 // The start state is already covered by the endpoint seed rows.
@@ -773,21 +307,21 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
             }
             // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
             // are search bookkeeping, not results.
-            if st.node.1.as_call_arg().is_none()
-                && !sink_nodes.contains(&(st.node.0, st.node.1, st.node.2))
-            {
+            let (f, v) = graph.key_of(st.node.var());
+            if v.as_call_arg().is_none() && !sink_nodes.contains(&(st.node.var(), st.node.path())) {
                 continue;
             }
             // Emission drops the level and the scope (the "collapse"): every
             // reached state is a plain tainted row.
             for ep in &source.endpoints {
-                taint.push((st.node.0, st.annot, st.node.1, st.node.2, ep.clone()));
+                taint.push((f, st.annot, v, st.node.path(), ep.clone()));
             }
         }
         log::debug!(
-            "reach projection: source with {} endpoint(s): {} states, {} sink states reached",
+            "reach projection: source with {} endpoint(s): {} states, {} sweeps, {} sink states reached",
             source.endpoints.len(),
             search.states.len(),
+            found.sweeps,
             search.targets.len(),
         );
     }
@@ -806,13 +340,27 @@ fn taint_row_cmp(a: &TaintRow, b: &TaintRow) -> std::cmp::Ordering {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::facts::{FlowVertex, FormalIndex, InsnId, Label, PackedCallArg};
+    use crate::facts::{
+        FlowVertex, FormalIndex, FormalType, InsnId, Label, PackedCallArg, PackedInsnSiteId,
+    };
 
     /// A single-field path `.field`.
     pub(crate) fn field_path(field: &str) -> Path {
         Path::from_accesses([ctadl_ir::cir::PathSegment::Field(
             internment::ArcIntern::from(field),
         )])
+    }
+
+    /// The formal parameter `i`.
+    pub(crate) fn formal(i: i16) -> FlowVariable {
+        FlowVariable::formal_index(FormalIndex::new(i))
+    }
+
+    /// The call-argument variable of formal `formal` at call instruction `insn`.
+    pub(crate) fn call_arg(insn: u64, formal: i16) -> FlowVariable {
+        FlowVariable::call_arg_packed(
+            PackedCallArg::try_from_parts(InsnId::new(insn), FormalIndex::new(formal)).unwrap(),
+        )
     }
 
     /// A forward (source) endpoint on `(func, var)` at the empty path.
@@ -825,6 +373,13 @@ pub(crate) mod tests {
             call_site: None,
             saturating,
         }
+    }
+
+    /// A source on `var.path` in `func`.
+    pub(crate) fn source_at(func: u32, var: FlowVariable, path: Path) -> QueryEndpoint {
+        let mut ep = source(func, var, false);
+        ep.vertex = FlowVertex::new(var, path);
+        ep
     }
 
     /// A backward (sink) endpoint on `(func, var)` at the empty path.
@@ -973,15 +528,9 @@ pub(crate) mod tests {
     fn activity_get_intent_lifecycle_bridge_reaches_sink() {
         let sender = FunctionId::new(1);
         let receiver = FunctionId::new(2);
-        let put_extra_value = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(10), FormalIndex::new(2)).unwrap(),
-        );
-        let bridge_receiver = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(20), FormalIndex::new(0)).unwrap(),
-        );
-        let sink_arg = FlowVariable::call_arg_packed(
-            PackedCallArg::try_from_parts(InsnId::new(30), FormalIndex::new(0)).unwrap(),
-        );
+        let put_extra_value = call_arg(10, 2);
+        let bridge_receiver = call_arg(20, 0);
+        let sink_arg = call_arg(30, 0);
         let tainted = FlowVariable::local("tainted".into());
         let intent = FlowVariable::local("intent".into());
         let got_intent = FlowVariable::local("got_intent".into());
@@ -997,11 +546,7 @@ pub(crate) mod tests {
         let facts = QueryFacts {
             endpoints: vec![(src,), (snk,)],
             formal_param: vec![
-                (
-                    receiver,
-                    FlowVariable::formal_index(FormalIndex::new(0)),
-                    FormalType::Shared,
-                ),
+                (receiver, formal(0), FormalType::Shared),
                 (sender, put_extra_value, FormalType::Shared),
             ],
             call: vec![(
@@ -1018,13 +563,7 @@ pub(crate) mod tests {
                 ),
                 (sender, intent, extras_k, tainted, Path::empty()),
                 (sender, bridge_receiver, intent_path, intent, Path::empty()),
-                (
-                    receiver,
-                    got_intent,
-                    Path::empty(),
-                    FlowVariable::formal_index(FormalIndex::new(0)),
-                    intent_path,
-                ),
+                (receiver, got_intent, Path::empty(), formal(0), intent_path),
                 (receiver, extra, Path::empty(), got_intent, extras_k),
                 (receiver, sink_arg, Path::empty(), extra, Path::empty()),
             ],

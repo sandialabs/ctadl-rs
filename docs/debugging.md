@@ -137,10 +137,11 @@ What is stable and what is not:
   even across two imports of one artifact, so do not compare instruction ids, or
   the vertex numbers in SARIF that carry them, across indexes. `ctadl diff-index`
   (next section) names instructions by content instead.
-- **Nondeterministic:** the row *order* of `assign`, `summary` and `paths`
-  (written post-fixpoint by `IndexResult::try_save`) and of
-  `index_source_map`. The *contents* are identical --- these tables are stable as
-  sets and unstable as sequences.
+- **Nondeterministic:** the row *order* of `summary` and `paths` (written
+  post-fixpoint by `IndexResult::try_save`), of `index_source_map`, and of
+  `assign` within one function: `assign` is saved in ascending function order,
+  and its rows for one function are in no particular order. The *contents* are
+  identical --- these tables are stable as sets and unstable as sequences.
 
 Three causes, in ascending depth. The first two are cheap to fix if the seed
 order ever matters; the third is not.
@@ -162,10 +163,12 @@ order ever matters; the third is not.
    Hashing `Path` by contents does not help, because that recurses into
    `PathSegment::Symbol(ArcIntern<str>)`, which hashes the pointer again.
 
-How this reaches the SARIF: the search is breadth-first-shortest, and among
-equal-length paths the tie-break is adjacency order. `TaintSearchGraph::new`
-(`query_engine/search.rs`) sorts each adjacency list by content, so that order is
-not the index's row order. The sources of a query are taken in content order too,
+How this reaches the SARIF: a path is the parent chain of the first state the
+search discovers on a sink, and discovery order follows block order and
+adjacency order. Block order is `FunctionId` order: a block is a function.
+Adjacency order is content order: `CompactGraph::new`
+(`query_engine/compact.rs`) sorts each adjacency list by content, so that order
+is not the index's row order. The sources of a query are taken in content order too,
 both as one start set and, under `each source`, one search at a time, and the
 query's output is sorted by content.
 `tests/integration/determinism.rs` checks that the graphviz, the relation

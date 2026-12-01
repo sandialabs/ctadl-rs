@@ -1899,6 +1899,27 @@ fn inspect_index_graph_matches_the_stored_assign_relation() {
     });
 }
 
+/// The index saves `assign` grouped by function, in ascending function order.
+#[test]
+fn index_saves_assign_in_function_order() {
+    use ctadl_ascent::facts;
+
+    run_store_test(|| {
+        let project = index_xfer_project("assign_order_c", "assign_order_c_proj");
+        let index_path = project.index_path().unwrap();
+        let assign = facts::schema::assign::try_load(&index_path).unwrap();
+        let functions: Vec<_> = assign.iter().map(|r| r.0).collect();
+        assert!(
+            functions.first() != functions.last(),
+            "the fixture must have assign rows in more than one function: {functions:?}"
+        );
+        assert!(
+            functions.is_sorted(),
+            "assign rows are not in function order: {functions:?}"
+        );
+    });
+}
+
 #[test]
 fn inspect_index_graph_without_an_index_fails() {
     run_store_test(|| {
