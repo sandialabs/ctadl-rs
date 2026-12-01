@@ -276,13 +276,14 @@ fn unknown_program() -> ProgramInfo {
     info
 }
 
-/// A C import's names before the defaults' allocator and copy rules: the C frontend's table
-/// names each function by its IR name, with no dispatch, as flowy's does. `__strcpy_chk` keeps
-/// its underscores, which pcode's naming would strip.
+/// Names a C import may call that the native defaults' allocator and copy rules are about.
+/// `__strcpy_chk` keeps its underscores, which pcode's naming would strip.
 const C_REALLOC: &str = "realloc";
 const C_MEMCPY: &str = "memcpy";
 const C_FORTIFIED_STRCPY: &str = "__strcpy_chk";
 
+/// A C import: the C frontend's table names each function by its IR name, with no dispatch, as
+/// flowy's does.
 fn c_program() -> ProgramInfo {
     let mut info = program(
         VirtualMethodTable::default(),

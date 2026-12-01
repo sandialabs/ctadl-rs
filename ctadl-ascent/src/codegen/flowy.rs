@@ -301,8 +301,7 @@ pub fn check_with_config<P: AsRef<Path>>(
 
     // Models are loaded before `codegen_program`, which consumes the `ProgramInfo`. A flowy
     // import has `Dispatch::Unknown` and names each function by its IR name, so a generator
-    // matches by the IR function name directly. A C import has the same table and gets the
-    // native defaults; flowy's language is what keeps it from any defaults of its own. That
+    // matches by the IR function name directly and gets no default models of its own. That
     // makes flowy the cheapest place to pin what a *model port* means, which is what
     // `port_semantics/` uses it for.
     let match_index = crate::models::ProgramMatchIndex::new(

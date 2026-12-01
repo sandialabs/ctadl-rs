@@ -169,8 +169,8 @@ pub const MIN_HEAP_STORES: u32 = 100;
 const MIN_MALLOC_CALL_SITES: u32 = 3;
 
 /// The `allocator` rows of a pcode or C import: `funs` is its `fun` table and `lowered` its
-/// functions with IR. The by-shape rows are searched for only when `search_shape` holds (a pcode
-/// import); otherwise no body is measured.
+/// functions with IR. The by-shape rows are searched for only when `search_shape` holds;
+/// otherwise no body is measured.
 pub fn find(
     funs: &[FunRow],
     lowered: &[(Str, &FunctionData)],

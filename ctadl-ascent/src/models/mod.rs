@@ -64,11 +64,9 @@ pub const DEFAULT_DSL_MODELS: &[(&str, &str)] = &[
 /// Returns the built-in default models for the program `index` was built from, selected by its
 /// import's language and its [`VirtualMethodTable`] variant.
 ///
-/// The VMT decides for every language but C: dex and jvm want the same file and differ only in
-/// language, and `Unknown` gets nothing. The language is consulted only because C and flowy
-/// share a `Dispatch::Unknown` table and want different answers -- C the native file, flowy
-/// nothing; see `native_code`. An import never runs a match pass over another language's
-/// generators.
+/// The VMT decides for every language but C (see `native_code`): dex and jvm want the same file
+/// and differ only in language, and `Unknown` gets nothing. An import never runs a match pass
+/// over another language's generators.
 ///
 /// This is deliberately *not* how a user's `in` scope is resolved. The pair is the right key for
 /// "which shipped file"; `in` is the right key for "which import did the user mean", and it can
@@ -149,8 +147,7 @@ pub fn default_portcullis_models(
 }
 
 /// The DSL default an import of this language with this [`VirtualMethodTable`] selects: the one
-/// [`try_load_default_models`] runs. `None` for the language is a program with no import, such
-/// as a synthesized one, and leaves the choice to the table.
+/// [`try_load_default_models`] runs.
 pub fn default_portcullis_model_file(
     language: Option<ArtifactLanguage>,
     vmt: &VirtualMethodTable,
@@ -184,8 +181,8 @@ fn default_portcullis_index(
 /// A `Dispatch::Native` table is a pcode import. A C import is native code too, but its table
 /// stays `Dispatch::Unknown`: `Dispatch::Native` means the native half of a JNI bridge, and the
 /// C frontend builds its table with [`VirtualMethodTable::named_by_ir`], as flowy does. The
-/// table cannot tell C from flowy, so the language is consulted. A program with no language
-/// falls back to the table alone.
+/// table cannot tell C from flowy, so the language is consulted. A program with no import, such
+/// as a synthesized one, has no language and falls back to the table alone.
 pub(crate) fn native_code(language: Option<ArtifactLanguage>, vmt: &VirtualMethodTable) -> bool {
     matches!(vmt.dispatch, Dispatch::Native) || language == Some(ArtifactLanguage::C)
 }
