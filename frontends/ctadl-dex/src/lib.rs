@@ -123,8 +123,7 @@ pub fn import_apk<P: AsRef<Path>>(file: P) -> Result<ApkImport, Error> {
             hash: Vec::new(),
             encoding: source_info::ArtifactEncoding::Binary,
         };
-        ctx.process(&parser, key, &mut builders)
-            .err_context(|| format!("converting '{}' in APK: {}", dex_file_name, file.display()))?;
+        ctx.process(&parser, key, &mut builders);
         timer.done(dex_file_name);
     }
     let (program_info, notifications) = ctx.finish(builders)?;
@@ -151,8 +150,7 @@ pub fn import_dex<P: AsRef<Path>>(file: P) -> Result<DexImport, Error> {
         encoding: source_info::ArtifactEncoding::Binary,
     };
 
-    ctx.process(&parser, key, &mut builders)
-        .err_context(|| format!("converting Dex file: {}", file.display()))?;
+    ctx.process(&parser, key, &mut builders);
     let (program_info, notifications) = ctx.finish(builders)?;
     Ok(DexImport {
         program_info,
@@ -190,6 +188,111 @@ struct Importer {
     /// the offset of its `class_def_item` there: where the global is declared. Located
     /// in [`Importer::finish`], once every class has been lowered.
     class_defs: Vec<(String, ArtifactKey, u32)>,
+    /// What the import could not read and left out, for the notification [`Importer::finish`]
+    /// makes of it.
+    dropped: Dropped,
+}
+
+/// The methods and classes an import left out, each with its error, in the order it met them.
+#[derive(Debug, Default)]
+struct Dropped {
+    /// Methods imported without a body: lowering failed, or their definition could not be read.
+    methods: Vec<(String, String)>,
+    /// Classes left out whole.
+    classes: Vec<(String, String)>,
+    /// Called methods that could not be read, so they have no function.
+    externs: Vec<(String, String)>,
+}
+
+impl Dropped {
+    /// One [`CODE_DROPPED`] notification per kind of thing dropped.
+    ///
+    /// [`CODE_DROPPED`]: ctadl_import::notifications::CODE_DROPPED
+    fn notifications(&self) -> Notifications {
+        use ctadl_import::notifications::{CODE_DROPPED, Level};
+        /// The names the message shows; the `dropped` property holds them all.
+        const SHOWN: usize = 3;
+        let mut out = Notifications::default();
+        for (kind, dropped) in [
+            ("methods", &self.methods),
+            ("classes", &self.classes),
+            ("externs", &self.externs),
+        ] {
+            if dropped.is_empty() {
+                continue;
+            }
+            log::warn!(
+                "dex: {} {kind} dropped, such as {}: {}",
+                dropped.len(),
+                dropped[0].0,
+                dropped[0].1
+            );
+            let mut shown: Vec<&str> = dropped
+                .iter()
+                .take(SHOWN)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if dropped.len() > SHOWN {
+                shown.push("...");
+            }
+            let list: Vec<serde_json::Value> = dropped
+                .iter()
+                .map(|(name, error)| serde_json::json!({"name": name, "error": error}))
+                .collect();
+            out.push(
+                &CODE_DROPPED,
+                kind,
+                Level::Warning,
+                vec![dropped.len().to_string(), shown.join(", ")],
+                [
+                    ("count".to_string(), serde_json::json!(dropped.len())),
+                    ("dropped".to_string(), serde_json::Value::Array(list)),
+                ]
+                .into_iter()
+                .collect(),
+            );
+        }
+        out
+    }
+}
+
+/// The error chain of `e`, outermost first, as one line.
+fn error_text(e: &Error) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(inner) = source {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        source = inner.source();
+    }
+    text
+}
+
+/// What [`Importer::process`] reads of one method definition before it changes anything, so that
+/// a definition it cannot read is left out whole.
+struct MethodRead {
+    sig: String,
+    triple: (String, String, String),
+    code: Option<CodeItem>,
+    /// The descriptor of each parameter, when the method has code.
+    param_descrs: Vec<String>,
+}
+
+/// The descriptor of each parameter of `method`.
+fn param_descriptors(parser: &DexParser<'_>, method: &MethodId) -> Result<Vec<String>, Error> {
+    parser
+        .method_parameters(method)?
+        .types
+        .into_iter()
+        .map(|idx| {
+            let ty = parser
+                .get_type(idx.into())
+                .ok_or(DexError::InvalidDex("parameter type_idx out of bounds"))?;
+            let descr = usize::try_from(ty.descriptor_idx)
+                .map_err(|_| DexError::InvalidDex("descriptor_idx out of range"))?;
+            Ok(parser.get_string(descr)?)
+        })
+        .collect()
 }
 
 /// The lowering of method bodies into CTADL IR: what one thread needs to lower one method at a
@@ -231,10 +334,12 @@ impl Importer {
             clone_statements: 0,
             globals: Default::default(),
             class_defs: Vec::new(),
+            dropped: Dropped::default(),
         }
     }
 
     /// Process one dex file into the program. Stubs any methods that are called but not defined.
+    /// A class, method or stub it cannot read is left out and recorded in [`Importer::dropped`].
     ///
     /// Three passes. The first walks the classes and methods in file order and does all the
     /// bookkeeping -- function slots, VMT rows, parameters -- collecting a [`Job`] per method
@@ -247,11 +352,28 @@ impl Importer {
         parser: &DexParser<'_>,
         artifact_key: ArtifactKey,
         builders: &mut ProgramInfoBuilder,
-    ) -> Result<(), Error> {
+    ) {
         let bookkeeping = PhaseTimer::start();
         let mut jobs: Vec<Job> = Vec::new();
-        for class_def in parser.classes() {
-            let class_name = parser.class_name(class_def)?;
+        for (class_number, class_def) in parser.classes().enumerate() {
+            // What can fail is read first, so that a class that cannot be read is left out
+            // whole.
+            let read = parser.class_name(class_def).and_then(|name| {
+                let interfaces = parser.class_interfaces(class_def)?;
+                let class_data = parser.class_data(class_def)?;
+                Ok((name, interfaces, class_data))
+            });
+            let (class_name, iface_type_list, class_data) = match read {
+                Ok(read) => read,
+                Err(e) => {
+                    let name = parser.class_name(class_def).unwrap_or_else(|_| {
+                        format!("class_defs[{class_number}] in {}", artifact_key.path)
+                    });
+                    log::debug!("dex: leaving out class {name}: {e}");
+                    self.dropped.classes.push((name, e.to_string()));
+                    continue;
+                }
+            };
             self.class_defs
                 .push((class_name.clone(), artifact_key.clone(), class_def.offset));
             log::trace!("Class: {}", class_name);
@@ -265,7 +387,6 @@ impl Importer {
             } else {
                 None
             };
-            let iface_type_list = parser.class_interfaces(class_def)?;
             let mut iface_vec = Vec::new();
             for type_idx in iface_type_list.types {
                 if let Some(t) = parser.get_type(type_idx as usize)
@@ -294,15 +415,51 @@ impl Importer {
                 superclass: superclass_opt.map(|c| c.0),
                 interfaces: iface_vec.into_iter().map(|c| c.0).collect(),
             });
-            let class_data = parser.class_data(class_def)?;
             for enc in class_data
                 .direct_methods
                 .iter()
                 .chain(class_data.virtual_methods.iter())
             {
-                let mi = parser.get_method(enc.method_idx as usize).unwrap();
-                // fully qualified signature with class name, simple name, and descriptor
-                let sig = parser.method_signature(mi)?;
+                // What can fail is read first: a definition that cannot be read is left out
+                // whole, and a call to it gets an extern stub, as for a method defined nowhere.
+                let mut sig = None;
+                let read = (|| -> Result<MethodRead, Error> {
+                    let mi = parser
+                        .get_method(enc.method_idx as usize)
+                        .ok_or(DexError::InvalidDex("method_idx out of bounds"))?;
+                    // fully qualified signature with class name, simple name, and descriptor
+                    let s = parser.method_signature(mi)?;
+                    sig = Some(s.clone());
+                    let triple = parser.method_triple(mi)?;
+                    let code = parser.method_code(enc)?;
+                    let param_descrs = if code.is_some() {
+                        param_descriptors(parser, mi)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(MethodRead {
+                        sig: s,
+                        triple,
+                        code,
+                        param_descrs,
+                    })
+                })();
+                let MethodRead {
+                    sig,
+                    triple: (class_name, method_name, method_descr),
+                    code,
+                    param_descrs,
+                } = match read {
+                    Ok(read) => read,
+                    Err(e) => {
+                        let name = sig.unwrap_or_else(|| {
+                            format!("method_ids[{}] in {}", enc.method_idx, artifact_key.path)
+                        });
+                        log::debug!("dex: leaving out method {name}: {e}");
+                        self.dropped.methods.push((name, error_text(&e)));
+                        continue;
+                    }
+                };
                 // we have the definition
                 self.ext.remove(&sig);
                 // We may have encountered this method as an "extern" in a previous dex file - if
@@ -317,7 +474,6 @@ impl Importer {
                 };
                 let fdat = &mut builders.program[fidx];
                 fdat.name = sig.clone();
-                let (class_name, method_name, method_descr) = parser.method_triple(mi)?;
                 builders.vmt.names.push(
                     FunctionNames::new(sig.as_str(), method_name.as_str())
                         .with_parent(class_name.as_str())
@@ -360,19 +516,16 @@ impl Importer {
                 }
 
                 // Parse the instruction stream for the method.
-                if let Some(code) = parser.method_code(enc)? {
+                if let Some(code) = code {
                     // ---------------------------------------------------------------------
                     // Handle parameter types
-                    let param_types = parser.method_parameters(mi)?.types;
                     // Add "this" parameter as param 0
                     if !ACC_STATIC.is_set_in(enc.access_flags)
                         && !ACC_NATIVE.is_set_in(enc.access_flags)
                     {
                         fdat.params.push(ParameterType::Shared);
                     }
-                    for param_idx in param_types.into_iter() {
-                        let ty = parser.get_type(param_idx.into()).unwrap();
-                        let descr = parser.get_string(ty.descriptor_idx.try_into().unwrap())?;
+                    for descr in param_descrs {
                         // double-wide arguments take two registers
                         let reg_count = if descr.starts_with("J") || descr.starts_with("D") {
                             2
@@ -418,7 +571,7 @@ impl Importer {
 
         bookkeeping.done(&format!("bookkeeping, {} jobs", jobs.len()));
         let timer = PhaseTimer::start();
-        let call_to = self.lower_and_place(parser, &artifact_key, builders, jobs)?;
+        let call_to = self.lower_and_place(parser, &artifact_key, builders, jobs);
         timer.done("lower and place");
 
         // define extern funcs and parameters/return value
@@ -426,19 +579,34 @@ impl Importer {
             let mut call_to: Vec<_> = call_to.into_iter().collect();
             call_to.sort();
             for extern_id in call_to {
-                let java_sig = parser
-                    .method_signature(&extern_id)
-                    .err_context(|| format!("method_signature: {extern_id:?}"))?;
+                let java_sig = match parser.method_signature(&extern_id) {
+                    Ok(sig) => sig,
+                    Err(e) => {
+                        self.dropped.externs.push((
+                            format!("{extern_id:?} in {}", artifact_key.path),
+                            e.to_string(),
+                        ));
+                        continue;
+                    }
+                };
                 if self.defined.contains_key(&java_sig) {
                     continue;
                 }
+                // What can fail is read first, so that a stub that cannot be made is left out.
+                let read = param_descriptors(parser, &extern_id)
+                    .and_then(|descrs| Ok((descrs, parser.method_triple(&extern_id)?)));
+                let (param_descrs, (class_name, method_name, descr)) = match read {
+                    Ok(read) => read,
+                    Err(e) => {
+                        self.dropped.externs.push((java_sig, error_text(&e)));
+                        continue;
+                    }
+                };
                 let fidx = builders.program.new_function();
                 self.defined.insert(java_sig.clone(), fidx);
                 let fdat = &mut builders.program.functions[fidx];
                 fdat.name = java_sig.clone();
-                for ty in parser.method_parameters(&extern_id)?.types {
-                    let ty = parser.get_type(ty.into()).unwrap();
-                    let descr = parser.get_string(ty.descriptor_idx.try_into().unwrap())?;
+                for descr in param_descrs {
                     fdat.params.push(if !descr.starts_with("L") {
                         ParameterType::SharedFields
                     } else {
@@ -447,9 +615,6 @@ impl Importer {
                 }
                 // All functions return 2 values: (normal_return, exception_return)
                 fdat.return_type = ReturnType { arity: 2 };
-                let (class_name, method_name, descr) = parser
-                    .method_triple(&extern_id)
-                    .err_context(|| format!("method_triple: {extern_id:?}"))?;
                 builders.vmt.names.push(
                     FunctionNames::new(java_sig.as_str(), method_name.as_str())
                         .with_parent(class_name.as_str())
@@ -466,8 +631,6 @@ impl Importer {
                 );
             }
         }
-
-        Ok(())
     }
 
     /// Allocates the functions the clones of merged method `sig` will fill, one per class id,
@@ -533,7 +696,7 @@ impl Importer {
         artifact_key: &ArtifactKey,
         builders: &mut ProgramInfoBuilder,
         jobs: Vec<Job>,
-    ) -> Result<HashSet<MethodId>, Error> {
+    ) -> HashSet<MethodId> {
         use rayon::prelude::*;
 
         /// Bodies per batch: enough to keep every thread busy across uneven method sizes, few
@@ -541,13 +704,19 @@ impl Importer {
         const BATCH: usize = 4096;
 
         let merged = Arc::clone(&self.merged);
-        let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Error>, HashSet<MethodId>)> {
+        let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Failed>, HashSet<MethodId>)> {
             batch
                 .par_iter()
                 .map_init(
                     || Context::for_file(Arc::clone(&merged)),
                     |ctx, job| {
-                        let lowered = ctx.lower_job(parser, job);
+                        let lowered = ctx.lower_job(parser, job).map_err(|error| Failed {
+                            fidxs: std::iter::once(job.fidx)
+                                .chain(job.clones.iter().map(|&(fidx, _)| fidx))
+                                .collect(),
+                            params: job.params.clone(),
+                            error,
+                        });
                         (lowered, std::mem::take(&mut ctx.call_to))
                     },
                 )
@@ -560,36 +729,38 @@ impl Importer {
         let (mut placing, mut waiting) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         while let Some(results) = current.take() {
             let next_batch = batches.next();
-            let mut placed = Ok(());
             // Lower the next batch while this one is placed.
             let started = std::time::Instant::now();
             rayon::scope(|scope| {
                 scope.spawn(|_| current = next_batch.map(lower));
-                placed = self.place(results, artifact_key, &mut file, builders, &mut call_to);
+                self.place(results, artifact_key, &mut file, builders, &mut call_to);
                 placing += started.elapsed();
             });
             waiting += started.elapsed();
-            placed?;
         }
         log::debug!(
             target: "ctadl_dex::timing",
             "placing: {placing:.2?} of {waiting:.2?} lowering and placing"
         );
-        Ok(call_to)
+        call_to
     }
 
     /// Puts a batch of lowered methods, and their clones, into the program, in order: interns
     /// their spans and declares their globals in the order lowering them in place would have,
     /// then rewrites their statements to use the program's ids (in parallel: each body on its
     /// own), then moves them into their functions.
+    ///
+    /// A method that failed to lower gets [`empty_body`] in its function and its clones', unless
+    /// an earlier definition already filled them, and is recorded as dropped. The calls it made
+    /// before failing are not kept: the body that made them is gone, so they need no stubs.
     fn place(
         &mut self,
-        batch: Vec<(Result<Lowered, Error>, HashSet<MethodId>)>,
+        batch: Vec<(Result<Lowered, Failed>, HashSet<MethodId>)>,
         artifact_key: &ArtifactKey,
         file: &mut Option<source_info::FileId>,
         builders: &mut ProgramInfoBuilder,
         call_to: &mut HashSet<MethodId>,
-    ) -> Result<(), Error> {
+    ) {
         use rayon::prelude::*;
 
         /// One lowered method with the program's ids for what it uses.
@@ -617,26 +788,47 @@ impl Importer {
             let mut targets = HashSet::new();
             let repeats = batch
                 .iter()
-                .filter_map(|(lowered, _)| lowered.as_ref().ok())
-                .flat_map(|lowered| lowered.bodies.iter().map(|(fidx, _, _)| *fidx))
+                .flat_map(|(lowered, _)| match lowered {
+                    Ok(lowered) => lowered.bodies.iter().map(|(fidx, _, _)| *fidx).collect(),
+                    Err(failed) => failed.fidxs.clone(),
+                })
                 .any(|fidx| !targets.insert(fidx));
             if repeats {
                 for one in batch {
-                    self.place(vec![one], artifact_key, file, builders, call_to)?;
+                    self.place(vec![one], artifact_key, file, builders, call_to);
                 }
-                return Ok(());
+                return;
             }
         }
         let mut placed = Vec::with_capacity(batch.len());
         for (lowered, called) in batch {
-            call_to.extend(called);
             let Lowered {
                 bodies,
                 spans,
                 globals,
                 clone_statements,
                 empty_union,
-            } = lowered?;
+            } = match lowered {
+                Ok(lowered) => lowered,
+                Err(Failed {
+                    fidxs,
+                    params,
+                    error,
+                }) => {
+                    let name = builders.program[fidxs[0]].name.clone();
+                    log::debug!("dex: importing {name} without a body: {error}");
+                    for fidx in fidxs {
+                        let slot = &mut builders.program[fidx];
+                        if slot.blocks.is_empty() && slot.locals.is_empty() {
+                            slot.params = params.clone();
+                            empty_body(slot);
+                        }
+                    }
+                    self.dropped.methods.push((name, error_text(&error)));
+                    continue;
+                }
+            };
+            call_to.extend(called);
             self.clone_statements += clone_statements;
             let spans: Vec<Vec<source_info::FileSpanId>> = spans
                 .iter()
@@ -718,7 +910,6 @@ impl Importer {
                 }
             }
         }
-        Ok(())
     }
 
     fn finish(
@@ -739,11 +930,12 @@ impl Importer {
             }
         }
         log::trace!("program: {program}");
-        let notifications = self
+        let mut notifications = self
             .merged
             .guardrail_notifications(self.clone_statements, || {
                 program.functions.iter().map(statement_count).sum()
             });
+        notifications.extend(std::mem::take(&mut self.dropped).notifications(), None);
         let mut ext: Vec<_> = self.ext.drain().collect();
         // Sort for determinism
         ext.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -1686,6 +1878,14 @@ struct Job {
     enclosing: Arc<EnclosingClass>,
     /// The function and class id of each clone of the body (see [`Importer::plan_clones`]).
     clones: Vec<(FunctionIdx, i64)>,
+}
+
+/// A [`Job`] that [`Context::lower_job`] could not lower.
+struct Failed {
+    /// The job's function, then its clones'.
+    fidxs: Vec<FunctionIdx>,
+    params: Params,
+    error: Error,
 }
 
 /// What [`Context::lower_job`] made of a [`Job`].

@@ -17,6 +17,7 @@ source-info = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 test-log = "0.2.19"
+zip = { version = "9.0.5", default-features = false }
 
 [lints]
 workspace = true
