@@ -57,8 +57,6 @@ struct Pending {
     stmt_pos: usize,
     /// The def's right-hand side.
     sources: Sources,
-    /// Variables read by `sources`; a write to any of these kills the entry.
-    src_vars: SmallVec<[Variable; 2]>,
 }
 
 /// Runs copy coalescing on one function, returning the number of fused copy
@@ -95,6 +93,9 @@ pub fn coalesce_function(function: &mut FunctionData) -> usize {
     let mut removed = 0usize;
     for block in function.blocks.blocks_mut_preserves_cfg().iter_mut() {
         let mut pending: HashMap<Variable, Pending> = HashMap::new();
+        // For each variable, the pending defs whose sources read it: the ones a write to it
+        // kills. An entry may name a def no longer pending, which has nothing left to kill.
+        let mut readers: HashMap<Variable, SmallVec<[Variable; 2]>> = HashMap::new();
         // Def statement positions that were fused and must be deleted.
         let mut dead: Vec<usize> = Vec::new();
 
@@ -155,8 +156,10 @@ pub fn coalesce_function(function: &mut FunctionData) -> usize {
                 if matches!(stmt.kind, StatementKind::CallAssign { .. }) {
                     written.extend(stmt.iter_src_var().map(|v| v.variable));
                 }
-                if !written.is_empty() {
-                    pending.retain(|_, p| !p.src_vars.iter().any(|sv| written.contains(sv)));
+                for w in &written {
+                    for d in readers.remove(w).into_iter().flatten() {
+                        pending.remove(&d);
+                    }
                 }
             }
 
@@ -189,12 +192,14 @@ pub fn coalesce_function(function: &mut FunctionData) -> usize {
                     }
                 }
                 if ok {
+                    for &sv in &src_vars {
+                        readers.entry(sv).or_default().push(dest.variable);
+                    }
                     pending.insert(
                         dest.variable,
                         Pending {
                             stmt_pos: pos,
                             sources: sources.clone(),
-                            src_vars,
                         },
                     );
                 }
