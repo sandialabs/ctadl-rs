@@ -188,15 +188,15 @@ struct Importer {
     /// the offset of its `class_def_item` there: where the global is declared. Located
     /// in [`Importer::finish`], once every class has been lowered.
     class_defs: Vec<(String, ArtifactKey, u32)>,
-    /// What the import could not read and left out, for the notification [`Importer::finish`]
-    /// makes of it.
+    /// Reported by [`Importer::finish`].
     dropped: Dropped,
 }
 
 /// The methods and classes an import left out, each with its error, in the order it met them.
 #[derive(Debug, Default)]
 struct Dropped {
-    /// Methods imported without a body: lowering failed, or their definition could not be read.
+    /// Methods imported without a body because lowering failed, or left out because their
+    /// definition could not be read.
     methods: Vec<(String, String)>,
     /// Classes left out whole.
     classes: Vec<(String, String)>,
@@ -268,8 +268,7 @@ fn error_text(e: &Error) -> String {
     text
 }
 
-/// What [`Importer::process`] reads of one method definition before it changes anything, so that
-/// a definition it cannot read is left out whole.
+/// What [`Importer::process`] reads of one method definition.
 struct MethodRead {
     sig: String,
     triple: (String, String, String),
@@ -339,7 +338,9 @@ impl Importer {
     }
 
     /// Process one dex file into the program. Stubs any methods that are called but not defined.
-    /// A class, method or stub it cannot read is left out and recorded in [`Importer::dropped`].
+    /// Each class, method definition and extern stub is read in full before anything is recorded
+    /// for it, so that one it cannot read is left out whole and recorded in
+    /// [`Importer::dropped`].
     ///
     /// Three passes. The first walks the classes and methods in file order and does all the
     /// bookkeeping -- function slots, VMT rows, parameters -- collecting a [`Job`] per method
@@ -356,8 +357,6 @@ impl Importer {
         let bookkeeping = PhaseTimer::start();
         let mut jobs: Vec<Job> = Vec::new();
         for (class_number, class_def) in parser.classes().enumerate() {
-            // What can fail is read first, so that a class that cannot be read is left out
-            // whole.
             let read = parser.class_name(class_def).and_then(|name| {
                 let interfaces = parser.class_interfaces(class_def)?;
                 let class_data = parser.class_data(class_def)?;
@@ -420,8 +419,8 @@ impl Importer {
                 .iter()
                 .chain(class_data.virtual_methods.iter())
             {
-                // What can fail is read first: a definition that cannot be read is left out
-                // whole, and a call to it gets an extern stub, as for a method defined nowhere.
+                // A call to a definition left out gets an extern stub, as for a method defined
+                // nowhere.
                 let mut sig = None;
                 let read = (|| -> Result<MethodRead, Error> {
                     let mi = parser
@@ -592,7 +591,6 @@ impl Importer {
                 if self.defined.contains_key(&java_sig) {
                     continue;
                 }
-                // What can fail is read first, so that a stub that cannot be made is left out.
                 let read = param_descriptors(parser, &extern_id)
                     .and_then(|descrs| Ok((descrs, parser.method_triple(&extern_id)?)));
                 let (param_descrs, (class_name, method_name, descr)) = match read {
