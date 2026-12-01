@@ -100,7 +100,7 @@ fn fold(p: Path, n: usize, h: u32) -> u32 {
 /// Every prefix of `p`, shortest first: `[]`, `p[..1]`, and so on up to `p` itself, as
 /// [`Path::prefix_keys`] has them. A prefix of `head · tail` is `[]` or `head` consed onto a
 /// prefix of `tail`, so each path's prefixes take one cons apiece from its tail's, which `memo`
-/// keeps for the members sharing that tail. A prefix of a normal path is normal, so the cons
+/// keeps for the paths sharing that tail. A prefix of a normal path is normal, so the cons
 /// needs no renormalizing.
 fn prefixes(p: Path, memo: &mut hashbrown::HashMap<Path, Box<[Path]>>) -> &[Path] {
     const EMPTY: &[Path] = &[Path::EMPTY];
