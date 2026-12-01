@@ -1730,9 +1730,10 @@ fn collect(mut rows: Vec<(Symbol, Symbol, Symbol, Symbol)>) -> ChaResolvents {
     let mut groups: Vec<(SignatureKey, SmallVec<[Symbol; 4]>)> = Vec::new();
     for (c, n, d, id) in rows {
         log::trace!("Adding entry: {c}, {n}, {d} -> {id}");
+        let key = (c, n, d);
         match groups.last_mut() {
-            Some(((gc, gn, gd), ids)) if *gc == c && *gn == n && *gd == d => ids.push(id),
-            _ => groups.push(((c, n, d), smallvec::smallvec![id])),
+            Some((last, ids)) if *last == key => ids.push(id),
+            _ => groups.push((key, smallvec::smallvec![id])),
         }
     }
     groups.into_iter().collect()
