@@ -22,6 +22,7 @@ directly: that assigns its `Param` variable, which SSA versions; version 0 is th
 value.
 */
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,7 +32,9 @@ use smallvec::{SmallVec, smallvec};
 use source_info::{ArtifactKey, SpanLen};
 
 use ctadl_import::error::{Error, ErrorContext};
-use ctadl_import::notifications::Notifications;
+use ctadl_import::notifications::{
+    DEFAULT_MESSAGE, INVOKE_CUSTOM_WITHOUT_TARGET, Level, Notifications,
+};
 use ctadl_ir::cir::call::{
     CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
     JavaSimpleName, VirtualMethodTable,
@@ -52,6 +55,30 @@ fn statement_count(f: &FunctionData) -> usize {
         .iter_enumerated()
         .map(|(_, b)| b.statements.len())
         .sum()
+}
+
+/// Adds the one [`INVOKE_CUSTOM_WITHOUT_TARGET`] of an import whose methods have `sites`
+/// `invoke-custom` call sites, by signature, if any do.
+fn push_invoke_custom(notifications: &mut Notifications, sites: &BTreeMap<String, usize>) {
+    if sites.is_empty() {
+        return;
+    }
+    let calls: usize = sites.values().sum();
+    let examples: Vec<&str> = sites.keys().take(3).map(String::as_str).collect();
+    notifications.push(
+        &INVOKE_CUSTOM_WITHOUT_TARGET,
+        DEFAULT_MESSAGE,
+        Level::Warning,
+        vec![
+            calls.to_string(),
+            sites.len().to_string(),
+            examples.join(", "),
+        ],
+        BTreeMap::from([
+            ("calls".to_string(), serde_json::json!(calls)),
+            ("methods".to_string(), serde_json::json!(sites.len())),
+        ]),
+    );
 }
 
 /// Gives `fdat` a body that returns at once, with no flows.
@@ -181,6 +208,9 @@ struct Importer {
     merged: Arc<merged::MergedClasses>,
     /// Statements in the clones of merged methods, for the guardrail in [`Importer::finish`].
     clone_statements: usize,
+    /// The `invoke-custom` call sites of each method that has any, by signature, for
+    /// [`Importer::finish`] to report.
+    invoke_custom: BTreeMap<String, usize>,
     /// The globals declared so far: one per class that owns a static field. Moved into the
     /// program at [`Importer::finish`].
     globals: ctadl_ir::cir::Globals,
@@ -322,6 +352,8 @@ struct Context {
     /// statements of an instruction carry `1 +` its position here as their span id until
     /// [`Importer::place`] interns the real one.
     spans: Vec<u32>,
+    /// The `invoke-custom` call sites lowered since this was last reset.
+    invoke_custom: usize,
 }
 
 impl Importer {
@@ -331,6 +363,7 @@ impl Importer {
             ext: Default::default(),
             merged: Arc::new(merged),
             clone_statements: 0,
+            invoke_custom: BTreeMap::new(),
             globals: Default::default(),
             class_defs: Vec::new(),
             dropped: Dropped::default(),
@@ -805,6 +838,7 @@ impl Importer {
                 spans,
                 globals,
                 clone_statements,
+                invoke_custom,
                 empty_union,
             } = match lowered {
                 Ok(lowered) => lowered,
@@ -828,6 +862,9 @@ impl Importer {
             };
             call_to.extend(called);
             self.clone_statements += clone_statements;
+            if let Some((sig, sites)) = invoke_custom {
+                *self.invoke_custom.entry(sig).or_default() += sites;
+            }
             let spans: Vec<Vec<source_info::FileSpanId>> = spans
                 .iter()
                 .map(|offsets| {
@@ -934,6 +971,7 @@ impl Importer {
                 program.functions.iter().map(statement_count).sum()
             });
         notifications.extend(std::mem::take(&mut self.dropped).notifications(), None);
+        push_invoke_custom(&mut notifications, &self.invoke_custom);
         let mut ext: Vec<_> = self.ext.drain().collect();
         // Sort for determinism
         ext.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -1037,6 +1075,7 @@ impl Context {
             instance_fields: Default::default(),
             spans: Vec::new(),
             pc: 0,
+            invoke_custom: 0,
         }
     }
 
@@ -1064,6 +1103,7 @@ impl Context {
             ..Default::default()
         };
         self.retag = self.merged.retags(&job.sig, None);
+        self.invoke_custom = 0;
         if job.empty_union {
             empty_body(&mut base);
         } else {
@@ -1076,6 +1116,9 @@ impl Context {
 
         if !job.clones.is_empty() {
             self.lower_clones(parser, job, &mut out)?;
+        }
+        if self.invoke_custom > 0 {
+            out.invoke_custom = Some((job.sig.clone(), self.invoke_custom));
         }
         out.globals = std::mem::take(&mut self.globals);
         Ok(out)
@@ -1107,7 +1150,10 @@ impl Context {
         };
         self.counter.reset();
         self.retag.clear();
+        self.invoke_custom = 0;
         let info = self.lower_code(parser, &job.code, &mut template, &HashMap::new())?;
+        // The clones lower the body again; its call sites count once, as the template has them.
+        let invoke_custom = self.invoke_custom;
         let template_spans = out.spans.len();
         out.spans.push(std::mem::take(&mut self.spans));
         for &(fidx, id) in &job.clones {
@@ -1143,6 +1189,7 @@ impl Context {
             out.bodies.push((fidx, fdat, spans));
         }
         self.retag.clear();
+        self.invoke_custom = invoke_custom;
         Ok(())
     }
 
@@ -1381,6 +1428,7 @@ impl Context {
                 .iter()
                 .map(|reg| AccessPath::from(reg_to_var(code, *reg, locals)).into())
                 .collect();
+            self.invoke_custom += 1;
             return Some(self.call_assign(CallStyle::Unknown, args, locals));
         }
 
@@ -1897,6 +1945,8 @@ struct Lowered {
     /// The globals the bodies use, numbered in the order they first used them.
     globals: ctadl_ir::cir::Globals,
     clone_statements: usize,
+    /// The method's signature and its `invoke-custom` call sites, if it has any.
+    invoke_custom: Option<(String, usize)>,
     /// Whether the method body is [`empty_body`]'s.
     empty_union: bool,
 }
