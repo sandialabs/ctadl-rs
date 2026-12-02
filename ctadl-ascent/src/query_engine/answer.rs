@@ -350,8 +350,8 @@ mod tests {
 
     use super::*;
     use crate::facts::{
-        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GlobalId, InsnId,
-        Label, PackedInsnSiteId, Path, RETURN_INDEX,
+        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, InsnId, Label,
+        PackedInsnSiteId, Path, RETURN_INDEX,
     };
     use crate::models::portcullis::parse::parse_program;
     use crate::query_engine::search::tests::{
@@ -647,10 +647,11 @@ mod tests {
         }
     }
 
-    /// A source on a sink's vertex reaches that sink only by a route back to it across a call:
-    /// a `Call` or `Return` edge, or a summary edge. No edge, the `#value` round trip, a copy at
-    /// the empty path and a loop through a global are no path. There is one search under
-    /// an `any` source side, one per source under an `each` one.
+    /// A source on a sink's vertex reaches that sink only by a route back to it across a call.
+    /// The Flowy fixtures `shared_vertex_*.tnt` in `tests/tnt` check which routes those are;
+    /// Flowy has no saturating source, so a plain and a saturating source on one vertex are
+    /// checked here. There is one search under an `any` source side, one per source under an
+    /// `each` one.
     #[test]
     fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call() {
         /// The four forms, in the order a row lists its answers.
@@ -660,14 +661,12 @@ mod tests {
             "query(source -> each sink);",
             "query(each source -> each sink);",
         ];
-        let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
+        let f = FunctionId::new(0);
         let e = Path::empty();
-        let (a, b, c, v) = (local("a"), local("b"), local("c"), local("v"));
-        let g = FlowVariable::global(GlobalId::new("g"));
+        let (b, v) = (local("b"), local("v"));
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
-        let field_f = field_path("f");
         let facts = facts_with;
-        let both = |func: u32, var: FlowVariable| [source(func, var, false), sink(func, var)];
+        let both_levels = |var| vec![source(0, var, false), source(0, var, true), sink(0, var)];
         // The summary loop: `v` into an argument of the call at 10, copied by its summary into
         // another argument, and back into `v`. No `call` row.
         let summary_loop = vec![
@@ -675,18 +674,10 @@ mod tests {
             (f, call_arg(10, 1), e, call_arg(10, 0), e),
             (f, v, e, call_arg(10, 1), e),
         ];
-        let both_levels = |var| vec![source(0, var, false), source(0, var, true), sink(0, var)];
-        let mut entered = call_facts(FormalType::Shared, both(1, v).into());
-        entered.assign = vec![
-            (caller, actual(1), e, v, e),
-            (callee, g, e, formal(0), e),
-            (caller, v, e, g, e),
-        ];
-        merge_endpoints(&mut entered.endpoints);
 
         // The `#value` round trip is in the graph: the source on `b` steps to `b.#value`, which
-        // steps back to the sink on `b`.
-        let value_trip = facts(vec![], vec![(e,), (value,)], both(0, b).into());
+        // steps back to the sink on `b`. It is no path all the same.
+        let value_trip = facts(vec![], vec![(e,), (value,)], both_levels(b));
         let graph = CompactGraph::new(&value_trip);
         let start = graph.endpoint_start(&start_node(&source(0, b, false)));
         assert!(graph.labeled_successors(&start).iter().any(|(n, _)| {
@@ -699,101 +690,19 @@ mod tests {
 
         type Pairs = &'static [(&'static str, &'static str)];
         let vv: Pairs = &[("v", "v")];
-        let rows: Vec<(&str, QueryFacts, usize, [Pairs; 4])> = vec![
-            (
-                // The copy `b = a` goes one way at the empty path, so nothing leads from `b` back
-                // to it; `a` reaches `b` from elsewhere.
-                "a copy into a shared vertex",
-                facts(
-                    vec![(f, b, e, a, e)],
-                    vec![(e,)],
-                    vec![
-                        source(0, a, false),
-                        source(0, b, false),
-                        source(0, c, false),
-                        sink(0, b),
-                        sink(0, c),
-                    ],
-                ),
-                2,
-                [&[("a", "b")]; 4],
-            ),
-            (
-                "the #value round trip",
-                facts(vec![], vec![(e,), (value,)], both(0, b).into()),
-                1,
-                [&[]; 4],
-            ),
-            ("a loop through an entered callee", entered, 1, [vv; 4]),
-            (
-                "a loop through a summary edge",
-                facts(summary_loop.clone(), vec![(e,)], both(0, v).into()),
-                1,
-                [vv; 4],
-            ),
-            (
-                // A value taint does not hop back along the summary's copy.
-                "a value on a summary's copy",
-                facts(
-                    vec![(f, call_arg(10, 1), e, call_arg(10, 0), e)],
-                    vec![(e,)],
-                    both(0, call_arg(10, 1)).into(),
-                ),
-                1,
-                [&[]; 4],
-            ),
-            (
-                // A field taint hops back to the argument the summary copies, and the copy
-                // carries it forward again.
-                "the field round trip across a summary",
-                facts(
-                    vec![(f, call_arg(10, 1), e, call_arg(10, 0), e)],
-                    vec![(e,), (field_f,)],
-                    vec![
-                        source_at(0, call_arg(10, 1), field_f),
-                        sink_at(0, call_arg(10, 1), field_f),
-                    ],
-                ),
-                1,
-                [&[("10.1", "10.1")]; 4],
-            ),
+        let rows: Vec<(&str, QueryFacts, [Pairs; 4])> = vec![
             (
                 "a plain and a saturating source on a summary loop",
                 facts(summary_loop, vec![(e,)], both_levels(v)),
-                1,
                 [vv, &[("v", "v"), ("v", "v")], vv, &[("v", "v"), ("v", "v")]],
             ),
             (
                 "a plain and a saturating source on the #value round trip",
-                facts(vec![], vec![(e,), (value,)], both_levels(b)),
-                1,
+                value_trip,
                 [&[]; 4],
             ),
-            (
-                // `b` reaches `c` by the copy; neither reaches itself, and `c` does not reach
-                // `b`, since the copy goes one way.
-                "two shared vertices and a copy",
-                facts(
-                    vec![(f, c, e, b, e)],
-                    vec![(e,)],
-                    [both(0, b), both(0, c)].concat(),
-                ),
-                2,
-                [&[("b", "c")]; 4],
-            ),
-            (
-                // The load into `w` shows the global is crossed.
-                "a loop through a global",
-                facts(
-                    vec![(f, g, e, v, e), (f, v, e, g, e), (f, local("w"), e, g, e)],
-                    vec![(e,)],
-                    [both(0, v).as_slice(), &[sink(0, local("w"))]].concat(),
-                ),
-                1,
-                [&[("v", "w")]; 4],
-            ),
         ];
-        for (what, facts, shared, expected) in rows {
+        for (what, facts, expected) in rows {
             for (text, expected) in FORMS.into_iter().zip(expected) {
                 let expected: Vec<(String, String)> =
                     expected.iter().map(|(s, t)| pair(s, t)).collect();
@@ -808,7 +717,7 @@ mod tests {
                     1
                 };
                 assert_eq!(stats.searches, searches, "{what}: {text}");
-                assert_eq!(stats.shared_vertices, shared, "{what}: {text}");
+                assert_eq!(stats.shared_vertices, 1, "{what}: {text}");
                 // One path per pair: two paths with the same names start at the two levels.
                 for (i, p) in paths.iter().enumerate() {
                     assert!(
