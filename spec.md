@@ -5,6 +5,14 @@ also a sink, and replaces the searches set apart for such sinks by one mechanism
 ordinary search. It must stay consistent with `docs/query.md` (the contract), `docs/portcullis.md`
 and `docs/spec.md`. It does not sequence the work.
 
+It also changes the query's object hop: a value taint no longer hops back along a copy, except
+one written through a `Shared` formal (R16 to R21, D7). That part must stay consistent with
+`docs/ir.md` (S8) and the register in `docs/limitations.md`.
+
+Line numbers in Background down to "The reach projection", and in D1 to D6, are of the tree
+this branch started from (`43f457285`). Those in "The hop at a value path", R16 to R21 and D7
+are of the branch as it stands.
+
 ## Background
 
 **The present rule.** A source whose vertex is also a sink is no path to that sink, "with no
@@ -56,6 +64,31 @@ from a cycle, and both count the empty one as a reach:
 
 The contract tests pass today only because no fixture has a shared vertex.
 
+**The hop at a value path.** The object hop carries a taint on `v` back to each variable copied
+into `v`. It used to fire at the empty path too, a leftover of the Steensgaard copy classes.
+By S8 a taint at the empty path or at `#value` is the variable's own value and moves forward
+only (`docs/ir.md:155-168`), so the hop now fires for a field taint alone
+(`ctadl-ascent/src/query_engine/compact.rs:1153-1165`).
+
+That loses one flow the index means to keep. A `Shared` formal shares every path with the
+caller, the root included (`ctadl-ir/src/cir/mod.rs:882-886`), and `isout` lets a flow into
+its whole value out of the callee (`ctadl-index/src/facts.rs:1921-1937`). In the caller the
+taint lands on the call-argument vertex and goes forward to the actual by the call site's
+reverse edge (`ctadl-index/src/index_engine/mod.rs:1775-1788`), but no further back: a copy of
+the actual made before the call is not reached. `ctadl-ascent/tests/tnt/model_value_flow.tnt`
+shows it: with `sb4 = sb5; r2 = append(sb4, a); sink(sb5, Aliased)`, the `Aliased` source and
+sink are its only failing checks, 4 of 30. The fixture is skipped as a known limitation
+(`ctadl-ascent/tests/integration/flowy_tests.rs:81-93`).
+
+In that fixture the taint does not arrive by a `Return` edge. `append` is a model with no body,
+so it arrives by the summary edge `arg(0).#value <- arg(1)`. A summary edge writes an argument
+at a value path only through a `Shared` formal: a computed summary is filtered by `isout`
+(`index_engine/mod.rs:1843-1850`), and a model declares every formal it names `Shared`
+(`ctadl-ascent/src/codegen/model_matches.rs:164-174`).
+
+Java and CIL references, pcode parameters, endpoints and JNI are `Shared`; C and Lua parameters
+and Java primitives are `SharedFields`.
+
 ## Terms
 
 | Term | Meaning |
@@ -65,6 +98,9 @@ The contract tests pass today only because no fixture has a shared vertex.
 | Across a call | A `Call` edge, a `Return` edge, or a summary edge. |
 | Summary edge | An `Intra` edge between two call-argument vertices of one call instruction: the call's effect by a summary or a model. |
 | Home route | A walk from a start that has not yet gone across a call. |
+| Value path | The empty path or `#value`: the variable's own value. |
+| Field taint | A taint at any other path: on the object the variable holds. |
+| Whole write | A taint that arrives at a call's argument at a value path, by a `Return` edge through a `Shared` formal or by a summary edge. |
 
 ## Requirements
 
@@ -82,8 +118,10 @@ The contract tests pass today only because no fixture has a shared vertex.
 - R3. **A loop through a call is a path.** A source on a sink's vertex that reaches that vertex
   again by a route across at least one call is a connected pair, under every form.
 - R4. **A round trip across a summary is a path.** Where a summary copies one argument of a
-  call into another, a shared vertex on the written argument reaches itself by the hop back and
-  the copy forward. This is accepted as an imprecision, and `docs/query.md` names it.
+  call into another, a shared vertex at a field path of the written argument reaches itself by
+  the hop back and the copy forward. This is accepted as an imprecision, and `docs/query.md`
+  names it. A shared vertex at a value path of that argument does not: its seed is no whole
+  write (R18).
   In the other direction, a call's effect that is not a summary edge (D4) is not across a
   call, so a loop home whose only crossing is such an effect is no path: decided, and
   `docs/query.md` names it too.
@@ -92,8 +130,10 @@ The contract tests pass today only because no fixture has a shared vertex.
 
 **What does not change**
 
-- R6. **Runs with no shared vertex.** A run with no shared vertex writes the same SARIF as
-  today and discovers the same states in the same order.
+- R6. **Runs with no shared vertex.** The shared-vertex rule changes nothing in a run with no
+  shared vertex: it writes the same SARIF and discovers the same states in the same order as
+  the same engine would without origins. The hop rule (R16, R17) is apart from this: it may
+  change the answer of any run (C1).
 - R7. **Pairs on distinct vertices.** Arriving at a sink on another vertex is a step, so such a
   path needs no call: decided, to keep today's answers. A source and a sink on distinct vertices are connected
   exactly when they are today, in a run with shared vertices too. Which path is reported for
@@ -132,6 +172,31 @@ The contract tests pass today only because no fixture has a shared vertex.
   searches" and "Cost"), `docs/portcullis.md` (the sentence at `:110-111`) and the doc comments
   of `answer.rs` state R1 to R3 and R9, and no longer the present rule. `docs/spec.md` needs no
   change unless it is found to state the present rule.
+
+**The hop**
+
+- R16. **A value taint does not hop.** A taint at a value path moves along a whole-variable
+  copy forward only. A field taint hops back along it as before.
+- R17. **A whole write hops.** A whole write is also a taint, at the same path, on every
+  variable the argument was copied from, by any chain of whole-variable copies, and flows
+  forward from each. So `sb4 = sb5; append(sb4, a)` with `append` writing `arg(0).#value`
+  reaches a sink on `sb5`.
+- R18. **Nothing else at a value path hops.** A source seed, a store to `v.#value`, a taint
+  that arrived by a copy, and a taint on a call's return vertex do not hop at a value path.
+  A `SharedFields` or `Copied` formal lets no value path out, as today.
+- R19. **Cost of the hop.** A search node stays 12 bytes. Beyond the states of R10, a search
+  discovers at most one more state per variable, value path and level, and only on variables
+  reached back along copies from a call's argument.
+- R20. **Tests.** `model_value_flow.tnt` passes under the three context joins and is no longer
+  a known limitation. Engine tests cover a whole write by a `Return` edge and one by a summary
+  edge, each at the empty path and at `#value`, reaching a copy made before the call; a store
+  to `v.#value` and a return value, which do not hop; and the rows of
+  `a_source_on_a_sink_vertex_reaches_it_only_across_a_call`, whose answers do not move.
+- R21. **Documents.** The `shared formals` row of `docs/limitations.md:67` names the query
+  beside the index. `docs/query.md:56-58` and `:95-98` say which taints hop.
+  `docs/portcullis.md:691-692` says a `Shared` formal's `#value` does flow back. The doc
+  comment of `ObjectScope` (`ctadl-ascent/src/query_engine/search.rs:71-100`) states R16 to
+  R18. `docs/ir.md` does not change: S8 is as it is, and `Shared` stays a registered widening.
 
 ## Design
 
@@ -227,6 +292,65 @@ a call between them. Its sink step is still left out when the step before it is 
 instruction, which `docs/debugging.md:345-349` already allows; the result's `source` and
 `sink` name the ends either way.
 
+### D7. The whole write (R16, R17, R18, R19)
+
+`ObjectScope` gets a third value, `Whole`, beside `All` and `Fixed`
+(`ctadl-ascent/src/query_engine/search.rs:86-100`): the taint is about the object the variable
+holds, its whole value included. It takes the spare flag bit beside `FIXED_BIT`
+(`compact.rs:98-99`), so `CompactNode` and `CompactState` do not grow.
+
+A node becomes `Whole` in two places of `successors_into`, both only when the path it lands on
+is a value path and the vertex it lands on is an argument of the call, not a return:
+
+- the `Return` step (`compact.rs:1199-1217`), when the formal's type is `Shared`. `isout`
+  already lets nothing else out at a value path;
+- a summary step (D4): a step forward along an `assign` row between two call-argument
+  variables of one call (`compact.rs:1097-1112`). No formal type is looked up: the index
+  derives such a row at a value path only for a `Shared` formal (Background).
+
+Every other successor has the scope it has today.
+
+The object hop (`compact.rs:1153-1165`) fires for an `All` or `Whole` node at a field path, as
+today, and for a `Whole` node at a value path. The successor of a hop from a `Whole` node at a
+value path is `Whole`, so the hop chains up the copies; the forward copy steps bring it down to
+sibling copies as `Fixed`. Everywhere else `Whole` acts as `All`. The steps that keep the
+scope, the endpoint `#value` steps and the saturating sink step, keep `Whole`.
+
+`copies_by_dst` is unchanged (`compact.rs:487-495`). It leaves out a copy into a formal, so a
+whole write does not hop out of a function by its formals, and a copy into a call's return, so
+nothing hops off a return vertex.
+
+The summary test is made today only for a node with an origin (`compact.rs:1071-1075`). It is
+now made whenever the node is on a call-argument variable and the row lands on a value path,
+so a destination's key is still read only out of a call-argument variable.
+
+Invariants:
+
+- A `Whole` node at a value path is reached from a whole write by hops and the endpoint
+  `#value` steps only.
+- A `Whole` node has no origin: both steps that make one go across a call, and no step gives
+  an origin back. So R2 stands, and a home route never hops at a value path.
+
+The scope is part of the node and so of the visited key (D1). `taint_node` passes it on
+(`compact.rs:1040-1043`); nothing after the search tells `Whole` from `All`. The reach
+projection searches the same graph, so it follows without a change of its own.
+
+The reference evaluator does not model `Shared`, so a fixture that shows R17 differs from it
+under the `shared formals` row, as the index's write-back already does.
+
 ## Concerns
 
-None is open. The decisions taken are recorded in the requirements and the design.
+- C1. **Answers the hop moves.** The intent says runs with no shared vertex report what they
+  report today, and also that the hop changes. R16 can lose a path in any run: one that needed
+  a value taint to hop where no call wrote it. Whether a nightly answer moves is not known.
+  Options: require a clean `cargo xtask regression` and list every answer that moves; or
+  accept what moves unmeasured, as for shared vertices (R14). The spec assumes the first: a
+  moved answer is examined, and is a bug unless S8 says the lost path was none.
+- C2. **A summary edge counts as a return.** The intent says "returns through a `Shared`
+  formal". The fixture's failing case arrives by a model's summary edge, with no `Return` edge
+  in it. The spec assumes a summary edge onto an argument at a value path is a whole write
+  (D7), without a look at the formal's type, since the index makes such an edge only for a
+  `Shared` formal. A model makes its formals `Shared` whatever the front end said, so a C
+  function with a model `arg(0).#value <- arg(1)` hops too. The other option looks up the
+  callees' formal types at the call, and must choose what a call with callees of both types
+  does.
