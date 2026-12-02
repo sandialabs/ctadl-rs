@@ -1480,8 +1480,7 @@ mod endpoint_tests {
         assert_eq!(ep("source", "%D").formal, None);
     }
 
-    /// A statement `source` names the path it marks; one with only a label is an error, not a
-    /// call through a function pointer named `source`.
+    /// A statement `source` names the path it marks; one with only a label is an error.
     #[test]
     fn a_source_statement_needs_a_path() {
         let err =
