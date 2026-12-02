@@ -240,10 +240,13 @@ depend on it.
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
-  in adjacency order, which is content order
-  (`ctadl-ascent/src/query_engine/compact.rs:282-333`,
-  `ctadl-ascent/src/query_engine/compact.rs:580-686`), so discovery order depends only on the
-  start set, function ids and content (`ctadl-ir/src/graph/sweep.rs`).
+  in adjacency order. The assignment, address, load and copy lists are in content order, some
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:282-333`,
+  `ctadl-ascent/src/query_engine/compact.rs:580-686`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:748-750`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:689-710`), and a call
+  site is a function id and an instruction id. So discovery order depends only on the start set,
+  function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
   vertex. It is a valid path from that search's start set, not necessarily a shortest one.
   Under `any` sources it starts at whichever source of `S` its chain leads back to, not
