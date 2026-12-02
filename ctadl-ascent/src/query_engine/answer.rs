@@ -19,14 +19,14 @@ vertex that is a target there: a valid path from its start set, not necessarily 
 one. Searches share nothing: each search's states are dropped before the next one starts, and
 only the paths found are kept.
 
-Every path has a step, a move of the data to a call site: across a call (a `Call` or `Return`
-edge, or a step from one argument of a call to another, the call's effect by a summary or a
-model), or onto a sink on another vertex than its source's. So a source on a sink's vertex
-reaches that sink only by a route back to it across a call. A search recognizes such a route
-by the origin of its states (see [`SharedVertices`]): a start on a shared vertex, one with a
-selected source and a selected sink on it, begins with that vertex as its origin, and the
-first step across a call clears it. A state on its origin's vertex is home, no target, and the
-search goes on from it as from any state.
+Every path has a step: one across a call (a `Call` or `Return` edge, or a step from one argument
+of a call to another, the call's effect by a summary or a model), or one onto a sink on another
+vertex than its source's. So a source on a sink's vertex reaches that sink only by a route back
+to it across a call. A search recognizes such a route by the origin of its states (see
+[`SharedVertices`]): a start on a shared vertex, one with a selected source and a selected sink
+on it, begins with that vertex as its origin, and the first step across a call clears it. A
+state on its origin's vertex is home, no target, and the search goes on from it as from any
+state.
 */
 
 use std::cmp::Ordering;
@@ -48,8 +48,7 @@ type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// One path of an answer: from a start node to a target vertex, through `steps`, each the edge
 /// taken and the vertex it reaches. `steps` is never empty. When the sink is the start's vertex,
-/// some step goes across a call: a source on a sink's vertex is a path to that sink only by a
-/// route back to it across a call.
+/// some step goes across a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryPath {
     pub start: TaintNode,
@@ -228,8 +227,7 @@ pub(crate) fn answer_counted(
     if query.sources.is_empty() || query.sinks.is_empty() {
         return searches.paths;
     }
-    // The start nodes and target vertices in the graph's terms, translated once, each start on
-    // a shared vertex with that vertex as its origin.
+    // The start nodes and target vertices in the graph's terms, translated once.
     let targets: HashSet<CompactVertex> = query
         .sinks
         .iter()
@@ -273,7 +271,7 @@ struct Searches<'a> {
 impl Searches<'_> {
     /// One search from `starts`, appending its paths: one per target vertex when `each_sink`,
     /// otherwise the first one found. A state on a target vertex is a target unless it is home
-    /// by `shared`: the start, or a route back to it across no call.
+    /// ([`SharedVertices::is_home`]).
     fn search(
         &mut self,
         starts: &[CompactNode],
@@ -624,22 +622,19 @@ mod tests {
         }
     }
 
-    /// The four forms, in the order a row of
-    /// [`a_source_on_a_sink_vertex_reaches_it_only_across_a_call`] lists its answers.
-    const FORMS: [&str; 4] = [
-        "query(source -> sink);",
-        "query(each source -> sink);",
-        "query(source -> each sink);",
-        "query(each source -> each sink);",
-    ];
-
     /// A source on a sink's vertex reaches that sink only by a route back to it across a call:
     /// a `Call` or `Return` edge, or a summary edge. No edge, the `#value` round trip, the alias
-    /// round trip of a copy and a loop through a global are no path. Each search is an ordinary
-    /// one, with every target: one under an `any` source side, one per source under an `each`
-    /// one.
+    /// round trip of a copy and a loop through a global are no path. There is one search under
+    /// an `any` source side, one per source under an `each` one.
     #[test]
     fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call() {
+        /// The four forms, in the order a row lists its answers.
+        const FORMS: [&str; 4] = [
+            "query(source -> sink);",
+            "query(each source -> sink);",
+            "query(source -> each sink);",
+            "query(each source -> each sink);",
+        ];
         let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
         let e = Path::empty();
         let (a, b, c, v) = (local("a"), local("b"), local("c"), local("v"));

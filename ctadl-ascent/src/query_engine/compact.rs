@@ -101,8 +101,7 @@ const RESTRICTED_BIT: u32 = 0b1000;
 /// The flags take the low byte of a node's bits, the origin the 24 bits above them.
 const ORIGIN_SHIFT: u32 = 8;
 const FLAG_MASK: u32 = (1 << ORIGIN_SHIFT) - 1;
-/// The number of origins a node can name: zero in the bits is none, `index + 1` is origin
-/// `index`.
+/// The number of origins a node can name.
 const ORIGINS: u32 = (1 << (32 - ORIGIN_SHIFT)) - 1;
 
 fn level_bits(level: TaintLevel) -> u32 {
@@ -121,10 +120,10 @@ fn level_bits(level: TaintLevel) -> u32 {
 /// orthogonal.
 ///
 /// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
-/// the node is reached from across no call. Successor generation passes it on along every edge
-/// but one across a call, which clears it, and otherwise ignores it: a node with an origin has
-/// the successors of the node without. Being part of the node, it is part of the visited key, so
-/// a node with an origin and the same node without are two states.
+/// the node is reached from across no call. Successor generation ignores it, except to pass it
+/// on as [`CompactGraph::successors_into`] says: a node with an origin has the successors of the
+/// node without. Being part of the node, it is part of the visited key, so a node with an origin
+/// and the same node without are two states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompactNode {
     var: VarId,
@@ -247,9 +246,10 @@ impl CompactState {
     }
 }
 
-/// The shared vertices of one answer, those with a start and a target on them, numbered in
-/// the order of their first start. A start on a shared vertex begins with its number as its
-/// origin; a plain and a saturating start on one vertex have the same.
+/// The shared vertices of a set of start nodes and target vertices, those with a start and a
+/// target on them, numbered in the order of their first start. A start on a shared vertex
+/// begins with its number as its origin; a plain and a saturating start on one vertex have the
+/// same.
 pub(crate) struct SharedVertices {
     /// The vertex of each number.
     vertices: Vec<(VarId, Path)>,

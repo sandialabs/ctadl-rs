@@ -36,17 +36,13 @@ The regime:
 4. The selected sinks are the search targets, every one of them in every
    search. A path is the parent chain of the first state a search discovers
    on a target vertex that is a target there: a valid path from its start
-   set, not necessarily a shortest one. Such a state is a target unless it is
-   home: on the vertex of a source that is also a sink, reached from that
-   source across no call. So a source on a sink's vertex reaches that sink
-   only by a route back across a call. The returned [`QueryResult`] carries
-   the paths, which the SARIF formatter writes one result each.
+   set, not necessarily a shortest one; a state on a source's own vertex
+   may not be one (see [`super::answer`]). The returned [`QueryResult`]
+   carries the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
-to its end, reporting what each reaches rather than paths: a row per
-call-argument or sink vertex it arrives at, with targets as above, so a
-source on a sink's vertex is listed as reaching it only across a call. Only
-tests use it.
+to its end, reporting what each reaches rather than paths. Only tests use
+it.
 */
 
 use std::collections::BTreeSet;
