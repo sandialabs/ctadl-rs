@@ -31,7 +31,7 @@ This changes results, not only how they are found. A source on a sink's vertex t
 lies on a cycle becomes a connected pair, so `each source -> each sink` may report
 more paths, and the other forms may report a path where they reported none or
 another one. Runs with no vertex that is both a source and a sink should report
-what they report today.
+what they report today, but for what the alias hop below changes.
 
 Found out, in `spec.md`:
 
@@ -54,6 +54,9 @@ object, and so every alias of it, including a copy made before the call. The que
 support that: a taint that returns through a `Shared` formal at the empty path or at `#value`
 still hops back along the caller's copies. `ctadl-ascent/tests/tnt/model_value_flow.tnt` is
 the test.
+
+The hop can move the answer of any run. The regression run is to pass with it, and each answer
+it moves is looked at: a lost path is a bug unless S8 says it was no flow.
 
 The shortest-path query option (branch `shortest-path-query`) is simpler after this
 change: under `any -> any` it would need one search, not one per sink on a source's

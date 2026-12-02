@@ -133,7 +133,7 @@ and Java primitives are `SharedFields`.
 - R6. **Runs with no shared vertex.** The shared-vertex rule changes nothing in a run with no
   shared vertex: it writes the same SARIF and discovers the same states in the same order as
   the same engine would without origins. The hop rule (R16, R17) is apart from this: it may
-  change the answer of any run (C1).
+  change the answer of any run (R22).
 - R7. **Pairs on distinct vertices.** Arriving at a sink on another vertex is a step, so such a
   path needs no call: decided, to keep today's answers. A source and a sink on distinct vertices are connected
   exactly when they are today, in a run with shared vertices too. Which path is reported for
@@ -197,6 +197,9 @@ and Java primitives are `SharedFields`.
   `docs/portcullis.md:691-692` says a `Shared` formal's `#value` does flow back. The doc
   comment of `ObjectScope` (`ctadl-ascent/src/query_engine/search.rs:71-100`) states R16 to
   R18. `docs/ir.md` does not change: S8 is as it is, and `Shared` stays a registered widening.
+- R22. **Answers the hop moves are examined.** `cargo xtask regression` passes with the hop
+  rule in place. Each answer it moves is examined: decided. A lost path is a bug unless S8
+  says it was no flow, and then the known answer changes with it.
 
 ## Design
 
@@ -340,13 +343,7 @@ under the `shared formals` row, as the index's write-back already does.
 
 ## Concerns
 
-- C1. **Answers the hop moves.** The intent says runs with no shared vertex report what they
-  report today, and also that the hop changes. R16 can lose a path in any run: one that needed
-  a value taint to hop where no call wrote it. Whether a nightly answer moves is not known.
-  Options: require a clean `cargo xtask regression` and list every answer that moves; or
-  accept what moves unmeasured, as for shared vertices (R14). The spec assumes the first: a
-  moved answer is examined, and is a bug unless S8 says the lost path was none.
-- C2. **A summary edge counts as a return.** The intent says "returns through a `Shared`
+- C1. **A summary edge counts as a return.** The intent says "returns through a `Shared`
   formal". The fixture's failing case arrives by a model's summary edge, with no `Return` edge
   in it. The spec assumes a summary edge onto an argument at a value path is a whole write
   (D7), without a look at the formal's type, since the index makes such an edge only for a
