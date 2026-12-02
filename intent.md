@@ -52,8 +52,9 @@ exception: every path of it is shared with the caller, the root included, so a c
 writes the whole value through it (`sb.append(x)` writing `sb.#value`) writes the caller's
 object, and so every alias of it, including a copy made before the call. The query must
 support that: a taint that returns through a `Shared` formal at the empty path or at `#value`
-still hops back along the caller's copies. `ctadl-ascent/tests/tnt/model_value_flow.tnt` is
-the test.
+still hops back along the caller's copies. A call's effect by a summary or a model counts as
+such a return: where it writes an argument at one of those paths, the index made it for a
+`Shared` formal. `ctadl-ascent/tests/tnt/model_value_flow.tnt` is the test.
 
 The hop can move the answer of any run. The regression run is to pass with it, and each answer
 it moves is looked at: a lost path is a bug unless S8 says it was no flow.

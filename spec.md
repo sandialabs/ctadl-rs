@@ -308,8 +308,10 @@ is a value path and the vertex it lands on is an argument of the call, not a ret
 - the `Return` step (`compact.rs:1199-1217`), when the formal's type is `Shared`. `isout`
   already lets nothing else out at a value path;
 - a summary step (D4): a step forward along an `assign` row between two call-argument
-  variables of one call (`compact.rs:1097-1112`). No formal type is looked up: the index
-  derives such a row at a value path only for a `Shared` formal (Background).
+  variables of one call (`compact.rs:1097-1112`). No formal type is looked up: decided. The
+  index derives such a row at a value path only for a `Shared` formal (Background), and a
+  model makes its formals `Shared` whatever the front end said, so a modeled C function that
+  writes `arg(0).#value` is a whole write too.
 
 Every other successor has the scope it has today.
 
@@ -343,11 +345,4 @@ under the `shared formals` row, as the index's write-back already does.
 
 ## Concerns
 
-- C1. **A summary edge counts as a return.** The intent says "returns through a `Shared`
-  formal". The fixture's failing case arrives by a model's summary edge, with no `Return` edge
-  in it. The spec assumes a summary edge onto an argument at a value path is a whole write
-  (D7), without a look at the formal's type, since the index makes such an edge only for a
-  `Shared` formal. A model makes its formals `Shared` whatever the front end said, so a C
-  function with a model `arg(0).#value <- arg(1)` hops too. The other option looks up the
-  callees' formal types at the call, and must choose what a call with callees of both types
-  does.
+None is open. The decisions taken are recorded in the requirements and the design.
