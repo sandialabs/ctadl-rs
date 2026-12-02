@@ -257,9 +257,9 @@ depend on it.
   in `S` that is also a sink in `T`, when the state is reached from that source across no
   call, and otherwise none. A start on such a vertex has it as its origin, and the first step
   across a call clears it, a step between two arguments of one call included
-  (`ctadl-ascent/src/query_engine/compact.rs:1060-1084`). A state on its origin's vertex is no
+  (`ctadl-ascent/src/query_engine/compact.rs:1103-1126`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
-  (`ctadl-ascent/src/query_engine/compact.rs:250-304`). The origin is part of the state, so a
+  (`ctadl-ascent/src/query_engine/compact.rs:275-330`). The origin is part of the state, so a
   route back to a source's vertex across no call and a route to it from elsewhere are two
   states, each explored once.
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A

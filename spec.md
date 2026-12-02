@@ -10,8 +10,8 @@ one written through a `Shared` formal (R16 to R21, D7). That part must stay cons
 `docs/ir.md` (S8) and the register in `docs/limitations.md`.
 
 Line numbers in Background down to "The reach projection", and in D1 to D6, are of the tree
-this branch started from (`43f457285`). Those in "The hop at a value path", R16 to R21 and D7
-are of the branch as it stands.
+this branch started from (`43f457285`). Those in "The hop at a value path" and R16 to R21
+are of `d3c95884b`, and those in D7 of the branch as it stands.
 
 ## Background
 
@@ -304,30 +304,30 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 ### D7. The whole write (R16, R17, R18, R19)
 
 `ObjectScope` gets a third value, `Whole`, beside `All` and `Fixed`
-(`ctadl-ascent/src/query_engine/search.rs:86-100`): the taint is about the object the variable
+(`ctadl-ascent/src/query_engine/search.rs:99-123`): the taint is about the object the variable
 holds, its whole value included. It takes the spare flag bit beside `FIXED_BIT`
-(`compact.rs:98-99`), so `CompactNode` and `CompactState` do not grow.
+(`compact.rs:121-123`), so `CompactNode` and `CompactState` do not grow.
 
 A node becomes `Whole` in two places of `successors_into`, both only when the path it lands on
 is a value path and the vertex it lands on is an argument of the call, not a return:
 
-- the `Return` step (`compact.rs:1199-1217`), when the formal's type is `Shared`. `isout`
+- the `Return` step (`compact.rs:1247-1270`), when the formal's type is `Shared`. `isout`
   already lets nothing else out at a value path;
 - a summary step (D4): a step forward along an `assign` row between two call-argument
-  variables of one call (`compact.rs:1097-1112`). No formal type is looked up: decided. The
+  variables of one call (`compact.rs:1140-1162`). No formal type is looked up: decided. The
   index derives such a row at a value path only for a `Shared` formal (Background), and a
   model makes its formals `Shared` whatever the front end said, so a modeled C function that
   writes `arg(0).#value` is a whole write too.
 
 Every other successor has the scope it has today.
 
-The object hop (`compact.rs:1153-1165`) fires for an `All` or `Whole` node at a field path, as
+The object hop (`compact.rs:1203-1213`) fires for an `All` or `Whole` node at a field path, as
 today, and for a `Whole` node at a value path. The successor of a hop from a `Whole` node at a
 value path is `Whole`, so the hop chains up the copies; the forward copy steps bring it down to
 sibling copies as `Fixed`. Everywhere else `Whole` acts as `All`. The steps that keep the
 scope, the endpoint `#value` steps and the saturating sink step, keep `Whole`.
 
-The field-alias back-flow along a load (`compact.rs:1162-1181`) follows the same rule as the
+The field-alias back-flow along a load (`compact.rs:1185-1201`) follows the same rule as the
 hop: none from a `Fixed` node; from an `All` node at a field path, an `All` successor as
 today; none from an `All` node at `#value`; from a `Whole` node at a value path `p`, a
 `Whole` successor at `a.(q·p)`, the empty `p` included: the callee wrote the object `x` holds,
@@ -335,11 +335,11 @@ which is the one `a.q` holds. An `All` node at the empty path still takes no ste
 today (`callsite_smear_field.tnt`). Before this, the back-flow fired at `#value` and from a
 `Fixed` node, against S8.
 
-`copies_by_dst` is unchanged (`compact.rs:487-495`). It leaves out a copy into a formal, so a
+`copies_by_dst` is unchanged (`compact.rs:513-521`, `:798-816`). It leaves out a copy into a formal, so a
 whole write does not hop out of a function by its formals, and a copy into a call's return, so
 nothing hops off a return vertex.
 
-The summary test is made today only for a node with an origin (`compact.rs:1071-1075`). It is
+The summary test is made today only for a node with an origin (`compact.rs:1104-1113`). It is
 now made whenever the node is on a call-argument variable and the row lands on a value path,
 so a destination's key is still read only out of a call-argument variable.
 
@@ -352,7 +352,7 @@ Invariants:
   an origin back. So R2 stands, and a home route never hops at a value path.
 
 The scope is part of the node and so of the visited key (D1). `taint_node` passes it on
-(`compact.rs:1040-1043`); nothing after the search tells `Whole` from `All`. The reach
+(`compact.rs:1065-1069`); nothing after the search tells `Whole` from `All`. The reach
 projection searches the same graph, so it follows without a change of its own.
 
 The reference evaluator does not model `Shared`, so a fixture that shows R17 differs from it

@@ -3,7 +3,7 @@
 Source: `intent.md`, `spec.md`. This plans the order of the work, the files and the tests. R*
 and D* numbers are the spec's, and the spec wins where they disagree. Phases 0 to 5 are built;
 their line numbers are of the tree each was written against. Those of Phases 6 to 8 are of
-the branch at `d3c95884b`. Each phase builds, passes the gate named in it, and is one commit.
+the branch at `d3c95884b`, and Phase 9's of `1fda139e4`. Each phase builds, passes the gate named in it, and is one commit.
 
 Code, comments, test names and documents never cite R*, D*, P* or phase numbers.
 
