@@ -103,8 +103,8 @@ fn parallel_engine_matches_serial() {
 /// The LSM storage holds the same relations as the tries, so the engine must derive the
 /// same index, serial or parallel. A tiny write buffer makes every index spill into several
 /// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
-/// buffer at all and writes every tuple as a run of its own, and a few dozen KiB, which
-/// leaves room for a few.
+/// buffer at all and writes every tuple as a run of its own, and a few KiB, which leaves
+/// room for a few.
 #[test_log::test]
 fn lsm_storage_matches_memory() {
     let (program, _) = program_from_string(SRC);
@@ -119,7 +119,7 @@ fn lsm_storage_matches_memory() {
         for (memtable_limit, budget) in [
             (4, None),
             (default_limit, Some(1)),
-            (default_limit, Some(48 << 10)),
+            (default_limit, Some(4 << 10)),
         ] {
             lsm::ascent_provider::set_memtable_limit(memtable_limit);
             lsm::set_memory_budget(budget);
@@ -185,7 +185,7 @@ fn lsm_budget_bounds_write_buffers() {
     for threads in [1, 2, 4] {
         // Unbudgeted, the buffers peak above every budget below, so each one bites.
         let mut peaks = Vec::new();
-        for budget in [None, Some(32 << 10), Some(64 << 10)] {
+        for budget in [None, Some(4 << 10), Some(8 << 10)] {
             lsm::set_memory_budget(budget);
             lsm::reset_memory_peak();
             taint_index_with_config(
@@ -208,7 +208,7 @@ fn lsm_budget_bounds_write_buffers() {
             }
         }
         assert!(
-            peaks[0] > 64 << 10,
+            peaks[0] > 8 << 10,
             "-j {threads}: unbudgeted, the buffers peaked at only {} bytes",
             peaks[0]
         );

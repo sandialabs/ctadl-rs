@@ -54,16 +54,21 @@ static MEMORY_BUDGET: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The heap all maps' write buffers hold now, and the most they have held.
 static MEMORY_IN_USE: AtomicUsize = AtomicUsize::new(0);
 static MEMORY_PEAK: AtomicUsize = AtomicUsize::new(0);
+/// The maps whose write buffers hold any of [`MEMORY_IN_USE`].
+static MEMORY_HOLDERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Caps the heap that the write buffers of all maps in the process hold
 /// together, in bytes; `None` lifts the cap. A map takes the heap a write needs
 /// from the budget before it grows its buffer, so the buffers never hold more
-/// than the cap together, across threads. A map that finds the budget spent
-/// writes its own buffer out as a run and tries again; if the budget is still
-/// spent, held by other maps, it writes the one entry as a run of its own. The
-/// rest of a map is on disk or in page cache: its runs, their Bloom filters,
-/// and its per-run bookkeeping of a few dozen bytes. Each map's own entry limit
-/// still applies under the cap.
+/// than the cap together, across threads. Once the buffers hold three quarters
+/// of the budget, a map whose buffer holds more than an even share of it (the
+/// budget over the maps that hold any) writes the buffer out as a run on its
+/// next write, so the largest buffers make room before the budget runs out. A
+/// map that finds the budget spent writes its own buffer out and tries again;
+/// if the budget is still spent, held by other maps, it writes the one entry
+/// as a run of its own. The rest of a map is on disk or in page cache: its
+/// runs, their Bloom filters, and its per-run bookkeeping of a few dozen bytes.
+/// Each map's own entry limit still applies under the cap.
 pub fn set_memory_budget(bytes: Option<usize>) {
     MEMORY_BUDGET.store(bytes.unwrap_or(usize::MAX), Ordering::Relaxed);
 }
@@ -108,12 +113,19 @@ fn count_run_bytes(bytes: usize) {
     RUN_BYTES_PEAK.fetch_max(now, Ordering::Relaxed);
 }
 
-/// Whether the buffers hold more than half the budget. Callers that hold maps
-/// no write will reach for a while (an Ascent relation's `total` and `delta`
-/// during a rule pass) write those maps' buffers out then, to leave the budget
-/// to the maps that take writes.
+/// Whether the buffers hold more than half the budget.
 pub fn memory_over_half_budget() -> bool {
     memory_in_use() > MEMORY_BUDGET.load(Ordering::Relaxed) / 2
+}
+
+/// Whether a buffer of `bytes` should be written out to make room for others:
+/// the buffers hold three quarters of the budget and this one more than an
+/// even share of it.
+fn over_fair_share(bytes: usize) -> bool {
+    let budget = MEMORY_BUDGET.load(Ordering::Relaxed);
+    budget != usize::MAX
+        && memory_in_use() > budget / 4 * 3
+        && bytes > budget / MEMORY_HOLDERS.load(Ordering::Relaxed).max(1)
 }
 
 /// Takes `bytes` from the budget, if it has them.
@@ -542,6 +554,9 @@ type MemtableEntry<K, V> = (K, SmallVec<[V; 1]>);
 /// because of how the allocator returns memory: freed small blocks go back as
 /// reclaimable pages, where a large block, freed or merely emptied, stays
 /// resident, so a memtable that has been flushed would still hold its peak.
+/// The first chunk starts at a few entries and doubles up to the chunk size,
+/// so the many memtables that hold only a few entries take little of the
+/// memory budget.
 /// A table's bucket array is touched all over as soon as it fills a little;
 /// keeping its buckets at four bytes keeps that cost small next to the entries.
 ///
@@ -579,6 +594,19 @@ impl<K: Pod + Ord, V: Pod> Memtable<K, V> {
         let n = MEMTABLE_CHUNK_BYTES / size_of::<MemtableEntry<K, V>>();
         if n == 0 { 1 } else { n }
     };
+    const FIRST_CHUNK: usize = if Self::CHUNK < 4 { Self::CHUNK } else { 4 };
+
+    /// The entries the chunks must make room for before they take one more key.
+    fn chunk_growth(&self) -> usize {
+        match self.chunks.last() {
+            None => Self::FIRST_CHUNK,
+            Some(last) if last.len() == Self::CHUNK => Self::CHUNK,
+            Some(last) if last.len() == last.capacity() => {
+                (last.capacity() * 2).min(Self::CHUNK) - last.capacity()
+            }
+            Some(_) => 0,
+        }
+    }
 
     /// An empty memtable that chains its entries by prefixes of each of
     /// `prefix_lens` bytes.
@@ -628,10 +656,7 @@ impl<K: Pod + Ord, V: Pod> Memtable<K, V> {
                 0
             }
         };
-        let mut bytes = table(&self.index);
-        if self.len.is_multiple_of(Self::CHUNK) {
-            bytes += Self::CHUNK * size_of::<MemtableEntry<K, V>>();
-        }
+        let mut bytes = table(&self.index) + self.chunk_growth() * size_of::<MemtableEntry<K, V>>();
         for chains in &self.prefixes {
             bytes += table(&chains.heads);
             if chains.next.len() == chains.next.capacity() {
@@ -652,8 +677,10 @@ impl<K: Pod + Ord, V: Pod> Memtable<K, V> {
         }
         let i = u32::try_from(self.len).expect("memtable over u32::MAX keys");
         assert!(i != NO_ENTRY, "memtable over u32::MAX keys");
-        if self.len.is_multiple_of(Self::CHUNK) {
-            self.chunks.push(Vec::with_capacity(Self::CHUNK));
+        let growth = self.chunk_growth();
+        match self.chunks.last_mut() {
+            Some(last) if last.len() < Self::CHUNK => last.reserve_exact(growth),
+            _ => self.chunks.push(Vec::with_capacity(growth)),
         }
         self.chunks
             .last_mut()
@@ -701,7 +728,7 @@ impl<K: Pod + Ord, V: Pod> Memtable<K, V> {
     fn key_bytes(&self) -> usize {
         // A table's buckets are a four-byte position plus a control byte each.
         let table = |t: &HashTable<u32>| t.capacity() * (size_of::<u32>() + 1);
-        self.chunks.len() * Self::CHUNK * size_of::<MemtableEntry<K, V>>()
+        self.chunks.iter().map(Vec::capacity).sum::<usize>() * size_of::<MemtableEntry<K, V>>()
             + table(&self.index)
             + self
                 .prefixes
@@ -761,6 +788,9 @@ pub struct MmapLsmMultiMap<K, V> {
 impl<K, V> Drop for MmapLsmMultiMap<K, V> {
     fn drop(&mut self) {
         MEMORY_IN_USE.fetch_sub(self.memory, Ordering::Relaxed);
+        if self.memory > 0 {
+            MEMORY_HOLDERS.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -870,6 +900,9 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
     }
 
     pub fn insert(&mut self, key: K, value: V) {
+        if over_fair_share(self.memory) {
+            self.flush().expect("failed to flush mmap LSM memtable");
+        }
         let hash = hash_key(&key);
         let mut existing = self.memtable.find(hash, &key);
         if !self.reserve(self.memtable.growth_bound(existing.is_none())) {
@@ -896,6 +929,9 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
     /// Takes `bytes` from the budget for this map's buffer, if it has them.
     fn reserve(&mut self, bytes: usize) -> bool {
         if bytes == 0 || reserve_memory(bytes) {
+            if self.memory == 0 && bytes > 0 {
+                MEMORY_HOLDERS.fetch_add(1, Ordering::Relaxed);
+            }
             self.memory += bytes;
             true
         } else {
@@ -917,6 +953,11 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         } else if now < self.memory {
             release_memory(self.memory - now);
         }
+        match (self.memory, now) {
+            (0, 1..) => MEMORY_HOLDERS.fetch_add(1, Ordering::Relaxed),
+            (1.., 0) => MEMORY_HOLDERS.fetch_sub(1, Ordering::Relaxed),
+            _ => 0,
+        };
         self.memory = now;
     }
 
@@ -1202,10 +1243,13 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
     /// both maps hold ends up with both maps' values.
     ///
     /// `other`'s runs move over as they are, with no copying. Its memtable is
-    /// inserted into `self`'s when it is small next to `self`'s write buffer, and
-    /// otherwise written out as a run of its own and moved like the others.
+    /// inserted into `self`'s when it is small next to `self`'s write buffer and
+    /// the budget has room for a copy of it, and otherwise written out as a run
+    /// of its own and moved like the others.
     pub fn absorb(&mut self, other: &mut Self) {
-        if other.memtable_len >= self.memtable_limit / 4 {
+        if other.memtable_len >= self.memtable_limit / 4
+            || memory_in_use().saturating_add(other.memory) > MEMORY_BUDGET.load(Ordering::Relaxed)
+        {
             other.flush().expect("failed to flush mmap LSM memtable");
         }
         // `other`'s buffer stays counted until its entries are all in `self`'s.
