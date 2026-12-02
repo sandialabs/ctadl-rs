@@ -2501,7 +2501,6 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
             .then(|| data.address.as_ref().map(|a| a.0).or(data.constant_offset))
             .flatten()
     };
-    // `k` signed at `vn`'s width, as an offset is.
     let signed = |vn: &PcodeVarnode, k| facts.vnode_facts.get(vn).map_or(k, |data| data.signed(k));
     let mut defs: hashbrown::HashMap<&PcodeVarnode, &pcode_reader::PcodeData> = Default::default();
     for op in facts.pcode_facts.values() {
