@@ -54,17 +54,16 @@ static MEMORY_BUDGET: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// The heap all maps' write buffers hold now, and the most they have held.
 static MEMORY_IN_USE: AtomicUsize = AtomicUsize::new(0);
 static MEMORY_PEAK: AtomicUsize = AtomicUsize::new(0);
-/// Under the budget, a map writes its buffer out only once it holds this much,
-/// so a buffer that gets an insert while others hold the budget does not write
-/// a run per insert.
-const MIN_BUDGET_FLUSH_BYTES: usize = 64 * 1024;
 
 /// Caps the heap that the write buffers of all maps in the process hold
-/// together, in bytes; `None` lifts the cap. Over the cap, a map that takes an
-/// insert (or absorbs another map) writes its buffer out as a run. The rest of
-/// a map is on disk or in page cache: its runs, their Bloom filters, and its
-/// per-run bookkeeping of a few dozen bytes. Each map's own entry limit still
-/// applies under the cap.
+/// together, in bytes; `None` lifts the cap. A map takes the heap a write needs
+/// from the budget before it grows its buffer, so the buffers never hold more
+/// than the cap together, across threads. A map that finds the budget spent
+/// writes its own buffer out as a run and tries again; if the budget is still
+/// spent, held by other maps, it writes the one entry as a run of its own. The
+/// rest of a map is on disk or in page cache: its runs, their Bloom filters,
+/// and its per-run bookkeeping of a few dozen bytes. Each map's own entry limit
+/// still applies under the cap.
 pub fn set_memory_budget(bytes: Option<usize>) {
     MEMORY_BUDGET.store(bytes.unwrap_or(usize::MAX), Ordering::Relaxed);
 }
@@ -86,6 +85,74 @@ pub fn memory_peak() -> usize {
     MEMORY_PEAK.load(Ordering::Relaxed)
 }
 
+/// Resets [`memory_peak`] to what the buffers hold now, and [`run_bytes_peak`]
+/// to what the runs hold now.
+pub fn reset_memory_peak() {
+    MEMORY_PEAK.store(memory_in_use(), Ordering::Relaxed);
+    RUN_BYTES_PEAK.store(RUN_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
+/// The bytes of all maps' run files that exist now, and the most they have
+/// been. A temporary run's file is unlinked as soon as it is written, so a
+/// listing of the temporary directory does not show it.
+static RUN_BYTES: AtomicUsize = AtomicUsize::new(0);
+static RUN_BYTES_PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// The most bytes the run files of all maps have held at once.
+pub fn run_bytes_peak() -> usize {
+    RUN_BYTES_PEAK.load(Ordering::Relaxed)
+}
+
+fn count_run_bytes(bytes: usize) {
+    let now = RUN_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    RUN_BYTES_PEAK.fetch_max(now, Ordering::Relaxed);
+}
+
+/// Whether the buffers hold more than half the budget. Callers that hold maps
+/// no write will reach for a while (an Ascent relation's `total` and `delta`
+/// during a rule pass) write those maps' buffers out then, to leave the budget
+/// to the maps that take writes.
+pub fn memory_over_half_budget() -> bool {
+    memory_in_use() > MEMORY_BUDGET.load(Ordering::Relaxed) / 2
+}
+
+/// Takes `bytes` from the budget, if it has them.
+fn reserve_memory(bytes: usize) -> bool {
+    let budget = MEMORY_BUDGET.load(Ordering::Relaxed);
+    let mut now = MEMORY_IN_USE.load(Ordering::Relaxed);
+    loop {
+        let Some(after) = now.checked_add(bytes).filter(|&after| after <= budget) else {
+            return false;
+        };
+        match MEMORY_IN_USE.compare_exchange_weak(now, after, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => {
+                MEMORY_PEAK.fetch_max(after, Ordering::Relaxed);
+                return true;
+            }
+            Err(actual) => now = actual,
+        }
+    }
+}
+
+fn release_memory(bytes: usize) {
+    MEMORY_IN_USE.fetch_sub(bytes, Ordering::Relaxed);
+}
+
+/// An upper bound on the capacity a full hash table grows to when it takes one
+/// more entry: `hashbrown` sizes its buckets to the next power of two above 8/7
+/// of the entries, with at least 16 for a small table, and holds fewer entries
+/// than buckets.
+fn grown_table_capacity(capacity: usize) -> usize {
+    ((capacity + 1) * 8 / 7 + 1).next_power_of_two().max(16)
+}
+
+/// An upper bound on the capacity a full `Vec` grows to when it takes one more
+/// element.
+fn grown_vec_capacity(capacity: usize) -> usize {
+    (capacity * 2).max(8)
+}
+
 /// Borrowing value iterator over a list of slices, one per source (the memtable
 /// plus each run that holds the key). The list is held inline up to a few
 /// sources, so a lookup does not allocate. Cheap to clone.
@@ -98,7 +165,7 @@ pub struct ValsRefs<'a, V> {
 }
 
 impl<'a, V> ValsRefs<'a, V> {
-    fn new(slices: SmallVec<[&'a [V]; 4]>) -> Self {
+    pub(crate) fn new(slices: SmallVec<[&'a [V]; 4]>) -> Self {
         Self {
             slices,
             next: 0,
@@ -150,6 +217,12 @@ struct MmapRun<K, V> {
     /// the filter of the run's key prefixes of that length starts.
     prefix_filters: SmallVec<[(usize, usize); 2]>,
     _marker: PhantomData<(K, V)>,
+}
+
+impl<K, V> Drop for MmapRun<K, V> {
+    fn drop(&mut self) {
+        RUN_BYTES.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
 }
 
 impl<K: Pod + Ord, V: Pod> MmapRun<K, V> {
@@ -379,6 +452,7 @@ impl RunWriter {
             header[at + 8..at + 16].copy_from_slice(&(off as u64).to_ne_bytes());
         }
         let mmap = self.bytes.make_read_only()?;
+        count_run_bytes(mmap.len());
         let path = if self.keep_file {
             Some(self.path)
         } else {
@@ -407,6 +481,7 @@ fn load_run<K: Pod + Ord, V: Pod>(path: PathBuf) -> io::Result<MmapRun<K, V>> {
     // SAFETY: run files are immutable once written and are never modified while
     // mapped, so the mapping's bytes do not change under us.
     let mmap = unsafe { Mmap::map(&file)? };
+    count_run_bytes(mmap.len());
     if mmap.len() < HEADER_LEN
         || &mmap[0..4] != RUN_MAGIC
         || mmap[4..8] != RUN_VERSION.to_ne_bytes()
@@ -539,8 +614,38 @@ impl<K: Pod + Ord, V: Pod> Memtable<K, V> {
         self.index.find(hash, |&i| self.entry(i).0 == *key).copied()
     }
 
-    fn insert(&mut self, hash: u64, key: K, value: V) {
-        if let Some(i) = self.find(hash, &key) {
+    /// An upper bound on how much [`Self::key_bytes`] plus the extra values
+    /// grow when the memtable takes one more value: under a key it holds
+    /// already (`new_key` false), or under a new one.
+    fn growth_bound(&self, new_key: bool) -> usize {
+        if !new_key {
+            return size_of::<V>();
+        }
+        let table = |t: &HashTable<u32>| {
+            if t.len() == t.capacity() {
+                (grown_table_capacity(t.capacity()) - t.capacity()) * (size_of::<u32>() + 1)
+            } else {
+                0
+            }
+        };
+        let mut bytes = table(&self.index);
+        if self.len.is_multiple_of(Self::CHUNK) {
+            bytes += Self::CHUNK * size_of::<MemtableEntry<K, V>>();
+        }
+        for chains in &self.prefixes {
+            bytes += table(&chains.heads);
+            if chains.next.len() == chains.next.capacity() {
+                bytes += (grown_vec_capacity(chains.next.capacity()) - chains.next.capacity())
+                    * size_of::<u32>();
+            }
+        }
+        bytes
+    }
+
+    /// Inserts `value` under `key`, whose entry [`Self::find`] found at
+    /// `existing`, if it holds one.
+    fn insert(&mut self, hash: u64, key: K, value: V, existing: Option<u32>) {
+        if let Some(i) = existing {
             let i = i as usize;
             self.chunks[i / Self::CHUNK][i % Self::CHUNK].1.push(value);
             return;
@@ -706,6 +811,17 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         self
     }
 
+    /// Like [`Self::with_prefix_reads`], but for a map whose memtable is never
+    /// read by prefix, only written out: its runs keep the prefix filters, so
+    /// that they serve prefix reads once [`Self::absorb`] moves them into a map
+    /// that is, and its memtable links no prefixes.
+    pub fn with_prefix_filters(mut self, lens: &[usize]) -> Self {
+        assert!(self.is_empty(), "with_prefix_filters on a non-empty map");
+        assert!(lens.len() <= MAX_PREFIX_FILTERS, "too many prefix lengths");
+        self.prefix_lens = lens.iter().copied().collect();
+        self
+    }
+
     /// Opens or creates a zero-copy LSM in `dir`, mapping any existing run files.
     pub fn open(dir: impl Into<PathBuf>, memtable_limit: usize) -> io::Result<Self> {
         Self::open_with_level_fanout(dir, memtable_limit, DEFAULT_LEVEL_FANOUT)
@@ -754,39 +870,54 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
     }
 
     pub fn insert(&mut self, key: K, value: V) {
-        self.memtable.insert(hash_key(&key), key, value);
+        let hash = hash_key(&key);
+        let mut existing = self.memtable.find(hash, &key);
+        if !self.reserve(self.memtable.growth_bound(existing.is_none())) {
+            // The budget is spent: make room by writing this buffer out.
+            self.flush().expect("failed to flush mmap LSM memtable");
+            existing = None;
+            if !self.reserve(self.memtable.growth_bound(true)) {
+                // Other maps hold the budget.
+                self.write_entry(&key, value)
+                    .expect("failed to write mmap LSM run");
+                self.len += 1;
+                return;
+            }
+        }
+        self.memtable.insert(hash, key, value, existing);
         self.memtable_len += 1;
         self.len += 1;
         self.count_memory();
         if self.memtable_len >= self.memtable_limit {
             self.flush().expect("failed to flush mmap LSM memtable");
-        } else {
-            self.keep_to_budget();
         }
     }
 
-    /// Brings this map's share of [`memory_in_use`] up to date with its memtable.
+    /// Takes `bytes` from the budget for this map's buffer, if it has them.
+    fn reserve(&mut self, bytes: usize) -> bool {
+        if bytes == 0 || reserve_memory(bytes) {
+            self.memory += bytes;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Brings this map's share of [`memory_in_use`] down to what its memtable
+    /// holds, from the bound [`Self::reserve`] took. It holds more only if the
+    /// bound was wrong, and then takes the rest past the budget.
     fn count_memory(&mut self) {
         let now = self.memtable.key_bytes()
             + (self.memtable_len - self.memtable.keys_len()) * size_of::<V>();
-        if now >= self.memory {
+        if now > self.memory {
+            debug_assert!(false, "a write buffer grew past its bound");
             let total =
                 MEMORY_IN_USE.fetch_add(now - self.memory, Ordering::Relaxed) + now - self.memory;
             MEMORY_PEAK.fetch_max(total, Ordering::Relaxed);
-        } else {
-            MEMORY_IN_USE.fetch_sub(self.memory - now, Ordering::Relaxed);
+        } else if now < self.memory {
+            release_memory(self.memory - now);
         }
         self.memory = now;
-    }
-
-    /// Writes the memtable out if all maps' memtables are over the budget and
-    /// this one holds enough to be worth a run.
-    fn keep_to_budget(&mut self) {
-        if self.memory >= MIN_BUDGET_FLUSH_BYTES
-            && MEMORY_IN_USE.load(Ordering::Relaxed) > MEMORY_BUDGET.load(Ordering::Relaxed)
-        {
-            self.flush().expect("failed to flush mmap LSM memtable");
-        }
     }
 
     pub fn len(&self) -> usize {
@@ -929,6 +1060,117 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         }
     }
 
+    /// The map's keys in pieces of about equal size, to read on many threads:
+    /// each piece is a stretch of the memtable's keys or of one run's, and
+    /// together they yield what [`Self::keys`] does.
+    pub fn key_pieces(&self) -> Vec<KeysIter<'_, K, V>> {
+        let len = piece_len(self.entries());
+        let mut pieces = Vec::new();
+        let mem = self.memtable.len as u32;
+        for start in (0..mem).step_by(len) {
+            pieces.push(KeysIter {
+                memtable: &self.memtable,
+                mem: MemKeys::All(start..mem.min(start + len as u32)),
+                runs: SmallVec::new(),
+                next_run: 0,
+                current: [].iter(),
+            });
+        }
+        for run in self.levels.iter().flatten() {
+            let keys = run.keys();
+            for start in (0..keys.len()).step_by(len) {
+                pieces.push(KeysIter {
+                    memtable: &self.memtable,
+                    mem: MemKeys::All(0..0),
+                    runs: smallvec::smallvec![&keys[start..keys.len().min(start + len)]],
+                    next_run: 0,
+                    current: [].iter(),
+                });
+            }
+        }
+        pieces
+    }
+
+    /// [`Self::prefix_groups`] in pieces of about equal size, to read on many
+    /// threads: each piece holds whole groups, out of the memtable or out of
+    /// one run.
+    pub fn prefix_group_pieces<'a>(&'a self, prefix_len: usize) -> Vec<PrefixGroups<'a, K, V>> {
+        let len = piece_len(self.entries());
+        let bytes = prefix_len * size_of::<u64>();
+        let chains = self.memtable.prefixes.iter().find(|c| c.len == bytes);
+        let mem_heads: Vec<u32> = match chains {
+            Some(chains) => chains.heads.iter().copied().collect(),
+            None => (0..self.memtable.len as u32).collect(),
+        };
+        let piece = |mem_heads: Vec<u32>, run: Option<&'a [K]>| PrefixGroups {
+            map: self,
+            prefix_len,
+            mem_heads: mem_heads.into_iter(),
+            mem_chains: chains.map(|chains| chains.next.as_slice()),
+            runs: run.into_iter().collect(),
+            next_run: 0,
+            current: &[],
+        };
+        let mut pieces: Vec<_> = mem_heads
+            .chunks(len)
+            .map(|heads| piece(heads.to_vec(), None))
+            .collect();
+        for run in self.levels.iter().flatten() {
+            let mut keys = run.keys();
+            while !keys.is_empty() {
+                // Extend the piece to the end of its last group.
+                let mut end = keys.len().min(len);
+                if end < keys.len() {
+                    let last = &words(&keys[end - 1])[..prefix_len];
+                    end += keys[end..].partition_point(|k| cmp_prefix(words(k), last).is_eq());
+                }
+                let (piece_keys, rest) = keys.split_at(end);
+                pieces.push(piece(Vec::new(), Some(piece_keys)));
+                keys = rest;
+            }
+        }
+        pieces
+    }
+
+    /// Every entry, as `(key, values)`, in pieces of about equal size, to read
+    /// on many threads: each piece is a stretch of the memtable's entries or of
+    /// one run's. A key the memtable and several runs hold comes once from
+    /// each.
+    pub fn entry_pieces(&self) -> Vec<EntryPiece<'_, K, V>> {
+        let len = piece_len(self.entries());
+        let mut pieces = Vec::new();
+        let mem = self.memtable.len;
+        for start in (0..mem).step_by(len) {
+            pieces.push(EntryPiece {
+                memtable: &self.memtable,
+                run: None,
+                range: start..mem.min(start + len),
+            });
+        }
+        for run in self.levels.iter().flatten() {
+            for start in (0..run.entries_count).step_by(len) {
+                pieces.push(EntryPiece {
+                    memtable: &self.memtable,
+                    run: Some(run),
+                    range: start..run.entries_count.min(start + len),
+                });
+            }
+        }
+        pieces
+    }
+
+    /// The entries of the memtable and of every run, a key counted once per
+    /// source that holds it.
+    fn entries(&self) -> usize {
+        self.memtable.len
+            + self
+                .levels
+                .iter()
+                .flatten()
+                .map(|run| run.entries_count)
+                .sum::<usize>()
+    }
+
     /// Borrowing scan over every distinct key with all of its values, merged
     /// across the memtable and runs. Keys and values are references into the
     /// memtable / memory-mapped runs.
@@ -966,11 +1208,8 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         if other.memtable_len >= self.memtable_limit / 4 {
             other.flush().expect("failed to flush mmap LSM memtable");
         }
+        // `other`'s buffer stays counted until its entries are all in `self`'s.
         let memtable = other.memtable.take();
-        let other_values = other.memtable_len;
-        other.memtable_len = 0;
-        other.count_memory();
-        other.memtable_len = other_values;
         for (key, vals) in memtable.chunks.into_iter().flatten() {
             for value in vals {
                 self.insert(key, value);
@@ -978,15 +1217,15 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         }
         // `insert` counted the memtable's entries already.
         self.len += other.len - other.memtable_len;
+        other.memtable_len = 0;
+        other.len = 0;
+        other.count_memory();
         for (level, runs) in std::mem::take(&mut other.levels).into_iter().enumerate() {
             for run in runs {
                 self.push_disk_run(level, run)
                     .expect("failed to compact mmap LSM runs");
             }
         }
-        other.memtable_len = 0;
-        other.len = 0;
-        self.keep_to_budget();
     }
 
     /// Persists the current memtable as a run.
@@ -994,16 +1233,29 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         if self.memtable_len == 0 {
             return Ok(());
         }
+        // The buffer stays counted until its run is written.
         let memtable = self.memtable.take();
         let values_len = self.memtable_len;
-        self.memtable_len = 0;
-        self.count_memory();
         let mut writer = self.new_run_writer(0, memtable.keys_len(), values_len)?;
         for (key, vals) in memtable.sorted() {
             writer.start_key::<K, V>(key);
             if size_of::<V>() != 0 {
                 writer.append_values(vals);
             }
+        }
+        let run = writer.finish()?;
+        drop(memtable);
+        self.memtable_len = 0;
+        self.count_memory();
+        self.push_disk_run(0, run)
+    }
+
+    /// Writes one entry as a run of its own, past the memtable.
+    fn write_entry(&mut self, key: &K, value: V) -> io::Result<()> {
+        let mut writer = self.new_run_writer(0, 1, 1)?;
+        writer.start_key::<K, V>(key);
+        if size_of::<V>() != 0 {
+            writer.append_values(&[value]);
         }
         let run = writer.finish()?;
         self.push_disk_run(0, run)
@@ -1145,7 +1397,7 @@ enum MemKeys<'a> {
     /// One prefix's, along its chain from `at`.
     Chain { next: &'a [u32], at: u32 },
     /// Those listed, from the `usize`th on.
-    List(std::rc::Rc<[u32]>, usize),
+    List(std::sync::Arc<[u32]>, usize),
 }
 
 impl MemKeys<'_> {
@@ -1197,6 +1449,41 @@ impl<'a, K: Pod + Ord, V: Pod> Iterator for KeysIter<'a, K, V> {
             self.next_run += 1;
             self.current = keys.iter();
         }
+    }
+}
+
+/// The fewest entries a piece of a map holds, so that a small map is not cut
+/// finer than the work of handing out its pieces is worth.
+const MIN_PIECE: usize = 512;
+
+/// How many entries go in each piece of a map of `entries`: about eight pieces
+/// per thread of the current rayon pool, so that threads that finish early
+/// find more to do.
+fn piece_len(entries: usize) -> usize {
+    (entries / (8 * ascent::rayon::current_num_threads())).max(MIN_PIECE)
+}
+
+/// A stretch of a map's entries: see [`MmapLsmMultiMap::entry_pieces`].
+pub struct EntryPiece<'a, K, V> {
+    memtable: &'a Memtable<K, V>,
+    /// The run the entries are in, or `None` for the memtable.
+    run: Option<&'a MmapRun<K, V>>,
+    range: std::ops::Range<usize>,
+}
+
+impl<'a, K: Pod + Ord, V: Pod> Iterator for EntryPiece<'a, K, V> {
+    type Item = (&'a K, &'a [V]);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let i = self.range.next()?;
+        Some(match self.run {
+            Some(run) => run.entry(i),
+            None => {
+                let (key, vals) = self.memtable.entry(i as u32);
+                (key, vals.as_slice())
+            }
+        })
     }
 }
 

@@ -101,7 +101,10 @@ fn parallel_engine_matches_serial() {
 }
 
 /// The LSM storage holds the same relations as the tries, so the engine must derive the
-/// same index. A tiny write buffer makes every index spill into several runs and merge them.
+/// same index, serial or parallel. A tiny write buffer makes every index spill into several
+/// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
+/// buffer at all and writes every tuple as a run of its own, and a few dozen KiB, which
+/// leaves room for a few.
 #[test_log::test]
 fn lsm_storage_matches_memory() {
     let (program, _) = program_from_string(SRC);
@@ -110,38 +113,107 @@ fn lsm_storage_matches_memory() {
 
     let config = IndexConfig::default();
     let memory = taint_index_with_config(facts.clone(), config.clone(), id_map);
-    lsm::ascent_provider::set_memtable_limit(4);
-    let on_lsm = taint_index_with_config(
-        facts,
-        IndexConfig {
-            storage: Storage::Lsm,
-            ..config
-        },
-        id_map,
-    );
-    lsm::ascent_provider::set_memtable_limit(lsm::ascent_provider::DEFAULT_MEMTABLE_LIMIT);
     assert!(memory.stats.profile.bytes_per_row.is_empty());
-    // A change to a column type or an index list shows up here. `alias_of_formal` is read by
-    // its first two columns, whose 12 bytes pad to 16 before the third column's 4.
-    let bytes_per_row: Vec<_> = on_lsm
-        .stats
-        .profile
-        .bytes_per_row
-        .iter()
-        .map(|(rel, &bytes)| (rel.as_str(), bytes))
-        .collect();
-    assert_eq!(
-        bytes_per_row,
-        [
-            ("actual_param", 32),
-            ("alias_of_formal", 24),
-            ("locals_key", 24),
-            ("locals_key_wild", 24),
-            ("prog_store", 16),
-            ("reach_vp", 16),
-        ]
-    );
-    assert_same_index(memory, on_lsm);
+    let default_limit = lsm::ascent_provider::DEFAULT_MEMTABLE_LIMIT;
+    for threads in [1, 2, 4] {
+        for (memtable_limit, budget) in [
+            (4, None),
+            (default_limit, Some(1)),
+            (default_limit, Some(48 << 10)),
+        ] {
+            lsm::ascent_provider::set_memtable_limit(memtable_limit);
+            lsm::set_memory_budget(budget);
+            let on_lsm = taint_index_with_config(
+                facts.clone(),
+                IndexConfig {
+                    storage: Storage::Lsm,
+                    parallelism: Parallelism::from_jobs(threads),
+                    ..config.clone()
+                },
+                id_map,
+            );
+            lsm::ascent_provider::set_memtable_limit(default_limit);
+            lsm::set_memory_budget(None);
+            // A change to a column type or an index list shows up here. `alias_of_formal` is
+            // read by its first two columns, whose 12 bytes pad to 16 before the third
+            // column's 4.
+            let bytes_per_row: Vec<_> = on_lsm
+                .stats
+                .profile
+                .bytes_per_row
+                .iter()
+                .map(|(rel, &bytes)| (rel.as_str(), bytes))
+                .collect();
+            assert_eq!(
+                bytes_per_row,
+                [
+                    ("actual_param", 32),
+                    ("alias_of_formal", 24),
+                    ("locals_key", 24),
+                    ("locals_key_wild", 24),
+                    ("prog_store", 16),
+                    ("reach_vp", 16),
+                ]
+            );
+            assert_same_index(memory.clone(), on_lsm);
+        }
+    }
+}
+
+/// Under a memory budget, the LSM's write buffers never hold more than the budget together,
+/// on one thread or several. The budget and the buffers' peak are process-wide, so the test
+/// re-runs itself as a child process that runs nothing else, and the child does the checking.
+#[test]
+fn lsm_budget_bounds_write_buffers() {
+    const CHILD_ENV: &str = "CTADL_TEST_LSM_BUDGET_BOUNDS_WRITE_BUFFERS";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "index_engine_tests::lsm_budget_bounds_write_buffers",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD_ENV, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child failed");
+        return;
+    }
+    let (program, _) = program_from_string(SRC);
+    let (facts, source_info) = index_program(program);
+    for threads in [1, 2, 4] {
+        // Unbudgeted, the buffers peak above every budget below, so each one bites.
+        let mut peaks = Vec::new();
+        for budget in [None, Some(32 << 10), Some(64 << 10)] {
+            lsm::set_memory_budget(budget);
+            lsm::reset_memory_peak();
+            taint_index_with_config(
+                facts.clone(),
+                IndexConfig {
+                    storage: Storage::Lsm,
+                    parallelism: Parallelism::from_jobs(threads),
+                    ..IndexConfig::default()
+                },
+                Some(&source_info.sites),
+            );
+            assert_eq!(lsm::memory_in_use(), 0, "-j {threads}: buffers left behind");
+            peaks.push(lsm::memory_peak());
+            if let Some(budget) = budget {
+                assert!(
+                    lsm::memory_peak() <= budget,
+                    "-j {threads}: the buffers peaked at {} bytes, over the budget of {budget}",
+                    lsm::memory_peak()
+                );
+            }
+        }
+        assert!(
+            peaks[0] > 64 << 10,
+            "-j {threads}: unbudgeted, the buffers peaked at only {} bytes",
+            peaks[0]
+        );
+    }
+    lsm::set_memory_budget(None);
 }
 
 /// Asserts two runs of the same facts derived the same index: the same sizes of the internal
@@ -455,6 +527,16 @@ fn fixpoint_interns_nothing() {
             },
             IndexConfig {
                 storage: Storage::Lsm,
+                ..IndexConfig::default()
+            },
+            IndexConfig {
+                storage: Storage::Lsm,
+                parallelism: Parallelism::Threads(NonZeroUsize::new(2).unwrap()),
+                ..IndexConfig::default()
+            },
+            IndexConfig {
+                storage: Storage::Lsm,
+                parallelism: Parallelism::Threads(NonZeroUsize::new(4).unwrap()),
                 ..IndexConfig::default()
             },
         ] {

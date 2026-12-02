@@ -605,20 +605,23 @@ pub struct IndexArgs {
     /// The relations that dominate the index's memory (`locals`, `assign_like` and the
     /// propagation relations built from them) then live mostly in run files under `$TMPDIR`,
     /// read through the page cache, with only a write buffer per index in memory: a run that
-    /// would not fit in RAM can finish, at some cost in time. Runs the serial engine, so it
-    /// cannot be combined with `-j`.
-    #[arg(long, conflicts_with = "jobs")]
+    /// would not fit in RAM can finish, at some cost in time. Runs on as many threads as `-j`
+    /// says, as the in-memory engine does.
+    #[arg(long)]
     pub lsm: bool,
 
     /// With `--lsm`, how many entries each index buffers in memory before writing them out as
     /// a run file. Larger buffers mean fewer, larger runs (faster lookups) and more memory.
+    /// Under `-j`, an index's writes are buffered in shards, which together hold up to four
+    /// times this many.
     #[arg(long, requires = "lsm", value_name = "ENTRIES")]
     pub lsm_memtable_limit: Option<usize>,
 
     /// With `--lsm`, the most memory the LSM's write buffers may hold at once, all of them
     /// together, e.g. `512M` or `4G` (powers of 1024; a bare number is bytes).
     ///
-    /// Over the budget, a buffer that takes a new tuple is written out as a run file, so a
+    /// The buffers never hold more than this together, on any number of threads: a buffer
+    /// that needs more than the budget has left is written out as a run file first, so a
     /// machine with little RAM can index a program that would otherwise not fit. The runs
     /// themselves are read through the page cache, which the OS shrinks under pressure. The
     /// budget does not cover the rest of the index: the relations kept in memory and the
@@ -784,6 +787,18 @@ pub struct GoArgs {
     /// See `ctadl import --help` and `ctadl index --help`.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
+
+    /// Index with the LSM storage. See `ctadl index --help`.
+    #[arg(long)]
+    pub lsm: bool,
+
+    /// See `ctadl index --help`.
+    #[arg(long, requires = "lsm", value_name = "ENTRIES")]
+    pub lsm_memtable_limit: Option<usize>,
+
+    /// See `ctadl index --help`.
+    #[arg(long, requires = "lsm", value_name = "SIZE", value_parser = parse_size)]
+    pub lsm_memory_budget: Option<usize>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -891,9 +906,9 @@ fn main() -> anyhow::Result<()> {
                 hybrid_context: HybridContext::default(),
                 context_join: ContextJoin::default(),
                 jobs: args.jobs,
-                lsm: false,
-                lsm_memtable_limit: None,
-                lsm_memory_budget: None,
+                lsm: args.lsm,
+                lsm_memtable_limit: args.lsm_memtable_limit,
+                lsm_memory_budget: args.lsm_memory_budget,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
             })
             .with_context(|| format!("running 'index' artifacts: {:?}", imported_names))?;

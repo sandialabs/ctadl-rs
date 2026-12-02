@@ -557,7 +557,7 @@ pub enum Storage {
     #[default]
     Memory,
     /// The memory-mapped LSM maps of the `lsm` crate, which hold each index of a relation in
-    /// run files under `$TMPDIR` and only a write buffer in memory. Serial engine only.
+    /// run files under `$TMPDIR` and only a write buffer in memory.
     Lsm,
 }
 
@@ -2694,6 +2694,97 @@ macro_rules! trie_stores {
                 });
             }
         }
+    };
+}
+
+/// Declares `$prog`, the index rules under the Ascent macro `$ascent` (`ascent::ascent` or
+/// `ascent::ascent_par`), with the largest store-backed relations in the `lsm` crate's stores
+/// (`Storage::Lsm`), and implements [`EngineStores`] and [`CondStores`] for it, the latter with
+/// the conditional stores of `$cond` (`cond_trie` or `c_cond_trie`). For the engine crates that
+/// depend on `lsm`; this crate does not.
+///
+/// The relations are redeclared onto the LSM provider (Ascent keeps a relation's last
+/// declaration). Each is `counting`, or `seeded` if it takes input rows, so none keeps its rows
+/// in its field; every one is read back, if at all, from its store. `locals`, `assign_like`,
+/// `edge_split` and `ext_dst` stay in the `$cond` stores.
+#[macro_export]
+macro_rules! lsm_engine {
+    ($ascent:path, $prog:ident, $cond:ident) => {
+        $ascent! {
+            #![measure_rule_times]
+            #![generate_run_timeout]
+            struct $prog;
+            include_source!($crate::index_engine::index_rules);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation reach_vp(FunctionId, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation actual_param(PackedInsnSiteId, FormalIndex, FlowVertex);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation alias_of_formal(FunctionId, FlowVariable, Root);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation prog_store(FunctionId, FlowVariable, Path);
+        }
+
+        /// The tuple width of `store`, which its type fixes.
+        fn tuple_bytes<T: ::lsm::ascent_provider::LsmTuple, const P: u32, const W: usize>(
+            _store: &::lsm::ascent_provider::LsmStore<T, P, W>,
+        ) -> usize {
+            ::lsm::ascent_provider::LsmStore::<T, P, W>::tuple_bytes()
+        }
+
+        impl $crate::index_engine::EngineStores for $prog {
+            fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
+                $crate::index_engine::StoreSizes {
+                    locals_key: self.locals_key.len(),
+                    bytes_per_row: vec![
+                        ("locals_key", tuple_bytes(&self.__locals_key_ind_common)),
+                        ("reach_vp", tuple_bytes(&self.__reach_vp_ind_common)),
+                        (
+                            "locals_key_wild",
+                            tuple_bytes(&self.__locals_key_wild_ind_common),
+                        ),
+                        ("actual_param", tuple_bytes(&self.__actual_param_ind_common)),
+                        (
+                            "alias_of_formal",
+                            tuple_bytes(&self.__alias_of_formal_ind_common),
+                        ),
+                        ("prog_store", tuple_bytes(&self.__prog_store_ind_common)),
+                    ],
+                }
+            }
+            fn dump_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
+                dump.relation("locals_key", |w| {
+                    self.__locals_key_ind_common.iter().for_each(|r| w.row(&r))
+                });
+                dump.relation("reach_vp", |w| {
+                    self.__reach_vp_ind_common.iter().for_each(|r| w.row(&r))
+                });
+                dump.relation("locals_key_wild", |w| {
+                    self.__locals_key_wild_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("actual_param", |w| {
+                    self.__actual_param_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("alias_of_formal", |w| {
+                    self.__alias_of_formal_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("prog_store", |w| {
+                    self.__prog_store_ind_common.iter().for_each(|r| w.row(&r))
+                });
+            }
+        }
+
+        $crate::cond_stores!($prog, $cond);
     };
 }
 

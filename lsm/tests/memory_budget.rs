@@ -1,5 +1,5 @@
 //! The process-wide memory budget: with it set, the write buffers of many maps
-//! together stay near it, and every map still reads back what it was given.
+//! together stay within it, and every map still reads back what it was given.
 //! In a test binary of its own, since the budget is shared by the process.
 
 use std::collections::BTreeSet;
@@ -8,8 +8,6 @@ use ascent::ascent;
 
 const MAPS: u64 = 20;
 const BUDGET: usize = 1 << 20;
-/// What `MmapLsmMultiMap` lets a map hold before the budget makes it flush.
-const MIN_FLUSH: usize = 64 * 1024;
 
 ascent! {
     #![ds(lsm::ascent_provider::provider)]
@@ -40,10 +38,9 @@ fn budget_bounds_the_write_buffers() {
         let m = i % MAPS;
         maps[m as usize].insert([i / MAPS % 5_000, m], i);
     }
-    let bound = BUDGET + MAPS as usize * MIN_FLUSH;
     assert!(
-        lsm::memory_peak() <= bound,
-        "write buffers peaked at {} bytes, over {bound}",
+        lsm::memory_peak() <= BUDGET,
+        "write buffers peaked at {} bytes, over {BUDGET}",
         lsm::memory_peak()
     );
     for (m, map) in maps.iter().enumerate() {
@@ -54,7 +51,7 @@ fn budget_bounds_the_write_buffers() {
     assert_eq!(lsm::memory_in_use(), 0);
 
     // An Ascent program under a budget small enough to make it spill.
-    lsm::set_memory_budget(Some(MIN_FLUSH));
+    lsm::set_memory_budget(Some(64 * 1024));
     let edges: Vec<(u64, u64)> = (0..300)
         .flat_map(|i| [(i, (i * 7 + 1) % 300), (i, (i + 1) % 300)])
         .collect();

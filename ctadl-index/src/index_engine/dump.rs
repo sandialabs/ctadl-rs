@@ -392,7 +392,9 @@ store_backed!(
     super::locals_trie::CountingVec<Row>,
     super::c_locals_trie::CCountingVec<Row>,
     lsm::ascent_provider::CountingVec<Row>,
-    lsm::ascent_provider::SeedVec<Row>
+    lsm::ascent_provider::SeedVec<Row>,
+    lsm::ascent_provider::CCountingVec<Row>,
+    lsm::ascent_provider::CSeedVec<Row>
 );
 
 /// Dumps every relation of `index_rules` held in its program field; see [`DumpField`].

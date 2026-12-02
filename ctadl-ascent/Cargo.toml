@@ -28,6 +28,7 @@ ctadl-index.workspace = true
 ctadl-index-diff.workspace = true
 ctadl-query-diff.workspace = true
 ctadl-index-lsm.workspace = true
+ctadl-index-lsm-par.workspace = true
 ctadl-index-par.workspace = true
 ctadl-index-serial.workspace = true
 ctadl-import = { workspace = true, features = ["dex", "jvm", "pcode", "ts", "flowy", "cil"] }
