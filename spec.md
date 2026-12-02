@@ -88,7 +88,8 @@ The contract tests pass today only because no fixture has a shared vertex.
 
 - R5. **Runs with no shared vertex.** A run with no shared vertex writes the same SARIF as
   today and discovers the same states in the same order.
-- R6. **Pairs on distinct vertices.** A source and a sink on distinct vertices are connected
+- R6. **Pairs on distinct vertices.** Arriving at a sink on another vertex is a step, so such a
+  path needs no call: decided, to keep today's answers. A source and a sink on distinct vertices are connected
   exactly when they are today, in a run with shared vertices too. Which path is reported for
   them may differ.
 - R7. **The output format.** The SARIF format, the query language, the CLI and
@@ -202,12 +203,7 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 
 ## Concerns
 
-- C1. **Not one rule for both cases.** Under the call-site reading a path between distinct
-  vertices needs no call (`x = source(); sink(x)` crosses none), and a path on a shared vertex
-  needs one. Applying "across a call" to every path would drop today's paths that cross no
-  call. The spec keeps them, by counting arrival at a sink on another vertex as a step. So the
-  shared vertex is still told apart in the definition, though not in the searches.
-- C2. **Alias round trips across a summary.** A summary may copy one argument of a call into
+- C1. **Alias round trips across a summary.** A summary may copy one argument of a call into
   another, `arg_j = arg_i`. With `arg_j` a shared vertex, the hop back to `arg_i` and the copy
   forward is a route across a call by D4, with no real loop. A copy into a call's return is
   already kept out of the hop (`compact.rs:383-390`); a copy into another argument is not.
@@ -215,15 +211,15 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
   only when it does not return to the origin's vertex directly. The spec assumes it is
   accepted. It also assumes summary effects reach the query graph only as `Intra` edges between
   a call's argument vertices; the plan must check that.
-- C3. **Cost when shared vertices are many or home routes are large.** The states with an
+- C2. **Cost when shared vertices are many or home routes are large.** The states with an
   origin are bounded by shared vertices times the size of a home route, and a home route can be
   a whole copy group, or more through globals. With the few shared vertices expected this is
   small. The alternative, today's search per shared sink, costs a whole search each. The spec
   assumes the origin mark with no cap.
-- C4. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
+- C3. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
   it disagrees with the engine on any shared vertex, today and after. Options: leave such
   fixtures out of parity (assumed); or extend the reference semantics to record whether a label
   arrived across a call, which changes `docs/ir.md`.
-- C5. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
+- C4. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
   nothing here shows how often real models have one. R13 makes it measurable; the spec does not
   require a measurement before the change.
