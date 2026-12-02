@@ -241,7 +241,8 @@ depend on it.
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order, which is content order
-  (`ctadl-ascent/src/query_engine/compact.rs:514-647`), so discovery order depends only on the
+  (`ctadl-ascent/src/query_engine/compact.rs:282-333`,
+  `ctadl-ascent/src/query_engine/compact.rs:580-686`), so discovery order depends only on the
   start set, function ids and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
   vertex. It is a valid path from that search's start set, not necessarily a shortest one.
