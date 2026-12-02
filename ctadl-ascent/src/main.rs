@@ -591,7 +591,7 @@ pub struct IndexArgs {
 
     /// Number of threads to compute the flow relation with.
     ///
-    /// Unset, the parallel engine runs on 4 threads (the serial engine under `--lsm`). `1` runs
+    /// Unset, the parallel engine runs on 4 threads, with either storage. `1` runs
     /// the serial index engine. Any larger value runs the parallel engine on exactly that many
     /// threads. `0`, or `-j` with no value, uses every core the OS reports. Both engines
     /// evaluate the same rules and derive the same relations. The IR passes that run before the
@@ -1224,7 +1224,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             alias_rule: args.alias_rule.unwrap_or(true),
             hybrid_context: args.hybrid_context,
             context_join: args.context_join,
-            parallelism: index_parallelism(args.jobs, args.lsm),
+            parallelism: index_parallelism(args.jobs),
             storage: if args.lsm {
                 Storage::Lsm
             } else {
@@ -1242,11 +1242,9 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
 const DEFAULT_INDEX_JOBS: usize = 4;
 
 /// The engine `ctadl index` runs: `-j` by the [`Parallelism::from_jobs`] convention, else
-/// [`DEFAULT_INDEX_JOBS`] threads. `--lsm`, which conflicts with `-j`, runs the serial engine
-/// only, so its default is serial.
-fn index_parallelism(jobs: Option<usize>, lsm: bool) -> Parallelism {
-    let default = if lsm { 1 } else { DEFAULT_INDEX_JOBS };
-    Parallelism::from_jobs(jobs.unwrap_or(default))
+/// [`DEFAULT_INDEX_JOBS`] threads, under either storage.
+fn index_parallelism(jobs: Option<usize>) -> Parallelism {
+    Parallelism::from_jobs(jobs.unwrap_or(DEFAULT_INDEX_JOBS))
 }
 
 fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
@@ -1552,15 +1550,17 @@ mod tests {
     #[test]
     fn index_jobs_default_to_four() {
         let parallelism = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
-            Command::Index(a) => index_parallelism(a.jobs, a.lsm),
-            Command::Go(a) => index_parallelism(a.jobs, false),
+            Command::Index(a) => index_parallelism(a.jobs),
+            Command::Go(a) => index_parallelism(a.jobs),
             _ => panic!("expected index or go"),
         };
         let threads = |n| Parallelism::Threads(std::num::NonZeroUsize::new(n).unwrap());
         assert_eq!(parallelism(&["ctadl", "index", "p"]), threads(4));
         assert_eq!(parallelism(&["ctadl", "go", "a.apk"]), threads(4));
+        assert_eq!(parallelism(&["ctadl", "index", "p", "--lsm"]), threads(4));
+        assert_eq!(parallelism(&["ctadl", "go", "a.apk", "--lsm"]), threads(4));
         assert_eq!(
-            parallelism(&["ctadl", "index", "p", "--lsm"]),
+            parallelism(&["ctadl", "index", "p", "--lsm", "-j", "1"]),
             Parallelism::Serial
         );
         assert_eq!(
