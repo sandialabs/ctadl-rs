@@ -565,7 +565,6 @@ fn verify_rejects_value_spelled_as_field() {
     assert_eq!(errors_of(&prog), vec![]);
 }
 
-/// `Field("")` has no spelling in the path grammar, so the store could not read it back.
 #[test]
 fn verify_rejects_empty_field() {
     let ns_empty = AccessPath::new(p0(), [PathSegment::field("ns"), PathSegment::field("")]);
