@@ -567,11 +567,6 @@ mod tests {
         assert_eq!(g.len(), 210);
         assert_eq!(g.into_iter().count(), 210);
     }
-}
-
-#[cfg(test)]
-mod one_tests {
-    use super::*;
 
     fn group(leaves: &[(u32, u16, u64)]) -> PathGroup<u32, u16, u64> {
         let mut g = PathGroup::new();
