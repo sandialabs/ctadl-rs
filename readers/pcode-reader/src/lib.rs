@@ -210,6 +210,26 @@ impl VnodeData {
     pub fn space(&self) -> Option<&str> {
         self.space.as_ref().map(|space| &***space)
     }
+
+    /// `value` wrapped to the varnode's width and read as signed. Ghidra writes a constant's
+    /// bits unsigned, so a 32-bit image's `-4` is `0xfffffffc`, and a sum computed in `i64`
+    /// carries past the varnode's width; as an offset each is `-4`. A varnode of unknown size
+    /// leaves `value` as it is.
+    pub fn signed(&self, value: i64) -> i64 {
+        sign_extend(value, self.size)
+    }
+}
+
+/// `value` wrapped to `size` bytes and read as signed, or `value` itself when `size` is not a
+/// width below 8 bytes. See [`VnodeData::signed`].
+pub fn sign_extend(value: i64, size: Option<i64>) -> i64 {
+    match size {
+        Some(size @ 1..8) => {
+            let shift = 64 - 8 * size;
+            (value << shift) >> shift
+        }
+        _ => value,
+    }
 }
 
 /// Register data

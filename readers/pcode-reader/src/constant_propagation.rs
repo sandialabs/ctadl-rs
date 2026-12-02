@@ -80,6 +80,18 @@ impl Lattice for SymbolicProp {
 }
 
 impl SymbolicProp {
+    /// `self` with an offset from a varnode signed at `size` bytes, the width of the address it
+    /// is (see [`crate::VnodeData::signed`]), so that `sp + 0xffffffa8` on a 32-bit image is
+    /// `sp - 88`. A constant is left as it is: it may be an address, which is unsigned.
+    fn signed_offset(self, size: Option<i64>) -> Self {
+        match self {
+            SymbolicProp::Value(base @ Some(_), k) => {
+                SymbolicProp::Value(base, crate::sign_extend(k, size))
+            }
+            value => value,
+        }
+    }
+
     pub fn add(&self, other: &Self) -> Self {
         match (self, other) {
             (SymbolicProp::Top, _) | (_, SymbolicProp::Top) => SymbolicProp::Top,
@@ -312,6 +324,11 @@ pub fn compute_constant_propagation(facts: &PcodeFacts) -> BTreeMap<PcodeVarnode
         }
     }
 
+    let sizes: Vec<Option<i64>> = varnodes
+        .names
+        .iter()
+        .map(|vn| facts.vnode_facts.get(*vn).and_then(|data| data.size))
+        .collect();
     let mut values: Vec<Option<SymbolicProp>> = vec![None; n];
     let mut work = Vec::new();
     let join = |values: &mut [Option<SymbolicProp>], work: &mut Vec<u32>, v: u32, value| {
@@ -334,7 +351,9 @@ pub fn compute_constant_propagation(facts: &PcodeFacts) -> BTreeMap<PcodeVarnode
         for &op in &readers[start..end] {
             let op = ops[op as usize];
             if let Some(value) = op.eval(&values) {
-                join(&mut values, &mut work, op.output(), value);
+                let out = op.output();
+                let value = value.signed_offset(sizes[out as usize]);
+                join(&mut values, &mut work, out, value);
             }
         }
     }
