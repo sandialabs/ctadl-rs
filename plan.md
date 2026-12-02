@@ -366,7 +366,8 @@ commit `40830f39f`; nothing is left to do. It loses flows and adds none.
   skipped as a known limitation (`ctadl-ascent/tests/integration/flowy_tests.rs:81-93`)
   until Phase 6.
 - `cargo xtask regression` was not compared against the Phase 0 copy at this commit. Phase 8
-  compares the tree after Phase 6.
+  compares the tree after Phase 6 only: decided. Each moved answer is judged against S8 on
+  its own, so no run at this commit is needed to say which phase moved it.
 
 ## Phase 6: the whole write (D7; R17, R18, R19, R20)
 
