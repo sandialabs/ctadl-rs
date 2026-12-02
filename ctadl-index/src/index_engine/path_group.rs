@@ -247,8 +247,7 @@ where
         match (&mut self.inner, &mut other.inner) {
             (Inner::Flat(set), _) if set.len() + incoming <= SMALL_THRESHOLD => {
                 // Grow once to the size the inserts below would grow to one doubling at a time.
-                // That is exact when the two share no leaf, as the delta->total merge's never
-                // do, and the union stays flat either way.
+                // That is exact when the two share no leaf, and the union stays flat either way.
                 set.reserve(incoming);
             }
             (Inner::ByPath { map, len }, Inner::ByPath { map: theirs, .. }) => {
