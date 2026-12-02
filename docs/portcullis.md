@@ -108,9 +108,10 @@ Write `S` and `T` for the sources and sinks the two sides select:
 One source is a vertex together with whether the source on it is saturating: a saturating and a
 plain source on one vertex are two sources, since they can reach different sinks. A source
 declared on a function is one source per call site. One sink is a vertex. A source on a sink's
-own vertex is no path to that sink. Every reported path is a real path of the index from a
-source in `S` to a sink in `T`; which path is reported is not promised, and the output is the
-same every time. [query.md](query.md) states this contract.
+own vertex reaches that sink only by a route that leaves the vertex and comes back to it across
+a call. Every reported path is a real path of the index from a source in `S` to a sink in `T`;
+which path is reported is not promised, and the output is the same every time.
+[query.md](query.md) states this contract.
 
 - **The default is one path.** When no loaded model file holds a `query`, `query(source ->
   sink);` runs. A written query replaces it. The built-in defaults hold no query.
