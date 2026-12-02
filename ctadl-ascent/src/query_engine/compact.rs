@@ -1155,9 +1155,10 @@ impl CompactGraph {
         // references that same object. Each alias is `All` too, so the hop chains up the copy
         // graph and the forward copy steps above fan it back out to every sibling copy. A
         // `Fixed` node, one that arrived by a copy, does not hop, which is what stops the chain
-        // from crossing into unrelated objects (see [`ObjectScope`]). This is object identity,
-        // so it applies at the empty path (a copied reference) exactly as at a field path.
-        if scope == ObjectScope::All && (p.is_empty() || self.paths.contains(&p)) {
+        // from crossing into unrelated objects (see [`ObjectScope`]). Only a field taint hops: a
+        // taint at the empty path or at `#value` is about `v`'s own value, which flows only
+        // forward along a copy (S8).
+        if scope == ObjectScope::All && !p.is_empty() && !p.is_value() && self.paths.contains(&p) {
             for t in self.copies_by_dst.of(v) {
                 push(t.var(), p, level, ObjectScope::All, t.edge(), false);
             }

@@ -350,7 +350,9 @@ mod tests {
         Label, PackedInsnSiteId, Path,
     };
     use crate::models::portcullis::parse::parse_program;
-    use crate::query_engine::search::tests::{call_arg, field_path, formal, sink, source};
+    use crate::query_engine::search::tests::{
+        call_arg, field_path, formal, sink, sink_at, source, source_at,
+    };
     use crate::query_engine::{QueryFacts, merge_endpoints};
     use ctadl_ir::graph::LazySuccessors;
 
@@ -623,8 +625,8 @@ mod tests {
     }
 
     /// A source on a sink's vertex reaches that sink only by a route back to it across a call:
-    /// a `Call` or `Return` edge, or a summary edge. No edge, the `#value` round trip, the alias
-    /// round trip of a copy and a loop through a global are no path. There is one search under
+    /// a `Call` or `Return` edge, or a summary edge. No edge, the `#value` round trip, a copy at
+    /// the empty path and a loop through a global are no path. There is one search under
     /// an `any` source side, one per source under an `each` one.
     #[test]
     fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call() {
@@ -640,6 +642,7 @@ mod tests {
         let (a, b, c, v) = (local("a"), local("b"), local("c"), local("v"));
         let g = FlowVariable::global(GlobalId::new("g"));
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let field_f = field_path("f");
         let facts = |assign, paths, endpoints: Vec<QueryEndpoint>| {
             let mut facts = QueryFacts {
                 assign,
@@ -684,9 +687,9 @@ mod tests {
         let vv: Pairs = &[("v", "v")];
         let rows: Vec<(&str, QueryFacts, usize, [Pairs; 4])> = vec![
             (
-                // A copy makes `a` the alias of `b`, so the object hop goes back to `a` and the
-                // copy returns to `b`, across no call; `a` reaches `b` from elsewhere.
-                "the alias round trip",
+                // The copy `b = a` goes one way at the empty path, so nothing leads from `b` back
+                // to it; `a` reaches `b` from elsewhere.
+                "a copy into a shared vertex",
                 facts(
                     vec![(f, b, e, a, e)],
                     vec![(e,)],
@@ -715,12 +718,27 @@ mod tests {
                 [vv; 4],
             ),
             (
-                // The hop back to the argument read and the summary's copy forward.
-                "the round trip across a summary",
+                // A value taint does not hop back along the summary's copy.
+                "a value on a summary's copy",
                 facts(
                     vec![(f, call_arg(10, 1), e, call_arg(10, 0), e)],
                     vec![(e,)],
                     both(0, call_arg(10, 1)).into(),
+                ),
+                1,
+                [&[]; 4],
+            ),
+            (
+                // A field taint hops back to the argument the summary copies, and the copy
+                // carries it forward again.
+                "the field round trip across a summary",
+                facts(
+                    vec![(f, call_arg(10, 1), e, call_arg(10, 0), e)],
+                    vec![(e,), (field_f,)],
+                    vec![
+                        source_at(0, call_arg(10, 1), field_f),
+                        sink_at(0, call_arg(10, 1), field_f),
+                    ],
                 ),
                 1,
                 [&[("10.1", "10.1")]; 4],
@@ -738,8 +756,8 @@ mod tests {
                 [&[]; 4],
             ),
             (
-                // `b` reaches `c` by the copy and `c` reaches `b` by the object hop; neither
-                // reaches itself. One search from both finds the copy first.
+                // `b` reaches `c` by the copy; neither reaches itself, and `c` does not reach
+                // `b`, since the copy goes one way.
                 "two shared vertices and a copy",
                 facts(
                     vec![(f, c, e, b, e)],
@@ -747,12 +765,7 @@ mod tests {
                     [both(0, b), both(0, c)].concat(),
                 ),
                 2,
-                [
-                    &[("b", "c")],
-                    &[("b", "c"), ("c", "b")],
-                    &[("b", "c"), ("c", "b")],
-                    &[("b", "c"), ("c", "b")],
-                ],
+                [&[("b", "c")]; 4],
             ),
             (
                 // The load into `w` shows the global is crossed.

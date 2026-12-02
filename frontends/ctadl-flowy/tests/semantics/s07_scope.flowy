@@ -59,9 +59,6 @@ j:
 // `copy_prop` replaces `t` by `v`, which moves the store `t.#value = a` onto `v` itself: the
 // `copy_prop` row of the approximations register (docs/limitations.md).
 // passes: adds copy_prop, pipeline
-//
-// The query's object hop moves the store at `t.#value` back to `v`, which S8 does not:
-// parity: object hop adds: ValueForwardOnly: errsink(%S)#0 <- %S
 def ValueForwardOnly(v, p) {
 s:
   a = source(S);

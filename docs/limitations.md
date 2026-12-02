@@ -66,7 +66,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 | `backward alias rule` | index | Backward (S8) only along whole-variable copy chains from a formal and at program-store destinations: `l = p.f; l.g = a` reaches `p.f.g` only when `l` is a temporary the load-chain composition pass (`ssa::compose_loads`) anchors on `p`; `y.f = p; y.f.g = a` never reaches `p.g` | loses | no (doc comment on the rule) |
 | `shared formals` | index | `Shared` formals (pcode, endpoints, JNI): whole-variable write-back through a parameter. A global is not a formal (G5), so no function writes globals back | adds | no (doc comment on the rule) |
 | `copied formals` | index | `Copied` formals: no field write-back through a parameter | loses | no (doc comment on the rule) |
-| `object hop` | query | Object hop at the empty path | adds | no |
+| `object hop` | query | Object hop: a field taint on an edge the index derived from a copy (`y.f <- x1.f`) counts as a fresh derivation, so it hops back along the destination's other copies, e.g. through a phi | adds | no |
 |  | query | Saturating sources read below the port; wildcard sinks match below the port | adds (model opt-in) | model text |
 | `mem2reg window` | passes | `mem2reg window:N` (and `exact`, a window of one slot): an escape reaching past the window | loses | no; `above` avoids it |
 | `mem2reg full` | passes | `mem2reg full` | loses | per function |

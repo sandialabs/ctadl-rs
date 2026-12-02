@@ -75,8 +75,9 @@ use crate::models::portcullis::QuerySpec;
 /// later lands on `dst` says nothing about `src`. But the two variables now
 /// point to the *same object*, and that is an equivalence: a taint on the field
 /// `dst.f` -- on the object -- is a taint on `src.f`, and on every other copy of
-/// `src`. So value taint (empty path) only ever moves forward along a copy,
-/// while field taint (non-empty path) may also hop *backward* along it.
+/// `src`. So value taint (the empty path or `#value`) only ever moves forward
+/// along a copy, while field taint (any other path) may also hop *backward*
+/// along it.
 ///
 /// Doing that hop naively amounts to unification: hop back
 /// from `dst` to `src`, forward to a sibling `t = src`, back from `t` to its
@@ -84,11 +85,12 @@ use crate::models::portcullis::QuerySpec;
 /// object never aliased `dst`'s at all. The bit below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
-    /// May hop backward along copies. The taint on `v` came from a source seed,
-    /// a load or store, or a call or return, so it is about whatever object `v`
-    /// holds, and each copy source of `v` holds that object too. The hop gives
-    /// each copy source an `All` node, so it repeats up the chain of copies, and
-    /// the forward copy steps carry the taint back down to sibling copies.
+    /// A field taint may hop backward along copies. The taint on `v` came from a
+    /// source seed, a load or store, or a call or return, so it is about whatever
+    /// object `v` holds, and each copy source of `v` holds that object too. The
+    /// hop gives each copy source an `All` node, so it repeats up the chain of
+    /// copies, and the forward copy steps carry the taint back down to sibling
+    /// copies.
     All,
     /// May not hop backward. The taint on `v` came along a copy `v = src`, so it
     /// is about the object that came from `src`; `v`'s other copy sources may
@@ -398,6 +400,13 @@ pub(crate) mod tests {
             call_site: None,
             saturating: false,
         }
+    }
+
+    /// A sink on `var.path` in `func`.
+    pub(crate) fn sink_at(func: u32, var: FlowVariable, path: Path) -> QueryEndpoint {
+        let mut ep = sink(func, var);
+        ep.vertex = FlowVertex::new(var, path);
+        ep
     }
 
     /// A saturating source reconnects an offset/field read off its base to the
