@@ -1970,12 +1970,21 @@ impl<'a> Lowerer<'a> {
     /// side effects and collapses to a generic element field.
     fn key_segment(&mut self, key: Node<'a>, blk: BasicBlockIdx) -> PathSegment {
         match key.kind() {
-            "string" => PathSegment::field(self.string_content(key)),
+            "string" => self.string_key_segment(key),
             "number" => PathSegment::field(format!("[{}]", self.node_text(key))),
             _ => {
                 let _ = self.eval_expr(key, blk);
                 PathSegment::field("[_elem_]")
             }
+        }
+    }
+
+    /// The field a string-literal key names: the string's contents, except that `""`, which the
+    /// path grammar cannot spell as a field, becomes `[""]`, bracketed like a number key's `[1]`.
+    fn string_key_segment(&self, key: Node<'a>) -> PathSegment {
+        match self.string_content(key) {
+            s if s.is_empty() => PathSegment::field(r#"[""]"#),
+            s => PathSegment::field(s),
         }
     }
 
@@ -1997,7 +2006,7 @@ impl<'a> Lowerer<'a> {
             let seg = if let Some(name) = field.child_by_field_name("name") {
                 match name.kind() {
                     "identifier" | "global" => PathSegment::field(self.node_text(name)),
-                    "string" => PathSegment::field(self.string_content(name)),
+                    "string" => self.string_key_segment(name),
                     "number" => PathSegment::field(format!("[{}]", self.node_text(name))),
                     _ => {
                         let _ = self.eval_expr(name, blk);
@@ -3202,5 +3211,43 @@ mod tests {
         let dump = info.program.to_string();
         assert!(dump.contains("$_ENV.kong"), "{dump}");
         assert!(dump.contains("store $_ENV.counter := "), "{dump}");
+    }
+
+    /// The empty string is a table key like any other, but the path grammar has no spelling for
+    /// an empty field: every path must print and parse back to itself, or the index written from
+    /// it cannot be read.
+    #[test]
+    fn an_empty_string_key_is_a_spellable_field() {
+        #[derive(Default)]
+        struct Paths(Vec<AccessPath>);
+        impl Visitor for Paths {
+            fn visit_access_path(&mut self, ap: &AccessPath) {
+                self.0.push(ap.clone());
+            }
+        }
+        let src = r#"
+            local t = { [""] = source() }
+            t[""] = source()
+            sink(t[""])
+        "#;
+        let info = import_str(src);
+        let mut paths = Paths::default();
+        paths.visit_program(&info.program);
+        let mut empty_key_uses = 0;
+        for ap in &paths.0 {
+            let printed = path_to_string(&ap.segments);
+            assert_eq!(
+                parse_segments(&printed).as_ref(),
+                Ok(&ap.segments.to_vec()),
+                "{ap} prints its path as {printed:?}"
+            );
+            empty_key_uses += ap
+                .segments
+                .iter()
+                .filter(|s| **s == PathSegment::field(r#"[""]"#))
+                .count();
+        }
+        // The constructor's key, the store and the load all name the one field.
+        assert_eq!(empty_key_uses, 3, "{}", info.program);
     }
 }
