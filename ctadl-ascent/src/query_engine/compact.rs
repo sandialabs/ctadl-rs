@@ -24,6 +24,12 @@ the global frame, whose id is the largest, comes last. A function with ids is a 
 blocks are numbered densely in that same order. Within a function, ids are in first-appearance
 order; nothing may depend on it.
 
+The keys are first numbered as the facts are read, which interleaves functions, and then
+renumbered by a counting sort on function. So a block is one id range, a node's block is one
+array read, and whether a step crosses blocks (a `Global` step) is one comparison. Since block
+order is [`FunctionId`] order, the search's discovery order follows function ids and content,
+not the order of the index's rows.
+
 # Edges
 
 One array of edges per kind, and per kind one offset per variable: a variable's list ends where
@@ -626,7 +632,9 @@ impl CompactGraph {
             }
         }
 
-        // Give the final ids, function by function.
+        // Give the final ids, function by function: count each function's keys, give each
+        // function a start in `FunctionId` order (the global frame last), and map every id
+        // through `perm` (see "Variable ids" in the module doc).
         let n = num.keys.len();
         assert!(n < GLOBAL_BIT as usize, "fewer than 2^31 variables");
         let n_functions = num
