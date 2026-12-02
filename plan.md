@@ -462,6 +462,31 @@ gate. If it shows, see Deferred.
 `cargo test --workspace`, `cargo xtask regression`. Copy the regression run's directory out
 of `$TMPDIR` for Phase 8, and note its path and the Phase 0 copy's in the commit message.
 
+**As built.**
+- The origin test is renamed `a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write`.
+  It gives a `Whole` node no origin, since no search builds one and `push` asserts as much.
+  Its summary row onto `#value` is `call_arg(10, 1).#value = call_arg(10, 2)`, and `#value`
+  is added to the paths in the test, not in `numbering_facts`. Beside the oracle, explicit
+  asserts name the steps that are and are not `Whole`.
+- Whether a node is on a call-argument variable is read lazily, through a `OnceCell`, the
+  first time a step asks the summary test. The address step and the saturating read ask it
+  only when the node has an origin, as before. A helper `is_value_path` names the empty path
+  or `#value`. The hop is a `match` on scope and path, and still fires only on the empty path
+  or a materialized one.
+- `answer.rs`: the shared fixture helper is `facts_with`, with a type alias `AssignRow`.
+  `call_facts` takes the formal type as its first parameter. Rows 3, 4 and 7 of the new table
+  put the source on `a`, wired by `call_arg(10, 1) = a`.
+- The doc of `CompactNode` names the three scopes, and `successors_into`'s doc says what makes
+  a node `Whole`.
+- `reference_parity.rs` needed no new `parity:` line.
+- Gate: `cargo test --workspace` 2214 passed, 4 ignored; `cargo xtask regression` 263 passed,
+  3 xfail of 266. The run is kept at `xtask-whole-write` beside the Phase 0 copy.
+- Cost: the SARIF invocations hold start and end times. Query time over 228 queries was 1.5×
+  the Phase 0 copy's (16.8 s to 25.8 s), but the load average was 43 to 54 from other jobs
+  during the run, and the largest case got faster (2.30 s to 1.36 s). So this says nothing
+  either way. A clean measurement needs both binaries run one after the other on a quiet
+  machine.
+
 ## Phase 7: the documents of the hop (R21)
 
 Depends on: 6.
