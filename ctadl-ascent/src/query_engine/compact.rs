@@ -83,6 +83,11 @@ fn saturating_read(q: &Path, p: &Path) -> bool {
     }
 }
 
+/// True for the empty path and `#value`: a taint there is about the variable's own value.
+fn is_value_path(p: &Path) -> bool {
+    p.is_empty() || p.is_value()
+}
+
 /// True for a call's return vertex.
 fn is_call_return(v: &FlowVariable) -> bool {
     v.as_call_arg()
@@ -98,6 +103,7 @@ type Key = (FunctionId, FlowVariable);
 const LEVEL_MASK: u32 = 0b11;
 const FIXED_BIT: u32 = 0b100;
 const RESTRICTED_BIT: u32 = 0b1000;
+const WHOLE_BIT: u32 = 0b1_0000;
 /// The flags take the low byte of a node's bits, the origin the 24 bits above them.
 const ORIGIN_SHIFT: u32 = 8;
 const FLAG_MASK: u32 = (1 << ORIGIN_SHIFT) - 1;
@@ -115,9 +121,9 @@ fn level_bits(level: TaintLevel) -> u32 {
 /// A node of the compact graph: a variable, a path, a [`TaintLevel`], an [`ObjectScope`] and an
 /// origin, the last three in one word. The level and scope live in the node, not the annotation,
 /// because successor generation sees only the node, and a saturating node generates extra edges a
-/// plain one does not, just as an `All`-scoped node generates the backward copy hop a `Fixed` one
-/// does not. The [`TaintState`] call/return discipline stays the annotation: the three are
-/// orthogonal.
+/// plain one does not, just as an `All` or `Whole` node generates the backward copy hop a `Fixed`
+/// one does not, and a `Whole` one generates it at a value path too. The [`TaintState`]
+/// call/return discipline stays the annotation: the three are orthogonal.
 ///
 /// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
 /// the node is reached from across no call. Successor generation ignores it, except to pass it
@@ -148,6 +154,7 @@ impl CompactNode {
         let scope = match scope {
             ObjectScope::All => 0,
             ObjectScope::Fixed => FIXED_BIT,
+            ObjectScope::Whole => WHOLE_BIT,
         };
         CompactNode {
             var,
@@ -173,10 +180,12 @@ impl CompactNode {
     }
 
     pub(crate) fn scope(&self) -> ObjectScope {
-        if self.bits & FIXED_BIT == 0 {
-            ObjectScope::All
-        } else {
+        if self.bits & FIXED_BIT != 0 {
             ObjectScope::Fixed
+        } else if self.bits & WHOLE_BIT != 0 {
+            ObjectScope::Whole
+        } else {
+            ObjectScope::All
         }
     }
 
@@ -1061,6 +1070,12 @@ impl CompactGraph {
     /// step, a `Return` step, or a summary step, one taken forward along an `assign` row
     /// between two call-argument variables of one call, the call's effect by a summary or a
     /// model.
+    ///
+    /// A successor is [`ObjectScope::Whole`], a call's write to an argument's whole value, when
+    /// it lands at a value path of a call's argument, not its return, by a `Return` step from a
+    /// `Shared` formal or by a summary step along an `assign` row; and when it is the object
+    /// hop back from a `Whole` node at a value path, or a step that keeps a `Whole` node's
+    /// scope. Both steps that make one go across a call, so a `Whole` node has no origin.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
@@ -1068,11 +1083,16 @@ impl CompactGraph {
     ) {
         let (v, p, level, scope) = (node.var, node.path, node.level(), node.scope());
         let origin = node.origin_bits();
-        // Only a node with an origin and on a call-argument variable can take a summary step
-        // that clears it, so only then is a destination's key read.
-        let from_call_arg = origin != 0 && self.keys[v as usize].1.is_call_arg();
-        let summary =
-            |t: Target| from_call_arg && t.edge() == FlowEdge::Intra && self.same_call(v, t.var());
+        // Whether a step to `t` is a summary step. It matters for a node with an origin, which
+        // the step clears, and for an `assign` step onto a value path, which it makes a whole
+        // write; only then is it asked. Only a node on a call-argument variable takes one, so
+        // its own key is read at most once, and a destination's key only when it is.
+        let from_call_arg = std::cell::OnceCell::new();
+        let summary = |t: Target| {
+            t.edge() == FlowEdge::Intra
+                && *from_call_arg.get_or_init(|| self.keys[v as usize].1.is_call_arg())
+                && self.same_call(v, t.var())
+        };
         let mut push = |to: VarId, path: Path, level, scope, edge, across: bool| {
             let node = CompactNode::new(to, path, level, scope);
             let node = if across {
@@ -1080,6 +1100,10 @@ impl CompactGraph {
             } else {
                 node.with_origin_bits(origin)
             };
+            debug_assert!(
+                node.scope() != ObjectScope::Whole || node.origin().is_none(),
+                "a whole write {node:?} has an origin"
+            );
             out.push((node, edge));
         };
 
@@ -1095,19 +1119,27 @@ impl CompactGraph {
         }
 
         // Direct assign flow with path substitution: taint on `src.p` with `p = sp·rest` flows to
-        // `dst.(dp·rest)`, for materialized paths only. A whole-variable copy carries the taint
-        // to the same object, so the destination's scope is `Fixed`; any other step is a fresh
-        // derivation about whatever the destination holds, so it starts `All`.
+        // `dst.(dp·rest)`, for materialized paths only. A summary step onto a value path of an
+        // argument, not the return, is a call's write to its whole value, which the index
+        // derives only for a `Shared` formal: `Whole`, whatever the row's own paths. Otherwise a
+        // whole-variable copy carries the taint to the same object, so the destination's scope
+        // is `Fixed`; any other step is a fresh derivation about whatever the destination holds,
+        // so it starts `All`.
         for e in self.assign_by_src.of(v) {
             if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
                 && self.paths.contains(&p2)
             {
-                let scope2 = if e.dp.is_empty() && e.sp.is_empty() {
-                    ObjectScope::Fixed
-                } else {
-                    ObjectScope::All
-                };
-                push(e.dst.var(), p2, level, scope2, e.dst.edge(), summary(e.dst));
+                let value = is_value_path(&p2);
+                let across = (origin != 0 || value) && summary(e.dst);
+                let scope2 =
+                    if across && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
+                        ObjectScope::Whole
+                    } else if e.dp.is_empty() && e.sp.is_empty() {
+                        ObjectScope::Fixed
+                    } else {
+                        ObjectScope::All
+                    };
+                push(e.dst.var(), p2, level, scope2, e.dst.edge(), across);
             }
         }
 
@@ -1122,7 +1154,7 @@ impl CompactGraph {
                     level,
                     ObjectScope::All,
                     e.dst.edge(),
-                    summary(e.dst),
+                    origin != 0 && summary(e.dst),
                 );
             }
         }
@@ -1150,17 +1182,28 @@ impl CompactGraph {
             }
         }
 
-        // Object hop: a taint on `v` that arrived by a fresh derivation (`All`) is about whatever
-        // object `v` holds, so it also holds at each copy source of `v`: `v = src` means `src`
-        // references that same object. Each alias is `All` too, so the hop chains up the copy
-        // graph and the forward copy steps above fan it back out to every sibling copy. A
-        // `Fixed` node, one that arrived by a copy, does not hop, which is what stops the chain
-        // from crossing into unrelated objects (see [`ObjectScope`]). Only a field taint hops: a
-        // taint at the empty path or at `#value` is about `v`'s own value, which flows only
-        // forward along a copy (S8).
-        if scope == ObjectScope::All && !p.is_empty() && !p.is_value() && self.paths.contains(&p) {
+        // Object hop: a taint on `v` that arrived by a fresh derivation (`All` or `Whole`) is
+        // about whatever object `v` holds, so it also holds at each copy source of `v`:
+        // `v = src` means `src` references that same object. Each alias is `All` too, so the hop
+        // chains up the copy graph and the forward copy steps above fan it back out to every
+        // sibling copy. A `Fixed` node, one that arrived by a copy, does not hop, which is what
+        // stops the chain from crossing into unrelated objects (see [`ObjectScope`]). Only a
+        // field taint hops: a taint at the empty path or at `#value` is about `v`'s own value,
+        // which flows only forward along a copy (S8). The exception is a `Whole` node at a value
+        // path, a call's write to the whole value of the object its argument holds: it hops,
+        // and each alias is `Whole`, so the hop chains up the copies and the forward copy steps
+        // bring it back down to sibling copies as `Fixed`.
+        let hop = match scope {
+            ObjectScope::Fixed => None,
+            ObjectScope::All if is_value_path(&p) => None,
+            ObjectScope::Whole if is_value_path(&p) => Some(ObjectScope::Whole),
+            ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
+        };
+        if let Some(scope2) = hop
+            && (p.is_empty() || self.paths.contains(&p))
+        {
             for t in self.copies_by_dst.of(v) {
-                push(t.var(), p, level, ObjectScope::All, t.edge(), false);
+                push(t.var(), p, level, scope2, t.edge(), false);
             }
         }
 
@@ -1179,7 +1222,7 @@ impl CompactGraph {
                         TaintLevel::Saturating,
                         ObjectScope::All,
                         e.other.edge(),
-                        summary(e.other),
+                        origin != 0 && summary(e.other),
                     );
                 }
             }
@@ -1197,23 +1240,27 @@ impl CompactGraph {
         }
 
         // Formal-to-actual (function exit): taint on an out-flowing formal continues at the call
-        // vertex of every caller. The call-arg vertex holds the actual's object, and a write through the formal is visible to every
-        // alias of that object in the caller, so the taint re-enters at `All`.
+        // vertex of every caller. The call-arg vertex holds the actual's object, and a write
+        // through the formal is visible to every alias of that object in the caller, so the
+        // taint re-enters at `All`. A `Shared` formal other than the return shares its root
+        // with the caller too, so a taint at a value path of one is a write to the whole value
+        // of the actual's object: `Whole`.
         let returns = self.returns.of(v);
         if !returns.is_empty()
             && let Some(fty) = self.formal_ty[v as usize]
             && let Some(formal) = self.keys[v as usize].1.as_formal()
             && isout(&formal, fty, &p)
         {
+            let scope2 = if fty == FormalType::Shared
+                && *formal != crate::codegen::RETURN_INDEX
+                && is_value_path(&p)
+            {
+                ObjectScope::Whole
+            } else {
+                ObjectScope::All
+            };
             for (site, to) in returns {
-                push(
-                    *to,
-                    p,
-                    level,
-                    ObjectScope::All,
-                    FlowEdge::Return(*site),
-                    true,
-                );
+                push(*to, p, level, scope2, FlowEdge::Return(*site), true);
             }
         }
 
@@ -1340,7 +1387,7 @@ mod tests {
                 TaintLevel::Saturating,
                 TaintLevel::Plain,
             ] {
-                for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                for scope in [ObjectScope::All, ObjectScope::Fixed, ObjectScope::Whole] {
                     let bare = CompactNode::new(7, p, level, scope);
                     assert_eq!(bare.origin(), None);
                     let n = bare.with_origin(origin);
@@ -1439,23 +1486,30 @@ mod tests {
         assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
     }
 
+    /// Every successor of every node of [`numbering_facts`], with a few more rows, checked
+    /// against an oracle written apart from `successors_into`: its origin is cleared exactly
+    /// across a call, and its scope is `Whole` exactly when it is a call's write to an
+    /// argument's whole value or carries one on.
     #[test]
-    fn an_origin_is_kept_until_a_call() {
+    fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
         let caller = FunctionId::new(1);
         let x = FlowVariable::local("x".into());
         let y = FlowVariable::local("y".into());
         let stored = FlowVariable::global(GlobalId::new("stored"));
         let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
         let e = Path::empty();
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let ret = call_arg(10, RETURN_INDEX);
         let mut facts = numbering_facts();
         facts.assign.extend([
-            // Two summary rows of the call at 10.
+            // Three summary rows of the call at 10, one onto an argument's `#value`.
             (caller, ret, e, call_arg(10, 0), e),
             (caller, call_arg(10, 1), e, call_arg(10, 0), e),
+            (caller, call_arg(10, 1), value, call_arg(10, 2), e),
             // A row between call-argument variables of two calls.
             (caller, call_arg(11, 0), e, call_arg(10, 0), e),
         ]);
+        facts.paths.push((value,));
         let g = CompactGraph::new(&facts);
         let insn = |v: FlowVariable| {
             v.as_call_arg()
@@ -1472,24 +1526,68 @@ mod tests {
                     .iter()
                     .any(|(rf, rd, _, rs, _)| *rf == f && *rs == src && *rd == dst)
         };
+        // Whether `from -> to` is the hop back along a copy `from = to`.
+        let hop_row = |from: VarId, to: VarId| {
+            let ((f, dst), (_, src)) = (g.key_of(from), g.key_of(to));
+            facts.assign.iter().any(|(rf, rd, dp, rs, sp)| {
+                *rf == f && *rd == dst && *rs == src && dp.is_empty() && sp.is_empty()
+            })
+        };
+        let at_value = |p: Path| p.is_empty() || p == value;
 
-        // Each step taken, by its two keys, its edge and whether it kept the origin.
+        // Each step taken from a node with an origin, by its two keys, its edge and whether it
+        // kept the origin; and each step from a node without, by its two keys, the node's scope
+        // and whether its successor is `Whole`.
         let mut steps: Vec<(Key, Key, FlowEdge, bool)> = Vec::new();
+        let mut scopes: Vec<(Key, Key, ObjectScope, bool)> = Vec::new();
         let (mut bare_out, mut out) = (Vec::new(), Vec::new());
         for var in 0..g.num_vars() as VarId {
             for (p,) in &facts.paths {
                 for level in [TaintLevel::Plain, TaintLevel::Saturating] {
-                    for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                    for scope in [ObjectScope::All, ObjectScope::Fixed, ObjectScope::Whole] {
                         let bare = CompactNode::new(var, *p, level, scope);
                         bare_out.clear();
                         g.successors_into(&bare, &mut bare_out);
-                        for origin in [Some(0), Some(ORIGINS - 1)] {
+                        for &(to, edge) in &bare_out {
+                            assert_eq!(to.origin(), None);
+                            let (_, from_var) = g.key_of(var);
+                            let (_, to_var) = g.key_of(to.var());
+                            let makes = match edge {
+                                FlowEdge::Return(_) => {
+                                    g.formal_ty[var as usize] == Some(FormalType::Shared)
+                                        && from_var.as_formal()
+                                            != Some(FormalIndex::new(RETURN_INDEX))
+                                }
+                                FlowEdge::Call(_) => false,
+                                _ => summary_row(var, to.var()),
+                            };
+                            let whole = (makes && at_value(to.path()) && !is_call_return(&to_var))
+                                || (scope == ObjectScope::Whole
+                                    && at_value(*p)
+                                    && to.path() == *p
+                                    && hop_row(var, to.var()))
+                                || (scope == ObjectScope::Whole
+                                    && from_var == to_var
+                                    && !matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_)));
+                            assert_eq!(
+                                to.scope() == ObjectScope::Whole,
+                                whole,
+                                "{bare:?} -> {to:?} by {edge:?}"
+                            );
+                            scopes.push((g.key_of(var), g.key_of(to.var()), scope, whole));
+                        }
+                        // No search gives a `Whole` node an origin.
+                        let origins: &[Option<u32>] = if scope == ObjectScope::Whole {
+                            &[]
+                        } else {
+                            &[Some(0), Some(ORIGINS - 1)]
+                        };
+                        for &origin in origins {
                             out.clear();
                             g.successors_into(&bare.with_origin(origin), &mut out);
                             assert_eq!(out.len(), bare_out.len());
                             for (&(to, edge), &(bare_to, bare_edge)) in out.iter().zip(&bare_out) {
                                 assert_eq!((to.with_origin(None), edge), (bare_to, bare_edge));
-                                assert_eq!(bare_to.origin(), None);
                                 let across =
                                     matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_))
                                         || summary_row(var, to.var());
@@ -1513,6 +1611,19 @@ mod tests {
             assert!(taken.iter().all(|k| *k == taken[0]));
             taken[0]
         };
+        // Whether some step `from -> to` from a node of scope `scope` is `Whole`.
+        let whole = |from: Key, to: Key, scope: ObjectScope| {
+            let taken: Vec<bool> = scopes
+                .iter()
+                .filter(|(a, b, s, _)| (*a, *b, *s) == (from, to, scope))
+                .map(|s| s.3)
+                .collect();
+            assert!(
+                !taken.is_empty(),
+                "no step {from:?} -> {to:?} from {scope:?}"
+            );
+            taken.contains(&true)
+        };
         let at = |v| (caller, v);
         // Across a call: a call, a return, and the summary rows taken forward.
         assert!(
@@ -1527,6 +1638,7 @@ mod tests {
         );
         assert!(!kept(at(call_arg(10, 0)), at(ret)));
         assert!(!kept(at(call_arg(10, 0)), at(call_arg(10, 1))));
+        assert!(!kept(at(call_arg(10, 2)), at(call_arg(10, 1))));
         // Not across a call: the object hop back along a summary row, a copy, a store into a
         // global, the wiring of an actual, a row between two calls, and the `#value` step.
         assert!(kept(at(call_arg(10, 1)), at(call_arg(10, 0))));
@@ -1539,6 +1651,22 @@ mod tests {
             (FunctionId::new(2), loaded_into),
             (GLOBAL_FRAME, loaded_into)
         ));
+        // A whole write: the summary rows onto an argument, and the return from a shared formal
+        // into the argument. Not one: the summary row into the call's return, the return into
+        // it, and a row between two calls.
+        let (all, whole_scope) = (ObjectScope::All, ObjectScope::Whole);
+        let callee = FunctionId::new(3);
+        assert!(whole(at(call_arg(10, 0)), at(call_arg(10, 1)), all));
+        assert!(whole(at(call_arg(10, 2)), at(call_arg(10, 1)), all));
+        assert!(whole((callee, formal(0)), at(call_arg(10, 0)), all));
+        assert!(!whole(at(call_arg(10, 0)), at(ret), all));
+        assert!(!whole((callee, formal(RETURN_INDEX)), at(ret), all));
+        assert!(!whole(at(call_arg(10, 0)), at(call_arg(11, 0)), all));
+        // A whole write hops back along the wiring of the actual and up the copy `y = x`; a
+        // field taint on it hops as an `All` one.
+        assert!(whole(at(call_arg(10, 0)), at(x), whole_scope));
+        assert!(whole(at(y), at(x), whole_scope));
+        assert!(!whole(at(x), at(y), whole_scope));
     }
 
     #[test]

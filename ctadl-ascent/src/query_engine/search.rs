@@ -13,8 +13,9 @@ The regime:
    forward along the copy and nowhere else; and by destination, so a taint on
    a *field* of the object `dst` points to hops back to `src` -- the two hold
    the same object, and object identity is symmetric where value flow is not.
-   A one-bit [`ObjectScope`] on every node keeps that hop from leaking
-   transitively (see its docs). Field loads are indexed by destination for
+   An [`ObjectScope`] on every node keeps that hop from leaking
+   transitively, and lets a call's write to an argument's whole value hop
+   too (see its docs). Field loads are indexed by destination for
    demand-driven field-alias back-flow. No alias closure is materialized.
 2. The run's query says which searches run ([`answer_query`], see
    [`super::answer`]): one from every selected source, or one per source.
@@ -68,7 +69,7 @@ use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
-/// Which objects a taint on a *non-empty* access path `v.p` is about.
+/// Which objects a taint on `v` is about, and so whether it may hop backward along a copy.
 ///
 /// A whole-variable copy `dst = src` says two things with different symmetry.
 /// The value flows one way: if `src` is tainted then `dst` is, and a taint that
@@ -79,10 +80,18 @@ use crate::models::portcullis::QuerySpec;
 /// along a copy, while field taint (any other path) may also hop *backward*
 /// along it.
 ///
+/// One value taint hops too: a call's write to an argument's whole value. A
+/// `Shared` formal shares every path with the caller, its root included, so a
+/// callee that writes the formal's whole value writes the object the caller's
+/// argument holds, and so every copy of it, one made before the call included.
+/// That taint is [`Whole`](Self::Whole). Nothing else at a value path hops: not
+/// a source seed, a store to `v.#value`, a taint that arrived by a copy, or a
+/// taint on a call's return.
+///
 /// Doing that hop naively amounts to unification: hop back
 /// from `dst` to `src`, forward to a sibling `t = src`, back from `t` to its
 /// other source in `t = phi(src, u)`, forward to every copy of `u` -- and `u`'s
-/// object never aliased `dst`'s at all. The bit below is what stops it.
+/// object never aliased `dst`'s at all. The scope below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
     /// A field taint may hop backward along copies. The taint on `v` came from a
@@ -90,13 +99,21 @@ pub enum ObjectScope {
     /// object `v` holds, and each copy source of `v` holds that object too. The
     /// hop gives each copy source an `All` node, so it repeats up the chain of
     /// copies, and the forward copy steps carry the taint back down to sibling
-    /// copies.
+    /// copies. A value taint does not hop.
     All,
     /// May not hop backward. The taint on `v` came along a copy `v = src`, so it
     /// is about the object that came from `src`; `v`'s other copy sources may
     /// hold other objects. It still flows forward along copies, which stay
     /// `Fixed`, and a load or store off `v` yields an `All` node.
     Fixed,
+    /// As `All`, and a value taint hops backward too. The taint is a call's write
+    /// to an argument's whole value: it arrived at a value path of a call's
+    /// argument, not its return, by a `Return` step from a `Shared` formal or by
+    /// a step of the call's summary or model, which the index derives at a value
+    /// path only for a `Shared` formal. The hop from a value path gives each copy
+    /// source a `Whole` node, so it repeats up the chain of copies; the forward
+    /// copy steps bring it back down to sibling copies as `Fixed`.
+    Whole,
 }
 
 /// A node of the taint graph by its key: an access path (variable and path) within a function,

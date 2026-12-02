@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use crate::facts::{
         CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GlobalId, InsnId,
-        Label, PackedInsnSiteId, Path,
+        Label, PackedInsnSiteId, Path, RETURN_INDEX,
     };
     use crate::models::portcullis::parse::parse_program;
     use crate::query_engine::search::tests::{
@@ -474,6 +474,25 @@ mod tests {
 
     fn pair(s: &str, t: &str) -> (String, String) {
         (s.to_string(), t.to_string())
+    }
+
+    /// An `assign` row `dst.dp = src.sp` in `f`.
+    type AssignRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
+
+    /// Facts of `assign` and `paths`, with `endpoints` merged as a run's are.
+    fn facts_with(
+        assign: Vec<AssignRow>,
+        paths: Vec<(Path,)>,
+        endpoints: Vec<QueryEndpoint>,
+    ) -> QueryFacts {
+        let mut facts = QueryFacts {
+            assign,
+            paths,
+            endpoints: endpoints.into_iter().map(|ep| (ep,)).collect(),
+            ..Default::default()
+        };
+        merge_endpoints(&mut facts.endpoints);
+        facts
     }
 
     #[test]
@@ -643,16 +662,7 @@ mod tests {
         let g = FlowVariable::global(GlobalId::new("g"));
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let field_f = field_path("f");
-        let facts = |assign, paths, endpoints: Vec<QueryEndpoint>| {
-            let mut facts = QueryFacts {
-                assign,
-                paths,
-                endpoints: endpoints.into_iter().map(|ep| (ep,)).collect(),
-                ..Default::default()
-            };
-            merge_endpoints(&mut facts.endpoints);
-            facts
-        };
+        let facts = facts_with;
         let both = |func: u32, var: FlowVariable| [source(func, var, false), sink(func, var)];
         // The summary loop: `v` into an argument of the call at 10, copied by its summary into
         // another argument, and back into `v`. No `call` row.
@@ -662,7 +672,7 @@ mod tests {
             (f, v, e, call_arg(10, 1), e),
         ];
         let both_levels = |var| vec![source(0, var, false), source(0, var, true), sink(0, var)];
-        let mut entered = call_facts(both(1, v).into());
+        let mut entered = call_facts(FormalType::Shared, both(1, v).into());
         entered.assign = vec![
             (caller, actual(1), e, v, e),
             (callee, g, e, formal(0), e),
@@ -808,6 +818,107 @@ mod tests {
         }
     }
 
+    /// A call's write to its argument's whole value, by a `Return` from a shared formal or by a
+    /// summary step, at the empty path or at `#value`, reaches a copy of the actual made before
+    /// the call: it hops back along the copy. Nothing else at a value path does: not a write
+    /// through a `SharedFields` formal, a store to `v.#value`, or a call's return value.
+    #[test]
+    fn a_whole_write_reaches_a_copy_made_before_the_call() {
+        let (caller, callee) = (FunctionId::new(1), FunctionId::new(2));
+        let e = Path::empty();
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let (a, r, s, v, x, y) = (
+            local("a"),
+            local("r"),
+            local("s"),
+            local("v"),
+            local("x"),
+            local("y"),
+        );
+        let ret = call_arg(10, RETURN_INDEX);
+        // In the caller, `x = y` and `x` passed as the argument the call writes; a sink on `y`.
+        let returned = |ty, written: Path| {
+            let mut facts = call_facts(ty, vec![source(2, s, false), sink(1, y)]);
+            facts.assign = vec![
+                (caller, x, e, y, e),
+                (caller, actual(1), e, x, e),
+                (callee, formal(0), written, s, e),
+            ];
+            facts.paths.push((value,));
+            merge_endpoints(&mut facts.endpoints);
+            facts
+        };
+        let summarized = |written: Path| {
+            facts_with(
+                vec![
+                    (caller, x, e, y, e),
+                    (caller, call_arg(10, 0), e, x, e),
+                    (caller, call_arg(10, 1), e, a, e),
+                    (caller, call_arg(10, 0), written, call_arg(10, 1), e),
+                ],
+                vec![(e,), (value,)],
+                vec![source(1, a, false), sink(1, y)],
+            )
+        };
+
+        type Pairs = &'static [(&'static str, &'static str)];
+        let rows: Vec<(&str, QueryFacts, Pairs)> = vec![
+            (
+                "a return at the empty path",
+                returned(FormalType::Shared, e),
+                &[("s", "y")],
+            ),
+            (
+                "a return at #value",
+                returned(FormalType::Shared, value),
+                &[("s", "y")],
+            ),
+            (
+                "a summary step at the empty path",
+                summarized(e),
+                &[("a", "y")],
+            ),
+            ("a summary step at #value", summarized(value), &[("a", "y")]),
+            (
+                "a return through a SharedFields formal",
+                returned(FormalType::SharedFields, e),
+                &[],
+            ),
+            (
+                "a store to #value",
+                facts_with(
+                    vec![(caller, v, value, s, e), (caller, v, e, y, e)],
+                    vec![(e,), (value,)],
+                    vec![source(1, s, false), sink(1, v), sink(1, y)],
+                ),
+                &[("s", "v")],
+            ),
+            (
+                "a return value",
+                facts_with(
+                    vec![
+                        (caller, call_arg(10, 1), e, a, e),
+                        (caller, ret, e, call_arg(10, 1), e),
+                        (caller, r, e, ret, e),
+                        (caller, r, e, y, e),
+                    ],
+                    vec![(e,), (value,)],
+                    vec![source(1, a, false), sink(1, r), sink(1, y)],
+                ),
+                &[("a", "r")],
+            ),
+        ];
+        for (what, facts, expected) in rows {
+            let expected: Vec<(String, String)> =
+                expected.iter().map(|(s, t)| pair(s, t)).collect();
+            assert_eq!(
+                pairs(&facts, "query(each source -> each sink);"),
+                expected,
+                "{what}"
+            );
+        }
+    }
+
     #[test]
     fn the_answer_does_not_depend_on_endpoint_order() {
         let facts = table_facts();
@@ -827,12 +938,12 @@ mod tests {
         assert_eq!(one[0].sink.1, local("t1"));
     }
 
-    /// Function 1 calls function 2 at sites 1 and 2, passing `formal(0)` of function 2, which
-    /// is shared and so flows back out to every caller.
-    fn call_facts(endpoints: Vec<QueryEndpoint>) -> QueryFacts {
+    /// Function 1 calls function 2 at sites 1 and 2, passing `formal(0)` of function 2, of type
+    /// `ty`: when it is `Shared`, all of it flows back out to every caller.
+    fn call_facts(ty: FormalType, endpoints: Vec<QueryEndpoint>) -> QueryFacts {
         let callee = FunctionId::new(2);
         QueryFacts {
-            formal_param: vec![(callee, formal(0), FormalType::Shared)],
+            formal_param: vec![(callee, formal(0), ty)],
             call: vec![(site(1), callee), (site(2), callee)],
             paths: vec![(Path::empty(),)],
             endpoints: endpoints.into_iter().map(|ep| (ep,)).collect(),
@@ -867,10 +978,13 @@ mod tests {
     /// call and returning through the other.
     #[test]
     fn taint_state_blocks_unrealizable_call_return() {
-        let facts = call_facts(vec![
-            on(1, actual(1), TaintDirection::Forward),
-            on(1, actual(2), TaintDirection::Backward),
-        ]);
+        let facts = call_facts(
+            FormalType::Shared,
+            vec![
+                on(1, actual(1), TaintDirection::Forward),
+                on(1, actual(2), TaintDirection::Backward),
+            ],
+        );
         for text in ["query(source -> sink);", "query(each source -> each sink);"] {
             let paths = run(&facts, text);
             assert!(
@@ -884,10 +998,13 @@ mod tests {
     /// the sink is.
     #[test]
     fn finds_realizable_path_through_call() {
-        let facts = call_facts(vec![
-            on(1, actual(1), TaintDirection::Forward),
-            on(2, formal(0), TaintDirection::Backward),
-        ]);
+        let facts = call_facts(
+            FormalType::Shared,
+            vec![
+                on(1, actual(1), TaintDirection::Forward),
+                on(2, formal(0), TaintDirection::Backward),
+            ],
+        );
         let paths = run(&facts, "query(each source -> each sink);");
         let callee_formal = (FunctionId::new(2), formal(0), Path::empty());
         assert_eq!(
@@ -910,10 +1027,13 @@ mod tests {
     /// realizable: a flow out of a callee may reach any caller.
     #[test]
     fn finds_realizable_return_path() {
-        let facts = call_facts(vec![
-            on(2, formal(0), TaintDirection::Forward),
-            on(1, actual(1), TaintDirection::Backward),
-        ]);
+        let facts = call_facts(
+            FormalType::Shared,
+            vec![
+                on(2, formal(0), TaintDirection::Forward),
+                on(1, actual(1), TaintDirection::Backward),
+            ],
+        );
         let paths = run(&facts, "query(each source -> each sink);");
         let returned_to = (FunctionId::new(1), actual(1), Path::empty());
         assert_eq!(
