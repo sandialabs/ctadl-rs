@@ -690,14 +690,23 @@ given (`this` from a builder, an element out of a container) and taint flow for 
 strings, numbers, parsed, encoded and formatted results. A sink on `p` observes `p.#value`, so a
 taint-flow result is reported like any other.
 
-A value written into a receiver's own `#value` reaches the caller's variable, every copy of it, one
-made before the call included, and the field it was loaded from: a model's formals are `Shared`. One
-call up it depends on the caller's own formal. A `Shared` formal's `p.#value` flows back to the
-actual, its copies and the field it was loaded from; a `SharedFields` one's does not
-([ir.md](ir.md#assignment), S8), and that is every C and Lua parameter and a Java primitive. A value
-held in memory reaches the caller either way. So the default models write a mutated receiver's taint
-twice, at `arg(0).#value` and at `arg(0)."#contents".#value`, a field no source program can name,
-and read both back. A sink is wildcard by default, so it sees `."#contents"` too.
+A propagation obeys the type the front end gives the parameter it writes, as a summary derived
+from a body does: a row reaches the caller only where its output path is one the caller shares.
+Under `shared_fields`, the default, a write to the whole parameter or to its `#value` stays in the
+callee ([ir.md](ir.md#assignment), S8), and a field such as `arg(0).f` reaches the caller; under
+`shared` every path does; under `copied` none does. The index leaves such a row out and counts it
+on the `models:` line of `ctadl index`. A function the front end declares no parameters for, such
+as a library method called but not imported, has `shared` parameters. The JVM, Dex and CIL front
+ends give a receiver and every other reference `shared`, so `arg(0).#value` reaches the caller's
+variable, every copy of it, one made before the call included, and the field it was loaded from;
+Lua gives every parameter `shared_fields`.
+
+So a value written into a receiver's own `#value` reaches a caller one call up only if that
+caller's parameter is `shared` too, not `shared_fields` as every C and Lua parameter and a Java
+primitive is. A value held in memory reaches it either way. So the default models write a mutated
+receiver's taint twice, at `arg(0).#value` and at `arg(0)."#contents".#value`, a field no source
+program can name, and read both back. A sink is wildcard by default, so it sees `."#contents"`
+too.
 
 ### Bridges
 

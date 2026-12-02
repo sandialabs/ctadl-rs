@@ -665,9 +665,10 @@ pub fn index(
     );
     let android_intent_stats = android_intent::emit_phase2_facts(&mut facts, &source_info.sites);
     log::info!(
-        "models: {} summary row(s), {} declared access path(s), {} function body(ies) not \
-         analyzed",
+        "models: {} summary row(s), {} left out as no output of the formal they write, {} \
+         declared access path(s), {} function body(ies) not analyzed",
         model_report.summaries,
+        model_report.not_out,
         model_report.declared_paths,
         codegen_report.skipped_bodies
     );
