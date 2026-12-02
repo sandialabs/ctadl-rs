@@ -53,9 +53,12 @@ model with no `kind` anywhere is as fully served as one with kinds.
   edge or the call's effect by a summary or a model, or onto a sink on another vertex than the
   source's. So a path to a sink on another vertex has a step already, and a source whose vertex
   is also a sink reaches that sink exactly by a route that leaves the vertex and comes back to
-  it across a call. The empty route, the step to the vertex's `#value` and back, and the hop
-  from a vertex to the variable copied into it and the copy back go across no call: none of
-  them is a path.
+  it across a call. The empty route, the step to the vertex's `#value` and back, and a field
+  taint's hop from a vertex to the variable copied into it and the copy back go across no call:
+  none of them is a path. A taint at the empty path or at `#value` does not hop at all
+  ([ir.md](ir.md#assignment), S8), unless a call wrote it to an argument through a `Shared`
+  parameter, by the callee's body or by a summary or a model: that write hops back to every
+  variable the argument was copied from.
 - `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
 - `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
 
@@ -93,12 +96,13 @@ result. So for `each S -> each T`, `{ (src(π), snk(π)) | π ∈ R } = Reach_ST
   flow.
 - **A call is what the index records as one.** In the index, a call's effect by a summary or a
   model is an edge between two arguments of one call. Where a summary copies one argument of a
-  call into another, a source and a sink on the argument written reach each other by the hop
-  back to the argument read and the copy forward: a path, though the data never leaves the
-  argument. Two effects of a call are not such an edge: a summary's effect on a global, which
-  the index joins to the global itself, and the Android model of intent extras, which joins the
-  call's actuals. A route back to a source's vertex whose only crossing of a call is one of
-  them is no path.
+  call into another, a source and a sink on a field of the argument written reach each other by
+  the hop back to the argument read and the copy forward: a path, though the data never leaves
+  the argument. At the empty path or at `#value` they do not: a source is no write of the call,
+  so it does not hop. Two effects of a call are not such an edge: a summary's effect on a
+  global, which the index joins to the global itself, and the Android model of intent extras,
+  which joins the call's actuals. A route back to a source's vertex whose only crossing of a
+  call is one of them is no path.
 - **The cover.** Two runs, one of `each source -> sink` and one of `source -> each sink`, give
   a path from every source that reaches a sink and a path to every sink that is reached.
 - **Determinism.** For a fixed build, index, models and options, `R` is a function of the
