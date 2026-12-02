@@ -554,6 +554,45 @@ there is none. `cargo xtask regression` passes on the last commit.
   agrees with SQL. Its 638 SARIF files are again identical to the Phase 0 copy's under
   `--strict`. No file changed, and no known answer moved.
 
+## Phase 9: the back-flow along a load follows the hop (R16 to R18, R20, D7)
+
+Depends on: 8. Added after Phase 8: the field-alias back-flow along a load fired at `#value`
+and from a `Fixed` node, against S8, and a whole write did not reach the field its argument
+was loaded from.
+
+**What.** The back-flow along a load `x = a.q` takes the same scope gate as the hop. This
+changes answers both ways: it loses flows by a value or `Fixed` taint, and gains a whole write
+reaching `a.q`.
+
+**Files.**
+- `ctadl-ascent/src/query_engine/compact.rs:1162-1181` — the back-flow fires from an `All` or
+  `Whole` node at a field path with an `All` successor, as today, and from a `Whole` node at
+  a value path (the empty path included) with a `Whole` successor at `a.(q·p)`. None from a
+  `Fixed` node, or from an `All` node at a value path. Its comment says so. Factor the scope
+  decision the hop makes into one helper both use, if it reads more simply.
+- `ctadl-ascent/src/query_engine/search.rs` — the `ObjectScope` doc names the load beside the
+  copy.
+- `docs/query.md`, the `Paths` entry, and `docs/limitations.md:67`, the `shared formals` row —
+  "back along the caller's copies" names the loads too.
+
+**Tests.**
+- *Extends* the scope oracle of
+  `a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write` (`compact.rs`) with the load
+  back-flow: a successor along it exists exactly by the table above, with that scope. Add a
+  load row to the test's facts if `numbering_facts` has none that a node at `#value` reaches.
+- *Extends* `a_whole_write_reaches_a_copy_made_before_the_call` (`answer.rs`) with rows:
+  a whole write by a `Return` at the empty path and by a summary at `#value`, where the actual
+  was loaded `x = o.f` and a sink is on `o.f` (or `o.f.#value`): reached; a source at
+  `x.#value` after `x = o.f`, sink on `o.f.#value`: no path; a field taint through
+  `x = phi(o.f, y)` (two copies into `x`), source on `y.g`, sink on `o.f.g`: no path.
+- Existing, unchanged: every other test.
+
+**Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
+`cargo test --workspace`, `cargo xtask regression`. Then `ctadl diff-query --strict` of every
+SARIF against the Phase 0 copy, each difference examined as in Phase 8: a lost path is a bug
+unless S8 says it was no flow; a gained one is a whole write reaching a loaded field. A known
+answer that must change is asked about first.
+
 ## Files that change
 
 | File | Change | Phase |

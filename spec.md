@@ -176,14 +176,17 @@ and Java primitives are `SharedFields`.
 **The hop**
 
 - R16. **A value taint does not hop.** A taint at a value path moves along a whole-variable
-  copy forward only. A field taint hops back along it as before.
+  copy, or a load `x = a.q`, forward only. A field taint hops back along a copy as before, and
+  flows back along a load from `x.p` to `a.q.p` when it may hop: not when it arrived by a copy
+  (`Fixed`), as S8 says of any copy.
 - R17. **A whole write hops.** A whole write is also a taint, at the same path, on every
-  variable the argument was copied from, by any chain of whole-variable copies, and flows
-  forward from each. So `sb4 = sb5; append(sb4, a)` with `append` writing `arg(0).#value`
-  reaches a sink on `sb5`.
+  variable the argument was copied from and every field it was loaded from, by any chain of
+  whole-variable copies and loads, and flows forward from each. So
+  `sb4 = sb5; append(sb4, a)` with `append` writing `arg(0).#value` reaches a sink on `sb5`,
+  and `sb4 = o.f; append(sb4, a)` reaches a sink on `o.f`.
 - R18. **Nothing else at a value path hops.** A source seed, a store to `v.#value`, a taint
-  that arrived by a copy, and a taint on a call's return vertex do not hop at a value path.
-  A `SharedFields` or `Copied` formal lets no value path out, as today.
+  that arrived by a copy, and a taint on a call's return vertex do not hop, or flow back along
+  a load, at a value path. A `SharedFields` or `Copied` formal lets no value path out, as today.
 - R19. **Cost of the hop.** A search node stays 12 bytes. Beyond the states of R10, a search
   discovers at most one more state per variable, value path and level, and only on variables
   reached back along copies from a call's argument.
@@ -191,7 +194,10 @@ and Java primitives are `SharedFields`.
   a known limitation. Engine tests cover a whole write by a `Return` edge and one by a summary
   edge, each at the empty path and at `#value`, reaching a copy made before the call; a store
   to `v.#value` and a return value, which do not hop; and the rows of
-  `a_source_on_a_sink_vertex_reaches_it_only_across_a_call`, whose answers do not move.
+  `a_source_on_a_sink_vertex_reaches_it_only_across_a_call`, whose answers do not move. For
+  the load: a whole write reaching the field the argument was loaded from, at the empty path
+  and at `#value`; a seed at `x.#value` after `x = a.q`, which does not reach `a.q`; and a
+  `Fixed` field taint through `x = phi(a.q, y)`, which does not reach `a.q`.
 - R21. **Documents.** The `shared formals` row of `docs/limitations.md:67` names the query
   beside the index. `docs/query.md:56-58` and `:95-98` say which taints hop.
   `docs/portcullis.md:691-692` says a `Shared` formal's `#value` does flow back. The doc
@@ -321,6 +327,14 @@ value path is `Whole`, so the hop chains up the copies; the forward copy steps b
 sibling copies as `Fixed`. Everywhere else `Whole` acts as `All`. The steps that keep the
 scope, the endpoint `#value` steps and the saturating sink step, keep `Whole`.
 
+The field-alias back-flow along a load (`compact.rs:1162-1181`) follows the same rule as the
+hop: none from a `Fixed` node; from an `All` node at a field path, an `All` successor as
+today; none from an `All` node at `#value`; from a `Whole` node at a value path `p`, a
+`Whole` successor at `a.(q·p)`, the empty `p` included: the callee wrote the object `x` holds,
+which is the one `a.q` holds. An `All` node at the empty path still takes no step back, as
+today (`callsite_smear_field.tnt`). Before this, the back-flow fired at `#value` and from a
+`Fixed` node, against S8.
+
 `copies_by_dst` is unchanged (`compact.rs:487-495`). It leaves out a copy into a formal, so a
 whole write does not hop out of a function by its formals, and a copy into a call's return, so
 nothing hops off a return vertex.
@@ -332,7 +346,8 @@ so a destination's key is still read only out of a call-argument variable.
 Invariants:
 
 - A `Whole` node at a value path is reached from a whole write by hops and the endpoint
-  `#value` steps only.
+  `#value` steps only. The back-flow along a load gives a `Whole` node at a field path, which
+  acts as `All`.
 - A `Whole` node has no origin: both steps that make one go across a call, and no step gives
   an origin back. So R2 stands, and a home route never hops at a value path.
 
