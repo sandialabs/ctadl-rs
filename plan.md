@@ -8,17 +8,7 @@ Code, comments, test names and documents never cite R*, D*, P* or phase numbers.
 
 ## Corrections to the spec
 
-- P1. **Seed rows make R13 unreachable.** D5 keeps the seed rows of `reach_projection` and has
-  the contract test stop reading a source's seed row on its own vertex as a reach. But a seed
-  row and a reach row are the same tuple: a seed is `(function, Free, variable, path, endpoint)`
-  (`ctadl-ascent/src/query_engine/search.rs:131-146`) and a loop home across a `Return` or a
-  summary edge arrives `Free` at the same vertex with the same endpoint
-  (`search.rs:316-318`). No reader can tell them apart, so the projection would list every
-  source on a shared vertex as reaching it. Both readers use only source rows on sink
-  vertices (`ctadl-ascent/src/codegen/flowy.rs:452-461`,
-  `ctadl-ascent/tests/integration/query_contract.rs:671-678`); a sink's seed row is skipped by
-  both. This plan assumes `reach_projection` emits no seed rows (Phase 3).
-- P2. **Not every call effect is a summary edge.** D4 asks the plan to check that no other
+- P1. **Not every call effect is a summary edge.** D4 asks the plan to check that no other
   kind of edge stands for a call's effect. Others do:
   - A summary with a global root. `call_arg!` of a global is the global itself
     (`ctadl-index/src/facts.rs:1274-1281`), so the rule that applies a summary at a call
@@ -235,7 +225,7 @@ are not affected.
 copy against this run's: no difference. `grep -n "search_some\|without\|apart" answer.rs`
 finds nothing.
 
-## Phase 3: the reach projection and the contract (D5, R13; P1)
+## Phase 3: the reach projection and the contract (D5, R13)
 
 Depends on: 2.
 
@@ -247,8 +237,8 @@ readers see what they saw.
 - `ctadl-ascent/src/query_engine/search.rs:273-326` — `reach_projection`: build
   `SharedVertices` from the sources and the sinks (reuse, Phase 1) and start each search
   through `start()`. A state on a sink vertex is emitted unless it is home; a call-argument
-  state is emitted as today, home or not. `taint` starts empty instead of from `seed_rows`
-  (P1); `seed_rows` stays for `answer_query` (`:204`). The doc comment (`:273-279`) and the
+  state is emitted as today, home or not. `taint` starts empty instead of from `seed_rows`;
+  `seed_rows` stays for `answer_query` (`:204`). The doc comment (`:273-279`) and the
   module doc (`:41-42`) say what the rows are.
 - `ctadl-ascent/src/codegen/flowy.rs:452-461` — `engine_observable` needs no change in code;
   fix its doc if it mentions seed rows.
@@ -277,7 +267,7 @@ readers see what they saw.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ascent`.
 
-## Phase 4: the documents (R15; R4, P2)
+## Phase 4: the documents (R15; R4, P1)
 
 Depends on: 2.
 
@@ -297,7 +287,7 @@ Depends on: 2.
   `QUERY_STATS`.
 - `docs/query.md`, where the engine's imprecisions are described: the round trip across a
   summary is a path (R4); a loop whose only crossing of a call is a summary's effect on a
-  global or the Android extras model is none (P2).
+  global or the Android extras model is none (P1).
 - `docs/query.md:230`, `:234`, `:252` — the line ranges of `answer.rs`, refreshed.
 - `docs/portcullis.md:110-111` — the sentence about a source on a sink's own vertex.
 - `docs/spec.md` — no statement of the present rule was found (`:199-201` is about
