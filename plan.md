@@ -593,6 +593,27 @@ SARIF against the Phase 0 copy, each difference examined as in Phase 8: a lost p
 unless S8 says it was no flow; a gained one is a whole write reaching a loaded field. A known
 answer that must change is asked about first.
 
+**As built.**
+- `alias_scope` in `compact.rs` decides the scope for both the hop and the back-flow.
+- Each load row of the whole-write table materializes only its own path. With `o.f.#value`
+  also materialized, the row of a `Return` at the empty path was reached through `#value`
+  under the old rule as well. The empty-path row was checked to fail under the old rule. The
+  summary-at-`#value` row passes under both.
+- The oracle test has a load of its own, `z = w.fld`, with the path `fld.#value`.
+- `docs/query.md` also says that a field taint that arrived by a copy does not go back along a
+  load.
+- The parity line `object hop adds: PhiDoesNotMerge` in
+  `frontends/ctadl-flowy/tests/semantics/s07_scope.flowy` and its comment are gone,
+  approved. The false flow was a value taint going back along a load, not the object hop, and
+  the engines now agree with the reference. The `object hop` row of `docs/limitations.md`
+  stays, though no fixture shows it now.
+- `cargo test --workspace` 2214 passed, 4 ignored; `cargo xtask regression` 263 passed, 3
+  xfail of 266. One SARIF differs from the Phase 0 copy: `Cil_library/output.sarif` loses
+  three paths and gains none. Each went from the `ToString` model's return at `#value`,
+  arrived by the copy `ret = this`, back along the load `ret = this.deref`: no flow by S8.
+  Each of their sink calls is still reported by another path, and the case's expected sinks
+  and lines pass. The run is kept at `xtask-load-backflow`.
+
 ## Files that change
 
 | File | Change | Phase |
