@@ -283,6 +283,24 @@ struct MethodRead {
     param_descrs: Vec<String>,
 }
 
+/// The registers an argument of type `descr` takes: two for a `long` or `double`.
+fn register_count(descr: &str) -> usize {
+    if descr.starts_with('J') || descr.starts_with('D') {
+        2
+    } else {
+        1
+    }
+}
+
+/// `Shared` for a reference (an object or an array), `SharedFields` for a primitive.
+fn parameter_type(descr: &str) -> ParameterType {
+    if descr.starts_with('L') || descr.starts_with('[') {
+        ParameterType::Shared
+    } else {
+        ParameterType::SharedFields
+    }
+}
+
 /// The descriptor of each parameter of `method`.
 fn param_descriptors(parser: &DexParser<'_>, method: &MethodId) -> Result<Vec<String>, Error> {
     parser
@@ -307,8 +325,9 @@ struct Context {
     counter: Counter,
     call_result: Option<VariableRef>,
     catch_result: Option<VariableRef>,
-    /// The methods the bodies lowered so far call.
-    call_to: HashSet<MethodId>,
+    /// The methods the bodies lowered so far call, each with whether the call passes a receiver
+    /// (every invoke but `invoke-static`).
+    call_to: HashSet<(MethodId, bool)>,
     /// The class whose method is being lowered.
     enclosing: Option<Arc<EnclosingClass>>,
     /// The program's class-merged classes; see [`merged`].
@@ -544,18 +563,8 @@ impl Importer {
                         fdat.params.push(ParameterType::Shared);
                     }
                     for descr in param_descrs {
-                        // double-wide arguments take two registers
-                        let reg_count = if descr.starts_with("J") || descr.starts_with("D") {
-                            2
-                        } else {
-                            1
-                        };
-                        for _ in 0..reg_count {
-                            fdat.params.push(if !descr.starts_with("L") {
-                                ParameterType::SharedFields
-                            } else {
-                                ParameterType::Shared
-                            });
+                        for _ in 0..register_count(&descr) {
+                            fdat.params.push(parameter_type(&descr));
                         }
                     }
 
@@ -601,9 +610,12 @@ impl Importer {
 
         // define extern funcs and parameters/return value
         {
-            let mut call_to: Vec<_> = call_to.into_iter().collect();
-            call_to.sort();
-            for extern_id in call_to {
+            // One extern per method, with a receiver if any call passed one.
+            let mut receivers: std::collections::BTreeMap<MethodId, bool> = Default::default();
+            for (id, receiver) in call_to {
+                *receivers.entry(id).or_default() |= receiver;
+            }
+            for (extern_id, receiver) in receivers {
                 let java_sig = match parser.method_signature(&extern_id) {
                     Ok(sig) => sig,
                     Err(e) => {
@@ -630,12 +642,15 @@ impl Importer {
                 self.defined.insert(java_sig.clone(), fidx);
                 let fdat = &mut builders.program.functions[fidx];
                 fdat.name = java_sig.clone();
+                // The formals line up with a call's argument registers, as a defined method's do:
+                // the receiver first, and two registers for a wide argument.
+                if receiver {
+                    fdat.params.push(ParameterType::Shared);
+                }
                 for descr in param_descrs {
-                    fdat.params.push(if !descr.starts_with("L") {
-                        ParameterType::SharedFields
-                    } else {
-                        ParameterType::Shared
-                    });
+                    for _ in 0..register_count(&descr) {
+                        fdat.params.push(parameter_type(&descr));
+                    }
                 }
                 // All functions return 2 values: (normal_return, exception_return)
                 fdat.return_type = ReturnType { arity: 2 };
@@ -752,7 +767,7 @@ impl Importer {
         artifact_key: &ArtifactKey,
         builders: &mut ProgramInfoBuilder,
         jobs: Vec<Job>,
-    ) -> HashSet<MethodId> {
+    ) -> HashSet<(MethodId, bool)> {
         use rayon::prelude::*;
 
         /// Bodies per batch: enough to keep every thread busy across uneven method sizes, few
@@ -761,7 +776,7 @@ impl Importer {
 
         let merged = Arc::clone(&self.merged);
         let keyed = Arc::clone(&self.keyed);
-        let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Failed>, HashSet<MethodId>)> {
+        let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Failed>, HashSet<(MethodId, bool)>)> {
             batch
                 .par_iter()
                 .map_init(
@@ -813,11 +828,11 @@ impl Importer {
     /// before failing are not kept: the body that made them is gone, so they need no stubs.
     fn place(
         &mut self,
-        batch: Vec<(Result<Lowered, Failed>, HashSet<MethodId>)>,
+        batch: Vec<(Result<Lowered, Failed>, HashSet<(MethodId, bool)>)>,
         artifact_key: &ArtifactKey,
         file: &mut Option<source_info::FileId>,
         builders: &mut ProgramInfoBuilder,
-        call_to: &mut HashSet<MethodId>,
+        call_to: &mut HashSet<(MethodId, bool)>,
     ) {
         use rayon::prelude::*;
 
@@ -1589,7 +1604,11 @@ impl Context {
             };
             return Some(self.call_assign(style, args.into_iter().skip(1).collect(), locals));
         }
-        self.call_to.insert(*mi);
+        let receiver = !matches!(
+            inst,
+            Instruction::InvokeStatic(_) | Instruction::InvokeStaticRange(_)
+        );
+        self.call_to.insert((*mi, receiver));
         let style = match dispatch {
             None => CallStyle::DirectCall {
                 call_edges: CallEdges::Explicit(match self.redirect.get(&self.pc) {
@@ -1678,7 +1697,8 @@ impl Context {
         }
         let mi = parser.get_method(handle.field_or_method_id.into())?;
         let name = parser.method_signature(mi).ok()?;
-        self.call_to.insert(*mi);
+        self.call_to
+            .insert((*mi, handle.method_handle_type != INVOKE_STATIC));
         Some(Exp::new_object_ref(CallObject::FunctionPtr(
             name.as_str().into(),
         )))

@@ -708,7 +708,11 @@ fn const_method_handle_with_a_method_is_a_function_reference() {
             Exp::new_object_ref(expected),
             "kind {kind:#x}"
         );
-        assert_eq!(ctx.call_to.contains(&method), is_ref, "kind {kind:#x}");
+        assert_eq!(
+            ctx.call_to.iter().any(|(m, _)| *m == method),
+            is_ref,
+            "kind {kind:#x}"
+        );
     }
 }
 
@@ -1488,4 +1492,90 @@ fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
          do nothing, such as the one in Lkeyed/Di;->twiceBigUnknown(I)Ljava/lang/Object;"
     );
     assert_eq!(notifications::property_u64(n, "calls"), Some(3));
+}
+
+/// An extern stub's formals line up with the actuals of every call to it, as a defined method's
+/// do: the receiver first unless the call is `invoke-static`, two for a `long` or `double`, and
+/// `Shared` for every reference, arrays included. Models name formals by index and obey their
+/// types, so a stub whose formals are shifted gives a model the wrong parameter's type.
+#[test]
+fn an_extern_stub_has_a_formal_per_argument_register() {
+    use std::collections::{BTreeMap, HashSet};
+    let dex = noto_entry("classes.dex");
+    let parser = DexParser::new(&dex).unwrap();
+    let defined: HashSet<String> = parser
+        .classes()
+        .map(|c| parser.class_name(c).unwrap())
+        .collect();
+    let imported = import_dex_bytes("externs", &dex).expect("the dex imports");
+    let program = &imported.program_info.program;
+
+    // Every call of a method no class here defines, with the number of actuals it passes.
+    let mut actuals: BTreeMap<String, HashSet<usize>> = BTreeMap::new();
+    for f in program.functions.iter() {
+        for (_, b) in f.blocks.iter_enumerated() {
+            for s in &b.statements {
+                let StatementKind::CallAssign { style, args, .. } = &s.kind else {
+                    continue;
+                };
+                let (name, n) = match style {
+                    CallStyle::DirectCall {
+                        call_edges: CallEdges::Explicit(edges),
+                    } if edges.len() == 1 => (edges.iter().next().unwrap().to_string(), args.len()),
+                    CallStyle::JavaCall { method, .. } => (
+                        format!(
+                            "{}->{}{}",
+                            method.cls, method.simple_name, method.descriptor
+                        ),
+                        args.len() + 1,
+                    ),
+                    _ => continue,
+                };
+                let cls = name.split("->").next().unwrap();
+                if !defined.contains(cls) {
+                    actuals.entry(name).or_default().insert(n);
+                }
+            }
+        }
+    }
+    assert!(!actuals.is_empty(), "the dex calls externs");
+    for (name, ns) in &actuals {
+        let params = function(program, name).params.parameters.len();
+        assert_eq!(
+            ns.iter().copied().collect::<Vec<_>>(),
+            [params],
+            "{name}: formals vs actuals"
+        );
+    }
+
+    // `StringBuilder.append(J)`: the receiver, then the two registers of the `long`.
+    let append = "Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;";
+    let wide = actuals
+        .keys()
+        .find(|n| n.as_str() == append)
+        .map(|n| function(program, n));
+    if let Some(f) = wide {
+        assert_eq!(
+            f.params.parameters.iter().copied().collect::<Vec<_>>(),
+            [
+                ParameterType::Shared,
+                ParameterType::SharedFields,
+                ParameterType::SharedFields
+            ]
+        );
+    }
+    // An array argument is a reference.
+    let array = actuals
+        .keys()
+        .find(|n| n.contains("([B)"))
+        .expect("the dex calls an extern taking a byte array");
+    let f = function(program, array);
+    assert!(
+        f.params
+            .parameters
+            .iter()
+            .all(|p| *p == ParameterType::Shared),
+        "{array}: {:?}",
+        f.params.parameters
+    );
 }
