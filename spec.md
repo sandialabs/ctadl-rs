@@ -198,7 +198,8 @@ hand-built `QueryFacts` with a hand-written table, as `labels.c` has one
 (`query_contract.rs:280-314`).
 
 The reference evaluator does not change. It observes labels, not routes, so it cannot state
-R1. Fixtures with a shared vertex are left out of reference parity.
+R1. Fixtures with a shared vertex are left out of reference parity. Decided: extending the
+reference semantics is not worth a change to `docs/ir.md` for this case.
 
 ### D6. The formatter (R8)
 
@@ -209,10 +210,6 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 
 ## Concerns
 
-- C1. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
-  it disagrees with the engine on any shared vertex, today and after. Options: leave such
-  fixtures out of parity (assumed); or extend the reference semantics to record whether a label
-  arrived across a call, which changes `docs/ir.md`.
-- C2. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
+- C1. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
   nothing here shows how often real models have one. R14 makes it measurable; the spec does not
   require a measurement before the change.
