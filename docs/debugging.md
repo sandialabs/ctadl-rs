@@ -529,12 +529,12 @@ compares the dumps as sets:
 
 ```
 # Record a reference with the build on PATH, one per engine
-scripts/fact-dump-diff.sh record ref-serial -- ctadl index app
+scripts/fact-dump-diff.sh record ref-serial -- ctadl index app -j 1
 scripts/fact-dump-diff.sh record ref-par    -- ctadl index app -j 8
 scripts/fact-dump-diff.sh record ref-lsm    -- ctadl index app --lsm
 
 # Later, compare a candidate build against the reference
-scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app
+scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 1
 scripts/fact-dump-diff.sh compare -k cand-par ref-par -- target/release/ctadl index app -j 8
 
 # Or compare two saved dumps, for example two engines

@@ -19,11 +19,12 @@
 #   -n N     show the first N rows only on each side of a differing relation
 #            (default 5).
 #
-# CMD picks the build and the engine: serial is the default, `-j N` (N > 1) is
-# the parallel engine, `--lsm` is Storage::Lsm. For example:
+# CMD picks the build and the engine: `-j 1` is serial, `-j N` (N > 1) and the
+# default (4 threads) are the parallel engine, `--lsm` is Storage::Lsm. For
+# example:
 #
-#   scripts/fact-dump-diff.sh record ref-serial -- ctadl index app
-#   scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app
+#   scripts/fact-dump-diff.sh record ref-serial -- ctadl index app -j 1
+#   scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 1
 #   scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 8
 #
 # The dump is written by the index engine (ctadl-index/src/index_engine/dump.rs).

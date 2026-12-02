@@ -591,10 +591,11 @@ pub struct IndexArgs {
 
     /// Number of threads to compute the flow relation with.
     ///
-    /// `1`, the default, runs the serial index engine. Any larger value runs the parallel
-    /// engine on exactly that many threads. `0`, or `-j` with no value, uses every core the OS
-    /// reports. Both engines evaluate the same rules and derive the same relations. The IR
-    /// passes that run before the engine (SSA and its cleanups) use the same number of threads.
+    /// Unset, the parallel engine runs on 4 threads (the serial engine under `--lsm`). `1` runs
+    /// the serial index engine. Any larger value runs the parallel engine on exactly that many
+    /// threads. `0`, or `-j` with no value, uses every core the OS reports. Both engines
+    /// evaluate the same rules and derive the same relations. The IR passes that run before the
+    /// engine (SSA and its cleanups) use the same number of threads.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
 
@@ -779,7 +780,7 @@ pub struct GoArgs {
     pub include_framework: bool,
 
     /// Number of threads to import and index with. Unset, the import uses every core and the
-    /// index runs serially, as `ctadl import` and `ctadl index` do by default.
+    /// index uses 4 threads, as `ctadl import` and `ctadl index` do by default.
     /// See `ctadl import --help` and `ctadl index --help`.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
@@ -1208,7 +1209,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             alias_rule: args.alias_rule.unwrap_or(true),
             hybrid_context: args.hybrid_context,
             context_join: args.context_join,
-            parallelism: Parallelism::from_jobs(args.jobs.unwrap_or(1)),
+            parallelism: index_parallelism(args.jobs, args.lsm),
             storage: if args.lsm {
                 Storage::Lsm
             } else {
@@ -1218,6 +1219,19 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// Threads `ctadl index` runs the engine and the SSA pipeline on when `-j` is not given. 4 was the
+/// fastest count on every input measured; it beats the serial engine on large inputs and costs
+/// little on small ones.
+const DEFAULT_INDEX_JOBS: usize = 4;
+
+/// The engine `ctadl index` runs: `-j` by the [`Parallelism::from_jobs`] convention, else
+/// [`DEFAULT_INDEX_JOBS`] threads. `--lsm`, which conflicts with `-j`, runs the serial engine
+/// only, so its default is serial.
+fn index_parallelism(jobs: Option<usize>, lsm: bool) -> Parallelism {
+    let default = if lsm { 1 } else { DEFAULT_INDEX_JOBS };
+    Parallelism::from_jobs(jobs.unwrap_or(default))
 }
 
 fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
@@ -1516,6 +1530,41 @@ mod tests {
             assert_eq!(program.queries.len(), 1, "{text}");
             assert!(program.rules.is_empty(), "{text}");
         }
+    }
+
+    /// With no `-j`, `index` and `go`'s index step run 4 threads (serial under `--lsm`); an
+    /// explicit `-j` keeps its meaning.
+    #[test]
+    fn index_jobs_default_to_four() {
+        let parallelism = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
+            Command::Index(a) => index_parallelism(a.jobs, a.lsm),
+            Command::Go(a) => index_parallelism(a.jobs, false),
+            _ => panic!("expected index or go"),
+        };
+        let threads = |n| Parallelism::Threads(std::num::NonZeroUsize::new(n).unwrap());
+        assert_eq!(parallelism(&["ctadl", "index", "p"]), threads(4));
+        assert_eq!(parallelism(&["ctadl", "go", "a.apk"]), threads(4));
+        assert_eq!(
+            parallelism(&["ctadl", "index", "p", "--lsm"]),
+            Parallelism::Serial
+        );
+        assert_eq!(
+            parallelism(&["ctadl", "index", "p", "-j", "1"]),
+            Parallelism::Serial
+        );
+        assert_eq!(
+            parallelism(&["ctadl", "go", "a.apk", "-j", "1"]),
+            Parallelism::Serial
+        );
+        assert_eq!(parallelism(&["ctadl", "index", "p", "-j", "2"]), threads(2));
+        assert_eq!(
+            parallelism(&["ctadl", "index", "p", "-j", "0"]),
+            Parallelism::from_jobs(0)
+        );
+        assert_eq!(
+            parallelism(&["ctadl", "index", "p", "-j"]),
+            Parallelism::from_jobs(0)
+        );
     }
 
     #[test]
