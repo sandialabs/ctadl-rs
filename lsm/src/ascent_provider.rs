@@ -362,6 +362,20 @@ lsm_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
 // reads it.
 // ---------------------------------------------------------------------------
 
+/// After a merge, writes `total`'s and `delta`'s buffers out if the buffers
+/// hold more than half the budget: no write reaches those two before the next
+/// merge, so their share of the budget is better left to the maps that take
+/// writes.
+fn flush_idle<K: Pod + Ord, V: Pod>(
+    total: &mut MmapLsmMultiMap<K, V>,
+    delta: &mut MmapLsmMultiMap<K, V>,
+) {
+    if memory_over_half_budget() {
+        total.flush().expect("failed to flush mmap LSM memtable");
+        delta.flush().expect("failed to flush mmap LSM memtable");
+    }
+}
+
 /// The writes many threads make to a map at once: shards of it, each a map of
 /// its own behind a lock, picked by the key's hash. A key always lands in the
 /// same shard, so a shard answers whether a key was written before.
@@ -669,17 +683,7 @@ impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> RelIndexMerge
         Self::move_index_contents(delta, total);
         std::mem::swap(new, delta);
         delta.freeze();
-        if memory_over_half_budget() {
-            // No write reaches these two before the next merge.
-            total
-                .map
-                .flush()
-                .expect("failed to flush mmap LSM memtable");
-            delta
-                .map
-                .flush()
-                .expect("failed to flush mmap LSM memtable");
-        }
+        flush_idle(&mut total.map, &mut delta.map);
     }
 }
 
@@ -1140,17 +1144,7 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> RelIndexMerge for LsmStor
         Self::move_index_contents(delta, total);
         std::mem::swap(new, delta);
         delta.freeze();
-        if memory_over_half_budget() {
-            // No write reaches these two before the next merge.
-            total
-                .set
-                .flush()
-                .expect("failed to flush mmap LSM memtable");
-            delta
-                .set
-                .flush()
-                .expect("failed to flush mmap LSM memtable");
-        }
+        flush_idle(&mut total.set, &mut delta.set);
     }
 }
 
