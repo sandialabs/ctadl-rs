@@ -514,6 +514,15 @@ Phase 6's.
 **Gate.** `grep -n "does not flow back to the actual" docs/portcullis.md` finds nothing.
 Every `path:line` in the edited passages points at what it names.
 
+**As built.**
+- The `shared formals` row also names Java and CIL references among the `Shared` formals: it
+  listed only pcode, endpoints and JNI.
+- `docs/portcullis.md`: the old sentence was wrong for Java and CIL receivers before this
+  branch, since `isout` lets every path of a `Shared` formal out. The new text says that a
+  receiver's `#value` going one call further up depends on the caller's formal type. The
+  `#contents` write is still needed for `SharedFields` formals: C, Lua and Java primitives.
+- The edited passages cite no `path:line`, only `ir.md#assignment` for S8.
+
 ## Phase 8: the answers the hop moved (R22)
 
 Depends on: 6.
