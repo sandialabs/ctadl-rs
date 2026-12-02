@@ -15,10 +15,10 @@
 //! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
 //! check's index, not the one `ctadl index` builds from a Flowy import, which finds fewer flows.
-//! [`Shared`], whose vertices are both a source and a sink, is query facts written by hand with a
-//! table written by hand, which the reach projection must give too, and is answered by the
-//! engine. It is not compared with the reference evaluator, which cannot tell a source on a
-//! sink's vertex from a route back to it.
+//! In `shared_vertices.tnt`, vertices are both a source and a sink; its `sink` and `errsink`
+//! lines are its table, which the Flowy check holds the reach projection to. Its sinks that a
+//! source of their own label is on are not compared with the reference evaluator, which cannot
+//! tell that source from a route back to the sink.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -28,8 +28,8 @@ use ctadl_ascent::cli;
 use ctadl_ascent::codegen::flowy::{engine_observable, get_endpoints};
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{
-    FlowVariable, FlowVertex, FormalIndex, FunctionId, IdMap, InsnId, Label, PackedCallArg,
-    PackedInsnSiteId, Path as AccessPath, TaintDirection,
+    FlowVertex, FormalIndex, FunctionId, IdMap, Label, PackedInsnSiteId, Path as AccessPath,
+    TaintDirection,
 };
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{IndexConfig, IndexFacts, func_name, taint_index_with_config};
@@ -40,7 +40,9 @@ use ctadl_ascent::query_engine::{
 };
 use serde_json::Value;
 
-use crate::common::{self, c_fixture, reference_observable, store_dir, tnt_fixture};
+use crate::common::{
+    self, c_fixture, reference_observable, store_dir, tnt_fixture, without_sinks_on_own_source,
+};
 
 /// A side's selection by kind, as the test reads it: written out here, not taken from the
 /// product's evaluation of the query.
@@ -518,7 +520,7 @@ fn a_side_that_selects_nothing_is_named() {
 // The Flowy fixtures, on the engine.
 
 /// The Flowy fixtures, each with the selections it is checked under.
-fn flowy_fixtures() -> [(&'static str, [Kinds; 3], [Kinds; 3]); 3] {
+fn flowy_fixtures() -> [(&'static str, [Kinds; 3], [Kinds; 3]); 4] {
     let taint = (
         [
             Kinds::Eq("%Outer"),
@@ -542,6 +544,11 @@ fn flowy_fixtures() -> [(&'static str, [Kinds; 3], [Kinds; 3]); 3] {
                 Kinds::Ne("%Extra"),
                 Kinds::In(&["%Hit", "%Extra"]),
             ],
+        ),
+        (
+            "shared_vertices",
+            [Kinds::Eq("%V"), Kinds::Ne("%V"), Kinds::In(&["%U", "Nope"])],
+            [Kinds::Eq("%W"), Kinds::Ne("%W"), Kinds::In(&["%V", "Nope"])],
         ),
     ]
 }
@@ -789,116 +796,11 @@ fn sink_vertices(
         .collect()
 }
 
-// Shared vertices, built by hand.
-
-/// Query facts with vertices that are both a source and a sink, written by hand: Flowy gives
-/// each `source` and each `sink` a vertex of its own, so no Flowy fixture has one. All is in one
-/// function, every endpoint has a kind of its own, and each is named by its variable:
-///
-/// - `v`, a source and a sink, is passed to a call whose summary copies its argument 0 into its
-///   argument 1, which is read back into `v`: it reaches itself, across the summary;
-/// - `w`, a source and a sink, is a copy of `u`, a source: `u` reaches `w`, and `w` does not
-///   reach itself;
-/// - `t`, a sink, is a copy of `v`: `v` reaches it.
-struct Shared {
-    facts: QueryFacts,
-    names: [(FlowVariable, &'static str); 4],
-}
-
-impl Shared {
-    fn new() -> Self {
-        let f = FunctionId::new(0);
-        let local = |name: &str| FlowVariable::local(name.into());
-        let arg = |formal| {
-            FlowVariable::call_arg_packed(
-                PackedCallArg::try_from_parts(InsnId::new(10), FormalIndex::new(formal)).unwrap(),
-            )
-        };
-        let [v, w, u, t] = ["v", "w", "u", "t"].map(local);
-        let empty = AccessPath::empty();
-        let endpoint = |var, kind: &str, direction| QueryEndpoint {
-            infunc: f,
-            vertex: FlowVertex::new(var, empty),
-            labels: vec![Label(kind.into())],
-            direction,
-            call_site: None,
-            saturating: false,
-        };
-        let mut endpoints = vec![
-            (endpoint(v, "Src v", TaintDirection::Forward),),
-            (endpoint(v, "Snk v", TaintDirection::Backward),),
-            (endpoint(w, "Src w", TaintDirection::Forward),),
-            (endpoint(w, "Snk w", TaintDirection::Backward),),
-            (endpoint(u, "Src u", TaintDirection::Forward),),
-            (endpoint(t, "Snk t", TaintDirection::Backward),),
-        ];
-        merge_endpoints(&mut endpoints);
-        let facts = QueryFacts {
-            assign: [(arg(0), v), (arg(1), arg(0)), (v, arg(1)), (w, u), (t, v)]
-                .into_iter()
-                .map(|(dst, src)| (f, dst, empty, src, empty))
-                .collect(),
-            paths: vec![(empty,)],
-            endpoints,
-            ..Default::default()
-        };
-        Shared {
-            facts,
-            names: [(v, "v"), (w, "w"), (u, "u"), (t, "t")],
-        }
-    }
-
-    /// An endpoint's name: its variable's.
-    fn name(&self, e: &QueryEndpoint) -> String {
-        let (_, name) = self
-            .names
-            .iter()
-            .find(|(var, _)| *var == e.vertex.0)
-            .unwrap_or_else(|| panic!("an endpoint of no named variable: {e}"));
-        name.to_string()
-    }
-
-    /// The table, written by hand.
-    fn table() -> Table {
-        let kinds = |k: &str| BTreeSet::from([k.to_string()]);
-        Table {
-            sources: ["v", "w", "u"]
-                .map(|n| (n.to_string(), kinds(&format!("Src {n}"))))
-                .into(),
-            sinks: ["v", "w", "t"]
-                .map(|n| (n.to_string(), kinds(&format!("Snk {n}"))))
-                .into(),
-            reach: [("v", "v"), ("u", "w"), ("v", "t")]
-                .map(|(s, t)| (s.to_string(), t.to_string()))
-                .into(),
-        }
-    }
-
-    fn forms() -> Vec<Form> {
-        forms(
-            [
-                Kinds::Eq("Src v"),
-                Kinds::Ne("Src v"),
-                Kinds::In(&["Src u", "Nope"]),
-            ],
-            [
-                Kinds::Eq("Snk t"),
-                Kinds::Ne("Snk t"),
-                Kinds::In(&["Snk v", "Snk w"]),
-            ],
-        )
-    }
-
-    fn answer(&self, form: &Form) -> Vec<(String, String)> {
-        engine_answer(&self.facts, None, form, |e| self.name(e))
-    }
-}
-
 /// `each source -> each sink` reports a path for exactly the pairs with a flow. For `labels.c`
-/// those are its known table. For [`Shared`] they are its known table, which is also what the
-/// reach projection reaches. For a Flowy fixture they are what the reach projection reaches;
+/// those are its known table. For a Flowy fixture they are what the reach projection reaches;
 /// and restricted to the pairs whose sink is labelled with the source's kind, they are what
-/// [`engine_observable`] and the reference evaluator observe.
+/// [`engine_observable`] and, but at a sink that a source of its own label is on, the reference
+/// evaluator observe.
 #[test]
 fn each_each_is_the_reach_table() {
     let each_each = Form::each_each();
@@ -910,14 +812,6 @@ fn each_each_is_the_reach_table() {
             |form| labels_answer(model, form),
         );
     }
-    let shared = Shared::new();
-    let table = Shared::table();
-    assert_eq!(
-        projected_table("shared", &shared.facts, |e| shared.name(e)),
-        table,
-        "shared: the reach projection is not the known table"
-    );
-    check_forms("shared", &table, &[each_each], |form| shared.answer(form));
     for (name, _, _) in flowy_fixtures() {
         let flowy = flowy(name);
         let table = flowy.table();
@@ -953,8 +847,8 @@ fn each_each_is_the_reach_table() {
             "{name}: each -> each is not the reach projection"
         );
         assert_eq!(
-            own_label,
-            reference_observable(path),
+            without_sinks_on_own_source(path, &own_label),
+            without_sinks_on_own_source(path, &reference_observable(path)),
             "{name}: each -> each is not the reference evaluator's answer"
         );
     }
@@ -1008,11 +902,6 @@ fn every_form_follows_from_the_table() {
         None,
         "labels.c, with no query"
     );
-
-    let shared = Shared::new();
-    check_forms("shared", &Shared::table(), &Shared::forms(), |form| {
-        shared.answer(form)
-    });
 
     // The index saves `assign` in function order, but no reader may rely on that: an index in
     // any other row order gets the same answer. Reversed, the rows are in descending order.
