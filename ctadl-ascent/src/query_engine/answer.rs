@@ -104,7 +104,11 @@ pub(crate) struct QuerySource {
 /// A query with its sides resolved against the matched endpoints.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedQuery {
+    /// `each source`: one search per source, so each source gets its own path. Otherwise one
+    /// search from all of them.
     pub each_source: bool,
+    /// `each sink`: a search keeps a path to each sink it reaches. Otherwise it stops at the
+    /// first.
     pub each_sink: bool,
     /// The distinct start nodes of the selected source endpoints, in content order.
     pub sources: Vec<QuerySource>,
