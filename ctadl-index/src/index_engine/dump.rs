@@ -195,6 +195,7 @@ impl DumpCol for IndexConfig {
             parallelism: _,
             storage: _,
             deref_paths,
+            copy_cycles: _,
         } = self;
         write!(
             out,
