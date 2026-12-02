@@ -1,7 +1,9 @@
 # A source on a sink's vertex may reach it: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This plans the order of the work, the files and the tests. R*
-and D* numbers are the spec's, and the spec wins where they disagree. Each phase builds, passes the gate named in it, and is one commit.
+and D* numbers are the spec's, and the spec wins where they disagree. Phases 0 to 5 are built;
+their line numbers are of the tree each was written against. Those of Phases 6 to 8 are of
+the branch at `d3c95884b`. Each phase builds, passes the gate named in it, and is one commit.
 
 Code, comments, test names and documents never cite R*, D*, P* or phase numbers.
 
@@ -13,11 +15,20 @@ Code, comments, test names and documents never cite R*, D*, P* or phase numbers.
 | 1 | 1 | the origin mark in the node and the graph; no start has one yet, so nothing changes |
 | 2 | 2 | the searches use it: the one phase that changes answers |
 | 3 | 3, 4 | 3 is the reach projection and the contract test, 4 is the documents; disjoint files |
+| 4 | 5 | a value taint stops hopping: built, and it only loses flows |
+| 5 | 6 | the whole write hops again: it only adds flows to what 5 left |
+| 6 | 7, 8 | 7 is the documents, 8 examines the answers the hop moved; 7 edits `docs/` only |
 
 Phase 1 is additive, so a regression after Phase 2 has one cause. Phase 3 needs Phase 2: its
 fixture is checked under all forms against the answer. Phase 4 cites line ranges of
 `answer.rs` that Phase 2 moves. Phases 3 and 4 share no file: Phase 3 owns `search.rs`,
 `flowy.rs` and `query_contract.rs`; Phase 4 owns `docs/`.
+
+Phases 5 to 8 are the hop rule (R16 to R22, D7), added to the spec after Phases 0 to 4 were
+built. Phase 5 takes the hop away at a value path and Phase 6 gives it back to a whole write,
+so each moves answers one way. Phase 6 owns every code file it names, the doc comments in them
+included. Phase 7 owns `docs/`. Phase 8 changes a file only if it finds a bug or a known answer
+that must move, and then it runs after Phase 7.
 
 Test commands used throughout:
 
@@ -335,6 +346,168 @@ finds nothing. Every `path:line` in the edited passages points at what it names.
   cites `compact.rs:514-647`, which no longer holds the content-ordered adjacency lists. Left
   as is.
 
+## Phase 5: a value taint does not hop (R16; R18 in part)
+
+Depends on: 2.
+
+**What.** The object hop fires for a field taint only. Built before this plan named it, in
+commit `40830f39f`; nothing is left to do. It loses flows and adds none.
+
+**As built.**
+- `ctadl-ascent/src/query_engine/compact.rs:1161` — the hop asks for a path that is neither
+  empty nor `#value`.
+- The table test of `answer.rs` moved with it: "a value on a summary's copy" is no path, a
+  new row "the field round trip across a summary" is one, and "two shared vertices and a
+  copy" reaches one way, `(b, c)`, under all four forms. This replaces what Phase 2's notes
+  say of rows 5 and 7.
+- The `ValueForwardOnly` parity divergence is gone; the `object hop` row of
+  `docs/limitations.md:69` names the one left.
+- `ctadl-ascent/tests/tnt/model_value_flow.tnt` declares its builders `shared`, and is
+  skipped as a known limitation (`ctadl-ascent/tests/integration/flowy_tests.rs:81-93`)
+  until Phase 6.
+- `cargo xtask regression` was not compared against the Phase 0 copy at this commit. Phase 8
+  compares the tree after Phase 6.
+
+## Phase 6: the whole write (D7; R17, R18, R19, R20)
+
+Depends on: 5.
+
+**What.** `ObjectScope` gets `Whole`. A taint that lands on a call's argument at a value
+path, by a `Return` edge through a `Shared` formal or by a summary step, is `Whole`, and a
+`Whole` node at a value path hops back along copies. This adds flows; it takes none away.
+
+**Files.**
+- `ctadl-ascent/src/query_engine/search.rs:71-100` — `ObjectScope::Whole`, and the doc
+  comment restated: a value taint does not hop, a whole write does, and nothing else at a
+  value path does. The module doc's "one-bit" (`search.rs:16`) no longer holds.
+- `ctadl-ascent/src/query_engine/compact.rs:98-100` — a `WHOLE_BIT`, the next flag bit after
+  `RESTRICTED_BIT`. `CompactNode::new` (`:147-157`) and `scope()` (`:175-181`) read and write
+  it. The size assertions (`:142-143`) stay. `with_state` and `CompactState::node` already
+  keep every flag bit. The node's doc (`:115-126`) names the three scopes.
+- `compact.rs:1069-1075` — the summary test. Today it is made only for a node with an origin.
+  It is made when the node has an origin, as today, or when the row lands on a value path;
+  in both cases only if the node's own variable is a call-argument variable. Whether it is
+  one is read from `keys` at most once per node, and only when one of the two holds.
+  `same_call` (`:1046-1053`) is reused as it is.
+- `compact.rs:1101-1112` — the `assign` step. A summary step whose destination path is a
+  value path and whose destination is not a call's return (`is_call_return`, `:87-91`,
+  reused) has scope `Whole`, whatever the row's own paths. Every other successor of this loop
+  has the scope it has today. The address step (`:1117-1128`) and the saturating read
+  (`:1174-1185`) are not `assign` rows and stay `All`.
+- `compact.rs:1202-1218` — the `Return` step: `Whole` when the formal's type is `Shared`,
+  its index is not the return's, and the path is a value path; `All` otherwise.
+- `compact.rs:1161-1165` — the hop fires for `All` or `Whole` at a field path, with an `All`
+  successor as today, and for `Whole` at a value path, with a `Whole` successor.
+  `copies_by_dst` (`:487-495`, `:772-789`) does not change.
+- `compact.rs:1090-1095`, `:1190-1196` — the endpoint `#value` steps and the saturating sink
+  step pass the scope on already; nothing to do but check.
+- `compact.rs:1076-1084` — `push` asserts in a debug build that a `Whole` successor has no
+  origin (D7's second invariant).
+- The comments at the hop (`:1153-1160`), the `Return` step (`:1199-1201`) and
+  `successors_into` (`:1055-1063`) say what makes a node `Whole`.
+- `ctadl-ascent/tests/integration/flowy_tests.rs:81-93` — `model_value_flow.tnt` leaves
+  `is_known_limitation`, and its paragraph of the doc comment goes.
+
+**Cost (R19).** The node does not grow. New states are `Whole` nodes at a value path: on a
+call's argument where the same vertex is also reached another way, and on the variables
+hopped back to. One read of `keys` is added per expanded node that has an `assign` successor
+on a value path. It is a constant per node, and the search already reads several adjacency
+offsets for it; the regression run's query times are compared with the Phase 0 copy's in the
+gate. If it shows, see Deferred.
+
+**Tests.**
+- *Extends* `a_state_key_round_trips` (`compact.rs:1334`): the scope loop also takes `Whole`.
+- *Extends* `an_origin_is_kept_until_a_call` (`compact.rs:1443`), which already walks every
+  successor of every node of `numbering_facts` plus three rows and checks each against an
+  oracle written apart from `successors_into`. The scope loop takes `Whole`; the facts get
+  the path `#value` and one summary row onto `call_arg(10, 1).#value`. The oracle also says
+  each successor's scope is `Whole` exactly when: the step is a `Return` from a `Shared`
+  formal other than the return, or a summary row taken forward, and it lands on a value path
+  off a return vertex; or the node is `Whole` at a value path and the step is a hop back
+  along a copy; or the node is `Whole` and the step keeps the scope. So it covers what no
+  answer shows: the summary row into `call_arg(10, RETURN)` and the `Return` into it are not
+  `Whole`. Rename it for what it now says.
+- *New*, `answer.rs`: `a_whole_write_reaches_a_copy_made_before_the_call`. New because the
+  one table of the module, `a_source_on_a_sink_vertex_reaches_it_only_across_a_call`
+  (`answer.rs:632`), is about shared vertices and asserts their count and the searches per
+  form on every row; these fixtures have none. It is a table of `(what, facts, pairs)` under
+  `each source -> each sink`, built from `pairs` (`:445`), `call_facts` (`:832`) and the
+  `facts` closure of the other table, moved out to a helper both use. In each of the first
+  four rows the caller has `x = y`, the wiring row from `x` into the argument, and a sink on
+  `y`:
+  1. a `Return` at the empty path: in `call_facts`' callee, `formal(0) = s`, a source on `s`:
+     `(s, y)`;
+  2. a `Return` at `#value`: `formal(0).#value = s`: `(s, y)`;
+  3. a summary step at the empty path: `call_arg(10, 0) = call_arg(10, 1)`, a source on the
+     variable wired into `call_arg(10, 1)`, no `call` row: it reaches `y`;
+  4. a summary step at `#value`: `call_arg(10, 0).#value = call_arg(10, 1)`, the shape of
+     `model_value_flow.tnt`: it reaches `y`;
+  5. row 1 with the formal `SharedFields`, by a parameter on `call_facts`: no path;
+  6. a store `v.#value = s` with `v = y`, sinks on `v` and `y`: `(s, v)` alone;
+  7. a return value: `call_arg(10, RETURN) = call_arg(10, 1)`, `r = call_arg(10, RETURN)`,
+     `r = y`, sinks on `r` and `y`: the source reaches `r` alone.
+- *Extends* `all_flowy_tests` (`flowy_tests.rs:97`) by the fixture it stops skipping:
+  `model_value_flow.tnt` passes its 30 checks under the three context joins
+  (`flowy_tests.rs:10-26`).
+- Existing, unchanged: every row of `a_source_on_a_sink_vertex_reaches_it_only_across_a_call`;
+  `query_contract.rs`; `determinism.rs`; `step_props.rs`.
+- `reference_parity.rs`: `model_value_flow.tnt` has a model file and is skipped there. If
+  another program now differs, the difference is a whole write through a `shared` parameter
+  reaching a copy, and the program gets a `// parity: shared formals adds` line; any other
+  new difference is a bug.
+- Regression: every case's known answer passes. Which paths moved is Phase 8's.
+
+**Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
+`cargo test --workspace`, `cargo xtask regression`. Copy the regression run's directory out
+of `$TMPDIR` for Phase 8, and note its path and the Phase 0 copy's in the commit message.
+
+## Phase 7: the documents of the hop (R21)
+
+Depends on: 6.
+
+**What.** The documents say which taints hop. No code; the doc comment of `ObjectScope` is
+Phase 6's.
+
+**Files.**
+- `docs/limitations.md:67` — the `shared formals` row is `index, query`, and says the query
+  carries the whole-variable write back along the caller's copies.
+- `docs/query.md:56-58` — the `Paths` entry: the hop back and forth is named as no path; say
+  it is a field taint's hop, and that a value taint does not hop at all unless a call wrote
+  it through a shared parameter.
+- `docs/query.md:95-98` — "A call is what the index records as one": the round trip across a
+  summary is at a field path of the argument written; at a value path the seed is no whole
+  write and does not hop.
+- `docs/portcullis.md:691-692` — a `Shared` formal's `#value` does flow back to the actual,
+  and to its copies; a `SharedFields` one does not. Check the sentences after it, which give
+  the reason the default models write a receiver's taint twice, still hold for the front
+  ends whose parameters are `SharedFields`.
+- `docs/ir.md` — no change.
+
+**Tests.** None.
+
+**Gate.** `grep -n "does not flow back to the actual" docs/portcullis.md` finds nothing.
+Every `path:line` in the edited passages points at what it names.
+
+## Phase 8: the answers the hop moved (R22)
+
+Depends on: 6.
+
+**What.** Compares the regression run of Phase 6 with the Phase 0 copy, and examines each
+answer that moved. No code change unless one is a bug.
+
+- With the `ctadl` kept in Phase 0, `ctadl diff-query --strict <baseline>.sarif <new>.sarif`
+  for each case's SARIF. Both paths are in the commit messages of Phases 2 and 6.
+- For each difference: the case, the path lost or gained, and why. A lost path is a bug
+  unless its taint was at a value path and went back along a copy with no whole write, which
+  S8 says is no flow. A gained path is a whole write reaching a copy of the argument, or a
+  bug.
+- A bug stops the phase: it is reported, and fixed in the engine with a row in Phase 6's
+  table. A known answer that S8 says was no flow changes with a line saying so; that is a
+  change to a shared fixture, so ask first.
+
+**Gate.** Every difference is listed with its reason in this phase's "As built" note, or
+there is none. `cargo xtask regression` passes on the last commit.
+
 ## Files that change
 
 | File | Change | Phase |
@@ -346,11 +519,22 @@ finds nothing. Every `path:line` in the edited passages points at what it names.
 | `ctadl-ascent/src/codegen/flowy.rs` | doc of `engine_observable`, if needed | 3 |
 | `ctadl-ascent/tests/integration/query_contract.rs` | hand-built fixture; shared helpers | 3 |
 | `docs/query.md`, `docs/portcullis.md` | the new rule | 4 |
+| `compact.rs`, `answer.rs`, `search.rs`, `flowy_tests.rs`, `model_value_flow.tnt`, `docs/limitations.md` | the hop skips a value path | 5 |
+| `ctadl-ascent/src/query_engine/search.rs` | `ObjectScope::Whole`; doc | 6 |
+| `ctadl-ascent/src/query_engine/compact.rs` | the `Whole` bit; the summary and `Return` steps make it; the hop follows it; tests | 6 |
+| `ctadl-ascent/src/query_engine/answer.rs` | the table of whole writes; a shared `facts` helper | 6 |
+| `ctadl-ascent/tests/integration/flowy_tests.rs` | `model_value_flow.tnt` no longer skipped | 6 |
+| `docs/limitations.md`, `docs/query.md`, `docs/portcullis.md` | which taints hop | 7 |
 
 Not touched: `ctadl-ir/src/graph/sweep.rs` (the origin is in the node and so in the visited
 key already); `ctadl-ir/src/semantics` and `docs/ir.md` (D5); `formatter.rs` (D6);
 `ctadl-query-diff`, `sarif-canon` (R8); `docs/spec.md`, `docs/debugging.md`; the nightly
 models; `frontends/ctadl-flowy`.
+
+Not touched by Phases 6 to 8: `copies_by_dst` and the rest of the graph's construction;
+`formatter.rs` and everything after the search, which never tell `Whole` from `All`;
+`reach_projection`, which searches the same graph; `ctadl-index`; `ctadl-ir/src/semantics`
+and `docs/ir.md`.
 
 ## Acceptance
 
@@ -363,9 +547,16 @@ models; `frontends/ctadl-flowy`.
   R14: `RUST_LOG=ctadl_ascent=debug ctadl query ...` on any project prints
   `shared_vertices=` in `QUERY_STATS`.
 - `grep -rn "search_some" ctadl-ascent/src` and the grep of Phase 4's gate find nothing.
+- R16 to R18, R20: `model_value_flow.tnt` under the three context joins, the table of whole
+  writes in `answer.rs`, and the scope oracle in `compact.rs`. R19: the size assertions.
+  R21: Phase 7's gate. R22: Phase 8's list.
+- `grep -n "model_value_flow" ctadl-ascent/tests/integration/flowy_tests.rs` finds nothing.
 
 ## Deferred
 
 - The design documents of the `shortest-path-query` branch, which work around the present
   rule.
 - A limit on home routes, if `shared_vertices` shows them costly on outside models.
+- A bit on each `assign` row, set when the graph is built, that says the row is a summary
+  row, in place of reading two keys in the search. Only if the read Phase 6 adds shows in
+  query times.
