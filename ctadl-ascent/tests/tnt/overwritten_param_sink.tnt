@@ -1,0 +1,14 @@
+// A sink on a parameter that was overwritten is on the new value, not on the caller's argument:
+// `x` is tainted at `K`'s call, but `p` holds `y` by the time it reaches the sink.
+def K(p) {
+s:
+  p = y;
+  errsink(p, S);
+  return;
+}
+def M(x) {
+s:
+  x = errsource(S);
+  K(x);
+  return;
+}
