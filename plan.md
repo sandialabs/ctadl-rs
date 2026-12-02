@@ -1,31 +1,9 @@
 # A source on a sink's vertex may reach it: implementation plan - DO-NOT-MERGE
 
 Source: `intent.md`, `spec.md`. This plans the order of the work, the files and the tests. R*
-and D* numbers are the spec's, and the spec wins where they disagree, except for the
-corrections below. Each phase builds, passes the gate named in it, and is one commit.
+and D* numbers are the spec's, and the spec wins where they disagree. Each phase builds, passes the gate named in it, and is one commit.
 
 Code, comments, test names and documents never cite R*, D*, P* or phase numbers.
-
-## Corrections to the spec
-
-- P1. **Not every call effect is a summary edge.** D4 asks the plan to check that no other
-  kind of edge stands for a call's effect. Others do:
-  - A summary with a global root. `call_arg!` of a global is the global itself
-    (`ctadl-index/src/facts.rs:1274-1281`), so the rule that applies a summary at a call
-    (`ctadl-index/src/index_engine/mod.rs:1792-1798`) gives a row between a call-argument
-    vertex and a global, or between two globals. The formatter's comment already says "to
-    another argument of the call or to a global"
-    (`ctadl-ascent/src/query_engine/formatter.rs:2386-2388`).
-  - The Android extras model, whose rows are between the actuals themselves, usually two
-    locals (`ctadl-ascent/src/languages/android_intent.rs:453-506`).
-
-  Neither can be told from an ordinary row by its two keys: the wiring of a global actual is
-  also a row between a call-argument vertex and a global (`mod.rs:1783-1788`). The intent
-  send bridge (`android_intent.rs:157-172`) and model bridges are also not summary edges, but
-  each is followed by a `Call` edge, which clears the origin. The converse holds: no ordinary
-  instruction gives a row between two call-argument vertices of one call. This plan assumes
-  D4 stays as written, so a loop home whose only crossing is one of the two effects above is
-  no path, and `docs/query.md` says so (Phase 4).
 
 ## Order
 
@@ -267,7 +245,7 @@ readers see what they saw.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ascent`.
 
-## Phase 4: the documents (R15; R4, P1)
+## Phase 4: the documents (R15; R4, D4)
 
 Depends on: 2.
 
@@ -287,7 +265,7 @@ Depends on: 2.
   `QUERY_STATS`.
 - `docs/query.md`, where the engine's imprecisions are described: the round trip across a
   summary is a path (R4); a loop whose only crossing of a call is a summary's effect on a
-  global or the Android extras model is none (P1).
+  global or the Android extras model is none (R4, D4).
 - `docs/query.md:230`, `:234`, `:252` — the line ranges of `answer.rs`, refreshed.
 - `docs/portcullis.md:110-111` — the sentence about a source on a sink's own vertex.
 - `docs/spec.md` — no statement of the present rule was found (`:199-201` is about
