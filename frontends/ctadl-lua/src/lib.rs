@@ -1213,6 +1213,10 @@ impl<'a> Lowerer<'a> {
             param_idx += 1;
             self.cur_upvalues.extend(upvalues);
         }
+        // A chunk is a vararg function: its `...` is what `require` or the command line passes.
+        if entry.body.kind() == "chunk" {
+            self.add_param("...", param_idx);
+        }
         if let Some(params) = entry.params {
             let mut cursor = params.walk();
             for p in params.named_children(&mut cursor) {
@@ -1858,8 +1862,7 @@ impl<'a> Lowerer<'a> {
             }
             "number" | "string" | "true" | "false" | "nil" => Exp::new_str(self.node_text(node)),
             "vararg_expression" => {
-                // `...` resolves to the vararg parameter when the enclosing function declares one
-                // (otherwise it degrades to a global-heap read, which is harmless).
+                // `...` resolves to the vararg parameter of the enclosing function or chunk.
                 let ap = self.build_var("...");
                 Exp::from(self.emit_loads(blk, ap))
             }
@@ -3211,6 +3214,20 @@ mod tests {
         let dump = info.program.to_string();
         assert!(dump.contains("$_ENV.kong"), "{dump}");
         assert!(dump.contains("store $_ENV.counter := "), "{dump}");
+    }
+
+    /// A chunk's `...` is the chunk's arguments (what `require` or the command line passes), not
+    /// a global named `...`.
+    #[test]
+    fn a_chunk_vararg_is_its_parameter() {
+        let info = import_str("local a, b = ...\nsink(a)\n");
+        let dump = info.program.to_string();
+        assert!(!dump.contains("$_ENV"), "{dump}");
+        assert!(
+            dump.contains("define m.%chunk(@p0[shared_fields])"),
+            "{dump}"
+        );
+        assert!(dump.contains("= @p0 "), "{dump}");
     }
 
     /// The empty string is a table key like any other, but the path grammar has no spelling for
