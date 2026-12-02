@@ -65,8 +65,8 @@ impl std::fmt::Display for BridgeStats {
 #[derive(Debug, Clone, Default)]
 pub struct ModelCodegenReport {
     pub summaries: usize,
-    /// Propagation rows not emitted because their destination is no output of the formal it
-    /// writes (`isout`): what a summary derived from a body would not reach the caller with.
+    /// Propagation rows left out because their destination is no output of the formal they
+    /// write.
     pub not_out: usize,
     pub declared_paths: usize,
     pub bridges: Vec<BridgeStats>,
@@ -152,8 +152,7 @@ fn dispatch_propagations(
 /// A row obeys the formal type of the parameter it writes, as a summary derived from a body does
 /// (`isout`): one whose destination is no output of that formal is left out, so a write to the
 /// whole value or the `#value` of a `SharedFields` formal does not reach the caller. A formal the
-/// front end did not declare -- a bodyless external, a synthetic dispatch function -- is
-/// `Shared`.
+/// front end did not declare, such as a synthetic dispatch function's, is `Shared`.
 fn codegen_propagations(
     propagations: &[PropagationMatch],
     arg_arity: &HashMap<FunctionId, i16>,

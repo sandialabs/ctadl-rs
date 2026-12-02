@@ -1548,22 +1548,16 @@ fn an_extern_stub_has_a_formal_per_argument_register() {
         );
     }
 
-    // `StringBuilder.append(J)`: the receiver, then the two registers of the `long`.
-    let append = "Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;";
-    let wide = actuals
-        .keys()
-        .find(|n| n.as_str() == append)
-        .map(|n| function(program, n));
-    if let Some(f) = wide {
-        assert_eq!(
-            f.params.parameters.iter().copied().collect::<Vec<_>>(),
-            [
-                ParameterType::Shared,
-                ParameterType::SharedFields,
-                ParameterType::SharedFields
-            ]
-        );
-    }
+    // The check above covers both: an instance method with a `long` or `double` argument.
+    assert!(
+        actuals.keys().any(|n| {
+            let args = n.split(['(', ')']).nth(1).unwrap();
+            !function(program, n).params.parameters.is_empty()
+                && (args.starts_with('J') || args.starts_with('D'))
+                && actuals[n].iter().all(|k| *k > 2)
+        }),
+        "the dex calls an instance extern whose first argument is wide"
+    );
     // An array argument is a reference.
     let array = actuals
         .keys()

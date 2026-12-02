@@ -695,11 +695,11 @@ from a body does: a row reaches the caller only where its output path is one the
 Under `shared_fields`, the default, a write to the whole parameter or to its `#value` stays in the
 callee ([ir.md](ir.md#assignment), S8), and a field such as `arg(0).f` reaches the caller; under
 `shared` every path does; under `copied` none does. The index leaves such a row out and counts it
-on the `models:` line of `ctadl index`. A function the front end declares no parameters for, such
-as a library method called but not imported, has `shared` parameters. The JVM, Dex and CIL front
-ends give a receiver and every other reference `shared`, so `arg(0).#value` reaches the caller's
+on the `models:` line of `ctadl index`. A parameter the front end does not declare, such as one of
+a Lua library function's, is `shared`. The JVM, Dex and CIL front ends give a receiver and every
+other reference `shared`, in a library method's stub too, so `arg(0).#value` reaches the caller's
 variable, every copy of it, one made before the call included, and the field it was loaded from;
-Lua gives every parameter `shared_fields`.
+Lua gives every parameter of a function it defines `shared_fields`.
 
 So a value written into a receiver's own `#value` reaches a caller one call up only if that
 caller's parameter is `shared` too, not `shared_fields` as every C and Lua parameter and a Java
