@@ -549,7 +549,7 @@ fn rows_of<K: Ord + Copy, V>(rows: &[(K, V)], k: K) -> &[(K, V)] {
 
 impl CompactGraph {
     pub(crate) fn new(facts: &QueryFacts) -> Self {
-        // Number the keys, recording each `assign` row's two ends.
+        // Give each `(function, variable)` key a dense id, recording each `assign` row's two ends.
         // Half the `assign` rows: below the number of keys on large programs, so the table
         // skips its early rehashes, and not so far above it on small ones that it wastes memory.
         let mut num = Numbering {
