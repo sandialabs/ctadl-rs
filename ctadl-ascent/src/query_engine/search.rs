@@ -97,28 +97,17 @@ use crate::models::portcullis::QuerySpec;
 /// object never aliased `dst`'s at all. The scope below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
-    /// A field taint may hop backward along copies and flow back along loads.
-    /// The taint on `v` came from a source seed, a load or store, or a call or
-    /// return, so it is about whatever object `v` holds, and each copy source of
-    /// `v` holds that object too. The hop gives each copy source an `All` node,
-    /// so it repeats up the chain of copies, and the forward copy steps carry the
-    /// taint back down to sibling copies. A value taint does not go back.
+    /// Arrived by a source seed, a load or store, or a call or return: about
+    /// whatever object `v` holds. A field taint goes back as `All`; a value taint
+    /// does not.
     All,
-    /// May not go backward along a copy or a load. The taint on `v` came along a
-    /// copy `v = src`, so it is about the object that came from `src`; `v`'s
-    /// other copy sources may hold other objects. It still flows forward along
-    /// copies, which stay `Fixed`, and a load or store off `v` yields an `All`
-    /// node.
+    /// Arrived by a copy `v = src`: about the object from `src` alone, since
+    /// `v`'s other copy sources may hold others. Does not go back.
     Fixed,
-    /// As `All`, and a value taint goes backward too. The taint is a call's write
-    /// to an argument's whole value: it arrived at a value path of a call's
-    /// argument, not its return, by a `Return` step from a `Shared` formal or by
-    /// a step of the call's summary or model, which the index derives at a value
-    /// path only for a `Shared` formal. The hop from a value path gives each copy
-    /// source a `Whole` node, so it repeats up the chain of copies; the forward
-    /// copy steps bring it back down to sibling copies as `Fixed`. The back-flow
-    /// along a load `x = a.q` from `x` at a value path `p` gives `a.(q·p)` a
-    /// `Whole` node, the empty `p` included; at that field path it acts as `All`.
+    /// A call's write to an argument's whole value: arrived at a value path of
+    /// an argument, not the return, by a `Return` from a `Shared` formal or by a
+    /// summary or model step. Goes back as `Whole` at a value path, as `All`
+    /// elsewhere.
     Whole,
 }
 
