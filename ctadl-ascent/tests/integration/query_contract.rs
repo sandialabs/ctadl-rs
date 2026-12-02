@@ -17,8 +17,8 @@
 //! check's index, not the one `ctadl index` builds from a Flowy import, which finds fewer flows.
 //! In `shared_vertices.tnt`, vertices are both a source and a sink; its `sink` and `errsink`
 //! lines are its table, which the Flowy check holds the reach projection to. Its sinks that a
-//! source of their own label is on are not compared with the reference evaluator, which cannot
-//! tell that source from a route back to the sink.
+//! source of their own label is on are not compared with the reference evaluator
+//! ([`without_sinks_on_own_source`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -799,8 +799,8 @@ fn sink_vertices(
 /// `each source -> each sink` reports a path for exactly the pairs with a flow. For `labels.c`
 /// those are its known table. For a Flowy fixture they are what the reach projection reaches;
 /// and restricted to the pairs whose sink is labelled with the source's kind, they are what
-/// [`engine_observable`] and, but at a sink that a source of its own label is on, the reference
-/// evaluator observe.
+/// [`engine_observable`] observes, and what the reference evaluator observes at every sink but
+/// one that a source of its own label is on.
 #[test]
 fn each_each_is_the_reach_table() {
     let each_each = Form::each_each();

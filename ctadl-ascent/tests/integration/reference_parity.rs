@@ -13,8 +13,8 @@
 //! naming the row and the observation. A difference with no such line is a bug in the engines
 //! or the reference, and so is a line no difference matches. A `.tnt` program with a sibling
 //! model file is skipped: models are applied by the engines and not by the reference. A sink
-//! that a source of its own label is on is left out of both sides: the reference observes it by
-//! the source itself, which the engines do not.
+//! that a source of its own label is on is left out of both sides
+//! ([`without_sinks_on_own_source`]).
 
 use std::path::{Path, PathBuf};
 
