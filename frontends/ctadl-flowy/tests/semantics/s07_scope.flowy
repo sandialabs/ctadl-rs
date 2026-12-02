@@ -12,10 +12,6 @@ s:
 
 // A label copied forward is `Fixed` and never moves back, so a phi does not merge its sources:
 // `x1.f` reaches `y.f` through the phi, but not `x2.f`.
-//
-// The query's object hop treats the index's derived edge `y.f <- x1.f` as a fresh derivation
-// and hops back through the phi to `x2.f`:
-// parity: object hop adds: PhiDoesNotMerge: errsink(%S)#0 <- %S
 def PhiDoesNotMerge(x2) {
 s:
   x1.f = source(S);

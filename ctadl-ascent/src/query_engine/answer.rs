@@ -820,21 +820,27 @@ mod tests {
 
     /// A call's write to its argument's whole value, by a `Return` from a shared formal or by a
     /// summary step, at the empty path or at `#value`, reaches a copy of the actual made before
-    /// the call: it hops back along the copy. Nothing else at a value path does: not a write
-    /// through a `SharedFields` formal, a store to `v.#value`, or a call's return value.
+    /// the call: it hops back along the copy. It reaches the field the actual was loaded from
+    /// too, back along the load. Nothing else at a value path does: not a write through a
+    /// `SharedFields` formal, a store to `v.#value`, a call's return value, or a source at a
+    /// value path of a loaded variable. Nor does a field taint that arrived by a copy go back
+    /// along a load.
     #[test]
     fn a_whole_write_reaches_a_copy_made_before_the_call() {
         let (caller, callee) = (FunctionId::new(1), FunctionId::new(2));
         let e = Path::empty();
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
-        let (a, r, s, v, x, y) = (
+        let (a, o, r, s, v, x, y) = (
             local("a"),
+            local("o"),
             local("r"),
             local("s"),
             local("v"),
             local("x"),
             local("y"),
         );
+        let (f, g) = (field_path("f"), field_path("g"));
+        let (f_value, f_g) = (f.concat(&value), f.concat(&g));
         let ret = call_arg(10, RETURN_INDEX);
         // In the caller, `x = y` and `x` passed as the argument the call writes; a sink on `y`.
         let returned = |ty, written: Path| {
@@ -859,6 +865,17 @@ mod tests {
                 vec![(e,), (value,)],
                 vec![source(1, a, false), sink(1, y)],
             )
+        };
+        // The same, with the actual loaded `x = o.f` in place of the copy, and a sink on
+        // `o.(f·at)`, the one path under `o` that is materialized.
+        let loaded = |mut facts: QueryFacts, at: &Path| {
+            let f_at = f.concat(at);
+            facts.assign[0] = (caller, x, e, o, f);
+            facts.paths.push((f_at,));
+            facts.endpoints.retain(|(ep,)| ep.vertex.0 != y);
+            facts.endpoints.push((sink_at(1, o, f_at),));
+            merge_endpoints(&mut facts.endpoints);
+            facts
         };
 
         type Pairs = &'static [(&'static str, &'static str)];
@@ -906,6 +923,34 @@ mod tests {
                     vec![source(1, a, false), sink(1, r), sink(1, y)],
                 ),
                 &[("a", "r")],
+            ),
+            (
+                "a return at the empty path into a loaded field",
+                loaded(returned(FormalType::Shared, e), &e),
+                &[("s", "o")],
+            ),
+            (
+                "a summary step at #value into a loaded field",
+                loaded(summarized(value), &value),
+                &[("a", "o")],
+            ),
+            (
+                "a source at #value of a loaded variable",
+                facts_with(
+                    vec![(caller, x, e, o, f)],
+                    vec![(e,), (value,), (f,), (f_value,)],
+                    vec![source_at(1, x, value), sink_at(1, o, f_value)],
+                ),
+                &[],
+            ),
+            (
+                "a field taint through a phi of a load and a copy",
+                facts_with(
+                    vec![(caller, x, e, o, f), (caller, x, e, y, e)],
+                    vec![(e,), (g,), (f,), (f_g,)],
+                    vec![source_at(1, y, g), sink_at(1, o, f_g)],
+                ),
+                &[],
             ),
         ];
         for (what, facts, expected) in rows {

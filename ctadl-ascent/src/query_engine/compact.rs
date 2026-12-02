@@ -88,6 +88,23 @@ fn is_value_path(p: &Path) -> bool {
     p.is_empty() || p.is_value()
 }
 
+/// The scope of a taint at `p` carried back to what its variable was read from, by the object
+/// hop along a copy or the field-alias back-flow along a load, or `None` when it does not go
+/// back. A taint that arrived by a copy (`Fixed`) does not: its variable's other copy sources
+/// may hold other objects. A field taint does, as `All`. A value taint, at the empty path or at
+/// `#value`, is about the variable's own value, which flows only forward (S8 of `docs/ir.md`),
+/// except a whole write: a call's write to the whole value of the object its argument holds,
+/// which goes back as `Whole`, so it chains up the copies and loads, and the forward copy steps
+/// bring it back down to sibling copies as `Fixed`. See [`ObjectScope`].
+fn alias_scope(scope: ObjectScope, p: &Path) -> Option<ObjectScope> {
+    match scope {
+        ObjectScope::Fixed => None,
+        ObjectScope::All if is_value_path(p) => None,
+        ObjectScope::Whole if is_value_path(p) => Some(ObjectScope::Whole),
+        ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
+    }
+}
+
 /// True for a call's return vertex.
 fn is_call_return(v: &FlowVariable) -> bool {
     v.as_call_arg()
@@ -121,9 +138,9 @@ fn level_bits(level: TaintLevel) -> u32 {
 /// A node of the compact graph: a variable, a path, a [`TaintLevel`], an [`ObjectScope`] and an
 /// origin, the last three in one word. The level and scope live in the node, not the annotation,
 /// because successor generation sees only the node, and a saturating node generates extra edges a
-/// plain one does not, just as an `All` or `Whole` node generates the backward copy hop a `Fixed`
-/// one does not, and a `Whole` one generates it at a value path too. The [`TaintState`]
-/// call/return discipline stays the annotation: the three are orthogonal.
+/// plain one does not, just as an `All` or `Whole` node generates the backward copy hop and load
+/// back-flow a `Fixed` one does not, and a `Whole` one generates them at a value path too. The
+/// [`TaintState`] call/return discipline stays the annotation: the three are orthogonal.
 ///
 /// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
 /// the node is reached from across no call. Successor generation ignores it, except to pass it
@@ -1074,8 +1091,9 @@ impl CompactGraph {
     /// A successor is [`ObjectScope::Whole`], a call's write to an argument's whole value, when
     /// it lands at a value path of a call's argument, not its return, by a `Return` step from a
     /// `Shared` formal or by a summary step along an `assign` row; and when it is the object
-    /// hop back from a `Whole` node at a value path, or a step that keeps a `Whole` node's
-    /// scope. Both steps that make one go across a call, so a `Whole` node has no origin.
+    /// hop or the field-alias back-flow from a `Whole` node at a value path, or a step that
+    /// keeps a `Whole` node's scope. Both steps that make one go across a call, so a `Whole`
+    /// node has no origin.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
@@ -1159,47 +1177,34 @@ impl CompactGraph {
             }
         }
 
-        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so taint on `x.p`
-        // also lives at `a.(q·p)`, subject to the materialized-paths gate: the back-flow
-        // direction the assign steps don't cover. There is no empty-`p` step: taint on `x`
-        // itself is about the value `x` holds, not the field it was read from, and following it
-        // back would put a tainted call return onto the fields its summary read
-        // (tests/tnt/callsite_smear_field.tnt). The base `a` is read off whichever object it
-        // holds, so the taint on `a.(q·p)` is about all of them: `All`.
-        if !p.is_empty() {
+        // Field-alias back-flow and object hop. Both carry a taint on `v` back to what `v` was
+        // read from, so both move only a taint that may go back: `alias` is the successor's
+        // scope, or `None` (see [`alias_scope`]).
+        let alias = alias_scope(scope, &p);
+
+        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so a taint on
+        // `x.p` also lives at `a.(q·p)`, subject to the materialized-paths gate: the back-flow
+        // direction the assign steps don't cover. A taint at a value path of `x` is about the
+        // value `x` holds, not the field it was read from, so it takes no step back; following
+        // it back would put a tainted call return onto the fields its summary read
+        // (tests/tnt/callsite_smear_field.tnt). The exception is a whole write, which wrote the
+        // object `x` holds, the one `a.q` holds: it goes back as `Whole`, the empty `p`
+        // included. A field taint goes back as `All`, since the base `a` is read off whichever
+        // object it holds, so the taint on `a.(q·p)` is about all of them.
+        if let Some(scope2) = alias {
             for e in self.loads_by_dst.of(v) {
                 let qp = e.q.concat(&p);
                 if self.paths.contains(&qp) {
-                    push(
-                        e.other.var(),
-                        qp,
-                        level,
-                        ObjectScope::All,
-                        e.other.edge(),
-                        false,
-                    );
+                    push(e.other.var(), qp, level, scope2, e.other.edge(), false);
                 }
             }
         }
 
-        // Object hop: a taint on `v` that arrived by a fresh derivation (`All` or `Whole`) is
-        // about whatever object `v` holds, so it also holds at each copy source of `v`:
-        // `v = src` means `src` references that same object. Each alias is `All` too, so the hop
-        // chains up the copy graph and the forward copy steps above fan it back out to every
-        // sibling copy. A `Fixed` node, one that arrived by a copy, does not hop, which is what
-        // stops the chain from crossing into unrelated objects (see [`ObjectScope`]). Only a
-        // field taint hops: a taint at the empty path or at `#value` is about `v`'s own value,
-        // which flows only forward along a copy (S8). The exception is a `Whole` node at a value
-        // path, a call's write to the whole value of the object its argument holds: it hops,
-        // and each alias is `Whole`, so the hop chains up the copies and the forward copy steps
-        // bring it back down to sibling copies as `Fixed`.
-        let hop = match scope {
-            ObjectScope::Fixed => None,
-            ObjectScope::All if is_value_path(&p) => None,
-            ObjectScope::Whole if is_value_path(&p) => Some(ObjectScope::Whole),
-            ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
-        };
-        if let Some(scope2) = hop
+        // Object hop: a taint on `v` that may go back is about whatever object `v` holds, so it
+        // also holds at each copy source of `v`: `v = src` means `src` references that same
+        // object. The alias is `All` or `Whole` again, so the hop chains up the copy graph and
+        // the forward copy steps above fan it back out to every sibling copy.
+        if let Some(scope2) = alias
             && (p.is_empty() || self.paths.contains(&p))
         {
             for t in self.copies_by_dst.of(v) {
@@ -1488,20 +1493,28 @@ mod tests {
 
     /// Every successor of every node of [`numbering_facts`], with a few more rows, checked
     /// against an oracle written apart from `successors_into`: its origin is cleared exactly
-    /// across a call, and its scope is `Whole` exactly when it is a call's write to an
-    /// argument's whole value or carries one on.
+    /// across a call, its scope is `Whole` exactly when it is a call's write to an argument's
+    /// whole value or carries one on, and the back-flow along a load is taken exactly by a taint
+    /// that may go back.
     #[test]
     fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
         let caller = FunctionId::new(1);
         let x = FlowVariable::local("x".into());
         let y = FlowVariable::local("y".into());
+        let (z, w) = (
+            FlowVariable::local("z".into()),
+            FlowVariable::local("w".into()),
+        );
         let stored = FlowVariable::global(GlobalId::new("stored"));
         let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
         let e = Path::empty();
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let fld = field_path("fld");
         let ret = call_arg(10, RETURN_INDEX);
         let mut facts = numbering_facts();
         facts.assign.extend([
+            // A load `z = w.fld`, whose back-flow from `z.#value` lands on a materialized path.
+            (caller, z, e, w, fld),
             // Three summary rows of the call at 10, one onto an argument's `#value`.
             (caller, ret, e, call_arg(10, 0), e),
             (caller, call_arg(10, 1), e, call_arg(10, 0), e),
@@ -1509,7 +1522,7 @@ mod tests {
             // A row between call-argument variables of two calls.
             (caller, call_arg(11, 0), e, call_arg(10, 0), e),
         ]);
-        facts.paths.push((value,));
+        facts.paths.extend([(value,), (fld.concat(&value),)]);
         let g = CompactGraph::new(&facts);
         let insn = |v: FlowVariable| {
             v.as_call_arg()
@@ -1534,6 +1547,35 @@ mod tests {
             })
         };
         let at_value = |p: Path| p.is_empty() || p == value;
+        // Whether `id` is the key of `v` in `f`: its own, or, for a source, the global frame's
+        // for a global. A row is listed under its destination's own key alone.
+        let is_key = |id: VarId, f: FunctionId, v: FlowVariable, own: bool| {
+            g.key_of(id) == (f, v) || (!own && g.key_of(id) == (home(f, &v), v))
+        };
+        // The loads `from = to.q` whose back-flow from `from.p` lands on a materialized path,
+        // by the path it lands on.
+        let loads_back = |from: VarId, to: VarId, p: Path| -> Vec<Path> {
+            facts
+                .assign
+                .iter()
+                .filter(|(rf, rd, dp, rs, sp)| {
+                    dp.is_empty()
+                        && !sp.is_empty()
+                        && is_key(from, *rf, *rd, true)
+                        && is_key(to, *rf, *rs, false)
+                })
+                .map(|(.., sp)| sp.concat(&p))
+                .filter(|qp| facts.paths.iter().any(|(m,)| m == qp))
+                .collect()
+        };
+        // Whether a taint of `scope` at `p` goes back along a load, and with what scope.
+        let goes_back = |scope: ObjectScope, p: Path| match scope {
+            ObjectScope::Fixed => None,
+            ObjectScope::All if at_value(p) => None,
+            ObjectScope::Whole if at_value(p) => Some(ObjectScope::Whole),
+            ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
+        };
+        let mut load_steps = 0;
 
         // Each step taken from a node with an origin, by its two keys, its edge and whether it
         // kept the origin; and each step from a node without, by its two keys, the node's scope
@@ -1548,6 +1590,29 @@ mod tests {
                         let bare = CompactNode::new(var, *p, level, scope);
                         bare_out.clear();
                         g.successors_into(&bare, &mut bare_out);
+                        // The back-flow along each load into `var`: exactly by `goes_back`.
+                        for to_var in 0..g.num_vars() as VarId {
+                            let mut expected: Vec<(Path, ObjectScope)> = match goes_back(scope, *p)
+                            {
+                                Some(s) => loads_back(var, to_var, *p)
+                                    .into_iter()
+                                    .map(|qp| (qp, s))
+                                    .collect(),
+                                None => Vec::new(),
+                            };
+                            let mut taken: Vec<(Path, ObjectScope)> = bare_out
+                                .iter()
+                                .filter(|(to, _)| {
+                                    to.var() == to_var
+                                        && loads_back(var, to_var, *p).contains(&to.path())
+                                })
+                                .map(|(to, _)| (to.path(), to.scope()))
+                                .collect();
+                            taken.sort_by(|a, b| a.0.content_cmp(&b.0));
+                            expected.sort_by(|a, b| a.0.content_cmp(&b.0));
+                            assert_eq!(taken, expected, "{bare:?} back along a load to {to_var}");
+                            load_steps += taken.len();
+                        }
                         for &(to, edge) in &bare_out {
                             assert_eq!(to.origin(), None);
                             let (_, from_var) = g.key_of(var);
@@ -1566,6 +1631,9 @@ mod tests {
                                     && at_value(*p)
                                     && to.path() == *p
                                     && hop_row(var, to.var()))
+                                || (scope == ObjectScope::Whole
+                                    && at_value(*p)
+                                    && loads_back(var, to.var(), *p).contains(&to.path()))
                                 || (scope == ObjectScope::Whole
                                     && from_var == to_var
                                     && !matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_)));
@@ -1667,6 +1735,11 @@ mod tests {
         assert!(whole(at(call_arg(10, 0)), at(x), whole_scope));
         assert!(whole(at(y), at(x), whole_scope));
         assert!(!whole(at(x), at(y), whole_scope));
+        // A whole write goes back along the load `z = w.fld` as one; a field taint goes back as
+        // an `All` one, and a value taint not at all.
+        assert!(load_steps > 0);
+        assert!(whole(at(z), at(w), whole_scope));
+        assert!(!whole(at(z), at(w), all));
     }
 
     #[test]

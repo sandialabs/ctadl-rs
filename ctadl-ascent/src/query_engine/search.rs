@@ -69,7 +69,8 @@ use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
-/// Which objects a taint on `v` is about, and so whether it may hop backward along a copy.
+/// Which objects a taint on `v` is about, and so whether it may go backward along a copy or a
+/// load.
 ///
 /// A whole-variable copy `dst = src` says two things with different symmetry.
 /// The value flows one way: if `src` is tainted then `dst` is, and a taint that
@@ -78,15 +79,17 @@ use crate::models::portcullis::QuerySpec;
 /// `dst.f` -- on the object -- is a taint on `src.f`, and on every other copy of
 /// `src`. So value taint (the empty path or `#value`) only ever moves forward
 /// along a copy, while field taint (any other path) may also hop *backward*
-/// along it.
+/// along it. A load `x = a.q` is such a copy too: `x` holds the object `a.q`
+/// holds, so a field taint on `x.p` flows back to `a.(q·p)`, and a value taint
+/// on `x` does not.
 ///
-/// One value taint hops too: a call's write to an argument's whole value. A
+/// One value taint goes back too: a call's write to an argument's whole value. A
 /// `Shared` formal shares every path with the caller, its root included, so a
 /// callee that writes the formal's whole value writes the object the caller's
-/// argument holds, and so every copy of it, one made before the call included.
-/// That taint is [`Whole`](Self::Whole). Nothing else at a value path hops: not
-/// a source seed, a store to `v.#value`, a taint that arrived by a copy, or a
-/// taint on a call's return.
+/// argument holds, and so every copy of it, one made before the call included,
+/// and the field it was loaded from. That taint is [`Whole`](Self::Whole).
+/// Nothing else at a value path goes back: not a source seed, a store to
+/// `v.#value`, a taint that arrived by a copy, or a taint on a call's return.
 ///
 /// Doing that hop naively amounts to unification: hop back
 /// from `dst` to `src`, forward to a sibling `t = src`, back from `t` to its
@@ -94,25 +97,28 @@ use crate::models::portcullis::QuerySpec;
 /// object never aliased `dst`'s at all. The scope below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
-    /// A field taint may hop backward along copies. The taint on `v` came from a
-    /// source seed, a load or store, or a call or return, so it is about whatever
-    /// object `v` holds, and each copy source of `v` holds that object too. The
-    /// hop gives each copy source an `All` node, so it repeats up the chain of
-    /// copies, and the forward copy steps carry the taint back down to sibling
-    /// copies. A value taint does not hop.
+    /// A field taint may hop backward along copies and flow back along loads.
+    /// The taint on `v` came from a source seed, a load or store, or a call or
+    /// return, so it is about whatever object `v` holds, and each copy source of
+    /// `v` holds that object too. The hop gives each copy source an `All` node,
+    /// so it repeats up the chain of copies, and the forward copy steps carry the
+    /// taint back down to sibling copies. A value taint does not go back.
     All,
-    /// May not hop backward. The taint on `v` came along a copy `v = src`, so it
-    /// is about the object that came from `src`; `v`'s other copy sources may
-    /// hold other objects. It still flows forward along copies, which stay
-    /// `Fixed`, and a load or store off `v` yields an `All` node.
+    /// May not go backward along a copy or a load. The taint on `v` came along a
+    /// copy `v = src`, so it is about the object that came from `src`; `v`'s
+    /// other copy sources may hold other objects. It still flows forward along
+    /// copies, which stay `Fixed`, and a load or store off `v` yields an `All`
+    /// node.
     Fixed,
-    /// As `All`, and a value taint hops backward too. The taint is a call's write
+    /// As `All`, and a value taint goes backward too. The taint is a call's write
     /// to an argument's whole value: it arrived at a value path of a call's
     /// argument, not its return, by a `Return` step from a `Shared` formal or by
     /// a step of the call's summary or model, which the index derives at a value
     /// path only for a `Shared` formal. The hop from a value path gives each copy
     /// source a `Whole` node, so it repeats up the chain of copies; the forward
-    /// copy steps bring it back down to sibling copies as `Fixed`.
+    /// copy steps bring it back down to sibling copies as `Fixed`. The back-flow
+    /// along a load `x = a.q` from `x` at a value path `p` gives `a.(q·p)` a
+    /// `Whole` node, the empty `p` included; at that field path it acts as `All`.
     Whole,
 }
 

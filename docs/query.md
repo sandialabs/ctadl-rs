@@ -55,10 +55,12 @@ model with no `kind` anywhere is as fully served as one with kinds.
   is also a sink reaches that sink exactly by a route that leaves the vertex and comes back to
   it across a call. The empty route, the step to the vertex's `#value` and back, and a field
   taint's hop from a vertex to the variable copied into it and the copy back go across no call:
-  none of them is a path. A taint at the empty path or at `#value` does not hop at all
-  ([ir.md](ir.md#assignment), S8), unless a call wrote it to an argument through a `Shared`
-  parameter, by the callee's body or by a summary or a model: that write hops back to every
-  variable the argument was copied from.
+  none of them is a path. A taint at the empty path or at `#value` does not hop at all, nor
+  flow back along a load `x = a.q` to `a.q` ([ir.md](ir.md#assignment), S8), unless a call
+  wrote it to an argument through a `Shared` parameter, by the callee's body or by a summary or
+  a model: that write goes back to every variable the argument was copied from and every field
+  it was loaded from. A field taint that arrived by a copy does not go back along a load
+  either.
 - `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
 - `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
 
