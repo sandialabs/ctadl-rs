@@ -65,9 +65,12 @@ Taint-flow semantics are preserved: an eliminated copy or trivial phi induced
 only the identity edge `dest := src`, and every consumer now reads `src`
 directly.
 */
-use hashbrown::{HashMap, HashSet};
+use rustc_hash::FxBuildHasher;
 
 use crate::cir::*;
+
+type HashMap<K, V> = hashbrown::HashMap<K, V, FxBuildHasher>;
+type HashSet<T> = hashbrown::HashSet<T, FxBuildHasher>;
 
 #[cfg(test)]
 mod tests;
@@ -112,8 +115,9 @@ impl Aliases {
     /// to `resolve` for each name it passed, since where the step cap stops in the cycle depends
     /// on where the walk started.
     fn representatives(&self) -> HashMap<VariableRef, VariableRef> {
-        let mut reps: HashMap<VariableRef, VariableRef> = HashMap::with_capacity(self.parent.len());
-        let mut cyclic: HashSet<&VariableRef> = HashSet::new();
+        let mut reps: HashMap<VariableRef, VariableRef> =
+            HashMap::with_capacity_and_hasher(self.parent.len(), FxBuildHasher);
+        let mut cyclic: HashSet<&VariableRef> = HashSet::default();
         let mut walked: Vec<&VariableRef> = Vec::new();
         for start in self.parent.keys() {
             if reps.contains_key(start) {
