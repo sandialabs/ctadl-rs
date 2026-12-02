@@ -565,6 +565,27 @@ fn verify_rejects_value_spelled_as_field() {
     assert_eq!(errors_of(&prog), vec![]);
 }
 
+/// `Field("")` has no spelling in the path grammar, so the store could not read it back.
+#[test]
+fn verify_rejects_empty_field() {
+    let ns_empty = AccessPath::new(p0(), [PathSegment::field("ns"), PathSegment::field("")]);
+    let prog = program_with(vec![
+        StatementKind::store(p0(), PathSegment::field(""), Exp::new_int(0)),
+        StatementKind::assign(p0(), [Exp::Path(ns_empty)]),
+    ]);
+    let errs = errors_of(&prog);
+    let paths: Vec<String> = errs
+        .iter()
+        .filter_map(|e| match e {
+            VerifyError::EmptyField { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths, ["@p0.<empty>", "@p0.ns.<empty>"], "{errs:?}");
+    // The message renders without tripping the printer's assertion.
+    assert!(errs[0].to_string().contains("empty field name"), "{errs:?}");
+}
+
 #[test]
 fn verify_rejects_store_defining_its_base() {
     // `@p0_3.f = 1` in SSA form, with nothing defining `@p0_3`: the store was renamed as a def.

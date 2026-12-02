@@ -152,6 +152,15 @@ pub enum VerifyError {
         path: String,
     },
 
+    /// A field with an empty name. The path grammar has no spelling for it, so the store could
+    /// not read the path back. The path shows the field as `<empty>`.
+    #[error("in function: {function}: empty field name in {path} at {location}")]
+    EmptyField {
+        function: String,
+        location: Location,
+        path: String,
+    },
+
     /// In SSA form, a store whose base is a version nothing defines: the store was treated as
     /// defining its base, which a store never does (S5, S16).
     #[error("in function: {function}: store at {location} defines its base {base}")]
@@ -250,9 +259,23 @@ impl CirVerify {
 }
 
 impl CirVerify {
-    /// The checks every access path operand gets: normal form, not void, no `#value` field.
+    /// The checks every access path operand gets: normal form, not void, no `#value` field, no
+    /// empty field.
     fn check_access_path(&mut self, ap: &AccessPath, location: Location) {
-        let printed = || ap.to_string();
+        let is_empty_field = |s: &PathSegment| matches!(s, PathSegment::Field(f) if f.is_empty());
+        // The path printer cannot spell an empty field, so print it as `<empty>`.
+        let printed = || {
+            let mut out = ap.base.to_string();
+            for seg in &ap.segments {
+                out.push('.');
+                if is_empty_field(seg) {
+                    out.push_str("<empty>");
+                } else {
+                    path_syntax::write_segment(&mut out, seg);
+                }
+            }
+            out
+        };
         if !path::is_normal(&ap.segments) {
             self.add_error(VerifyError::NotNormal {
                 function: self.name.clone(),
@@ -273,6 +296,13 @@ impl CirVerify {
             .any(|s| matches!(s, PathSegment::Field(f) if &**f == path_syntax::VALUE))
         {
             self.add_error(VerifyError::ValueSpelledAsField {
+                function: self.name.clone(),
+                location,
+                path: printed(),
+            });
+        }
+        if ap.segments.iter().any(is_empty_field) {
+            self.add_error(VerifyError::EmptyField {
                 function: self.name.clone(),
                 location,
                 path: printed(),

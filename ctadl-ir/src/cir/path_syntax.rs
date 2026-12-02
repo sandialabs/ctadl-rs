@@ -27,7 +27,8 @@
 //! survive the round trip as symbols rather than being reinterpreted as offsets.
 //!
 //! Note that `Symbol("")` has no spelling in this grammar: an empty segment is an error and no
-//! escape produces nothing. [`write_segment`] `debug_assert!`s against it.
+//! escape produces nothing. `CirVerify` rejects it, so a well-formed program has none;
+//! [`write_segment`] `debug_assert!`s against it.
 
 use std::fmt;
 
