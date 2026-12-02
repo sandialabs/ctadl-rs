@@ -217,6 +217,24 @@ are not affected.
 copy against this run's: no difference. `grep -n "search_some\|without\|apart" answer.rs`
 finds nothing.
 
+**As built.**
+- The grep finds `searches_without_sink` and `states_without_sink`: existing `AnswerStats`
+  fields that `QUERY_STATS` prints and the cost note above names, kept rather than renamed.
+  No `search_some`, `apart` or `without` closure remains.
+- Phase 1's `dead_code` allows are all gone: `answer.rs` uses every item.
+- `search` takes the `SharedVertices`. The debug assertion that a search with no origin at
+  its starts reaches none runs per state in the visit closure, not after the search.
+  `shared_vertices` accumulates with `+=` like the other `AnswerStats` fields.
+- `name` prints a call-argument variable as `insn.index` (`10.1`).
+- Row 6 is two rows (row 4 with both levels; row 2 with both). Row 8 adds a sink `w = $g`, so
+  it expects `(v, w)` under all four forms and no `(v, v)`: the global is crossed and still
+  brings `v` no path home. Every row also asserts that no pair is reported twice; row 2 checks
+  that the `#value` round trip is in the graph.
+- Row 7's baseline was confirmed by running the fixture on the unchanged `answer.rs`:
+  `[(c, b)]` under `source -> sink`, `[(b, c), (c, b)]` under the other three.
+- Gate: `diff-query --strict` of the 638 SARIF files of the Phase 0 copy against this
+  run's: all identical.
+
 ## Phase 3: the reach projection and the contract (D5, R13)
 
 Depends on: 2.
