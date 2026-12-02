@@ -44,6 +44,17 @@ Found out, in `spec.md`:
   from a cycle. The reach projection is to follow the new rule; the reference
   evaluator stays as it is.
 
+The alias hop changes too. The query's object hop, which carries a taint backward along a
+copy, fires only for a field taint, as S8 of `docs/ir.md` says: a taint at the empty path or
+at `#value` is about the variable's own value, and moves only forward along a copy. The hop at
+those paths was left over from the Steensgaard copy classes. A `Shared` formal is the
+exception: every path of it is shared with the caller, the root included, so a callee that
+writes the whole value through it (`sb.append(x)` writing `sb.#value`) writes the caller's
+object, and so every alias of it, including a copy made before the call. The query must
+support that: a taint that returns through a `Shared` formal at the empty path or at `#value`
+still hops back along the caller's copies. `ctadl-ascent/tests/tnt/model_value_flow.tnt` is
+the test.
+
 The shortest-path query option (branch `shortest-path-query`) is simpler after this
 change: under `any -> any` it would need one search, not one per sink on a source's
 vertex.
