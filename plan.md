@@ -277,6 +277,20 @@ readers see what they saw.
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ascent`.
 
+**As built.**
+- Call-argument states are emitted whatever their origin, except a home state: a home state
+  is on its origin's vertex, a sink vertex, and a row there would list the source as reaching
+  itself across no call. The start state is skipped as before; with no seed row, a source on a
+  call-argument vertex has no row at its own vertex. The one reader outside the contract test,
+  `engine_observable`, reads only rows on sink vertices, so neither changes what it sees.
+- `projected_table` and `engine_answer` in `query_contract.rs` take the facts and one naming
+  function (a source by its kind, a sink by its vertex), not two. `projected_table` also
+  asserts every row on a sink vertex belongs to a source. `Table` derives `PartialEq, Eq`; the
+  unused `Flowy::endpoints` is gone.
+- The hand-built fixture (`Shared`) catches seed rows (checked by putting them back) but not
+  a missing home skip: in it no route comes home in a state other than the start's, which is
+  already visited. The table test of `answer.rs` covers that skip for answers.
+
 ## Phase 4: the documents (R15; R4, D4)
 
 Depends on: 2.
@@ -308,6 +322,18 @@ vertex.
 
 **Gate.** `grep -rn "no step or by any route back\|is no path to that sink\|left out of that" docs`
 finds nothing. Every `path:line` in the edited passages points at what it names.
+
+**As built.**
+- `docs/query.md` has no section on the engine's imprecisions ("Deviations" says none is
+  known), and both cases follow from the definition of `Paths`. They are a new bullet under
+  "Consequences", "A call is what the index records as one", beside "Absence is exact".
+- The origin account in "The searches" cites `compact.rs` (`SharedVertices` and
+  `successors_into`), not `search.rs`.
+- The alias round trip is described in words, not by `b = a`.
+- No document mentions the reach projection's seed rows, so none changed for Phase 3.
+- A citation outside the edited passages is stale from before this branch: "Sweep order"
+  cites `compact.rs:514-647`, which no longer holds the content-ordered adjacency lists. Left
+  as is.
 
 ## Files that change
 
