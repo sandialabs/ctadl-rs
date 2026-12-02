@@ -600,8 +600,8 @@ fn flowy_endpoint_base(sites: &fx::IdMap, endpoint: &flowy::Endpoint) -> QueryEn
 /// (e.g. a `source`'s returned value), a global, or a function with no callers stays
 /// function-anchored. `call` is the final call graph, so a function reached only through a
 /// resolved indirect call is anchored at that call site. The parameter index is taken from
-/// `endpoint.formal` (resolved by the flowy front-end), since SSA has versioned the port into a
-/// local. The same set is used for both seeding and requirement checking, so a path's endpoint
+/// `endpoint.formal` (resolved by the flowy front-end), since the port may be a copy of the
+/// parameter. The same set is used for both seeding and requirement checking, so a path's endpoint
 /// compares equal to a declared one.
 fn from_flowy_endpoint(
     sites: &fx::IdMap,

@@ -581,3 +581,32 @@ pub fn reference_observable(file: &Path) -> BTreeSet<String> {
         .map(|o| o.to_string())
         .collect()
 }
+
+/// An observable (`function: sink <- label`) of the flowy program `file` without its sinks that
+/// a source of their own label is on. The reference evaluator observes such a sink at once, by
+/// the source itself, and cannot tell that from a route back to it, which is all the engines
+/// report; so a comparison with the reference leaves those sinks out.
+pub fn without_sinks_on_own_source(file: &Path, observable: &BTreeSet<String>) -> BTreeSet<String> {
+    let progs = ctadl_flowy::compile_programs(file).unwrap();
+    let mut skipped = BTreeSet::new();
+    for prog in &progs {
+        let sources = prog.sources();
+        for sink in prog.named_sinks() {
+            if sources.iter().any(|(_, source)| {
+                source.label == sink.endpoint.label && source.on_same_vertex(sink.endpoint)
+            }) {
+                skipped.insert(format!("{}: {}", sink.function, sink.name));
+            }
+        }
+    }
+    observable
+        .iter()
+        .filter(|o| {
+            let (sink, _) = o
+                .rsplit_once(" <- ")
+                .expect("an observation names its label");
+            !skipped.contains(sink)
+        })
+        .cloned()
+        .collect()
+}
