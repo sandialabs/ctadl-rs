@@ -84,22 +84,16 @@ use crate::models::portcullis::QuerySpec;
 /// object never aliased `dst`'s at all. The bit below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
-    /// The taint arrived here by a *fresh derivation* -- a source seed, a field
-    /// load or store, a call/return boundary -- rather than by being copied in.
-    /// A copy `v = src` shares the referenced object, so from `All` the taint may
-    /// hop *backward* to `v`'s copy sources: each holds the same object and is an
-    /// alias. Those aliases are `All` in turn, so the hop chains up the copy graph
-    /// and the ordinary forward copy steps fan it back out to every sibling copy
-    /// of the same object -- one level of genuine aliasing, in both frontends'
-    /// reference semantics.
+    /// May hop backward along copies. The taint on `v` came from a source seed,
+    /// a load or store, or a call or return, so it is about whatever object `v`
+    /// holds, and each copy source of `v` holds that object too. The hop gives
+    /// each copy source an `All` node, so it repeats up the chain of copies, and
+    /// the forward copy steps carry the taint back down to sibling copies.
     All,
-    /// The taint arrived by being *copied in* along `v = src`, so it is about the
-    /// one object that flowed down that copy. It still flows *forward* along `v`'s
-    /// outgoing copies (same object) and any non-copy step off it -- a load, a
-    /// store -- starts a fresh `All` derivation at the destination. But it does
-    /// NOT hop backward: doing so would chase `v`'s *other* incoming copies, whose
-    /// objects never carried this taint, and that transitive back-and-forth is
-    /// exactly unification, with its false positives.
+    /// May not hop backward. The taint on `v` came along a copy `v = src`, so it
+    /// is about the object that came from `src`; `v`'s other copy sources may
+    /// hold other objects. It still flows forward along copies, which stay
+    /// `Fixed`, and a load or store off `v` yields an `All` node.
     Fixed,
 }
 
