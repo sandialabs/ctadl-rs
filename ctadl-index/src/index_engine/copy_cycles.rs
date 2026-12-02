@@ -29,6 +29,7 @@
 //! `callee_info` too: its `locals` rows and call targets are its representative's, so the call
 //! resolves the same.
 
+use ctadl_ir::graph::{DirectedGraph, Successors, scc::Sccs};
 use hashbrown::{HashMap, HashSet};
 
 use crate::facts::{
@@ -161,7 +162,7 @@ impl CopyCycles {
 
         // Each cycle's representative. Components come out after the components they copy,
         // so a source's representative is final when its copies are reached.
-        let (comp_start, members) = sccs(var.len(), &start, &succ);
+        let (comp_start, members) = sccs(&start, &succ);
         let mut comp_of = vec![0u32; var.len()];
         for c in 0..comp_start.len() - 1 {
             for &u in &members[comp_start[c] as usize..comp_start[c + 1] as usize] {
@@ -374,7 +375,7 @@ fn cycle_members(local: &[(FlowVariable, FlowVariable)]) -> Vec<FlowVariable> {
     if succ.len() < 2 {
         return Vec::new();
     }
-    let (comp_start, members) = sccs(dsts.len(), &start, &succ);
+    let (comp_start, members) = sccs(&start, &succ);
     comp_start
         .windows(2)
         .filter(|w| w[1] - w[0] > 1)
@@ -470,65 +471,46 @@ impl Without<FunctionId, AssignLikeRow> for CopyCycles {
 }
 
 /// The strongly connected components of the graph whose node `u` has the successors
-/// `succ[start[u]..start[u + 1]]`, by Tarjan's algorithm without recursion. Component `c` is
-/// `members[comp_start[c]..comp_start[c + 1]]`, and comes after every component it reaches.
-fn sccs(n: usize, start: &[u32], succ: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    const UNSEEN: u32 = u32::MAX;
-    let mut index = vec![UNSEEN; n];
-    let mut low = vec![0u32; n];
-    let mut on_stack = vec![false; n];
-    let mut stack: Vec<u32> = Vec::new();
-    // The depth-first path: each node with the position of its next successor to visit.
-    let mut path: Vec<(u32, u32)> = Vec::new();
-    let mut comp_start = vec![0u32];
-    let mut members = Vec::with_capacity(n);
-    let mut next = 0u32;
-    for root in 0..n as u32 {
-        if index[root as usize] != UNSEEN {
-            continue;
-        }
-        macro_rules! visit {
-            ($u:expr) => {{
-                let u: u32 = $u;
-                index[u as usize] = next;
-                low[u as usize] = next;
-                next += 1;
-                stack.push(u);
-                on_stack[u as usize] = true;
-                path.push((u, start[u as usize]));
-            }};
-        }
-        visit!(root);
-        while let Some(&(u, e)) = path.last() {
-            let u_ = u as usize;
-            if e < start[u_ + 1] {
-                path.last_mut().unwrap().1 += 1;
-                let w = succ[e as usize];
-                if index[w as usize] == UNSEEN {
-                    visit!(w);
-                } else if on_stack[w as usize] {
-                    low[u_] = low[u_].min(index[w as usize]);
-                }
-                continue;
-            }
-            path.pop();
-            if let Some(&(p, _)) = path.last() {
-                low[p as usize] = low[p as usize].min(low[u_]);
-            }
-            if low[u_] == index[u_] {
-                loop {
-                    let w = stack.pop().unwrap();
-                    on_stack[w as usize] = false;
-                    members.push(w);
-                    if w == u {
-                        break;
-                    }
-                }
-                comp_start.push(members.len() as u32);
-            }
-        }
+/// `succ[start[u]..start[u + 1]]`. Component `c` is `members[comp_start[c]..comp_start[c + 1]]`,
+/// and comes after every component it reaches.
+fn sccs(start: &[u32], succ: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let sccs: Sccs<u32, u32> = Sccs::new(&Csr { start, succ });
+    // Group the nodes by component: count each component's members, then place them.
+    let mut comp_start = vec![0u32; sccs.num_sccs() + 1];
+    for &c in sccs.scc_indices().iter() {
+        comp_start[c as usize + 1] += 1;
+    }
+    for c in 0..sccs.num_sccs() {
+        comp_start[c + 1] += comp_start[c];
+    }
+    let mut fill = comp_start.clone();
+    let mut members = vec![0u32; start.len() - 1];
+    for (u, &c) in sccs.scc_indices().iter().enumerate() {
+        members[fill[c as usize] as usize] = u as u32;
+        fill[c as usize] += 1;
     }
     (comp_start, members)
+}
+
+/// The graph whose node `u` has the successors `succ[start[u]..start[u + 1]]`.
+struct Csr<'a> {
+    start: &'a [u32],
+    succ: &'a [u32],
+}
+
+impl DirectedGraph for Csr<'_> {
+    type Node = u32;
+    fn num_nodes(&self) -> usize {
+        self.start.len() - 1
+    }
+}
+
+impl Successors for Csr<'_> {
+    fn successors(&self, u: u32) -> impl Iterator<Item = u32> {
+        self.succ[self.start[u as usize] as usize..self.start[u as usize + 1] as usize]
+            .iter()
+            .copied()
+    }
 }
 
 #[cfg(test)]
@@ -537,7 +519,8 @@ mod tests {
 
     /// `b` and `c` copy each other and only `a` enters the cycle, so both become `a`, and the
     /// edges reading them read `a`. `h` and `i` copy each other with two copies in: one of them
-    /// stands for both and takes both copies. `d` and `e` are no cycle and stay.
+    /// stands for both and takes both copies. `p` and `q` copy each other and only `b` enters
+    /// their cycle, so both become `b`'s representative, `a`. `d` and `e` are no cycle and stay.
     #[test]
     fn copy_cycles_collapse() {
         let f = FunctionId { id: 1 };
@@ -555,12 +538,17 @@ mod tests {
             copy("i", "h"),
             copy("h", "y"),
             copy("i", "a"),
+            copy("p", "b"),
+            copy("p", "q"),
+            copy("q", "p"),
         ];
         let ps = PathSet::from_paths([Path::EMPTY]);
         let s = CopyCycles::apply(&mut edges, &mut IndexFacts::default(), &ps);
         let rep = |x: &str| s.rep.get(&(f, v(x))).copied();
         assert_eq!(rep("b"), Some(v("a")));
         assert_eq!(rep("c"), Some(v("a")));
+        assert_eq!(rep("p"), Some(v("a")));
+        assert_eq!(rep("q"), Some(v("a")));
         assert_eq!(rep("d"), None);
         assert_eq!(rep("e"), None);
         let (h, i) = (rep("h"), rep("i"));
@@ -582,22 +570,5 @@ mod tests {
             want.sort();
             want
         });
-    }
-
-    /// `0 -> 1 -> 2 -> 1`, `3 -> 0`: the cycle comes out first, then the nodes reaching it.
-    #[test]
-    fn sccs_in_reverse_topological_order() {
-        let start = [0, 1, 2, 3, 4];
-        let succ = [1, 2, 1, 0];
-        let (comp_start, members) = sccs(4, &start, &succ);
-        let comps: Vec<Vec<u32>> = comp_start
-            .windows(2)
-            .map(|w| {
-                let mut c = members[w[0] as usize..w[1] as usize].to_vec();
-                c.sort();
-                c
-            })
-            .collect();
-        assert_eq!(comps, vec![vec![1, 2], vec![0], vec![3]]);
     }
 }
