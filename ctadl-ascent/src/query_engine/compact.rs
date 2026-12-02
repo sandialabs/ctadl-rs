@@ -182,7 +182,6 @@ impl CompactNode {
     }
 
     /// The number of the shared vertex this node is on a home route of, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn origin(&self) -> Option<u32> {
         self.origin_bits().checked_sub(1)
     }
@@ -192,7 +191,6 @@ impl CompactNode {
     /// # Panics
     ///
     /// If `origin` is not below [`ORIGINS`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn with_origin(&self, origin: Option<u32>) -> Self {
         let bits = origin.map_or(0, |o| {
             assert!(o < ORIGINS, "an origin below 2^24 - 1");
@@ -252,7 +250,6 @@ impl CompactState {
 /// The shared vertices of one answer, those with a start and a target on them, numbered in
 /// the order of their first start. A start on a shared vertex begins with its number as its
 /// origin; a plain and a saturating start on one vertex have the same.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SharedVertices {
     /// The vertex of each number.
     vertices: Vec<(VarId, Path)>,
@@ -260,7 +257,6 @@ pub(crate) struct SharedVertices {
     numbers: HashMap<(VarId, Path), u32>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl SharedVertices {
     /// The shared vertices of the start nodes `starts` and the target vertices `targets`. With
     /// none, it allocates nothing.

@@ -13,10 +13,20 @@ calls for:
 | `each -> any` | one per start node | at the first target |
 | `each -> each` | one per start node | when every target vertex is reached, or nothing is left |
 
-Each search runs in sweep order, the blocks being functions. A path is the parent chain of the
-first state the search discovers at a target vertex: a valid path from its start set, not
-necessarily a shortest one. Searches share nothing: each search's states are dropped before the
-next one starts, and only the paths found are kept.
+Each search runs in sweep order, the blocks being functions, from its start nodes to every
+target vertex. A path is the parent chain of the first state the search discovers on a target
+vertex that is a target there: a valid path from its start set, not necessarily a shortest
+one. Searches share nothing: each search's states are dropped before the next one starts, and
+only the paths found are kept.
+
+Every path has a step, a move of the data to a call site: across a call (a `Call` or `Return`
+edge, or a step from one argument of a call to another, the call's effect by a summary or a
+model), or onto a sink on another vertex than its source's. So a source on a sink's vertex
+reaches that sink only by a route back to it across a call. A search recognizes such a route
+by the origin of its states (see [`SharedVertices`]): a start on a shared vertex, one with a
+selected source and a selected sink on it, begins with that vertex as its origin, and the
+first step across a call clears it. A state on its origin's vertex is home, no target, and the
+search goes on from it as from any state.
 */
 
 use std::cmp::Ordering;
@@ -28,7 +38,7 @@ use ctadl_ir::graph::Visit;
 use ctadl_ir::graph::sweep::SweepScratch;
 
 use super::QueryEndpoint;
-use super::compact::{CompactGraph, CompactNode, VarId};
+use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId};
 use super::search::{ObjectScope, TaintNode, TaintVertex};
 use crate::facts::{FlowEdge, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
@@ -37,8 +47,9 @@ use crate::models::portcullis::QuerySpec;
 type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// One path of an answer: from a start node to a target vertex, through `steps`, each the edge
-/// taken and the vertex it reaches. `steps` is never empty, and the sink is not the start's
-/// vertex: a source on a sink's vertex is not a path to that sink, by any route.
+/// taken and the vertex it reaches. `steps` is never empty. When the sink is the start's vertex,
+/// some step goes across a call: a source on a sink's vertex is a path to that sink only by a
+/// route back to it across a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryPath {
     pub start: TaintNode,
@@ -77,6 +88,8 @@ pub(crate) struct AnswerStats {
     pub states: usize,
     /// The sweeps of every search.
     pub sweeps: u64,
+    /// The shared vertices of the query: those with a selected source and a selected sink.
+    pub shared_vertices: usize,
 }
 
 /// One source of a query: a start node, with every source endpoint on it.
@@ -215,49 +228,32 @@ pub(crate) fn answer_counted(
     if query.sources.is_empty() || query.sinks.is_empty() {
         return searches.paths;
     }
-    // The start nodes and target vertices in the graph's terms, translated once.
+    // The start nodes and target vertices in the graph's terms, translated once, each start on
+    // a shared vertex with that vertex as its origin.
+    let targets: HashSet<CompactVertex> = query
+        .sinks
+        .iter()
+        .map(|t| graph.endpoint_vertex(t))
+        .collect();
     let starts: Vec<CompactNode> = query
         .sources
         .iter()
         .map(|s| graph.endpoint_start(&s.node))
         .collect();
-    let sinks: Vec<CompactVertex> = query
-        .sinks
-        .iter()
-        .map(|t| graph.endpoint_vertex(t))
-        .collect();
-    let targets: HashSet<CompactVertex> = sinks.iter().copied().collect();
-    let without = |vertex: &CompactVertex| -> HashSet<CompactVertex> {
-        targets.iter().filter(|t| *t != vertex).copied().collect()
-    };
+    let shared = SharedVertices::new(&starts, &targets);
+    searches.stats.shared_vertices += shared.len();
+    let starts: Vec<CompactNode> = starts.into_iter().map(|n| shared.start(n)).collect();
     if query.each_source {
         for start in &starts {
-            let own = compact_vertex(start);
-            if targets.contains(&own) {
-                searches.search_some(&[*start], &without(&own), query.each_sink);
-            } else {
-                searches.search(&[*start], &targets, query.each_sink);
-            }
+            searches.search(
+                std::slice::from_ref(start),
+                &targets,
+                &shared,
+                query.each_sink,
+            );
         }
     } else {
-        // The sinks on a source's vertex are searched one by one, each from the other sources,
-        // since one search keeps one way into a state and that way may start on the sink.
-        let start_vertices: HashSet<CompactVertex> = starts.iter().map(compact_vertex).collect();
-        let (shared, apart): (Vec<CompactVertex>, Vec<CompactVertex>) =
-            sinks.iter().partition(|t| start_vertices.contains(*t));
-        let apart: HashSet<CompactVertex> = apart.into_iter().collect();
-        searches.search_some(&starts, &apart, query.each_sink);
-        for sink in shared {
-            if !query.each_sink && !searches.paths.is_empty() {
-                break;
-            }
-            let others: Vec<CompactNode> = starts
-                .iter()
-                .filter(|n| compact_vertex(n) != sink)
-                .copied()
-                .collect();
-            searches.search_some(&others, &HashSet::from_iter([sink]), false);
-        }
+        searches.search(&starts, &targets, &shared, query.each_sink);
     }
     let mut paths = searches.paths;
     paths.sort_by(|a, b| {
@@ -275,37 +271,29 @@ struct Searches<'a> {
 }
 
 impl Searches<'_> {
-    /// [`search`](Self::search), or nothing when there is no start or no target.
-    fn search_some(
-        &mut self,
-        starts: &[CompactNode],
-        targets: &HashSet<CompactVertex>,
-        each_sink: bool,
-    ) {
-        if !starts.is_empty() && !targets.is_empty() {
-            self.search(starts, targets, each_sink);
-        }
-    }
-
     /// One search from `starts`, appending its paths: one per target vertex when `each_sink`,
-    /// otherwise the first one found. No start is on a target vertex.
+    /// otherwise the first one found. A state on a target vertex is a target unless it is home
+    /// by `shared`: the start, or a route back to it across no call.
     fn search(
         &mut self,
         starts: &[CompactNode],
         targets: &HashSet<CompactVertex>,
+        shared: &SharedVertices,
         each_sink: bool,
     ) {
-        debug_assert!(
-            starts.iter().all(|n| !targets.contains(&compact_vertex(n))),
-            "a start is on a target vertex"
-        );
         let graph = self.graph;
-        // A state is a target only on the first visit of its vertex, whatever its level, scope
-        // or call/return state, so the targets come back one per vertex.
+        // A state is a target only on the first visit of its vertex that is not home, whatever
+        // its level, scope or call/return state, so the targets come back one per vertex. A
+        // home state does not count as a visit.
+        let any_origin = starts.iter().any(|n| n.origin().is_some());
         let mut seen: HashSet<CompactVertex> = HashSet::default();
         let found = graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+            debug_assert!(
+                any_origin || n.origin().is_none(),
+                "a search whose starts have no origin reaches a state with one"
+            );
             let vertex = compact_vertex(n);
-            let target = targets.contains(&vertex) && seen.insert(vertex);
+            let target = targets.contains(&vertex) && !shared.is_home(n) && seen.insert(vertex);
             let stop = target && (!each_sink || seen.len() == targets.len());
             Visit { target, stop }
         });
@@ -331,7 +319,7 @@ impl Searches<'_> {
             let start = graph.taint_node(&first);
             debug_assert!(starts.contains(&first), "a path starts at a start");
             debug_assert_eq!(
-                graph.endpoint_node(&start),
+                graph.endpoint_node(&start).map(|n| shared.start(n)),
                 Some(first),
                 "a start node translates back"
             );
@@ -360,11 +348,11 @@ mod tests {
 
     use super::*;
     use crate::facts::{
-        FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, InsnId, Label,
-        PackedInsnSiteId, Path,
+        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GlobalId, InsnId,
+        Label, PackedInsnSiteId, Path,
     };
     use crate::models::portcullis::parse::parse_program;
-    use crate::query_engine::search::tests::{field_path, formal, sink, source};
+    use crate::query_engine::search::tests::{call_arg, field_path, formal, sink, source};
     use crate::query_engine::{QueryFacts, merge_endpoints};
     use ctadl_ir::graph::LazySuccessors;
 
@@ -393,8 +381,18 @@ mod tests {
     }
 
     /// Checks that `path` is a walk of the graph from its start node, through its steps, to its
-    /// sink: each step is an edge out of some node on the previous step's vertex.
+    /// sink: each step is an edge out of some node on the previous step's vertex. It has a
+    /// step, and when its sink is its start's vertex, one across a call: a `Call` or `Return`
+    /// step, or a step between two call-argument variables of one call instruction.
     fn assert_walk(graph: &CompactGraph, path: &QueryPath) {
+        assert!(!path.steps.is_empty(), "{path:?} has no step");
+        if path.sink == vertex_of(&path.start) {
+            let across = path.vertices().zip(&path.steps).any(|(from, (edge, to))| {
+                matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_))
+                    || call_of(&from).is_some_and(|c| call_of(to) == Some(c))
+            });
+            assert!(across, "{path:?} comes back to its start across no call");
+        }
         let mut at: Vec<CompactNode> = vec![graph.endpoint_start(&path.start)];
         for (edge, vertex) in &path.steps {
             at = at
@@ -456,8 +454,22 @@ mod tests {
             .collect()
     }
 
+    /// The function and call instruction of a call-argument vertex.
+    fn call_of(v: &TaintVertex) -> Option<(FunctionId, InsnId)> {
+        let arg = CallArgId::try_from(v.1.as_call_arg()?).ok()?;
+        Some((v.0, arg.insn_id))
+    }
+
+    /// A local's name, or `insn.formal` for a call-argument variable.
     fn name(v: &FlowVariable) -> String {
-        v.as_local().expect("a local").to_string()
+        match v.as_local() {
+            Some(local) => local.to_string(),
+            None => {
+                let arg = CallArgId::try_from(v.as_call_arg().expect("a local or a call argument"))
+                    .expect("a call argument unpacks");
+                format!("{}.{}", arg.insn_id.id, arg.formal)
+            }
+        }
     }
 
     fn pair(s: &str, t: &str) -> (String, String) {
@@ -612,31 +624,179 @@ mod tests {
         }
     }
 
-    /// A vertex that is both a source and a sink is no path, not even through `a`, which the
-    /// copy into `b` makes its alias; a flow that arrives at it from another source is one, also
-    /// when the query has one search for all its sources.
+    /// The four forms, in the order a row of
+    /// [`a_source_on_a_sink_vertex_reaches_it_only_across_a_call`] lists its answers.
+    const FORMS: [&str; 4] = [
+        "query(source -> sink);",
+        "query(each source -> sink);",
+        "query(source -> each sink);",
+        "query(each source -> each sink);",
+    ];
+
+    /// A source on a sink's vertex reaches that sink only by a route back to it across a call:
+    /// a `Call` or `Return` edge, or a summary edge. No edge, the `#value` round trip, the alias
+    /// round trip of a copy and a loop through a global are no path. Each search is an ordinary
+    /// one, with every target: one under an `any` source side, one per source under an `each`
+    /// one.
     #[test]
-    fn a_source_on_a_sink_vertex_is_not_a_path() {
-        let f = FunctionId::new(0);
-        let facts = QueryFacts {
-            assign: vec![(f, local("b"), Path::empty(), local("a"), Path::empty())],
-            paths: vec![(Path::empty(),)],
-            endpoints: vec![
-                (source(0, local("a"), false),),
-                (source(0, local("b"), false),),
-                (source(0, local("c"), false),),
-                (sink(0, local("b")),),
-                (sink(0, local("c")),),
-            ],
-            ..Default::default()
+    fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call() {
+        let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
+        let e = Path::empty();
+        let (a, b, c, v) = (local("a"), local("b"), local("c"), local("v"));
+        let g = FlowVariable::global(GlobalId::new("g"));
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let facts = |assign, paths, endpoints: Vec<QueryEndpoint>| {
+            let mut facts = QueryFacts {
+                assign,
+                paths,
+                endpoints: endpoints.into_iter().map(|ep| (ep,)).collect(),
+                ..Default::default()
+            };
+            merge_endpoints(&mut facts.endpoints);
+            facts
         };
-        for text in [
-            "query(source -> sink);",
-            "query(each source -> sink);",
-            "query(source -> each sink);",
-            "query(each source -> each sink);",
-        ] {
-            assert_eq!(pairs(&facts, text), [pair("a", "b")], "{text}");
+        let both = |func: u32, var: FlowVariable| [source(func, var, false), sink(func, var)];
+        // The summary loop: `v` into an argument of the call at 10, copied by its summary into
+        // another argument, and back into `v`. No `call` row.
+        let summary_loop = vec![
+            (f, call_arg(10, 0), e, v, e),
+            (f, call_arg(10, 1), e, call_arg(10, 0), e),
+            (f, v, e, call_arg(10, 1), e),
+        ];
+        let both_levels = |var| vec![source(0, var, false), source(0, var, true), sink(0, var)];
+        let mut entered = call_facts(both(1, v).into());
+        entered.assign = vec![
+            (caller, actual(1), e, v, e),
+            (callee, g, e, formal(0), e),
+            (caller, v, e, g, e),
+        ];
+        merge_endpoints(&mut entered.endpoints);
+
+        // The `#value` round trip is in the graph: the source on `b` steps to `b.#value`, which
+        // steps back to the sink on `b`.
+        let value_trip = facts(vec![], vec![(e,), (value,)], both(0, b).into());
+        let graph = CompactGraph::new(&value_trip);
+        let start = graph.endpoint_start(&start_node(&source(0, b, false)));
+        assert!(graph.labeled_successors(&start).iter().any(|(n, _)| {
+            n.path() == value
+                && graph
+                    .labeled_successors(n)
+                    .iter()
+                    .any(|(m, _)| compact_vertex(m) == compact_vertex(&start))
+        }));
+
+        type Pairs = &'static [(&'static str, &'static str)];
+        let vv: Pairs = &[("v", "v")];
+        let rows: Vec<(&str, QueryFacts, usize, [Pairs; 4])> = vec![
+            (
+                // A copy makes `a` the alias of `b`, so the object hop goes back to `a` and the
+                // copy returns to `b`, across no call; `a` reaches `b` from elsewhere.
+                "the alias round trip",
+                facts(
+                    vec![(f, b, e, a, e)],
+                    vec![(e,)],
+                    vec![
+                        source(0, a, false),
+                        source(0, b, false),
+                        source(0, c, false),
+                        sink(0, b),
+                        sink(0, c),
+                    ],
+                ),
+                2,
+                [&[("a", "b")]; 4],
+            ),
+            (
+                "the #value round trip",
+                facts(vec![], vec![(e,), (value,)], both(0, b).into()),
+                1,
+                [&[]; 4],
+            ),
+            ("a loop through an entered callee", entered, 1, [vv; 4]),
+            (
+                "a loop through a summary edge",
+                facts(summary_loop.clone(), vec![(e,)], both(0, v).into()),
+                1,
+                [vv; 4],
+            ),
+            (
+                // The hop back to the argument read and the summary's copy forward.
+                "the round trip across a summary",
+                facts(
+                    vec![(f, call_arg(10, 1), e, call_arg(10, 0), e)],
+                    vec![(e,)],
+                    both(0, call_arg(10, 1)).into(),
+                ),
+                1,
+                [&[("10.1", "10.1")]; 4],
+            ),
+            (
+                "a plain and a saturating source on a summary loop",
+                facts(summary_loop, vec![(e,)], both_levels(v)),
+                1,
+                [vv, &[("v", "v"), ("v", "v")], vv, &[("v", "v"), ("v", "v")]],
+            ),
+            (
+                "a plain and a saturating source on the #value round trip",
+                facts(vec![], vec![(e,), (value,)], both_levels(b)),
+                1,
+                [&[]; 4],
+            ),
+            (
+                // `b` reaches `c` by the copy and `c` reaches `b` by the object hop; neither
+                // reaches itself. One search from both finds the copy first.
+                "two shared vertices and a copy",
+                facts(
+                    vec![(f, c, e, b, e)],
+                    vec![(e,)],
+                    [both(0, b), both(0, c)].concat(),
+                ),
+                2,
+                [
+                    &[("b", "c")],
+                    &[("b", "c"), ("c", "b")],
+                    &[("b", "c"), ("c", "b")],
+                    &[("b", "c"), ("c", "b")],
+                ],
+            ),
+            (
+                // The load into `w` shows the global is crossed.
+                "a loop through a global",
+                facts(
+                    vec![(f, g, e, v, e), (f, v, e, g, e), (f, local("w"), e, g, e)],
+                    vec![(e,)],
+                    [both(0, v).as_slice(), &[sink(0, local("w"))]].concat(),
+                ),
+                1,
+                [&[("v", "w")]; 4],
+            ),
+        ];
+        for (what, facts, shared, expected) in rows {
+            for (text, expected) in FORMS.into_iter().zip(expected) {
+                let expected: Vec<(String, String)> =
+                    expected.iter().map(|(s, t)| pair(s, t)).collect();
+                assert_eq!(pairs(&facts, text), expected, "{what}: {text}");
+
+                let resolved = resolve(&facts.endpoints, &spec(text));
+                let mut stats = AnswerStats::default();
+                let paths = answer_counted(&CompactGraph::new(&facts), &resolved, &mut stats);
+                let searches = if resolved.each_source {
+                    resolved.sources.len()
+                } else {
+                    1
+                };
+                assert_eq!(stats.searches, searches, "{what}: {text}");
+                assert_eq!(stats.shared_vertices, shared, "{what}: {text}");
+                // One path per pair: two paths with the same names start at the two levels.
+                for (i, p) in paths.iter().enumerate() {
+                    assert!(
+                        paths[..i]
+                            .iter()
+                            .all(|q| (q.start, q.sink) != (p.start, p.sink)),
+                        "{what}: {text}: {paths:?}"
+                    );
+                }
+            }
         }
     }
 

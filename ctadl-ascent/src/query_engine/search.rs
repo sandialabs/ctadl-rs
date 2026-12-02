@@ -33,10 +33,14 @@ The regime:
    `(GLOBAL_FRAME, $g, p)`, entered from any function's store to it and left
    into any function's load of it, by a `Global` edge, which resets the
    annotation to `Free`.
-4. The selected sinks are the search targets. A path is the parent chain of
-   the first state a search discovers at a target vertex: a valid path from
-   its start set, not necessarily a shortest one. The returned [`QueryResult`]
-   carries the paths, which the SARIF formatter writes one result each.
+4. The selected sinks are the search targets, every one of them in every
+   search. A path is the parent chain of the first state a search discovers
+   on a target vertex that is a target there: a valid path from its start
+   set, not necessarily a shortest one. Such a state is a target unless it is
+   home: on the vertex of a source that is also a sink, reached from that
+   source across no call. So a source on a sink's vertex reaches that sink
+   only by a route back across a call. The returned [`QueryResult`] carries
+   the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
 to its end, reporting what each reaches rather than paths. Only tests use it.
@@ -162,10 +166,11 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     drop(graph);
     let graph_drop = drop_start.elapsed();
     log::debug!(
-        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
+        "QUERY_STATS query={:?} sources={} sinks={} shared_vertices={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
         facts.query.text,
         resolved.sources.len(),
         resolved.sinks.len(),
+        stats.shared_vertices,
         stats.searches,
         paths.len(),
         stats.searches_without_sink,
