@@ -191,8 +191,10 @@ the call crossed by a summary or a model (`docs/debugging.md:338-340`).
 
 `reach_projection` runs each source's search with D1 and D2: a start on a sink vertex gets an
 origin, and a state on a sink vertex is emitted for that source only when it is a target by
-D2. A seed row says an endpoint exists; the contract test no longer reads a source's seed row
-on its own vertex as a reach. Call-argument rows are emitted as today, whatever the origin.
+D2. It emits no seed rows: a seed row on a shared vertex is the same tuple as a reach of it,
+so no reader could tell them apart, and no reader uses a seed row for anything else. A row
+then always says a search arrived there. Call-argument rows are emitted as today, whatever
+the origin.
 
 Flowy cannot build a shared vertex, so the shared-vertex fixture of the contract test is
 hand-built `QueryFacts` with a hand-written table, as `labels.c` has one
