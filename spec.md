@@ -121,6 +121,7 @@ The contract tests pass today only because no fixture has a shared vertex.
   fixture with a shared vertex against it.
 - R14. **Shared vertices are counted.** The `QUERY_STATS` log line gives the number of shared
   vertices of the run.
+  No measurement on outside models is required before the change: decided.
 
 **Documents**
 
@@ -210,6 +211,4 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 
 ## Concerns
 
-- C1. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
-  nothing here shows how often real models have one. R14 makes it measurable; the spec does not
-  require a measurement before the change.
+None is open. The decisions taken are recorded in the requirements and the design.

@@ -33,15 +33,16 @@ more paths, and the other forms may report a path where they reported none or
 another one. Runs with no vertex that is both a source and a sink should report
 what they report today.
 
-To find out before deciding:
+Found out, in `spec.md`:
 
-- why the present rule was chosen, and whether anything depends on it;
-- how often a vertex is both a source and a sink in the nightly cases and in real
-  models, and which known answers would move;
-- whether the reach projection and the reference evaluator, which list every
-  endpoint as reaching itself
-  (`ctadl-ascent/tests/integration/query_contract.rs:669`), can tell the empty
-  self-reach from a cycle.
+- the present rule was a bug fix for the empty path and the alias hop back and forth,
+  not a decision about cycles, and nothing but the engine and one test depends on it;
+- no nightly case and no model in the repository has a vertex that is both a source
+  and a sink, so no known answer moves; real models are not measured, and the change
+  does not wait for that: the run logs the number of such vertices;
+- the reach projection and the reference evaluator cannot tell the empty self-reach
+  from a cycle. The reach projection is to follow the new rule; the reference
+  evaluator stays as it is.
 
 The shortest-path query option (branch `shortest-path-query`) is simpler after this
 change: under `any -> any` it would need one search, not one per sink on a source's
