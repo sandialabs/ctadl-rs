@@ -1,0 +1,64 @@
+// A source on a sink's vertex reaches that sink only by a route back to it across a call
+// (`shared_vertex_across_call.tnt`, `shared_vertex_summary.tnt`). With no call, nothing leads
+// back: not the `#value` round trip, a copy at the empty path, or a loop through a global.
+// Each function has labels of its own.
+var g;
+
+// The `#value` round trip: `b` steps to `b.#value`, which is read, and back to `b`.
+def ValueTrip() {
+s:
+  errsource(b, V);
+  y = value(b);
+  errsink(b, V);
+  return;
+}
+
+// A copy into a shared vertex: the copy `b = a` goes one way at the empty path, so nothing
+// leads from `b` back to it; `a` reaches `b` from elsewhere. `c` is not reached at all.
+def CopyInto() {
+s:
+  source(a, A);
+  b = a;
+  errsource(b, B);
+  errsource(c, C);
+  sink(b, A);
+  errsink(b, B);
+  errsink(b, C);
+  errsink(c, A);
+  errsink(c, B);
+  errsink(c, C);
+  return;
+}
+
+// Two shared vertices and a copy: `b` reaches `c` by the copy; neither reaches itself, and `c`
+// does not reach `b`, since the copy goes one way.
+def TwoShared() {
+s:
+  source(b, E);
+  c = b;
+  errsource(c, F);
+  errsink(b, E);
+  errsink(b, F);
+  sink(c, E);
+  errsink(c, F);
+  return;
+}
+
+// A loop through a global: `v` is stored in `g` and loaded back into `v`, in its own function.
+// The load into `w` shows the global is crossed.
+def GlobalLoop(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  source(v, G);
+  errsink(v, G);
+  g.deref = v;
+  v2 = g.deref;
+  w = g.deref;
+  sink(w, G);
+  goto loop, out;
+out:
+  return;
+}

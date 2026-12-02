@@ -123,7 +123,13 @@ name escaped by the field rules (a C static qualified by its unit is `$g$util\.c
 appended for SSA version `k` (never to a global). A program's dump lists its globals first.
 [flowy](../frontends/ctadl-flowy) is the IR's own test language: `.deref` and `.#value` are
 the segments, `.*` is an error, and an address destination
-`p.[k] = e` is accepted and lowered by the rewrite below.
+`p.[k] = e` is accepted and lowered by the rewrite below. Its endpoints are ports (S17):
+`sink(x.p, L)` and the statement `source(x.p, L)` are on the path `x.p` as written, at the
+version of `x` there, and `y = source(L)` is on a new value, copied into `y`. An endpoint whose
+base is a parameter's entry version, or a copy of it, is on the caller's argument at the same
+path. A source and a sink on one path are on one vertex. The reference implementation observes
+such a sink by the source itself, which the engines report only along a route back to it, so
+`reference_parity.rs` leaves that sink out, and such programs are not in the semantics corpus.
 
 ## Semantics
 
