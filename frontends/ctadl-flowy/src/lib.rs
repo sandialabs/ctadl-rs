@@ -1075,10 +1075,12 @@ impl ExtractSpec {
         self.param_of.clear();
     }
 
-    /// The parameter index `var` (transitively) holds, if known.
+    /// The parameter index `var` (transitively) holds, if known. Only a parameter's entry
+    /// version (0) is the caller's argument; a later version is a value the function wrote.
     fn formal_of(&self, var: &VariableRef) -> Option<i16> {
-        match &var.variable {
-            Variable::Param(idx) => idx.index().try_into().ok(),
+        match (&var.variable, var.version) {
+            (Variable::Param(idx), None | Some(0)) => idx.index().try_into().ok(),
+            (Variable::Param(_), Some(_)) => None,
             _ => self.param_of.get(var).copied(),
         }
     }
