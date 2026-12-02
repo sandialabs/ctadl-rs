@@ -543,6 +543,17 @@ answer that moved. No code change unless one is a bug.
 **Gate.** Every difference is listed with its reason in this phase's "As built" note, or
 there is none. `cargo xtask regression` passes on the last commit.
 
+**As built.**
+- No answer moved. All 638 SARIF files of the Phase 6 run are `IDENTICAL` to the Phase 0
+  copy's under `ctadl diff-query --strict` and the default mode: the query outputs, the
+  `checksarif-log.sarif` files and the index notifications. The cases' `.dot` graphs are also
+  byte-identical. `--strict` was checked to catch a change of the reported path, by removing
+  one code-flow step from a copy of a file. No regression case moves under the hop rule. The
+  flow it adds is pinned by `model_value_flow.tnt` and the engine tests.
+- The regression was run again on the last commit: 263 passed, 3 xfail of 266, and diff-index
+  agrees with SQL. Its 638 SARIF files are again identical to the Phase 0 copy's under
+  `--strict`. No file changed, and no known answer moved.
+
 ## Files that change
 
 | File | Change | Phase |
