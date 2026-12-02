@@ -23,10 +23,11 @@
 //! the leaf `(P,M,Fp)` is 24 B either way. Using the real interned types would add *their*
 //! allocations to the counter, which is exactly what this bench is trying to isolate.
 //!
-//! The third sweep runs the same shapes through `index_engine::c_locals_trie`, the parallel
-//! store `ascent_par!` uses, inserted concurrently from a rayon pool. Its `B/row` columns are
-//! what answer "what does `DashMap` cost in memory"; read its `secs` column with the caveat in
-//! [`build_par`]'s docs.
+//! The last two sweeps run the same shapes through `index_engine::c_locals_trie`, the parallel
+//! store `ascent_par!` uses, inserted concurrently from a rayon pool: once with each group
+//! filled by one task, once with every thread writing every group. Their `B/row` columns are
+//! what answer "what does `DashMap` cost in memory"; read their `secs` columns as
+//! [`build_par`]'s docs say.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hash::BuildHasherDefault;
@@ -56,10 +57,10 @@ fn record_alloc(size: usize) {
     ALLOCS.fetch_add(1, Ordering::Relaxed);
     let live = LIVE.fetch_add(size, Ordering::Relaxed) + size;
     // Read before writing. `fetch_max` is a read-modify-write on a line every thread touches, and
-    // the parallel sweep below runs 20 threads through here; once the peak is established almost
-    // no allocation raises it, so the plain load turns nearly all of that traffic into a shared
-    // read. The counters are still a serialization point the serial sweep does not pay in the same
-    // way -- see `build_par`'s note on reading the `secs` column.
+    // the parallel sweeps below run every rayon thread through here; once the peak is established
+    // almost no allocation raises it, so the plain load turns nearly all of that traffic into a
+    // shared read. The counters are still a serialization point the serial sweep does not pay in
+    // the same way -- see `build_par`'s note on reading the `secs` column.
     if live > PEAK.load(Ordering::Relaxed) {
         PEAK.fetch_max(live, Ordering::Relaxed);
     }
@@ -215,25 +216,37 @@ fn build(groups: usize, group_size: usize, rounds: usize, paths: usize) -> Run {
     }
 }
 
+/// How [`build_par`] hands one round's inserts to rayon.
+#[derive(Clone, Copy)]
+enum Split {
+    /// One task per group, so no two threads ever write one group. This is the common shape: a
+    /// rule derives many different subjects at once.
+    ByGroup,
+    /// The round's leaves interleaved across groups (item `k` goes to group `k % groups`) and
+    /// split by rayon, so every thread writes every group. When groups are few and large, the
+    /// threads queue on those groups' shard locks: this is the contention case.
+    ByLeaf,
+}
+
 /// The same build against the **parallel** store, driven the way `ascent_par!` drives it: each
 /// round's leaves are inserted into `new` concurrently from a rayon pool, through
 /// `to_c_rel_index_write` and `CRelFullIndexWrite::insert_if_not_present(&self, ..)`; then the
 /// single-threaded `merge_delta_to_total_new_to_delta` moves delta into total.
 ///
-/// Reading this against `build`'s columns answers the two open questions about the parallel
-/// store with ground truth rather than a guess: what `DashMap`'s shard tables cost in bytes per
-/// row, and how much a hot shard costs in time. Groups are partitioned across threads by `(F,V)`,
-/// which is the realistic shape — a rule derives many different subjects at once — while a group
-/// with `group_size` leaves still has every one of those leaves inserted under a single shard
-/// lock, so the contention regime the module docs warn about is present at large group sizes.
+/// Reading this against `build`'s columns answers what `DashMap`'s shard tables cost in bytes per
+/// row. Reading [`Split::ByLeaf`] against [`Split::ByGroup`] at the same group size answers what
+/// several threads queuing on one group's shard lock cost in time.
 ///
-/// Read the `secs` column as an upper bound on cost, not as a scaling measurement. Two things
-/// inflate it and only the parallel sweep pays them: the counting allocator's `LIVE` counter is a
-/// contended atomic on every allocation and free, and at large group sizes there are fewer groups
-/// than threads (`ROWS / group_size` items to fan out over), so the parallel loop runs out of work
-/// to hand out long before it runs out of threads. What the column *does* show honestly is the
-/// shape: cost grows with group size, which is the single-shard-lock regime.
-fn build_par(groups: usize, group_size: usize, rounds: usize, paths: usize) -> Run {
+/// The caller should hold `rounds` fixed as `group_size` grows. Each round is one rayon
+/// `par_iter` plus one serial merge, and that fixed cost dominates when rounds are many and
+/// small; at `rounds == group_size` the time grows with group size even on a one-thread pool,
+/// which measures rayon's per-round cost, not the shard locks.
+///
+/// Read `secs` as relative, not absolute: the counting allocator's `LIVE` counter is a contended
+/// atomic on every allocation and free, which only the parallel sweeps pay. With
+/// [`Split::ByGroup`], at large group sizes there are also fewer groups than threads
+/// (`ROWS / group_size` items to fan out over), so some threads have nothing to do.
+fn build_par(groups: usize, group_size: usize, rounds: usize, paths: usize, split: Split) -> Run {
     let base = mem_reset();
     let start = Instant::now();
 
@@ -248,13 +261,21 @@ fn build_par(groups: usize, group_size: usize, rounds: usize, paths: usize) -> R
         let hi = (emitted + per_round).min(group_size);
         {
             let w = ToRelIndex0::to_c_rel_index_write(&writer, &new);
-            (0..groups).into_par_iter().for_each(|g| {
+            let insert = |g: usize, i: usize| {
                 let (f, v) = key(g);
-                for i in emitted..hi {
-                    let (p, m, fp) = leaf(i, paths);
-                    CRelFullIndexWrite::insert_if_not_present(&w, &(f, v, p, m, fp), ());
-                }
-            });
+                let (p, m, fp) = leaf(i, paths);
+                CRelFullIndexWrite::insert_if_not_present(&w, &(f, v, p, m, fp), ());
+            };
+            match split {
+                Split::ByGroup => (0..groups).into_par_iter().for_each(|g| {
+                    for i in emitted..hi {
+                        insert(g, i);
+                    }
+                }),
+                Split::ByLeaf => (0..groups * (hi - emitted))
+                    .into_par_iter()
+                    .for_each(|k| insert(k % groups, emitted + k / groups)),
+            }
         }
         emitted = hi;
         CStore::merge_delta_to_total_new_to_delta(&mut new, &mut delta, &mut total);
@@ -358,25 +379,32 @@ fn main() {
         line("bulk", group_size, groups, &r);
     }
 
-    // The parallel store, same shapes and same pessimal merge, inserted concurrently. Compare the
-    // `B/row` columns against the first sweep for `DashMap`'s memory overhead, and `secs` for what
-    // the shard locks buy (or cost) at each group size.
-    //
+    // The parallel store, same shapes, inserted concurrently, at a round count that stops
+    // growing at `PAR_ROUNDS` (see `build_par`).
+    const PAR_ROUNDS: usize = 16;
+
     // Spin the pool up first: rayon allocates its worker stacks on first use, and that one-time
     // cost would otherwise land in the first row's `peak` and `allocs`.
     (0..rayon::current_num_threads())
         .into_par_iter()
         .for_each(|_| {});
-    println!(
-        "\n== parallel store, {ROWS} rows, pessimal merge, {} rayon threads ==",
-        rayon::current_num_threads()
-    );
-    header();
-    for lg in 0..=MAX_LG {
-        let group_size = 1usize << lg;
-        let groups = ROWS / group_size;
-        let r = build_par(groups, group_size, group_size, 1.max(group_size / 4));
-        line("par", group_size, groups, &r);
+    for (tag, split, what) in [
+        ("par-group", Split::ByGroup, "one task per group"),
+        ("par-leaf", Split::ByLeaf, "every thread writes every group"),
+    ] {
+        println!(
+            "\n== parallel store, {ROWS} rows, min(group, {PAR_ROUNDS}) rounds, {what}, {} \
+             rayon threads ==",
+            rayon::current_num_threads()
+        );
+        header();
+        for lg in 0..=MAX_LG {
+            let group_size = 1usize << lg;
+            let groups = ROWS / group_size;
+            let rounds = group_size.min(PAR_ROUNDS);
+            let r = build_par(groups, group_size, rounds, 1.max(group_size / 4), split);
+            line(tag, group_size, groups, &r);
+        }
     }
 
     if tsv {
