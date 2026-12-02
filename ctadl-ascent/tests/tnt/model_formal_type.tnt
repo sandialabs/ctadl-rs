@@ -1,0 +1,60 @@
+// A MODEL OBEYS THE FORMAL TYPE OF THE PARAMETER IT WRITES, as a summary derived from a body does
+// (`isout`): a `propagation` into `arg(0)` reaches the caller only where the parameter's type
+// makes that path an output. Under `shared_fields`, the default, neither the whole value nor
+// its `#value` is one; under `shared` both are; a field is one under either, and under `copied`
+// nothing is. The models are `model_formal_type.models.ctadl`, one per function, each the
+// function's name: `value_*` write `arg(0).#value`, `whole_*` write `arg(0)`, `field_*` write
+// `arg(0).f`, all from `arg(1)`.
+def value_sf(p, x)
+where summaries [p.#value </- x]
+{ start: return; }
+
+def value_sh(p shared, x)
+where summaries [p.#value <- x]
+{ start: return; }
+
+def whole_sf(p shared_fields, x)
+where summaries [p </- x]
+{ start: return; }
+
+def whole_sh(p shared, x)
+where summaries [p <- x]
+{ start: return; }
+
+def field_sf(p, x)
+where summaries [p.f <- x]
+{ start: return; }
+
+def field_cp(p copied, x)
+where summaries [p.f </- x]
+{ start: return; }
+
+def main() {
+start:
+  a = errsource(ValueSF);
+  value_sf(o1, a);
+  errsink(o1, ValueSF);
+
+  b = source(ValueSH);
+  value_sh(o2, b);
+  sink(o2, ValueSH);
+
+  c = errsource(WholeSF);
+  whole_sf(o3, c);
+  errsink(o3, WholeSF);
+
+  d = source(WholeSH);
+  whole_sh(o4, d);
+  sink(o4, WholeSH);
+
+  e = source(FieldSF);
+  field_sf(o5, e);
+  g = o5.f;
+  sink(g, FieldSF);
+
+  h = errsource(FieldCP);
+  field_cp(o6, h);
+  i = o6.f;
+  errsink(i, FieldCP);
+  return;
+}

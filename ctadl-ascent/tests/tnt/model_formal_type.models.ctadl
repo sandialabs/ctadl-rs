@@ -1,0 +1,7 @@
+// Loaded by `flowy_tests.rs` for the sibling `model_formal_type.tnt`.
+skip_analysis(F), propagation(F::arg(0).#value <- F::arg(1)) :- fun(F, name = "value_sf");
+skip_analysis(F), propagation(F::arg(0).#value <- F::arg(1)) :- fun(F, name = "value_sh");
+skip_analysis(F), propagation(F::arg(0) <- F::arg(1)) :- fun(F, name = "whole_sf");
+skip_analysis(F), propagation(F::arg(0) <- F::arg(1)) :- fun(F, name = "whole_sh");
+skip_analysis(F), propagation(F::arg(0).f <- F::arg(1)) :- fun(F, name = "field_sf");
+skip_analysis(F), propagation(F::arg(0).f <- F::arg(1)) :- fun(F, name = "field_cp");
