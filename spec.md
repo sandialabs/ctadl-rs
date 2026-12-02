@@ -106,6 +106,7 @@ The contract tests pass today only because no fixture has a shared vertex.
   vertex included.
 - R10. **Cost.** Beyond today's states, a search discovers at most the home routes of its starts
   on shared vertices. No search explores more than once what its starts reach across a call.
+  The home routes have no limit: decided, to be measured if it proves costly.
 
 **Tests and observation**
 
@@ -208,15 +209,10 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 
 ## Concerns
 
-- C1. **Cost when shared vertices are many or home routes are large.** The states with an
-  origin are bounded by shared vertices times the size of a home route, and a home route can be
-  a whole copy group, or more through globals. With the few shared vertices expected this is
-  small. The alternative, today's search per shared sink, costs a whole search each. The spec
-  assumes the origin mark with no cap.
-- C2. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
+- C1. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
   it disagrees with the engine on any shared vertex, today and after. Options: leave such
   fixtures out of parity (assumed); or extend the reference semantics to record whether a label
   arrived across a call, which changes `docs/ir.md`.
-- C3. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
+- C2. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
   nothing here shows how often real models have one. R14 makes it measurable; the spec does not
   require a measurement before the change.
