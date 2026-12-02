@@ -1455,6 +1455,7 @@ impl<'a> Lowerer<'a> {
 
     /// `dest = base.[offset]`, the address `offset` bytes past `base`, for the output `dest` of
     /// `pcode`. Where `pcode` advances its own base ([`advancing_vnodes`]) it is `dest = base`.
+    /// `offset` is signed at the width of the output, the pointer.
     fn assign_offset(
         &mut self,
         pcode: &pcode_reader::PcodeData,
@@ -1466,6 +1467,9 @@ impl<'a> Lowerer<'a> {
     ) -> Result<Vec<Statement>, Error> {
         let mut ap = self.get_lvalue(base, vnode_facts, locals)?;
         if !self.advancing_vnodes.contains(&pcode.outputs[0]) {
+            let offset = vnode_facts
+                .get(&pcode.outputs[0])
+                .map_or(offset, |out| out.signed(offset));
             ap.push(PathSegment::offset(offset));
         }
         let mut stmts = Vec::new();
@@ -1684,7 +1688,9 @@ impl<'a> Lowerer<'a> {
         match (base_const, index_const) {
             (Some(_), Some(_)) => Ok(Vec::new()),
             (None, Some(idx_c)) => {
-                let s_val = size_const.unwrap_or(1);
+                let signed = |vn, k| vnode_facts.get(vn).map_or(k, |data| data.signed(k));
+                let idx_c = signed(index_vn, idx_c);
+                let s_val = size_const.map_or(1, |s| signed(size_vn, s));
                 // PTRADD is `base + index * size` in the pointer's own width, so the
                 // product wraps on the machine and has to wrap here. Constant
                 // propagation happily hands back a huge index (a folded pointer, a
@@ -2495,6 +2501,8 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
             .then(|| data.address.as_ref().map(|a| a.0).or(data.constant_offset))
             .flatten()
     };
+    // `k` signed at `vn`'s width, as an offset is.
+    let signed = |vn: &PcodeVarnode, k| facts.vnode_facts.get(vn).map_or(k, |data| data.signed(k));
     let mut defs: hashbrown::HashMap<&PcodeVarnode, &pcode_reader::PcodeData> = Default::default();
     for op in facts.pcode_facts.values() {
         for out in &op.outputs {
@@ -2519,13 +2527,13 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
                     _ => break,
                 },
                 ("PTRADD", [a, b, c]) => match (constant(a), constant(b), constant(c)) {
-                    (None, Some(k), Some(size)) => (a, k.wrapping_mul(size)),
+                    (None, Some(k), Some(size)) => (a, signed(b, k).wrapping_mul(signed(c, size))),
                     _ => break,
                 },
                 _ => break,
             };
+            offset = signed(&op.outputs[0], offset.wrapping_add(k));
             vn = base;
-            offset = offset.wrapping_add(k);
         }
         Node::Cell(vn, offset)
     };
@@ -2709,8 +2717,21 @@ mod tests {
     }
 
     /// Lowers `q = <mnemonic> inputs` under `int_arith`, over the registers `p`, `i` and `q`
-    /// and the constants `four` and `eight`, with `q` classified as `q_use` says.
+    /// and the constants `four`, `eight`, `minus4` and `wide` (2³²), with `q` classified as
+    /// `q_use` says, on a 64-bit image.
     fn lower_sum(
+        int_arith: IntArith,
+        mnemonic: &str,
+        inputs: &[&str],
+        q_use: SumUse,
+    ) -> (Vec<Statement>, Locals) {
+        lower_sum_at(8, int_arith, mnemonic, inputs, q_use)
+    }
+
+    /// [`lower_sum`] with every varnode `width` bytes wide. A constant holds its bits
+    /// unsigned, as Ghidra writes it: `minus4` in four bytes is `0xfffffffc`.
+    fn lower_sum_at(
+        width: i64,
         int_arith: IntArith,
         mnemonic: &str,
         inputs: &[&str],
@@ -2724,16 +2745,22 @@ mod tests {
         if matches!(q_use, SumUse::Advance) {
             ctx.advancing_vnodes.insert("q".into());
         }
-        let facts = facts_of(
+        let unsigned = |k: i64| k & (u64::MAX >> (64 - 8 * width)) as i64;
+        let mut facts = facts_of(
             &[
                 ("p", "register", None),
                 ("i", "register", None),
                 ("q", "register", None),
                 ("four", "const", Some(4)),
                 ("eight", "const", Some(8)),
+                ("minus4", "const", Some(unsigned(-4))),
+                ("wide", "const", Some(unsigned(1 << 32))),
             ],
             &[],
         );
+        for data in facts.vnode_facts.values_mut() {
+            data.size = Some(width);
+        }
         let pcode = op(mnemonic, inputs, Some("q"));
         let mut locals = Locals::default();
         let stmts = Lowerer::new(&ctx)
@@ -2744,18 +2771,30 @@ mod tests {
 
     /// Sums of the base `p` and a constant, each with the offset it is from `p`. A `PTRADD`'s
     /// third input is its element size. An `INT_ADD` or `INT_SUB` is what Ghidra emits for a
-    /// field or a vtable slot when it does not know the type behind `p`.
-    const CONSTANT_SUMS: [(&str, &[&str], i64); 5] = [
+    /// field or a vtable slot when it does not know the type behind `p`. A negative constant is
+    /// a negative offset whatever the pointer's width.
+    const CONSTANT_SUMS: [(&str, &[&str], i64); 9] = [
         ("PTRADD", &["p", "eight", "four"], 32),
         ("PTRSUB", &["p", "eight"], 8),
         ("INT_ADD", &["p", "eight"], 8),
         ("INT_ADD", &["eight", "p"], 8),
         ("INT_SUB", &["p", "eight"], -8),
+        ("PTRADD", &["p", "minus4", "four"], -16),
+        ("PTRSUB", &["p", "minus4"], -4),
+        ("INT_ADD", &["minus4", "p"], -4),
+        ("INT_SUB", &["p", "minus4"], 4),
     ];
 
     #[test]
     fn a_constant_offset_is_an_offset_of_the_base() {
-        for (mnemonic, inputs, k) in CONSTANT_SUMS {
+        // An offset of 2³² or more is one only a 64-bit pointer has.
+        let wide_sums = [
+            ("PTRADD", &["p", "wide", "four"][..], 1 << 34),
+            ("PTRSUB", &["p", "wide"], 1 << 32),
+        ];
+        let sums = CONSTANT_SUMS.iter().map(|&sum| (4, sum));
+        let sums = sums.chain(CONSTANT_SUMS.iter().chain(&wide_sums).map(|&sum| (8, sum)));
+        for (width, (mnemonic, inputs, k)) in sums {
             // Integer arithmetic is an offset only under `IntArith::Value`.
             let modes: &[IntArith] = if mnemonic.starts_with("PTR") {
                 &[IntArith::Value, IntArith::Merge]
@@ -2763,14 +2802,15 @@ mod tests {
                 &[IntArith::Value]
             };
             for &int_arith in modes {
-                let (stmts, mut locals) = lower_sum(int_arith, mnemonic, inputs, SumUse::Address);
+                let (stmts, mut locals) =
+                    lower_sum_at(width, int_arith, mnemonic, inputs, SumUse::Address);
                 let [(q, q_srcs)] = assigns(&stmts).try_into().unwrap();
                 let p = var(&mut locals, "p");
                 assert_eq!(q, AccessPath::from(var(&mut locals, "q")));
                 assert_eq!(
                     q_srcs,
                     [Exp::path(AccessPath::new(p, [PathSegment::offset(k)]))],
-                    "{mnemonic} {inputs:?} {int_arith:?}"
+                    "{width}-byte {mnemonic} {inputs:?} {int_arith:?}"
                 );
             }
         }
@@ -2803,6 +2843,13 @@ mod tests {
     /// The sums [`advancing_vnodes`] finds in `ops`, whose constant varnodes are `one` (1) and
     /// `eight` (8). Every other varnode is a register.
     fn advancing(ops: &[pcode_reader::PcodeData]) -> Vec<String> {
+        advancing_at(8, ops)
+    }
+
+    /// [`advancing`] with every varnode `width` bytes wide, and the constants `four` (4),
+    /// `minus1` (-1) and `minus4` (-4) too, held unsigned in that width as Ghidra writes them.
+    fn advancing_at(width: i64, ops: &[pcode_reader::PcodeData]) -> Vec<String> {
+        let unsigned = |k: i64| k & (u64::MAX >> (64 - 8 * width)) as i64;
         let names: BTreeSet<&str> = ops
             .iter()
             .flat_map(|op| op.inputs.iter().chain(&op.outputs))
@@ -2812,11 +2859,17 @@ mod tests {
             .into_iter()
             .map(|name| match name {
                 "one" => (name, "const", Some(1)),
+                "four" => (name, "const", Some(4)),
                 "eight" => (name, "const", Some(8)),
+                "minus1" => (name, "const", Some(unsigned(-1))),
+                "minus4" => (name, "const", Some(unsigned(-4))),
                 _ => (name, "register", None),
             })
             .collect();
-        let facts = facts_of(&vnodes, ops);
+        let mut facts = facts_of(&vnodes, ops);
+        for data in facts.vnode_facts.values_mut() {
+            data.size = Some(width);
+        }
         advancing_vnodes(&facts)
             .iter()
             .map(|vn| vn.to_string())
@@ -2847,6 +2900,20 @@ mod tests {
                 op("PTRSUB", &["s", "eight"], Some("a2")),
                 op("STORE", &["ram", "a2", "d"], None),
             ]),
+            ["d"]
+        );
+        // On a 32-bit image, at offset -4, its address once a field and once an element.
+        assert_eq!(
+            advancing_at(
+                4,
+                &[
+                    op("INT_ADD", &["s", "minus4"], Some("a1")),
+                    op("LOAD", &["ram", "a1"], Some("c")),
+                    op("PTRADD", &["c", "one", "one"], Some("d")),
+                    op("PTRADD", &["s", "minus1", "four"], Some("a2")),
+                    op("STORE", &["ram", "a2", "d"], None),
+                ]
+            ),
             ["d"]
         );
     }
@@ -3024,43 +3091,50 @@ mod tests {
 
     /// The frame base `__stack_top` is never assigned. A stack pointer redefined to a frame
     /// address (`sp = sp - 88`, or a copy of itself) is that address, read as
-    /// `__stack_top.[k]`; one moved by a variable amount is an ordinary variable.
+    /// `__stack_top.[k]`; one moved by a variable amount is an ordinary variable. On a 32-bit
+    /// image, whose `-88` Ghidra writes as `0xffffffa8`, the frame address is the same.
     #[test]
     fn a_redefined_stack_pointer_does_not_assign_the_frame_base() {
-        let facts = facts_of(
-            &[
-                // The stack pointer at register offset 32: `sp0` on entry, the rest redefined.
-                ("sp0", "register", Some(32)),
-                ("sp1", "register", Some(32)),
-                ("sp2", "register", Some(32)),
-                ("sp3", "register", Some(32)),
-                ("n", "register", Some(0)),
-                ("a", "unique", None),
-                ("v", "register", Some(8)),
-                ("ram", "const", Some(417)),
-                ("minus88", "const", Some(-88)),
-                ("sixteen", "const", Some(16)),
-                ("one", "const", Some(1)),
-            ],
-            &[
-                op("PTRSUB", &["sp0", "minus88"], Some("sp1")),
-                op("COPY", &["sp1"], Some("sp2")),
-                op("PTRSUB", &["sp2", "sixteen"], Some("a")),
-                op("STORE", &["ram", "a", "v"], None),
-                op("PTRADD", &["sp0", "n", "one"], Some("sp3")),
-            ],
-        );
-        let stmts = lower_frame(&facts);
-        let text = stmts.join("\n");
-        assert!(
-            !stmts.iter().any(|s| s.starts_with("assign %__stack_top =")),
-            "{text}"
-        );
-        assert!(
-            text.contains("store %__stack_top.[-72].deref := %v"),
-            "{text}"
-        );
-        assert!(text.contains("assign %sp3 ="), "{text}");
+        for (width, minus88) in [(8, -88), (4, 0xffff_ffa8)] {
+            let mut facts = facts_of(
+                &[
+                    // The stack pointer at register offset 32: `sp0` on entry, the rest
+                    // redefined.
+                    ("sp0", "register", Some(32)),
+                    ("sp1", "register", Some(32)),
+                    ("sp2", "register", Some(32)),
+                    ("sp3", "register", Some(32)),
+                    ("n", "register", Some(0)),
+                    ("a", "unique", None),
+                    ("v", "register", Some(8)),
+                    ("ram", "const", Some(417)),
+                    ("minus88", "const", Some(minus88)),
+                    ("sixteen", "const", Some(16)),
+                    ("one", "const", Some(1)),
+                ],
+                &[
+                    op("PTRSUB", &["sp0", "minus88"], Some("sp1")),
+                    op("COPY", &["sp1"], Some("sp2")),
+                    op("PTRSUB", &["sp2", "sixteen"], Some("a")),
+                    op("STORE", &["ram", "a", "v"], None),
+                    op("PTRADD", &["sp0", "n", "one"], Some("sp3")),
+                ],
+            );
+            for data in facts.vnode_facts.values_mut() {
+                data.size = Some(width);
+            }
+            let stmts = lower_frame(&facts);
+            let text = stmts.join("\n");
+            assert!(
+                !stmts.iter().any(|s| s.starts_with("assign %__stack_top =")),
+                "{text}"
+            );
+            assert!(
+                text.contains("store %__stack_top.[-72].deref := %v"),
+                "{width}-byte: {text}"
+            );
+            assert!(text.contains("assign %sp3 ="), "{text}");
+        }
     }
 
     /// A span starts at the offset from the image base, which a 64-bit image's addresses have
