@@ -84,6 +84,9 @@ The contract tests pass today only because no fixture has a shared vertex.
 - R4. **A round trip across a summary is a path.** Where a summary copies one argument of a
   call into another, a shared vertex on the written argument reaches itself by the hop back and
   the copy forward. This is accepted as an imprecision, and `docs/query.md` names it.
+  In the other direction, a call's effect that is not a summary edge (D4) is not across a
+  call, so a loop home whose only crossing is such an effect is no path: decided, and
+  `docs/query.md` names it too.
 - R5. **The contract is otherwise as it is.** `Reach`, the four forms, "one path per", exact
   absence and determinism are stated as today over the new `Paths`.
 
@@ -183,9 +186,22 @@ global.
 An edge is a summary edge when it is `Intra` and its two ends are call-argument variables of
 one call instruction in one function. The graph decides this when it generates the successor,
 from the two variable keys. Summary effects reach the query graph as such edges, from the
-index's `assign_like` (`ctadl-ascent/src/query_engine/formatter.rs:2119-2123`); the plan must
-check that no other kind of edge stands for a call's effect. The formatter already reads a call-argument vertex inside a path as
+index's `assign_like` (`ctadl-ascent/src/query_engine/formatter.rs:2119-2123`). The formatter already reads a call-argument vertex inside a path as
 the call crossed by a summary or a model (`docs/debugging.md:338-340`).
+
+Two effects of a call are not summary edges, and neither can be told from an ordinary row by
+its two keys:
+
+- a summary with a global root: the global stands for itself at the call
+  (`ctadl-index/src/facts.rs:1274-1281`), so the row is between a call-argument vertex and a
+  global, or between two globals, as the wiring of a global actual also is
+  (`ctadl-index/src/index_engine/mod.rs:1783-1798`);
+- the Android extras model, whose rows are between the actuals themselves
+  (`ctadl-ascent/src/languages/android_intent.rs:453-506`).
+
+They keep the origin (R4). The intent send bridge and model bridges are not summary edges
+either, but each is followed by a `Call` edge. No ordinary instruction gives a row between two
+call-argument vertices of one call.
 
 ### D5. The reach projection (R13)
 
