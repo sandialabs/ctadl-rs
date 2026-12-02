@@ -113,6 +113,20 @@ small table says which vertices are shared. No start gets an origin yet, so no s
 **Gate.** `cargo fmt --all -- --check`, `cargo clippy --workspace -- -Dwarnings`,
 `cargo test -p ctadl-ascent`.
 
+**As built.**
+- `CompactNode::origin`, `with_origin`, `SharedVertices` and its impl carry
+  `#[cfg_attr(not(test), allow(dead_code))]`: only tests use them until Phase 2, which
+  removes the allows.
+- `SharedVertices::new` takes the targets as `&HashSet<(VarId, Path)>`, the type of
+  `answer.rs`'s `targets` and the reach projection's sink set.
+- `a_state_key_round_trips` checks `taint_node` on a graph built from the shared facts
+  helper (`numbering_facts`), at variable 0; the other round-trip checks stay at variable 7.
+- The row between call-argument variables of two instructions is
+  `call_arg(11, 0) = call_arg(10, 0)`, with no `call` row at 11.
+- `an_origin_is_kept_until_a_call` ranges over both levels and both scopes, so it covers the
+  saturating read too, and checks each step's origin against an oracle written apart from
+  `successors_into`. It also checks that the reverse hop `y -> x` keeps the origin.
+
 ## Phase 2: one ordinary search (D2, D3; R1-R3, R6, R7, R9, R11, R12, R14, R10)
 
 Depends on: 1.
