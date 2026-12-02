@@ -3,6 +3,13 @@
 Change what `ctadl query` counts as a path when a source's vertex is also a sink: a
 path from that source back to that sink counts when it has at least one step.
 
+A step is a move of the data to a call site, not an edge of the data-flow graph: across
+a call (a call edge, a return edge, or a call's effect by a summary or a model), or
+onto a sink on another vertex. So a route back to the source's own vertex counts only
+when it goes across a call. By edges, a copy into the vertex would make a path of the
+hop to the copied variable and back, which is no flow; a loop of assignments only, or
+through a global only, is given up with it.
+
 Today such a source is no path to that sink, "with no step or by any route back to
 it" (`docs/query.md:50-52`, `docs/portcullis.md:110-111`). The new rule is only that
 every reported path is non-empty. When a path's source and sink are on distinct

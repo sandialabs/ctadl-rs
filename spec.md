@@ -70,7 +70,9 @@ The contract tests pass today only because no fixture has a shared vertex.
 
 **The rule**
 
-- R1. **Every path has a step.** `Paths` holds the walks of the index from a source to a sink
+- R1. **Every path has a step.** A step is a move to a call site, not an edge of the data-flow
+  graph: decided, since by edges the alias round trip of `b = a` and the `#value` round trip
+  would be paths. `Paths` holds the walks of the index from a source to a sink
   with at least one step. A path whose sink is on another vertex than its source has one
   already; a path whose source and sink share a vertex has one exactly when it goes across a
   call.
@@ -200,19 +202,12 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
 
 ## Concerns
 
-- C1. **What a step is.** The intent says "at least one step" and means an edge of the
-  data-flow graph. By that reading the alias round trip `b -> a -> b` and the `#value` round
-  trip are paths, so nearly every shared vertex with a copy into it reaches itself: the bug the
-  present rule fixed. The other reading, a step to a call site, makes both empty. Its cost: a
-  loop of assignments only, or through a global only, with no call in it, is not a path to a
-  shared vertex. Both readings search equally well, with the origin mark; they differ in which
-  edge clears it. The spec assumes the call-site reading.
-- C2. **Not one rule for both cases.** Under the call-site reading a path between distinct
+- C1. **Not one rule for both cases.** Under the call-site reading a path between distinct
   vertices needs no call (`x = source(); sink(x)` crosses none), and a path on a shared vertex
   needs one. Applying "across a call" to every path would drop today's paths that cross no
   call. The spec keeps them, by counting arrival at a sink on another vertex as a step. So the
   shared vertex is still told apart in the definition, though not in the searches.
-- C3. **Alias round trips across a summary.** A summary may copy one argument of a call into
+- C2. **Alias round trips across a summary.** A summary may copy one argument of a call into
   another, `arg_j = arg_i`. With `arg_j` a shared vertex, the hop back to `arg_i` and the copy
   forward is a route across a call by D4, with no real loop. A copy into a call's return is
   already kept out of the hop (`compact.rs:383-390`); a copy into another argument is not.
@@ -220,15 +215,15 @@ instruction, which `docs/debugging.md:345-349` already allows; the result's `sou
   only when it does not return to the origin's vertex directly. The spec assumes it is
   accepted. It also assumes summary effects reach the query graph only as `Intra` edges between
   a call's argument vertices; the plan must check that.
-- C4. **Cost when shared vertices are many or home routes are large.** The states with an
+- C3. **Cost when shared vertices are many or home routes are large.** The states with an
   origin are bounded by shared vertices times the size of a home route, and a home route can be
   a whole copy group, or more through globals. With the few shared vertices expected this is
   small. The alternative, today's search per shared sink, costs a whole search each. The spec
   assumes the origin mark with no cap.
-- C5. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
+- C4. **The reference evaluator stays blind to the rule.** It counts the empty self-reach, so
   it disagrees with the engine on any shared vertex, today and after. Options: leave such
   fixtures out of parity (assumed); or extend the reference semantics to record whether a label
   arrived across a call, which changes `docs/ir.md`.
-- C6. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
+- C5. **Frequency in outside models is unmeasured.** The repository has no shared vertex, so
   nothing here shows how often real models have one. R13 makes it measurable; the spec does not
   require a measurement before the change.
