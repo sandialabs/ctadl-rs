@@ -15,6 +15,10 @@
 //! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
 //! check's index, not the one `ctadl index` builds from a Flowy import, which finds fewer flows.
+//! [`Shared`], whose vertices are both a source and a sink, is query facts written by hand with a
+//! table written by hand, which the reach projection must give too, and is answered by the
+//! engine. It is not compared with the reference evaluator, which cannot tell a source on a
+//! sink's vertex from a route back to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -24,8 +28,8 @@ use ctadl_ascent::cli;
 use ctadl_ascent::codegen::flowy::{engine_observable, get_endpoints};
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{
-    FlowVertex, FormalIndex, FunctionId, IdMap, Label, PackedInsnSiteId, Path as AccessPath,
-    TaintDirection,
+    FlowVariable, FlowVertex, FormalIndex, FunctionId, IdMap, InsnId, Label, PackedCallArg,
+    PackedInsnSiteId, Path as AccessPath, TaintDirection,
 };
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{IndexConfig, IndexFacts, func_name, taint_index_with_config};
@@ -127,7 +131,7 @@ fn forms(sources: [Kinds; 3], sinks: [Kinds; 3]) -> Vec<Form> {
 }
 
 /// Which sources reach which sinks in a fixture, by name, with the kinds on each.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Table {
     sources: BTreeMap<String, BTreeSet<String>>,
     sinks: BTreeMap<String, BTreeSet<String>>,
@@ -627,14 +631,6 @@ impl Flowy {
         }
     }
 
-    fn endpoints(&self, direction: TaintDirection) -> impl Iterator<Item = &QueryEndpoint> {
-        self.facts
-            .endpoints
-            .iter()
-            .map(|(e,)| e)
-            .filter(move |e| e.direction == direction)
-    }
-
     /// A sink's name: its vertex.
     fn sink_name(&self, (function, vertex): (FunctionId, FlowVertex)) -> String {
         format!(
@@ -645,41 +641,20 @@ impl Flowy {
         )
     }
 
+    /// A source's name, [`source_name`], or a sink's, its vertex.
+    fn name(&self, e: &QueryEndpoint) -> String {
+        match e.direction {
+            TaintDirection::Forward => source_name(e),
+            TaintDirection::Backward => self.sink_name((e.infunc, e.vertex)),
+        }
+    }
+
     /// The table, from the reach projection. A source is named by its one kind, which is its
     /// own: this checks that no two source endpoints have the same kind.
     fn table(&self) -> Table {
-        let mut table = Table::default();
-        for e in self.endpoints(TaintDirection::Forward) {
-            let kinds = e.labels.iter().map(|l| l.to_string()).collect();
-            let fresh = table.sources.insert(source_name(e), kinds);
-            assert!(
-                fresh.is_none(),
-                "{}: two sources of kind {}",
-                self.file.display(),
-                source_name(e)
-            );
-        }
-        let mut sinks: BTreeMap<(FunctionId, FlowVertex), BTreeSet<String>> = BTreeMap::new();
-        for e in self.endpoints(TaintDirection::Backward) {
-            sinks
-                .entry((e.infunc, e.vertex))
-                .or_default()
-                .extend(e.labels.iter().map(|l| l.to_string()));
-        }
-        // The projection also lists each endpoint as reaching itself, sinks included: only the
-        // rows of a source say what it reaches.
-        for (function, _, var, path, source) in reach_projection(&self.facts) {
-            let vertex = (function, FlowVertex::new(var, path));
-            if source.direction == TaintDirection::Forward && sinks.contains_key(&vertex) {
-                table
-                    .reach
-                    .insert((source_name(&source), self.sink_name(vertex)));
-            }
-        }
-        for (vertex, kinds) in sinks {
-            table.sinks.insert(self.sink_name(vertex), kinds);
-        }
-        table
+        projected_table(&self.file.display().to_string(), &self.facts, |e| {
+            self.name(e)
+        })
     }
 
     /// The `(source, sink)` of each path the engine answers `form` with.
@@ -690,32 +665,89 @@ impl Flowy {
     /// As [`Flowy::answer`], on `facts` in place of the fixture's own: a copy of them that
     /// differs only in the order of a table's rows.
     fn answer_on(&self, facts: &QueryFacts, form: &Form) -> Vec<(String, String)> {
-        let text = format!("query({});", form.text());
-        let program = parse_program(&text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
-        let mut facts = facts.clone();
-        facts.query = QuerySpec::from_query(&program.queries[0]);
-        let result = taint_analysis(facts, Some(&self.sites));
-        result
-            .paths
-            .iter()
-            .map(|path| {
-                let sources: Vec<_> = self
-                    .endpoints(TaintDirection::Forward)
-                    .filter(|e| path.starts_at(e))
-                    .collect();
-                let sinks: BTreeSet<_> = self
-                    .endpoints(TaintDirection::Backward)
-                    .filter(|e| path.ends_at(e))
-                    .map(|e| self.sink_name((e.infunc, e.vertex)))
-                    .collect();
-                assert!(
-                    sources.len() == 1 && sinks.len() == 1,
-                    "a path not from one declared source to one sink vertex: {path:?}"
-                );
-                (source_name(sources[0]), sinks.into_iter().next().unwrap())
-            })
-            .collect()
+        engine_answer(facts, Some(&self.sites), form, |e| self.name(e))
     }
+}
+
+/// The table of `facts`, the fixture `fixture`'s, from the reach projection, with each source
+/// and sink endpoint named by `name`. A sink's name is its vertex's: sinks on one vertex are one
+/// sink with their kinds together. Checks that no two sources have the same name.
+fn projected_table(
+    fixture: &str,
+    facts: &QueryFacts,
+    name: impl Fn(&QueryEndpoint) -> String,
+) -> Table {
+    let endpoints = |direction| {
+        facts
+            .endpoints
+            .iter()
+            .map(|(e,)| e)
+            .filter(move |e| e.direction == direction)
+    };
+    let mut table = Table::default();
+    for e in endpoints(TaintDirection::Forward) {
+        let kinds = e.labels.iter().map(|l| l.to_string()).collect();
+        let fresh = table.sources.insert(name(e), kinds);
+        assert!(fresh.is_none(), "{fixture}: two sources named {}", name(e));
+    }
+    let mut sinks: BTreeMap<(FunctionId, FlowVertex), String> = BTreeMap::new();
+    for e in endpoints(TaintDirection::Backward) {
+        sinks.insert((e.infunc, e.vertex), name(e));
+        table
+            .sinks
+            .entry(name(e))
+            .or_default()
+            .extend(e.labels.iter().map(|l| l.to_string()));
+    }
+    for (function, _, var, path, source) in reach_projection(facts) {
+        if let Some(sink) = sinks.get(&(function, FlowVertex::new(var, path))) {
+            assert_eq!(
+                source.direction,
+                TaintDirection::Forward,
+                "{fixture}: a row of a sink"
+            );
+            table.reach.insert((name(&source), sink.clone()));
+        }
+    }
+    table
+}
+
+/// The `(source, sink)` of each path the engine answers `form` with on `facts`, each end named by
+/// `name` as [`projected_table`] names it.
+fn engine_answer(
+    facts: &QueryFacts,
+    sites: Option<&IdMap>,
+    form: &Form,
+    name: impl Fn(&QueryEndpoint) -> String,
+) -> Vec<(String, String)> {
+    let text = format!("query({});", form.text());
+    let program = parse_program(&text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    let mut facts = facts.clone();
+    facts.query = QuerySpec::from_query(&program.queries[0]);
+    let endpoints = facts.endpoints.clone();
+    let result = taint_analysis(facts, sites);
+    result
+        .paths
+        .iter()
+        .map(|path| {
+            let sources: Vec<_> = endpoints
+                .iter()
+                .map(|(e,)| e)
+                .filter(|e| path.starts_at(e))
+                .collect();
+            let sinks: BTreeSet<_> = endpoints
+                .iter()
+                .map(|(e,)| e)
+                .filter(|e| path.ends_at(e))
+                .map(&name)
+                .collect();
+            assert!(
+                sources.len() == 1 && sinks.len() == 1,
+                "a path not from one declared source to one sink vertex: {path:?}"
+            );
+            (name(sources[0]), sinks.into_iter().next().unwrap())
+        })
+        .collect()
 }
 
 /// A Flowy source's name: its kind. A fixture names each source by one kind, so a source with
@@ -757,8 +789,114 @@ fn sink_vertices(
         .collect()
 }
 
+// Shared vertices, built by hand.
+
+/// Query facts with vertices that are both a source and a sink, written by hand: Flowy gives
+/// each `source` and each `sink` a vertex of its own, so no Flowy fixture has one. All is in one
+/// function, every endpoint has a kind of its own, and each is named by its variable:
+///
+/// - `v`, a source and a sink, is passed to a call whose summary copies its argument 0 into its
+///   argument 1, which is read back into `v`: it reaches itself, across the summary;
+/// - `w`, a source and a sink, is a copy of `u`, a source: `u` reaches `w`, and `w` does not
+///   reach itself;
+/// - `t`, a sink, is a copy of `v`: `v` reaches it.
+struct Shared {
+    facts: QueryFacts,
+    names: [(FlowVariable, &'static str); 4],
+}
+
+impl Shared {
+    fn new() -> Self {
+        let f = FunctionId::new(0);
+        let local = |name: &str| FlowVariable::local(name.into());
+        let arg = |formal| {
+            FlowVariable::call_arg_packed(
+                PackedCallArg::try_from_parts(InsnId::new(10), FormalIndex::new(formal)).unwrap(),
+            )
+        };
+        let [v, w, u, t] = ["v", "w", "u", "t"].map(local);
+        let empty = AccessPath::empty();
+        let endpoint = |var, kind: &str, direction| QueryEndpoint {
+            infunc: f,
+            vertex: FlowVertex::new(var, empty),
+            labels: vec![Label(kind.into())],
+            direction,
+            call_site: None,
+            saturating: false,
+        };
+        let mut endpoints = vec![
+            (endpoint(v, "Src v", TaintDirection::Forward),),
+            (endpoint(v, "Snk v", TaintDirection::Backward),),
+            (endpoint(w, "Src w", TaintDirection::Forward),),
+            (endpoint(w, "Snk w", TaintDirection::Backward),),
+            (endpoint(u, "Src u", TaintDirection::Forward),),
+            (endpoint(t, "Snk t", TaintDirection::Backward),),
+        ];
+        merge_endpoints(&mut endpoints);
+        let facts = QueryFacts {
+            assign: [(arg(0), v), (arg(1), arg(0)), (v, arg(1)), (w, u), (t, v)]
+                .into_iter()
+                .map(|(dst, src)| (f, dst, empty, src, empty))
+                .collect(),
+            paths: vec![(empty,)],
+            endpoints,
+            ..Default::default()
+        };
+        Shared {
+            facts,
+            names: [(v, "v"), (w, "w"), (u, "u"), (t, "t")],
+        }
+    }
+
+    /// An endpoint's name: its variable's.
+    fn name(&self, e: &QueryEndpoint) -> String {
+        let (_, name) = self
+            .names
+            .iter()
+            .find(|(var, _)| *var == e.vertex.0)
+            .unwrap_or_else(|| panic!("an endpoint of no named variable: {e}"));
+        name.to_string()
+    }
+
+    /// The table, written by hand.
+    fn table() -> Table {
+        let kinds = |k: &str| BTreeSet::from([k.to_string()]);
+        Table {
+            sources: ["v", "w", "u"]
+                .map(|n| (n.to_string(), kinds(&format!("Src {n}"))))
+                .into(),
+            sinks: ["v", "w", "t"]
+                .map(|n| (n.to_string(), kinds(&format!("Snk {n}"))))
+                .into(),
+            reach: [("v", "v"), ("u", "w"), ("v", "t")]
+                .map(|(s, t)| (s.to_string(), t.to_string()))
+                .into(),
+        }
+    }
+
+    fn forms() -> Vec<Form> {
+        forms(
+            [
+                Kinds::Eq("Src v"),
+                Kinds::Ne("Src v"),
+                Kinds::In(&["Src u", "Nope"]),
+            ],
+            [
+                Kinds::Eq("Snk t"),
+                Kinds::Ne("Snk t"),
+                Kinds::In(&["Snk v", "Snk w"]),
+            ],
+        )
+    }
+
+    fn answer(&self, form: &Form) -> Vec<(String, String)> {
+        engine_answer(&self.facts, None, form, |e| self.name(e))
+    }
+}
+
 /// `each source -> each sink` reports a path for exactly the pairs with a flow. For `labels.c`
-/// those are its known table. For a Flowy fixture they are what the reach projection reaches;
+/// those are its known table. For [`Shared`] they are its known table, which is also what the
+/// reach projection reaches. For a Flowy fixture they are what the reach projection reaches;
 /// and restricted to the pairs whose sink is labelled with the source's kind, they are what
 /// [`engine_observable`] and the reference evaluator observe.
 #[test]
@@ -772,6 +910,14 @@ fn each_each_is_the_reach_table() {
             |form| labels_answer(model, form),
         );
     }
+    let shared = Shared::new();
+    let table = Shared::table();
+    assert_eq!(
+        projected_table("shared", &shared.facts, |e| shared.name(e)),
+        table,
+        "shared: the reach projection is not the known table"
+    );
+    check_forms("shared", &table, &[each_each], |form| shared.answer(form));
     for (name, _, _) in flowy_fixtures() {
         let flowy = flowy(name);
         let table = flowy.table();
@@ -862,6 +1008,11 @@ fn every_form_follows_from_the_table() {
         None,
         "labels.c, with no query"
     );
+
+    let shared = Shared::new();
+    check_forms("shared", &Shared::table(), &Shared::forms(), |form| {
+        shared.answer(form)
+    });
 
     // The index saves `assign` in function order, but no reader may rely on that: an index in
     // any other row order gets the same answer. Reversed, the rows are in descending order.

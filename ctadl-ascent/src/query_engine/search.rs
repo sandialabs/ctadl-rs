@@ -43,7 +43,10 @@ The regime:
    the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
-to its end, reporting what each reaches rather than paths. Only tests use it.
+to its end, reporting what each reaches rather than paths: a row per
+call-argument or sink vertex it arrives at, with targets as above, so a
+source on a sink's vertex is listed as reaching it only across a call. Only
+tests use it.
 */
 
 use std::collections::BTreeSet;
@@ -64,7 +67,7 @@ use crate::facts::{
     FlowEdge, FlowVariable, FunctionId, IdMap, Path, TaintDirection, TaintLevel, TaintState,
 };
 
-use super::compact::{CompactGraph, VarId};
+use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId};
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
@@ -277,8 +280,10 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 
 /// Everything the matched sources reach, per source: one search per source start node, from
 /// that node alone, with every sink as a target, run to its end. No path is reported. The rows are
-/// a seed row per endpoint, and a row per reached call-argument or sink vertex for each source
-/// endpoint on the start node.
+/// a row per call-argument or sink vertex the search arrives at, for each source endpoint on the
+/// start node; the start state is no arrival. A state on a sink vertex is a target unless it is
+/// home, as in [`answer_query`]: a source on a sink's vertex is listed as reaching that sink only
+/// by a route back to it across a call.
 ///
 /// No run of `ctadl query` computes this; it is the observable the reference evaluator is
 /// compared with.
@@ -297,21 +302,27 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
         .map(|vertex| graph.endpoint_vertex(vertex))
         .collect();
 
+    let starts: Vec<CompactNode> = resolved
+        .sources
+        .iter()
+        .map(|s| graph.endpoint_start(&s.node))
+        .collect();
+    let shared = SharedVertices::new(&starts, &sink_nodes);
+
     let mut scratch = graph.scratch();
-    let mut taint = seed_rows(facts);
-    for source in &resolved.sources {
-        let start = graph.endpoint_start(&source.node);
-        let found = graph.sweep(&mut scratch, [start], |n, _| {
-            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())))
+    let mut taint = Vec::new();
+    for (source, start) in resolved.sources.iter().zip(starts) {
+        let found = graph.sweep(&mut scratch, [shared.start(start)], |n, _| {
+            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())) && !shared.is_home(n))
         });
         let search = &found.search;
         for st in &search.states {
-            if st.parent.is_none() {
-                // The start state is already covered by the endpoint seed rows.
+            // Emit only call-arg vertices and sink vertices a flow arrived at. Interior states
+            // are search bookkeeping, not results. A home state is on a sink vertex, and no
+            // arrival at it.
+            if st.parent.is_none() || shared.is_home(&st.node) {
                 continue;
             }
-            // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
-            // are search bookkeeping, not results.
             let (f, v) = graph.key_of(st.node.var());
             if v.as_call_arg().is_none() && !sink_nodes.contains(&(st.node.var(), st.node.path())) {
                 continue;
