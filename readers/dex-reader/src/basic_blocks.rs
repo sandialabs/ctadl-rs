@@ -211,8 +211,40 @@ pub fn block_successors(code: &CodeItem, items: &[DecodedCodeItem]) -> Vec<Vec<u
 
     let mut result = Vec::with_capacity(blocks.len());
     for (block_idx, block) in blocks.iter().enumerate() {
-        let terminator_index = (block.start..block.end)
-            .rfind(|&j| matches!(items[j], DecodedCodeItem::Instruction { .. }));
+        let instructions = || {
+            (block.start..block.end)
+                .rev()
+                .filter(|&j| matches!(items[j], DecodedCodeItem::Instruction { .. }))
+        };
+        // The assembler pads a switch payload to a 4-byte boundary with a `nop`, which can land
+        // after a `goto`, `return` or `throw` in the same block; the block still ends there.
+        let terminator_index = instructions()
+            .find(|&j| {
+                !matches!(
+                    items[j],
+                    DecodedCodeItem::Instruction {
+                        inst: Instruction::Nop(_),
+                        ..
+                    }
+                )
+            })
+            .filter(|&j| {
+                matches!(
+                    items[j],
+                    DecodedCodeItem::Instruction {
+                        inst: Instruction::Goto(_)
+                            | Instruction::Goto16(_)
+                            | Instruction::Goto32(_)
+                            | Instruction::Throw(_)
+                            | Instruction::Return(_)
+                            | Instruction::ReturnVoid(_)
+                            | Instruction::ReturnWide(_)
+                            | Instruction::ReturnObject(_),
+                        ..
+                    }
+                )
+            })
+            .or_else(|| instructions().next());
 
         let succs = match terminator_index.and_then(|i| {
             let DecodedCodeItem::Instruction { offset: pc, inst } = &items[i] else {
@@ -402,6 +434,33 @@ mod tests {
         assert_eq!(succs.len(), 2);
         assert_eq!(succs[0], vec![1]); // goto targets block 1
         assert_eq!(succs[1], vec![]); // return has no successors
+    }
+
+    #[test]
+    fn a_goto_before_payload_padding_keeps_its_target() {
+        // Block 0: goto block 2. Block 1: return-void. Block 2: goto block 1, then the `nop` that
+        // pads a payload.
+        let items: Vec<DecodedCodeItem> = vec![
+            DecodedCodeItem::Instruction {
+                offset: 0,
+                inst: Instruction::Goto(Format10t { off: 3 }),
+            },
+            DecodedCodeItem::Instruction {
+                offset: 1,
+                inst: Instruction::ReturnVoid(Format10x),
+            },
+            DecodedCodeItem::Instruction {
+                offset: 3,
+                inst: Instruction::Goto(Format10t { off: -2 }),
+            },
+            DecodedCodeItem::Instruction {
+                offset: 4,
+                inst: Instruction::Nop(Format10x),
+            },
+        ];
+        let code = empty_code_item();
+        let succs = super::block_successors(&code, &items);
+        assert_eq!(succs, [vec![2], vec![], vec![1]]);
     }
 
     #[test]
