@@ -42,25 +42,25 @@ the first that matches wins, so `y = value(a);` is a `value` operand and never a
 named `value`.
 
 ```text
-program    = { def } ;
-def        = "var" ident ";"
-           | "def" ident "(" [ param { "," param } ] ")" [ ":" int ] [ where ]
-             "{" { block } "}" ;
-param      = ident [ "copied" | "shared_fields" | "shared" ] ;
-where      = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
-entry      = path ( "<-" | "</-" ) path ;
-block      = ident ":" { stmt } terminator ;
-stmt       = path "=" operand { "," operand } ";"         (* assignment *)
-           | path "=" path actuals ";"                     (* call with a result *)
-           | path actuals ";" ;                            (* call *)
-actuals    = "(" [ operand { "," operand } ] ")" ;
-terminator = "goto" ident { "," ident } ";"
-           | "return" [ operand ] ";" ;
-operand    = "ptr" "<" ident ">"
-           | "value" "(" path ")"
-           | path | int | string ;
-path       = ident { segment } ;
-segment    = "." ( "*" | "#value" | ident | "[" int "]" ) ;
+program     = { def } ;
+def         = "var" ident ";"
+            | "def" ident "(" [ param { "," param } ] ")" [ ":" int ] [ where ]
+              "{" { block } "}" ;
+param       = ident [ "copied" | "shared_fields" | "shared" ] ;
+where       = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
+entry       = access_path ( "<-" | "</-" ) access_path ;
+block       = ident ":" { stmt } terminator ;
+stmt        = access_path "=" operand { "," operand } ";"       (* assignment *)
+            | access_path "=" access_path actuals ";"           (* call with a result *)
+            | access_path actuals ";" ;                         (* call *)
+actuals     = "(" [ operand { "," operand } ] ")" ;
+terminator  = "goto" ident { "," ident } ";"
+            | "return" [ operand ] ";" ;
+operand     = "ptr" "<" ident ">"
+            | "value" "(" access_path ")"
+            | access_path | int | string ;
+access_path = ident { segment } ;
+segment     = "." ( "*" | "#value" | ident | "[" int "]" ) ;
 ```
 
 `source`, `errsource`, `sink` and `errsink` are not in the grammar: an endpoint is written as a
@@ -71,9 +71,9 @@ call (F9).
 **F3.** A file is one program. Several programs of one project (G3) are written in one file
 separated by lines `// --- program ---` (`frontends/ctadl-flowy/src/lib.rs:278`); each program is
 the file with the other programs' lines blanked, so an error's position is a position in the file.
-The definitions of a program may come in any order: a function may call one defined after it,
-and a global is visible in every function. Two functions of one name are an error, and so is a
-function named `source`, `errsource`, `sink` or `errsink`.
+Any function may call any other regardless of definition order, and a global is visible in every
+function. Two functions of one name are an error, and so is a function named `source`,
+`errsource`, `sink` or `errsink`.
 
 ```flowy
 // fixture: frontends/ctadl-flowy/tests/semantics/g03_two_programs.flowy
@@ -103,7 +103,7 @@ s:
 
 - **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
   `shared`, default `shared_fields`) is the IR's `ParameterType`
-  (`ctadl-ir/src/cir/mod.rs:874`): which of its paths the caller shares with the callee. The
+  (`ctadl-ir/src/cir/mod.rs:874`): which of its access paths the caller shares with the callee. The
   reference implementation does not read it, the engines do (the `shared formals` and `copied
   formals` rows of the [register](limitations.md#approximations-register)). A parameter may not
   have a global's name.
@@ -139,19 +139,20 @@ merge:
 
 | form | meaning |
 | --- | --- |
-| `y = e;` | a copy (S5); a load when `e` has a path, `y = x.f` |
-| `y.d = e;` | a store, `d` a non-empty path |
+| `y = e;` | a copy (S5); a load when `e` is an access path with segments, `y = x.f` |
+| `y.d = e;` | a store, `d` one or more segments |
 | `y = e_1, ..., e_n;` | one assignment of several sources, each its own assignment (phi-like) |
 | `y = value(x.s);` | `y`'s value is computed from `x.s`'s; `value(..)` is only an assignment source |
 | `y = ptr<F>;` | the target label `F` (S11) |
 | `y.d = f(a_1, ..., a_n);` | a call with a result, then a copy or store of it |
 | `f(a_1, ..., a_n);` | a call |
 
-The destination of any of them may have a path, so a multi-source assignment or a call result can
-be stored. A callee that is the bare name of a function the program defines is a direct call;
-any other callee is an indirect call through its access path, a local holding `ptr<F>` (`r =
-f(a);`) or a path (`r = o.op(a);`). An undefined bare name is an indirect call through a local no
-one wrote: zero assignments (S10). Extra actuals bind no formal.
+The destination of any of them may be an access path with segments, so a multi-source assignment
+or a call result can be stored. A callee that is the bare name of a function the program defines
+is a direct call; any other callee is an indirect call through its access path, a local holding
+`ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An undefined bare name
+is an indirect call through a local no one wrote: zero assignments (S10). Extra actuals bind no
+formal.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/value_flow.tnt
@@ -178,14 +179,14 @@ s:
 
 ### Access paths
 
-**F6.** An access path is a variable and a path of segments: `.f` a field, `.[k]` an offset,
+**F6.** An access path is a variable and a sequence of segments: `.f` a field, `.[k]` an offset,
 `.deref`, and `.#value` (S1). `.*` parses and is an error: Flowy has no wildcard. The variable is
 a parameter if the function has one of that name, a global if the program declares one, and a
 local otherwise.
 
-Paths are normalized (S2) and classified (S3) as the IR's are, after lowering. So `p.[4].[4]` is
-`p.[8]`, `q.[0].f` is `q.f`, a void path (`p.#value.f`) is a verifier error, and an address
-destination `p.[k] = e` is the S5 rewrite `p = e.[-k]`.
+Access paths are normalized (S2) and classified (S3) as the IR's are, after lowering. So
+`p.[4].[4]` is `p.[8]`, `q.[0].f` is `q.f`, a void access path (`p.#value.f`) is a verifier
+error, and an address destination `p.[k] = e` is the S5 rewrite `p = e.[-k]`.
 
 ```flowy
 // fixture: frontends/ctadl-flowy/tests/semantics/s02_normal_form.flowy
@@ -263,8 +264,8 @@ s:
 ### Summaries
 
 **F8.** `where summaries [d <- s, ...]` requires `F`'s summary to have the flow from the port `s`
-to the port `d`; `d </- s` requires it not to. A port is `return`, a parameter, or a global, with
-a path (F6).
+to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on
+`return`, a parameter, or a global.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/ex3.tnt
@@ -294,7 +295,7 @@ start:
 ### Endpoints
 
 **F9.** Sources and sinks are written as calls of four intrinsics, with a label `L` and an
-optional path count `n`:
+optional flow-path count `n`:
 
 | form | declares |
 | --- | --- |
@@ -305,9 +306,9 @@ optional path count `n`:
 
 `e` is any operand but `value(..)`, usually an access path. The label is an identifier, and names
 nothing: `L` is the label `%L` whatever `L` is as a variable, and one label in two functions is one
-label. `n`, an integer of zero or more, is the number of paths that must reach the sink or leave
-the source (F15). A source is only the result of a call with a destination, and a sink only a
-call statement: `source(...)` as a statement and `y = sink(...)` declare nothing (see
+label. `n`, an integer of zero or more, is the number of flow paths that must reach the sink or
+leave the source (F15). A source is only the result of a call with a destination, and a sink only
+a call statement: `source(...)` as a statement and `y = sink(...)` declare nothing (see
 [Gaps](#gaps)).
 
 ## Semantics
@@ -346,7 +347,8 @@ nothing under them.
 - **A sink** `sink(x.s, L)` lowers to `t = x.s; sink(t, "%L")`, and the call is then dropped from
   the call graph. The sink is on `t`, a copy of `x.s` as it is at the sink: `x` at its version
   there (S16), the memory under it flow-insensitively. So the sink observes `x.s` and
-  `x.s.#value`, and a sink on an expression that is not a path (`sink(3, L)`) observes a constant.
+  `x.s.#value`, and a sink on an expression that is not an access path (`sink(3, L)`) observes a
+  constant.
 
 Each source and each sink is therefore on a variable no other endpoint is on.
 
@@ -367,11 +369,11 @@ s:
 (`q = p`, transitively), is **anchored at the caller's argument**: in the engines it is one
 endpoint per call site of its function, on the argument that call passes for that parameter
 (`ctadl-index/src/facts/query_endpoint.rs:147`), so two calls of the function are two flows. A
-function no call reaches keeps the sink in its own body. A sink on a path of a parameter
-(`sink(p.f, L)`) is on the load's `t` and is not anchored, and neither is a source, whose port
-is a call's result. Anchoring changes what the engines report as paths and their count (F15),
-not the observable: the reference observes the sink in every instance of the function, the same
-union.
+function no call reaches keeps the sink in its own body. A sink on an access path that extends
+a parameter (`sink(p.f, L)`) is on the load's `t` and is not anchored, and neither is a source,
+whose port is a call's result. Anchoring changes what the engines report as flow paths and their
+count (F15), not the observable: the reference observes the sink in every instance of the
+function, the same union.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/callsite_paths.tnt
@@ -397,7 +399,7 @@ s:
 }
 ```
 
-**F13.** A sink reached only by its own source: the query reports no path that has no step,
+**F13.** A sink reached only by its own source: the query reports no flow path that has no step,
 so a source on a sink's vertex reaches that sink only by a route back to it across a call
 (`ctadl-ascent/src/query_engine/answer.rs:21`). Flowy cannot write such a program: by F11 every
 source and every sink has a variable of its own, and F12 anchors only sinks. So no Flowy test
@@ -447,9 +449,9 @@ s:
 | | semantics corpus | `.tnt` fixtures | `ctadl import`, `index`, `query` |
 | --- | --- | --- | --- |
 | runs on | the reference | the index and the query, under each context join | the index and the query |
-| `sink`, `errsink` | reached, not reached | on a path, on none | a sink of the run |
-| `source`, `errsource` | seeds a label | on a path, on none | a source of the run |
-| path count `n` | ignored | exactly `n` paths | ignored |
+| `sink`, `errsink` | reached, not reached | on a flow path, on none | a sink of the run |
+| `source`, `errsource` | seeds a label | on a flow path, on none | a source of the run |
+| flow-path count `n` | ignored | exactly `n` flow paths | ignored |
 | `where summaries` | ignored | the summary has the flow, or not | checked by `index`, failures logged |
 | models | none | a sibling `<stem>.models.jsonl` or `.models.ctadl` | `--models` |
 | several programs (F3) | one project | not split (see [Gaps](#gaps)) | not split |
@@ -461,9 +463,9 @@ s:
   sinks of one kind in source order. A file with a `// expect-error: <text>` line must fail to
   compile with an error that says `<text>`.
 - **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:37`) index each program
-  and query it, `each source -> each sink`, under each of the three context joins. A path
+  and query it, `each source -> each sink`, under each of the three context joins. A flow path
   counts for an endpoint only when its other end is an endpoint of the same label
-  (`ctadl-ascent/src/codegen/flowy.rs:141`). A `source` must be on a path, so a fixture gives
+  (`ctadl-ascent/src/codegen/flowy.rs:141`). A `source` must be on a flow path, so a fixture gives
   every source a sink. A summary requirement holds when the index's summary relation has the row
   for the two ports, exactly: a flow into `p.f.g` does not satisfy one into `p.f`. Fixtures the
   engine cannot satisfy yet are listed in `is_known_limitation`
