@@ -2175,13 +2175,10 @@ impl<'a> Lowerer<'a> {
             return None;
         }
         match self.lookup(name) {
-            // A borrowed local that aliases a name (`local get = ngx.req.get_headers` at chunk
-            // level) is called by the name it aliases, so a model of that name applies.
-            Some(Binding::Cell(decl))
-                if decl != self.fidx && self.qname_of(name_node).is_some() =>
-            {
-                None
-            }
+            // A local borrowed from an enclosing function is called by name, as a free name is:
+            // through the cell, a call to `local tostring = use "tostring"`, or to `local f` with
+            // `function f()` (which assigns nothing to the local), would have no target.
+            Some(Binding::Cell(decl)) if decl != self.fidx => None,
             Some(Binding::Local | Binding::Param(_) | Binding::Cell(_)) => {
                 let ap = self.eval_lvalue(name_node, blk);
                 Some(self.emit_loads(blk, ap))
@@ -3589,6 +3586,14 @@ mod tests {
         assert!(dump.contains("store $a\\.%chunk.c := "), "{dump}");
         assert!(dump.contains("assign %L0 = $a\\.%chunk.c "), "{dump}");
         assert!(!dump.contains(".d "), "{dump}");
+    }
+
+    /// A borrowed local that only names a definition (`local g` then `function g()`, which
+    /// assigns nothing to the local) is still called directly, not through its empty cell.
+    #[test]
+    fn a_borrowed_local_named_like_a_definition_is_a_direct_call() {
+        let info = import_str("local g\nfunction g() end\nlocal function h() g() end\n");
+        assert_eq!(direct_calls(&info, "m.h"), ["g"]);
     }
 
     /// A function's locals and parameters that a nested named function uses live in cells of a
