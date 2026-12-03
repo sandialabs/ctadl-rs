@@ -3289,11 +3289,14 @@ mod tests {
             local request = require "kong.pdk.request"
             local get_headers = request.get_headers
             local ngx_headers = ngx.req.get_headers
+            local g
+            function g() end
             local function run()
               request.get_headers()
               get_headers()
               ngx_headers()
               kong.request.get_header()
+              g()
             end
         "#;
         let info = import_modules(&[("kong.pdk.request", request), ("handler", handler)]);
@@ -3307,6 +3310,9 @@ mod tests {
                 // colliding with the `get_headers` above.
                 "ngx.req.get_headers",
                 "kong.request.get_header",
+                // A borrowed local that only names a definition (`function g()` assigns nothing
+                // to the local) is still called directly, not through its empty cell.
+                "g",
             ]
         );
         // The `require` itself is a call to the required module's chunk, so the module table it
@@ -3566,42 +3572,16 @@ mod tests {
         assert!(dump.contains("= @p0 "), "{dump}");
     }
 
-    /// A chunk-level local that a named function uses lives in a cell, a field of a global named
-    /// after the chunk, which the chunk and the function both read and write. Each file's chunk
-    /// has its own, so two files' locals of one name stay apart; a local no other function uses
-    /// stays a plain local.
+    /// A local that a named function uses lives in a cell, a field of a global named after the
+    /// function that declares it (`%chunk` for a chunk-level local), which the declarer and the
+    /// user both read and write; a parameter is copied into its cell on entry. Each file's chunk
+    /// has its own, so two files' locals of one name stay apart. A local no other function uses
+    /// stays a plain local, and one only a directly nested closure uses is still captured into the
+    /// closure object.
     #[test]
-    fn a_borrowed_chunk_local_is_a_cell_of_its_chunk() {
-        let src = "local c = source()\nlocal d = 1\nlocal function f() sink(c) end\n";
-        let info = import_modules(&[("a", src), ("b", src)]);
-        let mut globals: Vec<String> = info
-            .program
-            .globals
-            .iter_enumerated()
-            .map(|(_, g)| g.name.to_string())
-            .collect();
-        globals.sort();
-        assert_eq!(globals, ["a.%chunk", "b.%chunk"]);
-        let dump = info.program.to_string();
-        assert!(dump.contains("store $a\\.%chunk.c := "), "{dump}");
-        assert!(dump.contains("assign %L0 = $a\\.%chunk.c "), "{dump}");
-        assert!(!dump.contains(".d "), "{dump}");
-    }
-
-    /// A borrowed local that only names a definition (`local g` then `function g()`, which
-    /// assigns nothing to the local) is still called directly, not through its empty cell.
-    #[test]
-    fn a_borrowed_local_named_like_a_definition_is_a_direct_call() {
-        let info = import_str("local g\nfunction g() end\nlocal function h() g() end\n");
-        assert_eq!(direct_calls(&info, "m.h"), ["g"]);
-    }
-
-    /// A function's locals and parameters that a nested named function uses live in cells of a
-    /// global named after the function; a parameter is copied into its cell on entry. A local
-    /// only a directly nested closure uses is still captured into the closure object.
-    #[test]
-    fn a_borrowed_function_local_is_a_cell_of_its_function() {
-        let src = r#"
+    fn a_borrowed_local_is_a_cell_of_its_declarer() {
+        let chunk = "local c = source()\nlocal d = 1\nlocal function f() sink(c) end\n";
+        let outer = r#"
             function outer(p)
                 local q = p
                 local r = p
@@ -3609,15 +3589,19 @@ mod tests {
                 local k = function() return q, r end
             end
         "#;
-        let info = import_str(src);
-        let globals: Vec<String> = info
+        let info = import_modules(&[("a", &format!("{chunk}{outer}")), ("b", chunk)]);
+        let mut globals: Vec<String> = info
             .program
             .globals
             .iter_enumerated()
             .map(|(_, g)| g.name.to_string())
             .collect();
-        assert_eq!(globals, ["outer"]);
+        globals.sort();
+        assert_eq!(globals, ["a.%chunk", "b.%chunk", "outer"]);
         let dump = info.program.to_string();
+        assert!(dump.contains("store $a\\.%chunk.c := "), "{dump}");
+        assert!(dump.contains("assign %L0 = $a\\.%chunk.c "), "{dump}");
+        assert!(!dump.contains(".d "), "{dump}");
         assert!(dump.contains("store $outer.p := @p0 "), "{dump}");
         assert!(dump.contains("store $outer.q := "), "{dump}");
         assert!(!dump.contains("$outer.r"), "{dump}");
