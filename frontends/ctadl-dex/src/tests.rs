@@ -1442,10 +1442,12 @@ fn a_computed_key_is_not_followed() {
 #[test]
 fn a_return_before_payload_padding_keeps_its_value() {
     let bodies = keyed_fixture();
-    let table1 = &bodies["Lkeyed/Di;->table1(I)Ljava/lang/Object;"];
+    // The overflow table's last case, B, is the one the padding follows.
+    let overflow = &bodies["Lkeyed/Di;->overflow(II)Ljava/lang/Object;"];
     assert!(
-        table1.contains("java<Lkeyed/C;>") && !table1.contains("return <const: []>, <const: []>"),
-        "{table1}"
+        overflow.contains("java<Lkeyed/B;>")
+            && !overflow.contains("return <const: []>, <const: []>"),
+        "{overflow}"
     );
 }
 
@@ -1457,9 +1459,13 @@ fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
     let bodies = keyed_fixture();
     let unknown = &bodies["Lkeyed/Di;->useBigUnknown(I)Ljava/lang/Object;"];
     assert!(!unknown.contains("Lkeyed/Di;->big"), "{unknown}");
-    assert!(bodies["Lkeyed/Di;->useBig()Ljava/lang/Object;"]
-        .contains("direct-call Lkeyed/Di;->big$key1(I)Ljava/lang/Object;"));
+    assert!(
+        bodies["Lkeyed/Di;->useBig()Ljava/lang/Object;"]
+            .contains("direct-call Lkeyed/Di;->big$key1(I)Ljava/lang/Object;")
+    );
     // A small dispatcher's unknown-key call stays.
-    assert!(bodies["Lkeyed/Di;->useUnknown(I)Ljava/lang/String;"]
-        .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;"));
+    assert!(
+        bodies["Lkeyed/Di;->useUnknown(I)Ljava/lang/String;"]
+            .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;")
+    );
 }
