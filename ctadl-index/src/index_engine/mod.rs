@@ -88,6 +88,11 @@ lsm::lsm_col!(
     [FlowVariable, Path, crate::facts::VertexPad],
     valid = FlowVertex::is_valid
 );
+lsm::lsm_col!(
+    CallTargetObject,
+    [u32],
+    valid = |c: &CallTargetObject| CallTargetObject::is_valid(*c)
+);
 
 /// An assignment statement. The order is destination vertex then source vertex.
 pub type AssignFlow = (PackedInsnSiteId, FlowVertex, FlowVertex);
@@ -1068,6 +1073,10 @@ pub trait EngineStores {
     fn store_sizes(&self) -> StoreSizes;
     /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
     fn dump_stores(&self, dump: &mut dump::RelationDump<'_>);
+    /// Takes `call_target_assign_like`'s rows out, after the run.
+    fn take_call_target_assign_like(
+        &mut self,
+    ) -> Vec<(FunctionId, FlowVariable, Path, CallTargetObject)>;
 }
 
 pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
@@ -2693,6 +2702,18 @@ macro_rules! trie_stores {
                     self.__locals_key_ind_common.for_each_row(|r| w.row(&r))
                 });
             }
+            fn take_call_target_assign_like(
+                &mut self,
+            ) -> Vec<(
+                $crate::facts::FunctionId,
+                $crate::facts::FlowVariable,
+                $crate::facts::Path,
+                $crate::facts::CallTargetObject,
+            )> {
+                std::mem::take(&mut self.call_target_assign_like)
+                    .into_iter()
+                    .collect()
+            }
         }
     };
 }
@@ -2727,6 +2748,12 @@ macro_rules! lsm_engine {
             relation alias_of_formal(FunctionId, FlowVariable, Root);
             #[ds(::lsm::ascent_provider::provider: seeded)]
             relation prog_store(FunctionId, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_edge(FunctionId, FlowVariable, Path, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_key(FunctionId, FlowVariable, Path, Path, Path);
         }
 
         /// The tuple width of `store`, which its type fixes.
@@ -2753,6 +2780,18 @@ macro_rules! lsm_engine {
                             tuple_bytes(&self.__alias_of_formal_ind_common),
                         ),
                         ("prog_store", tuple_bytes(&self.__prog_store_ind_common)),
+                        (
+                            "call_target_assign_like",
+                            tuple_bytes(&self.__call_target_assign_like_ind_common),
+                        ),
+                        (
+                            "call_target_edge",
+                            tuple_bytes(&self.__call_target_edge_ind_common),
+                        ),
+                        (
+                            "call_target_key",
+                            tuple_bytes(&self.__call_target_key_ind_common),
+                        ),
                     ],
                 }
             }
@@ -2781,6 +2820,34 @@ macro_rules! lsm_engine {
                 dump.relation("prog_store", |w| {
                     self.__prog_store_ind_common.iter().for_each(|r| w.row(&r))
                 });
+                dump.relation("call_target_assign_like", |w| {
+                    self.__call_target_assign_like_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("call_target_edge", |w| {
+                    self.__call_target_edge_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("call_target_key", |w| {
+                    self.__call_target_key_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+            }
+            fn take_call_target_assign_like(
+                &mut self,
+            ) -> Vec<(
+                $crate::facts::FunctionId,
+                $crate::facts::FlowVariable,
+                $crate::facts::Path,
+                $crate::facts::CallTargetObject,
+            )> {
+                self.__call_target_assign_like_ind_common
+                    .iter()
+                    .map(|(f, v, p, t)| (*f, *v, *p, *t))
+                    .collect()
             }
         }
 
@@ -2992,12 +3059,13 @@ macro_rules! run_engine {
             prog.dump_cond_stores(&mut dump);
             dump.finish(&prog.relation_sizes_summary());
         }
+        let mut call_target_assign_like_out = prog.take_call_target_assign_like();
         log::trace!(
             "hybrid inlining relations:\n{}",
             $crate::index_engine::HybridInliningRelations {
                 critical_summary: &prog.critical_summary,
                 resolvent: &prog.resolvent,
-                call_target_assign_like: &prog.call_target_assign_like,
+                call_target_assign_like: &call_target_assign_like_out,
                 assign_like: &*prog.assign_like_rows(),
                 locals: &*prog.locals_rows(),
                 summary: &prog.summary,
@@ -3006,7 +3074,6 @@ macro_rules! run_engine {
         );
 
         let mut assign_like_out = prog.take_assign_like(&copy_cycles);
-        let mut call_target_assign_like_out: Vec<_> = std::mem::take(&mut prog.call_target_assign_like).into_iter().collect();
         let mut const_reaches_out: Vec<_> = std::mem::take(&mut prog.const_reaches).into_iter().collect();
         copy_cycles.restore(
             &path_set,
