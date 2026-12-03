@@ -748,6 +748,68 @@ fn test_cli_import_dex_merged_classes_notifications() {
     });
 }
 
+/// A dependency-injection lookup by int key: `Di.get(id)` builds one of `n` classes by a switch
+/// on `id`, and site `j` casts what `get(j)` returns to their shared interface and calls it.
+fn keyed_lookup_source(n: usize) -> String {
+    let mut s = String::from("public class Di {\n    interface Svc { int run(); }\n");
+    for i in 0..n {
+        s += &format!(
+            "    static class S{i} implements Svc {{ public int run() {{ return {i}; }} }}\n"
+        );
+    }
+    s += "    static Object get(int id) {\n        switch (id) {\n";
+    for i in 0..n {
+        s += &format!("            case {i}: return new S{i}();\n");
+    }
+    s += "            default: return null;\n        }\n    }\n";
+    for j in 0..n {
+        s += &format!("    static int use{j}() {{ Svc s = (Svc) get({j}); return s.run(); }}\n");
+    }
+    s + "}\n"
+}
+
+/// Each constant-key lookup site resolves its call on the result to the one class its key
+/// builds, not to every class the lookup can build.
+#[test]
+fn test_cli_dex_keyed_lookup_resolves_to_its_own_class() {
+    run_store_test(|| {
+        if !android_tools_available() {
+            return;
+        }
+        const N: usize = 8;
+        let dir = tempdir().unwrap();
+        let name = "test_dex_keyed_lookup";
+        let dex = build_dex(dir.path(), "Di", &keyed_lookup_source(N));
+        let import = ArtifactImport::try_create(name, ArtifactLanguage::Dex, &dex).unwrap();
+        cli::import(&import, cli::ImportOptions::default()).unwrap();
+        let project =
+            AnalysisProject::try_create(&format!("{name}_project"), &[name], SubImports::All)
+                .unwrap();
+        cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
+        let index_path = project.index_path().unwrap();
+        let ids = ctadl_ascent::facts::IdMap::try_load(&index_path).unwrap();
+        let name = |f| {
+            ids.get_function(f)
+                .expect("an interned function")
+                .0
+                .to_string()
+        };
+        let calls = final_call_graph(&index_path);
+        for j in 0..N {
+            let caller = format!("LDi;->use{j}()I");
+            let mut runs: Vec<String> = calls
+                .iter()
+                .filter(|(c, _, _)| name(*c) == caller)
+                .map(|(_, _, callee)| name(*callee))
+                .filter(|callee| callee.ends_with("->run()I"))
+                .collect();
+            runs.sort_unstable();
+            runs.dedup();
+            assert_eq!(runs, [format!("LDi$S{j};->run()I")], "{caller}");
+        }
+    });
+}
+
 /// The final call graph as `query` sees it: codegen's `call` table plus the calls the index
 /// derived (`resolved_call`), which is where ICC pairs are persisted.
 fn final_call_graph(
