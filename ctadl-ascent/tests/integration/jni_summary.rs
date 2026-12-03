@@ -294,16 +294,46 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
 /// index's `notifications.sarif`, and the query carries both into its SARIF.
 #[test]
 fn zero_assignment_calls_are_reported() {
+    use ctadl_ascent::index_engine::{Parallelism, Storage};
     use ctadl_import::notifications::{self, Notifications};
 
     import_lua(
         "zero_calls",
-        "local t = {}\nlocal h = t.k\nh(io.read())\nprint(io.read())\n",
+        "local t = {}\nlocal h = t.k\nh(io.read())\n\
+         local function zz() print(1) end\nlocal function aa() print(2) end\nzz()\naa()\n",
     );
     let project = AnalysisProject::try_create("zero_calls", &["zero_calls"], SubImports::All)
         .expect("project");
-    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).expect("indexing");
-    let notes = Notifications::load(project.index_path().expect("index path")).expect("notes");
+    let index_notes = |parallelism, storage| {
+        let options = cli::IndexOptions {
+            parallelism,
+            storage,
+            ..Default::default()
+        };
+        cli::index(&project, &[], &[], false, options).expect("indexing");
+        Notifications::load(project.index_path().expect("index path")).expect("notes")
+    };
+    // `zz` calls `print` first, but the example is the caller with the smallest name, under
+    // every engine.
+    for parallelism in [Parallelism::Serial, Parallelism::from_jobs(4)] {
+        for storage in [Storage::Memory, Storage::Lsm] {
+            let notes = index_notes(parallelism, storage);
+            let args: Vec<_> = notes
+                .of(&notifications::CALL_WITHOUT_BODY)
+                .map(|n| n.message.arguments.clone())
+                .collect();
+            assert_eq!(
+                args,
+                [Some(vec![
+                    "print".into(),
+                    "2".into(),
+                    "zero_calls.aa".into()
+                ])],
+                "{parallelism} {storage:?}"
+            );
+        }
+    }
+    let notes = index_notes(Parallelism::Serial, Storage::Memory);
     for descriptor in [
         &notifications::UNRESOLVED_INDIRECT_CALL,
         &notifications::CALL_WITHOUT_BODY,

@@ -330,8 +330,12 @@ fn push_zero_assignment_notes(
         let caller = crate::facts::InsnSiteId::try_from(*site)
             .map(|s| name(s.func_id))
             .unwrap_or_default();
-        let entry = bodyless.entry(name(*callee)).or_insert((0, caller));
-        entry.0 += 1;
+        let (count, example) = bodyless.entry(name(*callee)).or_insert((0, caller.clone()));
+        *count += 1;
+        // The smallest by name, so the order the fixpoint resolved the calls in cannot change it.
+        if caller < *example {
+            *example = caller;
+        }
     }
     for (callee, (count, example)) in bodyless {
         notes.push(
