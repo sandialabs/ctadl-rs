@@ -1107,7 +1107,12 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         let prefix = |k: &K| -> SmallVec<[u64; 4]> { words(k)[..prefix_len].into() };
         let mut sources: Vec<Peekable<Box<dyn Iterator<Item = SmallVec<[u64; 4]>> + '_>>> =
             Vec::new();
-        let mut mem: Vec<_> = self.memtable.sorted().into_iter().map(|(k, _)| prefix(k)).collect();
+        let mut mem: Vec<_> = self
+            .memtable
+            .sorted()
+            .into_iter()
+            .map(|(k, _)| prefix(k))
+            .collect();
         mem.dedup();
         sources.push((Box::new(mem.into_iter()) as Box<dyn Iterator<Item = _>>).peekable());
         for run in self.levels.iter().flatten() {

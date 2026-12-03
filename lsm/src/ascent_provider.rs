@@ -1160,7 +1160,10 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
         let k = const { K::SIZES.len() };
         let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
         let mut blob = [0u64; W];
-        key.encode_at(bytemuck::bytes_of_mut(&mut blob), &Self::LAYOUT.offsets()[..k]);
+        key.encode_at(
+            bytemuck::bytes_of_mut(&mut blob),
+            &Self::LAYOUT.offsets()[..k],
+        );
         let mut keys = self.set.keys_with_prefix(&blob[..prefix_words]).peekable();
         keys.peek()?;
         Some(SuffixIter {

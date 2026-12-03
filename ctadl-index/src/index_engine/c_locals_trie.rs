@@ -1312,7 +1312,8 @@ where
         &'a self,
         f: impl Fn((&'a F, &'a V), Self::Group<'a>) -> R + Send + Sync + 'a,
     ) -> impl ParallelIterator<Item = R> + 'a {
-        DashMapViewParIter::new(self.fwd.frozen()).map(move |((k1, k2), group)| f((k1, k2), group.iter()))
+        DashMapViewParIter::new(self.fwd.frozen())
+            .map(move |((k1, k2), group)| f((k1, k2), group.iter()))
     }
     #[inline]
     fn num_groups(&self) -> usize {

@@ -69,8 +69,7 @@ pub fn covers(held: Cond, c: Cond) -> bool {
 /// `(K1, K2, P, A, B)`, read by group `(K1, K2)` and by path `(K1, K2, P)`. The in-memory trie
 /// [`LocalsIndCommon`], or under `Storage::Lsm` an LSM store ([`super::lsm_cond`]).
 pub trait AlwaysSet<K1: Col, K2: Col, P: Col, A: Col, B: Col>: Default {
-    /// Whether [`Self::groups`] yields each group once and [`Self::by_path`] each path once. An
-    /// LSM store yields one once per run that holds it.
+    /// Whether [`Self::groups`] yields each group once and [`Self::by_path`] each path once.
     const UNIQUE_KEYS: bool;
     type Rows<'a>: Iterator<Item = (&'a K1, &'a K2, &'a P, &'a A, &'a B)> + Clone
     where
@@ -791,8 +790,7 @@ where
             if let Some((k, it)) = &mut self.cur_cond {
                 for (p, abs) in it.by_ref() {
                     // A path with an `Always` row was yielded above, with these rows too.
-                    if S::UNIQUE_KEYS && s.always.has_path(&(k.0.clone(), k.1.clone(), p.clone()))
-                    {
+                    if S::UNIQUE_KEYS && s.always.has_path(&(k.0.clone(), k.1.clone(), p.clone())) {
                         continue;
                     }
                     return Some(((&k.0, &k.1, p), CondGet::new(None, Some(abs.iter()))));
@@ -878,8 +876,14 @@ pub mod locals {
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
     /// The bound on a `locals`-order store's `Always` half.
-    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>: AlwaysSet<T0, T1, T2, T3, T4> {}
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T1, T2, T3, T4>> Always<T0, T1, T2, T3, T4> for S {}
+    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>:
+        AlwaysSet<T0, T1, T2, T3, T4>
+    {
+    }
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T1, T2, T3, T4>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
 
     marker!(ToNone, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
     marker!(To01, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T1), (T2, T3, T4, Cond)>, _rel => NoopWrite::default());
@@ -910,8 +914,7 @@ pub mod locals {
 
     // ---- none: every row ----
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
@@ -974,8 +977,7 @@ pub mod locals {
 
     // ---- 0_1_2: (T0, T1, T2) -> (T3, T4, Cond), the exact-path probe ----
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, To012<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To012<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T1, T2);
         type Value = (&'a T3, &'a T4, &'a Cond);
@@ -1014,8 +1016,7 @@ pub mod locals {
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = &'a ();
@@ -1047,9 +1048,15 @@ pub mod locals {
     }
 
     /// The store's rows as [`Rows`].
-    pub struct AsRows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S = LocalsIndCommon<T0, T1, T2, T3, T4>>(
-        pub &'a Store<T0, T1, T2, T3, T4, S>,
-    );
+    pub struct AsRows<
+        'a,
+        T0: Col,
+        T1: Col,
+        T2: Col,
+        T3: Col,
+        T4: Col,
+        S = LocalsIndCommon<T0, T1, T2, T3, T4>,
+    >(pub &'a Store<T0, T1, T2, T3, T4, S>);
     impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
         Rows<Row<T0, T1, T2, T3, T4>> for AsRows<'_, T0, T1, T2, T3, T4, S>
     {
@@ -1081,8 +1088,14 @@ pub mod assign {
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
     /// The bound on an `assign`-order store's `Always` half, in the relation's column order.
-    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>: AlwaysSet<T0, T3, T4, T1, T2> {}
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T3, T4, T1, T2>> Always<T0, T1, T2, T3, T4> for S {}
+    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>:
+        AlwaysSet<T0, T3, T4, T1, T2>
+    {
+    }
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T3, T4, T1, T2>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
 
     marker!(ToNone, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
     marker!(To03, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T3), (T1, T2, T4, Cond)>, _rel => NoopWrite::default());
@@ -1129,8 +1142,7 @@ pub mod assign {
 
     // ---- none: every row ----
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
@@ -1204,8 +1216,7 @@ pub mod assign {
 
     // ---- 0_3_4: (F, Vs, Ps) -> (Vd, Pd, Cond), the exact-path probe ----
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, To034<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To034<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T3, T4);
         type Value = (&'a T1, &'a T2, &'a Cond);
@@ -1244,8 +1255,7 @@ pub mod assign {
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
-        RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = &'a ();
@@ -1318,9 +1328,15 @@ pub mod assign {
     }
 
     /// The store's rows as [`Rows`], in the relation's column order.
-    pub struct AsRows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S = LocalsIndCommon<T0, T3, T4, T1, T2>>(
-        pub &'a Store<T0, T1, T2, T3, T4, S>,
-    );
+    pub struct AsRows<
+        'a,
+        T0: Col,
+        T1: Col,
+        T2: Col,
+        T3: Col,
+        T4: Col,
+        S = LocalsIndCommon<T0, T3, T4, T1, T2>,
+    >(pub &'a Store<T0, T1, T2, T3, T4, S>);
     impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
         Rows<Row<T0, T1, T2, T3, T4>> for AsRows<'_, T0, T1, T2, T3, T4, S>
     {
@@ -1655,7 +1671,10 @@ pub(crate) mod tests {
                 assert_eq!(store.__r_ind_common.len(), want.len());
                 let store = run!(LsmLocals, input);
                 let got = sorted(locals::AsRows(&store.__r_ind_common).stream().cloned());
-                assert_eq!(got, want, "lsm locals order, case {case}, collapse {collapse}");
+                assert_eq!(
+                    got, want,
+                    "lsm locals order, case {case}, collapse {collapse}"
+                );
                 assert_eq!(store.__r_ind_common.len(), want.len());
 
                 let want = sorted(run!(LatticeAssign, input).r);
@@ -1665,7 +1684,10 @@ pub(crate) mod tests {
                 assert_eq!(store.__r_ind_common.len(), want.len());
                 let store = run!(LsmAssign, input);
                 let got = sorted(assign::AsRows(&store.__r_ind_common).stream().cloned());
-                assert_eq!(got, want, "lsm assign order, case {case}, collapse {collapse}");
+                assert_eq!(
+                    got, want,
+                    "lsm assign order, case {case}, collapse {collapse}"
+                );
                 assert_eq!(store.__r_ind_common.len(), want.len());
             }
         }

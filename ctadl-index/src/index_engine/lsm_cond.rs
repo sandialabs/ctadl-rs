@@ -1,6 +1,5 @@
-//! The [`cond_trie`](super::cond_trie) stores of `locals`, `assign_like` and `ext_dst` under
-//! `Storage::Lsm`, with their `Always` rows in an [`LsmStore`] and their conditional rows in
-//! memory, beside it, as before.
+//! The [`cond_trie`](super::cond_trie) stores of `locals` and `assign_like` under `Storage::Lsm`:
+//! their `Always` rows in an [`LsmStore`], their conditional rows in memory beside it.
 //!
 //! An `Always` row needs no lattice: a fact held `Always` covers every condition, so the
 //! `Always` half is a plain set, which is what an `LsmStore` is. The lattice logic stays in
@@ -19,9 +18,7 @@
 //! [`cond_trie::assign`](super::cond_trie::assign).
 
 use ascent::rayon::iter::ParallelIterator;
-use lsm::ascent_provider::{
-    LsmCol, LsmStore, PrefixGroupsIter, ScanIter, SeqPar, SuffixIter,
-};
+use lsm::ascent_provider::{LsmCol, LsmStore, PrefixGroupsIter, ScanIter, SeqPar, SuffixIter};
 
 use super::c_cond_trie::{CAlwaysSet, CCol};
 use super::cond_trie::{AlwaysSet, Col};
@@ -154,10 +151,7 @@ where
         self.scan().for_each(&mut f);
     }
     fn rows(&self) -> Box<dyn Iterator<Item = Row<K1, K2, P, A, B>> + '_> {
-        Box::new(
-            self.scan()
-                .map(|(k1, k2, p, a, b)| (*k1, *k2, *p, *a, *b)),
-        )
+        Box::new(self.scan().map(|(k1, k2, p, a, b)| (*k1, *k2, *p, *a, *b)))
     }
     fn frozen_rows(&self) -> impl Iterator<Item = (&K1, &K2, &P, &A, &B)> + '_ {
         self.scan()
@@ -253,13 +247,31 @@ macro_rules! lsm_cond_locals_rel_full_ind {
 #[macro_export]
 macro_rules! lsm_cond_locals_rel_ind {
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, locals, ToNone, ($t0, $t1, $t2, $t3, $t4), ($t0, $t1, $t2, $t3, $t4))
+        $crate::lsm_cond_marker!(
+            $par,
+            locals,
+            ToNone,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t1, $t2, $t3, $t4)
+        )
     };
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [0, 1], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, locals, To01, ($t0, $t1, $t2, $t3, $t4), ($t0, $t1, $t2, $t3, $t4))
+        $crate::lsm_cond_marker!(
+            $par,
+            locals,
+            To01,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t1, $t2, $t3, $t4)
+        )
     };
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [0, 1, 2], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, locals, To012, ($t0, $t1, $t2, $t3, $t4), ($t0, $t1, $t2, $t3, $t4))
+        $crate::lsm_cond_marker!(
+            $par,
+            locals,
+            To012,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t1, $t2, $t3, $t4)
+        )
     };
 }
 
@@ -301,18 +313,36 @@ macro_rules! lsm_cond_assign_rel_full_ind {
 #[macro_export]
 macro_rules! lsm_cond_assign_rel_ind {
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, assign, ToNone, ($t0, $t1, $t2, $t3, $t4), ($t0, $t3, $t4, $t1, $t2))
+        $crate::lsm_cond_marker!(
+            $par,
+            assign,
+            ToNone,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t3, $t4, $t1, $t2)
+        )
     };
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [0, 3], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, assign, To03, ($t0, $t1, $t2, $t3, $t4), ($t0, $t3, $t4, $t1, $t2))
+        $crate::lsm_cond_marker!(
+            $par,
+            assign,
+            To03,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t3, $t4, $t1, $t2)
+        )
     };
     ($name:ident, ($t0:ty, $t1:ty, $t2:ty, $t3:ty, $t4:ty, $c:ty), $inds:tt, $par:ident, $args:tt, [0, 3, 4], $key:ty, $val:ty) => {
-        $crate::lsm_cond_marker!($par, assign, To034, ($t0, $t1, $t2, $t3, $t4), ($t0, $t3, $t4, $t1, $t2))
+        $crate::lsm_cond_marker!(
+            $par,
+            assign,
+            To034,
+            ($t0, $t1, $t2, $t3, $t4),
+            ($t0, $t3, $t4, $t1, $t2)
+        )
     };
 }
 
 /// The index marker `$to` of the `$order` store (`locals` or `assign`), serial or concurrent by
-/// `$par`, for the relation columns `$cols` whose store order is `$store`.
+/// `$par`, for the relation columns `($t0, ..., $t4)` whose store order is `$store`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! lsm_cond_marker {

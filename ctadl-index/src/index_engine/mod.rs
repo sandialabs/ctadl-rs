@@ -1173,9 +1173,7 @@ macro_rules! cond_stores {
                     reached_variables: self.__locals_ind_common.always_groups(),
                 }
             }
-            fn locals_heap_report(
-                &self,
-            ) -> Option<$crate::index_engine::locals_trie::HeapReport> {
+            fn locals_heap_report(&self) -> Option<$crate::index_engine::locals_trie::HeapReport> {
                 self.__locals_ind_common.always_heap()
             }
             fn cond_heap_report(&self) -> String {

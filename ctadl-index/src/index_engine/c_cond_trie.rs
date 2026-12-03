@@ -56,7 +56,9 @@ type SRow<'a, K1, K2, P, A, B> = (&'a K1, &'a K2, &'a P, &'a A, &'a B, &'a Cond)
 ///
 /// Threads write through [`Self::c_insert`] while the store is unfrozen and read only a frozen
 /// store; the merge runs on `&mut`. Unless a method says otherwise, it reads a frozen store.
-pub trait CAlwaysSet<K1: CCol, K2: CCol, P: CCol, A: CCol, B: CCol>: Default + Freezable + Send + Sync {
+pub trait CAlwaysSet<K1: CCol, K2: CCol, P: CCol, A: CCol, B: CCol>:
+    Default + Freezable + Send + Sync
+{
     /// As [`super::cond_trie::AlwaysSet::UNIQUE_KEYS`], for [`Self::groups`] and
     /// [`Self::par_groups`].
     const UNIQUE_KEYS: bool;
@@ -502,7 +504,9 @@ impl<K1: CCol, K2: CCol, P: CCol, A: CCol, B: CCol, S: CAlwaysSet<K1, K2, P, A, 
             cond.iter()
                 .filter(move |(k, _)| !(S::UNIQUE_KEYS && self.always.has_group(k)))
                 .map(move |(k, leaves)| {
-                    let rows = group_rows(None::<S::Group<'a>>, Some(leaves)).map(f).collect();
+                    let rows = group_rows(None::<S::Group<'a>>, Some(leaves))
+                        .map(f)
+                        .collect();
                     ((&k.0, &k.1), rows)
                 })
         });
@@ -658,7 +662,9 @@ where
             DashMapViewParIter::new(cond)
                 .filter(move |(k, _)| !(S::UNIQUE_KEYS && s.always.has_group(k)))
                 .map(move |(k, leaves)| {
-                    let rows = group_rows(None::<S::Group<'a>>, Some(leaves)).map(f).collect();
+                    let rows = group_rows(None::<S::Group<'a>>, Some(leaves))
+                        .map(f)
+                        .collect();
                     ((&k.0, &k.1), CollectedParIter(rows))
                 })
         });
@@ -696,8 +702,8 @@ macro_rules! marker {
             }
         }
         impl<T0, T1, T2, T3, T4, S> Freezable for $to<T0, T1, T2, T3, T4, S> {}
-        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>> ToRelIndex<Store<T0, T1, T2, T3, T4, S>>
-            for $to<T0, T1, T2, T3, T4, S>
+        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>>
+            ToRelIndex<Store<T0, T1, T2, T3, T4, S>> for $to<T0, T1, T2, T3, T4, S>
         {
             type RelIndex<'a>
                 = View<'a, Store<T0, T1, T2, T3, T4, S>, $to<T0, T1, T2, T3, T4, S>>
@@ -730,16 +736,16 @@ macro_rules! marker {
 /// Both write traits as no-ops, for a view whose rows the full index already put in the store.
 macro_rules! noop_writes {
     ($to:ident, $key:ty, $val:ty) => {
-        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>> RelIndexWrite
-            for View<'_, Store<T0, T1, T2, T3, T4, S>, $to<T0, T1, T2, T3, T4, S>>
+        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>>
+            RelIndexWrite for View<'_, Store<T0, T1, T2, T3, T4, S>, $to<T0, T1, T2, T3, T4, S>>
         {
             type Key = $key;
             type Value = $val;
             #[inline(always)]
             fn index_insert(&mut self, _key: Self::Key, _value: Self::Value) {}
         }
-        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>> CRelIndexWrite
-            for View<'_, Store<T0, T1, T2, T3, T4, S>, $to<T0, T1, T2, T3, T4, S>>
+        impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>>
+            CRelIndexWrite for View<'_, Store<T0, T1, T2, T3, T4, S>, $to<T0, T1, T2, T3, T4, S>>
         {
             type Key = $key;
             type Value = $val;
@@ -1098,9 +1104,9 @@ pub mod locals {
     use super::{
         CAlwaysSet, CCol, CCondTrie, CGroupsParIter, CRowsParIter, CollectedParIter, SRow, View,
     };
-    use crate::index_engine::c_locals_trie::CLocalsIndCommon;
     use super::{covers, group_rows};
     use crate::index_engine::Rows;
+    use crate::index_engine::c_locals_trie::CLocalsIndCommon;
     use crate::index_engine::cond_trie::CondGet;
     use crate::index_engine::decision::Cond;
     use crate::index_engine::locals_trie::DynIter;
@@ -1110,8 +1116,14 @@ pub mod locals {
     type DefaultAlways<T0, T1, T2, T3, T4> = CLocalsIndCommon<T0, T1, T2, T3, T4>;
 
     /// The bound on a `locals`-order store's `Always` half.
-    pub trait Always<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol>: CAlwaysSet<T0, T1, T2, T3, T4> {}
-    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: CAlwaysSet<T0, T1, T2, T3, T4>> Always<T0, T1, T2, T3, T4> for S {}
+    pub trait Always<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol>:
+        CAlwaysSet<T0, T1, T2, T3, T4>
+    {
+    }
+    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: CAlwaysSet<T0, T1, T2, T3, T4>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
     #[inline(always)]
@@ -1152,9 +1164,9 @@ pub mod assign {
     use super::{
         CAlwaysSet, CCol, CCondTrie, CGroupsParIter, CRowsParIter, CollectedParIter, SRow, View,
     };
-    use crate::index_engine::c_locals_trie::CLocalsIndCommon;
     use super::{covers, group_rows};
     use crate::index_engine::Rows;
+    use crate::index_engine::c_locals_trie::CLocalsIndCommon;
     use crate::index_engine::cond_trie::CondGet;
     use crate::index_engine::cond_trie::FromRows;
     use crate::index_engine::decision::Cond;
@@ -1165,8 +1177,14 @@ pub mod assign {
     type DefaultAlways<T0, T1, T2, T3, T4> = CLocalsIndCommon<T0, T3, T4, T1, T2>;
 
     /// The bound on an `assign`-order store's `Always` half, in the relation's column order.
-    pub trait Always<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol>: CAlwaysSet<T0, T3, T4, T1, T2> {}
-    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: CAlwaysSet<T0, T3, T4, T1, T2>> Always<T0, T1, T2, T3, T4> for S {}
+    pub trait Always<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol>:
+        CAlwaysSet<T0, T3, T4, T1, T2>
+    {
+    }
+    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: CAlwaysSet<T0, T3, T4, T1, T2>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
     /// `(F, Vs, Ps, Vd, Pd)` to `(F, Vd, Pd, Vs, Ps)`.
@@ -1197,8 +1215,8 @@ pub mod assign {
     views!(ToNone, To03, To034, ToFull; store [T0, T3, T4, T1, T2]; group_val [T1, T2, T4]);
 
     /// The seed rows, all `Always`.
-    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>> FromRows<(T0, T1, T2, T3, T4)>
-        for Store<T0, T1, T2, T3, T4, S>
+    impl<T0: CCol, T1: CCol, T2: CCol, T3: CCol, T4: CCol, S: Always<T0, T1, T2, T3, T4>>
+        FromRows<(T0, T1, T2, T3, T4)> for Store<T0, T1, T2, T3, T4, S>
     {
         fn from_rows(rows: Vec<(T0, T1, T2, T3, T4)>) -> Self {
             let store = Self::default();
@@ -1326,7 +1344,10 @@ mod tests {
                 assert_eq!(store.__r_ind_common.len(), want.len());
                 let store = run!(LsmLocals, input);
                 let got = sorted(locals::AsRows(&store.__r_ind_common).stream().cloned());
-                assert_eq!(got, want, "lsm locals order, case {case}, collapse {collapse}");
+                assert_eq!(
+                    got, want,
+                    "lsm locals order, case {case}, collapse {collapse}"
+                );
                 assert_eq!(store.__r_ind_common.len(), want.len());
 
                 let want = sorted(run!(LatticeAssign, input).r);
@@ -1336,7 +1357,10 @@ mod tests {
                 assert_eq!(store.__r_ind_common.len(), want.len());
                 let store = run!(LsmAssign, input);
                 let got = sorted(assign::AsRows(&store.__r_ind_common).stream().cloned());
-                assert_eq!(got, want, "lsm assign order, case {case}, collapse {collapse}");
+                assert_eq!(
+                    got, want,
+                    "lsm assign order, case {case}, collapse {collapse}"
+                );
                 assert_eq!(store.__r_ind_common.len(), want.len());
             }
         }

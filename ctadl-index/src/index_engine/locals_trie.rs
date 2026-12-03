@@ -1088,7 +1088,9 @@ where
             .and_then(|group| group.get(&key.2))
     }
     fn groups(&self) -> Self::Groups<'_> {
-        self.fwd.iter().map(|((f, v), group)| ((f, v), group.iter()))
+        self.fwd
+            .iter()
+            .map(|((f, v), group)| ((f, v), group.iter()))
     }
     fn by_path(&self) -> Self::ByPath<'_> {
         AllByPath {
