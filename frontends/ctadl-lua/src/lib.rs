@@ -348,6 +348,9 @@ struct Lowerer<'a> {
     borrowed: HashMap<FunctionIdx, HashMap<String, FunctionIdx>>,
     /// The node of each function that declares a cell, for the span of the cell's global.
     cell_sites: HashMap<FunctionIdx, Node<'a>>,
+    /// Locals that a `function f()` statement defines, by declaring function. The statement assigns
+    /// the local nothing, so a call to one is a call by name.
+    defined_locals: HashMap<FunctionIdx, HashSet<String>>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -428,6 +431,7 @@ impl<'a> Lowerer<'a> {
             cells: HashMap::new(),
             borrowed: HashMap::new(),
             cell_sites: HashMap::new(),
+            defined_locals: HashMap::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -1098,6 +1102,7 @@ impl<'a> Lowerer<'a> {
             borrowed: &mut self.borrowed,
             cells: &mut self.cells,
             cell_sites: &mut self.cell_sites,
+            defined_locals: &mut self.defined_locals,
         };
         scan.function(fidx, root, false, Vec::new(), root);
     }
@@ -2175,10 +2180,20 @@ impl<'a> Lowerer<'a> {
             return None;
         }
         match self.lookup(name) {
-            // A local borrowed from an enclosing function is called by name, as a free name is:
-            // through the cell, a call to `local tostring = use "tostring"`, or to `local f` with
-            // `function f()` (which assigns nothing to the local), would have no target.
-            Some(Binding::Cell(decl)) if decl != self.fidx => None,
+            // A borrowed local is called through its cell, unless the cell holds no function the
+            // index can see: the local aliases a name (`local get = ngx.req.get_headers` at chunk
+            // level), so a model of that name applies; or `function f()` defines it, which
+            // assigns the local nothing.
+            Some(Binding::Cell(decl))
+                if decl != self.fidx
+                    && (self.qname_of(name_node).is_some()
+                        || self
+                            .defined_locals
+                            .get(&decl)
+                            .is_some_and(|d| d.contains(name))) =>
+            {
+                None
+            }
             Some(Binding::Local | Binding::Param(_) | Binding::Cell(_)) => {
                 let ap = self.eval_lvalue(name_node, blk);
                 Some(self.emit_loads(blk, ap))
@@ -2688,6 +2703,7 @@ struct BorrowScan<'s, 'a> {
     borrowed: &'s mut HashMap<FunctionIdx, HashMap<String, FunctionIdx>>,
     cells: &'s mut HashMap<FunctionIdx, HashSet<String>>,
     cell_sites: &'s mut HashMap<FunctionIdx, Node<'a>>,
+    defined_locals: &'s mut HashMap<FunctionIdx, HashSet<String>>,
 }
 
 impl<'s, 'a> BorrowScan<'s, 'a> {
@@ -2752,10 +2768,15 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
         self.scopes.pop();
     }
 
+    /// The index in `frames` of the function that declares the local `name` in scope here.
+    fn declarer(&self, name: &str) -> Option<usize> {
+        let (frame, _) = self.scopes.iter().rev().find(|(_, s)| s.contains(name))?;
+        Some(*frame)
+    }
+
     /// Resolves a use of `name` in the innermost function.
     fn use_name(&mut self, name: &str) {
-        let Some(&(decl_frame, _)) = self.scopes.iter().rev().find(|(_, s)| s.contains(name))
-        else {
+        let Some(decl_frame) = self.declarer(name) else {
             return;
         };
         let here = self.frames.len() - 1;
@@ -2808,12 +2829,20 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
             }
             "function_declaration" => {
                 // A `local function f` is in scope in its own body. Any other definition's name
-                // is a path the lowering never assigns.
-                if is_local_declaration(s)
-                    && let Some(name) = s.child_by_field_name("name")
+                // is a path the lowering never assigns, even when it names a local.
+                if let Some(name) = s.child_by_field_name("name")
                     && name.kind() == "identifier"
                 {
-                    self.declare(self.text(name));
+                    let name = self.text(name);
+                    if is_local_declaration(s) {
+                        self.declare(name);
+                    } else if let Some(frame) = self.declarer(name) {
+                        let (decl, _, _) = self.frames[frame];
+                        self.defined_locals
+                            .entry(decl)
+                            .or_default()
+                            .insert(name.to_string());
+                    }
                 }
                 self.nested(s);
             }
@@ -3431,10 +3460,13 @@ mod tests {
     fn a_local_holding_a_closure_is_still_an_indirect_call() {
         // Aliasing must not swallow first-class function values: `h` denotes no name, so the call
         // stays resolved by data flow rather than becoming a direct edge to something named `h`.
+        // The same holds for `cb`, which `run` borrows from the chunk: it is called through its
+        // cell.
         let src = r#"
+            local cb = function(x) return x end
             local function run(g)
               local h = function(x) return x end
-              return h(1), g(2)
+              return h(1), g(2), cb(3)
             end
         "#;
         let info = import_modules(&[("m", src)]);
