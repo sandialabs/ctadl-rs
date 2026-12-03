@@ -71,12 +71,17 @@
 //!
 //! ## Globals
 //!
-//! A program declares one global, `$_ENV` ([`Variable::Global`]). `_ENV` is assumed never to be
+//! A program declares the global `$_ENV` ([`Variable::Global`]). `_ENV` is assumed never to be
 //! swapped out, so a free identifier
 //! (a name not bound by a `local` or a parameter) is modeled uniformly as a field of it:
 //! `n` is `$_ENV.n`, and `kong.request.x` is `$_ENV.kong.request.x`. Reads become loads and
 //! writes become stores. By G3, the imports of a project share one
 //! `$_ENV`: one VM, one environment.
+//!
+//! A local that a nested function uses is shared by the two in Lua. An anonymous function captures
+//! it into the closure object ([`Lowerer::eval_closure`]); otherwise it lives in a cell, a field of
+//! a global named after the function that declares it (`$a.b.%chunk.x` for a chunk-level `x`),
+//! which every function using it reads and writes ([`BorrowScan`]).
 //!
 //! ## Errors / exceptions
 //!
@@ -1273,6 +1278,31 @@ impl<'a> Lowerer<'a> {
         // Entry block (index 0) then a pre-allocated block for every label in the body.
         let entry_block = self.new_block();
         self.prealloc_labels(entry.body);
+
+        // A parameter a nested function uses lives in a cell: copy the argument in on entry.
+        let mut celled: Vec<(String, ParameterIdx)> = self.scopes[0]
+            .iter()
+            .filter_map(|(name, b)| match b {
+                Binding::Param(idx)
+                    if self
+                        .cells
+                        .get(&entry.fidx)
+                        .is_some_and(|c| c.contains(name)) =>
+                {
+                    Some((name.clone(), *idx))
+                }
+                _ => None,
+            })
+            .collect();
+        celled.sort_by_key(|(_, idx)| idx.index());
+        self.cur_span = self.span(entry.params.unwrap_or(entry.body));
+        for (name, idx) in celled {
+            let cell = AccessPath::new(self.cell_of(entry.fidx), [PathSegment::field(&name)]);
+            let arg = Exp::from(AccessPath::from(VariableRef::new_parameter(idx)));
+            self.assign_to(entry_block, cell, arg);
+            self.scopes[0].insert(name, Binding::Cell(entry.fidx));
+        }
+        self.cur_span = SourceInfo::default();
 
         let mut cur = Some(entry_block);
         self.lower_stmts(entry.body, &mut cur);
@@ -2745,8 +2775,7 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
             .entry(name.to_string())
             .or_insert(decl);
         let captured = anonymous && decl_frame + 1 == here;
-        // Only the chunk's locals are kept in cells.
-        if !captured && decl_frame == 0 {
+        if !captured {
             self.cells.entry(decl).or_default().insert(name.to_string());
             self.cell_sites.entry(decl).or_insert(decl_node);
         }
@@ -3562,6 +3591,34 @@ mod tests {
         assert!(dump.contains("store $a\\.%chunk.c := "), "{dump}");
         assert!(dump.contains("assign %L0 = $a\\.%chunk.c "), "{dump}");
         assert!(!dump.contains(".d "), "{dump}");
+    }
+
+    /// A function's locals and parameters that a nested named function uses live in cells of a
+    /// global named after the function; a parameter is copied into its cell on entry. A local
+    /// only a directly nested closure uses is still captured into the closure object.
+    #[test]
+    fn a_borrowed_function_local_is_a_cell_of_its_function() {
+        let src = r#"
+            function outer(p)
+                local q = p
+                local r = p
+                local function inner() sink(p, q) end
+                local k = function() return q, r end
+            end
+        "#;
+        let info = import_str(src);
+        let globals: Vec<String> = info
+            .program
+            .globals
+            .iter_enumerated()
+            .map(|(_, g)| g.name.to_string())
+            .collect();
+        assert_eq!(globals, ["outer"]);
+        let dump = info.program.to_string();
+        assert!(dump.contains("store $outer.p := @p0 "), "{dump}");
+        assert!(dump.contains("store $outer.q := "), "{dump}");
+        assert!(!dump.contains("$outer.r"), "{dump}");
+        assert!(dump.contains(".r := "), "{dump}");
     }
 
     /// The empty string is a table key like any other, but the path grammar has no spelling for
