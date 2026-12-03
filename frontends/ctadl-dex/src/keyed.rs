@@ -479,7 +479,9 @@ impl KeyedCalls {
                 let Some(Val::Key(e)) = &call.arg else {
                     continue;
                 };
-                if !e.followed(key_fn.slot, call.callee == f) || !seen[key_fn.body.block_of(call.pc)] {
+                if !e.followed(key_fn.slot, call.callee == f)
+                    || !seen[key_fn.body.block_of(call.pc)]
+                {
                     continue;
                 }
                 if this.keys.get(&call.callee).map(|g| g.slot) != Some(call.slot) {
