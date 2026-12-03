@@ -29,7 +29,7 @@
 //! `callee_info` too: its `locals` rows and call targets are its representative's, so the call
 //! resolves the same.
 
-use ctadl_ir::graph::{DirectedGraph, Successors, scc::Sccs};
+use ctadl_ir::graph::{csr::Csr, scc::Sccs};
 use hashbrown::{HashMap, HashSet};
 
 use crate::facts::{
@@ -474,7 +474,7 @@ impl Without<FunctionId, AssignLikeRow> for CopyCycles {
 /// `succ[start[u]..start[u + 1]]`. Component `c` is `members[comp_start[c]..comp_start[c + 1]]`,
 /// and comes after every component it reaches.
 fn sccs(start: &[u32], succ: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    let sccs: Sccs<u32, u32> = Sccs::new(&Csr { start, succ });
+    let sccs: Sccs<u32, u32> = Sccs::new(&Csr::new(start, succ));
     // Group the nodes by component: count each component's members, then place them.
     let mut comp_start = vec![0u32; sccs.num_sccs() + 1];
     for &c in sccs.scc_indices().iter() {
@@ -490,27 +490,6 @@ fn sccs(start: &[u32], succ: &[u32]) -> (Vec<u32>, Vec<u32>) {
         fill[c as usize] += 1;
     }
     (comp_start, members)
-}
-
-/// The graph whose node `u` has the successors `succ[start[u]..start[u + 1]]`.
-struct Csr<'a> {
-    start: &'a [u32],
-    succ: &'a [u32],
-}
-
-impl DirectedGraph for Csr<'_> {
-    type Node = u32;
-    fn num_nodes(&self) -> usize {
-        self.start.len() - 1
-    }
-}
-
-impl Successors for Csr<'_> {
-    fn successors(&self, u: u32) -> impl Iterator<Item = u32> {
-        self.succ[self.start[u as usize] as usize..self.start[u as usize + 1] as usize]
-            .iter()
-            .copied()
-    }
 }
 
 #[cfg(test)]

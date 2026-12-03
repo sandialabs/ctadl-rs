@@ -7,6 +7,7 @@ Much of this code is inspired by or cribbed from
 use crate::index::{idx::Idx, index_vec::IndexVec};
 use bit_set::BitSet;
 
+pub mod csr;
 pub mod dominators;
 pub mod reference;
 pub mod reversed;
