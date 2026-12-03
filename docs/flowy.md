@@ -1,6 +1,6 @@
 # Flowy, the IR's test language
 
-Flowy writes a CTADL IR program ([ir.md](ir.md)) by hand, with the assertions that test it in the
+Flowy expresses a CTADL IR program ([ir.md](ir.md)) by hand, with the assertions that test it in the
 same text: which labels must and must not reach a point, and which summaries a function must and
 must not have. It is how the IR's semantics and the engines that compute it are tested:
 
