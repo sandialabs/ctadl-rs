@@ -40,7 +40,7 @@ pub struct QueryFacts {
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
     /// The ports of the wildcard sinks: each a sink endpoint's vertex whose sink also matches
-    /// every extension of its path. A state on an extension is a hit on the port.
+    /// every extension of its path, whichever function the extension reaches it from.
     #[builder(default)]
     pub wildcard_sinks: Vec<(FunctionId, FlowVertex)>,
     /// The query the run answers: which of `endpoints` are its sources and sinks.

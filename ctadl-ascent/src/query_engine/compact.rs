@@ -65,6 +65,7 @@ use ctadl_ir::graph::sweep::{
 use ctadl_ir::graph::{LazyAnnotation, LazySuccessors, Visit};
 
 use super::QueryFacts;
+use super::endpoints::strip_value;
 use super::search::{HashMap, HashSet, ObjectScope, TaintNode, TaintVertex, state_after};
 
 /// The function a vertex `v` of `f` is a node of: `f`, or the global frame for a global, which
@@ -1144,17 +1145,14 @@ impl CompactGraph {
         let (v, p, level, scope) = (node.var, node.path, node.level(), node.scope());
         let origin = node.origin_bits();
 
-        // A wildcard sink matches every extension of its port: a taint on a strict extension
-        // steps onto the port, as a hit with no successors, unless the extension (or the
-        // vertex it is the `#value` of) is a sink vertex itself, which is then the target.
+        // A wildcard sink hit (see the module docs).
         if let Some((t, ports)) = self.wildcard_ports.get(&v) {
             let explicit = |q: &Path| {
                 self.sink_ext_by_var
                     .get(&v)
                     .is_some_and(|(_, ps)| ps.binary_search_by(|s| s.content_cmp(q)).is_ok())
             };
-            let bare = strip_value(&p);
-            if !explicit(&p) && !explicit(&bare) {
+            if !explicit(&p) && !explicit(&strip_value(p)) {
                 for q in ports {
                     if p.len() > q.len() && p.is_extension_of(q) {
                         let hit =
@@ -1842,15 +1840,5 @@ mod tests {
         let none = SharedVertices::new(&[off_targets], &targets);
         assert_eq!(none.len(), 0);
         assert_eq!(none.start(off_targets), off_targets);
-    }
-}
-
-/// `p` without a trailing [`PathSegment::Value`](ctadl_ir::cir::PathSegment::Value).
-fn strip_value(p: &Path) -> Path {
-    if p.iter().last().is_some_and(|s| s.is_value()) {
-        let segments: Vec<_> = p.iter().cloned().collect();
-        Path::from_accesses(segments[..segments.len() - 1].iter().cloned())
-    } else {
-        *p
     }
 }
