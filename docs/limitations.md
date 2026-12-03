@@ -59,7 +59,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 
 | Name | Where | What | Direction | Reported |
 | --- | --- | --- | --- | --- |
-| `admissible paths` | index, query | Admissible path set: suffixes outside program ∪ model ∪ one-level concatenations are dropped | loses | no (structural) |
+| `admissible paths` | index, query | Admissible path set: suffixes outside program ∪ model ∪ one-level concatenations of a model path with a program path are dropped. Two program paths are never concatenated, so a store then a load whose loaded value's field is read in a later block (`o.f = t; x = o.f; goto a; a: z = x.g`) loses `t.g` to `z`: `ssa::compose_loads` spells `x.g` as `o.f.g` only within one block, so `f.g` is not admissible. Whether such a flow survives depends on block structure and on whether any other function of the program, or a model, mentions the joined path (`s06_store_load_across_blocks.flowy`) | loses | no (structural) |
 | `callee cells merge` | index | Cells inside a callee merge all callers (S14). A global's cells merge every instance too, which is G2, not a deviation | adds | no (structural) |
 | `resolution ladder` | index | Resolution ladder: dispatch model, CHA under threshold | adds | config recorded |
 | `hybrid context` | index | Hybrid context widening (`collapse`, `bounded`, `spill`) | adds | config recorded |

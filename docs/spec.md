@@ -173,9 +173,13 @@ separately.
 - **Field propagation** is the forward and backward rules of [ir.md](ir.md#assignment) applied
   to a path's suffixes.
 - **Finite access paths.** Propagation builds only paths from the program text, from models,
-  and one-level concatenations of the two, closed under [ir.md](ir.md#normal-form)'s normal form
-  and with `p.#value` for every member. This makes the fixpoint terminate (`x = x.next`
-  would otherwise build `x.next.next...` forever) and is the main source of unsoundness.
+  and one-level concatenations of a model path with a program path (never of two program
+  paths), closed under [ir.md](ir.md#normal-form)'s normal form and with `p.#value` for every
+  member. This makes the fixpoint terminate (`x = x.next` would otherwise build
+  `x.next.next...` forever) and is the main source of unsoundness. Which paths the program text
+  has depends on how loads compose within a block, so a flow can depend on block structure
+  (the `admissible paths` row of the
+  [approximations register](limitations.md#approximations-register)).
 - **Summaries.** Local flow between paths rooted at a function's formals, its return and the
   globals it reaches becomes a summary, instantiated at each call site by substituting actuals
   for formals. Calls and returns stay matched, and cost grows with the program, not with
