@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ctadl_import::error::{Error, ErrorContext};
 use ctadl_ir::cir::call::{FunctionNames, VirtualMethodTable};
-use ctadl_ir::graph::{DirectedGraph, Successors, scc::Sccs};
+use ctadl_ir::graph::{csr::Csr, scc::Sccs};
 use ctadl_ir::*;
 
 use pcode_reader::PcodeFactsReader;
@@ -2570,7 +2570,7 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
             _ => {}
         }
     }
-    let sccs: Sccs<u32, u32> = Sccs::new(&Csr::new(ids.len(), &edges));
+    let sccs: Sccs<u32, u32> = Sccs::new(&Csr::from_edges(ids.len(), &edges));
     let scc_of = |vn| ids.get(&Node::Vnode(vn)).map(|&i| sccs.scc(i));
     sums.into_iter()
         .filter(|op| {
@@ -2579,47 +2579,6 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
         })
         .map(|op| op.outputs[0].clone())
         .collect()
-}
-
-/// The graph over the nodes `0..n` with the edges `edges`, each node's successors adjacent in
-/// one array: node `u`'s are `succ[start[u]..start[u + 1]]`.
-struct Csr {
-    start: Vec<u32>,
-    succ: Vec<u32>,
-}
-
-impl Csr {
-    fn new(n: usize, edges: &[(u32, u32)]) -> Self {
-        let mut start = vec![0u32; n + 1];
-        for &(from, _) in edges {
-            start[from as usize + 1] += 1;
-        }
-        for v in 0..n {
-            start[v + 1] += start[v];
-        }
-        let mut fill = start.clone();
-        let mut succ = vec![0u32; edges.len()];
-        for &(from, to) in edges {
-            succ[fill[from as usize] as usize] = to;
-            fill[from as usize] += 1;
-        }
-        Csr { start, succ }
-    }
-}
-
-impl DirectedGraph for Csr {
-    type Node = u32;
-    fn num_nodes(&self) -> usize {
-        self.start.len() - 1
-    }
-}
-
-impl Successors for Csr {
-    fn successors(&self, u: u32) -> impl Iterator<Item = u32> {
-        self.succ[self.start[u as usize] as usize..self.start[u as usize + 1] as usize]
-            .iter()
-            .copied()
-    }
 }
 
 #[cfg(test)]
