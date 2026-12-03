@@ -33,33 +33,27 @@ pub fn taint_index_with_config(
     let input = EngineInput::new(facts, config, id_map);
     let result = match (storage, parallelism) {
         (Storage::Lsm, parallelism) => {
-            if parallelism != Parallelism::Serial {
-                log::warn!("the LSM storage runs the serial engine only; ignoring {parallelism}");
-            }
-            let result = ctadl_index_lsm::run(input);
+            let result = match parallelism {
+                Parallelism::Serial => ctadl_index_lsm::run(input),
+                Parallelism::Threads(threads) => {
+                    index_pool(threads).install(move || ctadl_index_lsm_par::run(input))
+                }
+            };
             let mib = |bytes: usize| bytes as f64 / f64::from(1 << 20);
             let budget = lsm::memory_budget().map_or_else(
                 || "no budget".to_string(),
                 |b| format!("budget {:.1} MiB", mib(b)),
             );
             log::info!(
-                "LSM write buffers peaked at {:.1} MiB ({budget})",
-                mib(lsm::memory_peak())
+                "LSM write buffers peaked at {:.1} MiB ({budget}); run files at {:.1} MiB",
+                mib(lsm::memory_peak()),
+                mib(lsm::run_bytes_peak())
             );
             result
         }
         (Storage::Memory, Parallelism::Serial) => ctadl_index_serial::run(input),
         (Storage::Memory, Parallelism::Threads(threads)) => {
-            // A dedicated pool rather than rayon's global one, so `-j N` means exactly N index
-            // threads no matter what else in the process has touched rayon. The parallel program
-            // runs its rules with `rayon::scope` / `par_iter`, which pick up the pool they are
-            // `install`ed in.
-            let pool = ascent::rayon::ThreadPoolBuilder::new()
-                .num_threads(threads.get())
-                .thread_name(|i| format!("ctadl-index-{i}"))
-                .build()
-                .expect("spawning the index thread pool");
-            pool.install(move || ctadl_index_par::run(input))
+            index_pool(threads).install(move || ctadl_index_par::run(input))
         }
     };
     log::trace!("index result: {}", result.display(id_map));
@@ -68,4 +62,16 @@ pub fn taint_index_with_config(
         std::mem::size_of::<FlowVariable>()
     );
     result
+}
+
+/// A dedicated pool of `threads` index threads, rather than rayon's global one, so `-j N` means
+/// exactly N index threads no matter what else in the process has touched rayon. The parallel
+/// programs run their rules with `rayon::scope` / `par_iter`, which pick up the pool they are
+/// `install`ed in.
+fn index_pool(threads: std::num::NonZeroUsize) -> ascent::rayon::ThreadPool {
+    ascent::rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.get())
+        .thread_name(|i| format!("ctadl-index-{i}"))
+        .build()
+        .expect("spawning the index thread pool")
 }

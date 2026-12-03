@@ -1079,6 +1079,7 @@ dependencies = [
  "ctadl-index",
  "ctadl-index-diff",
  "ctadl-index-lsm",
+ "ctadl-index-lsm-par",
  "ctadl-index-par",
  "ctadl-index-serial",
  "ctadl-ir",
@@ -1310,6 +1311,16 @@ dependencies = [
  "ascent",
  "ctadl-index",
  "hashbrown 0.16.1",
+ "log",
+ "lsm",
+]
+
+[[package]]
+name = "ctadl-index-lsm-par"
+version = "0.1.8"
+dependencies = [
+ "ascent",
+ "ctadl-index",
  "log",
  "lsm",
 ]

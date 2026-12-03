@@ -68,6 +68,7 @@ pub mod decision;
 pub mod dump;
 pub mod hybrid_set;
 pub mod locals_trie;
+pub mod lsm_cond;
 pub mod path_group;
 pub mod path_set;
 pub mod profile;
@@ -87,6 +88,11 @@ lsm::lsm_col!(
     FlowVertex,
     [FlowVariable, Path, crate::facts::VertexPad],
     valid = FlowVertex::is_valid
+);
+lsm::lsm_col!(
+    CallTargetObject,
+    [u32],
+    valid = |c: &CallTargetObject| CallTargetObject::is_valid(*c)
 );
 
 /// An assignment statement. The order is destination vertex then source vertex.
@@ -557,7 +563,7 @@ pub enum Storage {
     #[default]
     Memory,
     /// The memory-mapped LSM maps of the `lsm` crate, which hold each index of a relation in
-    /// run files under `$TMPDIR` and only a write buffer in memory. Serial engine only.
+    /// run files under `$TMPDIR` and only a write buffer in memory.
     Lsm,
 }
 
@@ -1068,6 +1074,10 @@ pub trait EngineStores {
     fn store_sizes(&self) -> StoreSizes;
     /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
     fn dump_stores(&self, dump: &mut dump::RelationDump<'_>);
+    /// Takes `call_target_assign_like`'s rows out, after the run.
+    fn take_call_target_assign_like(
+        &mut self,
+    ) -> Vec<(FunctionId, FlowVariable, Path, CallTargetObject)>;
 }
 
 pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
@@ -1098,8 +1108,8 @@ pub trait CondStores {
         without: &W,
     ) -> Vec<AssignLikeRow>;
     fn cond_sizes(&self) -> CondSizes;
-    /// The heap of the `locals` store's `Always` rows.
-    fn locals_heap_report(&self) -> locals_trie::HeapReport;
+    /// The heap of the `locals` store's `Always` rows, if they are in memory.
+    fn locals_heap_report(&self) -> Option<locals_trie::HeapReport>;
     /// The heap of the conditional rows, one line.
     fn cond_heap_report(&self) -> String;
     fn locals_rows(&self) -> Box<dyn Rows<LocalsCondRow> + '_>;
@@ -1160,11 +1170,11 @@ macro_rules! cond_stores {
                         self.__ext_dst_ind_common.len(),
                         self.__ext_dst_ind_common.conditional_len(),
                     ),
-                    reached_variables: self.__locals_ind_common.always().num_reached_variables(),
+                    reached_variables: self.__locals_ind_common.always_groups(),
                 }
             }
-            fn locals_heap_report(&self) -> $crate::index_engine::locals_trie::HeapReport {
-                self.__locals_ind_common.always().heap_report()
+            fn locals_heap_report(&self) -> Option<$crate::index_engine::locals_trie::HeapReport> {
+                self.__locals_ind_common.always_heap()
             }
             fn cond_heap_report(&self) -> String {
                 let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
@@ -2693,7 +2703,165 @@ macro_rules! trie_stores {
                     self.__locals_key_ind_common.for_each_row(|r| w.row(&r))
                 });
             }
+            fn take_call_target_assign_like(
+                &mut self,
+            ) -> Vec<(
+                $crate::facts::FunctionId,
+                $crate::facts::FlowVariable,
+                $crate::facts::Path,
+                $crate::facts::CallTargetObject,
+            )> {
+                std::mem::take(&mut self.call_target_assign_like)
+                    .into_iter()
+                    .collect()
+            }
         }
+    };
+}
+
+/// Declares `$prog`, the index rules under the Ascent macro `$ascent` (`ascent::ascent` or
+/// `ascent::ascent_par`), with the largest store-backed relations in the `lsm` crate's stores
+/// (`Storage::Lsm`), and implements [`EngineStores`] and [`CondStores`] for it, the latter with
+/// the conditional stores of `$cond` (`cond_trie` or `c_cond_trie`).
+///
+/// The relations are redeclared onto the LSM provider (Ascent keeps a relation's last
+/// declaration). Each is `counting`, or `seeded` if it takes input rows, so none keeps its rows
+/// in its field; every one is read back, if at all, from its store. `locals` and `assign_like`
+/// keep their conditional rows in memory and their `Always` rows in an LSM store
+/// ([`lsm_cond`]); `edge_split` and `ext_dst` stay in the `$cond` stores.
+#[macro_export]
+macro_rules! lsm_engine {
+    ($ascent:path, $prog:ident, $cond:ident) => {
+        $ascent! {
+            #![measure_rule_times]
+            #![generate_run_timeout]
+            struct $prog;
+            include_source!($crate::index_engine::index_rules);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation reach_vp(FunctionId, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation actual_param(PackedInsnSiteId, FormalIndex, FlowVertex);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation alias_of_formal(FunctionId, FlowVariable, Root);
+            #[ds(::lsm::ascent_provider::provider: seeded)]
+            relation prog_store(FunctionId, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_edge(FunctionId, FlowVariable, Path, FlowVariable, Path);
+            #[ds(::lsm::ascent_provider::provider: counting)]
+            relation call_target_key(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds($crate::index_engine::lsm_cond::locals)]
+            relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
+            #[ds($crate::index_engine::lsm_cond::assign)]
+            relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+        }
+
+        /// The tuple width of `store`, which its type fixes.
+        fn tuple_bytes<T: ::lsm::ascent_provider::LsmTuple, const P: u32, const W: usize>(
+            _store: &::lsm::ascent_provider::LsmStore<T, P, W>,
+        ) -> usize {
+            ::lsm::ascent_provider::LsmStore::<T, P, W>::tuple_bytes()
+        }
+
+        impl $crate::index_engine::EngineStores for $prog {
+            fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
+                $crate::index_engine::StoreSizes {
+                    locals_key: self.locals_key.len(),
+                    bytes_per_row: vec![
+                        ("locals_key", tuple_bytes(&self.__locals_key_ind_common)),
+                        ("reach_vp", tuple_bytes(&self.__reach_vp_ind_common)),
+                        (
+                            "locals_key_wild",
+                            tuple_bytes(&self.__locals_key_wild_ind_common),
+                        ),
+                        ("actual_param", tuple_bytes(&self.__actual_param_ind_common)),
+                        (
+                            "alias_of_formal",
+                            tuple_bytes(&self.__alias_of_formal_ind_common),
+                        ),
+                        ("prog_store", tuple_bytes(&self.__prog_store_ind_common)),
+                        (
+                            "call_target_assign_like",
+                            tuple_bytes(&self.__call_target_assign_like_ind_common),
+                        ),
+                        (
+                            "call_target_edge",
+                            tuple_bytes(&self.__call_target_edge_ind_common),
+                        ),
+                        (
+                            "call_target_key",
+                            tuple_bytes(&self.__call_target_key_ind_common),
+                        ),
+                        ("locals", tuple_bytes(self.__locals_ind_common.always())),
+                        (
+                            "assign_like",
+                            tuple_bytes(self.__assign_like_ind_common.always()),
+                        ),
+                    ],
+                }
+            }
+            fn dump_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
+                dump.relation("locals_key", |w| {
+                    self.__locals_key_ind_common.iter().for_each(|r| w.row(&r))
+                });
+                dump.relation("reach_vp", |w| {
+                    self.__reach_vp_ind_common.iter().for_each(|r| w.row(&r))
+                });
+                dump.relation("locals_key_wild", |w| {
+                    self.__locals_key_wild_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("actual_param", |w| {
+                    self.__actual_param_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("alias_of_formal", |w| {
+                    self.__alias_of_formal_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("prog_store", |w| {
+                    self.__prog_store_ind_common.iter().for_each(|r| w.row(&r))
+                });
+                dump.relation("call_target_assign_like", |w| {
+                    self.__call_target_assign_like_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("call_target_edge", |w| {
+                    self.__call_target_edge_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+                dump.relation("call_target_key", |w| {
+                    self.__call_target_key_ind_common
+                        .iter()
+                        .for_each(|r| w.row(&r))
+                });
+            }
+            fn take_call_target_assign_like(
+                &mut self,
+            ) -> Vec<(
+                $crate::facts::FunctionId,
+                $crate::facts::FlowVariable,
+                $crate::facts::Path,
+                $crate::facts::CallTargetObject,
+            )> {
+                self.__call_target_assign_like_ind_common
+                    .iter()
+                    .map(|(f, v, p, t)| (*f, *v, *p, *t))
+                    .collect()
+            }
+        }
+
+        $crate::cond_stores!($prog, $cond);
     };
 }
 
@@ -2880,9 +3048,11 @@ macro_rules! run_engine {
             cond_sizes.ext_dst.0,
             prog.ext_fml.len()
         );
-        log::debug!("{locals_heap}");
+        if let Some(locals_heap) = &locals_heap {
+            log::debug!("{locals_heap}");
+        }
         log::debug!("{}", prog.cond_heap_report());
-        profile.memory.locals = Some(locals_heap);
+        profile.memory.locals = locals_heap;
         profile.memory.fixpoint_interned = interned_after
             .into_iter()
             .map(|(name, n)| (name, n - interned_before[name]))
@@ -2901,12 +3071,13 @@ macro_rules! run_engine {
             prog.dump_cond_stores(&mut dump);
             dump.finish(&prog.relation_sizes_summary());
         }
+        let mut call_target_assign_like_out = prog.take_call_target_assign_like();
         log::trace!(
             "hybrid inlining relations:\n{}",
             $crate::index_engine::HybridInliningRelations {
                 critical_summary: &prog.critical_summary,
                 resolvent: &prog.resolvent,
-                call_target_assign_like: &prog.call_target_assign_like,
+                call_target_assign_like: &call_target_assign_like_out,
                 assign_like: &*prog.assign_like_rows(),
                 locals: &*prog.locals_rows(),
                 summary: &prog.summary,
@@ -2915,7 +3086,6 @@ macro_rules! run_engine {
         );
 
         let mut assign_like_out = prog.take_assign_like(&copy_cycles);
-        let mut call_target_assign_like_out: Vec<_> = std::mem::take(&mut prog.call_target_assign_like).into_iter().collect();
         let mut const_reaches_out: Vec<_> = std::mem::take(&mut prog.const_reaches).into_iter().collect();
         copy_cycles.restore(
             &path_set,

@@ -275,15 +275,6 @@ where
         }
     }
 
-    /// Number of distinct `(F, V)` groups. That is the number of distinct variables reached by
-    /// some formal, because `fwd`'s outer key is exactly the subject of a `locals` row. It
-    /// costs O(1): the trie already keys on the prefix that a scan of the rows would have to
-    /// rediscover.
-    #[inline]
-    pub fn num_reached_variables(&self) -> usize {
-        self.fwd.len()
-    }
-
     /// Estimates the heap bytes held by the store, with the shape of its groups. An external
     /// `phys_footprint` cannot attribute bytes to one data structure, so we count them here.
     ///
@@ -1006,6 +997,130 @@ macro_rules! locals_trie_rel_ind {
     };
 }
 pub use locals_trie_rel_ind as rel_ind;
+
+/// A group's key and its leaves, from the forward map.
+type GroupEntry<'a, F, V, P, M, Fp> = (&'a (F, V), &'a Group<P, M, Fp>);
+
+impl<F, V, P, M, Fp> super::cond_trie::AlwaysSet<F, V, P, M, Fp> for LocalsIndCommon<F, V, P, M, Fp>
+where
+    F: super::cond_trie::Col,
+    V: super::cond_trie::Col,
+    P: super::cond_trie::Col,
+    M: super::cond_trie::Col,
+    Fp: super::cond_trie::Col,
+{
+    const UNIQUE_KEYS: bool = true;
+    type Rows<'a>
+        = AllRows<'a, F, V, P, M, Fp>
+    where
+        Self: 'a,
+        F: 'a,
+        V: 'a,
+        P: 'a,
+        M: 'a,
+        Fp: 'a;
+    type Group<'a>
+        = GroupIter<'a, P, M, Fp>
+    where
+        Self: 'a,
+        P: 'a,
+        M: 'a,
+        Fp: 'a;
+    type Get<'a>
+        = Get<'a, P, M, Fp>
+    where
+        Self: 'a,
+        M: 'a,
+        Fp: 'a;
+    #[allow(clippy::type_complexity)]
+    type Groups<'a>
+        = std::iter::Map<
+        GroupsIter<'a, F, V, P, M, Fp>,
+        fn(GroupEntry<'a, F, V, P, M, Fp>) -> ((&'a F, &'a V), GroupIter<'a, P, M, Fp>),
+    >
+    where
+        Self: 'a,
+        F: 'a,
+        V: 'a,
+        P: 'a,
+        M: 'a,
+        Fp: 'a;
+    type ByPath<'a>
+        = AllByPath<'a, F, V, P, M, Fp>
+    where
+        Self: 'a,
+        F: 'a,
+        V: 'a,
+        P: 'a,
+        M: 'a,
+        Fp: 'a;
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+    #[inline]
+    fn contains(&self, f: &F, v: &V, p: &P, m: &M, fp: &Fp) -> bool {
+        LocalsIndCommon::contains(self, f, v, p, m, fp)
+    }
+    #[inline]
+    fn insert(&mut self, row: &(F, V, P, M, Fp)) -> bool {
+        LocalsIndCommon::insert(self, row)
+    }
+    fn absorb(&mut self, from: &mut Self) {
+        LocalsIndCommon::absorb(self, from)
+    }
+    #[inline]
+    fn rows(&self) -> Self::Rows<'_> {
+        AllRows {
+            fwd: self.fwd.iter(),
+            cur: None,
+        }
+    }
+    #[inline]
+    fn group(&self, key: &(F, V)) -> Option<Self::Group<'_>> {
+        self.fwd.get(key).map(PathGroup::iter)
+    }
+    #[inline]
+    fn get(&self, key: &(F, V, P)) -> Option<Self::Get<'_>> {
+        self.fwd
+            .get(&(key.0.clone(), key.1.clone()))
+            .and_then(|group| group.get(&key.2))
+    }
+    fn groups(&self) -> Self::Groups<'_> {
+        self.fwd
+            .iter()
+            .map(|((f, v), group)| ((f, v), group.iter()))
+    }
+    fn by_path(&self) -> Self::ByPath<'_> {
+        AllByPath {
+            fwd: self.fwd.iter(),
+            cur: None,
+        }
+    }
+    #[inline]
+    fn has_group(&self, key: &(F, V)) -> bool {
+        self.fwd.contains_key(key)
+    }
+    #[inline]
+    fn has_path(&self, key: &(F, V, P)) -> bool {
+        self.fwd
+            .get(&(key.0.clone(), key.1.clone()))
+            .is_some_and(|group| group.get(&key.2).is_some())
+    }
+    #[inline]
+    fn num_groups(&self) -> usize {
+        self.fwd.len()
+    }
+    fn heap(&self) -> Option<HeapReport> {
+        Some(self.heap_report())
+    }
+    fn drain_groups(mut self, mut f: impl FnMut(&F, &V, &mut dyn Iterator<Item = (P, M, Fp)>)) {
+        for ((fk, v), group) in self.fwd.drain() {
+            f(&fk, &v, &mut group.into_iter());
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

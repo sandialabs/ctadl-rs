@@ -37,14 +37,23 @@
 use std::iter::{Once, once};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ascent::internal::{
+    CRelFullIndexWrite, CRelIndexRead, CRelIndexReadAll, CRelIndexWrite, Freezable,
     RelFullIndexRead, RelFullIndexWrite, RelIndexMerge, RelIndexRead, RelIndexReadAll,
     RelIndexWrite, ToRelIndex,
 };
+use ascent::rayon::iter::plumbing::{Folder, UnindexedConsumer};
+use ascent::rayon::iter::{IntoParallelIterator, ParallelIterator};
+use bytemuck::Pod;
 use smallvec::SmallVec;
 
-use crate::mmap::{IterAllRefs, KeysIter, MmapLsmMultiMap, PrefixGroups, ValsRefs};
+use crate::bloom::hash_key;
+use crate::mmap::{
+    EntryPiece, IterAllRefs, KeysIter, MmapLsmMultiMap, PrefixGroups, ValsRefs,
+    memory_over_half_budget,
+};
 
 // ---------------------------------------------------------------------------
 // Process-wide per-map memtable limit.
@@ -341,6 +350,155 @@ lsm_tuple!(0 A, 1 B, 2 C, 3 D, 4 E);
 lsm_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
 
 // ---------------------------------------------------------------------------
+// Running in parallel (`ascent_par!`).
+//
+// Parallel Ascent runs each iteration of a fixpoint loop in three steps: it
+// freezes every relation's `total` and `delta`, runs the rules on rayon
+// threads, which read only `total` and `delta` and write only `new`, through
+// `&self`, and then merges the three on one thread, through `&mut`. So no map
+// is read and written at once, and the only concurrency to get right is many
+// threads writing `new`. Those writes go to [`Pending`] shards of the map,
+// which `freeze` and the merges move into the map itself, before anything
+// reads it.
+// ---------------------------------------------------------------------------
+
+/// After a merge, writes `total`'s and `delta`'s buffers out if the buffers
+/// hold more than half the budget: no write reaches those two before the next
+/// merge, so their share of the budget is better left to the maps that take
+/// writes.
+fn flush_idle<K: Pod + Ord, V: Pod>(
+    total: &mut MmapLsmMultiMap<K, V>,
+    delta: &mut MmapLsmMultiMap<K, V>,
+) {
+    if memory_over_half_budget() {
+        total.flush().expect("failed to flush mmap LSM memtable");
+        delta.flush().expect("failed to flush mmap LSM memtable");
+    }
+}
+
+/// The writes many threads make to a map at once: shards of it, each a map of
+/// its own behind a lock, picked by the key's hash. A key always lands in the
+/// same shard, so a shard answers whether a key was written before.
+struct Pending<K, V> {
+    shards: OnceLock<Box<[Mutex<MmapLsmMultiMap<K, V>>]>>,
+}
+
+impl<K, V> Default for Pending<K, V> {
+    fn default() -> Self {
+        Self {
+            shards: OnceLock::new(),
+        }
+    }
+}
+
+impl<K: Pod + Ord, V: Pod> Pending<K, V> {
+    /// The shard for a key of hash `hash`, locked. The shards are made on the
+    /// first write, four per thread of the current rayon pool, each by
+    /// `new_shard` from the memtable limit it gets: the map's own divided
+    /// among the threads, so that the shards together buffer what four maps
+    /// would.
+    fn shard(
+        &self,
+        hash: u64,
+        new_shard: impl Fn(usize) -> MmapLsmMultiMap<K, V>,
+    ) -> MutexGuard<'_, MmapLsmMultiMap<K, V>> {
+        let shards = self.shards.get_or_init(|| {
+            let threads = ascent::rayon::current_num_threads();
+            let limit = (memtable_limit() / threads).max(1);
+            (0..4 * threads)
+                .map(|_| Mutex::new(new_shard(limit)))
+                .collect()
+        });
+        // The map's hash table places a key by the hash's low bits, so the
+        // shard is picked by others.
+        shards[(hash >> 32) as usize % shards.len()]
+            .lock()
+            .expect("an LSM shard's lock was poisoned")
+    }
+
+    /// The shard for a key of hash `hash`, locked, if any shard was made.
+    fn get(&self, hash: u64) -> Option<MutexGuard<'_, MmapLsmMultiMap<K, V>>> {
+        let shards = self.shards.get()?;
+        Some(
+            shards[(hash >> 32) as usize % shards.len()]
+                .lock()
+                .expect("an LSM shard's lock was poisoned"),
+        )
+    }
+
+    /// The entries in the shards.
+    fn len(&self) -> usize {
+        self.shards.get().map_or(0, |shards| {
+            shards
+                .iter()
+                .map(|shard| {
+                    shard
+                        .lock()
+                        .expect("an LSM shard's lock was poisoned")
+                        .len()
+                })
+                .sum()
+        })
+    }
+
+    /// Moves every shard's entries into `map`.
+    fn drain_into(&mut self, map: &mut MmapLsmMultiMap<K, V>) {
+        for shard in self
+            .shards
+            .get_mut()
+            .into_iter()
+            .flat_map(|shards| shards.iter_mut())
+        {
+            let shard = shard.get_mut().expect("an LSM shard's lock was poisoned");
+            if !shard.is_empty() {
+                map.absorb(shard);
+            }
+        }
+    }
+}
+
+/// An iterator as a `ParallelIterator` that one thread drives. The pieces of a
+/// map are what threads split; what one key matches is read on one thread.
+#[derive(Clone)]
+pub struct SeqPar<I>(pub I);
+
+impl<I> ParallelIterator for SeqPar<I>
+where
+    I: Iterator + Send,
+    I::Item: Send,
+{
+    type Item = I::Item;
+    fn drive_unindexed<C>(self, consumer: C) -> C::Result
+    where
+        C: UnindexedConsumer<Self::Item>,
+    {
+        consumer.into_folder().consume_iter(self.0).complete()
+    }
+}
+
+/// The pieces of a map (see [`MmapLsmMultiMap::key_pieces`]) as one
+/// `ParallelIterator`: threads take whole pieces and read each on its own.
+#[derive(Clone)]
+pub struct Pieces<I>(Vec<I>);
+
+impl<I> ParallelIterator for Pieces<I>
+where
+    I: Iterator + Send,
+    I::Item: Send,
+{
+    type Item = I::Item;
+    fn drive_unindexed<C>(self, consumer: C) -> C::Result
+    where
+        C: UnindexedConsumer<Self::Item>,
+    {
+        self.0
+            .into_par_iter()
+            .flat_map_iter(|piece| piece)
+            .drive_unindexed(consumer)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // An index whose key columns are not a prefix of the relation's: key ->
 // remaining columns, backed by an LSM map of its own.
 // ---------------------------------------------------------------------------
@@ -354,7 +512,9 @@ lsm_tuple!(0 A, 1 B, 2 C, 3 D, 4 E, 5 F);
 /// the ones [`layout`] gives, which is checked at compile time.
 pub struct LsmIndex<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> {
     map: MmapLsmMultiMap<[u64; KW], [u64; VW]>,
-    _marker: PhantomData<(K, V)>,
+    /// What threads wrote, under `ascent_par!`.
+    pending: Pending<[u64; KW], [u64; VW]>,
+    _marker: PhantomData<fn() -> (K, V)>,
 }
 
 impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> LsmIndex<K, V, KW, VW> {
@@ -399,6 +559,7 @@ impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> Default
         let () = Self::WIDTHS_MATCH;
         Self {
             map: MmapLsmMultiMap::with_memtable_limit(memtable_limit()),
+            pending: Pending::default(),
             _marker: PhantomData,
         }
     }
@@ -409,7 +570,7 @@ impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> Default
 /// requires) because the underlying [`ValsRefs`] is.
 pub struct ValIter<'a, K, V, const KW: usize, const VW: usize> {
     inner: ValsRefs<'a, [u64; VW]>,
-    _marker: PhantomData<(K, V)>,
+    _marker: PhantomData<fn() -> (K, V)>,
 }
 
 impl<K, V, const KW: usize, const VW: usize> Clone for ValIter<'_, K, V, KW, VW> {
@@ -439,7 +600,7 @@ impl<'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const KW: usize, const VW: usize> I
 /// Iterator over every `(key, values)` group of an [`LsmIndex`].
 pub struct AllIter<'a, K, V, const KW: usize, const VW: usize> {
     inner: IterAllRefs<'a, [u64; KW], [u64; VW]>,
-    _marker: PhantomData<(K, V)>,
+    _marker: PhantomData<fn() -> (K, V)>,
 }
 
 impl<'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const KW: usize, const VW: usize> Iterator
@@ -523,7 +684,103 @@ impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> RelIndexMerge
     for LsmIndex<K, V, KW, VW>
 {
     fn move_index_contents(from: &mut Self, to: &mut Self) {
+        from.freeze();
+        to.freeze();
         to.map.absorb(&mut from.map);
+    }
+
+    fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
+        Self::move_index_contents(delta, total);
+        std::mem::swap(new, delta);
+        delta.freeze();
+        flush_idle(&mut total.map, &mut delta.map);
+    }
+}
+
+impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> Freezable
+    for LsmIndex<K, V, KW, VW>
+{
+    /// Moves what threads wrote into the map, which reads see.
+    fn freeze(&mut self) {
+        self.pending.drain_into(&mut self.map);
+    }
+}
+
+impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize> CRelIndexWrite
+    for &LsmIndex<K, V, KW, VW>
+{
+    type Key = K;
+    type Value = V;
+
+    #[inline]
+    fn index_insert(&self, key: Self::Key, value: Self::Value) {
+        let key = LsmIndex::<K, V, KW, VW>::encode_key(&key);
+        self.pending
+            .shard(hash_key(&key), MmapLsmMultiMap::with_memtable_limit)
+            .insert(key, LsmIndex::<K, V, KW, VW>::encode_value(&value));
+    }
+}
+
+impl<'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const KW: usize, const VW: usize> CRelIndexRead<'a>
+    for LsmIndex<K, V, KW, VW>
+where
+    V::Ref<'a>: Send,
+{
+    type Key = K;
+    type Value = V::Ref<'a>;
+    type IteratorType = SeqPar<ValIter<'a, K, V, KW, VW>>;
+
+    #[inline]
+    fn c_index_get(&'a self, key: &Self::Key) -> Option<Self::IteratorType> {
+        self.index_get(key).map(SeqPar)
+    }
+}
+
+/// A key's values in one entry of an [`LsmIndex`]'s map.
+type EntryGroup<'a, K, V, const KW: usize, const VW: usize> =
+    (<K as LsmTuple>::Ref<'a>, SeqPar<ValIter<'a, K, V, KW, VW>>);
+
+impl<'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const KW: usize, const VW: usize> CRelIndexReadAll<'a>
+    for LsmIndex<K, V, KW, VW>
+where
+    K::Ref<'a>: Send,
+    V::Ref<'a>: Send,
+{
+    type Key = K::Ref<'a>;
+    type Value = V::Ref<'a>;
+    type ValueIteratorType = SeqPar<ValIter<'a, K, V, KW, VW>>;
+    #[allow(clippy::type_complexity)]
+    type AllIteratorType = Pieces<
+        std::iter::Map<
+            EntryPiece<'a, [u64; KW], [u64; VW]>,
+            fn((&'a [u64; KW], &'a [[u64; VW]])) -> EntryGroup<'a, K, V, KW, VW>,
+        >,
+    >;
+
+    /// Each entry of the map, in pieces. A key the memtable and several runs
+    /// hold comes once from each, which suits Ascent as the store's prefix
+    /// groups do.
+    fn c_iter_all(&'a self) -> Self::AllIteratorType {
+        fn group<'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const KW: usize, const VW: usize>(
+            (key, vals): (&'a [u64; KW], &'a [[u64; VW]]),
+        ) -> EntryGroup<'a, K, V, KW, VW> {
+            let offsets = LsmIndex::<K, V, KW, VW>::K_LAYOUT.offsets();
+            // SAFETY: every stored key blob was written by `encode_key`, with
+            // these offsets, from a live key.
+            let key = unsafe { K::decode_at(bytemuck::bytes_of(key), offsets) };
+            let vals = ValIter {
+                inner: ValsRefs::new(smallvec::smallvec![vals]),
+                _marker: PhantomData,
+            };
+            (key, SeqPar(vals))
+        }
+        Pieces(
+            self.map
+                .entry_pieces()
+                .into_iter()
+                .map(|piece| piece.map(group::<K, V, KW, VW> as fn(_) -> _))
+                .collect(),
+        )
     }
 }
 
@@ -580,20 +837,18 @@ impl<K: LsmTuple, V: LsmTuple, const KW: usize, const VW: usize, Rel> ToRelIndex
 /// `T` and `PREFIXES`; that is checked at compile time.
 pub struct LsmStore<T: LsmTuple, const PREFIXES: u32, const W: usize> {
     set: MmapLsmMultiMap<[u64; W], ()>,
-    _marker: PhantomData<T>,
+    /// What threads wrote, under `ascent_par!`.
+    pending: Pending<[u64; W], ()>,
+    _marker: PhantomData<fn() -> T>,
 }
 
 impl<T: LsmTuple, const PREFIXES: u32, const W: usize> Default for LsmStore<T, PREFIXES, W> {
     fn default() -> Self {
         let () = Self::WIDTH_MATCHES;
-        let mut lens: SmallVec<[usize; 2]> = SmallVec::new();
-        for k in 1..T::SIZES.len() {
-            if PREFIXES & (1 << k) != 0 {
-                lens.push(Self::LAYOUT.prefix_bytes(k));
-            }
-        }
         Self {
-            set: MmapLsmMultiMap::with_memtable_limit(memtable_limit()).with_prefix_reads(&lens),
+            set: MmapLsmMultiMap::with_memtable_limit(memtable_limit())
+                .with_prefix_reads(&Self::prefix_lens()),
+            pending: Pending::default(),
             _marker: PhantomData,
         }
     }
@@ -810,13 +1065,21 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
         W * 8
     }
 
+    /// The lengths in bytes of the prefixes some index reads the tuples by.
+    fn prefix_lens() -> SmallVec<[usize; 2]> {
+        (1..T::SIZES.len())
+            .filter(|k| PREFIXES & (1 << k) != 0)
+            .map(|k| Self::LAYOUT.prefix_bytes(k))
+            .collect()
+    }
+
     /// The number of tuples.
     pub fn len(&self) -> usize {
-        self.set.len()
+        self.set.len() + self.pending.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.set.is_empty()
+        self.len() == 0
     }
 
     pub fn contains(&self, tuple: &T) -> bool {
@@ -849,7 +1112,8 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
         unsafe { T::decode_at(bytemuck::bytes_of(blob), Self::LAYOUT.offsets()) }
     }
 
-    fn insert_if_not_present(&mut self, tuple: &T) -> bool {
+    /// Adds a tuple. Returns whether it was new.
+    pub fn insert(&mut self, tuple: &T) -> bool {
         let blob = Self::encode(tuple);
         if self.set.contains_key(&blob) {
             false
@@ -858,6 +1122,148 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
             true
         }
     }
+
+    /// [`Self::insert`] for many threads at once. The tuple is seen by reads only after
+    /// [`Freezable::freeze`], and by [`Self::c_contains`] at once.
+    pub fn c_insert(&self, tuple: &T) -> bool {
+        let blob = Self::encode(tuple);
+        if !self.set.is_empty() && self.set.contains_key(&blob) {
+            return false;
+        }
+        let mut shard = self.pending.shard(hash_key(&blob), |limit| {
+            MmapLsmMultiMap::with_memtable_limit(limit).with_prefix_filters(&Self::prefix_lens())
+        });
+        if shard.contains_key(&blob) {
+            false
+        } else {
+            shard.insert(blob, ());
+            true
+        }
+    }
+
+    /// [`Self::contains`], also seeing what [`Self::c_insert`] added since the last freeze.
+    pub fn c_contains(&self, tuple: &T) -> bool {
+        let blob = Self::encode(tuple);
+        (!self.set.is_empty() && self.set.contains_key(&blob))
+            || self
+                .pending
+                .get(hash_key(&blob))
+                .is_some_and(|shard| shard.contains_key(&blob))
+    }
+
+    /// The tuples whose first columns are `key`, as their other columns `V`; `None` if there
+    /// are none.
+    pub fn prefix_get<K: LsmTuple, V: LsmTuple>(
+        &self,
+        key: &K,
+    ) -> Option<SuffixIter<'_, T, V, PREFIXES, W>> {
+        let k = const { K::SIZES.len() };
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        let mut blob = [0u64; W];
+        key.encode_at(
+            bytemuck::bytes_of_mut(&mut blob),
+            &Self::LAYOUT.offsets()[..k],
+        );
+        let mut keys = self.set.keys_with_prefix(&blob[..prefix_words]).peekable();
+        keys.peek()?;
+        Some(SuffixIter {
+            keys,
+            _marker: PhantomData,
+        })
+    }
+
+    /// The tuples grouped by their first columns `K`, each group's as their other columns `V`.
+    /// A prefix the memtable and several runs hold comes as several groups.
+    pub fn prefix_groups<K: LsmTuple, V: LsmTuple>(
+        &self,
+    ) -> PrefixGroupsIter<'_, T, K, V, PREFIXES, W> {
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        PrefixGroupsIter {
+            groups: self.set.prefix_groups(prefix_words),
+            _marker: PhantomData,
+        }
+    }
+
+    /// [`Self::prefix_groups`] in pieces, for many threads.
+    pub fn par_prefix_groups<'a, K: LsmTuple + 'a, V: LsmTuple + 'a>(
+        &'a self,
+    ) -> ParPrefixGroups<'a, T, K, V, PREFIXES, W>
+    where
+        T: 'a,
+    {
+        fn group<
+            'a,
+            T: LsmTuple + 'a,
+            K: LsmTuple + 'a,
+            V: LsmTuple + 'a,
+            const P: u32,
+            const W: usize,
+        >(
+            (first, keys): (&'a [u64; W], KeysIter<'a, [u64; W], ()>),
+        ) -> PrefixGroup<'a, T, K, V, P, W> {
+            let offsets = &LsmStore::<T, P, W>::LAYOUT.offsets()[..const { K::SIZES.len() }];
+            // SAFETY: as in `PrefixGroupsIter::next`.
+            let key = unsafe { K::decode_at(bytemuck::bytes_of(first), offsets) };
+            let values = SuffixIter {
+                keys: keys.peekable(),
+                _marker: PhantomData,
+            };
+            (key, SeqPar(values))
+        }
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        Pieces(
+            self.set
+                .prefix_group_pieces(prefix_words)
+                .into_iter()
+                .map(|groups| groups.map(group::<T, K, V, PREFIXES, W> as fn(_) -> _))
+                .collect(),
+        )
+    }
+
+    /// Every tuple, decoded, in no particular order.
+    pub fn scan(&self) -> ScanIter<'_, T, PREFIXES, W> {
+        ScanIter {
+            keys: self.set.keys(),
+            _marker: PhantomData,
+        }
+    }
+
+    /// [`Self::scan`] in pieces, for many threads.
+    pub fn par_scan<'a>(&'a self) -> ScanPieces<'a, T, W>
+    where
+        T: 'a,
+    {
+        fn tuple<'a, T: LsmTuple + 'a, const P: u32, const W: usize>(
+            blob: &'a [u64; W],
+        ) -> T::Ref<'a> {
+            // SAFETY: the blobs come from the store's set.
+            unsafe { LsmStore::<T, P, W>::decode(blob) }
+        }
+        Pieces(
+            self.set
+                .key_pieces()
+                .into_iter()
+                .map(|keys| keys.map(tuple::<T, PREFIXES, W> as fn(_) -> _))
+                .collect(),
+        )
+    }
+
+    /// The number of distinct values of the first `k` columns, `k` a prefix some index reads.
+    pub fn distinct_prefixes(&self, k: usize) -> usize {
+        self.set
+            .distinct_prefixes(Self::LAYOUT.prefix_bytes(k) / size_of::<u64>())
+    }
+
+    /// Moves `from`'s tuples into `self`, which must hold none of them.
+    pub fn absorb(&mut self, from: &mut Self) {
+        Self::move_index_contents(from, self);
+    }
+
+    /// After a merge, writes `total`'s and `delta`'s buffers out if the buffers hold more than
+    /// half the budget: no write reaches those two before the next merge.
+    pub fn flush_idle(total: &mut Self, delta: &mut Self) {
+        flush_idle(&mut total.set, &mut delta.set);
+    }
 }
 
 impl<T: LsmTuple, const PREFIXES: u32, const W: usize> RelIndexMerge for LsmStore<T, PREFIXES, W> {
@@ -865,7 +1271,23 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> RelIndexMerge for LsmStor
     // `delta`) only when neither `total` nor `delta` has it, so the two never
     // share a tuple: the runs move over without a membership check.
     fn move_index_contents(from: &mut Self, to: &mut Self) {
+        from.freeze();
+        to.freeze();
         to.set.absorb(&mut from.set);
+    }
+
+    fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
+        Self::move_index_contents(delta, total);
+        std::mem::swap(new, delta);
+        delta.freeze();
+        flush_idle(&mut total.set, &mut delta.set);
+    }
+}
+
+impl<T: LsmTuple, const PREFIXES: u32, const W: usize> Freezable for LsmStore<T, PREFIXES, W> {
+    /// Moves what threads wrote into the set, which reads see.
+    fn freeze(&mut self) {
+        self.pending.drain_into(&mut self.set);
     }
 }
 
@@ -892,6 +1314,9 @@ impl<T> Default for ToScan<T> {
         Self(PhantomData)
     }
 }
+impl<T> Freezable for ToFull<T> {}
+impl<T, K, V> Freezable for ToPrefix<T, K, V> {}
+impl<T> Freezable for ToScan<T> {}
 
 /// The full index's read view.
 pub struct FullView<'a, T: LsmTuple, const P: u32, const W: usize>(&'a LsmStore<T, P, W>);
@@ -1001,7 +1426,7 @@ impl<T: LsmTuple + Clone, const P: u32, const W: usize> RelFullIndexWrite
     type Value = ();
     #[inline]
     fn insert_if_not_present(&mut self, key: &T, _v: ()) -> bool {
-        self.0.insert_if_not_present(key)
+        self.0.insert(key)
     }
 }
 
@@ -1010,7 +1435,7 @@ impl<T: LsmTuple, const P: u32, const W: usize> RelIndexWrite for FullWrite<'_, 
     type Value = ();
     #[inline]
     fn index_insert(&mut self, key: T, _value: ()) {
-        self.0.insert_if_not_present(&key);
+        self.0.insert(&key);
     }
 }
 
@@ -1033,6 +1458,46 @@ impl<K, V> RelIndexMerge for NoopWrite<K, V> {
     fn move_index_contents(_from: &mut Self, _to: &mut Self) {}
     #[inline(always)]
     fn merge_delta_to_total_new_to_delta(_new: &mut Self, _delta: &mut Self, _total: &mut Self) {}
+}
+
+// Under `ascent_par!`, a write goes to the read view (`to_c_rel_index_write` is
+// `to_rel_index`), through `&self`: the full index's view writes to the store,
+// and the others do nothing, as their write targets do.
+
+impl<T: LsmTuple + Clone, const P: u32, const W: usize> CRelFullIndexWrite
+    for FullView<'_, T, P, W>
+{
+    type Key = T;
+    type Value = ();
+    #[inline]
+    fn insert_if_not_present(&self, key: &T, _v: ()) -> bool {
+        self.0.c_insert(key)
+    }
+}
+
+impl<T: LsmTuple, const P: u32, const W: usize> CRelIndexWrite for FullView<'_, T, P, W> {
+    type Key = T;
+    type Value = ();
+    #[inline]
+    fn index_insert(&self, key: T, _value: ()) {
+        self.0.c_insert(&key);
+    }
+}
+
+impl<T: LsmTuple, K: LsmTuple, V: LsmTuple, const P: u32, const W: usize> CRelIndexWrite
+    for PrefixView<'_, T, K, V, P, W>
+{
+    type Key = K;
+    type Value = V;
+    #[inline(always)]
+    fn index_insert(&self, _key: K, _value: V) {}
+}
+
+impl<T: LsmTuple, const P: u32, const W: usize> CRelIndexWrite for ScanView<'_, T, P, W> {
+    type Key = ();
+    type Value = T;
+    #[inline(always)]
+    fn index_insert(&self, _key: (), _value: T) {}
 }
 
 // ---- read views ----
@@ -1086,7 +1551,7 @@ impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> RelIndexReadAll<'a>
 /// Iterator over every tuple of an [`LsmStore`], as the full index's keys.
 pub struct FullAllIter<'a, T, const P: u32, const W: usize> {
     keys: KeysIter<'a, [u64; W], ()>,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
 }
 
 impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> Iterator for FullAllIter<'a, T, P, W> {
@@ -1108,19 +1573,7 @@ impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, con
     type IteratorType = SuffixIter<'a, T, V, P, W>;
     #[inline]
     fn index_get(&'a self, key: &K) -> Option<Self::IteratorType> {
-        let k = const { K::SIZES.len() };
-        let prefix_words =
-            const { LsmStore::<T, P, W>::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
-        let mut blob = [0u64; W];
-        let offsets = &LsmStore::<T, P, W>::LAYOUT.offsets()[..k];
-        key.encode_at(bytemuck::bytes_of_mut(&mut blob), offsets);
-        let prefix = &blob[..prefix_words];
-        let mut keys = self.0.set.keys_with_prefix(prefix).peekable();
-        keys.peek()?;
-        Some(SuffixIter {
-            keys,
-            _marker: PhantomData,
-        })
+        self.0.prefix_get(key)
     }
     #[inline]
     fn len_estimate(&'a self) -> usize {
@@ -1145,19 +1598,14 @@ impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, con
     /// tuples in parts gives the same result.
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
-        let prefix_words =
-            const { LsmStore::<T, P, W>::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
-        PrefixGroupsIter {
-            groups: self.0.set.prefix_groups(prefix_words),
-            _marker: PhantomData,
-        }
+        self.0.prefix_groups::<K, V>()
     }
 }
 
 /// The groups of a [`PrefixView`]'s `iter_all`.
 pub struct PrefixGroupsIter<'a, T, K, V, const P: u32, const W: usize> {
     groups: PrefixGroups<'a, [u64; W], ()>,
-    _marker: PhantomData<(T, K, V)>,
+    _marker: PhantomData<fn() -> (T, K, V)>,
 }
 
 impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, const W: usize>
@@ -1190,10 +1638,7 @@ impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> RelIndexRead<'a>
         if self.0.is_empty() {
             return None;
         }
-        Some(ScanIter {
-            keys: self.0.set.keys(),
-            _marker: PhantomData,
-        })
+        Some(self.0.scan())
     }
     #[inline]
     fn len_estimate(&'a self) -> usize {
@@ -1218,11 +1663,137 @@ impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> RelIndexReadAll<'a>
     }
 }
 
+// ---- parallel read views ----
+
+impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> CRelIndexRead<'a>
+    for FullView<'a, T, P, W>
+{
+    type Key = T;
+    type Value = ();
+    type IteratorType = ascent::rayon::iter::Once<()>;
+    #[inline]
+    fn c_index_get(&'a self, key: &T) -> Option<Self::IteratorType> {
+        self.0.contains(key).then(|| ascent::rayon::iter::once(()))
+    }
+}
+
+/// A tuple of a store as a key of its full index.
+type FullKey<'a, T> = (<T as LsmTuple>::Ref<'a>, ascent::rayon::iter::Once<()>);
+
+impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> CRelIndexReadAll<'a>
+    for FullView<'a, T, P, W>
+where
+    T::Ref<'a>: Send,
+{
+    type Key = T::Ref<'a>;
+    type Value = ();
+    type ValueIteratorType = ascent::rayon::iter::Once<()>;
+    type AllIteratorType =
+        Pieces<std::iter::Map<KeysIter<'a, [u64; W], ()>, fn(&'a [u64; W]) -> FullKey<'a, T>>>;
+    fn c_iter_all(&'a self) -> Self::AllIteratorType {
+        fn key<'a, T: LsmTuple + 'a, const P: u32, const W: usize>(
+            blob: &'a [u64; W],
+        ) -> FullKey<'a, T> {
+            // SAFETY: the blobs come from the store's set.
+            let tuple = unsafe { LsmStore::<T, P, W>::decode(blob) };
+            (tuple, ascent::rayon::iter::once(()))
+        }
+        Pieces(
+            self.0
+                .set
+                .key_pieces()
+                .into_iter()
+                .map(|keys| keys.map(key::<T, P, W> as fn(_) -> _))
+                .collect(),
+        )
+    }
+}
+
+impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, const W: usize>
+    CRelIndexRead<'a> for PrefixView<'a, T, K, V, P, W>
+where
+    V::Ref<'a>: Send,
+{
+    type Key = K;
+    type Value = V::Ref<'a>;
+    type IteratorType = SeqPar<SuffixIter<'a, T, V, P, W>>;
+    #[inline]
+    fn c_index_get(&'a self, key: &K) -> Option<Self::IteratorType> {
+        self.index_get(key).map(SeqPar)
+    }
+}
+
+/// One prefix's tuples out of one source of a store, as a group of a prefix
+/// index.
+type PrefixGroup<'a, T, K, V, const P: u32, const W: usize> =
+    (<K as LsmTuple>::Ref<'a>, SeqPar<SuffixIter<'a, T, V, P, W>>);
+
+/// A store's prefix groups in pieces: see [`LsmStore::par_prefix_groups`].
+#[allow(clippy::type_complexity)]
+pub type ParPrefixGroups<'a, T, K, V, const P: u32, const W: usize> = Pieces<
+    std::iter::Map<
+        PrefixGroups<'a, [u64; W], ()>,
+        fn((&'a [u64; W], KeysIter<'a, [u64; W], ()>)) -> PrefixGroup<'a, T, K, V, P, W>,
+    >,
+>;
+
+impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, const W: usize>
+    CRelIndexReadAll<'a> for PrefixView<'a, T, K, V, P, W>
+where
+    K::Ref<'a>: Send,
+    V::Ref<'a>: Send,
+{
+    type Key = K::Ref<'a>;
+    type Value = V::Ref<'a>;
+    type ValueIteratorType = SeqPar<SuffixIter<'a, T, V, P, W>>;
+    type AllIteratorType = ParPrefixGroups<'a, T, K, V, P, W>;
+    /// The groups of [`RelIndexReadAll::iter_all`], in pieces.
+    fn c_iter_all(&'a self) -> Self::AllIteratorType {
+        self.0.par_prefix_groups::<K, V>()
+    }
+}
+
+/// Every tuple of a store, in pieces.
+pub type ScanPieces<'a, T, const W: usize> = Pieces<
+    std::iter::Map<KeysIter<'a, [u64; W], ()>, fn(&'a [u64; W]) -> <T as LsmTuple>::Ref<'a>>,
+>;
+
+impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> CRelIndexRead<'a> for ScanView<'a, T, P, W>
+where
+    T::Ref<'a>: Send,
+{
+    type Key = ();
+    type Value = T::Ref<'a>;
+    type IteratorType = ScanPieces<'a, T, W>;
+    fn c_index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
+        if self.0.set.is_empty() {
+            return None;
+        }
+        Some(self.0.par_scan())
+    }
+}
+
+impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> CRelIndexReadAll<'a>
+    for ScanView<'a, T, P, W>
+where
+    T::Ref<'a>: Send,
+{
+    type Key = ();
+    type Value = T::Ref<'a>;
+    type ValueIteratorType = ScanPieces<'a, T, W>;
+    type AllIteratorType = ascent::rayon::option::IntoIter<((), ScanPieces<'a, T, W>)>;
+    fn c_iter_all(&'a self) -> Self::AllIteratorType {
+        self.c_index_get(&())
+            .map(|tuples| ((), tuples))
+            .into_par_iter()
+    }
+}
+
 /// The value columns of the tuples a prefix read found: each tuple's columns
 /// after the prefix, decoded as a `V` in place.
 pub struct SuffixIter<'a, T, V, const P: u32, const W: usize> {
     keys: std::iter::Peekable<KeysIter<'a, [u64; W], ()>>,
-    _marker: PhantomData<(T, V)>,
+    _marker: PhantomData<fn() -> (T, V)>,
 }
 
 impl<T, V, const P: u32, const W: usize> Clone for SuffixIter<'_, T, V, P, W> {
@@ -1252,7 +1823,7 @@ impl<'a, T: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, const W: usize> Itera
 /// Every tuple of a store, decoded.
 pub struct ScanIter<'a, T, const P: u32, const W: usize> {
     keys: KeysIter<'a, [u64; W], ()>,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
 }
 
 impl<T, const P: u32, const W: usize> Clone for ScanIter<'_, T, P, W> {
@@ -1286,7 +1857,7 @@ impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> Iterator for ScanIter<'
 /// derived.
 pub struct CountingVec<T> {
     len: usize,
-    _marker: PhantomData<T>,
+    _marker: PhantomData<fn() -> T>,
 }
 
 impl<T> Default for CountingVec<T> {
@@ -1392,6 +1963,110 @@ impl<T> std::ops::Index<usize> for SeedVec<T> {
     }
 }
 
+/// The [`CountingVec`] of `ascent_par!`, which pushes through `&self` and
+/// takes the row's index back.
+pub struct CCountingVec<T> {
+    len: AtomicUsize,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Default for CCountingVec<T> {
+    fn default() -> Self {
+        Self {
+            len: AtomicUsize::new(0),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> CCountingVec<T> {
+    #[inline]
+    pub fn push(&self, _v: T) -> usize {
+        self.len.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn iter(&self) -> std::iter::Empty<&T> {
+        std::iter::empty()
+    }
+}
+
+impl<T> std::ops::Index<usize> for CCountingVec<T> {
+    type Output = T;
+    fn index(&self, _index: usize) -> &T {
+        panic!("lsm::ascent_provider::CCountingVec stores no tuples")
+    }
+}
+
+/// The [`SeedVec`] of `ascent_par!`. Parallel Ascent reads a relation's input
+/// rows by index, from many threads, and cannot be told when it is done, so
+/// this one keeps its seed for the whole run.
+pub struct CSeedVec<T> {
+    seed: Vec<T>,
+    len: AtomicUsize,
+}
+
+impl<T> Default for CSeedVec<T> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl<T> FromIterator<T> for CSeedVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl<T> From<Vec<T>> for CSeedVec<T> {
+    fn from(seed: Vec<T>) -> Self {
+        let len = AtomicUsize::new(seed.len());
+        Self { seed, len }
+    }
+}
+
+impl<T> CSeedVec<T> {
+    #[inline]
+    pub fn push(&self, _v: T) -> usize {
+        self.len.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The seed's rows, and then the derived ones.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The seed.
+    #[inline]
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.seed.iter()
+    }
+}
+
+impl<T> std::ops::Index<usize> for CSeedVec<T> {
+    type Output = T;
+    /// The seed's `index`th row. Ascent reads only those.
+    fn index(&self, index: usize) -> &T {
+        &self.seed[index]
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The provider macros. Reference this module from a relation's `#[ds(...)]`
 // attribute (or the program's `#![ds(...)]`).
@@ -1418,6 +2093,15 @@ macro_rules! lsm_nary_rel {
     ($name:ident, $field_types:ty, $indices:expr, ser, (seeded)) => {
         $crate::ascent_provider::SeedVec<$field_types>
     };
+    ($name:ident, $field_types:ty, $indices:expr, par, ()) => {
+        ::ascent::boxcar::Vec<$field_types>
+    };
+    ($name:ident, $field_types:ty, $indices:expr, par, (counting)) => {
+        $crate::ascent_provider::CCountingVec<$field_types>
+    };
+    ($name:ident, $field_types:ty, $indices:expr, par, (seeded)) => {
+        $crate::ascent_provider::CSeedVec<$field_types>
+    };
 }
 
 #[doc(hidden)]
@@ -1429,7 +2113,7 @@ macro_rules! lsm_nary_rel_codegen {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! lsm_nary_rel_ind_common {
-    ($name:ident, $field_types:ty, [$([$($col:literal),*]),*], ser, $args:tt) => {
+    ($name:ident, $field_types:ty, [$([$($col:literal),*]),*], $par:ident, $args:tt) => {
         $crate::ascent_provider::LsmStore<
             $field_types,
             { $crate::ascent_provider::prefix_mask(&[$(&[$($col),*]),*]) },
@@ -1461,7 +2145,7 @@ macro_rules! lsm_tuple_words {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! lsm_nary_rel_full_ind {
-    ($name:ident, $field_types:ty, $indices:expr, ser, $args:tt, $key:ty, $val:ty) => {
+    ($name:ident, $field_types:ty, $indices:expr, $par:ident, $args:tt, $key:ty, $val:ty) => {
         $crate::ascent_provider::ToFull<$field_types>
     };
 }
@@ -1469,7 +2153,7 @@ macro_rules! lsm_nary_rel_full_ind {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! lsm_nary_rel_ind {
-    ($name:ident, $field_types:ty, $indices:expr, ser, $args:tt, $ind:tt, $key:ty, $val:ty) => {
+    ($name:ident, $field_types:ty, $indices:expr, $par:ident, $args:tt, $ind:tt, $key:ty, $val:ty) => {
         $crate::lsm_nary_index_for!($ind, $field_types, $key, $val)
     };
 }
@@ -1878,6 +2562,7 @@ mod store_tests {
         let mut keys: Vec<K> = tuples.iter().map(|&t| split(t).0).collect();
         keys.sort();
         keys.dedup();
+        assert_eq!(store.distinct_prefixes(K::SIZES.len()), keys.len());
         for &key in &keys {
             let mut got: Vec<C4> = view
                 .index_get(&key)

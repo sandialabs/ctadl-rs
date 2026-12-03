@@ -50,7 +50,6 @@ use streaming_iterator::StreamingIterator;
 use super::Rows;
 use super::decision::Cond;
 use super::locals_trie::{LocalsIndCommon, NoopWrite, hb_bytes};
-use super::path_group::{Get, Iter as PathGroupIter, PathGroup, Paths};
 
 pub(crate) type Map<K, V> = hashbrown::HashMap<K, V, rustc_hash::FxBuildHasher>;
 
@@ -66,6 +65,78 @@ pub fn covers(held: Cond, c: Cond) -> bool {
     }
 }
 
+/// The `Always` half of a [`CondTrie`]: a set of facts in the store's column order
+/// `(K1, K2, P, A, B)`, read by group `(K1, K2)` and by path `(K1, K2, P)`. The in-memory trie
+/// [`LocalsIndCommon`], or under `Storage::Lsm` an LSM store ([`super::lsm_cond`]).
+pub trait AlwaysSet<K1: Col, K2: Col, P: Col, A: Col, B: Col>: Default {
+    /// Whether [`Self::groups`] yields each group once and [`Self::by_path`] each path once.
+    const UNIQUE_KEYS: bool;
+    type Rows<'a>: Iterator<Item = (&'a K1, &'a K2, &'a P, &'a A, &'a B)> + Clone
+    where
+        Self: 'a,
+        K1: 'a,
+        K2: 'a,
+        P: 'a,
+        A: 'a,
+        B: 'a;
+    type Group<'a>: Iterator<Item = (&'a P, &'a A, &'a B)> + Clone
+    where
+        Self: 'a,
+        P: 'a,
+        A: 'a,
+        B: 'a;
+    type Get<'a>: Iterator<Item = (&'a A, &'a B)> + Clone
+    where
+        Self: 'a,
+        A: 'a,
+        B: 'a;
+    type Groups<'a>: Iterator<Item = ((&'a K1, &'a K2), Self::Group<'a>)>
+    where
+        Self: 'a,
+        K1: 'a,
+        K2: 'a,
+        P: 'a,
+        A: 'a,
+        B: 'a;
+    type ByPath<'a>: Iterator<Item = ((&'a K1, &'a K2, &'a P), Self::Get<'a>)>
+    where
+        Self: 'a,
+        K1: 'a,
+        K2: 'a,
+        P: 'a,
+        A: 'a,
+        B: 'a;
+
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn contains(&self, k1: &K1, k2: &K2, p: &P, a: &A, b: &B) -> bool;
+    /// Adds a fact. Returns whether it was new.
+    fn insert(&mut self, row: &(K1, K2, P, A, B)) -> bool;
+    /// Moves `from`'s facts into `self`, which holds none of them.
+    fn absorb(&mut self, from: &mut Self);
+    fn rows(&self) -> Self::Rows<'_>;
+    /// Group `key`'s facts, as `(P, A, B)`; `None` if it has none.
+    fn group(&self, key: &(K1, K2)) -> Option<Self::Group<'_>>;
+    /// The facts at `key`, as `(A, B)`; `None` if it has none.
+    fn get(&self, key: &(K1, K2, P)) -> Option<Self::Get<'_>>;
+    fn groups(&self) -> Self::Groups<'_>;
+    fn by_path(&self) -> Self::ByPath<'_>;
+    fn has_group(&self, key: &(K1, K2)) -> bool;
+    fn has_path(&self, key: &(K1, K2, P)) -> bool;
+    /// The number of distinct groups.
+    fn num_groups(&self) -> usize;
+    /// The heap of the rows, if they are in memory.
+    fn heap(&self) -> Option<super::locals_trie::HeapReport> {
+        None
+    }
+    /// Hands every fact to `f` a group at a time, freeing the store as it goes.
+    fn drain_groups(self, f: impl FnMut(&K1, &K2, &mut dyn Iterator<Item = (P, A, B)>));
+    /// Called at the end of each merge on the stores that become `total` and `delta`.
+    fn after_merge(_total: &mut Self, _delta: &mut Self) {}
+}
+
 /// Build a store from its seed rows, without the caller naming the store's type.
 pub trait FromRows<R> {
     /// Build a store from the seed rows, consuming them.
@@ -77,44 +148,45 @@ pub trait FromRows<R> {
 /// The conditional leaves of one group, by path.
 pub(crate) type CondLeaves<P, A, B> = Map<P, Map<(A, B), Cond>>;
 
-/// The shared store. See the module docs.
-pub struct CondTrie<K1, K2, P, A, B>
+/// The shared store. See the module docs. `S` holds the `Always` rows.
+pub struct CondTrie<K1, K2, P, A, B, S = LocalsIndCommon<K1, K2, P, A, B>>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
 {
-    always: LocalsIndCommon<K1, K2, P, A, B>,
+    always: S,
     cond: Map<(K1, K2), CondLeaves<P, A, B>>,
     cond_len: usize,
 }
 
-impl<K1, K2, P, A, B> Default for CondTrie<K1, K2, P, A, B>
+impl<K1, K2, P, A, B, S: Default> Default for CondTrie<K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
 {
     fn default() -> Self {
         Self {
-            always: LocalsIndCommon::default(),
+            always: S::default(),
             cond: Map::default(),
             cond_len: 0,
         }
     }
 }
 
-impl<K1, K2, P, A, B> CondTrie<K1, K2, P, A, B>
+impl<K1, K2, P, A, B, S> CondTrie<K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B>,
 {
     /// Number of facts. Exact after a merge; `new` can count a fact twice before one.
     #[inline]
@@ -129,8 +201,18 @@ where
 
     /// The `Always` rows, without their condition.
     #[inline]
-    pub fn always(&self) -> &LocalsIndCommon<K1, K2, P, A, B> {
+    pub fn always(&self) -> &S {
         &self.always
+    }
+
+    /// The distinct `(K1, K2)` of the `Always` rows.
+    pub fn always_groups(&self) -> usize {
+        self.always.num_groups()
+    }
+
+    /// The heap of the `Always` rows, if they are in memory.
+    pub fn always_heap(&self) -> Option<crate::index_engine::locals_trie::HeapReport> {
+        self.always.heap()
     }
 
     /// Number of conditional rows.
@@ -230,12 +312,13 @@ where
         // The conditional rows that `from` makes unconditional.
         if !self.cond.is_empty() && !from.always.is_empty() {
             let mut removed = 0;
-            let fwd = &from.always.fwd;
+            let fwd = &from.always;
             self.cond.retain(|g, leaves| {
-                if let Some(group) = fwd.get(g) {
+                if fwd.has_group(g) {
+                    let (k1, k2) = g;
                     leaves.retain(|p, abs| {
                         abs.retain(|(a, b), _| {
-                            let gone = group.contains(p, a, b);
+                            let gone = fwd.contains(k1, k2, p, a, b);
                             removed += usize::from(gone);
                             !gone
                         });
@@ -310,10 +393,9 @@ where
     }
 
     /// Every row, in the store's column order.
-    pub fn rows(&self) -> StoreRows<'_, K1, K2, P, A, B> {
+    pub fn rows(&self) -> StoreRows<'_, K1, K2, P, A, B, S> {
         StoreRows {
-            always: self.always.fwd.iter(),
-            cur: None,
+            always: self.always.rows(),
             cond: self.cond.iter(),
             cur_cond: None,
         }
@@ -335,74 +417,76 @@ where
         bytes
     }
 
-    /// The rows of group `(k1, k2)`, as `(&P, &A, &B, &Cond)`; `None` if it has none.
+    /// The conditional leaves of group `key`, if any.
     #[inline]
-    fn group(&self, key: &(K1, K2)) -> Option<CondGroup<'_, P, A, B>> {
-        let always = self.always.fwd.get(key);
-        let cond = if self.cond.is_empty() {
+    fn cond_group(&self, key: &(K1, K2)) -> Option<&CondLeaves<P, A, B>> {
+        if self.cond.is_empty() {
             None
         } else {
             self.cond.get(key)
-        };
+        }
+    }
+
+    /// The rows of group `(k1, k2)`, as `(&P, &A, &B, &Cond)`; `None` if it has none.
+    #[inline]
+    fn group(&self, key: &(K1, K2)) -> Option<CondGroup<'_, P, A, B, S::Group<'_>>> {
+        let always = self.always.group(key);
+        let cond = self.cond_group(key);
         if always.is_none() && cond.is_none() {
             return None;
         }
         Some(CondGroup {
-            always: always.map(PathGroup::iter),
+            always,
             cond: cond.map(LeavesIter::new),
         })
     }
 
     /// Every group key with its rows: the groups with an `Always` row, then those with only
-    /// conditional ones.
-    fn groups(&self) -> Groups<'_, K1, K2, P, A, B> {
+    /// conditional ones. If `S` can yield a group several times, its conditional rows come
+    /// apart from its `Always` ones instead, as a group of their own.
+    fn groups(&self) -> Groups<'_, K1, K2, P, A, B, S> {
         Groups {
             s: self,
-            always: self.always.fwd.iter(),
+            always: self.always.groups(),
             cond: self.cond.iter(),
         }
     }
 
     /// The rows at `(k1, k2, p)`; `None` if it has none, which cuts the caller's join.
     #[inline]
-    fn get(&self, key: &(K1, K2, P)) -> Option<CondGet<'_, P, A, B>> {
-        let g = (key.0.clone(), key.1.clone());
-        let always = self.always.fwd.get(&g).and_then(|group| group.get(&key.2));
-        let cond = if self.cond.is_empty() {
-            None
-        } else {
-            self.cond.get(&g).and_then(|leaves| leaves.get(&key.2))
-        };
+    fn get(&self, key: &(K1, K2, P)) -> Option<CondGet<'_, P, A, B, S::Get<'_>>> {
+        let always = self.always.get(key);
+        let cond = self
+            .cond_group(&(key.0.clone(), key.1.clone()))
+            .and_then(|leaves| leaves.get(&key.2));
         if always.is_none() && cond.is_none() {
             return None;
         }
-        Some(CondGet {
-            always,
-            cond: cond.map(|abs| abs.iter()),
-        })
+        Some(CondGet::new(always, cond.map(|abs| abs.iter())))
     }
 
     /// Every `(k1, k2, p)` with its rows, for a planner that drives a join off a probe index.
     /// Walks the store in place: the paths with an `Always` row, then those with only
-    /// conditional ones.
-    fn by_path(&self) -> ByPath<'_, K1, K2, P, A, B> {
+    /// conditional ones; or, as in [`Self::groups`], the conditional rows apart.
+    fn by_path(&self) -> ByPath<'_, K1, K2, P, A, B, S> {
         ByPath {
             s: self,
-            always: self.always.fwd.iter(),
-            cur: None,
+            always: self.always.by_path(),
+            leaves: None,
             cond: self.cond.iter(),
             cur_cond: None,
         }
     }
 }
 
-impl<K1, K2, P, A, B> RelIndexMerge for CondTrie<K1, K2, P, A, B>
+impl<K1, K2, P, A, B, S> RelIndexMerge for CondTrie<K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B>,
 {
     fn move_index_contents(from: &mut Self, to: &mut Self) {
         to.absorb(from);
@@ -412,34 +496,41 @@ where
         total.absorb(delta);
         new.refine(total);
         std::mem::swap(new, delta);
+        S::after_merge(&mut total.always, &mut delta.always);
     }
 }
 
-/// The rows at one `(k1, k2, p)`: the `Always` ones, then the conditional ones.
-pub struct CondGet<'a, P, A, B> {
-    pub(crate) always: Option<Get<'a, P, A, B>>,
+/// The rows at one `(k1, k2, p)`: the `Always` ones, `G`, then the conditional ones.
+pub struct CondGet<'a, P, A, B, G> {
+    pub(crate) always: Option<G>,
     pub(crate) cond: Option<hashbrown::hash_map::Iter<'a, (A, B), Cond>>,
+    _marker: PhantomData<&'a P>,
 }
 
-impl<P, A, B> Clone for CondGet<'_, P, A, B>
-where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
-{
-    fn clone(&self) -> Self {
+impl<'a, P, A, B, G> CondGet<'a, P, A, B, G> {
+    pub(crate) fn new(
+        always: Option<G>,
+        cond: Option<hashbrown::hash_map::Iter<'a, (A, B), Cond>>,
+    ) -> Self {
         Self {
-            always: self.always.clone(),
-            cond: self.cond.clone(),
+            always,
+            cond,
+            _marker: PhantomData,
         }
     }
 }
 
-impl<'a, P, A, B> Iterator for CondGet<'a, P, A, B>
+impl<P, A, B, G: Clone> Clone for CondGet<'_, P, A, B, G> {
+    fn clone(&self) -> Self {
+        Self::new(self.always.clone(), self.cond.clone())
+    }
+}
+
+impl<'a, P, A, B, G> Iterator for CondGet<'a, P, A, B, G>
 where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    G: Iterator<Item = (&'a A, &'a B)>,
+    A: 'a,
+    B: 'a,
 {
     type Item = (&'a A, &'a B, &'a Cond);
     #[inline]
@@ -498,18 +589,13 @@ impl<'a, P, A, B> Iterator for LeavesIter<'a, P, A, B> {
     }
 }
 
-/// The rows of one group `(k1, k2)`: the `Always` ones, then the conditional ones.
-pub struct CondGroup<'a, P, A, B> {
-    always: Option<PathGroupIter<'a, P, A, B>>,
+/// The rows of one group `(k1, k2)`: the `Always` ones, `G`, then the conditional ones.
+pub struct CondGroup<'a, P, A, B, G> {
+    always: Option<G>,
     cond: Option<LeavesIter<'a, P, A, B>>,
 }
 
-impl<P, A, B> Clone for CondGroup<'_, P, A, B>
-where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
-{
+impl<P, A, B, G: Clone> Clone for CondGroup<'_, P, A, B, G> {
     fn clone(&self) -> Self {
         Self {
             always: self.always.clone(),
@@ -518,11 +604,12 @@ where
     }
 }
 
-impl<'a, P, A, B> Iterator for CondGroup<'a, P, A, B>
+impl<'a, P, A, B, G> Iterator for CondGroup<'a, P, A, B, G>
 where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    G: Iterator<Item = (&'a P, &'a A, &'a B)>,
+    P: 'a,
+    A: 'a,
+    B: 'a,
 {
     type Item = (&'a P, &'a A, &'a B, &'a Cond);
     #[inline]
@@ -538,49 +625,52 @@ where
 }
 
 /// Every row of a store, in its column order: the `Always` ones, then the conditional ones.
-pub struct StoreRows<'a, K1, K2, P, A, B> {
-    always: HashIter<'a, (K1, K2), PathGroup<P, A, B>>,
-    cur: Option<(&'a K1, &'a K2, PathGroupIter<'a, P, A, B>)>,
+pub struct StoreRows<'a, K1, K2, P, A, B, S>
+where
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B> + 'a,
+{
+    always: S::Rows<'a>,
     cond: HashIter<'a, (K1, K2), CondLeaves<P, A, B>>,
     cur_cond: Option<(&'a K1, &'a K2, LeavesIter<'a, P, A, B>)>,
 }
 
-impl<K1, K2, P, A, B> Clone for StoreRows<'_, K1, K2, P, A, B>
+impl<'a, K1, K2, P, A, B, S> Clone for StoreRows<'a, K1, K2, P, A, B, S>
 where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B> + 'a,
 {
     fn clone(&self) -> Self {
         Self {
             always: self.always.clone(),
-            cur: self.cur.clone(),
             cond: self.cond.clone(),
             cur_cond: self.cur_cond.clone(),
         }
     }
 }
 
-impl<'a, K1, K2, P, A, B> Iterator for StoreRows<'a, K1, K2, P, A, B>
+impl<'a, K1, K2, P, A, B, S> Iterator for StoreRows<'a, K1, K2, P, A, B, S>
 where
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B> + 'a,
 {
     type Item = (&'a K1, &'a K2, &'a P, &'a A, &'a B, &'a Cond);
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some((k1, k2, it)) = &mut self.cur {
-                if let Some((p, a, b)) = it.next() {
-                    return Some((*k1, *k2, p, a, b, ALWAYS));
-                }
-                self.cur = None;
-            }
-            let Some(((k1, k2), group)) = self.always.next() else {
-                break;
-            };
-            self.cur = Some((k1, k2, group.iter()));
+        if let Some((k1, k2, p, a, b)) = self.always.next() {
+            return Some((k1, k2, p, a, b, ALWAYS));
         }
         loop {
             if let Some((k1, k2, it)) = &mut self.cur_cond {
@@ -596,47 +686,49 @@ where
 }
 
 /// Every group key of a store with its rows. See [`CondTrie::groups`].
-pub struct Groups<'a, K1, K2, P, A, B>
+pub struct Groups<'a, K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B>,
 {
-    s: &'a CondTrie<K1, K2, P, A, B>,
-    always: HashIter<'a, (K1, K2), PathGroup<P, A, B>>,
+    s: &'a CondTrie<K1, K2, P, A, B, S>,
+    always: S::Groups<'a>,
     cond: HashIter<'a, (K1, K2), CondLeaves<P, A, B>>,
 }
 
-impl<'a, K1, K2, P, A, B> Iterator for Groups<'a, K1, K2, P, A, B>
+impl<'a, K1, K2, P, A, B, S> Iterator for Groups<'a, K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B> + 'a,
 {
-    type Item = ((&'a K1, &'a K2), CondGroup<'a, P, A, B>);
+    type Item = ((&'a K1, &'a K2), CondGroup<'a, P, A, B, S::Group<'a>>);
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let s = self.s;
-        if let Some((k, group)) = self.always.next() {
-            let cond = if s.cond.is_empty() {
-                None
+        if let Some(((k1, k2), group)) = self.always.next() {
+            let cond = if S::UNIQUE_KEYS {
+                s.cond_group(&(k1.clone(), k2.clone()))
             } else {
-                s.cond.get(k)
+                None
             };
             let rows = CondGroup {
-                always: Some(group.iter()),
+                always: Some(group),
                 cond: cond.map(LeavesIter::new),
             };
-            return Some(((&k.0, &k.1), rows));
+            return Some(((k1, k2), rows));
         }
         loop {
             let (k, leaves) = self.cond.next()?;
             // A group with an `Always` row was yielded above, with these rows too.
-            if s.always.fwd.contains_key(k) {
+            if S::UNIQUE_KEYS && s.always.has_group(k) {
                 continue;
             }
             let rows = CondGroup {
@@ -650,88 +742,70 @@ where
 
 /// Every `(k1, k2, p)` of a store with its rows. See [`CondTrie::by_path`].
 #[allow(clippy::type_complexity)]
-pub struct ByPath<'a, K1, K2, P, A, B>
+pub struct ByPath<'a, K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B>,
 {
-    s: &'a CondTrie<K1, K2, P, A, B>,
-    always: HashIter<'a, (K1, K2), PathGroup<P, A, B>>,
-    cur: Option<(
-        &'a K1,
-        &'a K2,
-        Option<&'a CondLeaves<P, A, B>>,
-        Paths<'a, P, A, B>,
-    )>,
+    s: &'a CondTrie<K1, K2, P, A, B, S>,
+    always: S::ByPath<'a>,
+    /// The group of the last `Always` path and its conditional leaves, looked up once a group.
+    leaves: Option<(&'a K1, &'a K2, Option<&'a CondLeaves<P, A, B>>)>,
     cond: HashIter<'a, (K1, K2), CondLeaves<P, A, B>>,
-    cur_cond: Option<(
-        &'a K1,
-        &'a K2,
-        Option<&'a PathGroup<P, A, B>>,
-        HashIter<'a, P, Map<(A, B), Cond>>,
-    )>,
+    cur_cond: Option<(&'a (K1, K2), HashIter<'a, P, Map<(A, B), Cond>>)>,
 }
 
-impl<'a, K1, K2, P, A, B> Iterator for ByPath<'a, K1, K2, P, A, B>
+impl<'a, K1, K2, P, A, B, S> Iterator for ByPath<'a, K1, K2, P, A, B, S>
 where
-    K1: Clone + Eq + Hash,
-    K2: Clone + Eq + Hash,
-    P: Clone + Eq + Hash,
-    A: Clone + Eq + Hash,
-    B: Clone + Eq + Hash,
+    K1: Col,
+    K2: Col,
+    P: Col,
+    A: Col,
+    B: Col,
+    S: AlwaysSet<K1, K2, P, A, B> + 'a,
 {
-    type Item = ((&'a K1, &'a K2, &'a P), CondGet<'a, P, A, B>);
+    type Item = ((&'a K1, &'a K2, &'a P), CondGet<'a, P, A, B, S::Get<'a>>);
     fn next(&mut self) -> Option<Self::Item> {
         let s = self.s;
-        loop {
-            if let Some((k1, k2, leaves, paths)) = &mut self.cur {
-                if let Some((p, always)) = paths.next() {
-                    let cond = leaves.and_then(|l| l.get(p)).map(|abs| abs.iter());
-                    let rows = CondGet {
-                        always: Some(always),
-                        cond,
-                    };
-                    return Some(((*k1, *k2, p), rows));
-                }
-                self.cur = None;
+        if let Some(((k1, k2, p), always)) = self.always.next() {
+            let mut cond = None;
+            if S::UNIQUE_KEYS && !s.cond.is_empty() {
+                let leaves = match self.leaves {
+                    Some((l1, l2, leaves)) if l1 == k1 && l2 == k2 => leaves,
+                    _ => {
+                        let leaves = s.cond.get(&(k1.clone(), k2.clone()));
+                        self.leaves = Some((k1, k2, leaves));
+                        leaves
+                    }
+                };
+                cond = leaves.and_then(|l| l.get(p)).map(|abs| abs.iter());
             }
-            let Some((k, group)) = self.always.next() else {
-                break;
-            };
-            let leaves = if s.cond.is_empty() {
-                None
-            } else {
-                s.cond.get(k)
-            };
-            self.cur = Some((&k.0, &k.1, leaves, group.paths()));
+            return Some(((k1, k2, p), CondGet::new(Some(always), cond)));
         }
         loop {
-            if let Some((k1, k2, group, it)) = &mut self.cur_cond {
+            if let Some((k, it)) = &mut self.cur_cond {
                 for (p, abs) in it.by_ref() {
                     // A path with an `Always` row was yielded above, with these rows too.
-                    if group.is_some_and(|g| g.get(p).is_some()) {
+                    if S::UNIQUE_KEYS && s.always.has_path(&(k.0.clone(), k.1.clone(), p.clone())) {
                         continue;
                     }
-                    let rows = CondGet {
-                        always: None,
-                        cond: Some(abs.iter()),
-                    };
-                    return Some(((*k1, *k2, p), rows));
+                    return Some(((&k.0, &k.1, p), CondGet::new(None, Some(abs.iter()))));
                 }
                 self.cur_cond = None;
             }
             let (k, leaves) = self.cond.next()?;
-            self.cur_cond = Some((&k.0, &k.1, s.always.fwd.get(k), leaves.iter()));
+            self.cur_cond = Some((k, leaves.iter()));
         }
     }
 }
 
 /// The bound every column of the store meets.
-pub trait Col: Clone + Eq + Hash {}
-impl<T: Clone + Eq + Hash> Col for T {}
+pub trait Col: Clone + Eq + Hash + 'static {}
+impl<T: Clone + Eq + Hash + 'static> Col for T {}
 
 /// The write target of the full index: the one place rows enter the store.
 pub struct FullWrite<'a, S, Ix>(&'a mut S, PhantomData<Ix>);
@@ -748,20 +822,21 @@ impl<S, Ix> RelIndexMerge for FullWrite<'_, S, Ix> {
 pub struct View<'a, S, Ix>(&'a S, PhantomData<Ix>);
 
 /// Defines a zero-sized `ToRelIndex` marker `$to` for the store type `$store`, whose view is
-/// `View<_, $to>`; the full index's marker writes through [`FullWrite`].
+/// `View<_, $to>`; the full index's marker writes through [`FullWrite`]. `S`, the store's
+/// `Always` half, defaults to `$always`, and is bound by `$bound`.
 macro_rules! marker {
-    ($to:ident, $store:ty, $wrty:ty, $rel:ident => $wrbody:expr) => {
-        pub struct $to<T0, T1, T2, T3, T4>(PhantomData<(T0, T1, T2, T3, T4)>);
-        impl<T0, T1, T2, T3, T4> Default for $to<T0, T1, T2, T3, T4> {
+    ($to:ident, $always:ty, $bound:path, $store:ty, $wrty:ty, $rel:ident => $wrbody:expr) => {
+        pub struct $to<T0, T1, T2, T3, T4, S = $always>(PhantomData<(T0, T1, T2, T3, T4, S)>);
+        impl<T0, T1, T2, T3, T4, S> Default for $to<T0, T1, T2, T3, T4, S> {
             fn default() -> Self {
                 Self(PhantomData)
             }
         }
-        impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> ToRelIndex<$store>
-            for $to<T0, T1, T2, T3, T4>
+        impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: $bound> ToRelIndex<$store>
+            for $to<T0, T1, T2, T3, T4, S>
         {
             type RelIndex<'a>
-                = View<'a, $store, $to<T0, T1, T2, T3, T4>>
+                = View<'a, $store, $to<T0, T1, T2, T3, T4, S>>
             where
                 Self: 'a,
                 $store: 'a;
@@ -796,16 +871,28 @@ pub mod locals {
     pub use crate::cond_trie_rel as rel;
     pub use crate::cond_trie_rel_codegen as rel_codegen;
 
-    pub type Store<T0, T1, T2, T3, T4> = CondTrie<T0, T1, T2, T3, T4>;
+    pub type Store<T0, T1, T2, T3, T4, S = LocalsIndCommon<T0, T1, T2, T3, T4>> =
+        CondTrie<T0, T1, T2, T3, T4, S>;
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
-    marker!(ToNone, Store<T0, T1, T2, T3, T4>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
-    marker!(To01, Store<T0, T1, T2, T3, T4>, NoopWrite<(T0, T1), (T2, T3, T4, Cond)>, _rel => NoopWrite::default());
-    marker!(To012, Store<T0, T1, T2, T3, T4>, NoopWrite<(T0, T1, T2), (T3, T4, Cond)>, _rel => NoopWrite::default());
-    marker!(ToFull, Store<T0, T1, T2, T3, T4>, FullWrite<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>, rel => FullWrite(rel, PhantomData));
+    /// The bound on a `locals`-order store's `Always` half.
+    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>:
+        AlwaysSet<T0, T1, T2, T3, T4>
+    {
+    }
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T1, T2, T3, T4>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
 
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelFullIndexWrite
-        for FullWrite<'_, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    marker!(ToNone, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
+    marker!(To01, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T1), (T2, T3, T4, Cond)>, _rel => NoopWrite::default());
+    marker!(To012, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T1, T2), (T3, T4, Cond)>, _rel => NoopWrite::default());
+    marker!(ToFull, LocalsIndCommon<T0, T1, T2, T3, T4>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, FullWrite<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>, rel => FullWrite(rel, PhantomData));
+
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelFullIndexWrite
+        for FullWrite<'_, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = ();
@@ -814,8 +901,8 @@ pub mod locals {
             self.0.insert(&r.0, &r.1, &r.2, &r.3, &r.4, r.5)
         }
     }
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexWrite
-        for FullWrite<'_, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>> RelIndexWrite
+        for FullWrite<'_, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = ();
@@ -826,12 +913,12 @@ pub mod locals {
     }
 
     // ---- none: every row ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToNone<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
-        type IteratorType = StoreRows<'a, T0, T1, T2, T3, T4>;
+        type IteratorType = StoreRows<'a, T0, T1, T2, T3, T4, S>;
         #[inline]
         fn index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
             Some(self.0.rows())
@@ -845,12 +932,13 @@ pub mod locals {
             self.0.is_empty()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToNone<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
-        type ValueIteratorType = StoreRows<'a, T0, T1, T2, T3, T4>;
+        type ValueIteratorType = StoreRows<'a, T0, T1, T2, T3, T4, S>;
         type AllIteratorType = std::iter::Once<((), Self::ValueIteratorType)>;
         #[inline]
         fn iter_all(&'a self) -> Self::AllIteratorType {
@@ -859,64 +947,67 @@ pub mod locals {
     }
 
     // ---- 0_1: (T0, T1) -> (T2, T3, T4, Cond) ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To01<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To01<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T1);
         type Value = (&'a T2, &'a T3, &'a T4, &'a Cond);
-        type IteratorType = CondGroup<'a, T2, T3, T4>;
+        type IteratorType = CondGroup<'a, T2, T3, T4, S::Group<'a>>;
         #[inline]
         fn index_get(&'a self, key: &(T0, T1)) -> Option<Self::IteratorType> {
             self.0.group(key)
         }
         #[inline]
         fn len_estimate(&self) -> usize {
-            self.0.always.fwd.len()
+            self.0.always.num_groups()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To01<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, To01<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T1);
         type Value = (&'a T2, &'a T3, &'a T4, &'a Cond);
-        type ValueIteratorType = CondGroup<'a, T2, T3, T4>;
-        type AllIteratorType = Groups<'a, T0, T1, T2, T3, T4>;
+        type ValueIteratorType = CondGroup<'a, T2, T3, T4, S::Group<'a>>;
+        type AllIteratorType = Groups<'a, T0, T1, T2, T3, T4, S>;
         fn iter_all(&'a self) -> Self::AllIteratorType {
             self.0.groups()
         }
     }
 
     // ---- 0_1_2: (T0, T1, T2) -> (T3, T4, Cond), the exact-path probe ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To012<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To012<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T1, T2);
         type Value = (&'a T3, &'a T4, &'a Cond);
-        type IteratorType = CondGet<'a, T2, T3, T4>;
+        type IteratorType = CondGet<'a, T2, T3, T4, S::Get<'a>>;
         #[inline]
         fn index_get(&'a self, key: &(T0, T1, T2)) -> Option<Self::IteratorType> {
             self.0.get(key)
         }
         #[inline]
         fn len_estimate(&self) -> usize {
-            self.0.always.fwd.len()
+            self.0.always.num_groups()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To012<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, To012<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T1, &'a T2);
         type Value = (&'a T3, &'a T4, &'a Cond);
-        type ValueIteratorType = CondGet<'a, T2, T3, T4>;
-        type AllIteratorType = ByPath<'a, T0, T1, T2, T3, T4>;
+        type ValueIteratorType = CondGet<'a, T2, T3, T4, S::Get<'a>>;
+        type AllIteratorType = ByPath<'a, T0, T1, T2, T3, T4, S>;
         fn iter_all(&'a self) -> Self::AllIteratorType {
             self.0.by_path()
         }
     }
 
     // ---- full: coverage ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelFullIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelFullIndexRead<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         #[inline]
@@ -924,8 +1015,8 @@ pub mod locals {
             self.0.covers_row(&r.0, &r.1, &r.2, &r.3, &r.4, r.5)
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = &'a ();
@@ -940,14 +1031,15 @@ pub mod locals {
             self.0.len()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
         type Value = &'a ();
         type ValueIteratorType = std::iter::Once<&'a ()>;
         type AllIteratorType = std::iter::Map<
-            StoreRows<'a, T0, T1, T2, T3, T4>,
+            StoreRows<'a, T0, T1, T2, T3, T4, S>,
             fn(Self::Key) -> (Self::Key, Self::ValueIteratorType),
         >;
         fn iter_all(&'a self) -> Self::AllIteratorType {
@@ -956,11 +1048,17 @@ pub mod locals {
     }
 
     /// The store's rows as [`Rows`].
-    pub struct AsRows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>(
-        pub &'a Store<T0, T1, T2, T3, T4>,
-    );
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> Rows<Row<T0, T1, T2, T3, T4>>
-        for AsRows<'_, T0, T1, T2, T3, T4>
+    pub struct AsRows<
+        'a,
+        T0: Col,
+        T1: Col,
+        T2: Col,
+        T3: Col,
+        T4: Col,
+        S = LocalsIndCommon<T0, T1, T2, T3, T4>,
+    >(pub &'a Store<T0, T1, T2, T3, T4, S>);
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        Rows<Row<T0, T1, T2, T3, T4>> for AsRows<'_, T0, T1, T2, T3, T4, S>
     {
         fn len(&self) -> usize {
             self.0.len()
@@ -985,16 +1083,28 @@ pub mod assign {
     pub use crate::cond_trie_rel as rel;
     pub use crate::cond_trie_rel_codegen as rel_codegen;
 
-    pub type Store<T0, T1, T2, T3, T4> = CondTrie<T0, T3, T4, T1, T2>;
+    pub type Store<T0, T1, T2, T3, T4, S = LocalsIndCommon<T0, T3, T4, T1, T2>> =
+        CondTrie<T0, T3, T4, T1, T2, S>;
     type Row<T0, T1, T2, T3, T4> = (T0, T1, T2, T3, T4, Cond);
 
-    marker!(ToNone, Store<T0, T1, T2, T3, T4>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
-    marker!(To03, Store<T0, T1, T2, T3, T4>, NoopWrite<(T0, T3), (T1, T2, T4, Cond)>, _rel => NoopWrite::default());
-    marker!(To034, Store<T0, T1, T2, T3, T4>, NoopWrite<(T0, T3, T4), (T1, T2, Cond)>, _rel => NoopWrite::default());
-    marker!(ToFull, Store<T0, T1, T2, T3, T4>, FullWrite<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>, rel => FullWrite(rel, PhantomData));
+    /// The bound on an `assign`-order store's `Always` half, in the relation's column order.
+    pub trait Always<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>:
+        AlwaysSet<T0, T3, T4, T1, T2>
+    {
+    }
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: AlwaysSet<T0, T3, T4, T1, T2>>
+        Always<T0, T1, T2, T3, T4> for S
+    {
+    }
 
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelFullIndexWrite
-        for FullWrite<'_, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    marker!(ToNone, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(), Row<T0, T1, T2, T3, T4>>, _rel => NoopWrite::default());
+    marker!(To03, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T3), (T1, T2, T4, Cond)>, _rel => NoopWrite::default());
+    marker!(To034, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, NoopWrite<(T0, T3, T4), (T1, T2, Cond)>, _rel => NoopWrite::default());
+    marker!(ToFull, LocalsIndCommon<T0, T3, T4, T1, T2>, Always<T0, T1, T2, T3, T4>, Store<T0, T1, T2, T3, T4, S>, FullWrite<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>, rel => FullWrite(rel, PhantomData));
+
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelFullIndexWrite
+        for FullWrite<'_, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = ();
@@ -1003,8 +1113,8 @@ pub mod assign {
             self.0.insert(&r.0, &r.3, &r.4, &r.1, &r.2, r.5)
         }
     }
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexWrite
-        for FullWrite<'_, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>> RelIndexWrite
+        for FullWrite<'_, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = ();
@@ -1018,25 +1128,25 @@ pub mod assign {
 
     /// The store's rows in the relation's column order.
     #[allow(clippy::type_complexity)]
-    pub type AssignRows<'a, T0, T1, T2, T3, T4> = std::iter::Map<
-        StoreRows<'a, T0, T3, T4, T1, T2>,
+    pub type AssignRows<'a, T0, T1, T2, T3, T4, S> = std::iter::Map<
+        StoreRows<'a, T0, T3, T4, T1, T2, S>,
         fn(RowRef<'a, T0, T3, T4, T1, T2>) -> RowRef<'a, T0, T1, T2, T3, T4>,
     >;
 
-    fn rows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>(
-        s: &'a Store<T0, T1, T2, T3, T4>,
-    ) -> AssignRows<'a, T0, T1, T2, T3, T4> {
+    fn rows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>(
+        s: &'a Store<T0, T1, T2, T3, T4, S>,
+    ) -> AssignRows<'a, T0, T1, T2, T3, T4, S> {
         s.rows()
             .map(|(f, vs, ps, vd, pd, c)| (f, vd, pd, vs, ps, c))
     }
 
     // ---- none: every row ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToNone<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
-        type IteratorType = AssignRows<'a, T0, T1, T2, T3, T4>;
+        type IteratorType = AssignRows<'a, T0, T1, T2, T3, T4, S>;
         #[inline]
         fn index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
             Some(rows(self.0))
@@ -1050,12 +1160,13 @@ pub mod assign {
             self.0.is_empty()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToNone<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToNone<T0, T1, T2, T3, T4, S>>
     {
         type Key = ();
         type Value = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
-        type ValueIteratorType = AssignRows<'a, T0, T1, T2, T3, T4>;
+        type ValueIteratorType = AssignRows<'a, T0, T1, T2, T3, T4, S>;
         type AllIteratorType = std::iter::Once<((), Self::ValueIteratorType)>;
         #[inline]
         fn iter_all(&'a self) -> Self::AllIteratorType {
@@ -1064,13 +1175,13 @@ pub mod assign {
     }
 
     // ---- 0_3: (F, Vs) -> (Vd, Pd, Ps, Cond) ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To03<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To03<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T3);
         type Value = (&'a T1, &'a T2, &'a T4, &'a Cond);
         type IteratorType = std::iter::Map<
-            CondGroup<'a, T4, T1, T2>,
+            CondGroup<'a, T4, T1, T2, S::Group<'a>>,
             fn((&'a T4, &'a T1, &'a T2, &'a Cond)) -> Self::Value,
         >;
         #[inline]
@@ -1079,18 +1190,21 @@ pub mod assign {
         }
         #[inline]
         fn len_estimate(&self) -> usize {
-            self.0.always.fwd.len()
+            self.0.always.num_groups()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To03<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, To03<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T3);
         type Value = (&'a T1, &'a T2, &'a T4, &'a Cond);
         type ValueIteratorType = <Self as RelIndexRead<'a>>::IteratorType;
         type AllIteratorType = std::iter::Map<
-            Groups<'a, T0, T3, T4, T1, T2>,
-            fn((Self::Key, CondGroup<'a, T4, T1, T2>)) -> (Self::Key, Self::ValueIteratorType),
+            Groups<'a, T0, T3, T4, T1, T2, S>,
+            fn(
+                (Self::Key, CondGroup<'a, T4, T1, T2, S::Group<'a>>),
+            ) -> (Self::Key, Self::ValueIteratorType),
         >;
         fn iter_all(&'a self) -> Self::AllIteratorType {
             self.0.groups().map(|(k, group)| {
@@ -1101,12 +1215,12 @@ pub mod assign {
     }
 
     // ---- 0_3_4: (F, Vs, Ps) -> (Vd, Pd, Cond), the exact-path probe ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To034<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, To034<T0, T1, T2, T3, T4, S>>
     {
         type Key = (T0, T3, T4);
         type Value = (&'a T1, &'a T2, &'a Cond);
-        type IteratorType = CondGet<'a, T4, T1, T2>;
+        type IteratorType = CondGet<'a, T4, T1, T2, S::Get<'a>>;
         #[inline]
         fn index_get(&'a self, key: &(T0, T3, T4)) -> Option<Self::IteratorType> {
             self.0.get(key)
@@ -1116,21 +1230,23 @@ pub mod assign {
             self.0.len()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, To034<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, To034<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T3, &'a T4);
         type Value = (&'a T1, &'a T2, &'a Cond);
-        type ValueIteratorType = CondGet<'a, T4, T1, T2>;
-        type AllIteratorType = ByPath<'a, T0, T3, T4, T1, T2>;
+        type ValueIteratorType = CondGet<'a, T4, T1, T2, S::Get<'a>>;
+        type AllIteratorType = ByPath<'a, T0, T3, T4, T1, T2, S>;
         fn iter_all(&'a self) -> Self::AllIteratorType {
             self.0.by_path()
         }
     }
 
     // ---- full: coverage ----
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelFullIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelFullIndexRead<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         #[inline]
@@ -1138,8 +1254,8 @@ pub mod assign {
             self.0.covers_row(&r.0, &r.3, &r.4, &r.1, &r.2, r.5)
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexRead<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexRead<'a> for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = Row<T0, T1, T2, T3, T4>;
         type Value = &'a ();
@@ -1154,14 +1270,15 @@ pub mod assign {
             self.0.len()
         }
     }
-    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> RelIndexReadAll<'a>
-        for View<'a, Store<T0, T1, T2, T3, T4>, ToFull<T0, T1, T2, T3, T4>>
+    impl<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        RelIndexReadAll<'a>
+        for View<'a, Store<T0, T1, T2, T3, T4, S>, ToFull<T0, T1, T2, T3, T4, S>>
     {
         type Key = (&'a T0, &'a T1, &'a T2, &'a T3, &'a T4, &'a Cond);
         type Value = &'a ();
         type ValueIteratorType = std::iter::Once<&'a ()>;
         type AllIteratorType = std::iter::Map<
-            AssignRows<'a, T0, T1, T2, T3, T4>,
+            AssignRows<'a, T0, T1, T2, T3, T4, S>,
             fn(Self::Key) -> (Self::Key, Self::ValueIteratorType),
         >;
         fn iter_all(&'a self) -> Self::AllIteratorType {
@@ -1170,8 +1287,8 @@ pub mod assign {
     }
 
     /// The seed rows, all `Always`.
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> FromRows<(T0, T1, T2, T3, T4)>
-        for Store<T0, T1, T2, T3, T4>
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        FromRows<(T0, T1, T2, T3, T4)> for Store<T0, T1, T2, T3, T4, S>
     {
         fn from_rows(rows: Vec<(T0, T1, T2, T3, T4)>) -> Self {
             let mut store = Self::default();
@@ -1190,31 +1307,38 @@ pub mod assign {
         T2: Col,
         T3: Col,
         T4: Col,
+        S: Always<T0, T1, T2, T3, T4>,
         W: crate::index_engine::Without<T0, (T0, T1, T2, T3, T4)>,
     >(
-        store: Store<T0, T1, T2, T3, T4>,
+        store: Store<T0, T1, T2, T3, T4, S>,
         without: &W,
     ) -> Vec<(T0, T1, T2, T3, T4)> {
-        let mut always = store.always;
+        let always = store.always;
         let mut out = Vec::with_capacity(always.len());
-        for ((f, vs), group) in always.fwd.drain() {
-            let ask = without.asks(&f);
+        always.drain_groups(|f, vs, group| {
+            let ask = without.asks(f);
             for (ps, vd, pd) in group {
                 let row = (f.clone(), vd, pd, vs.clone(), ps);
                 if !(ask && without.drops(&row)) {
                     out.push(row);
                 }
             }
-        }
+        });
         out
     }
 
     /// The store's rows as [`Rows`], in the relation's column order.
-    pub struct AsRows<'a, T0: Col, T1: Col, T2: Col, T3: Col, T4: Col>(
-        pub &'a Store<T0, T1, T2, T3, T4>,
-    );
-    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col> Rows<Row<T0, T1, T2, T3, T4>>
-        for AsRows<'_, T0, T1, T2, T3, T4>
+    pub struct AsRows<
+        'a,
+        T0: Col,
+        T1: Col,
+        T2: Col,
+        T3: Col,
+        T4: Col,
+        S = LocalsIndCommon<T0, T3, T4, T1, T2>,
+    >(pub &'a Store<T0, T1, T2, T3, T4, S>);
+    impl<T0: Col, T1: Col, T2: Col, T3: Col, T4: Col, S: Always<T0, T1, T2, T3, T4>>
+        Rows<Row<T0, T1, T2, T3, T4>> for AsRows<'_, T0, T1, T2, T3, T4, S>
     {
         fn len(&self) -> usize {
             self.0.len()
@@ -1389,6 +1513,29 @@ pub(crate) mod tests {
         r(a, m, fp, b2, p, c) <-- step(a, b, b2, c2), r(a, m, fp, b, p, c1), if let Some(c) = c1.and(*c2);
         r(a, m, fp, b, q, c) <-- link(a, b, p, q, c2), r(a, m, fp, b, p, c1), if let Some(c) = c1.and(*c2);
     }
+    // The same stores with their `Always` rows in an LSM store.
+    ascent::ascent! {
+        struct LsmLocals;
+        relation seed(u32, u32, u32, u32, u32, Cond);
+        relation step(u32, u32, u32, Cond);
+        relation link(u32, u32, u32, u32, Cond);
+        #[ds(crate::index_engine::lsm_cond::locals)]
+        relation r(u32, u32, u32, u32, u32, Cond);
+        r(a, b, p, m, fp, *c) <-- seed(a, b, p, m, fp, c);
+        r(a, b2, p, m, fp, c) <-- step(a, b, b2, c2), r(a, b, p, m, fp, c1), if let Some(c) = c1.and(*c2);
+        r(a, b, q, m, fp, c) <-- link(a, b, p, q, c2), r(a, b, p, m, fp, c1), if let Some(c) = c1.and(*c2);
+    }
+    ascent::ascent! {
+        struct LsmAssign;
+        relation seed(u32, u32, u32, u32, u32, Cond);
+        relation step(u32, u32, u32, Cond);
+        relation link(u32, u32, u32, u32, Cond);
+        #[ds(crate::index_engine::lsm_cond::assign)]
+        relation r(u32, u32, u32, u32, u32, Cond);
+        r(a, m, fp, b, p, *c) <-- seed(a, b, p, m, fp, c);
+        r(a, m, fp, b2, p, c) <-- step(a, b, b2, c2), r(a, m, fp, b, p, c1), if let Some(c) = c1.and(*c2);
+        r(a, m, fp, b, q, c) <-- link(a, b, p, q, c2), r(a, m, fp, b, p, c1), if let Some(c) = c1.and(*c2);
+    }
     ascent::ascent! {
         pub(crate) struct LatticeAssign;
         relation seed(u32, u32, u32, u32, u32, Cond);
@@ -1505,8 +1652,12 @@ pub(crate) mod tests {
         set.into_iter().collect()
     }
 
+    /// Also with the `Always` rows in an LSM store, whose tiny write buffer spills them into many
+    /// runs.
     #[test]
     fn the_store_reaches_the_lattice_fixpoint() {
+        // No test in this binary needs the default; the parallel store's test sets the same.
+        lsm::ascent_provider::set_memtable_limit(3);
         for collapse in [false, true] {
             for case in 0..60u64 {
                 let mut rng = Lcg(case + 1);
@@ -1518,11 +1669,25 @@ pub(crate) mod tests {
                 let got = sorted(locals::AsRows(&store.__r_ind_common).stream().cloned());
                 assert_eq!(got, want, "locals order, case {case}, collapse {collapse}");
                 assert_eq!(store.__r_ind_common.len(), want.len());
+                let store = run!(LsmLocals, input);
+                let got = sorted(locals::AsRows(&store.__r_ind_common).stream().cloned());
+                assert_eq!(
+                    got, want,
+                    "lsm locals order, case {case}, collapse {collapse}"
+                );
+                assert_eq!(store.__r_ind_common.len(), want.len());
 
                 let want = sorted(run!(LatticeAssign, input).r);
                 let store = run!(StoreAssign, input);
                 let got = sorted(assign::AsRows(&store.__r_ind_common).stream().cloned());
                 assert_eq!(got, want, "assign order, case {case}, collapse {collapse}");
+                assert_eq!(store.__r_ind_common.len(), want.len());
+                let store = run!(LsmAssign, input);
+                let got = sorted(assign::AsRows(&store.__r_ind_common).stream().cloned());
+                assert_eq!(
+                    got, want,
+                    "lsm assign order, case {case}, collapse {collapse}"
+                );
                 assert_eq!(store.__r_ind_common.len(), want.len());
             }
         }
