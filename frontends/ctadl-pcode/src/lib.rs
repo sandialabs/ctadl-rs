@@ -61,6 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ctadl_import::error::{Error, ErrorContext};
 use ctadl_ir::cir::call::{FunctionNames, VirtualMethodTable};
+use ctadl_ir::graph::{DirectedGraph, Successors, scc::Sccs};
 use ctadl_ir::*;
 
 use pcode_reader::PcodeFactsReader;
@@ -2569,8 +2570,8 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
             _ => {}
         }
     }
-    let scc = strong_components(ids.len(), &edges);
-    let scc_of = |vn| ids.get(&Node::Vnode(vn)).map(|&i| scc[i as usize]);
+    let sccs: Sccs<u32, u32> = Sccs::new(&Csr::new(ids.len(), &edges));
+    let scc_of = |vn| ids.get(&Node::Vnode(vn)).map(|&i| sccs.scc(i));
     sums.into_iter()
         .filter(|op| {
             let out = scc_of(&op.outputs[0]);
@@ -2580,74 +2581,45 @@ fn advancing_vnodes(facts: &pcode_reader::PcodeFacts) -> BTreeSet<pcode_reader::
         .collect()
 }
 
-/// The strongly connected component of each of the nodes `0..n` of the graph `edges`, as a
-/// number that two nodes share exactly when each reaches the other. Tarjan's algorithm, with
-/// its own stack: a chain of copies is as deep as a function is long.
-fn strong_components(n: usize, edges: &[(u32, u32)]) -> Vec<u32> {
-    const NONE: u32 = u32::MAX;
-    // Successors in one array, each node's adjacent: `succ[start[v]..start[v + 1]]`.
-    let mut start = vec![0u32; n + 1];
-    for &(from, _) in edges {
-        start[from as usize + 1] += 1;
-    }
-    for v in 0..n {
-        start[v + 1] += start[v];
-    }
-    let mut fill = start.clone();
-    let mut succ = vec![0u32; edges.len()];
-    for &(from, to) in edges {
-        succ[fill[from as usize] as usize] = to;
-        fill[from as usize] += 1;
-    }
+/// The graph over the nodes `0..n` with the edges `edges`, each node's successors adjacent in
+/// one array: node `u`'s are `succ[start[u]..start[u + 1]]`.
+struct Csr {
+    start: Vec<u32>,
+    succ: Vec<u32>,
+}
 
-    let mut index = vec![NONE; n];
-    let mut low = vec![0u32; n];
-    let mut component = vec![NONE; n];
-    let mut open: Vec<u32> = Vec::new();
-    // The path being explored: each node with the position of its next successor.
-    let mut path: Vec<(u32, u32)> = Vec::new();
-    let (mut next_index, mut next_component) = (0u32, 0u32);
-    for root in 0..n as u32 {
-        if index[root as usize] != NONE {
-            continue;
+impl Csr {
+    fn new(n: usize, edges: &[(u32, u32)]) -> Self {
+        let mut start = vec![0u32; n + 1];
+        for &(from, _) in edges {
+            start[from as usize + 1] += 1;
         }
-        path.push((root, start[root as usize]));
-        while let Some(&mut (v, ref mut at)) = path.last_mut() {
-            let vi = v as usize;
-            if index[vi] == NONE {
-                index[vi] = next_index;
-                low[vi] = next_index;
-                next_index += 1;
-                open.push(v);
-            }
-            if *at < start[vi + 1] {
-                let w = succ[*at as usize];
-                *at += 1;
-                let wi = w as usize;
-                if index[wi] == NONE {
-                    path.push((w, start[wi]));
-                } else if component[wi] == NONE {
-                    low[vi] = low[vi].min(index[wi]);
-                }
-                continue;
-            }
-            path.pop();
-            if let Some(&(parent, _)) = path.last() {
-                let pi = parent as usize;
-                low[pi] = low[pi].min(low[vi]);
-            }
-            if low[vi] == index[vi] {
-                while let Some(w) = open.pop() {
-                    component[w as usize] = next_component;
-                    if w == v {
-                        break;
-                    }
-                }
-                next_component += 1;
-            }
+        for v in 0..n {
+            start[v + 1] += start[v];
         }
+        let mut fill = start.clone();
+        let mut succ = vec![0u32; edges.len()];
+        for &(from, to) in edges {
+            succ[fill[from as usize] as usize] = to;
+            fill[from as usize] += 1;
+        }
+        Csr { start, succ }
     }
-    component
+}
+
+impl DirectedGraph for Csr {
+    type Node = u32;
+    fn num_nodes(&self) -> usize {
+        self.start.len() - 1
+    }
+}
+
+impl Successors for Csr {
+    fn successors(&self, u: u32) -> impl Iterator<Item = u32> {
+        self.succ[self.start[u as usize] as usize..self.start[u as usize + 1] as usize]
+            .iter()
+            .copied()
+    }
 }
 
 #[cfg(test)]
