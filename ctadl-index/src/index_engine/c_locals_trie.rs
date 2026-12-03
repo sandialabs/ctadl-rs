@@ -379,14 +379,6 @@ where
         });
     }
 
-    /// Number of distinct `(F, V)` groups, that is, of variables reached by some formal. O(shards).
-    /// Works in either freeze state, because a run can leave the store frozen: the last SCC to
-    /// mention `locals` uses it body-only, and that path freezes without unfreezing.
-    #[inline]
-    pub fn num_reached_variables(&self) -> usize {
-        self.fwd.len()
-    }
-
     /// Existence probe, in either freeze state. Takes the `(f, v)` shard read lock when unfrozen.
     #[inline]
     pub(crate) fn contains(&self, f: &F, v: &V, p: &P, m: &M, fp: &Fp) -> bool {
@@ -1226,6 +1218,120 @@ where
     #[inline]
     fn index_insert(&mut self, key: Self::Key, _value: ()) {
         self.0.c_insert(&key);
+    }
+}
+
+impl<F, V, P, M, Fp> super::c_cond_trie::CAlwaysSet<F, V, P, M, Fp>
+    for CLocalsIndCommon<F, V, P, M, Fp>
+where
+    F: super::c_cond_trie::CCol,
+    V: super::c_cond_trie::CCol,
+    P: super::c_cond_trie::CCol,
+    M: super::c_cond_trie::CCol,
+    Fp: super::c_cond_trie::CCol,
+{
+    const UNIQUE_KEYS: bool = true;
+    type Group<'a>
+        = super::path_group::Iter<'a, P, M, Fp>
+    where
+        Self: 'a,
+        P: 'a,
+        M: 'a,
+        Fp: 'a;
+    type Get<'a>
+        = super::path_group::Get<'a, P, M, Fp>
+    where
+        Self: 'a,
+        M: 'a,
+        Fp: 'a;
+
+    #[inline]
+    fn len(&self) -> usize {
+        CLocalsIndCommon::len(self)
+    }
+    #[inline]
+    fn contains(&self, f: &F, v: &V, p: &P, m: &M, fp: &Fp) -> bool {
+        CLocalsIndCommon::contains(self, f, v, p, m, fp)
+    }
+    #[inline]
+    fn c_insert(&self, row: &(F, V, P, M, Fp)) -> bool {
+        CLocalsIndCommon::c_insert(self, row)
+    }
+    fn absorb(&mut self, from: &mut Self) {
+        CLocalsIndCommon::absorb(self, from)
+    }
+    #[inline]
+    fn has_group(&self, key: &(F, V)) -> bool {
+        self.fwd.get_with(key, |_| ()).is_some()
+    }
+    fn for_each_row(&self, f: impl FnMut((&F, &V, &P, &M, &Fp))) {
+        CLocalsIndCommon::for_each_row(self, f)
+    }
+    fn rows(&self) -> Box<dyn Iterator<Item = (F, V, P, M, Fp)> + '_> {
+        let collect = |(f, v): &(F, V), group: &Group<P, M, Fp>| {
+            group
+                .iter()
+                .map(|(p, m, fp)| (f.clone(), v.clone(), p.clone(), m.clone(), fp.clone()))
+                .collect::<Vec<_>>()
+        };
+        match &self.fwd {
+            CMap::Frozen(view) => Box::new(view.iter().flat_map(move |(k, g)| collect(k, g))),
+            CMap::Unfrozen(map) => {
+                Box::new(map.iter().flat_map(move |e| collect(e.key(), e.value())))
+            }
+        }
+    }
+    fn frozen_rows(&self) -> impl Iterator<Item = (&F, &V, &P, &M, &Fp)> + '_ {
+        self.fwd
+            .frozen()
+            .iter()
+            .flat_map(|((f, v), group)| group.iter().map(move |(p, m, fp)| (f, v, p, m, fp)))
+    }
+    #[inline]
+    fn group(&self, key: &(F, V)) -> Option<Self::Group<'_>> {
+        self.fwd.frozen().get(key).map(PathGroup::iter)
+    }
+    #[inline]
+    fn get(&self, key: &(F, V, P)) -> Option<Self::Get<'_>> {
+        self.fwd
+            .frozen()
+            .get(&(key.0.clone(), key.1.clone()))
+            .and_then(|group| group.get(&key.2))
+    }
+    fn groups(&self) -> impl Iterator<Item = ((&F, &V), Self::Group<'_>)> + '_ {
+        self.fwd
+            .frozen()
+            .iter()
+            .map(|((f, v), group)| ((f, v), group.iter()))
+    }
+    fn par_rows(&self) -> impl ParallelIterator<Item = (&F, &V, &P, &M, &Fp)> + '_ {
+        DashMapViewParIter::new(self.fwd.frozen())
+            .flat_map_iter(|((f, v), group)| group.iter().map(move |(p, m, fp)| (f, v, p, m, fp)))
+    }
+    fn par_groups<'a, R: Send + 'a>(
+        &'a self,
+        f: impl Fn((&'a F, &'a V), Self::Group<'a>) -> R + Send + Sync + 'a,
+    ) -> impl ParallelIterator<Item = R> + 'a {
+        DashMapViewParIter::new(self.fwd.frozen()).map(move |((k1, k2), group)| f((k1, k2), group.iter()))
+    }
+    #[inline]
+    fn num_groups(&self) -> usize {
+        self.fwd.len()
+    }
+    fn heap(&self) -> Option<HeapReport> {
+        Some(self.heap_report())
+    }
+    #[inline]
+    fn groups_estimate(&self) -> usize {
+        self.fwd.len_estimate()
+    }
+    fn drain_groups(mut self, mut f: impl FnMut(&F, &V, &mut dyn Iterator<Item = (P, M, Fp)>)) {
+        self.fwd.unfreeze();
+        for shard in self.fwd.unfrozen_mut().shards_mut() {
+            for ((fk, v), group) in shard.get_mut().drain() {
+                f(&fk, &v, &mut group.into_inner().into_iter());
+            }
+        }
     }
 }
 

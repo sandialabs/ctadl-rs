@@ -1101,6 +1101,40 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         }
     }
 
+    /// The number of distinct first `prefix_len` words among the keys. One pass over the
+    /// sorted runs and the sorted memtable, holding one prefix per source.
+    pub fn distinct_prefixes(&self, prefix_len: usize) -> usize {
+        let prefix = |k: &K| -> SmallVec<[u64; 4]> { words(k)[..prefix_len].into() };
+        let mut sources: Vec<Peekable<Box<dyn Iterator<Item = SmallVec<[u64; 4]>> + '_>>> =
+            Vec::new();
+        let mut mem: Vec<_> = self.memtable.sorted().into_iter().map(|(k, _)| prefix(k)).collect();
+        mem.dedup();
+        sources.push((Box::new(mem.into_iter()) as Box<dyn Iterator<Item = _>>).peekable());
+        for run in self.levels.iter().flatten() {
+            let mut last: Option<SmallVec<[u64; 4]>> = None;
+            let it = run.keys().iter().filter_map(move |k| {
+                let p = prefix(k);
+                (last.as_ref() != Some(&p)).then(|| {
+                    last = Some(p.clone());
+                    p
+                })
+            });
+            sources.push((Box::new(it) as Box<dyn Iterator<Item = _>>).peekable());
+        }
+        let mut count = 0;
+        loop {
+            let Some(min) = sources.iter_mut().filter_map(|s| s.peek().cloned()).min() else {
+                return count;
+            };
+            count += 1;
+            for source in &mut sources {
+                if source.peek() == Some(&min) {
+                    source.next();
+                }
+            }
+        }
+    }
+
     /// The map's keys in pieces of about equal size, to read on many threads:
     /// each piece is a stretch of the memtable's keys or of one run's, and
     /// together they yield what [`Self::keys`] does.

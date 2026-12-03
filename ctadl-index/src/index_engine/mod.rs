@@ -68,6 +68,7 @@ pub mod decision;
 pub mod dump;
 pub mod hybrid_set;
 pub mod locals_trie;
+pub mod lsm_cond;
 pub mod path_group;
 pub mod path_set;
 pub mod profile;
@@ -1107,8 +1108,8 @@ pub trait CondStores {
         without: &W,
     ) -> Vec<AssignLikeRow>;
     fn cond_sizes(&self) -> CondSizes;
-    /// The heap of the `locals` store's `Always` rows.
-    fn locals_heap_report(&self) -> locals_trie::HeapReport;
+    /// The heap of the `locals` store's `Always` rows, if they are in memory.
+    fn locals_heap_report(&self) -> Option<locals_trie::HeapReport>;
     /// The heap of the conditional rows, one line.
     fn cond_heap_report(&self) -> String;
     fn locals_rows(&self) -> Box<dyn Rows<LocalsCondRow> + '_>;
@@ -1169,11 +1170,13 @@ macro_rules! cond_stores {
                         self.__ext_dst_ind_common.len(),
                         self.__ext_dst_ind_common.conditional_len(),
                     ),
-                    reached_variables: self.__locals_ind_common.always().num_reached_variables(),
+                    reached_variables: self.__locals_ind_common.always_groups(),
                 }
             }
-            fn locals_heap_report(&self) -> $crate::index_engine::locals_trie::HeapReport {
-                self.__locals_ind_common.always().heap_report()
+            fn locals_heap_report(
+                &self,
+            ) -> Option<$crate::index_engine::locals_trie::HeapReport> {
+                self.__locals_ind_common.always_heap()
             }
             fn cond_heap_report(&self) -> String {
                 let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
@@ -2721,13 +2724,13 @@ macro_rules! trie_stores {
 /// Declares `$prog`, the index rules under the Ascent macro `$ascent` (`ascent::ascent` or
 /// `ascent::ascent_par`), with the largest store-backed relations in the `lsm` crate's stores
 /// (`Storage::Lsm`), and implements [`EngineStores`] and [`CondStores`] for it, the latter with
-/// the conditional stores of `$cond` (`cond_trie` or `c_cond_trie`). For the engine crates that
-/// depend on `lsm`; this crate does not.
+/// the conditional stores of `$cond` (`cond_trie` or `c_cond_trie`).
 ///
 /// The relations are redeclared onto the LSM provider (Ascent keeps a relation's last
 /// declaration). Each is `counting`, or `seeded` if it takes input rows, so none keeps its rows
-/// in its field; every one is read back, if at all, from its store. `locals`, `assign_like`,
-/// `edge_split` and `ext_dst` stay in the `$cond` stores.
+/// in its field; every one is read back, if at all, from its store. `locals` and `assign_like`
+/// keep their conditional rows in memory and their `Always` rows in an LSM store
+/// ([`lsm_cond`]); `edge_split` and `ext_dst` stay in the `$cond` stores.
 #[macro_export]
 macro_rules! lsm_engine {
     ($ascent:path, $prog:ident, $cond:ident) => {
@@ -2754,6 +2757,10 @@ macro_rules! lsm_engine {
             relation call_target_edge(FunctionId, FlowVariable, Path, FlowVariable, Path);
             #[ds(::lsm::ascent_provider::provider: counting)]
             relation call_target_key(FunctionId, FlowVariable, Path, Path, Path);
+            #[ds($crate::index_engine::lsm_cond::locals)]
+            relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
+            #[ds($crate::index_engine::lsm_cond::assign)]
+            relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
         }
 
         /// The tuple width of `store`, which its type fixes.
@@ -2791,6 +2798,11 @@ macro_rules! lsm_engine {
                         (
                             "call_target_key",
                             tuple_bytes(&self.__call_target_key_ind_common),
+                        ),
+                        ("locals", tuple_bytes(self.__locals_ind_common.always())),
+                        (
+                            "assign_like",
+                            tuple_bytes(self.__assign_like_ind_common.always()),
                         ),
                     ],
                 }
@@ -3038,9 +3050,11 @@ macro_rules! run_engine {
             cond_sizes.ext_dst.0,
             prog.ext_fml.len()
         );
-        log::debug!("{locals_heap}");
+        if let Some(locals_heap) = &locals_heap {
+            log::debug!("{locals_heap}");
+        }
         log::debug!("{}", prog.cond_heap_report());
-        profile.memory.locals = Some(locals_heap);
+        profile.memory.locals = locals_heap;
         profile.memory.fixpoint_interned = interned_after
             .into_iter()
             .map(|(name, n)| (name, n - interned_before[name]))

@@ -416,6 +416,16 @@ impl<K: Pod + Ord, V: Pod> Pending<K, V> {
             .expect("an LSM shard's lock was poisoned")
     }
 
+    /// The shard for a key of hash `hash`, locked, if any shard was made.
+    fn get(&self, hash: u64) -> Option<MutexGuard<'_, MmapLsmMultiMap<K, V>>> {
+        let shards = self.shards.get()?;
+        Some(
+            shards[(hash >> 32) as usize % shards.len()]
+                .lock()
+                .expect("an LSM shard's lock was poisoned"),
+        )
+    }
+
     /// The entries in the shards.
     fn len(&self) -> usize {
         self.shards.get().map_or(0, |shards| {
@@ -450,7 +460,7 @@ impl<K: Pod + Ord, V: Pod> Pending<K, V> {
 /// An iterator as a `ParallelIterator` that one thread drives. The pieces of a
 /// map are what threads split; what one key matches is read on one thread.
 #[derive(Clone)]
-pub struct SeqPar<I>(I);
+pub struct SeqPar<I>(pub I);
 
 impl<I> ParallelIterator for SeqPar<I>
 where
@@ -1102,7 +1112,8 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
         unsafe { T::decode_at(bytemuck::bytes_of(blob), Self::LAYOUT.offsets()) }
     }
 
-    fn insert_if_not_present(&mut self, tuple: &T) -> bool {
+    /// Adds a tuple. Returns whether it was new.
+    pub fn insert(&mut self, tuple: &T) -> bool {
         let blob = Self::encode(tuple);
         if self.set.contains_key(&blob) {
             false
@@ -1112,8 +1123,9 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
         }
     }
 
-    /// [`Self::insert_if_not_present`] for many threads at once.
-    fn c_insert_if_not_present(&self, tuple: &T) -> bool {
+    /// [`Self::insert`] for many threads at once. The tuple is seen by reads only after
+    /// [`Freezable::freeze`], and by [`Self::c_contains`] at once.
+    pub fn c_insert(&self, tuple: &T) -> bool {
         let blob = Self::encode(tuple);
         if !self.set.is_empty() && self.set.contains_key(&blob) {
             return false;
@@ -1127,6 +1139,127 @@ impl<T: LsmTuple, const PREFIXES: u32, const W: usize> LsmStore<T, PREFIXES, W> 
             shard.insert(blob, ());
             true
         }
+    }
+
+    /// [`Self::contains`], also seeing what [`Self::c_insert`] added since the last freeze.
+    pub fn c_contains(&self, tuple: &T) -> bool {
+        let blob = Self::encode(tuple);
+        (!self.set.is_empty() && self.set.contains_key(&blob))
+            || self
+                .pending
+                .get(hash_key(&blob))
+                .is_some_and(|shard| shard.contains_key(&blob))
+    }
+
+    /// The tuples whose first columns are `key`, as their other columns `V`; `None` if there
+    /// are none.
+    pub fn prefix_get<K: LsmTuple, V: LsmTuple>(
+        &self,
+        key: &K,
+    ) -> Option<SuffixIter<'_, T, V, PREFIXES, W>> {
+        let k = const { K::SIZES.len() };
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        let mut blob = [0u64; W];
+        key.encode_at(bytemuck::bytes_of_mut(&mut blob), &Self::LAYOUT.offsets()[..k]);
+        let mut keys = self.set.keys_with_prefix(&blob[..prefix_words]).peekable();
+        keys.peek()?;
+        Some(SuffixIter {
+            keys,
+            _marker: PhantomData,
+        })
+    }
+
+    /// The tuples grouped by their first columns `K`, each group's as their other columns `V`.
+    /// A prefix the memtable and several runs hold comes as several groups.
+    pub fn prefix_groups<K: LsmTuple, V: LsmTuple>(
+        &self,
+    ) -> PrefixGroupsIter<'_, T, K, V, PREFIXES, W> {
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        PrefixGroupsIter {
+            groups: self.set.prefix_groups(prefix_words),
+            _marker: PhantomData,
+        }
+    }
+
+    /// [`Self::prefix_groups`] in pieces, for many threads.
+    pub fn par_prefix_groups<'a, K: LsmTuple + 'a, V: LsmTuple + 'a>(
+        &'a self,
+    ) -> ParPrefixGroups<'a, T, K, V, PREFIXES, W>
+    where
+        T: 'a,
+    {
+        fn group<
+            'a,
+            T: LsmTuple + 'a,
+            K: LsmTuple + 'a,
+            V: LsmTuple + 'a,
+            const P: u32,
+            const W: usize,
+        >(
+            (first, keys): (&'a [u64; W], KeysIter<'a, [u64; W], ()>),
+        ) -> PrefixGroup<'a, T, K, V, P, W> {
+            let offsets = &LsmStore::<T, P, W>::LAYOUT.offsets()[..const { K::SIZES.len() }];
+            // SAFETY: as in `PrefixGroupsIter::next`.
+            let key = unsafe { K::decode_at(bytemuck::bytes_of(first), offsets) };
+            let values = SuffixIter {
+                keys: keys.peekable(),
+                _marker: PhantomData,
+            };
+            (key, SeqPar(values))
+        }
+        let prefix_words = const { Self::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
+        Pieces(
+            self.set
+                .prefix_group_pieces(prefix_words)
+                .into_iter()
+                .map(|groups| groups.map(group::<T, K, V, PREFIXES, W> as fn(_) -> _))
+                .collect(),
+        )
+    }
+
+    /// Every tuple, decoded, in no particular order.
+    pub fn scan(&self) -> ScanIter<'_, T, PREFIXES, W> {
+        ScanIter {
+            keys: self.set.keys(),
+            _marker: PhantomData,
+        }
+    }
+
+    /// [`Self::scan`] in pieces, for many threads.
+    pub fn par_scan<'a>(&'a self) -> ScanPieces<'a, T, W>
+    where
+        T: 'a,
+    {
+        fn tuple<'a, T: LsmTuple + 'a, const P: u32, const W: usize>(
+            blob: &'a [u64; W],
+        ) -> T::Ref<'a> {
+            // SAFETY: the blobs come from the store's set.
+            unsafe { LsmStore::<T, P, W>::decode(blob) }
+        }
+        Pieces(
+            self.set
+                .key_pieces()
+                .into_iter()
+                .map(|keys| keys.map(tuple::<T, PREFIXES, W> as fn(_) -> _))
+                .collect(),
+        )
+    }
+
+    /// The number of distinct values of the first `k` columns, `k` a prefix some index reads.
+    pub fn distinct_prefixes(&self, k: usize) -> usize {
+        self.set
+            .distinct_prefixes(Self::LAYOUT.prefix_bytes(k) / size_of::<u64>())
+    }
+
+    /// Moves `from`'s tuples into `self`, which must hold none of them.
+    pub fn absorb(&mut self, from: &mut Self) {
+        Self::move_index_contents(from, self);
+    }
+
+    /// After a merge, writes `total`'s and `delta`'s buffers out if the buffers hold more than
+    /// half the budget: no write reaches those two before the next merge.
+    pub fn flush_idle(total: &mut Self, delta: &mut Self) {
+        flush_idle(&mut total.set, &mut delta.set);
     }
 }
 
@@ -1290,7 +1423,7 @@ impl<T: LsmTuple + Clone, const P: u32, const W: usize> RelFullIndexWrite
     type Value = ();
     #[inline]
     fn insert_if_not_present(&mut self, key: &T, _v: ()) -> bool {
-        self.0.insert_if_not_present(key)
+        self.0.insert(key)
     }
 }
 
@@ -1299,7 +1432,7 @@ impl<T: LsmTuple, const P: u32, const W: usize> RelIndexWrite for FullWrite<'_, 
     type Value = ();
     #[inline]
     fn index_insert(&mut self, key: T, _value: ()) {
-        self.0.insert_if_not_present(&key);
+        self.0.insert(&key);
     }
 }
 
@@ -1335,7 +1468,7 @@ impl<T: LsmTuple + Clone, const P: u32, const W: usize> CRelFullIndexWrite
     type Value = ();
     #[inline]
     fn insert_if_not_present(&self, key: &T, _v: ()) -> bool {
-        self.0.c_insert_if_not_present(key)
+        self.0.c_insert(key)
     }
 }
 
@@ -1344,7 +1477,7 @@ impl<T: LsmTuple, const P: u32, const W: usize> CRelIndexWrite for FullView<'_, 
     type Value = ();
     #[inline]
     fn index_insert(&self, key: T, _value: ()) {
-        self.0.c_insert_if_not_present(&key);
+        self.0.c_insert(&key);
     }
 }
 
@@ -1437,19 +1570,7 @@ impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, con
     type IteratorType = SuffixIter<'a, T, V, P, W>;
     #[inline]
     fn index_get(&'a self, key: &K) -> Option<Self::IteratorType> {
-        let k = const { K::SIZES.len() };
-        let prefix_words =
-            const { LsmStore::<T, P, W>::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
-        let mut blob = [0u64; W];
-        let offsets = &LsmStore::<T, P, W>::LAYOUT.offsets()[..k];
-        key.encode_at(bytemuck::bytes_of_mut(&mut blob), offsets);
-        let prefix = &blob[..prefix_words];
-        let mut keys = self.0.set.keys_with_prefix(prefix).peekable();
-        keys.peek()?;
-        Some(SuffixIter {
-            keys,
-            _marker: PhantomData,
-        })
+        self.0.prefix_get(key)
     }
     #[inline]
     fn len_estimate(&'a self) -> usize {
@@ -1474,12 +1595,7 @@ impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, con
     /// tuples in parts gives the same result.
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
-        let prefix_words =
-            const { LsmStore::<T, P, W>::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
-        PrefixGroupsIter {
-            groups: self.0.set.prefix_groups(prefix_words),
-            _marker: PhantomData,
-        }
+        self.0.prefix_groups::<K, V>()
     }
 }
 
@@ -1519,10 +1635,7 @@ impl<'a, T: LsmTuple + 'a, const P: u32, const W: usize> RelIndexRead<'a>
         if self.0.is_empty() {
             return None;
         }
-        Some(ScanIter {
-            keys: self.0.set.keys(),
-            _marker: PhantomData,
-        })
+        Some(self.0.scan())
     }
     #[inline]
     fn len_estimate(&'a self) -> usize {
@@ -1612,6 +1725,15 @@ where
 type PrefixGroup<'a, T, K, V, const P: u32, const W: usize> =
     (<K as LsmTuple>::Ref<'a>, SeqPar<SuffixIter<'a, T, V, P, W>>);
 
+/// A store's prefix groups in pieces: see [`LsmStore::par_prefix_groups`].
+#[allow(clippy::type_complexity)]
+pub type ParPrefixGroups<'a, T, K, V, const P: u32, const W: usize> = Pieces<
+    std::iter::Map<
+        PrefixGroups<'a, [u64; W], ()>,
+        fn((&'a [u64; W], KeysIter<'a, [u64; W], ()>)) -> PrefixGroup<'a, T, K, V, P, W>,
+    >,
+>;
+
 impl<'a, T: LsmTuple + 'a, K: LsmTuple + 'a, V: LsmTuple + 'a, const P: u32, const W: usize>
     CRelIndexReadAll<'a> for PrefixView<'a, T, K, V, P, W>
 where
@@ -1621,49 +1743,15 @@ where
     type Key = K::Ref<'a>;
     type Value = V::Ref<'a>;
     type ValueIteratorType = SeqPar<SuffixIter<'a, T, V, P, W>>;
-    #[allow(clippy::type_complexity)]
-    type AllIteratorType = Pieces<
-        std::iter::Map<
-            PrefixGroups<'a, [u64; W], ()>,
-            fn((&'a [u64; W], KeysIter<'a, [u64; W], ()>)) -> PrefixGroup<'a, T, K, V, P, W>,
-        >,
-    >;
+    type AllIteratorType = ParPrefixGroups<'a, T, K, V, P, W>;
     /// The groups of [`RelIndexReadAll::iter_all`], in pieces.
     fn c_iter_all(&'a self) -> Self::AllIteratorType {
-        fn group<
-            'a,
-            T: LsmTuple + 'a,
-            K: LsmTuple + 'a,
-            V: LsmTuple + 'a,
-            const P: u32,
-            const W: usize,
-        >(
-            (first, keys): (&'a [u64; W], KeysIter<'a, [u64; W], ()>),
-        ) -> PrefixGroup<'a, T, K, V, P, W> {
-            let offsets = &LsmStore::<T, P, W>::LAYOUT.offsets()[..const { K::SIZES.len() }];
-            // SAFETY: as in `PrefixGroupsIter::next`.
-            let key = unsafe { K::decode_at(bytemuck::bytes_of(first), offsets) };
-            let values = SuffixIter {
-                keys: keys.peekable(),
-                _marker: PhantomData,
-            };
-            (key, SeqPar(values))
-        }
-        let prefix_words =
-            const { LsmStore::<T, P, W>::LAYOUT.prefix_bytes(K::SIZES.len()) / size_of::<u64>() };
-        Pieces(
-            self.0
-                .set
-                .prefix_group_pieces(prefix_words)
-                .into_iter()
-                .map(|groups| groups.map(group::<T, K, V, P, W> as fn(_) -> _))
-                .collect(),
-        )
+        self.0.par_prefix_groups::<K, V>()
     }
 }
 
 /// Every tuple of a store, in pieces.
-type ScanPieces<'a, T, const W: usize> = Pieces<
+pub type ScanPieces<'a, T, const W: usize> = Pieces<
     std::iter::Map<KeysIter<'a, [u64; W], ()>, fn(&'a [u64; W]) -> <T as LsmTuple>::Ref<'a>>,
 >;
 
@@ -1675,23 +1763,10 @@ where
     type Value = T::Ref<'a>;
     type IteratorType = ScanPieces<'a, T, W>;
     fn c_index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
-        fn tuple<'a, T: LsmTuple + 'a, const P: u32, const W: usize>(
-            blob: &'a [u64; W],
-        ) -> T::Ref<'a> {
-            // SAFETY: the blobs come from the store's set.
-            unsafe { LsmStore::<T, P, W>::decode(blob) }
-        }
         if self.0.set.is_empty() {
             return None;
         }
-        Some(Pieces(
-            self.0
-                .set
-                .key_pieces()
-                .into_iter()
-                .map(|keys| keys.map(tuple::<T, P, W> as fn(_) -> _))
-                .collect(),
-        ))
+        Some(self.0.par_scan())
     }
 }
 
@@ -2484,6 +2559,7 @@ mod store_tests {
         let mut keys: Vec<K> = tuples.iter().map(|&t| split(t).0).collect();
         keys.sort();
         keys.dedup();
+        assert_eq!(store.distinct_prefixes(K::SIZES.len()), keys.len());
         for &key in &keys {
             let mut got: Vec<C4> = view
                 .index_get(&key)

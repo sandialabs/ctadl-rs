@@ -149,9 +149,11 @@ fn lsm_storage_matches_memory() {
                 [
                     ("actual_param", 32),
                     ("alias_of_formal", 24),
+                    ("assign_like", 40),
                     ("call_target_assign_like", 32),
                     ("call_target_edge", 32),
                     ("call_target_key", 24),
+                    ("locals", 32),
                     ("locals_key", 24),
                     ("locals_key_wild", 24),
                     ("prog_store", 16),
