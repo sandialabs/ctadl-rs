@@ -348,8 +348,8 @@ struct Lowerer<'a> {
     borrowed: HashMap<FunctionIdx, HashMap<String, FunctionIdx>>,
     /// The node of each function that declares a cell, for the span of the cell's global.
     cell_sites: HashMap<FunctionIdx, Node<'a>>,
-    /// Locals that a `function f()` statement defines, by declaring function. The statement assigns
-    /// the local nothing, so a call to one is a call by name.
+    /// Locals that a non-local `function f()` statement defines, by declaring function. The
+    /// statement assigns the local nothing.
     defined_locals: HashMap<FunctionIdx, HashSet<String>>,
 
     // ---- class / metatable recognition ----
@@ -2829,7 +2829,7 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
             }
             "function_declaration" => {
                 // A `local function f` is in scope in its own body. Any other definition's name
-                // is a path the lowering never assigns, even when it names a local.
+                // is an access path the lowering never assigns, even when it names a local.
                 if let Some(name) = s.child_by_field_name("name")
                     && name.kind() == "identifier"
                 {
