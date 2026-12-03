@@ -161,9 +161,7 @@ fn doc_examples(doc: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Every example of `docs/flowy.md` is what the document says (F17 there): it names a fixture
-/// that exists, an `// expect-error:` example fails to compile with that error, and any other
-/// passes as a `.tnt` fixture and has its sinks hold on the reference and on the engines.
+/// The examples of `docs/flowy.md` hold, as its F17 says.
 #[test]
 fn doc_examples_hold() -> anyhow::Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
