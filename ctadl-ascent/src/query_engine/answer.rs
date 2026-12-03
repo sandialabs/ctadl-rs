@@ -929,6 +929,48 @@ mod tests {
         }
     }
 
+    /// A wildcard sink matches a taint on any extension of its port, one that reaches the
+    /// argument from a callee through the caller's copies included, though the sending function
+    /// has no vertex at that extension: function 2 writes the source into `formal(0).f`, function
+    /// 1 passes `o` to it at site 1 and then to the sink at insn 30. The hit steps onto the port.
+    #[test]
+    fn a_wildcard_sink_matches_an_extension_from_a_callee() {
+        let (caller, callee) = (FunctionId::new(1), FunctionId::new(2));
+        let (e, f) = (Path::empty(), field_path("f"));
+        let (o, s) = (local("o"), local("s"));
+        let snk = call_arg(30, 0);
+        let mut facts = call_facts(
+            FormalType::Shared,
+            vec![
+                on(2, s, TaintDirection::Forward),
+                on(1, snk, TaintDirection::Backward),
+            ],
+        );
+        facts.paths.push((f,));
+        facts.assign = vec![
+            (callee, formal(0), f, s, e),
+            (caller, actual(1), e, o, e),
+            (caller, snk, e, o, e),
+        ];
+        let text = "query(each source -> each sink);";
+        assert!(
+            run(&facts, text).is_empty(),
+            "an exact sink matches no extension"
+        );
+        facts.wildcard_sinks = vec![(caller, FlowVertex::new(snk, e))];
+        let paths = run(&facts, text);
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert_eq!(paths[0].sink, (caller, snk, e));
+        let last_two: Vec<_> = paths[0]
+            .steps
+            .iter()
+            .rev()
+            .take(2)
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(last_two, [(caller, snk, e), (caller, snk, f)]);
+    }
+
     /// Taint that enters a callee through a `Call` edge (moving the search's [`TaintState`] to
     /// `Restricted`) must not then leave by a `Return` edge: that is the unrealizable
     /// call/return mismatch the annotation prunes. The source is the actual of call 1, and the

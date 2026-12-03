@@ -532,8 +532,10 @@ The point of a model file is to derive these.
 
   A precise source on a pointer does reach an address computed from it (`q = &p[2]`); what it
   does not reach is the memory at that address. Leave it off for precise sources like `getenv`.
-- **`wildcard`** (sink only): the sink matches any extension of the port's path. On by
-  default; set `false` to require the exact path.
+- **`wildcard`** (sink only): the sink matches any extension of the port's path, one
+  that reaches the argument from a caller or a callee included (`startActivity`'s `arg(1)` sees
+  `.<extras>.k` when a helper did the `putExtra`). On by default; set `false` to require the
+  exact path.
 - **`dispatch`** attaches a model to a call *signature* rather than a function, and **replaces**
   the site's target set with it: one summary row instead of every implementation CHA can reach.
   Anchor it at a `callsig` key. It says exactly one thing —

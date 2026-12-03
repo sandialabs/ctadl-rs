@@ -15,7 +15,9 @@
 //!   needing `facts.call`;
 //! - **sink wildcard expansion** — a wildcard sink port is expanded into the concrete
 //!   paths that live on the argument's copy class (via [`super::compute_copy_alias`]),
-//!   needing `assign_like`.
+//!   needing `assign_like`. The port is also recorded in
+//!   [`BuiltEndpoints::wildcard_sinks`], for the extensions that reach the argument from
+//!   another function.
 //!
 //! Consuming index facts here is therefore expected, not a smell.
 
@@ -35,6 +37,8 @@ use crate::index_engine::IndexFacts;
 pub struct BuiltEndpoints {
     pub endpoints: Vec<(crate::query_engine::QueryEndpoint,)>,
     pub formals: Vec<(facts::FunctionId, facts::FlowVariable, facts::FormalType)>,
+    /// The ports of the wildcard sinks, for `QueryFacts::wildcard_sinks`.
+    pub wildcard_sinks: Vec<(facts::FunctionId, FlowVertex)>,
     /// Names Stage 1 matched that the index does not contain, deduplicated.
     pub unresolved_functions: BTreeSet<String>,
 }
@@ -115,6 +119,7 @@ pub fn build_query_endpoints(
 
     let mut out_eps = Vec::new();
     let mut out_formals = Vec::new();
+    let mut wildcard_sinks = Vec::new();
     let mut unresolved_functions = BTreeSet::new();
     for &crate::models::EndpointMatch {
         function: func_name,
@@ -222,10 +227,10 @@ pub fn build_query_endpoints(
 
         // A wildcard sink port denotes the whole subtree beneath `path` on the sink
         // call's argument: it matches every concrete access path, rooted at that
-        // argument, that extends the port. Sinks seed *backward* taint and the
-        // formatter resolves each endpoint vertex to a graph node by exact `Path`
-        // equality, so the wildcard cannot be left abstract -- it is expanded below
-        // into concrete paths.
+        // argument, that extends the port. The extensions the argument has in this
+        // function become sink vertices below, so a finding names the path it reached;
+        // the search matches any other extension at the port itself (`wildcard_sinks`,
+        // and "Wildcard sinks" in `compact`).
         let expand_wildcard = wildcard && direction == facts::TaintDirection::Backward;
 
         let labels: Vec<Label> = label_str.map(Label).into_iter().collect();
@@ -261,6 +266,7 @@ pub fn build_query_endpoints(
                     out_eps.push((ep,));
                     continue;
                 }
+                wildcard_sinks.push((ep.infunc, ep.vertex));
                 // Seed every concrete field path that lives on THIS call's argument
                 // (i.e. on any member of its copy class) and extends the port, always
                 // including the port path itself.
@@ -296,6 +302,7 @@ pub fn build_query_endpoints(
     BuiltEndpoints {
         endpoints: out_eps,
         formals: out_formals,
+        wildcard_sinks,
         unresolved_functions,
     }
 }
