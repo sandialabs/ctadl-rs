@@ -106,8 +106,9 @@ the last result of every call and the last value of every return.
 structural errors: a path not in normal form; `value(..)` anywhere but as an assignment's
 source; a void path as an operand; an address as an assignment's destination (see below); a
 global the program does not declare; a versioned global; a copy into a global, a call result
-bound to one, or a phi over one (G4); a field named `#value`; and, in SSA form, a store whose
-base is a version nothing defines (a store treated as a definition).
+bound to one, or a phi over one (G4); a field named `#value`; a field with an empty name,
+which the path grammar cannot spell; and, in SSA form, a store whose base is a version nothing
+defines (a store treated as a definition).
 
 The store holds only well-formed programs: `ctadl_import::save_program_info` verifies a program
 before writing it, so no front end has to, and the passes `open_import` runs never see one that
