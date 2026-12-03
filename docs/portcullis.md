@@ -108,9 +108,10 @@ Write `S` and `T` for the sources and sinks the two sides select:
 One source is a vertex together with whether the source on it is saturating: a saturating and a
 plain source on one vertex are two sources, since they can reach different sinks. A source
 declared on a function is one source per call site. One sink is a vertex. A source on a sink's
-own vertex is no path to that sink. Every reported path is a real path of the index from a
-source in `S` to a sink in `T`; which path is reported is not promised, and the output is the
-same every time. [query.md](query.md) states this contract.
+own vertex reaches that sink only by a route that leaves the vertex and comes back to it across
+a call. Every reported path is a real path of the index from a source in `S` to a sink in `T`;
+which path is reported is not promised, and the output is the same every time.
+[query.md](query.md) states this contract.
 
 - **The default is one path.** When no loaded model file holds a `query`, `query(source ->
   sink);` runs. A written query replaces it. The built-in defaults hold no query.
@@ -687,11 +688,14 @@ given (`this` from a builder, an element out of a container) and taint flow for 
 strings, numbers, parsed, encoded and formatted results. A sink on `p` observes `p.#value`, so a
 taint-flow result is reported like any other.
 
-A value written into a receiver's own `#value` reaches the caller's variable, but not a caller one
-call up: a formal's `p.#value` does not flow back to the actual ([ir.md](ir.md#assignment), S8).
-A value held in memory does. So the default models write a mutated receiver's taint twice, at
-`arg(0).#value` and at `arg(0)."#contents".#value`, a field no source program can name, and read
-both back. A sink is wildcard by default, so it sees `."#contents"` too.
+A value written into a receiver's own `#value` reaches the caller's variable, every copy of it, one
+made before the call included, and the field it was loaded from: a model's formals are `Shared`. One
+call up it depends on the caller's own formal. A `Shared` formal's `p.#value` flows back to the
+actual, its copies and the field it was loaded from; a `SharedFields` one's does not
+([ir.md](ir.md#assignment), S8), and that is every C and Lua parameter and a Java primitive. A value
+held in memory reaches the caller either way. So the default models write a mutated receiver's taint
+twice, at `arg(0).#value` and at `arg(0)."#contents".#value`, a field no source program can name,
+and read both back. A sink is wildcard by default, so it sees `."#contents"` too.
 
 ### Bridges
 

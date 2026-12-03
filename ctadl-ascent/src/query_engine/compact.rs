@@ -24,6 +24,12 @@ the global frame, whose id is the largest, comes last. A function with ids is a 
 blocks are numbered densely in that same order. Within a function, ids are in first-appearance
 order; nothing may depend on it.
 
+The keys are first numbered as the facts are read, which interleaves functions, and then
+renumbered by a counting sort on function. So a block is one id range, a node's block is one
+array read, and whether a step crosses blocks (a `Global` step) is one comparison. Since block
+order is [`FunctionId`] order, the search's discovery order follows function ids and content,
+not the order of the index's rows.
+
 # Edges
 
 One array of edges per kind, and per kind one offset per variable: a variable's list ends where
@@ -83,6 +89,23 @@ fn saturating_read(q: &Path, p: &Path) -> bool {
     }
 }
 
+/// True for the empty path and `#value`: a taint there is about the variable's own value.
+fn is_value_path(p: &Path) -> bool {
+    p.is_empty() || p.is_value()
+}
+
+/// The scope of a taint at `p` carried back to what its variable was read from, by the object
+/// hop or the field-alias back-flow, or `None`: never from `Fixed`, `All` from a field taint,
+/// and from a value taint only a whole write, as `Whole`. See [`ObjectScope`].
+fn alias_scope(scope: ObjectScope, p: &Path) -> Option<ObjectScope> {
+    match scope {
+        ObjectScope::Fixed => None,
+        ObjectScope::All if is_value_path(p) => None,
+        ObjectScope::Whole if is_value_path(p) => Some(ObjectScope::Whole),
+        ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
+    }
+}
+
 /// True for a call's return vertex.
 fn is_call_return(v: &FlowVariable) -> bool {
     v.as_call_arg()
@@ -95,11 +118,17 @@ pub(crate) type VarId = u32;
 
 type Key = (FunctionId, FlowVariable);
 
-const LEVEL_MASK: u8 = 0b11;
-const FIXED_BIT: u8 = 0b100;
-const RESTRICTED_BIT: u8 = 0b1000;
+const LEVEL_MASK: u32 = 0b11;
+const FIXED_BIT: u32 = 0b100;
+const RESTRICTED_BIT: u32 = 0b1000;
+const WHOLE_BIT: u32 = 0b1_0000;
+/// The flags take the low byte of a node's bits, the origin the 24 bits above them.
+const ORIGIN_SHIFT: u32 = 8;
+const FLAG_MASK: u32 = (1 << ORIGIN_SHIFT) - 1;
+/// The number of origins a node can name.
+const ORIGINS: u32 = (1 << (32 - ORIGIN_SHIFT)) - 1;
 
-fn level_bits(level: TaintLevel) -> u8 {
+fn level_bits(level: TaintLevel) -> u32 {
     match level {
         TaintLevel::Bottom => 0,
         TaintLevel::Saturating => 1,
@@ -107,34 +136,43 @@ fn level_bits(level: TaintLevel) -> u8 {
     }
 }
 
-/// A node of the compact graph: a variable, a path, a [`TaintLevel`] and an [`ObjectScope`],
-/// the last two in one byte. The level and scope live in the node, not the annotation, because
-/// successor generation sees only the node, and a saturating node generates extra edges a plain
-/// one does not, just as an `All`-scoped node generates the backward copy hop a `Fixed` one does
-/// not. The [`TaintState`] call/return discipline stays the annotation: the three are orthogonal.
+/// A node of the compact graph: a variable, a path, a [`TaintLevel`], an [`ObjectScope`] and an
+/// origin, the last three in one word. The level and scope live in the node, not the annotation,
+/// because successor generation sees only the node, and a saturating node generates extra edges a
+/// plain one does not, just as an `All` or `Whole` node generates the backward copy hop and load
+/// back-flow a `Fixed` one does not, and a `Whole` one generates them at a value path too. The
+/// [`TaintState`] call/return discipline stays the annotation: the three are orthogonal.
+///
+/// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
+/// the node is reached from across no call. Successor generation ignores it, except to pass it
+/// on as [`CompactGraph::successors_into`] says: a node with an origin has the successors of the
+/// node without. Being part of the node, it is part of the visited key, so a node with an origin
+/// and the same node without are two states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompactNode {
     var: VarId,
     path: Path,
-    bits: u8,
+    bits: u32,
 }
 
-/// A [`CompactNode`] with the [`TaintState`] it is reached in, in the node's byte.
+/// A [`CompactNode`] with the [`TaintState`] it is reached in, in the node's flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompactState {
     var: VarId,
     path: Path,
-    bits: u8,
+    bits: u32,
 }
 
 const _: () = assert!(size_of::<CompactNode>() <= 12);
 const _: () = assert!(size_of::<CompactState>() <= 12);
 
 impl CompactNode {
+    /// A node with no origin.
     pub(crate) fn new(var: VarId, path: Path, level: TaintLevel, scope: ObjectScope) -> Self {
         let scope = match scope {
             ObjectScope::All => 0,
             ObjectScope::Fixed => FIXED_BIT,
+            ObjectScope::Whole => WHOLE_BIT,
         };
         CompactNode {
             var,
@@ -160,13 +198,49 @@ impl CompactNode {
     }
 
     pub(crate) fn scope(&self) -> ObjectScope {
-        if self.bits & FIXED_BIT == 0 {
-            ObjectScope::All
-        } else {
+        if self.bits & FIXED_BIT != 0 {
             ObjectScope::Fixed
+        } else if self.bits & WHOLE_BIT != 0 {
+            ObjectScope::Whole
+        } else {
+            ObjectScope::All
         }
     }
 
+    /// The number of the shared vertex this node is on a home route of, if any.
+    pub(crate) fn origin(&self) -> Option<u32> {
+        self.origin_bits().checked_sub(1)
+    }
+
+    /// This node with origin `origin`.
+    ///
+    /// # Panics
+    ///
+    /// If `origin` is not below [`ORIGINS`].
+    pub(crate) fn with_origin(&self, origin: Option<u32>) -> Self {
+        let bits = origin.map_or(0, |o| {
+            assert!(o < ORIGINS, "an origin below 2^24 - 1");
+            o + 1
+        });
+        self.with_origin_bits(bits)
+    }
+
+    /// The origin as it is stored: zero for none, `index + 1` otherwise.
+    #[inline]
+    fn origin_bits(&self) -> u32 {
+        self.bits >> ORIGIN_SHIFT
+    }
+
+    #[inline]
+    fn with_origin_bits(&self, bits: u32) -> Self {
+        CompactNode {
+            var: self.var,
+            path: self.path,
+            bits: (self.bits & FLAG_MASK) | (bits << ORIGIN_SHIFT),
+        }
+    }
+
+    /// The state of this node in `state`, its origin included.
     pub(crate) fn with_state(&self, state: TaintState) -> CompactState {
         let state = match state {
             TaintState::Free => 0,
@@ -196,6 +270,63 @@ impl CompactState {
         } else {
             TaintState::Restricted
         }
+    }
+}
+
+/// The shared vertices of a set of start nodes and target vertices, those with a start and a
+/// target on them, numbered in the order of their first start. A start on a shared vertex
+/// begins with its number as its origin; a plain and a saturating start on one vertex have the
+/// same.
+pub(crate) struct SharedVertices {
+    /// The vertex of each number.
+    vertices: Vec<(VarId, Path)>,
+    /// The number of each vertex.
+    numbers: HashMap<(VarId, Path), u32>,
+}
+
+impl SharedVertices {
+    /// The shared vertices of the start nodes `starts` and the target vertices `targets`. With
+    /// none, it allocates nothing.
+    ///
+    /// # Panics
+    ///
+    /// If there are 2^24 shared vertices or more.
+    pub(crate) fn new(starts: &[CompactNode], targets: &HashSet<(VarId, Path)>) -> Self {
+        let mut shared = SharedVertices {
+            vertices: Vec::new(),
+            numbers: HashMap::default(),
+        };
+        for start in starts {
+            let vertex = (start.var, start.path);
+            if targets.contains(&vertex) && !shared.numbers.contains_key(&vertex) {
+                let number = shared.vertices.len() as u32;
+                assert!(number < ORIGINS, "fewer than 2^24 shared vertices");
+                shared.numbers.insert(vertex, number);
+                shared.vertices.push(vertex);
+            }
+        }
+        shared
+    }
+
+    /// The number of shared vertices.
+    pub(crate) fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// `node` with its vertex's number as its origin when its vertex is shared, otherwise
+    /// `node` unchanged.
+    pub(crate) fn start(&self, node: CompactNode) -> CompactNode {
+        match self.numbers.get(&(node.var, node.path)) {
+            Some(number) => node.with_origin(Some(*number)),
+            None => node,
+        }
+    }
+
+    /// Whether `node` has an origin and is on that origin's vertex: the start, or a home route
+    /// come back to it.
+    pub(crate) fn is_home(&self, node: &CompactNode) -> bool {
+        node.origin()
+            .is_some_and(|o| self.vertices[o as usize] == (node.var, node.path))
     }
 }
 
@@ -419,7 +550,7 @@ fn rows_of<K: Ord + Copy, V>(rows: &[(K, V)], k: K) -> &[(K, V)] {
 
 impl CompactGraph {
     pub(crate) fn new(facts: &QueryFacts) -> Self {
-        // Number the keys, recording each `assign` row's two ends.
+        // Give each `(function, variable)` key a dense id, recording each `assign` row's two ends.
         // Half the `assign` rows: below the number of keys on large programs, so the table
         // skips its early rehashes, and not so far above it on small ones that it wastes memory.
         let mut num = Numbering {
@@ -496,7 +627,9 @@ impl CompactGraph {
             }
         }
 
-        // Give the final ids, function by function.
+        // Give the final ids, function by function: count each function's keys, give each
+        // function a start in `FunctionId` order (the global frame last), and map every id
+        // through `perm` (see "Variable ids" in the module doc).
         let n = num.keys.len();
         assert!(n < GLOBAL_BIT as usize, "fewer than 2^31 variables");
         let n_functions = num
@@ -932,24 +1065,67 @@ impl CompactGraph {
         )
     }
 
-    /// The [`TaintNode`] of `node`.
+    /// The [`TaintNode`] of `node`. It has no origin: a [`TaintNode`] has no place for one.
     pub(crate) fn taint_node(&self, node: &CompactNode) -> TaintNode {
         let (f, v) = self.key_of(node.var);
         (f, v, node.path, node.level(), node.scope())
+    }
+
+    /// Whether `a` and `b` are call-argument variables of one call instruction in one function.
+    fn same_call(&self, a: VarId, b: VarId) -> bool {
+        let call = |v: VarId| {
+            let (f, var) = self.keys[v as usize];
+            let CallArgId { insn_id, .. } = CallArgId::try_from(var.as_call_arg()?).ok()?;
+            Some((f, insn_id))
+        };
+        call(a).is_some_and(|c| call(b) == Some(c))
     }
 
     /// Appends the successors of `node` to `out`, with their edge labels. The taint level rides
     /// along every edge unchanged unless a rule says otherwise, so saturating-ness is preserved
     /// through precise propagation (e.g. across the bare-base copy `formal(1) -> @p1_0`, making
     /// `@p1_0` saturating).
+    ///
+    /// Each successor has `node`'s origin, except one across a call, which has none: a `Call`
+    /// step, a `Return` step, or a summary step, one taken forward along an `assign` row
+    /// between two call-argument variables of one call, the call's effect by a summary or a
+    /// model.
+    ///
+    /// A successor is [`ObjectScope::Whole`], a call's write to an argument's whole value, when
+    /// it lands at a value path of a call's argument, not its return, by a `Return` step from a
+    /// `Shared` formal or by a summary step along an `assign` row; and when it is the object
+    /// hop or the field-alias back-flow from a `Whole` node at a value path, or a step that
+    /// keeps a `Whole` node's scope. Both steps that make one go across a call, so a `Whole`
+    /// node has no origin.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
         out: &mut Vec<(CompactNode, FlowEdge)>,
     ) {
         let (v, p, level, scope) = (node.var, node.path, node.level(), node.scope());
-        let mut push = |to: VarId, path: Path, level, scope, edge| {
-            out.push((CompactNode::new(to, path, level, scope), edge));
+        let origin = node.origin_bits();
+        // Whether a step to `t` is a summary step. It matters for a node with an origin, which
+        // the step clears, and for an `assign` step onto a value path, which it makes a whole
+        // write; only then is it asked. Only a node on a call-argument variable takes one, so
+        // its own key is read at most once, and a destination's key only when it is.
+        let from_call_arg = std::cell::OnceCell::new();
+        let summary = |t: Target| {
+            t.edge() == FlowEdge::Intra
+                && *from_call_arg.get_or_init(|| self.keys[v as usize].1.is_call_arg())
+                && self.same_call(v, t.var())
+        };
+        let mut push = |to: VarId, path: Path, level, scope, edge, across: bool| {
+            let node = CompactNode::new(to, path, level, scope);
+            let node = if across {
+                node
+            } else {
+                node.with_origin_bits(origin)
+            };
+            debug_assert!(
+                node.scope() != ObjectScope::Whole || node.origin().is_none(),
+                "a whole write {node:?} has an origin"
+            );
+            out.push((node, edge));
         };
 
         // A value-derived fact at an endpoint: a source on `v.p` also taints `v.p.#value`, what
@@ -957,26 +1133,34 @@ impl CompactGraph {
         // reaches the sink at the vertex its endpoint names, so a sink matched both ways is
         // still one finding. Same variable, same object: keep the scope.
         if let Some((t, vp)) = self.value_of_source.get(&(v, p)) {
-            push(t.var(), *vp, level, scope, t.edge());
+            push(t.var(), *vp, level, scope, t.edge(), false);
         }
         if let Some((t, sp)) = self.sink_of_value.get(&(v, p)) {
-            push(t.var(), *sp, level, scope, t.edge());
+            push(t.var(), *sp, level, scope, t.edge(), false);
         }
 
         // Direct assign flow with path substitution: taint on `src.p` with `p = sp·rest` flows to
-        // `dst.(dp·rest)`, for materialized paths only. A whole-variable copy carries the taint
-        // to the same object, so the destination's scope is `Fixed`; any other step is a fresh
-        // derivation about whatever the destination holds, so it starts `All`.
+        // `dst.(dp·rest)`, for materialized paths only. A summary step onto a value path of an
+        // argument, not the return, is a call's write to its whole value, which the index
+        // derives only for a `Shared` formal: `Whole`, whatever the row's own paths. Otherwise a
+        // whole-variable copy carries the taint to the same object, so the destination's scope
+        // is `Fixed`; any other step is a fresh derivation about whatever the destination holds,
+        // so it starts `All`.
         for e in self.assign_by_src.of(v) {
             if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
                 && self.paths.contains(&p2)
             {
-                let scope2 = if e.dp.is_empty() && e.sp.is_empty() {
-                    ObjectScope::Fixed
-                } else {
-                    ObjectScope::All
-                };
-                push(e.dst.var(), p2, level, scope2, e.dst.edge());
+                let value = is_value_path(&p2);
+                let across = (origin != 0 || value) && summary(e.dst);
+                let scope2 =
+                    if across && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
+                        ObjectScope::Whole
+                    } else if e.dp.is_empty() && e.sp.is_empty() {
+                        ObjectScope::Fixed
+                    } else {
+                        ObjectScope::All
+                    };
+                push(e.dst.var(), p2, level, scope2, e.dst.edge(), across);
             }
         }
 
@@ -985,36 +1169,45 @@ impl CompactGraph {
         // only carries taint that lies under the offset. A fresh derivation, so `All`.
         for e in self.addrs_by_src.of(v) {
             if e.key == p && self.paths.contains(&e.dp) {
-                push(e.dst.var(), e.dp, level, ObjectScope::All, e.dst.edge());
+                push(
+                    e.dst.var(),
+                    e.dp,
+                    level,
+                    ObjectScope::All,
+                    e.dst.edge(),
+                    origin != 0 && summary(e.dst),
+                );
             }
         }
 
-        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so taint on `x.p`
-        // also lives at `a.(q·p)`, subject to the materialized-paths gate: the back-flow
-        // direction the assign steps don't cover. There is no empty-`p` step: taint on `x`
-        // itself is about the value `x` holds, not the field it was read from, and following it
-        // back would put a tainted call return onto the fields its summary read
-        // (tests/tnt/callsite_smear_field.tnt). The base `a` is read off whichever object it
-        // holds, so the taint on `a.(q·p)` is about all of them: `All`.
-        if !p.is_empty() {
+        // Field-alias back-flow and object hop. Both carry a taint on `v` back to what `v` was
+        // read from, so both move only a taint that may go back: `alias` is the successor's
+        // scope, or `None` (see [`alias_scope`]).
+        let alias = alias_scope(scope, &p);
+
+        // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so a taint on
+        // `x.p` also lives at `a.(q·p)`, subject to the materialized-paths gate. A value taint
+        // stays put, or a tainted call return would land on the fields its summary read
+        // (tests/tnt/callsite_smear_field.tnt); a whole write goes back, the empty `p` included.
+        // A field taint goes back as `All`, since `a` is read off whichever object it holds.
+        if let Some(scope2) = alias {
             for e in self.loads_by_dst.of(v) {
                 let qp = e.q.concat(&p);
                 if self.paths.contains(&qp) {
-                    push(e.other.var(), qp, level, ObjectScope::All, e.other.edge());
+                    push(e.other.var(), qp, level, scope2, e.other.edge(), false);
                 }
             }
         }
 
-        // Object hop: a taint on `v` that arrived by a fresh derivation (`All`) is about whatever
-        // object `v` holds, so it also holds at each copy source of `v`: `v = src` means `src`
-        // references that same object. Each alias is `All` too, so the hop chains up the copy
-        // graph and the forward copy steps above fan it back out to every sibling copy. A
-        // `Fixed` node, one that arrived by a copy, does not hop, which is what stops the chain
-        // from crossing into unrelated objects (see [`ObjectScope`]). This is object identity,
-        // so it applies at the empty path (a copied reference) exactly as at a field path.
-        if scope == ObjectScope::All && (p.is_empty() || self.paths.contains(&p)) {
+        // Object hop: a taint on `v` that may go back is about whatever object `v` holds, so it
+        // also holds at each copy source of `v`: `v = src` means `src` references that same
+        // object. The alias is `All` or `Whole` again, so the hop chains up the copy graph and
+        // the forward copy steps above fan it back out to every sibling copy.
+        if let Some(scope2) = alias
+            && (p.is_empty() || self.paths.contains(&p))
+        {
             for t in self.copies_by_dst.of(v) {
-                push(t.var(), p, level, ObjectScope::All, t.edge());
+                push(t.var(), p, level, scope2, t.edge(), false);
             }
         }
 
@@ -1033,6 +1226,7 @@ impl CompactGraph {
                         TaintLevel::Saturating,
                         ObjectScope::All,
                         e.other.edge(),
+                        origin != 0 && summary(e.other),
                     );
                 }
             }
@@ -1043,30 +1237,41 @@ impl CompactGraph {
             if let Some((t, qs)) = self.sink_ext_by_var.get(&v) {
                 for q in qs {
                     if q.len() > p.len() && q.is_extension_of(&p) {
-                        push(t.var(), *q, TaintLevel::Saturating, scope, t.edge());
+                        push(t.var(), *q, TaintLevel::Saturating, scope, t.edge(), false);
                     }
                 }
             }
         }
 
         // Formal-to-actual (function exit): taint on an out-flowing formal continues at the call
-        // vertex of every caller. The call-arg vertex holds the actual's object, and a write through the formal is visible to every
-        // alias of that object in the caller, so the taint re-enters at `All`.
+        // vertex of every caller. The call-arg vertex holds the actual's object, and a write
+        // through the formal is visible to every alias of that object in the caller, so the
+        // taint re-enters at `All`. A `Shared` formal other than the return shares its root
+        // with the caller too, so a taint at a value path of one is a write to the whole value
+        // of the actual's object: `Whole`.
         let returns = self.returns.of(v);
         if !returns.is_empty()
             && let Some(fty) = self.formal_ty[v as usize]
             && let Some(formal) = self.keys[v as usize].1.as_formal()
             && isout(&formal, fty, &p)
         {
+            let scope2 = if fty == FormalType::Shared
+                && *formal != crate::codegen::RETURN_INDEX
+                && is_value_path(&p)
+            {
+                ObjectScope::Whole
+            } else {
+                ObjectScope::All
+            };
             for (site, to) in returns {
-                push(*to, p, level, ObjectScope::All, FlowEdge::Return(*site));
+                push(*to, p, level, scope2, FlowEdge::Return(*site), true);
             }
         }
 
         // Actual-to-formal (call entry). A formal has no incoming copies the hop would follow, so
         // `All` is inert there and only keeps the node canonical.
         for (site, to) in self.calls.of(v) {
-            push(*to, p, level, ObjectScope::All, FlowEdge::Call(*site));
+            push(*to, p, level, ObjectScope::All, FlowEdge::Call(*site), true);
         }
     }
 }
@@ -1178,28 +1383,44 @@ mod tests {
 
     #[test]
     fn a_state_key_round_trips() {
+        let g = CompactGraph::new(&numbering_facts());
         let p = field_path("k");
-        for level in [
-            TaintLevel::Bottom,
-            TaintLevel::Saturating,
-            TaintLevel::Plain,
-        ] {
-            for scope in [ObjectScope::All, ObjectScope::Fixed] {
-                for state in [TaintState::Free, TaintState::Restricted] {
-                    let n = CompactNode::new(7, p, level, scope);
+        for origin in [None, Some(0), Some(ORIGINS - 1)] {
+            for level in [
+                TaintLevel::Bottom,
+                TaintLevel::Saturating,
+                TaintLevel::Plain,
+            ] {
+                for scope in [ObjectScope::All, ObjectScope::Fixed, ObjectScope::Whole] {
+                    let bare = CompactNode::new(7, p, level, scope);
+                    assert_eq!(bare.origin(), None);
+                    let n = bare.with_origin(origin);
                     assert_eq!(
-                        (n.var(), n.path(), n.level(), n.scope()),
-                        (7, p, level, scope)
+                        (n.var(), n.path(), n.level(), n.scope(), n.origin()),
+                        (7, p, level, scope, origin)
                     );
-                    let s = n.with_state(state);
-                    assert_eq!((s.node(), s.state()), (n, state));
+                    assert_eq!(n.with_origin(None), bare);
+                    for state in [TaintState::Free, TaintState::Restricted] {
+                        let s = n.with_state(state);
+                        assert_eq!((s.node(), s.state()), (n, state));
+                        assert_eq!(s.node().origin(), origin);
+                        if origin.is_some() {
+                            assert_ne!(s, bare.with_state(state));
+                        }
+                    }
+                    let on_graph = CompactNode::new(0, p, level, scope);
+                    assert_eq!(
+                        g.taint_node(&on_graph.with_origin(origin)),
+                        g.taint_node(&on_graph)
+                    );
                 }
             }
         }
     }
 
-    #[test]
-    fn compact_numbers_every_key_a_search_reaches() {
+    /// Facts that number keys by every route: `assign` rows, formals, endpoints and the return
+    /// step of a call at instruction 10 of function 1 into function 3.
+    fn numbering_facts() -> QueryFacts {
         let (caller, other, callee) = (FunctionId::new(1), FunctionId::new(2), FunctionId::new(3));
         let x = FlowVariable::local("x".into());
         let y = FlowVariable::local("y".into());
@@ -1213,7 +1434,7 @@ mod tests {
         let k_value = k.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
         let site = PackedInsnSiteId::try_from_parts(caller, InsnId::new(10)).unwrap();
         let ret = call_arg(10, RETURN_INDEX);
-        let facts = QueryFacts {
+        QueryFacts {
             assign: vec![
                 // A global stored in one function and never loaded.
                 (caller, stored, e, x, e),
@@ -1244,7 +1465,16 @@ mod tests {
                 (sink(caller.id, ret),),
             ],
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn compact_numbers_every_key_a_search_reaches() {
+        let (caller, other) = (FunctionId::new(1), FunctionId::new(2));
+        let stored = FlowVariable::global(GlobalId::new("stored"));
+        let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
+        let ret = call_arg(10, RETURN_INDEX);
+        let facts = numbering_facts();
         let g = CompactGraph::new(&facts);
         assert_layout(&g);
         let numbered = |f: FunctionId, v: FlowVariable| {
@@ -1258,5 +1488,292 @@ mod tests {
         assert!(numbered(GLOBAL_FRAME, stored));
         assert!(!numbered(caller, stored));
         assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
+    }
+
+    /// Every successor of every node of [`numbering_facts`], with a few more rows, checked
+    /// against an oracle written apart from `successors_into`: its origin is cleared exactly
+    /// across a call, its scope is `Whole` exactly when it is a call's write to an argument's
+    /// whole value or carries one on, and the back-flow along a load is taken exactly by a taint
+    /// that may go back.
+    #[test]
+    fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
+        let caller = FunctionId::new(1);
+        let x = FlowVariable::local("x".into());
+        let y = FlowVariable::local("y".into());
+        let (z, w) = (
+            FlowVariable::local("z".into()),
+            FlowVariable::local("w".into()),
+        );
+        let stored = FlowVariable::global(GlobalId::new("stored"));
+        let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
+        let e = Path::empty();
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let fld = field_path("fld");
+        let ret = call_arg(10, RETURN_INDEX);
+        let mut facts = numbering_facts();
+        facts.assign.extend([
+            // A load `z = w.fld`, whose back-flow from `z.#value` lands on a materialized path.
+            (caller, z, e, w, fld),
+            // Three summary rows of the call at 10, one onto an argument's `#value`.
+            (caller, ret, e, call_arg(10, 0), e),
+            (caller, call_arg(10, 1), e, call_arg(10, 0), e),
+            (caller, call_arg(10, 1), value, call_arg(10, 2), e),
+            // A row between call-argument variables of two calls.
+            (caller, call_arg(11, 0), e, call_arg(10, 0), e),
+        ]);
+        facts.paths.extend([(value,), (fld.concat(&value),)]);
+        let g = CompactGraph::new(&facts);
+        let insn = |v: FlowVariable| {
+            v.as_call_arg()
+                .map(|c| CallArgId::try_from(c).unwrap().insn_id)
+        };
+        // Whether `from -> to` is a summary row taken forward.
+        let summary_row = |from: VarId, to: VarId| {
+            let ((f, src), (f2, dst)) = (g.key_of(from), g.key_of(to));
+            f == f2
+                && insn(src).is_some()
+                && insn(src) == insn(dst)
+                && facts
+                    .assign
+                    .iter()
+                    .any(|(rf, rd, _, rs, _)| *rf == f && *rs == src && *rd == dst)
+        };
+        // Whether `from -> to` is the hop back along a copy `from = to`.
+        let hop_row = |from: VarId, to: VarId| {
+            let ((f, dst), (_, src)) = (g.key_of(from), g.key_of(to));
+            facts.assign.iter().any(|(rf, rd, dp, rs, sp)| {
+                *rf == f && *rd == dst && *rs == src && dp.is_empty() && sp.is_empty()
+            })
+        };
+        let at_value = |p: Path| p.is_empty() || p == value;
+        // Whether `id` is the key of `v` in `f`: its own, or, for a source, the global frame's
+        // for a global. A row is listed under its destination's own key alone.
+        let is_key = |id: VarId, f: FunctionId, v: FlowVariable, own: bool| {
+            g.key_of(id) == (f, v) || (!own && g.key_of(id) == (home(f, &v), v))
+        };
+        // The loads `from = to.q` whose back-flow from `from.p` lands on a materialized path,
+        // by the path it lands on.
+        let loads_back = |from: VarId, to: VarId, p: Path| -> Vec<Path> {
+            facts
+                .assign
+                .iter()
+                .filter(|(rf, rd, dp, rs, sp)| {
+                    dp.is_empty()
+                        && !sp.is_empty()
+                        && is_key(from, *rf, *rd, true)
+                        && is_key(to, *rf, *rs, false)
+                })
+                .map(|(.., sp)| sp.concat(&p))
+                .filter(|qp| facts.paths.iter().any(|(m,)| m == qp))
+                .collect()
+        };
+        // Whether a taint of `scope` at `p` goes back along a load, and with what scope.
+        let goes_back = |scope: ObjectScope, p: Path| match scope {
+            ObjectScope::Fixed => None,
+            ObjectScope::All if at_value(p) => None,
+            ObjectScope::Whole if at_value(p) => Some(ObjectScope::Whole),
+            ObjectScope::All | ObjectScope::Whole => Some(ObjectScope::All),
+        };
+        let mut load_steps = 0;
+
+        // Each step taken from a node with an origin, by its two keys, its edge and whether it
+        // kept the origin; and each step from a node without, by its two keys, the node's scope
+        // and whether its successor is `Whole`.
+        let mut steps: Vec<(Key, Key, FlowEdge, bool)> = Vec::new();
+        let mut scopes: Vec<(Key, Key, ObjectScope, bool)> = Vec::new();
+        let (mut bare_out, mut out) = (Vec::new(), Vec::new());
+        for var in 0..g.num_vars() as VarId {
+            for (p,) in &facts.paths {
+                for level in [TaintLevel::Plain, TaintLevel::Saturating] {
+                    for scope in [ObjectScope::All, ObjectScope::Fixed, ObjectScope::Whole] {
+                        let bare = CompactNode::new(var, *p, level, scope);
+                        bare_out.clear();
+                        g.successors_into(&bare, &mut bare_out);
+                        // The back-flow along each load into `var`: exactly by `goes_back`.
+                        for to_var in 0..g.num_vars() as VarId {
+                            let mut expected: Vec<(Path, ObjectScope)> = match goes_back(scope, *p)
+                            {
+                                Some(s) => loads_back(var, to_var, *p)
+                                    .into_iter()
+                                    .map(|qp| (qp, s))
+                                    .collect(),
+                                None => Vec::new(),
+                            };
+                            let mut taken: Vec<(Path, ObjectScope)> = bare_out
+                                .iter()
+                                .filter(|(to, _)| {
+                                    to.var() == to_var
+                                        && loads_back(var, to_var, *p).contains(&to.path())
+                                })
+                                .map(|(to, _)| (to.path(), to.scope()))
+                                .collect();
+                            taken.sort_by(|a, b| a.0.content_cmp(&b.0));
+                            expected.sort_by(|a, b| a.0.content_cmp(&b.0));
+                            assert_eq!(taken, expected, "{bare:?} back along a load to {to_var}");
+                            load_steps += taken.len();
+                        }
+                        for &(to, edge) in &bare_out {
+                            assert_eq!(to.origin(), None);
+                            let (_, from_var) = g.key_of(var);
+                            let (_, to_var) = g.key_of(to.var());
+                            let makes = match edge {
+                                FlowEdge::Return(_) => {
+                                    g.formal_ty[var as usize] == Some(FormalType::Shared)
+                                        && from_var.as_formal()
+                                            != Some(FormalIndex::new(RETURN_INDEX))
+                                }
+                                FlowEdge::Call(_) => false,
+                                _ => summary_row(var, to.var()),
+                            };
+                            let whole = (makes && at_value(to.path()) && !is_call_return(&to_var))
+                                || (scope == ObjectScope::Whole
+                                    && at_value(*p)
+                                    && to.path() == *p
+                                    && hop_row(var, to.var()))
+                                || (scope == ObjectScope::Whole
+                                    && at_value(*p)
+                                    && loads_back(var, to.var(), *p).contains(&to.path()))
+                                || (scope == ObjectScope::Whole
+                                    && from_var == to_var
+                                    && !matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_)));
+                            assert_eq!(
+                                to.scope() == ObjectScope::Whole,
+                                whole,
+                                "{bare:?} -> {to:?} by {edge:?}"
+                            );
+                            scopes.push((g.key_of(var), g.key_of(to.var()), scope, whole));
+                        }
+                        // No search gives a `Whole` node an origin.
+                        let origins: &[Option<u32>] = if scope == ObjectScope::Whole {
+                            &[]
+                        } else {
+                            &[Some(0), Some(ORIGINS - 1)]
+                        };
+                        for &origin in origins {
+                            out.clear();
+                            g.successors_into(&bare.with_origin(origin), &mut out);
+                            assert_eq!(out.len(), bare_out.len());
+                            for (&(to, edge), &(bare_to, bare_edge)) in out.iter().zip(&bare_out) {
+                                assert_eq!((to.with_origin(None), edge), (bare_to, bare_edge));
+                                let across =
+                                    matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_))
+                                        || summary_row(var, to.var());
+                                let expected = if across { None } else { origin };
+                                assert_eq!(to.origin(), expected, "{bare:?} -> {to:?} by {edge:?}");
+                                steps.push((g.key_of(var), g.key_of(to.var()), edge, !across));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let kept = |from: Key, to: Key| {
+            let taken: Vec<bool> = steps
+                .iter()
+                .filter(|(a, b, ..)| (*a, *b) == (from, to))
+                .map(|s| s.3)
+                .collect();
+            assert!(!taken.is_empty(), "no step {from:?} -> {to:?}");
+            assert!(taken.iter().all(|k| *k == taken[0]));
+            taken[0]
+        };
+        // Whether some step `from -> to` from a node of scope `scope` is `Whole`.
+        let whole = |from: Key, to: Key, scope: ObjectScope| {
+            let taken: Vec<bool> = scopes
+                .iter()
+                .filter(|(a, b, s, _)| (*a, *b, *s) == (from, to, scope))
+                .map(|s| s.3)
+                .collect();
+            assert!(
+                !taken.is_empty(),
+                "no step {from:?} -> {to:?} from {scope:?}"
+            );
+            taken.contains(&true)
+        };
+        let at = |v| (caller, v);
+        // Across a call: a call, a return, and the summary rows taken forward.
+        assert!(
+            steps
+                .iter()
+                .any(|s| matches!(s.2, FlowEdge::Call(_)) && !s.3)
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| matches!(s.2, FlowEdge::Return(_)) && !s.3)
+        );
+        assert!(!kept(at(call_arg(10, 0)), at(ret)));
+        assert!(!kept(at(call_arg(10, 0)), at(call_arg(10, 1))));
+        assert!(!kept(at(call_arg(10, 2)), at(call_arg(10, 1))));
+        // Not across a call: the object hop back along a summary row, a copy, a store into a
+        // global, the wiring of an actual, a row between two calls, and the `#value` step.
+        assert!(kept(at(call_arg(10, 1)), at(call_arg(10, 0))));
+        assert!(kept(at(x), at(y)));
+        assert!(kept(at(y), at(x)));
+        assert!(kept(at(x), (GLOBAL_FRAME, stored)));
+        assert!(kept(at(x), at(call_arg(10, 0))));
+        assert!(kept(at(call_arg(10, 0)), at(call_arg(11, 0))));
+        assert!(kept(
+            (FunctionId::new(2), loaded_into),
+            (GLOBAL_FRAME, loaded_into)
+        ));
+        // A whole write: the summary rows onto an argument, and the return from a shared formal
+        // into the argument. Not one: the summary row into the call's return, the return into
+        // it, and a row between two calls.
+        let (all, whole_scope) = (ObjectScope::All, ObjectScope::Whole);
+        let callee = FunctionId::new(3);
+        assert!(whole(at(call_arg(10, 0)), at(call_arg(10, 1)), all));
+        assert!(whole(at(call_arg(10, 2)), at(call_arg(10, 1)), all));
+        assert!(whole((callee, formal(0)), at(call_arg(10, 0)), all));
+        assert!(!whole(at(call_arg(10, 0)), at(ret), all));
+        assert!(!whole((callee, formal(RETURN_INDEX)), at(ret), all));
+        assert!(!whole(at(call_arg(10, 0)), at(call_arg(11, 0)), all));
+        // A whole write hops back along the wiring of the actual and up the copy `y = x`; a
+        // field taint on it hops as an `All` one.
+        assert!(whole(at(call_arg(10, 0)), at(x), whole_scope));
+        assert!(whole(at(y), at(x), whole_scope));
+        assert!(!whole(at(x), at(y), whole_scope));
+        // A whole write goes back along the load `z = w.fld` as one; a field taint goes back as
+        // an `All` one, and a value taint not at all.
+        assert!(load_steps > 0);
+        assert!(whole(at(z), at(w), whole_scope));
+        assert!(!whole(at(z), at(w), all));
+    }
+
+    #[test]
+    fn shared_vertices_number_the_vertices_on_both_sides() {
+        let (e, k) = (Path::empty(), field_path("k"));
+        let node = |var, path, level, scope| CompactNode::new(var, path, level, scope);
+        let plain = node(3, e, TaintLevel::Plain, ObjectScope::All);
+        let saturating = node(3, e, TaintLevel::Saturating, ObjectScope::All);
+        let off_targets = node(4, e, TaintLevel::Plain, ObjectScope::All);
+        let other = node(5, k, TaintLevel::Plain, ObjectScope::Fixed);
+        let targets: HashSet<(VarId, Path)> = HashSet::from_iter([(3, e), (5, k), (6, e)]);
+        let shared = SharedVertices::new(&[off_targets, plain, saturating, other], &targets);
+        assert_eq!(shared.len(), 2);
+
+        let (plain, saturating) = (shared.start(plain), shared.start(saturating));
+        assert!(plain.origin().is_some());
+        assert_eq!(plain.origin(), saturating.origin());
+        assert_eq!(shared.start(off_targets), off_targets);
+        let other = shared.start(other);
+        assert!(other.origin().is_some());
+        assert_ne!(other.origin(), plain.origin());
+
+        for level in [TaintLevel::Saturating, TaintLevel::Plain] {
+            for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                let at_3 = node(3, e, level, scope);
+                assert!(shared.is_home(&at_3.with_origin(plain.origin())));
+                assert!(!shared.is_home(&at_3.with_origin(other.origin())));
+                assert!(!shared.is_home(&at_3));
+                assert!(!shared.is_home(&node(3, k, level, scope).with_origin(plain.origin())));
+                assert!(shared.is_home(&node(5, k, level, scope).with_origin(other.origin())));
+            }
+        }
+
+        let none = SharedVertices::new(&[off_targets], &targets);
+        assert_eq!(none.len(), 0);
+        assert_eq!(none.start(off_targets), off_targets);
     }
 }

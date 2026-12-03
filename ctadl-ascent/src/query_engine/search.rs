@@ -13,8 +13,9 @@ The regime:
    forward along the copy and nowhere else; and by destination, so a taint on
    a *field* of the object `dst` points to hops back to `src` -- the two hold
    the same object, and object identity is symmetric where value flow is not.
-   A one-bit [`ObjectScope`] on every node keeps that hop from leaking
-   transitively (see its docs). Field loads are indexed by destination for
+   An [`ObjectScope`] on every node keeps that hop from leaking
+   transitively, and lets a call's write to an argument's whole value hop
+   too (see its docs). Field loads are indexed by destination for
    demand-driven field-alias back-flow. No alias closure is materialized.
 2. The run's query says which searches run ([`answer_query`], see
    [`super::answer`]): one from every selected source, or one per source.
@@ -33,13 +34,16 @@ The regime:
    `(GLOBAL_FRAME, $g, p)`, entered from any function's store to it and left
    into any function's load of it, by a `Global` edge, which resets the
    annotation to `Free`.
-4. The selected sinks are the search targets. A path is the parent chain of
-   the first state a search discovers at a target vertex: a valid path from
-   its start set, not necessarily a shortest one. The returned [`QueryResult`]
+4. The selected sinks are the search targets, every one of them in every
+   search. A path is the parent chain of the first state a search discovers
+   on a target vertex that is a target there: a valid path from its start
+   set, not necessarily a shortest one; a state on a source's own vertex
+   may not be one (see [`super::answer`]). The returned [`QueryResult`]
    carries the paths, which the SARIF formatter writes one result each.
 
 [`reach_projection`] is the other entry point: one search per source, run
-to its end, reporting what each reaches rather than paths. Only tests use it.
+to its end, reporting what each reaches rather than paths. Only tests use
+it.
 */
 
 use std::collections::BTreeSet;
@@ -60,44 +64,51 @@ use crate::facts::{
     FlowEdge, FlowVariable, FunctionId, IdMap, Path, TaintDirection, TaintLevel, TaintState,
 };
 
-use super::compact::{CompactGraph, VarId};
+use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId};
 use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
-/// Which objects a taint on a *non-empty* access path `v.p` is about.
+/// Which objects a taint on `v` is about, and so whether it may go backward along a copy or a
+/// load.
 ///
 /// A whole-variable copy `dst = src` says two things with different symmetry.
 /// The value flows one way: if `src` is tainted then `dst` is, and a taint that
 /// later lands on `dst` says nothing about `src`. But the two variables now
 /// point to the *same object*, and that is an equivalence: a taint on the field
 /// `dst.f` -- on the object -- is a taint on `src.f`, and on every other copy of
-/// `src`. So value taint (empty path) only ever moves forward along a copy,
-/// while field taint (non-empty path) may also hop *backward* along it.
+/// `src`. So value taint (the empty path or `#value`) only ever moves forward
+/// along a copy, while field taint (any other path) may also hop *backward*
+/// along it. A load `x = a.q` is such a copy too: `x` holds the object `a.q`
+/// holds, so a field taint on `x.p` flows back to `a.(q·p)`, and a value taint
+/// on `x` does not.
+///
+/// One value taint goes back too: a call's write to an argument's whole value. A
+/// `Shared` formal shares every path with the caller, its root included, so a
+/// callee that writes the formal's whole value writes the object the caller's
+/// argument holds, and so every copy of it, one made before the call included,
+/// and the field it was loaded from. That taint is [`Whole`](Self::Whole).
+/// Nothing else at a value path goes back: not a source seed, a store to
+/// `v.#value`, a taint that arrived by a copy, or a taint on a call's return.
 ///
 /// Doing that hop naively amounts to unification: hop back
 /// from `dst` to `src`, forward to a sibling `t = src`, back from `t` to its
 /// other source in `t = phi(src, u)`, forward to every copy of `u` -- and `u`'s
-/// object never aliased `dst`'s at all. The bit below is what stops it.
+/// object never aliased `dst`'s at all. The scope below is what stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectScope {
-    /// The taint arrived here by a *fresh derivation* -- a source seed, a field
-    /// load or store, a call/return boundary -- rather than by being copied in.
-    /// A copy `v = src` shares the referenced object, so from `All` the taint may
-    /// hop *backward* to `v`'s copy sources: each holds the same object and is an
-    /// alias. Those aliases are `All` in turn, so the hop chains up the copy graph
-    /// and the ordinary forward copy steps fan it back out to every sibling copy
-    /// of the same object -- one level of genuine aliasing, in both frontends'
-    /// reference semantics.
+    /// Arrived by a source seed, a load or store, or a call or return: about
+    /// whatever object `v` holds. A field taint goes back as `All`; a value taint
+    /// does not.
     All,
-    /// The taint arrived by being *copied in* along `v = src`, so it is about the
-    /// one object that flowed down that copy. It still flows *forward* along `v`'s
-    /// outgoing copies (same object) and any non-copy step off it -- a load, a
-    /// store -- starts a fresh `All` derivation at the destination. But it does
-    /// NOT hop backward: doing so would chase `v`'s *other* incoming copies, whose
-    /// objects never carried this taint, and that transitive back-and-forth is
-    /// exactly unification, with its false positives.
+    /// Arrived by a copy `v = src`: about the object from `src` alone, since
+    /// `v`'s other copy sources may hold others. Does not go back.
     Fixed,
+    /// A call's write to an argument's whole value: arrived at a value path of
+    /// an argument, not the return, by a `Return` from a `Shared` formal or by a
+    /// summary or model step. Goes back as `Whole` at a value path, as `All`
+    /// elsewhere.
+    Whole,
 }
 
 /// A node of the taint graph by its key: an access path (variable and path) within a function,
@@ -162,10 +173,11 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     drop(graph);
     let graph_drop = drop_start.elapsed();
     log::debug!(
-        "QUERY_STATS query={:?} sources={} sinks={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
+        "QUERY_STATS query={:?} sources={} sinks={} shared_vertices={} searches={} paths={} searches_without_sink={} states_without_sink={} states={} sweeps={}",
         facts.query.text,
         resolved.sources.len(),
         resolved.sinks.len(),
+        stats.shared_vertices,
         stats.searches,
         paths.len(),
         stats.searches_without_sink,
@@ -272,8 +284,10 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 
 /// Everything the matched sources reach, per source: one search per source start node, from
 /// that node alone, with every sink as a target, run to its end. No path is reported. The rows are
-/// a seed row per endpoint, and a row per reached call-argument or sink vertex for each source
-/// endpoint on the start node.
+/// a row per call-argument or sink vertex the search arrives at, for each source endpoint on the
+/// start node; the start state is no arrival. A state on a sink vertex is a target unless it is
+/// home, as in [`answer_query`]: a source on a sink's vertex is listed as reaching that sink only
+/// by a route back to it across a call.
 ///
 /// No run of `ctadl query` computes this; it is the observable the reference evaluator is
 /// compared with.
@@ -292,21 +306,27 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
         .map(|vertex| graph.endpoint_vertex(vertex))
         .collect();
 
+    let starts: Vec<CompactNode> = resolved
+        .sources
+        .iter()
+        .map(|s| graph.endpoint_start(&s.node))
+        .collect();
+    let shared = SharedVertices::new(&starts, &sink_nodes);
+
     let mut scratch = graph.scratch();
-    let mut taint = seed_rows(facts);
-    for source in &resolved.sources {
-        let start = graph.endpoint_start(&source.node);
-        let found = graph.sweep(&mut scratch, [start], |n, _| {
-            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())))
+    let mut taint = Vec::new();
+    for (source, start) in resolved.sources.iter().zip(starts) {
+        let found = graph.sweep(&mut scratch, [shared.start(start)], |n, _| {
+            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())) && !shared.is_home(n))
         });
         let search = &found.search;
         for st in &search.states {
-            if st.parent.is_none() {
-                // The start state is already covered by the endpoint seed rows.
+            // Emit only call-arg vertices and sink vertices a flow arrived at. Interior states
+            // are search bookkeeping, not results. A home state is on a sink vertex, and no
+            // arrival at it.
+            if st.parent.is_none() || shared.is_home(&st.node) {
                 continue;
             }
-            // Emit only call-arg vertices and sink vertices (a flow arrived). Interior states
-            // are search bookkeeping, not results.
             let (f, v) = graph.key_of(st.node.var());
             if v.as_call_arg().is_none() && !sink_nodes.contains(&(st.node.var(), st.node.path())) {
                 continue;
@@ -392,6 +412,13 @@ pub(crate) mod tests {
             call_site: None,
             saturating: false,
         }
+    }
+
+    /// A sink on `var.path` in `func`.
+    pub(crate) fn sink_at(func: u32, var: FlowVariable, path: Path) -> QueryEndpoint {
+        let mut ep = sink(func, var);
+        ep.vertex = FlowVertex::new(var, path);
+        ep
     }
 
     /// A saturating source reconnects an offset/field read off its base to the

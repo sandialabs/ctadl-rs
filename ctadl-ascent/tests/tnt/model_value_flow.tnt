@@ -2,15 +2,16 @@
 // `sb.append(x)` hands back `sb` itself (`return <- arg(0)`), and what it appends is only taint
 // (`return.#value <- arg(1)`, `arg(0).#value <- arg(1)`), written a second time at
 // a field held in memory, `contents`, which reaches a caller one call up. The model is
-// `model_value_flow.models.ctadl`.
-def append(sb, x): 1
+// `model_value_flow.models.ctadl`. The builder is a `shared` parameter, a Java reference: a write
+// to its whole value reaches the caller's object.
+def append(sb shared, x): 1
 {
 start:
   w = "nothing";
   return w;
 }
 
-def addto(p, v): 1
+def addto(p shared, v): 1
 {
 start:
   r = append(p, v);
@@ -50,11 +51,11 @@ start:
   q = r4.f;
   sink(q, Object);
 
-  // Appended in a callee, the taint reaches the caller's builder through `.contents` only.
+  // Appended in a callee, the taint reaches the caller's builder and its `.contents`.
   c = source(Callee);
   k = addto(sbc, c);
   e = sbc.contents;
   sink(e, Callee);
-  errsink(sbc, Callee);
+  sink(sbc, Callee);
   return;
 }

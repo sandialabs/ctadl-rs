@@ -47,9 +47,20 @@ model with no `kind` anywhere is as fully served as one with kinds.
 - `S ⊆ Src`, `T ⊆ Snk`: the sources and sinks the query's two sides select. A bare side
   selects all of `Src` or all of `Snk`; a side that selects by kind selects fewer
   ([Kinds and label pairs](#kinds-and-label-pairs)).
-- `Paths`: the valid taint paths of the index. A path `π` starts at a source `src(π)`, with
-  that source's saturating flag, and ends at a sink `snk(π)` on another vertex. A source whose
-  vertex is also a sink is no path to that sink, with no step or by any route back to it.
+- `Paths`: the valid taint paths of the index that have a step. A path `π` starts at a source
+  `src(π)`, with that source's saturating flag, and ends at a sink `snk(π)`. A step is a move
+  of the data to a call site, not an edge of the index: across a call, by a call edge, a return
+  edge or the call's effect by a summary or a model, or onto a sink on another vertex than the
+  source's. So a path to a sink on another vertex has a step already, and a source whose vertex
+  is also a sink reaches that sink exactly by a route that leaves the vertex and comes back to
+  it across a call. The empty route, the step to the vertex's `#value` and back, and a field
+  taint's hop from a vertex to the variable copied into it and the copy back go across no call:
+  none of them is a path. A taint at the empty path or at `#value` does not hop at all, nor
+  flow back along a load `x = a.q` to `a.q` ([ir.md](ir.md#assignment), S8), unless a call
+  wrote it to an argument through a `Shared` parameter, by the callee's body or by a summary or
+  a model: that write goes back to every variable the argument was copied from and every field
+  it was loaded from. A field taint that arrived by a copy does not go back along a load
+  either.
 - `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
 - `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
 
@@ -85,6 +96,15 @@ result. So for `each S -> each T`, `{ (src(π), snk(π)) | π ∈ R } = Reach_ST
   on paths or on search effort. This is exact about the index, which approximates the program
   ([limitations.md](limitations.md)), so the `open` result does not say the program has no
   flow.
+- **A call is what the index records as one.** In the index, a call's effect by a summary or a
+  model is an edge between two arguments of one call. Where a summary copies one argument of a
+  call into another, a source and a sink on a field of the argument written reach each other by
+  the hop back to the argument read and the copy forward: a path, though the data never leaves
+  the argument. At the empty path or at `#value` they do not: a source is no write of the call,
+  so it does not hop. Two effects of a call are not such an edge: a summary's effect on a
+  global, which the index joins to the global itself, and the Android model of intent extras,
+  which joins the call's actuals. A route back to a source's vertex whose only crossing of a
+  call is one of them is no path.
 - **The cover.** Two runs, one of `each source -> sink` and one of `source -> each sink`, give
   a path from every source that reaches a sink and a path to every sink that is reached.
 - **Determinism.** For a fixed build, index, models and options, `R` is a function of the
@@ -227,36 +247,51 @@ depend on it.
 
 - **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
   start nodes of the selected sources, in content order, and `T` as the distinct vertices of
-  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:135-184`). An `any` source side
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:151-201`). An `any` source side
   runs one search from all of `S`; an `each` source side runs one per source, sharing nothing
-  between them. An `any` sink side stops a search at the first sink it reaches; an `each` sink
+  between them. Every search has every vertex of `T` as a target, its sources' own vertices
+  included. An `any` sink side stops a search at the first sink it reaches; an `each` sink
   side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:203-354`). A search that finds no sink has explored
-  everything its start set reaches. A sink on a selected source's vertex is left out of that
-  source's search; under an `any` source side each such sink gets a search of its own, from the
-  other sources.
+  (`ctadl-ascent/src/query_engine/answer.rs:219-345`). A search that finds no sink has explored
+  everything its start set reaches. A state of a search has an origin: the vertex of a source
+  in `S` that is also a sink in `T`, when the state is reached from that source across no
+  call, and otherwise none. A start on such a vertex has it as its origin, and the first step
+  across a call clears it, a step between two arguments of one call included
+  (`ctadl-ascent/src/query_engine/compact.rs:1089-1129`). A state on its origin's vertex is no
+  arrival at that sink, and the search goes on from it as from any state
+  (`ctadl-ascent/src/query_engine/compact.rs:276-331`). The origin is part of the state, so a
+  route back to a source's vertex across no call and a route to it from elsewhere are two
+  states, each explored once.
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
   search keeps the states it has discovered but not expanded in a queue per block, and makes
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order. The assignment, address, load and copy lists are in content order, some
-  by function id first (`ctadl-ascent/src/query_engine/compact.rs:282-333`,
-  `ctadl-ascent/src/query_engine/compact.rs:580-686`), as are the sinks an endpoint adds
-  (`ctadl-ascent/src/query_engine/compact.rs:748-750`). Return steps are in call-site order and
-  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:689-710`), and a call
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:413-464`,
+  `ctadl-ascent/src/query_engine/compact.rs:713-819`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:881-883`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:822-843`), and a call
   site is a function id and an instruction id. So discovery order depends only on the start set,
   function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
-  vertex. It is a valid path from that search's start set, not necessarily a shortest one.
+  vertex that is an arrival there, not a state on its origin's vertex. It is a valid path from
+  that search's start set, not necessarily a shortest one.
   Under `any` sources it starts at whichever source of `S` its chain leads back to, not
   necessarily the one nearest that sink. The search graph is built from every matched endpoint,
   so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:263-265`).
+  (`ctadl-ascent/src/query_engine/answer.rs:261-263`).
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.
+  Beyond what it would discover otherwise, a search discovers only the states with an origin:
+  what its sources on a sink's vertex reach across no call, at most once per such vertex. A
+  run with no source on a sink's vertex adds none. Under an `each` sink side, a search from a
+  source on a sink's vertex stops early only once it has also arrived at that vertex. The
+  `QUERY_STATS` line of the debug log (`RUST_LOG=ctadl_ascent=debug`) gives `shared_vertices`,
+  the number of vertices with a selected source and a selected sink, beside the searches and
+  states.
 - **Summarized calls.** A path crosses a call on the callee's summary, so its code flow shows
   the call and nothing of the callee's body, whatever language the body is in. A flow from Java
   into a JNI library and back names the Java calls only.
