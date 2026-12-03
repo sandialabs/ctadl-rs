@@ -257,9 +257,9 @@ depend on it.
   in `S` that is also a sink in `T`, when the state is reached from that source across no
   call, and otherwise none. A start on such a vertex has it as its origin, and the first step
   across a call clears it, a step between two arguments of one call included
-  (`ctadl-ascent/src/query_engine/compact.rs:1094-1134`). A state on its origin's vertex is no
+  (`ctadl-ascent/src/query_engine/compact.rs:1089-1129`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
-  (`ctadl-ascent/src/query_engine/compact.rs:281-336`). The origin is part of the state, so a
+  (`ctadl-ascent/src/query_engine/compact.rs:276-331`). The origin is part of the state, so a
   route back to a source's vertex across no call and a route to it from elsewhere are two
   states, each explored once.
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
@@ -268,10 +268,10 @@ depend on it.
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order. The assignment, address, load and copy lists are in content order, some
-  by function id first (`ctadl-ascent/src/query_engine/compact.rs:418-469`,
-  `ctadl-ascent/src/query_engine/compact.rs:718-824`), as are the sinks an endpoint adds
-  (`ctadl-ascent/src/query_engine/compact.rs:886-888`). Return steps are in call-site order and
-  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:827-848`), and a call
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:413-464`,
+  `ctadl-ascent/src/query_engine/compact.rs:713-819`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:881-883`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:822-843`), and a call
   site is a function id and an instruction id. So discovery order depends only on the start set,
   function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink

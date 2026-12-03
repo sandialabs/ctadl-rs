@@ -95,13 +95,8 @@ fn is_value_path(p: &Path) -> bool {
 }
 
 /// The scope of a taint at `p` carried back to what its variable was read from, by the object
-/// hop along a copy or the field-alias back-flow along a load, or `None` when it does not go
-/// back. A taint that arrived by a copy (`Fixed`) does not: its variable's other copy sources
-/// may hold other objects. A field taint does, as `All`. A value taint, at the empty path or at
-/// `#value`, is about the variable's own value, which flows only forward (S8 of `docs/ir.md`),
-/// except a whole write: a call's write to the whole value of the object its argument holds,
-/// which goes back as `Whole`, so it chains up the copies and loads, and the forward copy steps
-/// bring it back down to sibling copies as `Fixed`. See [`ObjectScope`].
+/// hop or the field-alias back-flow, or `None`: never from `Fixed`, `All` from a field taint,
+/// and from a value taint only a whole write, as `Whole`. See [`ObjectScope`].
 fn alias_scope(scope: ObjectScope, p: &Path) -> Option<ObjectScope> {
     match scope {
         ObjectScope::Fixed => None,
@@ -1191,14 +1186,10 @@ impl CompactGraph {
         let alias = alias_scope(scope, &p);
 
         // Field-alias back-flow: a load `x = a.q` makes `x` an alias of `a.q`, so a taint on
-        // `x.p` also lives at `a.(q·p)`, subject to the materialized-paths gate: the back-flow
-        // direction the assign steps don't cover. A taint at a value path of `x` is about the
-        // value `x` holds, not the field it was read from, so it takes no step back; following
-        // it back would put a tainted call return onto the fields its summary read
-        // (tests/tnt/callsite_smear_field.tnt). The exception is a whole write, which wrote the
-        // object `x` holds, the one `a.q` holds: it goes back as `Whole`, the empty `p`
-        // included. A field taint goes back as `All`, since the base `a` is read off whichever
-        // object it holds, so the taint on `a.(q·p)` is about all of them.
+        // `x.p` also lives at `a.(q·p)`, subject to the materialized-paths gate. A value taint
+        // stays put, or a tainted call return would land on the fields its summary read
+        // (tests/tnt/callsite_smear_field.tnt); a whole write goes back, the empty `p` included.
+        // A field taint goes back as `All`, since `a` is read off whichever object it holds.
         if let Some(scope2) = alias {
             for e in self.loads_by_dst.of(v) {
                 let qp = e.q.concat(&p);
