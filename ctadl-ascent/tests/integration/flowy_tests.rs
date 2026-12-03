@@ -190,9 +190,10 @@ fn doc_examples_hold() -> anyhow::Result<()> {
         {
             match ctadl_flowy::compile_program_contents(&at, &text) {
                 Ok(_) => failed.push(format!("{at}: compiles, but should not")),
-                Err(e) if !e.to_string().contains(want.trim()) => {
-                    failed.push(format!("{at}: the error `{e}` does not say `{}`", want.trim()))
-                }
+                Err(e) if !e.to_string().contains(want.trim()) => failed.push(format!(
+                    "{at}: the error `{e}` does not say `{}`",
+                    want.trim()
+                )),
                 Err(_) => {}
             }
             continue;
@@ -208,8 +209,10 @@ fn doc_examples_hold() -> anyhow::Result<()> {
         let engines = flowy::engine_observable(&file, IndexConfig::default())?;
         for program in ctadl_flowy::compile_programs(&file)? {
             for sink in program.named_sinks() {
-                let observation =
-                    format!("{}: {} <- {}", sink.function, sink.name, sink.endpoint.label);
+                let observation = format!(
+                    "{}: {} <- {}",
+                    sink.function, sink.name, sink.endpoint.label
+                );
                 for (side, observable) in [("reference", &reference), ("engines", &engines)] {
                     if observable.contains(&observation) != sink.present {
                         failed.push(format!(
