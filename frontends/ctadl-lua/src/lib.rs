@@ -341,9 +341,7 @@ struct Lowerer<'a> {
     /// closure body reads it back from its synthetic self-parameter (`build_var`).
     closure_upvalues: HashMap<FunctionIdx, Vec<String>>,
     /// Locals that live in a cell rather than in their declaring function's frame, by declaring
-    /// function, filled by [`BorrowScan`]. A local is kept in a cell when a function other than
-    /// its declaring one uses it and closure capture does not reach that use: in Lua all of them
-    /// share the one variable, so all of them read and write the cell.
+    /// function. Filled by [`BorrowScan`], which says which locals these are.
     cells: HashMap<FunctionIdx, HashSet<String>>,
     /// For each function, the names it uses that are locals of an enclosing function, mapped to
     /// that function. Consulted when a name is not bound in the function's own scopes.
