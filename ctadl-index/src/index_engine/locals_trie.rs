@@ -69,7 +69,7 @@ use ascent::internal::{
 use rustc_hash::FxHasher;
 
 use super::hybrid_set::SMALL_THRESHOLD;
-use super::path_group::PathGroup;
+use super::path_group::{Get, Iter as GroupIter, PathGroup, Paths};
 
 // The store keys are trusted ids derived from the program, so we hash them with
 // the fast, deterministic `FxHasher` instead of the DoS-resistant SipHash the
@@ -617,6 +617,78 @@ macro_rules! marker {
     };
 }
 
+type GroupsIter<'a, F, V, P, M, Fp> = hashbrown::hash_map::Iter<'a, (F, V), Group<P, M, Fp>>;
+
+/// Every row of the store.
+pub struct AllRows<'a, F, V, P, M, Fp> {
+    fwd: GroupsIter<'a, F, V, P, M, Fp>,
+    cur: Option<(&'a F, &'a V, GroupIter<'a, P, M, Fp>)>,
+}
+
+impl<F, V, P, M, Fp> Clone for AllRows<'_, F, V, P, M, Fp>
+where
+    P: Clone + Eq + Hash,
+    M: Clone + Eq + Hash,
+    Fp: Clone + Eq + Hash,
+{
+    fn clone(&self) -> Self {
+        Self {
+            fwd: self.fwd.clone(),
+            cur: self.cur.clone(),
+        }
+    }
+}
+
+impl<'a, F, V, P, M, Fp> Iterator for AllRows<'a, F, V, P, M, Fp>
+where
+    P: Clone + Eq + Hash,
+    M: Clone + Eq + Hash,
+    Fp: Clone + Eq + Hash,
+{
+    type Item = (&'a F, &'a V, &'a P, &'a M, &'a Fp);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some((f, v, it)) = &mut self.cur {
+                if let Some((p, m, fp)) = it.next() {
+                    return Some((*f, *v, p, m, fp));
+                }
+                self.cur = None;
+            }
+            let ((f, v), group) = self.fwd.next()?;
+            self.cur = Some((f, v, group.iter()));
+        }
+    }
+}
+
+/// Every `(F,V,P)` of the store with its `(M,Fp)` leaves.
+pub struct AllByPath<'a, F, V, P, M, Fp> {
+    fwd: GroupsIter<'a, F, V, P, M, Fp>,
+    cur: Option<(&'a F, &'a V, Paths<'a, P, M, Fp>)>,
+}
+
+impl<'a, F, V, P, M, Fp> Iterator for AllByPath<'a, F, V, P, M, Fp>
+where
+    P: Clone + Eq + Hash,
+    M: Clone + Eq + Hash,
+    Fp: Clone + Eq + Hash,
+{
+    type Item = ((&'a F, &'a V, &'a P), Get<'a, P, M, Fp>);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some((f, v, paths)) = &mut self.cur {
+                if let Some((p, leaves)) = paths.next() {
+                    return Some(((*f, *v, p), leaves));
+                }
+                self.cur = None;
+            }
+            let ((f, v), group) = self.fwd.next()?;
+            self.cur = Some((f, v, group.paths()));
+        }
+    }
+}
+
 marker!(ToNone, ViewNone, NoopWrite<(), (F, V, P, M, Fp)>, _rel => NoopWrite::default());
 marker!(To01, View01, NoopWrite<(F, V), (P, M, Fp)>, _rel => NoopWrite::default());
 marker!(To012, View012, NoopWrite<(F, V, P), (M, Fp)>, _rel => NoopWrite::default());
@@ -662,15 +734,13 @@ where
 {
     type Key = ();
     type Value = (&'a F, &'a V, &'a P, &'a M, &'a Fp);
-    type IteratorType = DynIter<'a, Self::Value>;
+    type IteratorType = AllRows<'a, F, V, P, M, Fp>;
     #[inline]
     fn index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
-        let c = self.0;
-        Some(DynIter::new(move || {
-            c.fwd
-                .iter()
-                .flat_map(|((f, v), group)| group.iter().map(move |(p, m, fp)| (f, v, p, m, fp)))
-        }))
+        Some(AllRows {
+            fwd: self.0.fwd.iter(),
+            cur: None,
+        })
     }
     #[inline]
     fn len_estimate(&self) -> usize {
@@ -691,7 +761,7 @@ where
 {
     type Key = ();
     type Value = (&'a F, &'a V, &'a P, &'a M, &'a Fp);
-    type ValueIteratorType = DynIter<'a, Self::Value>;
+    type ValueIteratorType = AllRows<'a, F, V, P, M, Fp>;
     type AllIteratorType = std::iter::Once<((), Self::ValueIteratorType)>;
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
@@ -710,11 +780,10 @@ where
 {
     type Key = (F, V);
     type Value = (&'a P, &'a M, &'a Fp);
-    type IteratorType = DynIter<'a, Self::Value>;
+    type IteratorType = GroupIter<'a, P, M, Fp>;
     #[inline]
     fn index_get(&'a self, key: &(F, V)) -> Option<Self::IteratorType> {
-        let group = self.0.fwd.get(key)?;
-        Some(DynIter::new(move || group.iter()))
+        Some(self.0.fwd.get(key)?.iter())
     }
     #[inline]
     fn len_estimate(&self) -> usize {
@@ -731,14 +800,17 @@ where
 {
     type Key = (&'a F, &'a V);
     type Value = (&'a P, &'a M, &'a Fp);
-    type ValueIteratorType = DynIter<'a, Self::Value>;
-    type AllIteratorType = Box<dyn Iterator<Item = (Self::Key, Self::ValueIteratorType)> + 'a>;
+    type ValueIteratorType = GroupIter<'a, P, M, Fp>;
+    type AllIteratorType = std::iter::Map<
+        GroupsIter<'a, F, V, P, M, Fp>,
+        fn((&'a (F, V), &'a Group<P, M, Fp>)) -> (Self::Key, Self::ValueIteratorType),
+    >;
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
-        Box::new(self.0.fwd.iter().map(|((f, v), group)| {
-            let it = DynIter::new(move || group.iter());
-            ((f, v), it)
-        }))
+        self.0
+            .fwd
+            .iter()
+            .map(|((f, v), group)| ((f, v), group.iter()))
     }
 }
 
@@ -779,24 +851,15 @@ where
 {
     type Key = (&'a F, &'a V, &'a P);
     type Value = (&'a M, &'a Fp);
-    type ValueIteratorType = DynIter<'a, Self::Value>;
-    type AllIteratorType = Box<dyn Iterator<Item = (Self::Key, Self::ValueIteratorType)> + 'a>;
+    type ValueIteratorType = Get<'a, P, M, Fp>;
+    type AllIteratorType = AllByPath<'a, F, V, P, M, Fp>;
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
-        // Emit one key per distinct (F,V,P), each with all of its (M,Fp) leaves. Groups are
-        // unordered, so we have to bucket the leaves of one `P` rather than slice them off as a
-        // run. This is not a hot path. The rules point-probe `0_1_2`, so we only land here if a
-        // planner chose it as a join driver.
-        Box::new(self.0.fwd.iter().flat_map(|((f, v), group)| {
-            let mut byp: Map<&'a P, Vec<(&'a M, &'a Fp)>> = Map::default();
-            for (p, m, fp) in group.iter() {
-                byp.entry(p).or_default().push((m, fp));
-            }
-            byp.into_iter().map(move |(p, mfs)| {
-                let it = DynIter::new(move || mfs.clone().into_iter());
-                ((f, v, p), it)
-            })
-        }))
+        // One key per distinct (F,V,P), each with all of its (M,Fp) leaves, walked in place.
+        AllByPath {
+            fwd: self.0.fwd.iter(),
+            cur: None,
+        }
     }
 }
 
