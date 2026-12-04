@@ -3154,6 +3154,34 @@ fn import_c_registers_externs_and_spans() {
     assert!(has_span, "no statement carried a source-info span");
 }
 
+/// A file that is not valid UTF-8 (here a Latin-1 `é` in a comment, as in httpd's
+/// `mod_version.c`) is imported with its invalid bytes read as spaces, and does not stop the
+/// rest of the directory from importing. Its artifact hash is of the bytes on disk.
+#[test_log::test]
+fn import_c_reads_a_non_utf8_file_in_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let latin1 = b"/* Andr\xe9 */\nint f(int x) { return x; }\n";
+    std::fs::write(dir.path().join("a.c"), latin1).unwrap();
+    std::fs::write(dir.path().join("b.c"), "int g(int y) { return y; }\n").unwrap();
+
+    let info = super::import_c(dir.path()).unwrap();
+    info.program.verify().unwrap();
+    for name in ["f", "g"] {
+        let func = info.program.functions.iter().find(|func| func.name == name);
+        assert!(
+            func.is_some_and(|func| !func.blocks.is_empty()),
+            "`{name}` not imported"
+        );
+    }
+    let a = info
+        .source_info
+        .artifacts
+        .iter()
+        .find(|a| a.canonical_path.ends_with("a.c"))
+        .expect("no artifact for a.c");
+    assert_eq!(a.content_hash, source_info::sha256(latin1));
+}
+
 /// Stage 2 of the `Variable(name)` source/sink selector: given the base `LocalIdx` Stage 1
 /// resolved a local name to, `build_query_endpoints` seeds exactly ONE versioned vertex — the
 /// lowest *existing* SSA version — against a real index. `buf` is defined twice, so

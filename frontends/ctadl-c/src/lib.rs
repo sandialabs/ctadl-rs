@@ -84,7 +84,7 @@
 use hashbrown::hash_map::HashMap;
 use hashbrown::hash_set::HashSet;
 
-use ctadl_import::error::Error;
+use ctadl_import::error::{Error, ErrorContext};
 
 use ctadl_ir::ThinVec;
 use ctadl_ir::cir::call::VirtualMethodTable;
@@ -926,7 +926,8 @@ struct TranslationUnit {
     /// Display path, or `None` for an in-memory unit (the [`parse_c_program`] path used by
     /// tests), which has no file to name.
     path: Option<String>,
-    /// SHA-256 of `source`, matching the store's artifact-hash scheme.
+    /// SHA-256 of the file's bytes (of `source` for an in-memory unit), matching the store's
+    /// artifact-hash scheme. The bytes differ from `source` where they are not valid UTF-8.
     hash: Vec<u8>,
     source: String,
 }
@@ -1462,7 +1463,8 @@ fn plan_definitions(
 }
 
 /// The translation units under `path` for [`import_c`]: the file itself, or every `.c` and
-/// `.h` file under a directory, in sorted path order.
+/// `.h` file under a directory, in sorted path order. Bytes that are not valid UTF-8
+/// are read as spaces ([`source_info::decode_source`]), so offsets still match the file.
 fn read_c_units(path: &std::path::Path) -> Result<Vec<TranslationUnit>, Error> {
     let mut files = Vec::new();
     if path.is_dir() {
@@ -1479,11 +1481,13 @@ fn read_c_units(path: &std::path::Path) -> Result<Vec<TranslationUnit>, Error> {
     files
         .into_iter()
         .map(|file| {
-            let contents = std::fs::read_to_string(&file)?;
-            Ok(TranslationUnit::new(
-                Some(file.display().to_string()),
-                contents,
-            ))
+            let bytes = std::fs::read(&file)
+                .err_context(|| format!("reading C source: {}", file.display()))?;
+            Ok(TranslationUnit {
+                path: Some(file.display().to_string()),
+                hash: source_info::sha256(&bytes),
+                source: source_info::decode_source(&bytes),
+            })
         })
         .collect()
 }
