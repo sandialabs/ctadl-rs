@@ -358,6 +358,11 @@ struct Lowerer<'a> {
     /// declarer's alias environment has it (`None`: a value). Filled as each declarer is lowered,
     /// which is before any function nested in it.
     local_aliases: HashMap<(FunctionIdx, String), Option<String>>,
+    /// The qualified name of every field a unit assigns into its module table or one of its
+    /// file-local namespaces (`_M.f = f` in module `a.b` gives `a.b.f`). Such a field holds a
+    /// value, which no model names: a call through a local that denotes it, and no definition,
+    /// goes through the local's value.
+    assigned_fields: HashSet<String>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -441,6 +446,7 @@ impl<'a> Lowerer<'a> {
             defined_locals: HashMap::new(),
             reassigned: HashMap::new(),
             local_aliases: HashMap::new(),
+            assigned_fields: HashSet::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -589,7 +595,49 @@ impl<'a> Lowerer<'a> {
         if let Some(table) = scope.module_table.clone() {
             scope.aliases.insert(table, self.module().to_string());
         }
+        let mut assigned = Vec::new();
+        self.scan_assigned_fields(root, &scope, &mut assigned);
+        self.assigned_fields.extend(assigned);
         self.unit_scopes[unit] = scope;
+    }
+
+    /// Whether `qname` is the current unit's module or a name under it.
+    fn is_own_name(&self, qname: &str) -> bool {
+        qname
+            .strip_prefix(self.module())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    }
+
+    /// Collects, at any nesting depth, the qualified name of each field assigned into the unit's
+    /// module table or one of its file-local namespaces (`T.f = ...`, `T.a.f = ...`). A field
+    /// assigned into another module (a mock of a library's field) is left out: that module's
+    /// name for it may have a model.
+    fn scan_assigned_fields(&self, node: Node<'a>, scope: &UnitScope, out: &mut Vec<String>) {
+        if node.kind() == "assignment_statement"
+            && let Some(vlist) = child_of_kind(node, "variable_list")
+        {
+            for t in named_of(vlist)
+                .into_iter()
+                .filter(|t| t.kind() == "dot_index_expression")
+            {
+                let (root, rest) = self.flatten_name(t);
+                if scope.locals.contains(&root)
+                    && let Some(q) = scope.aliases.get(&root)
+                    && self.is_own_name(q)
+                {
+                    out.push(
+                        std::iter::once(q.clone())
+                            .chain(rest)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    );
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.scan_assigned_fields(child, scope, out);
+        }
     }
 
     /// Collects, over the whole unit at any nesting depth, every name that has something defined
@@ -2234,11 +2282,13 @@ impl<'a> Lowerer<'a> {
         match self.lookup(name) {
             // A borrowed local is called through its cell, unless the cell holds no function the
             // index can see: the local aliases a name (`local get = ngx.req.get_headers` at chunk
-            // level), so a model of that name applies; or `function f()` defines it, which
-            // assigns the local nothing.
+            // level), so a model of that name applies, unless that name is one of the
+            // `assigned_fields`; or `function f()` defines it, which assigns the local nothing.
             Some(Binding::Cell(decl))
                 if decl != self.fidx
-                    && (self.qname_of(name_node).is_some()
+                    && (self
+                        .qname_of(name_node)
+                        .is_some_and(|q| !self.assigned_fields.contains(&q))
                         || self
                             .defined_locals
                             .get(&decl)
@@ -3605,6 +3655,42 @@ mod tests {
         "#;
         let info = import_modules(&[("m", src)]);
         assert_eq!(direct_calls(&info, "m.run"), Vec::<String>::new());
+
+        // An alias of a module field that holds a closure names no definition, so a nested
+        // function calls it through its cell too, whether the alias is made at chunk level or in
+        // the enclosing function.
+        let tools = r#"
+            local _M = {}
+            local yield
+            do yield = function() end end
+            _M.yield = yield
+            return _M
+        "#;
+        let caller = r#"
+            local yield = require("kong.tools.yield").yield
+            local function run() yield() end
+            local function setup()
+              local yield_too = require("kong.tools.yield").yield
+              local function inner() yield_too() end
+            end
+        "#;
+        // A spec that mocks a field of a module outside the import does not make the module's
+        // name for it a value elsewhere: a model of that name still applies.
+        let mock = r#"
+            local pl_path = require "pl.path"
+            pl_path.exists = function() return true end
+        "#;
+        let caller = format!(
+            "{caller}\nlocal exists = require(\"pl.path\").exists\nlocal function check() exists() end"
+        );
+        let info = import_modules(&[
+            ("kong.tools.yield", tools),
+            ("spec.mock", mock),
+            ("caller", &caller),
+        ]);
+        assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "caller.check"), vec!["pl.path.exists"]);
     }
 
     /// The sources of every assignment to a temporary in function `name`, in order, each source
