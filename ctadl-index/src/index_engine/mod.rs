@@ -1394,7 +1394,7 @@ macro_rules! call_arg {
 
 /// Reads this process's current memory footprint in MB: on macOS its `phys_footprint` (the same
 /// number Activity Monitor's "Memory" column and `footprint(1)` report), on Linux its anonymous
-/// memory plus swap ([`anon_plus_swap_mb`]). Neither counts file-backed pages, so the LSM
+/// memory plus swap (`anon_plus_swap_mb`). Neither counts file-backed pages, so the LSM
 /// store's memory-mapped files are left out of both. Used for the `[mem cp]` derivation
 /// checkpoints so we can attribute the pre-fixpoint memory spike to the individual transient
 /// buffers in-process (an external sampler can't see sub-second phases). Returns -1.0 on other
@@ -1432,9 +1432,9 @@ pub fn phys_footprint_mb() -> f64 {
 }
 
 /// `RssAnon` plus `VmSwap` of a `/proc/<pid>/status` text, in MB: the anonymous pages resident
-/// and swapped out, which is what macOS's `phys_footprint` counts. `None` if either line is
-/// missing (`RssAnon` is Linux 4.5 and later).
-pub fn anon_plus_swap_mb(status: &str) -> Option<f64> {
+/// and swapped out. `None` if either line is missing (`RssAnon` is Linux 4.5 and later).
+#[cfg(any(target_os = "linux", test))]
+fn anon_plus_swap_mb(status: &str) -> Option<f64> {
     let kb = |field: &str| {
         status.lines().find_map(|line| {
             line.strip_prefix(field)?
