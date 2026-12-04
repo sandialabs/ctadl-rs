@@ -562,7 +562,8 @@ pub(crate) struct CompactGraph {
     /// The sink paths on each variable, from the backward endpoints, with the step to the
     /// sink's homed key. Bounded by the number of sinks.
     sink_ext_by_var: HashMap<VarId, (Target, Vec<Path>)>,
-    /// The wildcard sink ports on each variable, with the step to the port's homed key.
+    /// The wildcard sink ports on each variable, with the step to its homed key, where a hit
+    /// lands.
     wildcard_ports: HashMap<VarId, (Target, Vec<Path>)>,
     /// Each source vertex `v.p`, keyed to the step to its `#value` vertex `v.p.#value`. Empty
     /// when the program has no `#value` paths (see [`ctadl_ir::cir::PathSegment::Value`]).

@@ -247,8 +247,7 @@ impl Targets {
     }
 
     /// Whether `vertex` is a target: a sink vertex, or a strict extension of a selected
-    /// wildcard sink's port that does not end in `#value` (the graph steps from one that
-    /// does to the access path it is the `#value` of).
+    /// wildcard sink's port that does not end in `#value`.
     pub(crate) fn contains(&self, vertex: &CompactVertex) -> bool {
         let (var, p) = vertex;
         self.vertices.contains(vertex)
