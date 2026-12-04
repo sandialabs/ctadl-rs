@@ -279,7 +279,9 @@ fn push_escape_note(notes: &mut Notifications, note: &ssa::EscapeNote) {
 /// [`notifications::UNRESOLVED_INDIRECT_CALL`] per function with an indirect call no target
 /// reached, and one [`notifications::CALL_WITHOUT_BODY`] per function called with neither a body
 /// nor a model. A function has no body when it is declared without one, or not declared at all
-/// (`declared` holds the functions with formals); it has no model when it has no summary.
+/// (`declared` holds the functions with formals); it has no model when it has no summary. Each
+/// names the smallest of its examples by the printed name, so neither the order codegen emits the
+/// calls in nor the order the fixpoint resolves them in can change it.
 fn push_zero_assignment_notes(
     notes: &mut Notifications,
     result: &crate::index_engine::IndexResult,
@@ -301,10 +303,12 @@ fn push_zero_assignment_notes(
         let caller = crate::facts::InsnSiteId::try_from(*site)
             .map(|s| name(s.func_id))
             .unwrap_or_default();
-        let entry = unresolved
-            .entry(caller)
-            .or_insert_with(|| (0, crate::index_engine::vertex_str(&vertex.0, &vertex.1)));
-        entry.0 += 1;
+        let path = crate::index_engine::vertex_str(&vertex.0, &vertex.1);
+        let (count, example) = unresolved.entry(caller).or_insert((0, path.clone()));
+        *count += 1;
+        if path < *example {
+            *example = path;
+        }
     }
     for (caller, (count, example)) in unresolved {
         notes.push(
@@ -332,7 +336,6 @@ fn push_zero_assignment_notes(
             .unwrap_or_default();
         let (count, example) = bodyless.entry(name(*callee)).or_insert((0, caller.clone()));
         *count += 1;
-        // The smallest by name, so the order the fixpoint resolved the calls in cannot change it.
         if caller < *example {
             *example = caller;
         }
