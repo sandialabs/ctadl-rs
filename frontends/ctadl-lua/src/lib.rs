@@ -351,6 +351,13 @@ struct Lowerer<'a> {
     /// Locals that a non-local `function f()` statement defines, by declaring function. The
     /// statement assigns the local nothing.
     defined_locals: HashMap<FunctionIdx, HashSet<String>>,
+    /// Locals whose value can change after their declaration, by declaring function: declared more
+    /// than once there, or assigned to, or defined by `function f()`, anywhere in the unit.
+    reassigned: HashMap<FunctionIdx, HashSet<String>>,
+    /// What each local that is never reassigned denotes, by declaring function and name, as its
+    /// declarer's alias environment has it (`None`: a value). Filled as each declarer is lowered,
+    /// which is before any function nested in it.
+    local_aliases: HashMap<(FunctionIdx, String), Option<String>>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -432,6 +439,8 @@ impl<'a> Lowerer<'a> {
             borrowed: HashMap::new(),
             cell_sites: HashMap::new(),
             defined_locals: HashMap::new(),
+            reassigned: HashMap::new(),
+            local_aliases: HashMap::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -1103,6 +1112,8 @@ impl<'a> Lowerer<'a> {
             cells: &mut self.cells,
             cell_sites: &mut self.cell_sites,
             defined_locals: &mut self.defined_locals,
+            reassigned: &mut self.reassigned,
+            declared: HashMap::new(),
         };
         scan.function(fidx, root, false, Vec::new(), root);
     }
@@ -1229,6 +1240,28 @@ impl<'a> Lowerer<'a> {
                 )
                 .collect(),
         ];
+        // A local borrowed from an enclosing function denotes what it does there, as a local the
+        // function never reassigns does; a reassigned one holds a value, unless it is a file-local
+        // namespace (see `declare_local`). A chunk local the chunk reassigns keeps its chunk-level
+        // meaning above.
+        let chunk = self.in_module("%chunk");
+        let seeds: Vec<(String, Option<String>)> = self
+            .borrowed
+            .get(&entry.fidx)
+            .into_iter()
+            .flatten()
+            .filter_map(
+                |(name, &decl)| match self.local_aliases.get(&(decl, name.clone())) {
+                    Some(alias) => Some((name.clone(), alias.clone())),
+                    None if self.program[decl].name == chunk => None,
+                    None => Some((
+                        name.clone(),
+                        self.unit_scopes[entry.unit].namespaces.get(name).cloned(),
+                    )),
+                },
+            )
+            .collect();
+        self.alias_scopes[0].extend(seeds);
         self.labels = HashMap::new();
         self.loop_breaks = Vec::new();
         self.temp_counter = 0;
@@ -1439,6 +1472,21 @@ impl<'a> Lowerer<'a> {
             .insert(name.to_string(), qname);
     }
 
+    /// Records what the local `name`, just declared, denotes, for the functions nested in this one
+    /// to see ([`Lowerer::lower_function`]); unless it is reassigned, when no one meaning holds.
+    fn record_local_alias(&mut self, name: &str) {
+        if self
+            .reassigned
+            .get(&self.fidx)
+            .is_some_and(|r| r.contains(name))
+        {
+            return;
+        }
+        let alias = self.lookup_alias(name).flatten().map(str::to_string);
+        self.local_aliases
+            .insert((self.fidx, name.to_string()), alias);
+    }
+
     /// What `name` is bound to: in the current function's scopes, or else a cell of the enclosing
     /// function whose local it borrows.
     fn lookup(&self, name: &str) -> Option<Binding> {
@@ -1569,6 +1617,7 @@ impl<'a> Lowerer<'a> {
                             .map(|&f| self.program[f].name.clone());
                         self.declare_local(&nm);
                         self.declare_alias(&nm, qualified);
+                        self.record_local_alias(&nm);
                     }
                 }
                 "variable_declaration" => {
@@ -1673,6 +1722,7 @@ impl<'a> Lowerer<'a> {
                         if let Some(Some(q)) = qnames.get(i) {
                             self.declare_alias(&nm, Some(q.clone()));
                         }
+                        self.record_local_alias(&nm);
                     }
                 }
                 for (i, t) in targets.iter().enumerate() {
@@ -1686,6 +1736,7 @@ impl<'a> Lowerer<'a> {
                     if v.kind() == "identifier" {
                         let nm = self.node_text(v).to_string();
                         self.declare_local(&nm);
+                        self.record_local_alias(&nm);
                     }
                 }
             }
@@ -2704,6 +2755,9 @@ struct BorrowScan<'s, 'a> {
     cells: &'s mut HashMap<FunctionIdx, HashSet<String>>,
     cell_sites: &'s mut HashMap<FunctionIdx, Node<'a>>,
     defined_locals: &'s mut HashMap<FunctionIdx, HashSet<String>>,
+    reassigned: &'s mut HashMap<FunctionIdx, HashSet<String>>,
+    /// Locals declared so far, by declaring function, to find the ones declared twice.
+    declared: HashMap<FunctionIdx, HashSet<String>>,
 }
 
 impl<'s, 'a> BorrowScan<'s, 'a> {
@@ -2759,7 +2813,31 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
     }
 
     fn declare(&mut self, name: &str) {
-        self.scopes.last_mut().unwrap().1.insert(name.to_string());
+        let (frame, scope) = self.scopes.last_mut().unwrap();
+        scope.insert(name.to_string());
+        let decl = self.frames[*frame].0;
+        if !self
+            .declared
+            .entry(decl)
+            .or_default()
+            .insert(name.to_string())
+        {
+            self.reassigned
+                .entry(decl)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    /// Records that `name`, a local in scope here, may change value after its declaration.
+    fn reassign(&mut self, name: &str) {
+        if let Some(frame) = self.declarer(name) {
+            let (decl, _, _) = self.frames[frame];
+            self.reassigned
+                .entry(decl)
+                .or_default()
+                .insert(name.to_string());
+        }
     }
 
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
@@ -2842,6 +2920,7 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
                             .entry(decl)
                             .or_default()
                             .insert(name.to_string());
+                        self.reassign(name);
                     }
                 }
                 self.nested(s);
@@ -2910,6 +2989,17 @@ impl<'s, 'a> BorrowScan<'s, 'a> {
                         this.block(body);
                     }
                 });
+            }
+            "assignment_statement" => {
+                for t in child_of_kind(s, "variable_list")
+                    .map(named_of)
+                    .unwrap_or_default()
+                {
+                    if t.kind() == "identifier" {
+                        self.reassign(self.text(t));
+                    }
+                }
+                self.expr(s);
             }
             "goto_statement" | "label_statement" => {}
             _ => self.expr(s),
@@ -3350,6 +3440,49 @@ mod tests {
             direct_calls(&info, "handler.%chunk"),
             vec!["kong.pdk.request.%chunk"]
         );
+    }
+
+    #[test]
+    fn a_nested_function_sees_its_enclosing_functions_aliases() {
+        // A nested function resolves a name it borrows the way the function that declares it
+        // would, whether named or anonymous, at any depth, and for a chunk local declared in a
+        // block. A local that is assigned after its declaration, anywhere, denotes no name.
+        let request = r#"
+            local _M = {}
+            function _M.get_headers() end
+            return _M
+        "#;
+        let handler = r#"
+            local function setup()
+              local request = require "kong.pdk.request"
+              local loadstring = loadstring
+              local sub = string.sub
+              local log = ngx.log
+              local say
+              if ngx then say = ngx.say end
+              local function run(s)
+                request.get_headers()
+                loadstring(s)
+                log(s)
+                say(s)
+                local function deeper() sub(s) end
+              end
+              local function quiet() log = print end
+              return function(s) sub(s) end
+            end
+            do
+              local get = ngx.req.get_headers
+              function M_get() get() end
+            end
+        "#;
+        let info = import_modules(&[("kong.pdk.request", request), ("handler", handler)]);
+        assert_eq!(
+            direct_calls(&info, "handler.run"),
+            vec!["kong.pdk.request.get_headers", "loadstring"]
+        );
+        assert_eq!(direct_calls(&info, "handler.deeper"), vec!["string.sub"]);
+        assert_eq!(direct_calls(&info, "handler.%anon0"), vec!["string.sub"]);
+        assert_eq!(direct_calls(&info, "M_get"), vec!["ngx.req.get_headers"]);
     }
 
     #[test]
