@@ -253,25 +253,36 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
     )],
 };
 
-/// An index whose fixpoint stopped at its time limit, so its tables hold only what was derived
-/// by then. One per such index. Arguments: the limit and the seconds the fixpoint ran. The
-/// `timeoutSecs` property holds the limit; when no function is a [`HEAVY_FUNCTION`],
-/// `topSharePercent` holds the largest share of `locals` rows any one function had.
-pub const INDEX_TIMED_OUT: Descriptor = Descriptor {
-    id: "CTADL0114.index-timed-out",
+/// An index whose fixpoint stopped at its time or memory limit, so its tables hold only what was
+/// derived by then. One per such index; its `message.id` and its `stopReason` property, `timeout`
+/// or `memory-limit`, say which limit. Arguments of `timeout`: the limit and the seconds the
+/// fixpoint ran; the `timeoutSecs` property holds the limit. Arguments of `memory-limit`: the
+/// limit and the footprint at the stop, both in bytes, and the seconds the fixpoint ran; the
+/// `memoryLimitBytes` and `footprintBytes` properties hold the two sizes. When no function is a
+/// [`HEAVY_FUNCTION`], `topSharePercent` holds the largest share of `locals` rows any one
+/// function had.
+pub const INDEX_STOPPED: Descriptor = Descriptor {
+    id: "CTADL0114.index-stopped",
     name: "Index stopped before its fixpoint",
-    description: "The index stopped at its time limit before reaching a fixpoint, so every \
-                  result from it may be missing flows.",
-    messages: &[(
-        DEFAULT_MESSAGE,
-        "the index stopped at its {0} s limit before reaching a fixpoint; every result from it \
-         may be missing flows",
-    )],
+    description: "The index stopped at its time or memory limit before reaching a fixpoint, so \
+                  every result from it may be missing flows.",
+    messages: &[
+        (
+            "timeout",
+            "the index stopped at its {0} s limit before reaching a fixpoint; every result from \
+             it may be missing flows",
+        ),
+        (
+            "memory-limit",
+            "the index stopped at its memory limit of {0} bytes ({1} bytes in use) before \
+             reaching a fixpoint; every result from it may be missing flows",
+        ),
+    ],
 };
 
-/// A function holding a large share of an [`INDEX_TIMED_OUT`] index's rows of one relation when
+/// A function holding a large share of an [`INDEX_STOPPED`] index's rows of one relation when
 /// it stopped, with the model line that indexes it without its body. One per such function,
-/// after the index's [`INDEX_TIMED_OUT`]. Arguments: the function's full name, its rows, all
+/// after the index's [`INDEX_STOPPED`]. Arguments: the function's full name, its rows, all
 /// rows, its share in percent, the relation, the seconds the fixpoint ran, and the model line.
 /// Properties: `function`, `relation`, `rows`, `totalRows`, `sharePercent` and `model`.
 pub const HEAVY_FUNCTION: Descriptor = Descriptor {
@@ -628,15 +639,29 @@ mod tests {
     }
 
     #[test]
-    fn timeout_descriptors_fill_every_placeholder() {
+    fn stop_descriptors_fill_every_placeholder() {
         let args = |n: usize| (0..n).map(|i| format!("<arg{i}>")).collect::<Vec<_>>();
-        for (descriptor, arguments, used) in [(&INDEX_TIMED_OUT, 2, 1), (&HEAVY_FUNCTION, 7, 7)] {
-            let text = descriptor.render(DEFAULT_MESSAGE, &args(arguments));
-            assert!(!text.contains('{'), "{}: {text}", descriptor.id);
+        let cases = [
+            (&INDEX_STOPPED, "timeout", 2, 1),
+            (&INDEX_STOPPED, "memory-limit", 3, 2),
+            (&HEAVY_FUNCTION, DEFAULT_MESSAGE, 7, 7),
+        ];
+        for descriptor in [&INDEX_STOPPED, &HEAVY_FUNCTION] {
+            let ids: Vec<_> = descriptor.messages.iter().map(|(id, _)| *id).collect();
+            let tested: Vec<_> = cases
+                .iter()
+                .filter(|case| case.0 == descriptor)
+                .map(|case| case.1)
+                .collect();
+            assert_eq!(ids, tested, "{}", descriptor.id);
+        }
+        for (descriptor, message, arguments, used) in cases {
+            let text = descriptor.render(message, &args(arguments));
+            assert!(!text.contains('{'), "{} {message}: {text}", descriptor.id);
             for arg in &args(used) {
                 assert!(
                     text.contains(arg.as_str()),
-                    "{} lacks {arg}: {text}",
+                    "{} {message} lacks {arg}: {text}",
                     descriptor.id
                 );
             }
