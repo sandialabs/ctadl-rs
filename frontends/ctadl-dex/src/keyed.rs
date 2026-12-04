@@ -1,20 +1,20 @@
 /*! Lookups by constant key, specialized at import.
 
 Some programs look objects up by an `int` key through a chain of static methods that decode the
-key and branch on it. Facebook's dependency injection is the large case: `Ultralight.A03(id)`
+key and branch on it. An obfuscated dependency-injection container is the large case: `Di.get(id)`
 passes the id down to a dispatcher that switches on `(id >> 14) & 0x7f` into one of a few dozen
 tables, each of which switches on `id & 0x3fff` into a case that builds one object:
 
 ```text
-Ultralight.A03(I):   return A04(ctx, ctx, p0)
+Di.get(I):           return A04(ctx, ctx, p0)
 X/1Yv.A00(I, …):     v0 = (p0 >> 14) & 0x7f; packed-switch v0 → X/1Yv.A01(p0, …), X/1lZ.A00(p0, …), …
 X/1Yv.A01(I, …):     v1 = p0 & 0x3fff; if v1 > 0x118 …; packed-switch v1 → new C; <init>; return
-caller:              const v0, 0x3b; invoke-static {v0}, Ultralight.A03(I)
+caller:              const v0, 0x3b; invoke-static {v0}, Di.get(I)
 ```
 
 Lowered as is, every branch on the key is a nondeterministic branch, so every lookup returns the
-union of every object any key builds, and that union reaches the result of every call. In the
-apps measured it is about 13,000 classes at tens of thousands of call sites.
+union of every object any key builds, and that union reaches the result of every call. In a large
+app that can be thousands of classes at tens of thousands of call sites.
 
 Almost every call passes a constant key. This module finds the *key functions* -- static methods
 with an `int` parameter that they branch on, or pass on as the key of another key function -- and
@@ -1190,7 +1190,7 @@ mod tests {
 
     #[test]
     fn key_expressions_use_int_semantics() {
-        // Ultralight's decoding: the table is (id >> 14) & 0x7f, the case id & 0x3fff.
+        // A two-level decoding: the table is (id >> 14) & 0x7f, the case id & 0x3fff.
         let id = (5 << 14) | 0x3b;
         assert_eq!(key(&[(Op::Shr, 14), (Op::And, 0x7f)]).eval(id), 5);
         assert_eq!(key(&[(Op::And, 0x3fff)]).eval(id), 0x3b);
