@@ -2134,11 +2134,28 @@ fn run_python(
         .file_stem()
         .and_then(|s| s.to_str())
         .with_context(|| format!("bad python file name {}", source.display()))?;
-    let src = work.join(format!("{stem}.py"));
-    std::fs::copy(source, &src)
-        .with_context(|| format!("failed to copy {} into scratch dir", source.display()))?;
+    // A package is imported from the directory above it, so its modules are named
+    // `<stem>.<module>`.
+    let (src, entry) = if source.is_dir() {
+        let package = work.join("src").join(stem);
+        std::fs::create_dir_all(&package)?;
+        for file in std::fs::read_dir(source)? {
+            let file = file?.path();
+            if file.is_file() {
+                std::fs::copy(&file, package.join(file.file_name().unwrap())).with_context(
+                    || format!("failed to copy {} into scratch dir", file.display()),
+                )?;
+            }
+        }
+        (work.join("src"), package.join("main.py"))
+    } else {
+        let src = work.join(format!("{stem}.py"));
+        std::fs::copy(source, &src)
+            .with_context(|| format!("failed to copy {} into scratch dir", source.display()))?;
+        (src.clone(), src)
+    };
 
-    let report = oracle::python::run(&python, &src, &sidecar.drivers, &work)?;
+    let report = oracle::python::run(&python, &entry, &sidecar.drivers, &work)?;
     if report.status.starts_with("syntax-error") {
         return Ok(oracle::compare(
             &report,

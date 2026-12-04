@@ -206,6 +206,9 @@ struct Lowering {
     /// Dotted module prefix of the file currently being lowered (e.g.
     /// `plugins.banktransfer.views`), set by [`Lowering::set_file`].
     module_prefix: String,
+    /// True when the file being lowered is an `__init__.py`, whose module is its
+    /// own package (a relative import counts its levels from it, not its parent).
+    is_package: bool,
     /// Rows for the emitted [`VirtualMethodTable`], one per registered
     /// function (plus one per external stub): `(class, simple, qualified, fq)`.
     vmt_rows: Vec<(Option<String>, String, String, String)>,
@@ -257,6 +260,7 @@ impl Lowering {
             line_column_cursor: BTreeMap::new(),
             crawl_root: std::path::PathBuf::new(),
             module_prefix: String::new(),
+            is_package: false,
             vmt_rows: Vec::new(),
             simple_index: BTreeMap::new(),
             ambiguous_edges: 0,
@@ -289,6 +293,7 @@ impl Lowering {
         self.line_starts = line_starts;
         self.source_len = source_len;
         self.module_prefix = module_prefix_from(path, &self.crawl_root);
+        self.is_package = path.file_stem().is_some_and(|stem| stem == "__init__");
         // Per-file cursor: synthesized columns restart within each file's lines.
         self.line_column_cursor.clear();
     }
@@ -1068,11 +1073,17 @@ impl Lowering {
 
             // --- Imports ---
             // `IMPORT_NAME` pops the fromlist (TOS) and level (TOS1) and pushes the
-            // imported module; model the module as a global of that name.
+            // imported module; model the module as a global of its absolute name.
             "IMPORT_NAME" => {
-                let name = self.name_operand(co, insn);
                 self.pop_exp(sim); // fromlist
-                self.pop_exp(sim); // level
+                let level = const_int(&self.pop_exp(sim)).unwrap_or(0);
+                let name = absolute_module(
+                    &self.module_prefix,
+                    self.is_package,
+                    usize::try_from(level).unwrap_or(0),
+                    &self.name_operand(co, insn),
+                    &self.crawl_root,
+                );
                 let module = self.load_global(stmts, &name, si);
                 sim.push(Slot::named(Exp::variable(module), Some(name)));
             }
@@ -1810,9 +1821,11 @@ impl Lowering {
     /// A `LOAD_CONST` slot: an expression plus (for a code constant) the target
     /// function name so a following call resolves to it.
     fn const_slot(&self, co: &CodeObject, insn: &Instruction) -> (Exp, Option<String>) {
-        // Prefer the const table (arg index) but fall back to argval.
+        // Prefer the const table (arg index) but fall back to argval. 3.14's
+        // `LOAD_SMALL_INT` has no const: its arg is the value itself.
         let entry = insn
             .arg
+            .filter(|_| insn.opname != "LOAD_SMALL_INT")
             .and_then(|a| co.consts.get(a as usize))
             .unwrap_or(&insn.argval);
         self.entry_to_slot(entry)
@@ -2344,6 +2357,48 @@ fn module_prefix_from(path: &Path, root: &Path) -> String {
     segments.join(".")
 }
 
+/// The absolute name of the module an `IMPORT_NAME` of `name` at `level` names,
+/// from a module named `module_prefix`. Level 0 is absolute. Otherwise the
+/// importing module's package (the module itself for an `__init__`) loses
+/// `level - 1` more trailing segments, and `name` (empty for `from . import x`)
+/// is appended: `from . import dc` in `a.b.t` names `a.b`, `from ..m import y`
+/// names `a.m`. A package above every module of the import is the crawl root
+/// itself, named after its directory.
+fn absolute_module(
+    module_prefix: &str,
+    is_package: bool,
+    level: usize,
+    name: &str,
+    crawl_root: &Path,
+) -> String {
+    if level == 0 {
+        return name.to_string();
+    }
+    let mut package: Vec<&str> = module_prefix.split('.').filter(|s| !s.is_empty()).collect();
+    let drop = level - 1 + usize::from(!is_package);
+    package.truncate(package.len().saturating_sub(drop));
+    if !name.is_empty() {
+        package.push(name);
+    }
+    if package.is_empty() {
+        let root = crawl_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty());
+        return root.unwrap_or_else(|| "__main__".to_string());
+    }
+    package.join(".")
+}
+
+/// The integer a constant operand holds: a `LOAD_CONST` int is lowered as its
+/// big-endian bytes (see [`Lowering::entry_to_slot`]).
+fn const_int(exp: &Exp) -> Option<i64> {
+    match exp {
+        Exp::Bytes(bytes) => Some(i64::from_be_bytes(bytes.as_slice().try_into().ok()?)),
+        _ => exp.as_int(),
+    }
+}
+
 /// The qualified dotted id for a function: `{module_prefix}.{co.qualname}`, or just
 /// `co.qualname` when the module prefix is empty (so no stray leading dot).
 fn qualify(module_prefix: &str, qualname: &str) -> String {
@@ -2565,6 +2620,30 @@ code_object {
                 .iter()
                 .any(|f| f.name.contains("new"))
         );
+    }
+
+    #[test]
+    fn a_relative_import_names_the_module_from_its_package() {
+        let root = Path::new("/src/top");
+        let cases = [
+            // (module, is __init__, level, name, absolute name)
+            ("test.modules.aaa.t", false, 0, "os.path", "os.path"),
+            ("test.modules.aaa.t", false, 1, "", "test.modules.aaa"),
+            ("test.modules.aaa.t", false, 1, "m", "test.modules.aaa.m"),
+            ("test.modules.aaa.t", false, 2, "m", "test.modules.m"),
+            ("test.modules.aaa", true, 1, "", "test.modules.aaa"),
+            ("test.modules.aaa", true, 2, "m", "test.modules.m"),
+            ("t", false, 1, "m", "m"),
+            ("t", false, 1, "", "top"),
+            ("pkg.t", false, 3, "", "top"),
+        ];
+        for (module, is_package, level, name, want) in cases {
+            assert_eq!(
+                absolute_module(module, is_package, level, name, root),
+                want,
+                "{module} {is_package} {level} {name:?}"
+            );
+        }
     }
 
     #[test]

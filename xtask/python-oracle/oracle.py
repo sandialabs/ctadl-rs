@@ -14,7 +14,9 @@ the oracle under-approximates.
 
 The module body runs first, then each DRIVER (a Python expression evaluated in
 the module's namespace, awaited if it returns a coroutine), or `main()` when no
-driver is given and the module defines one. Imports that resolve nowhere get an
+driver is given and the module defines one. A CASE in a package (a directory
+with `__init__.py`) runs as `<package>.<module>`, so its relative imports
+resolve to its sibling files. Imports that resolve nowhere get an
 empty module. The lines of the case that ran are recorded with sys.settrace, so
 a static flow whose sink never ran can be told from one the run did not show.
 """
@@ -149,8 +151,17 @@ def tracer(frame, event, arg):
 
 
 def run(code, drivers):
-    module = types.ModuleType(os.path.splitext(os.path.basename(CASE))[0])
+    name = os.path.splitext(os.path.basename(CASE))[0]
+    package_dir = os.path.dirname(CASE)
+    if os.path.isfile(os.path.join(package_dir, "__init__.py")):
+        package = os.path.basename(package_dir)
+        sys.path.insert(0, os.path.dirname(package_dir))
+        name = f"{package}.{name}"
+    else:
+        package = None
+    module = types.ModuleType(name)
     module.__file__ = CASE
+    module.__package__ = package
     exec(code, module.__dict__)
     if not drivers and "main" in module.__dict__:
         drivers = ["main()"]

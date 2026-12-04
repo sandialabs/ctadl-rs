@@ -26,9 +26,10 @@ pub struct TestCase {
 }
 
 pub enum Kind {
-    /// Python source (`.py`), checked against the dynamic oracle ([`crate::oracle`]).
-    /// `interpreter` pins the Python used, and `version` labels it (one case per installed
-    /// version, so a single run covers them all); `None` falls back to `$PYTHON`/`python3`.
+    /// Python source (`.py`, or a package directory), checked against the dynamic oracle
+    /// ([`crate::oracle`]). `interpreter` pins the Python used, and `version` labels it (one case
+    /// per installed version, so a single run covers them all); `None` falls back to
+    /// `$PYTHON`/`python3`.
     Python {
         source: PathBuf,
         models: PathBuf,
@@ -497,7 +498,8 @@ fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
 
 /// Pair each `foo.py` with its query, `foo-query.ctadl` or else the shared `query.ctadl`, and
 /// its `foo.oracle.json5` if there is one. Names are prefixed `Python:` so they never collide
-/// with a like-named C/Java case.
+/// with a like-named C/Java case. A directory `foo/` holding `__init__.py` and `main.py` is a
+/// case too: a package whose `main.py` runs as `foo.main`, so its relative imports resolve.
 ///
 /// Each pairing is expanded across every installed versioned interpreter (see
 /// [`discover_python_interpreters`]), so one regression run exercises the Python
@@ -511,7 +513,8 @@ fn discover_python(py_dir: &Path) -> Result<Vec<TestCase>> {
     }
     let interpreters = discover_python_interpreters();
     for entry in read_dir_sorted(py_dir)? {
-        if entry.extension().and_then(|e| e.to_str()) != Some("py") {
+        let is_package = entry.join("__init__.py").is_file() && entry.join("main.py").is_file();
+        if !is_package && entry.extension().and_then(|e| e.to_str()) != Some("py") {
             continue;
         }
         let stem = file_stem(&entry)?;
