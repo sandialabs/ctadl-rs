@@ -2300,6 +2300,12 @@ impl<'a> Lowerer<'a> {
                 let ap = self.eval_lvalue(name_node, blk);
                 Some(self.emit_loads(blk, ap))
             }
+            // A closure's upvalue is called through the value it captured, unless it aliases a
+            // name, as a borrowed local does.
+            None if self.cur_upvalues.contains(name) && self.qname_of(name_node).is_none() => {
+                let ap = self.eval_lvalue(name_node, blk);
+                Some(self.emit_loads(blk, ap))
+            }
             None => None,
         }
     }
@@ -3691,6 +3697,37 @@ mod tests {
         assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.check"), vec!["pl.path.exists"]);
+    }
+
+    #[test]
+    fn a_closure_calls_a_captured_value_through_the_value() {
+        // An anonymous closure that calls a parameter or local of its enclosing function calls
+        // the value it captured, not a function of the same name: here the chunk's `resolve`.
+        let src = r#"
+            local function wrap(f, resolve)
+              return function(v) resolve(f(v)) end
+            end
+            local function all(new)
+              local done = function(x) return x end
+              return new(function(resolve, reject)
+                later(function(v) resolve(v); done(v) end)
+              end)
+            end
+            local function resolve(v) end
+        "#;
+        let info = import_modules(&[("m", src)]);
+        assert_eq!(direct_calls(&info, "m.%anon0"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon3"), Vec::<String>::new());
+        let dump = info.program.to_string();
+        assert!(dump.contains("assign %L0 = @p0.resolve "), "{dump}");
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, %L2)"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, @p1)"),
+            "{dump}"
+        );
     }
 
     /// The sources of every assignment to a temporary in function `name`, in order, each source
