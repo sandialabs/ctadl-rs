@@ -33,7 +33,9 @@
 //!   ends keep elements at. A computed key's own value is stored at the field `%key`, which is
 //!   where a `foreach` key variable reads it.
 //! - **Globals** ([`Lowerer::global_ref`]). Each superglobal (`$_GET`, `$_POST`, ...) is the
-//!   global of its name, and an element of it is a field: `$_GET['id']` is `$_GET.id`. The PHP
+//!   global of its name, and an element of it is a field: `$_GET['id']` is `$_GET.id`. A write
+//!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
+//!   in the log ([`Lowerer::store`]). The PHP
 //!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
 //!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
 //!   assignment kills an earlier one, and also stores every assignment to `$GLOBALS.<name>`;
@@ -46,7 +48,8 @@
 //!   declares one, with the new value as argument 0. A method call `$o->m(...)` passes `$o` as
 //!   argument 0; when some class in the import declares `m` it is a [`CallStyle::LuaCall`],
 //!   resolved by method name through the class hierarchy (interfaces and used traits count as
-//!   supertypes), and otherwise a direct call of the external `m`. A call through a value
+//!   supertypes), and otherwise a direct call of the external `m` (`%method::m` when a free
+//!   function is named `m`). A call through a value
 //!   (`$f(...)`) is a [`CallStyle::FuncPtrCall`]. A function the import calls but does not define
 //!   is declared with no body and as many parameters as its widest call site passes.
 //! - **Dispatch.** PHP reuses the Lua front end's name-based dispatch ([`Dispatch::Lua`],
@@ -357,6 +360,8 @@ struct Lowerer<'a> {
     externals: BTreeMap<String, usize>,
     /// Node kinds the lowering does not handle, with how often each was met.
     unhandled: BTreeMap<&'static str, usize>,
+    /// Writes to a whole superglobal (`$_POST = ...`), which are dropped.
+    whole_global_writes: usize,
 
     // ---- per-function state ----
     unit: usize,
@@ -365,6 +370,9 @@ struct Lowerer<'a> {
     temp_counter: usize,
     bindings: HashMap<String, Binding>,
     is_main: bool,
+    /// In top-level code, the names in `global_names` the file itself names, which it re-reads
+    /// after each call.
+    main_globals: Vec<String>,
     class: Option<String>,
     this: Option<ParameterIdx>,
     namespace: String,
@@ -401,12 +409,14 @@ impl<'a> Lowerer<'a> {
             work: Vec::new(),
             externals: BTreeMap::new(),
             unhandled: BTreeMap::new(),
+            whole_global_writes: 0,
             unit: 0,
             fidx: FunctionIdx::new(0),
             cur: None,
             temp_counter: 0,
             bindings: HashMap::new(),
             is_main: false,
+            main_globals: Vec::new(),
             class: None,
             this: None,
             namespace: String::new(),
@@ -447,6 +457,12 @@ impl<'a> Lowerer<'a> {
                 self.renamed
             );
         }
+        if self.whole_global_writes > 0 {
+            log::warn!(
+                "php: {} write(s) to a whole superglobal dropped",
+                self.whole_global_writes
+            );
+        }
         if !self.unhandled.is_empty() {
             log::warn!(
                 "php: node kinds lowered for their operands only: {:?}",
@@ -465,6 +481,23 @@ impl<'a> Lowerer<'a> {
 
     fn text(&self, node: Node<'_>) -> &'a str {
         node.utf8_text(self.src().as_bytes()).unwrap_or("")
+    }
+
+    /// Adds the name of every variable under `node` to `out`, outside the functions and types it
+    /// declares (closures' captures are the enclosing code's variables, so they count).
+    fn variable_names(&self, node: Node<'_>, out: &mut BTreeSet<String>) {
+        match node.kind() {
+            "variable_name" => {
+                out.insert(self.var_name(node).to_string());
+            }
+            "function_definition" => return,
+            k if is_type_declaration(k) => return,
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.variable_names(child, out);
+        }
     }
 
     /// A `$name` without its `$`.
@@ -738,10 +771,20 @@ impl<'a> Lowerer<'a> {
             .unwrap_or_default()
     }
 
-    /// Declares a body-less function for every called name nothing defines.
+    /// Declares a body-less function for every called name nothing defines. A call that names a
+    /// definition the lowering did not resolve to calls that definition.
     fn declare_externals(&mut self) {
         let externals = std::mem::take(&mut self.externals);
+        let defined: HashSet<String> = self
+            .program
+            .functions
+            .iter()
+            .map(|f| f.name.clone())
+            .collect();
         for (name, argc) in &externals {
+            if defined.contains(name) {
+                continue;
+            }
             let fidx = self.program.new_function();
             self.program[fidx].name = name.clone();
             self.program[fidx].set_return_type(ReturnType { arity: 1 });
@@ -826,6 +869,13 @@ impl<'a> Lowerer<'a> {
         self.by_ref_params = Vec::new();
         self.namespace = w.namespace.clone();
         self.is_main = matches!(w.kind, BodyKind::Main);
+        self.main_globals = if self.is_main {
+            let mut named = BTreeSet::new();
+            self.variable_names(w.node, &mut named);
+            named.intersection(&self.global_names).cloned().collect()
+        } else {
+            Vec::new()
+        };
         self.this = None;
         self.class = match &w.kind {
             BodyKind::Main => None,
@@ -1640,8 +1690,14 @@ impl<'a> Lowerer<'a> {
         Exp::variable(t.clone())
     }
 
-    /// Writes `value` to `dest`: a copy to a bare variable, a store to a longer path.
+    /// Writes `value` to `dest`: a copy to a bare variable, a store to a longer path. A write to a
+    /// whole global (`$_POST = ...`) is dropped, since a global is never rebound (G4); its elements
+    /// keep what they held.
     fn store(&mut self, dest: AccessPath, value: Exp, node: Node<'_>) {
+        if dest.is_pathless() && dest.base.variable.is_global() {
+            self.whole_global_writes += 1;
+            return;
+        }
         self.emit(StatementKind::assign(dest, [value]), node);
     }
 
@@ -1666,14 +1722,14 @@ impl<'a> Lowerer<'a> {
         );
     }
 
-    /// At top level, after a call, re-reads each variable some function reaches as a global,
-    /// since the call may have written it.
+    /// At top level, after a call, re-reads each variable of the file that some function reaches
+    /// as a global, since the call may have written it.
     fn reload_globals(&mut self, node: Node<'a>) {
-        if !self.is_main || self.global_names.is_empty() {
+        if self.main_globals.is_empty() {
             return;
         }
         let g = self.global_ref(GLOBALS, node);
-        for name in self.global_names.clone() {
+        for name in self.main_globals.clone() {
             let local = self.local_ref(&name);
             let src = AccessPath::new(g.clone(), [PathSegment::field(&name)]);
             self.emit(StatementKind::assign(local.clone(), [Exp::from(src)]), node);
@@ -2262,6 +2318,8 @@ impl<'a> Lowerer<'a> {
                     args.extend(self.eval_args(&arg_nodes, None));
                     let name = if method.is_empty() {
                         "%dynamic_method".to_string()
+                    } else if self.functions.contains_key(&lc) {
+                        format!("%method::{method}")
                     } else {
                         method
                     };

@@ -62,12 +62,28 @@ fn a_superglobal_element_is_a_field_of_its_global() {
     assert!(main.contains("direct-call echo("), "{main}");
 }
 
+/// Assigning a whole superglobal, or passing one by reference, writes nothing: a global is never
+/// rebound (G4), and its elements stay sources.
+#[test]
+fn a_whole_superglobal_is_never_rebound() {
+    let info = import_str(
+        "<?php $_POST = array_map('trim', $_POST);
+         function f(&$a) { $a = []; }
+         f($_GET);
+         echo $_POST['x'];",
+    );
+    info.program.verify().unwrap();
+    let main = ir(&info, "__php_main__::t.php");
+    assert!(main.contains("$_POST.x"), "{main}");
+}
+
 #[test]
 fn global_declarations_and_globals_array_name_one_slot() {
     let info = import_str(
         "<?php $g = $_GET['x'];
          function a() { global $g; return $g; }
          function b() { return $GLOBALS['g']; }
+         function c() { global $unused; }
          echo a();",
     );
     assert!(ir(&info, "a").contains("$GLOBALS.g"));
@@ -76,6 +92,8 @@ fn global_declarations_and_globals_array_name_one_slot() {
     // Top level stores the global and re-reads it after a call.
     assert!(main.contains("store $GLOBALS.g"), "{main}");
     assert!(main.contains("= $GLOBALS.g"), "{main}");
+    // It re-reads only the globals it names.
+    assert!(!main.contains("$GLOBALS.unused"), "{main}");
 }
 
 #[test]
@@ -102,12 +120,16 @@ fn an_undefined_callee_is_declared_with_its_widest_arity() {
 fn a_method_call_dispatches_by_name_when_a_class_declares_it() {
     let info = import_str(
         "<?php class A { function run($v) { echo $v; } }
-         $o = new A(); $o->run(1); $o->other(2);",
+         function helper() {}
+         $o = new A(); $o->run(1); $o->other(2); $o->helper(3);",
     );
+    info.program.verify().unwrap();
     let main = ir(&info, "__php_main__::t.php");
     assert!(main.contains("lua-call"), "{main}");
     assert!(main.contains("lua<A>"), "{main}");
     assert!(main.contains("direct-call other("), "{main}");
+    // An undeclared method named like a free function is an external of its own.
+    assert!(main.contains("direct-call %method::helper("), "{main}");
     let Dispatch::Lua { methods, .. } = &info.vmt.dispatch else {
         panic!("expected the name-dispatch table");
     };
@@ -123,7 +145,20 @@ fn a_name_defined_twice_is_renamed_not_merged() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.php"), "<?php function helper() {}").unwrap();
     std::fs::write(dir.path().join("b.php"), "<?php function helper() {}").unwrap();
+    // A call the front end cannot resolve (`C` inside `namespace N` names `N\C`, and `use` is not
+    // followed) still names `C::m`, which `c.php` defines: it calls that, not a new external.
+    std::fs::write(
+        dir.path().join("c.php"),
+        "<?php class C { static function m() {} }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("d.php"),
+        "<?php namespace N; use C; function f() { return C::m(); }",
+    )
+    .unwrap();
     let info = import_php(dir.path()).unwrap();
+    info.program.verify().unwrap();
     let names: Vec<&str> = info
         .program
         .functions
