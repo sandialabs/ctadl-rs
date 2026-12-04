@@ -358,6 +358,10 @@ struct Lowerer<'a> {
     /// declarer's alias environment has it (`None`: a value). Filled as each declarer is lowered,
     /// which is before any function nested in it.
     local_aliases: HashMap<(FunctionIdx, String), Option<String>>,
+    /// The qualified name of every field a unit assigns into one of its module tables or file-local
+    /// namespaces (`_M.yield = yield` in `kong.tools.yield` gives `kong.tools.yield.yield`). Such a
+    /// field holds a value, so a name that denotes it and no definition reaches nothing by name.
+    assigned_fields: HashSet<String>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -441,6 +445,7 @@ impl<'a> Lowerer<'a> {
             defined_locals: HashMap::new(),
             reassigned: HashMap::new(),
             local_aliases: HashMap::new(),
+            assigned_fields: HashSet::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -589,7 +594,39 @@ impl<'a> Lowerer<'a> {
         if let Some(table) = scope.module_table.clone() {
             scope.aliases.insert(table, self.module().to_string());
         }
+        let mut assigned = Vec::new();
+        self.scan_assigned_fields(root, &scope, &mut assigned);
+        self.assigned_fields.extend(assigned);
         self.unit_scopes[unit] = scope;
+    }
+
+    /// Collects, at any nesting depth, the qualified name of each field assigned into a table that
+    /// a chunk-level local of the unit denotes (`T.f = ...`, `T.a.f = ...`).
+    fn scan_assigned_fields(&self, node: Node<'a>, scope: &UnitScope, out: &mut Vec<String>) {
+        if node.kind() == "assignment_statement"
+            && let Some(vlist) = child_of_kind(node, "variable_list")
+        {
+            for t in named_of(vlist)
+                .into_iter()
+                .filter(|t| t.kind() == "dot_index_expression")
+            {
+                let (root, rest) = self.flatten_name(t);
+                if scope.locals.contains(&root)
+                    && let Some(q) = scope.aliases.get(&root)
+                {
+                    out.push(
+                        std::iter::once(q.clone())
+                            .chain(rest)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    );
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.scan_assigned_fields(child, scope, out);
+        }
     }
 
     /// Collects, over the whole unit at any nesting depth, every name that has something defined
@@ -2235,10 +2272,13 @@ impl<'a> Lowerer<'a> {
             // A borrowed local is called through its cell, unless the cell holds no function the
             // index can see: the local aliases a name (`local get = ngx.req.get_headers` at chunk
             // level), so a model of that name applies; or `function f()` defines it, which
-            // assigns the local nothing.
+            // assigns the local nothing. A field some unit assigns a value into has no model
+            // (`local yield = require("kong.tools.yield").yield`): its cell holds that value.
             Some(Binding::Cell(decl))
                 if decl != self.fidx
-                    && (self.qname_of(name_node).is_some()
+                    && (self
+                        .qname_of(name_node)
+                        .is_some_and(|q| !self.assigned_fields.contains(&q))
                         || self
                             .defined_locals
                             .get(&decl)
@@ -3605,6 +3645,28 @@ mod tests {
         "#;
         let info = import_modules(&[("m", src)]);
         assert_eq!(direct_calls(&info, "m.run"), Vec::<String>::new());
+
+        // An alias of a module field that holds a closure names no definition, so a nested
+        // function calls it through its cell too, whether the alias is made at chunk level or in
+        // the enclosing function.
+        let tools = r#"
+            local _M = {}
+            local yield
+            do yield = function() end end
+            _M.yield = yield
+            return _M
+        "#;
+        let caller = r#"
+            local yield = require("kong.tools.yield").yield
+            local function run() yield() end
+            local function setup()
+              local yield_too = require("kong.tools.yield").yield
+              local function inner() yield_too() end
+            end
+        "#;
+        let info = import_modules(&[("kong.tools.yield", tools), ("caller", caller)]);
+        assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
     }
 
     /// The sources of every assignment to a temporary in function `name`, in order, each source
