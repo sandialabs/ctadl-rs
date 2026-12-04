@@ -291,19 +291,59 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
 
 /// The calls that are zero assignments (S10 of `docs/ir.md`): an indirect call no target
 /// reaches and a call to a function with neither a body nor a model are each reported in the
-/// index's `notifications.sarif`, and the query carries both into its SARIF.
+/// index's `notifications.sarif`, and the query carries both into its SARIF. The call without a
+/// body names the caller with the smallest name as its example, and the indirect call the
+/// smallest callee path, under every engine.
 #[test]
 fn zero_assignment_calls_are_reported() {
+    use ctadl_ascent::index_engine::{Parallelism, Storage};
     use ctadl_import::notifications::{self, Notifications};
 
     import_lua(
         "zero_calls",
-        "local t = {}\nlocal h = t.k\nh(io.read())\nprint(io.read())\n",
+        "local t = {}\nlocal f = t.k\nlocal g = t.j\ng(io.read())\nf(io.read())\n\
+         local function zz() print(1) end\nlocal function aa() print(2) end\nzz()\naa()\n",
     );
     let project = AnalysisProject::try_create("zero_calls", &["zero_calls"], SubImports::All)
         .expect("project");
-    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).expect("indexing");
-    let notes = Notifications::load(project.index_path().expect("index path")).expect("notes");
+    let notes = || Notifications::load(project.index_path().expect("index path")).expect("notes");
+    // `zz` calls `print` before `aa` does, and the call through `%L4_1` comes before the one
+    // through `%L2_1`, so neither example is the first met.
+    for parallelism in [Parallelism::Serial, Parallelism::from_jobs(4)] {
+        for storage in [Storage::Memory, Storage::Lsm] {
+            let options = cli::IndexOptions {
+                parallelism,
+                storage,
+                ..Default::default()
+            };
+            cli::index(&project, &[], &[], false, options).expect("indexing");
+            let args = |descriptor| {
+                notes()
+                    .of(descriptor)
+                    .map(|n| n.message.arguments.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                args(&notifications::UNRESOLVED_INDIRECT_CALL),
+                [Some(vec![
+                    "zero_calls.%chunk".into(),
+                    "2".into(),
+                    "%L2_1".into()
+                ])],
+                "{parallelism} {storage:?}"
+            );
+            assert_eq!(
+                args(&notifications::CALL_WITHOUT_BODY),
+                [Some(vec![
+                    "print".into(),
+                    "2".into(),
+                    "zero_calls.aa".into()
+                ])],
+                "{parallelism} {storage:?}"
+            );
+        }
+    }
+    let notes = notes();
     for descriptor in [
         &notifications::UNRESOLVED_INDIRECT_CALL,
         &notifications::CALL_WITHOUT_BODY,

@@ -165,7 +165,7 @@ pub const ALLOCATOR_BY_SHAPE: Descriptor = Descriptor {
 
 /// An indirect call whose callee path no target label reached. It is zero assignments (S10 of
 /// `docs/ir.md`): flows through it are missing. One per function, with the count of such calls
-/// and one callee path as an example.
+/// and the smallest callee path by name as an example.
 pub const UNRESOLVED_INDIRECT_CALL: Descriptor = Descriptor {
     id: "CTADL0110.unresolved-indirect-call",
     name: "Unresolved indirect call",
@@ -179,7 +179,7 @@ pub const UNRESOLVED_INDIRECT_CALL: Descriptor = Descriptor {
 
 /// A call to a function with no body and no model. It is zero assignments (S10 of
 /// `docs/ir.md`): flows through it are missing. One per callee, with the count of call sites
-/// and one caller as an example.
+/// and the caller with the smallest name as an example.
 pub const CALL_WITHOUT_BODY: Descriptor = Descriptor {
     id: "CTADL0111.call-without-body",
     name: "Call to a function without a body",
