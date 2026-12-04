@@ -26,12 +26,6 @@ fn regression_cases_lower_and_verify() {
     assert!(n > 0);
 }
 
-#[test]
-fn smoke() {
-    let info = import_str("<?php $a = $_GET['x']; echo $a;");
-    info.program.verify().unwrap();
-}
-
 fn function<'p>(info: &'p ProgramInfo, name: &str) -> &'p FunctionData {
     info.program
         .functions

@@ -1,10 +1,8 @@
 //! The PHP dynamic oracle: runs a PHP regression case under a real PHP and records which sinks
 //! its superglobal input reaches. `docs/php.md` says why, and `php-oracle/prepend.php` how.
 //!
-//! The report has the shape the Python oracle's does: a status, the flows seen (each with its
-//! source, sink, sink line and argument), and the lines executed (from Xdebug's code coverage,
-//! when Xdebug is loaded). A PHP superglobal source has no line of its own, so a flow's
-//! `source_line` is always null and flows compare on the sink line and argument.
+//! The report gives a status, the flows seen (each with its source, sink, sink line and
+//! argument), and the lines executed (from Xdebug's code coverage, when Xdebug is loaded).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

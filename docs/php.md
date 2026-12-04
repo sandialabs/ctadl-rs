@@ -6,8 +6,9 @@ rather than PHP's own bytecode, and how its tests check it against PHP itself.
 
 ## Why source, not bytecode
 
-The Python front end reads CPython bytecode. It was natural to ask whether PHP should do the same
-and lower Zend opcodes, which PHP compiles every script to before running it. The opcodes have
+A front end for an interpreted language can read the interpreter's bytecode instead of its
+source; for Python, the standard `dis` module makes CPython bytecode easy to get. So should PHP's
+front end lower Zend opcodes, which PHP compiles every script to before running it? The opcodes have
 real advantages:
 
 - They are a register machine (`CV0($x)` for a named variable, `T13` for a temporary), so no
@@ -38,7 +39,8 @@ building on them, costs more than it gives:
    needs the class hierarchy, so the source would have to be parsed anyway.
 5. **One syntax error loses the whole file.** PHP's compiler stops at the first error. Code
    written for PHP 7 (`$s{0}`) fails under PHP 8 and loses every flow in the file. Tree-sitter
-   recovers around errors.
+   recovers around errors, so a source front end can keep the rest of the file (this one still
+   skips such a file; see the crate docs).
 6. **Lines, no columns.** Opcodes carry a line number; `docs/frontends.md` asks for byte ranges.
 7. **PHP at analysis time.** Users would need PHP 8.1 or later with phpdbg (often a separate
    distribution package), against "avoid external dependencies" in `docs/frontends.md`.
@@ -65,8 +67,8 @@ and for real under PHP with an oracle loaded (`xtask/php-oracle/prepend.php`,
   reads the writing line off the stack.
 - **Coverage.** With Xdebug loaded, its code coverage records the lines the case executed.
 
-The report has the same shape as the Python front end's oracle: a status, the flows (source,
-sink, sink line, argument) and the executed lines. A superglobal has no line of its own, so a
+The report gives a status, the flows (source, sink, sink line, argument) and the executed
+lines. A superglobal has no line of its own, so a
 flow's source line is null, and flows are compared by sink line.
 
 A case passes only if:

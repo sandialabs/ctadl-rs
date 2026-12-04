@@ -1200,7 +1200,7 @@ pub enum ArtifactLanguage {
     /// A directory holding sources in more than one language: no code of its own, and one
     /// sub-import per language.
     Mixed,
-    /// Treat as PHP source files. Last, so adding it renumbered no other language.
+    /// Treat as PHP source files
     Php,
 }
 

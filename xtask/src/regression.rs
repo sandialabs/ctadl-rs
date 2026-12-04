@@ -830,8 +830,8 @@ fn preflight_java() -> Result<()> {
 }
 
 /// Convert a failure to XFAIL when the case is in a frontend's known-failure list
-/// ([`LUA_XFAIL`], [`PHP_KNOWN_FAILURES`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`], [`CIL_KNOWN_FAILURES`]),
-/// leaving passes,
+/// ([`LUA_XFAIL`], [`PHP_KNOWN_FAILURES`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`],
+/// [`CIL_KNOWN_FAILURES`]), leaving passes,
 /// skips, and enforced failures untouched. Applied to every case so a maturing
 /// frontend's known gaps keep the suite green without hiding regressions in the
 /// cases that are enforced.

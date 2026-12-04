@@ -213,8 +213,6 @@ fn lower_units(units: Vec<SourceUnit>) -> Result<ProgramInfo, Error> {
         .set_language(&tree_sitter_php::LANGUAGE_PHP.into())
         .map_err(Error::TreeSitterLanguage)?;
 
-    // As in the Lua front end: a syntax error fails a single-file import, and in a directory
-    // import costs only its own file.
     let single = units.len() == 1;
     let mut parsed = Vec::with_capacity(units.len());
     let mut trees = Vec::with_capacity(units.len());
