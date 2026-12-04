@@ -1594,7 +1594,7 @@ generator: {"find":"methods","where":[{"constraint":"signature_match","name":"ge
 fixtures: java
 refused:
     encoding models
-    UnexpectedField: unexpected field 'language' in model generator at index 0: 'cobol' is not a known artifact language; expected one of 'jvm', 'jar', 'dex', 'apk', 'xapk', 'c', 'lua', 'pcode', 'flowy', 'cil'
+    UnexpectedField: unexpected field 'language' in model generator at index 0: 'cobol' is not a known artifact language; expected one of 'jvm', 'jar', 'dex', 'apk', 'xapk', 'c', 'lua', 'python', 'pcode', 'flowy', 'cil'
 
 == model_access_paths::java
 generator: {"find":"methods","where":[{"constraint":"signature_match","name":"get"}],"model":{"access_paths":["a.b","c.[4].d"]}}

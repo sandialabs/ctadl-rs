@@ -21,6 +21,7 @@ members = [
     "frontends/ctadl-lua",
     "frontends/ctadl-php",
     "frontends/ctadl-pcode",
+    "frontends/ctadl-python",
     "readers/dex-reader",
     "readers/jvm-reader",
     "readers/pcode-reader",
@@ -62,6 +63,7 @@ default-members = [
     "frontends/ctadl-lua",
     "frontends/ctadl-php",
     "frontends/ctadl-pcode",
+    "frontends/ctadl-python",
     "readers/dex-reader",
     "readers/jvm-reader",
     "readers/pcode-reader",
@@ -103,6 +105,7 @@ ctadl-jvm = { path = "frontends/ctadl-jvm" }
 ctadl-lua = { path = "frontends/ctadl-lua" }
 ctadl-php = { path = "frontends/ctadl-php" }
 ctadl-pcode = { path = "frontends/ctadl-pcode" }
+ctadl-python = { path = "frontends/ctadl-python" }
 ctadl-query-diff = { path = "ctadl-query-diff" }
 diff-report = { path = "diff-report" }
 dex-reader = { path = "readers/dex-reader" }

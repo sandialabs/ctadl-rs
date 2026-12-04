@@ -1,0 +1,18 @@
+[package]
+name = "ctadl-python"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+ctadl-import = { workspace = true, features = ["python"] }
+ctadl-ir = { workspace = true, features = ["serde"] }
+python-bytecode-reader.workspace = true
+log = "0.4"
+smallvec = "1"
+source-info = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

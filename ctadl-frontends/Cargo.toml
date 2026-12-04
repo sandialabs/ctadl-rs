@@ -19,6 +19,7 @@ ctadl-jvm = { workspace = true, optional = true }
 ctadl-lua = { workspace = true, optional = true }
 ctadl-php = { workspace = true, optional = true }
 ctadl-pcode = { workspace = true, optional = true }
+ctadl-python = { workspace = true, optional = true }
 # Writes a flowy program's requirements; see the `flowy` feature.
 bitcode = { version = "0.6", features = ["serde"], optional = true }
 
@@ -45,6 +46,7 @@ jvm = ["dep:ctadl-jvm", "ctadl-import/jvm"]
 apk = ["dex", "dep:dex-reader", "dep:libc", "dep:rayon"]
 xapk = ["apk"]
 pcode = ["dep:ctadl-pcode", "ctadl-import/pcode"]
+python = ["dep:ctadl-python", "ctadl-import/python"]
 lua = ["dep:ctadl-lua", "ctadl-import/ts"]
 php = ["dep:ctadl-php", "ctadl-import/ts"]
 c = ["dep:ctadl-c", "ctadl-import/ts"]

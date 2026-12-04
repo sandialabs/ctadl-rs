@@ -13,7 +13,7 @@ This document covers principles for writing good frontends that any new frontend
 
 ## Avoid external dependencies
 
-Language frontends should avoid introducing non-Rust dependencies where possible. Pcode is a notable exception to this rule because it depends, at runtime, on Ghidra.
+Language frontends should avoid introducing non-Rust dependencies where possible. Two frontends are exceptions. Pcode depends, at runtime, on Ghidra. Python depends, at runtime, on CPython: it compiles a `.py` file, or reads a `.pyc` file, with the interpreter's own `compile` and `dis`, so a `.pyc` needs the CPython version that wrote it. It finds the interpreter in `$PYTHON`, else `python3` on `PATH`.
 
 ## Name every function uniquely
 
@@ -69,7 +69,7 @@ A frontend may offer a debug switch, such as an environment variable, that turns
 
 Dex is the most mature frontend, so it is the example wherever it meets a principle.
 
-- **Avoid external dependencies.** Dex, JVM and CIL read their formats with our own `dex-reader`, `jvm-reader` and `cil-reader` crates; C and Lua parse with tree-sitter's Rust bindings.
+- **Avoid external dependencies.** Dex, JVM and CIL read their formats with our own `dex-reader`, `jvm-reader` and `cil-reader` crates; C and Lua parse with tree-sitter's Rust bindings. Pcode (Ghidra) and Python (CPython) are the exceptions.
 - **Name every function uniquely.** Dex names each method by its full signature, `Lcls;->name(desc)`. When a jar defines a class twice, JVM keeps the copy every runtime loads and warns about the rest; C lowers definitions with identical text once and renames the others after their file (`g$util.c`).
 - **Declare every function a program calls.** Dex records each method a body calls and gives each one no class defines a body-less function, with parameters from its descriptor and the two-value return.
 - **Translate deterministically.** Dex lowers method bodies in parallel, then interns their spans and globals in program order, and sorts its callees before giving them functions.
@@ -83,14 +83,15 @@ Dex is the most mature frontend, so it is the example wherever it meets a princi
 # A directory in several languages
 
 `ctadl import <dir>` imports a directory in every language it holds: C (`.c`, `.h`), Lua
-(`.lua`) and PHP (`.php`) anywhere in its tree, and .NET when the directory itself holds an
-assembly. A directory holding one of them imports as that language, under the directory's name,
-as it always has. A directory holding several imports as a container of language `mixed`, under
-the directory's name, that holds no code itself and records one sub-import per language, named
-`<name>__<language>` (`src__c`, `src__lua`). Each sub-import is the whole directory, read by its
-own frontend, which reads only its own files; this is why a frontend that takes a directory must
-skip files that are not in its language rather than fail on them. Naming the container in
-`ctadl index` indexes every language together. `--language` imports the directory in that one language only.
+(`.lua`), PHP (`.php`) and Python (`.py`, `.pyc`) anywhere in its tree, and .NET when the
+directory itself holds an assembly. A directory holding one of them imports as that language, under
+the directory's name, as it always has. A directory holding several imports as a container of
+language `mixed`, under the directory's name, that holds no code itself and records one sub-import
+per language, named `<name>__<language>` (`src__c`, `src__lua`). Each sub-import is the whole
+directory, read by its own frontend, which reads only its own files; this is why a frontend that
+takes a directory must skip files that are not in its language rather than fail on them. Naming the
+container in `ctadl index` indexes every language together. `--language` imports the directory in
+that one language only.
 
 The languages are indexed together but not joined. They share globals by name, as any imports in
 one project do, but a call from one language into another, such as Lua calling a C function it

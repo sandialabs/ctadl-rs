@@ -37,10 +37,15 @@ function php_sink($x) { }
 php_sink(php_source());
 ";
 
+/// A flow from `py_source` to `py_sink` on line 2.
+const PYTHON_PROGRAM: &str = "def main():
+    py_sink(py_source())
+";
+
 const MODEL: &str = r#"{"model_generators":[
-{"find":"methods","where":[{"constraint":"signature_match","names":["c_source","lua_source","php_source"]}],
+{"find":"methods","where":[{"constraint":"signature_match","names":["c_source","lua_source","php_source","py_source"]}],
  "model":{"sources":[{"port":"Return","kind":"UserInput"}]}},
-{"find":"methods","where":[{"constraint":"signature_match","names":["c_sink","lua_sink","php_sink"]}],
+{"find":"methods","where":[{"constraint":"signature_match","names":["c_sink","lua_sink","php_sink","py_sink"]}],
  "model":{"sinks":[{"port":"Argument(0)","kind":"UserInput"}]}}
 ]}"#;
 
@@ -155,6 +160,20 @@ fn a_php_and_c_directory_imports_and_indexes_both() {
         &[("a.c", C_PROGRAM), ("web/b.php", PHP_PROGRAM)],
         &[("c", ArtifactLanguage::C), ("php", ArtifactLanguage::Php)],
         &["a.c:4", "b.php:4"],
+    );
+}
+
+/// Likewise a directory of C and Python.
+#[test]
+fn a_c_and_python_directory_imports_and_indexes_both() {
+    imports_and_indexes_each_language(
+        "mixed_c_python",
+        &[("a.c", C_PROGRAM), ("pkg/b.py", PYTHON_PROGRAM)],
+        &[
+            ("c", ArtifactLanguage::C),
+            ("python", ArtifactLanguage::Python),
+        ],
+        &["a.c:4", "b.py:2"],
     );
 }
 

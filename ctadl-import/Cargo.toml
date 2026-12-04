@@ -24,6 +24,7 @@ cil-reader = { workspace = true, optional = true }
 ctadl-flowy = { workspace = true, features = ["serde"], optional = true }
 dex-reader = { workspace = true, optional = true }
 jvm-reader = { workspace = true, optional = true }
+python-bytecode-reader = { workspace = true, optional = true }
 tree-sitter = { version = "0.26", optional = true }
 
 [dev-dependencies]
@@ -31,6 +32,7 @@ tempfile = "3"
 
 [features]
 default = []
+python = ["dep:python-bytecode-reader"]
 dex = ["dep:dex-reader"]
 jvm = ["dep:jvm-reader"]
 pcode = []

@@ -327,6 +327,8 @@ pub enum ImportLanguage {
     Lua,
     /// Treat as PHP source files (parsed with the tree-sitter PHP grammar)
     Php,
+    /// Python source or compiled bytecode.
+    Python,
     /// Export pcode via Ghidra. The artifact may be a binary to import, an existing
     /// local Ghidra project (`<name>.gpr` or its directory), or a Ghidra Server
     /// repository URL (`ghidra://…`).
@@ -1434,6 +1436,7 @@ fn autodetect_import_language<P: AsRef<Path>>(
         ImportLanguage::C => C,
         ImportLanguage::Lua => Lua,
         ImportLanguage::Php => Php,
+        ImportLanguage::Python => Python,
         ImportLanguage::Pcode => Pcode,
         ImportLanguage::Flowy => Flowy,
         ImportLanguage::Cil => Cil,
@@ -1461,6 +1464,7 @@ fn autodetect_import_language<P: AsRef<Path>>(
                 Some("jar") => Jar,
                 Some("lua") => Lua,
                 Some("php") => Php,
+                Some("py" | "pyc") => Python,
                 Some("tnt") => Flowy,
                 // A PE file is .NET when it has CLI metadata, and native otherwise.
                 Some("dll" | "exe") if ctadl_ascent::languages::cil::is_cli_image(path) => Cil,
@@ -1800,6 +1804,10 @@ mod tests {
             (&["a.php", "b.h"][..], Mixed, vec![C, Php]),
             (&["a.php", "b.lua"][..], Mixed, vec![Lua, Php]),
             (&["a.c", "b.lua", "c.php"][..], Mixed, vec![C, Lua, Php]),
+            (&["pkg/a.py"][..], Python, vec![Python]),
+            (&["a.pyc"][..], Python, vec![Python]),
+            (&["a.py", "b.c"][..], Mixed, vec![C, Python]),
+            (&["a.py", "b.lua"][..], Mixed, vec![Lua, Python]),
         ];
         if assembly.is_some() {
             cases.extend([

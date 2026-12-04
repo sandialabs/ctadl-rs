@@ -1262,6 +1262,7 @@ dependencies = [
  "ctadl-lua",
  "ctadl-pcode",
  "ctadl-php",
+ "ctadl-python",
  "dex-reader",
  "libc",
  "log",
@@ -1282,6 +1283,7 @@ dependencies = [
  "json5",
  "jvm-reader",
  "log",
+ "python-bytecode-reader",
  "serde",
  "serde-sarif",
  "serde_json",
@@ -1476,6 +1478,19 @@ dependencies = [
  "tempfile",
  "tree-sitter",
  "tree-sitter-php",
+]
+
+[[package]]
+name = "ctadl-python"
+version = "0.1.8"
+dependencies = [
+ "ctadl-import",
+ "ctadl-ir",
+ "log",
+ "python-bytecode-reader",
+ "smallvec",
+ "source-info",
+ "tempfile",
 ]
 
 [[package]]
