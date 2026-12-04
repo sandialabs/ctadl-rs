@@ -363,6 +363,12 @@ struct Lowerer<'a> {
     /// value, which no model names: a call through a local that denotes it, and no definition,
     /// goes through the local's value.
     assigned_fields: HashSet<String>,
+    /// Every module a `require` names that no unit of this import may be
+    /// ([`Lowerer::may_be_in_import`]).
+    external_modules: HashSet<String>,
+    /// The locals that hold an [`Lowerer::is_external_object`] value and are never reassigned, by
+    /// declaring function and name. Filled, like `local_aliases`, as each declarer is lowered.
+    external_locals: HashSet<(FunctionIdx, String)>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -405,6 +411,9 @@ struct Lowerer<'a> {
     /// outer alias -- `local Account = {}` inside a function must not resolve to the file's
     /// `Account`.
     alias_scopes: Vec<HashMap<String, Option<String>>>,
+    /// Per scope, parallel to `alias_scopes`: the names that scope binds to an
+    /// [`Lowerer::is_external_object`] value.
+    external_scopes: Vec<HashSet<String>>,
     /// Label name -> pre-allocated block for that label.
     labels: HashMap<String, BasicBlockIdx>,
     /// Stack of `break` targets (the continuation block of each enclosing loop).
@@ -447,6 +456,8 @@ impl<'a> Lowerer<'a> {
             reassigned: HashMap::new(),
             local_aliases: HashMap::new(),
             assigned_fields: HashSet::new(),
+            external_modules: HashSet::new(),
+            external_locals: HashSet::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -460,6 +471,7 @@ impl<'a> Lowerer<'a> {
             cur_upvalues: HashSet::new(),
             scopes: Vec::new(),
             alias_scopes: Vec::new(),
+            external_scopes: Vec::new(),
             labels: HashMap::new(),
             loop_breaks: Vec::new(),
             normal_arity: 0,
@@ -598,7 +610,39 @@ impl<'a> Lowerer<'a> {
         let mut assigned = Vec::new();
         self.scan_assigned_fields(root, &scope, &mut assigned);
         self.assigned_fields.extend(assigned);
+        let mut external = Vec::new();
+        self.scan_external_requires(root, &mut external);
+        self.external_modules.extend(external);
         self.unit_scopes[unit] = scope;
+    }
+
+    /// Whether some unit of the import may be `module` under another `package.path` root: its
+    /// module name equals `module` or extends it by leading components, or `module` extends it
+    /// (`prosody.util.set` may be the unit `util.set`).
+    fn may_be_in_import(&self, module: &str) -> bool {
+        let module = module.strip_suffix(".init").unwrap_or(module);
+        let extends = |long: &str, short: &str| {
+            long.strip_suffix(short)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        };
+        self.units
+            .iter()
+            .any(|u| extends(&u.module, module) || extends(module, &u.module))
+    }
+
+    /// Collects every module a `require` in the unit names that no unit of the import may be.
+    fn scan_external_requires(&self, node: Node<'a>, out: &mut Vec<String>) {
+        if node.kind() == "function_call"
+            && let Some(module) = self.required_module(node)
+            && !self.external_modules.contains(&module)
+            && !self.may_be_in_import(&module)
+        {
+            out.push(module);
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.scan_external_requires(child, out);
+        }
     }
 
     /// Whether `qname` is the current unit's module or a name under it.
@@ -1311,6 +1355,15 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         self.alias_scopes[0].extend(seeds);
+        self.external_scopes = vec![
+            self.borrowed
+                .get(&entry.fidx)
+                .into_iter()
+                .flatten()
+                .filter(|&(name, &decl)| self.external_locals.contains(&(decl, name.clone())))
+                .map(|(name, _)| name.clone())
+                .collect(),
+        ];
         self.labels = HashMap::new();
         self.loop_breaks = Vec::new();
         self.temp_counter = 0;
@@ -1486,11 +1539,13 @@ impl<'a> Lowerer<'a> {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.alias_scopes.push(HashMap::new());
+        self.external_scopes.push(HashSet::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.alias_scopes.pop();
+        self.external_scopes.pop();
     }
 
     fn declare_local(&mut self, name: &str) {
@@ -1511,6 +1566,7 @@ impl<'a> Lowerer<'a> {
             .last_mut()
             .unwrap()
             .insert(name.to_string(), namespace);
+        self.external_scopes.last_mut().unwrap().remove(name);
     }
 
     /// Records that `name` denotes the qualified name `qname` in the innermost scope.
@@ -1534,6 +1590,45 @@ impl<'a> Lowerer<'a> {
         let alias = self.lookup_alias(name).flatten().map(str::to_string);
         self.local_aliases
             .insert((self.fidx, name.to_string()), alias);
+        if self.holds_external_object(name) {
+            self.external_locals.insert((self.fidx, name.to_string()));
+        }
+    }
+
+    /// Whether the innermost binding of `name` holds an [`Lowerer::is_external_object`] value.
+    fn holds_external_object(&self, name: &str) -> bool {
+        self.alias_scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(name))
+            .is_some_and(|i| self.external_scopes[i].contains(name))
+    }
+
+    /// Whether `node` evaluates to an object made by an external module's constructor
+    /// (`require("string.buffer").new()`, `lrucache.new(n)`, `redis:new()`), or names a local
+    /// holding one. No project class has such an object as an instance.
+    fn is_external_object(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            "identifier" => self.holds_external_object(self.node_text(node)),
+            "parenthesized_expression" => node
+                .named_child(0)
+                .is_some_and(|n| self.is_external_object(n)),
+            "function_call" => node
+                .child_by_field_name("name")
+                .filter(|n| matches!(n.kind(), "dot_index_expression" | "method_index_expression"))
+                .is_some_and(|callee| {
+                    let (table, method) = (
+                        callee.child_by_field_name("table"),
+                        callee
+                            .child_by_field_name("field")
+                            .or_else(|| callee.child_by_field_name("method")),
+                    );
+                    method.is_some_and(|m| self.node_text(m) == "new")
+                        && table
+                            .and_then(|t| self.qname_of(t))
+                            .is_some_and(|q| self.external_modules.contains(&q))
+                }),
+            _ => false,
+        }
     }
 
     /// What `name` is bound to: in the current function's scopes, or else a cell of the enclosing
@@ -1761,6 +1856,8 @@ impl<'a> Lowerer<'a> {
                 // Evaluate RHS before declaring the new locals so `local x = x` reads the outer x.
                 // Resolve what each value *names* first, for the same reason.
                 let qnames: Vec<Option<String>> = rhs.iter().map(|&e| self.qname_of(e)).collect();
+                let externals: Vec<bool> =
+                    rhs.iter().map(|&e| self.is_external_object(e)).collect();
                 let values: Vec<Exp> = rhs.iter().map(|&e| self.eval_expr(e, blk)).collect();
                 for (i, t) in targets.iter().enumerate() {
                     if t.kind() == "identifier" {
@@ -1770,6 +1867,14 @@ impl<'a> Lowerer<'a> {
                         // local is another name for something the frontend can already name.
                         if let Some(Some(q)) = qnames.get(i) {
                             self.declare_alias(&nm, Some(q.clone()));
+                        }
+                        if externals.get(i) == Some(&true)
+                            && !self
+                                .reassigned
+                                .get(&self.fidx)
+                                .is_some_and(|r| r.contains(&nm))
+                        {
+                            self.external_scopes.last_mut().unwrap().insert(nm.clone());
                         }
                         self.record_local_alias(&nm);
                     }
@@ -2339,8 +2444,9 @@ impl<'a> Lowerer<'a> {
         let mut args: ThinVec<Exp> = ThinVec::new();
 
         // When the call is a hierarchy-resolvable method call (`o:m()` whose `m` is a known,
-        // non-opaque class method), capture the receiver variable and method name so it lowers to a
-        // `LuaCall` resolved via metatable/CHA rather than a name-based `DirectCall`.
+        // non-opaque class method, on an `o` that may be a class instance), capture the receiver
+        // variable and method name so it lowers to a `LuaCall` resolved via metatable/CHA rather
+        // than a name-based `DirectCall`.
         let mut lua_method: Option<(VariableRef, String)> = None;
 
         let callee = if let Some(name_node) = name_node {
@@ -2363,7 +2469,10 @@ impl<'a> Lowerer<'a> {
                         }
                     };
                     args.push(Exp::variable(recv_var.clone()));
-                    if self.method_names.contains(&method) && !self.method_is_opaque(&method) {
+                    if self.method_names.contains(&method)
+                        && !self.method_is_opaque(&method)
+                        && !self.is_external_object(table)
+                    {
                         lua_method = Some((recv_var, method.clone()));
                     }
                 }
@@ -3460,6 +3569,95 @@ mod tests {
         let mut f = DirectCallFinder::default();
         f.visit_function_data(FunctionIdx::new(0), func);
         f.0
+    }
+
+    /// The method names of every `LuaCall` in `function`, in order.
+    fn lua_calls(info: &ProgramInfo, function: &str) -> Vec<String> {
+        #[derive(Default)]
+        struct LuaCallFinder(Vec<String>);
+        impl Visitor for LuaCallFinder {
+            fn visit_call_style(&mut self, style: &CallStyle) {
+                if let CallStyle::LuaCall { method, .. } = style {
+                    self.0.push(method.to_string());
+                }
+            }
+        }
+        let func = info
+            .program
+            .functions
+            .functions
+            .iter()
+            .find(|f| f.name == function)
+            .unwrap_or_else(|| panic!("no function named {function}"));
+        let mut f = LuaCallFinder::default();
+        f.visit_function_data(FunctionIdx::new(0), func);
+        f.0
+    }
+
+    #[test]
+    fn a_method_call_on_an_external_constructors_object_is_by_name() {
+        // An object an external module's `new` makes is no instance of a project class, so a
+        // method call on it is a call of the bare method name, not a dispatch to every project
+        // method of that name (`cache.get`). That holds for a local of the calling function, for
+        // one a closure captures or a function borrows, and for the call itself as receiver. A
+        // project constructor's object, also when its module is required under another root
+        // (`app.cache` may be `cache`), a reassigned local and a local that shadows one still
+        // dispatch.
+        let cache = r#"
+            local _M = {}
+            local mt = { __index = _M }
+            function _M.new() return setmetatable({}, mt) end
+            function _M:get() end
+            return _M
+        "#;
+        let user = r#"
+            local lrucache = require "resty.lrucache"
+            local LRU = lrucache.new(10)
+            local run
+            do
+              local OUTPUT = require("string.buffer").new(32)
+              run = function() return OUTPUT:get() end
+            end
+            local function borrowed() return LRU:get() end
+            local function direct()
+              local red = require("resty.redis"):new()
+              red:get()
+              require("string.buffer").new():get()
+              local c = require("cache").new()
+              c:get()
+              local r = lrucache.new(1)
+              r = c
+              r:get()
+              local p = require("app.cache").new()
+              p:get()
+            end
+            local function shadow()
+              local LRU = require("cache").new()
+              LRU:get()
+            end
+        "#;
+        let info = import_modules(&[("cache", cache), ("user", user)]);
+        assert_eq!(direct_calls(&info, "user.%anon0"), vec!["get"]);
+        assert!(lua_calls(&info, "user.%anon0").is_empty());
+        assert_eq!(direct_calls(&info, "user.borrowed"), vec!["get"]);
+        assert!(lua_calls(&info, "user.borrowed").is_empty());
+        assert_eq!(
+            direct_calls(&info, "user.direct"),
+            vec![
+                "require",
+                "get",
+                "string.buffer.new",
+                "get",
+                "cache.new",
+                "resty.lrucache.new",
+                "app.cache.new",
+            ]
+        );
+        assert_eq!(
+            lua_calls(&info, "user.direct"),
+            vec!["new", "get", "get", "get"]
+        );
+        assert_eq!(lua_calls(&info, "user.shadow"), vec!["get"]);
     }
 
     #[test]
