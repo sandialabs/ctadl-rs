@@ -1891,8 +1891,8 @@ fn mode_heads_mark_their_functions() {
     let skipped: Vec<String> = m.skip_analysis.iter().map(|f| f.to_string()).collect();
     assert_eq!(skipped, [full("unwind")]);
 
-    // The line a heavy-function notification suggests marks exactly the function it names, by
-    // its full name, which no program needs to declare.
+    // `skip_analysis_line` marks exactly the function it names, by its full name, which no
+    // program needs to declare.
     for name in [
         "FUN_004a64a4",
         "<EXTERNAL>::system@00101008",

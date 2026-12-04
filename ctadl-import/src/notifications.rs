@@ -254,10 +254,9 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
 };
 
 /// An index whose fixpoint stopped at its time limit, so its tables hold only what was derived
-/// by then. One per index, pushed by `ctadl index` on a run that did not reach its fixpoint.
-/// Arguments: the limit and the seconds the fixpoint ran, both in seconds. The `timeoutSecs`
-/// property holds the limit; when no function is a [`HEAVY_FUNCTION`], `topSharePercent` holds
-/// the largest share of `locals` rows any one function had.
+/// by then. One per such index. Arguments: the limit and the seconds the fixpoint ran. The
+/// `timeoutSecs` property holds the limit; when no function is a [`HEAVY_FUNCTION`],
+/// `topSharePercent` holds the largest share of `locals` rows any one function had.
 pub const INDEX_TIMED_OUT: Descriptor = Descriptor {
     id: "CTADL0114.index-timed-out",
     name: "Index stopped before its fixpoint",
