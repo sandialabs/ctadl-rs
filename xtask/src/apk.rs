@@ -79,7 +79,7 @@ const IMPORT_CONFIG_FILE: &str = "import_config.json";
 const PROGRAM_BITCODE_FILE: &str = "ir-program.bitcode";
 /// The `version` an import config carries today (`IMPORT_FORMAT_VERSION`). Pinned so a bump
 /// that forgets the store's readers has to come through here.
-const IMPORT_FORMAT_VERSION: &str = "16";
+const IMPORT_FORMAT_VERSION: &str = "17";
 
 /// A Portcullis model file that selects something in any Java app: every `toString` override.
 /// The point is the *checking*, not the model, so the cheapest rule that cannot match nothing is
@@ -403,10 +403,10 @@ fn check_model_check(work: &Path, state: &Path, store: &Path) -> Result<()> {
 /// by running `ctadl import -l apk --name app xtask/tests/dex/com.noto_54.apk` followed by
 /// `ctadl report app --format json` and reading the four numbers back out, and say in the
 /// commit message which frontend change moved them.
-const REPORT_TOTAL_SITES: u64 = 178_939;
-const REPORT_VIRTUAL_SITES: u64 = 99_828;
-const REPORT_CHA_EDGES: u64 = 2_145_517;
-const REPORT_RTA_EDGES: u64 = 2_065_205;
+const REPORT_TOTAL_SITES: u64 = 183_187;
+const REPORT_VIRTUAL_SITES: u64 = 101_137;
+const REPORT_CHA_EDGES: u64 = 2_193_645;
+const REPORT_RTA_EDGES: u64 = 2_111_915;
 
 /// The sections this app's report must carry. `com.noto` is a Java APK, so every section
 /// applies; a program with no class hierarchy would legitimately have only the first few.
@@ -429,8 +429,8 @@ const REPORT_SECTIONS: &[&str] = &[
 /// instruction, and every other assertion here would still pass. The three sum to
 /// `REPORT_VIRTUAL_SITES`, which the invariants check independently.
 const REPORT_DISPATCH_SITES: &[(&str, u64)] = &[
-    ("virtual", 77_014),
-    ("interface", 21_200),
+    ("virtual", 78_085),
+    ("interface", 21_438),
     ("super", 1_614),
     ("unknown", 0),
 ];

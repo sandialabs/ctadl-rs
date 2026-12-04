@@ -164,8 +164,13 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
+    /// How many cases the switch has.
+    pub(crate) fn arm_count(&self) -> usize {
+        self.arms.len()
+    }
+
     /// The pc the switch jumps to for `id`.
-    fn target(&self, id: i64) -> usize {
+    pub(crate) fn target(&self, id: i64) -> usize {
         self.arms
             .iter()
             .find(|(k, _)| *k == id)
@@ -963,7 +968,7 @@ fn step(
 }
 
 /// The switch at `pc` whose payload is at `pc + tgt`.
-fn switch_at(items: &[DecodedCodeItem], pc: usize, tgt: i32) -> Option<Switch> {
+pub(crate) fn switch_at(items: &[DecodedCodeItem], pc: usize, tgt: i32) -> Option<Switch> {
     let payload_pc = usize::try_from(pc as i64 + i64::from(tgt)).ok()?;
     let at = |rel: i32| usize::try_from(pc as i64 + i64::from(rel)).ok();
     let i = items.iter().position(|it| it.offset() == pc)?;

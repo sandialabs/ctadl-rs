@@ -129,7 +129,9 @@ fn absolutize(path: &Path) -> PathBuf {
 /// - `16`: [`crate::save_program_info`] verifies every program before writing it. The file format
 ///   is unchanged, but the C and Lua front ends did not verify their output, so an older import
 ///   of theirs may hold IR that fails verification.
-pub const IMPORT_FORMAT_VERSION: &str = "16";
+/// - `17`: the dex front end specializes lookups by constant key (`ctadl_dex`'s `keyed`), and a
+///   `goto`, `return` or `throw` before switch-payload padding ends its block.
+pub const IMPORT_FORMAT_VERSION: &str = "17";
 
 /// Filename of the serialized IR program inside an import directory.
 pub const PROGRAM_BITCODE_FILE: &str = "ir-program.bitcode";

@@ -80,6 +80,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 |  | front ends | Dex: a method that fails to lower is imported without a body, and a class or method definition that cannot be read is left out whole | loses | one `CTADL0112` notification per kind, listing each |
 |  | front ends | Dex: a method defined twice is one function holding both bodies | adds | no |
 |  | front ends | Dex: an `invoke-custom` call has an unknown target and reaches nothing | loses | `CTADL0113.invoke-custom-without-target`, one per import |
+|  | front ends | Dex: a call to a massive key dispatcher (a lookup by `int` key that branches on it at least 64 ways and returns an object) is dropped and reaches nothing, unless its key is a constant it is specialized for | loses | `CTADL0117.massive-dispatcher-calls-dropped`, one per dispatcher |
 |  | front ends | pcode: the address of a global is an inert constant, not `$<import>::ram.[A]`; a write through it is lost | loses | the list above |
 |  | front ends | CIL: a delegate is lowered as its target, so delegates over one target share their method; the target of every non-capturing lambda of a class is the one static `<>c.<>9`, so their call targets merge | adds | the list above |
 
