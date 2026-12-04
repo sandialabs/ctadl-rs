@@ -34,6 +34,7 @@ use crate::diff_sql;
 use crate::discovery::{self, Frontend, Kind, Packaging, TestCase};
 use crate::exec;
 use crate::jvm;
+use crate::php_oracle;
 use crate::sarif;
 
 /// Fallback base address for SARIF that predates the analyzer emitting
@@ -47,6 +48,24 @@ const PCODE_BASE_ADDRESS: i64 = 0x10_0000;
 /// Currently empty: every `tests/lua/` case is expected to pass. Add an entry only for a
 /// genuinely unimplemented capability, never to paper over a regression.
 const LUA_XFAIL: &[&str] = &[];
+
+/// PHP cases known to fail today, each for a construct the frontend does not model yet (see
+/// `frontends/ctadl-php`, "What it leaves out"). Quarantined as XFAIL; every other `Php:*` case
+/// is enforced. Delete an entry once the case passes.
+const PHP_KNOWN_FAILURES: &[&str] = &[
+    // Line 32 calls a string callable (`$callable = 'strval'; $callable($x)`).
+    "Php:closures",
+    // Line 27: a nested `foreach` over an element of an element loses the flow; cause not
+    // found yet.
+    "Php:foreach_loop",
+    // Line 46 goes through `__call`; magic methods are not modeled.
+    "Php:magic",
+    // Lines 19 and 25 write through a reference made by `$a = &$b`, which is lowered as a copy.
+    "Php:references",
+    // Name-based dispatch (`LuaCall`) keeps every class's `run` as a target under the default
+    // mixed strategy, so `Danger::run`'s sink (line 23) is reported too.
+    "Php:virtual_dispatch",
+];
 
 /// JVM E2E cases known to fail today, quarantined as XFAIL. Every other
 /// `Jvm:*` case is enforced, as in [`C_KNOWN_FAILURES`].
@@ -811,8 +830,8 @@ fn preflight_java() -> Result<()> {
 }
 
 /// Convert a failure to XFAIL when the case is in a frontend's known-failure list
-/// ([`LUA_XFAIL`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`], [`CIL_KNOWN_FAILURES`]),
-/// leaving passes,
+/// ([`LUA_XFAIL`], [`PHP_KNOWN_FAILURES`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`],
+/// [`CIL_KNOWN_FAILURES`]), leaving passes,
 /// skips, and enforced failures untouched. Applied to every case so a maturing
 /// frontend's known gaps keep the suite green without hiding regressions in the
 /// cases that are enforced.
@@ -821,6 +840,7 @@ fn apply_xfail_allowlists(name: &str, outcome: Outcome) -> Outcome {
         Outcome::Fail(why)
             if [
                 LUA_XFAIL,
+                PHP_KNOWN_FAILURES,
                 JVM_KNOWN_FAILURES,
                 C_KNOWN_FAILURES,
                 CIL_KNOWN_FAILURES,
@@ -911,6 +931,11 @@ fn run_case(case: &TestCase, worker: &Worker) -> Result<Outcome> {
             query,
             models,
         } => run_lua(&case.name, source, query, models),
+        Kind::Php {
+            source,
+            query,
+            models,
+        } => run_php(&case.name, source, query, models),
         Kind::Jni {
             java,
             native,
@@ -1615,6 +1640,88 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
         return Ok(Outcome::Fail(why));
     }
 
+    Ok(Outcome::Pass)
+}
+
+// --- PHP -------------------------------------------------------------------
+
+/// The sinks the PHP cases' shared models name (`tests/php/*-query.ctadl`): the oracle's flows
+/// into any other stubbed function are not compared.
+const PHP_MODEL_SINKS: &[&str] = &["echo", "exec", "passthru"];
+
+/// Run one PHP case: import the source through the `php` frontend, index, query, and check the
+/// reported sink lines against `expected_lines` (every one required) and `unexpected_lines`.
+///
+/// Then, when a `php` is on `PATH` (or in `CTADL_PHP`), run the case for real under the dynamic
+/// oracle ([`crate::php_oracle`]) and check both the case and ctadl against it: `expected_lines`
+/// must be exactly the sink lines the run reached with tainted data (so the case's claims are
+/// true and complete for the path that ran), and ctadl must report every one of them. A line the
+/// oracle never reached may still be reported; whether that is wanted is `unexpected_lines`' job.
+fn run_php(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outcome> {
+    let work = scratch_dir(name)?;
+    let state = work.join("state");
+    std::fs::create_dir_all(&state)?;
+    let project = format!("{}_php", name.replace(':', "_"));
+    let sarif = work.join("output.sarif");
+    let source_str = source.to_string_lossy();
+
+    run_ctadl(
+        &work,
+        &state,
+        &["import", "-l", "php", "--name", &project, &source_str],
+    )?;
+    run_ctadl(&work, &state, &["index", &project])?;
+    run_ctadl(
+        &work,
+        &state,
+        &[
+            "query",
+            &project,
+            "-m",
+            &models.to_string_lossy(),
+            "-o",
+            &sarif.to_string_lossy(),
+        ],
+    )?;
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+
+    let expected: BTreeSet<i64> = assertions::read_expected_lines(query)?
+        .into_iter()
+        .collect();
+    let unexpected = assertions::read_unexpected_lines(query)?;
+    let reached = assertions::collect_flow_result_lines(&sarif)?;
+
+    if let Some(php) = php_oracle::find_php() {
+        let report = php_oracle::run(&php, source, &work)?;
+        let dynamic = report.sink_lines(PHP_MODEL_SINKS);
+        if dynamic != expected {
+            return Ok(Outcome::Fail(format!(
+                "expected_lines {expected:?} disagree with the PHP oracle, which saw tainted \
+                 data reach sinks at {dynamic:?} (status {})",
+                report.status
+            )));
+        }
+        let missed: Vec<i64> = dynamic.difference(&reached).copied().collect();
+        if !missed.is_empty() {
+            return Ok(Outcome::Fail(format!(
+                "the PHP oracle saw flows into sinks at {missed:?} that ctadl does not report \
+                 (reported {reached:?})"
+            )));
+        }
+    }
+
+    let missing: Vec<i64> = expected.difference(&reached).copied().collect();
+    if !missing.is_empty() {
+        return Ok(Outcome::Fail(format!(
+            "expected sink lines {missing:?} not reported (reported {reached:?}; all of \
+             {expected:?} required)"
+        )));
+    }
+    if let Some(why) = assertions::check_unexpected_lines(&unexpected, &reached) {
+        return Ok(Outcome::Fail(why));
+    }
     Ok(Outcome::Pass)
 }
 

@@ -19,6 +19,7 @@ members = [
     "frontends/ctadl-flowy",
     "frontends/ctadl-jvm",
     "frontends/ctadl-lua",
+    "frontends/ctadl-php",
     "frontends/ctadl-pcode",
     "readers/dex-reader",
     "readers/jvm-reader",
@@ -58,6 +59,7 @@ default-members = [
     "frontends/ctadl-flowy",
     "frontends/ctadl-jvm",
     "frontends/ctadl-lua",
+    "frontends/ctadl-php",
     "frontends/ctadl-pcode",
     "readers/dex-reader",
     "readers/jvm-reader",
@@ -97,6 +99,7 @@ ctadl-index-serial = { path = "ctadl-index/engines/serial" }
 ctadl-ir = { path = "ctadl-ir" }
 ctadl-jvm = { path = "frontends/ctadl-jvm" }
 ctadl-lua = { path = "frontends/ctadl-lua" }
+ctadl-php = { path = "frontends/ctadl-php" }
 ctadl-pcode = { path = "frontends/ctadl-pcode" }
 ctadl-query-diff = { path = "ctadl-query-diff" }
 diff-report = { path = "diff-report" }

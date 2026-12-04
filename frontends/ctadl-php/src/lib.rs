@@ -1,0 +1,2659 @@
+//! PHP language frontend (tree-sitter).
+//!
+//! This crate parses PHP source with the tree-sitter PHP grammar and lowers it into CTADL IR
+//! ([`ProgramInfo`]). It is what `ctadl_frontends::import_artifact` dispatches to for
+//! `ctadl import -l php` (and for a `.php` file or a directory of them, by autodetection).
+//! `docs/php.md` says why the front end reads source rather than Zend bytecode, and how the
+//! dynamic oracle in `cargo xtask regression` checks it.
+//!
+//! # What it does
+//!
+//! An import is a single `.php` file or a directory tree, of which it reads only the `.php`
+//! files (not following symbolic links). Each file's top-level code becomes a function
+//! `__php_main__::<path>` (the path relative to the import root). Every `function`, every method
+//! with a body and every closure becomes a function too. Lowering runs in two passes over the
+//! whole import: [`Lowerer::collect`] records every declaration (functions, classes and their
+//! methods, supertypes and parameter shapes) so that a call in one file can resolve to a
+//! definition in another, then [`Lowerer::lower_function`] lowers each body.
+//!
+//! # Conventions (S19)
+//!
+//! Each of these is made in one place, named in parentheses.
+//!
+//! - **Names** ([`Lowerer::collect`]). A free function is named by its namespace-qualified name
+//!   (`App\helper`), a method by `<class>::<name>` with the class namespace-qualified, a closure
+//!   by `{closure}@<path>:<line>:<column>`. PHP function and class names are case-insensitive, so
+//!   call sites resolve by the lowercased name. A second definition of a name already taken (two
+//!   files that each define `helper()`) is renamed `helper%1` and logged, never merged.
+//! - **Locals.** `$x` is the local `x`. A parameter is copied into the local of its name on entry,
+//!   so the body can rebind it; `$this` is parameter 0 of a non-static method.
+//! - **Fields** ([`Lowerer::key_segment`]). A property `$o->p` is the field `p`. An array element
+//!   whose key is a string literal is the field named by the key; every other element (an integer
+//!   or computed key, an append `$a[]`, a positional array literal) is
+//!   [`ELEMENT_FIELD`](ctadl_ir::cir::ELEMENT_FIELD) (`[]`), the field the Dex, JVM and CIL front
+//!   ends keep elements at. A computed key's own value is stored at the field `%key`, which is
+//!   where a `foreach` key variable reads it.
+//! - **Globals** ([`Lowerer::global_ref`]). Each superglobal (`$_GET`, `$_POST`, ...) is the
+//!   global of its name, and an element of it is a field: `$_GET['id']` is `$_GET.id`. A write
+//!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
+//!   in the log ([`Lowerer::store`]). The PHP
+//!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
+//!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
+//!   assignment kills an earlier one, and also stores every assignment to `$GLOBALS.<name>`;
+//!   after each call it re-reads the names some function reaches as globals. A function's
+//!   `static $s` is the field `s` of the global `<function>::static`. A static property `C::$p`
+//!   is the field `p` of the global `C`.
+//! - **Calls** ([`Lowerer::eval_call`]). Every function returns one value. A call to a named
+//!   function is a direct call by its resolved name. `new C(...)` tags a fresh value with the
+//!   class (`CallObject::LuaClass`) and calls `C`'s constructor, if any class in its hierarchy
+//!   declares one, with the new value as argument 0. A method call `$o->m(...)` passes `$o` as
+//!   argument 0; when some class in the import declares `m` it is a [`CallStyle::LuaCall`],
+//!   resolved by method name through the class hierarchy (interfaces and used traits count as
+//!   supertypes), and otherwise a direct call of the external `m` (`%method::m` when a free
+//!   function is named `m`). A call through a value
+//!   (`$f(...)`) is a [`CallStyle::FuncPtrCall`]. A function the import calls but does not define
+//!   is declared with no body and as many parameters as its widest call site passes.
+//! - **Dispatch.** PHP reuses the Lua front end's name-based dispatch ([`Dispatch::Lua`],
+//!   [`CallStyle::LuaCall`], `CallObject::LuaClass`) unchanged: both languages resolve a method
+//!   by its name and the receiver's run-time class, with no static receiver type. The import's
+//!   language, not the table, says it is PHP.
+//! - **References** ([`Lowerer::lower_params`], [`Lowerer::pass_by_ref`]). A by-reference
+//!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
+//!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
+//!   caller reads the argument back from it after the call. A reference assignment `$a = &$b` is
+//!   a copy.
+//! - **Closures** ([`Lowerer::eval_closure`]). A closure value is a pointer to its function. Each
+//!   capture `use ($x)` (or each free variable of an arrow function) is stored at the field `x`
+//!   of the global named after the closure where the closure is created, and the closure body
+//!   reads `x` from there. A by-reference capture is also read back into `$x` right after the
+//!   closure is created.
+//! - **Exceptions** ([`Lowerer::lower_try`]). `throw e` inside a `try` assigns `e` to the local
+//!   `%exc` and jumps to the `catch` clauses, each of which binds its variable to `%exc`. A throw
+//!   outside a `try` returns from the function; exceptions do not cross calls.
+//! - **Operators.** `.` (concatenation), `??`, `?:` and `c ? a : b` flow their operands whole.
+//!   Arithmetic, comparison and logical operators, and the unary operators, supply values only
+//!   (`value(v)`, S19).
+//!
+//! # What it leaves out
+//!
+//! References other than parameters and captures (`$a = &$b` does not make `$a` and `$b` one
+//! variable), magic methods (`__get`, `__call`, `__toString`, `ArrayAccess`), string callables,
+//! `include`/`require` (each is lowered as an ordinary call), exceptions that cross a call, and
+//! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
+//! import. A node kind the lowering does not handle is evaluated for its operands only, and the
+//! count of such nodes, by kind, is logged once at the end of the import.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use ctadl_ir::ThinVec;
+use ctadl_ir::cir::call::{Dispatch, FunctionNames, VirtualMethodTable};
+use ctadl_ir::cir::*;
+use ctadl_ir::index::idx::Idx;
+use smallvec::SmallVec;
+use source_info::{ArtifactKey, ArtifactMetadata, SourceInfoBuilder, SpanLen};
+use tree_sitter::{Node, Parser, Tree};
+
+use ctadl_import::error::{Error, ErrorContext};
+
+/// The field a by-reference cell keeps its value at.
+const REF_FIELD: &str = "%ref";
+/// The field a computed array key's own value is kept at.
+const KEY_FIELD: &str = "%key";
+/// The local a thrown value travels through to the `catch` clauses of the enclosing `try`.
+const EXC_LOCAL: &str = "%exc";
+/// The global standing for PHP's global symbol table.
+const GLOBALS: &str = "GLOBALS";
+
+/// Whether `name` (without its `$`) is a superglobal other than `$GLOBALS`.
+fn is_superglobal(name: &str) -> bool {
+    matches!(
+        name,
+        "_SERVER" | "_GET" | "_POST" | "_FILES" | "_COOKIE" | "_SESSION" | "_REQUEST" | "_ENV"
+    )
+}
+
+/// Node kinds that declare a named type whose body holds methods.
+fn is_type_declaration(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_declaration" | "interface_declaration" | "trait_declaration" | "enum_declaration"
+    )
+}
+
+/// Node kinds that are assignable places.
+fn is_place_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "variable_name"
+            | "member_access_expression"
+            | "nullsafe_member_access_expression"
+            | "scoped_property_access_expression"
+            | "subscript_expression"
+    )
+}
+
+/// One PHP file of an import.
+struct SourceUnit {
+    path: PathBuf,
+    /// The path relative to the import root, `/`-separated; names the file's main function.
+    rel: String,
+    source: String,
+}
+
+/// Parses a PHP artifact, a `.php` file or a directory of them, and translates it into CTADL IR.
+pub fn import_php(path: &Path) -> Result<ProgramInfo, Error> {
+    lower_units(collect_units(path)?)
+}
+
+/// Gathers the source units under `path`, in a stable order.
+fn collect_units(path: &Path) -> Result<Vec<SourceUnit>, Error> {
+    let (root, files) = if path.is_dir() {
+        let mut files = Vec::new();
+        collect_php_files(path, &mut files)?;
+        files.sort();
+        (path.to_path_buf(), files)
+    } else {
+        let root = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        (root, vec![path.to_path_buf()])
+    };
+    if files.is_empty() {
+        return Err(Error::TreeSitterParse(format!(
+            "no .php files found under {}",
+            path.display()
+        )));
+    }
+    files
+        .into_iter()
+        .map(|file| {
+            let source = source_info::read_source(&file)
+                .err_context(|| format!("reading PHP source: {}", file.display()))?;
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            Ok(SourceUnit {
+                path: file,
+                rel,
+                source,
+            })
+        })
+        .collect()
+}
+
+/// Recursively collects `.php` files under `dir`.
+fn collect_php_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+    let entries =
+        std::fs::read_dir(dir).err_context(|| format!("listing directory: {}", dir.display()))?;
+    for entry in entries {
+        let path = entry
+            .err_context(|| format!("listing directory: {}", dir.display()))?
+            .path();
+        let meta = std::fs::symlink_metadata(&path)
+            .err_context(|| format!("reading file metadata: {}", path.display()))?;
+        if meta.is_dir() {
+            collect_php_files(&path, out)?;
+        } else if meta.is_file() && path.extension().and_then(|e| e.to_str()) == Some("php") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Parses and lowers every unit of an import into one [`ProgramInfo`].
+fn lower_units(units: Vec<SourceUnit>) -> Result<ProgramInfo, Error> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_php::LANGUAGE_PHP.into())
+        .map_err(Error::TreeSitterLanguage)?;
+
+    let single = units.len() == 1;
+    let mut parsed = Vec::with_capacity(units.len());
+    let mut trees = Vec::with_capacity(units.len());
+    let mut skipped = 0usize;
+    for unit in units {
+        match parser.parse(&unit.source, None) {
+            Some(tree) if !tree.root_node().has_error() => {
+                parsed.push(unit);
+                trees.push(tree);
+            }
+            _ if single => {
+                return Err(Error::TreeSitterParse(format!(
+                    "syntax error while parsing {}",
+                    unit.path.display()
+                )));
+            }
+            _ => {
+                log::warn!("php: skipping {}: syntax error", unit.path.display());
+                skipped += 1;
+            }
+        }
+    }
+    if parsed.is_empty() {
+        return Err(Error::TreeSitterParse(
+            "every PHP file in the import failed to parse".to_string(),
+        ));
+    }
+    if skipped > 0 {
+        log::warn!("php: {skipped} file(s) skipped due to syntax errors");
+    }
+
+    let mut lowerer = Lowerer::new(&parsed, &trees);
+    lowerer.run();
+    let vmt = lowerer.build_vmt();
+    let program = std::mem::take(&mut lowerer.program);
+    let source_info = lowerer.sib.finish();
+    Ok(ProgramInfo {
+        program,
+        source_info,
+        vmt,
+    })
+}
+
+/// A method a class declares.
+#[derive(Clone)]
+struct MethodInfo {
+    fidx: FunctionIdx,
+    is_static: bool,
+}
+
+/// A class, interface, trait or enum.
+#[derive(Default, Clone)]
+struct ClassInfo {
+    /// The namespace-qualified name, as declared.
+    fq: String,
+    /// Lowercased names of its supertypes: the class it extends, the interfaces it implements or
+    /// extends, and the traits it uses.
+    parents: Vec<String>,
+    /// Lowercased name of the class it extends, which `parent::` names.
+    extends: Option<String>,
+    /// Its methods with a body, by lowercased name.
+    methods: BTreeMap<String, MethodInfo>,
+}
+
+/// What a call site needs to know about a callee's parameters.
+#[derive(Default, Clone)]
+struct Signature {
+    /// The declared parameters' names, without `$`, after any `$this`.
+    names: Vec<String>,
+    /// Positions (among `names`) of the by-reference parameters.
+    by_ref: Vec<usize>,
+    /// Position (among `names`) of a variadic parameter, which is always last.
+    variadic: Option<usize>,
+    /// Whether parameter 0 is `$this`, which `names` does not count.
+    has_this: bool,
+}
+
+/// What kind of body a function lowers.
+#[derive(Clone)]
+enum BodyKind {
+    /// A file's top-level code.
+    Main,
+    /// A free function or a method. `class` is the declaring type's lowercased name.
+    Function {
+        class: Option<String>,
+        is_static: bool,
+    },
+    /// A closure, created in a function whose class context was `class`. `captures` are the
+    /// names it reads from its global; `arrow` says its body is one expression.
+    Closure {
+        class: Option<String>,
+        captures: Vec<String>,
+        arrow: bool,
+        has_this: bool,
+    },
+}
+
+/// A function to lower.
+#[derive(Clone)]
+struct Work<'a> {
+    fidx: FunctionIdx,
+    unit: usize,
+    node: Node<'a>,
+    namespace: String,
+    kind: BodyKind,
+}
+
+/// What a name means inside the function being lowered.
+#[derive(Clone)]
+enum Binding {
+    /// A path rooted at a global (from `global`, `static`, or a closure capture).
+    Global(AccessPath),
+}
+
+/// One `try` being lowered: where a `throw` goes.
+struct TryFrame {
+    handler: BasicBlockIdx,
+}
+
+struct Lowerer<'a> {
+    units: &'a [SourceUnit],
+    trees: &'a [Tree],
+    keys: Vec<ArtifactKey>,
+    program: Program,
+    sib: SourceInfoBuilder,
+
+    // ---- declarations (filled by `collect`) ----
+    /// Free functions by lowercased qualified name.
+    functions: HashMap<String, FunctionIdx>,
+    /// Types by lowercased qualified name.
+    classes: BTreeMap<String, ClassInfo>,
+    /// Every lowercased method name some type declares with a body.
+    method_names: HashSet<String>,
+    signatures: HashMap<FunctionIdx, Signature>,
+    /// The simple name each function's definition wrote, and its declaring class.
+    simple_names: HashMap<FunctionIdx, (String, Option<String>)>,
+    used_names: HashSet<String>,
+    renamed: usize,
+    /// Names some function reaches as globals (`global $x`, `$GLOBALS['x']`).
+    global_names: BTreeSet<String>,
+    work: Vec<Work<'a>>,
+    /// Called names no definition claims, with the widest argument count passed.
+    externals: BTreeMap<String, usize>,
+    /// Node kinds the lowering does not handle, with how often each was met.
+    unhandled: BTreeMap<&'static str, usize>,
+    /// Writes to a whole superglobal (`$_POST = ...`), which are dropped.
+    whole_global_writes: usize,
+
+    // ---- per-function state ----
+    unit: usize,
+    fidx: FunctionIdx,
+    cur: Option<BasicBlockIdx>,
+    temp_counter: usize,
+    bindings: HashMap<String, Binding>,
+    is_main: bool,
+    /// In top-level code, the names in `global_names` the file itself names, which it re-reads
+    /// after each call.
+    main_globals: Vec<String>,
+    class: Option<String>,
+    this: Option<ParameterIdx>,
+    namespace: String,
+    loops: Vec<(BasicBlockIdx, BasicBlockIdx)>,
+    tries: Vec<TryFrame>,
+    by_ref_params: Vec<(ParameterIdx, String)>,
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(units: &'a [SourceUnit], trees: &'a [Tree]) -> Self {
+        let keys = units
+            .iter()
+            .map(|u| ArtifactKey {
+                path: u.path.to_string_lossy().into_owned(),
+                sub_artifact_id: 0,
+                hash: Vec::new(),
+                encoding: source_info::ArtifactEncoding::Utf8,
+            })
+            .collect();
+        Self {
+            units,
+            trees,
+            keys,
+            program: Program::default(),
+            sib: SourceInfoBuilder::new(ArtifactMetadata::new()),
+            functions: HashMap::new(),
+            classes: BTreeMap::new(),
+            method_names: HashSet::new(),
+            signatures: HashMap::new(),
+            simple_names: HashMap::new(),
+            used_names: HashSet::new(),
+            renamed: 0,
+            global_names: BTreeSet::new(),
+            work: Vec::new(),
+            externals: BTreeMap::new(),
+            unhandled: BTreeMap::new(),
+            whole_global_writes: 0,
+            unit: 0,
+            fidx: FunctionIdx::new(0),
+            cur: None,
+            temp_counter: 0,
+            bindings: HashMap::new(),
+            is_main: false,
+            main_globals: Vec::new(),
+            class: None,
+            this: None,
+            namespace: String::new(),
+            loops: Vec::new(),
+            tries: Vec::new(),
+            by_ref_params: Vec::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        for unit in 0..self.units.len() {
+            self.unit = unit;
+            let root = self.trees[unit].root_node();
+            let main = self.new_named_function(format!("__php_main__::{}", self.units[unit].rel));
+            self.simple_names
+                .insert(main, ("__php_main__".to_string(), None));
+            self.work.push(Work {
+                fidx: main,
+                unit,
+                node: root,
+                namespace: String::new(),
+                kind: BodyKind::Main,
+            });
+            self.collect(root, String::new(), None);
+        }
+        // Closures are found while lowering, and pushed onto `work` behind everything else.
+        let mut i = 0;
+        while i < self.work.len() {
+            let w = self.work[i].clone();
+            self.lower_function(&w);
+            i += 1;
+        }
+        self.declare_externals();
+        log::info!("php: parsed {} .php file(s)", self.units.len());
+        if self.renamed > 0 {
+            log::warn!(
+                "php: {} definition(s) reused a name already defined and were renamed",
+                self.renamed
+            );
+        }
+        if self.whole_global_writes > 0 {
+            log::warn!(
+                "php: {} write(s) to a whole superglobal dropped",
+                self.whole_global_writes
+            );
+        }
+        if !self.unhandled.is_empty() {
+            log::warn!(
+                "php: node kinds lowered for their operands only: {:?}",
+                self.unhandled
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Declarations
+    // ------------------------------------------------------------------
+
+    fn src(&self) -> &'a str {
+        self.units[self.unit].source.as_str()
+    }
+
+    fn text(&self, node: Node<'_>) -> &'a str {
+        node.utf8_text(self.src().as_bytes()).unwrap_or("")
+    }
+
+    /// Adds the name of every variable under `node` to `out`, outside the functions and types it
+    /// declares (closures' captures are the enclosing code's variables, so they count).
+    fn variable_names(&self, node: Node<'_>, out: &mut BTreeSet<String>) {
+        match node.kind() {
+            "variable_name" => {
+                out.insert(self.var_name(node).to_string());
+            }
+            "function_definition" => return,
+            k if is_type_declaration(k) => return,
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.variable_names(child, out);
+        }
+    }
+
+    /// A `$name` without its `$`.
+    fn var_name(&self, node: Node<'_>) -> &'a str {
+        let t = self.text(node);
+        t.strip_prefix('$').unwrap_or(t)
+    }
+
+    fn qualify(namespace: &str, name: &str) -> String {
+        if let Some(abs) = name.strip_prefix('\\') {
+            abs.to_string()
+        } else if namespace.is_empty() {
+            name.to_string()
+        } else {
+            format!("{namespace}\\{name}")
+        }
+    }
+
+    /// Allocates a function named `base`, or `base%N` if `base` is taken.
+    fn new_named_function(&mut self, base: String) -> FunctionIdx {
+        let name = if self.used_names.contains(&base) {
+            self.renamed += 1;
+            log::debug!("php: renaming a second definition of {base}");
+            (1..)
+                .map(|i| format!("{base}%{i}"))
+                .find(|c| !self.used_names.contains(c))
+                .expect("some suffix is free")
+        } else {
+            base
+        };
+        let fidx = self.program.new_function();
+        self.program[fidx].name = name.clone();
+        self.program[fidx].set_return_type(ReturnType { arity: 1 });
+        self.used_names.insert(name);
+        fidx
+    }
+
+    /// Records every declaration under `node`: functions, types and their methods, and the names
+    /// functions reach as globals.
+    fn collect(&mut self, node: Node<'a>, mut namespace: String, class: Option<String>) {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            match child.kind() {
+                "namespace_definition" => {
+                    let name = child
+                        .child_by_field_name("name")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    match child.child_by_field_name("body") {
+                        // `namespace N { ... }` scopes its body.
+                        Some(body) => self.collect(body, name, class.clone()),
+                        // `namespace N;` scopes the rest of the file.
+                        None => namespace = name,
+                    }
+                }
+                kind if is_type_declaration(kind) => {
+                    let name = child
+                        .child_by_field_name("name")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    let fq = Self::qualify(&namespace, &name);
+                    let mut parents = Vec::new();
+                    let mut extends: Option<String> = None;
+                    for c in named_of(child) {
+                        if matches!(c.kind(), "base_clause" | "class_interface_clause") {
+                            for n in named_of(c) {
+                                if matches!(n.kind(), "name" | "qualified_name") {
+                                    if c.kind() == "base_clause" && extends.is_none() {
+                                        extends = Some(
+                                            Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                        );
+                                    }
+                                    parents.push(
+                                        Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(body) = child.child_by_field_name("body") {
+                        for member in named_of(body) {
+                            if member.kind() == "use_declaration" {
+                                for n in named_of(member) {
+                                    if matches!(n.kind(), "name" | "qualified_name") {
+                                        parents.push(
+                                            Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let key = fq.to_lowercase();
+                    let info = self.classes.entry(key.clone()).or_default();
+                    info.fq = fq;
+                    info.parents.extend(parents);
+                    info.extends = info.extends.take().or(extends);
+                    if let Some(body) = child.child_by_field_name("body") {
+                        self.collect(body, namespace.clone(), Some(key));
+                    }
+                }
+                "method_declaration" => {
+                    let Some(cls) = class.clone() else { continue };
+                    let Some(body) = child.child_by_field_name("body") else {
+                        // Abstract and interface methods have no body to dispatch to.
+                        continue;
+                    };
+                    let _ = body;
+                    let name = child
+                        .child_by_field_name("name")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    let is_static = named_of(child)
+                        .iter()
+                        .any(|m| m.kind() == "static_modifier");
+                    let cls_fq = self.classes[&cls].fq.clone();
+                    let fidx = self.new_named_function(format!("{cls_fq}::{name}"));
+                    let sig = self.signature_of(child, !is_static);
+                    self.signatures.insert(fidx, sig);
+                    self.simple_names
+                        .insert(fidx, (name.clone(), Some(cls_fq.clone())));
+                    self.method_names.insert(name.to_lowercase());
+                    self.classes
+                        .get_mut(&cls)
+                        .expect("collected above")
+                        .methods
+                        .insert(name.to_lowercase(), MethodInfo { fidx, is_static });
+                    self.work.push(Work {
+                        fidx,
+                        unit: self.unit,
+                        node: child,
+                        namespace: namespace.clone(),
+                        kind: BodyKind::Function {
+                            class: Some(cls),
+                            is_static,
+                        },
+                    });
+                    self.collect_globals(child);
+                }
+                "function_definition" => {
+                    let name = child
+                        .child_by_field_name("name")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    let fq = Self::qualify(&namespace, &name);
+                    let fidx = self.new_named_function(fq.clone());
+                    let sig = self.signature_of(child, false);
+                    self.signatures.insert(fidx, sig);
+                    self.simple_names.insert(fidx, (name, None));
+                    self.functions.entry(fq.to_lowercase()).or_insert(fidx);
+                    self.work.push(Work {
+                        fidx,
+                        unit: self.unit,
+                        node: child,
+                        namespace: namespace.clone(),
+                        kind: BodyKind::Function {
+                            class: None,
+                            is_static: false,
+                        },
+                    });
+                    self.collect_globals(child);
+                    // A function declared inside another is still a global declaration.
+                    if let Some(body) = child.child_by_field_name("body") {
+                        self.collect(body, namespace.clone(), class.clone());
+                    }
+                }
+                _ => {
+                    if child.named_child_count() > 0 {
+                        self.collect(child, namespace.clone(), class.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records the names `decl`'s body reaches as globals.
+    fn collect_globals(&mut self, decl: Node<'a>) {
+        let mut stack = vec![decl];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "global_declaration" => {
+                    for v in named_of(n) {
+                        if v.kind() == "variable_name" {
+                            self.global_names.insert(self.var_name(v).to_string());
+                        }
+                    }
+                }
+                "subscript_expression" => {
+                    if let (Some(obj), Some(idx)) = (n.named_child(0), n.named_child(1))
+                        && obj.kind() == "variable_name"
+                        && self.var_name(obj) == GLOBALS
+                        && let Some(key) = self.string_literal(idx)
+                    {
+                        self.global_names.insert(key);
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(named_of(n));
+        }
+    }
+
+    /// The parameter shape of a function, method or closure node.
+    fn signature_of(&self, decl: Node<'a>, has_this: bool) -> Signature {
+        let mut sig = Signature {
+            has_this,
+            ..Default::default()
+        };
+        for p in self.param_nodes(decl) {
+            let name = p
+                .child_by_field_name("name")
+                .map(|n| self.var_name(n).to_string())
+                .unwrap_or_default();
+            let i = sig.names.len();
+            if named_of(p).iter().any(|c| c.kind() == "reference_modifier")
+                || self.text(p).trim_start().starts_with('&')
+            {
+                sig.by_ref.push(i);
+            }
+            if p.kind() == "variadic_parameter" {
+                sig.variadic = Some(i);
+            }
+            sig.names.push(name);
+        }
+        // A body that reads `func_get_args()` takes any number of arguments: give it a trailing
+        // variadic parameter to receive the ones it does not declare.
+        if sig.variadic.is_none()
+            && decl
+                .child_by_field_name("body")
+                .is_some_and(|b| self.calls_func_get_args(b))
+        {
+            sig.variadic = Some(sig.names.len());
+            sig.names.push("%args".to_string());
+        }
+        sig
+    }
+
+    /// Whether `body` calls `func_get_args()`, not counting nested closures and functions.
+    fn calls_func_get_args(&self, body: Node<'a>) -> bool {
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "function_definition" | "anonymous_function" | "arrow_function" => continue,
+                "function_call_expression"
+                    if n.child_by_field_name("function")
+                        .is_some_and(|f| self.text(f).eq_ignore_ascii_case("func_get_args")) =>
+                {
+                    return true;
+                }
+                _ => stack.extend(named_of(n)),
+            }
+        }
+        false
+    }
+
+    fn param_nodes(&self, decl: Node<'a>) -> Vec<Node<'a>> {
+        decl.child_by_field_name("parameters")
+            .map(|ps| {
+                named_of(ps)
+                    .into_iter()
+                    .filter(|p| {
+                        matches!(
+                            p.kind(),
+                            "simple_parameter"
+                                | "variadic_parameter"
+                                | "property_promotion_parameter"
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Declares a body-less function for every called name nothing defines. A call that names a
+    /// definition the lowering did not resolve to calls that definition.
+    fn declare_externals(&mut self) {
+        let externals = std::mem::take(&mut self.externals);
+        let defined: HashSet<String> = self
+            .program
+            .functions
+            .iter()
+            .map(|f| f.name.clone())
+            .collect();
+        for (name, argc) in &externals {
+            if defined.contains(name) {
+                continue;
+            }
+            let fidx = self.program.new_function();
+            self.program[fidx].name = name.clone();
+            self.program[fidx].set_return_type(ReturnType { arity: 1 });
+            for _ in 0..*argc {
+                self.program[fidx]
+                    .params
+                    .parameters
+                    .push(ParameterType::SharedFields);
+            }
+            let simple = name.rsplit(['\\', ':']).next().unwrap_or(name).to_string();
+            self.simple_names.insert(fidx, (simple, None));
+        }
+        self.externals = externals;
+    }
+
+    fn build_vmt(&mut self) -> VirtualMethodTable {
+        let mut methods: Vec<(Symbol, Symbol, Symbol)> = Vec::new();
+        let mut hierarchy: hashbrown::HashMap<Symbol, SmallVec<[Symbol; 2]>> =
+            hashbrown::HashMap::new();
+        for (key, info) in &self.classes {
+            let cls = Symbol::from(info.fq.as_str());
+            for (m, mi) in &info.methods {
+                methods.push((
+                    cls.clone(),
+                    Symbol::from(m.as_str()),
+                    Symbol::from(self.program[mi.fidx].name.as_str()),
+                ));
+            }
+            let parents: SmallVec<[Symbol; 2]> = info
+                .parents
+                .iter()
+                .map(|p| {
+                    Symbol::from(
+                        self.classes
+                            .get(p)
+                            .map(|c| c.fq.as_str())
+                            .unwrap_or(p.as_str()),
+                    )
+                })
+                .collect();
+            if !parents.is_empty() {
+                hierarchy.insert(cls, parents);
+            }
+            let _ = key;
+        }
+        methods.sort_unstable();
+        let mut names: Vec<FunctionNames> = self
+            .program
+            .functions
+            .iter_enumerated()
+            .map(|(fidx, f)| {
+                let (simple, parent) = self
+                    .simple_names
+                    .get(&fidx)
+                    .cloned()
+                    .unwrap_or_else(|| (f.name.clone(), None));
+                let names = FunctionNames::new(f.name.as_str(), simple.as_str());
+                match parent {
+                    Some(p) => names.with_parent(p.as_str()),
+                    None => names,
+                }
+            })
+            .collect();
+        names.sort_by(|a, b| a.fq.cmp(&b.fq));
+        VirtualMethodTable {
+            names,
+            dispatch: Dispatch::Lua { methods, hierarchy },
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Functions
+    // ------------------------------------------------------------------
+
+    fn lower_function(&mut self, w: &Work<'a>) {
+        self.unit = w.unit;
+        self.fidx = w.fidx;
+        self.temp_counter = 0;
+        self.bindings = HashMap::new();
+        self.loops = Vec::new();
+        self.tries = Vec::new();
+        self.by_ref_params = Vec::new();
+        self.namespace = w.namespace.clone();
+        self.is_main = matches!(w.kind, BodyKind::Main);
+        self.main_globals = if self.is_main {
+            let mut named = BTreeSet::new();
+            self.variable_names(w.node, &mut named);
+            named.intersection(&self.global_names).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        self.this = None;
+        self.class = match &w.kind {
+            BodyKind::Main => None,
+            BodyKind::Function { class, .. } | BodyKind::Closure { class, .. } => class.clone(),
+        };
+        let entry = self.new_block();
+        self.cur = Some(entry);
+
+        let has_this = match &w.kind {
+            BodyKind::Function { class, is_static } => class.is_some() && !is_static,
+            BodyKind::Closure { has_this, .. } => *has_this,
+            BodyKind::Main => false,
+        };
+        if has_this {
+            self.program[self.fidx]
+                .params
+                .parameters
+                .push(ParameterType::SharedFields);
+            self.this = Some(ParameterIdx::new(0));
+        }
+        if let BodyKind::Closure { captures, .. } = &w.kind {
+            let g = self.closure_global(w.fidx);
+            for name in captures {
+                self.bindings.insert(
+                    name.clone(),
+                    Binding::Global(AccessPath::new(g.clone(), [PathSegment::field(name)])),
+                );
+            }
+        }
+        if !self.is_main {
+            self.lower_params(w.node);
+        }
+
+        match &w.kind {
+            BodyKind::Closure { arrow: true, .. } => {
+                if let Some(body) = w.node.child_by_field_name("body") {
+                    let v = self.eval(body);
+                    self.ret(Some(v), body);
+                }
+            }
+            BodyKind::Main => self.lower_stmts(w.node),
+            _ => {
+                if let Some(body) = w.node.child_by_field_name("body") {
+                    self.lower_stmts(body);
+                }
+            }
+        }
+        if self.cur.is_some() {
+            self.ret(None, w.node);
+        }
+        // Blocks left without a terminator are unreachable continuations; close them.
+        let n = self.program[self.fidx].blocks.len();
+        for i in 0..n {
+            let b = BasicBlockIdx::new(i);
+            if self.program[self.fidx][b].terminator.is_none() {
+                self.program[self.fidx][b].terminator =
+                    Some(Terminator::new_kind(TerminatorKind::Return {
+                        args: vec![empty_exp()].into(),
+                    }));
+            }
+        }
+    }
+
+    /// Declares the parameters of the function being lowered and binds each to a local.
+    fn lower_params(&mut self, decl: Node<'a>) {
+        let sig = self.signatures.get(&self.fidx).cloned().unwrap_or_else(|| {
+            let s = self.signature_of(decl, self.this.is_some());
+            self.signatures.insert(self.fidx, s.clone());
+            s
+        });
+        let offset = usize::from(sig.has_this);
+        let params = self.param_nodes(decl);
+        for (i, name) in sig.names.iter().enumerate() {
+            let pidx = ParameterIdx::new(i + offset);
+            self.program[self.fidx]
+                .params
+                .parameters
+                .push(ParameterType::SharedFields);
+            let node = params.get(i).copied().unwrap_or(decl);
+            let local = self.local_ref(name);
+            let mut src = AccessPath::from(VariableRef::new_parameter(pidx));
+            if sig.by_ref.contains(&i) {
+                src.push(PathSegment::field(REF_FIELD));
+                self.by_ref_params.push((pidx, name.clone()));
+            }
+            self.emit(StatementKind::assign(local.clone(), [Exp::from(src)]), node);
+            // `function __construct(private $p)` also sets the property.
+            if node.kind() == "property_promotion_parameter"
+                && let Some(this) = self.this
+            {
+                let dest =
+                    AccessPath::new(VariableRef::new_parameter(this), [PathSegment::field(name)]);
+                self.emit(
+                    StatementKind::assign(dest, [Exp::variable(local.clone())]),
+                    node,
+                );
+            }
+        }
+    }
+
+    /// Ends the current block with a return of `value`, writing by-reference parameters back.
+    fn ret(&mut self, value: Option<Exp>, node: Node<'a>) {
+        for (pidx, name) in self.by_ref_params.clone() {
+            let local = self.local_ref(&name);
+            let dest = AccessPath::new(
+                VariableRef::new_parameter(pidx),
+                [PathSegment::field(REF_FIELD)],
+            );
+            self.emit(
+                StatementKind::assign(dest, [Exp::variable(local.clone())]),
+                node,
+            );
+        }
+        let blk = self.blk();
+        let span = self.span(node);
+        self.program[self.fidx][blk].terminator = Some(Terminator::new(
+            TerminatorKind::Return {
+                args: vec![value.unwrap_or_else(empty_exp)].into(),
+            },
+            span,
+        ));
+        self.cur = None;
+    }
+
+    // ------------------------------------------------------------------
+    // Blocks
+    // ------------------------------------------------------------------
+
+    fn new_block(&mut self) -> BasicBlockIdx {
+        self.program[self.fidx]
+            .blocks
+            .blocks_mut()
+            .push(BasicBlockData::new(None))
+    }
+
+    /// The current block. After a `return`, `break` or `throw` there is none, and code that
+    /// follows (unreachable) goes into a fresh block.
+    fn blk(&mut self) -> BasicBlockIdx {
+        match self.cur {
+            Some(b) => b,
+            None => {
+                let b = self.new_block();
+                self.cur = Some(b);
+                b
+            }
+        }
+    }
+
+    /// Ends the current block (if any) with a jump to `targets`.
+    fn goto(&mut self, targets: &[BasicBlockIdx], node: Node<'a>) {
+        if let Some(b) = self.cur {
+            let span = self.span(node);
+            self.program[self.fidx][b].terminator = Some(Terminator::new(
+                TerminatorKind::Goto {
+                    targets: targets.to_vec().into(),
+                },
+                span,
+            ));
+        }
+        self.cur = None;
+    }
+
+    fn emit(&mut self, kind: StatementKind, node: Node<'_>) {
+        let span = self.span(node);
+        let blk = self.blk();
+        self.program[self.fidx][blk].push_back(Statement::new(kind, span));
+    }
+
+    fn span(&mut self, node: Node<'_>) -> SourceInfo {
+        let start = node.start_byte() as u32;
+        let len = (node.end_byte() - node.start_byte()) as u32;
+        let key = self.keys[self.unit].clone();
+        SourceInfo::new(self.sib.span_for(key, start, SpanLen::ByteLen(len)))
+    }
+
+    fn local_ref(&mut self, name: &str) -> VariableRef {
+        let fidx = self.fidx;
+        VariableRef::new_local_idx(self.program[fidx].locals.get_or_intern(name))
+    }
+
+    fn fresh_temp(&mut self) -> VariableRef {
+        let n = self.temp_counter;
+        self.temp_counter += 1;
+        self.local_ref(&format!("%t{n}"))
+    }
+
+    /// The global `name`, declared at `node` on first use.
+    fn global_ref(&mut self, name: &str, node: Node<'_>) -> VariableRef {
+        if let Some(g) = self.program.global_named(name) {
+            return VariableRef::global(g);
+        }
+        let span = self.span(node).span_id;
+        VariableRef::global(self.program.declare_global(name, Some(span)))
+    }
+
+    fn closure_global(&mut self, closure: FunctionIdx) -> VariableRef {
+        let name = self.program[closure].name.clone();
+        let node = self.trees[self.unit].root_node();
+        self.global_ref(&name, node)
+    }
+
+    // ------------------------------------------------------------------
+    // Statements
+    // ------------------------------------------------------------------
+
+    fn lower_stmts(&mut self, node: Node<'a>) {
+        for child in named_of(node) {
+            self.lower_stmt(child);
+        }
+    }
+
+    fn lower_stmt(&mut self, node: Node<'a>) {
+        match node.kind() {
+            "php_tag"
+            | "text_interpolation"
+            | "comment"
+            | "php_end_tag"
+            | "empty_statement"
+            | "function_definition"
+            | "namespace_use_declaration"
+            | "const_declaration"
+            | "use_declaration" => {}
+            k if is_type_declaration(k) => {}
+            "namespace_definition" => {
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.lower_stmts(body);
+                }
+            }
+            "compound_statement" | "declaration_list" | "colon_block" => self.lower_stmts(node),
+            "expression_statement" => {
+                for e in named_of(node) {
+                    self.eval(e);
+                }
+            }
+            "echo_statement" => {
+                for e in named_of(node) {
+                    let arg = if e.kind() == "sequence_expression" {
+                        named_of(e)
+                    } else {
+                        vec![e]
+                    };
+                    for a in arg {
+                        let v = self.eval(a);
+                        self.call_named("echo", vec![v], node);
+                    }
+                }
+            }
+            "unset_statement" => {}
+            "return_statement" => {
+                let v = node.named_child(0).map(|e| self.eval(e));
+                self.ret(v, node);
+            }
+            "if_statement" => self.lower_if(node),
+            "while_statement" => {
+                let cond = self.new_block();
+                let body = self.new_block();
+                let exit = self.new_block();
+                self.goto(&[cond], node);
+                self.cur = Some(cond);
+                if let Some(c) = node.child_by_field_name("condition") {
+                    self.eval(c);
+                }
+                self.goto(&[body, exit], node);
+                self.cur = Some(body);
+                self.loops.push((exit, cond));
+                if let Some(b) = node.child_by_field_name("body") {
+                    self.lower_stmt(b);
+                }
+                self.loops.pop();
+                self.goto(&[cond], node);
+                self.cur = Some(exit);
+            }
+            "do_statement" => {
+                let body = self.new_block();
+                let cond = self.new_block();
+                let exit = self.new_block();
+                self.goto(&[body], node);
+                self.cur = Some(body);
+                self.loops.push((exit, cond));
+                if let Some(b) = node.child_by_field_name("body") {
+                    self.lower_stmt(b);
+                }
+                self.loops.pop();
+                self.goto(&[cond], node);
+                self.cur = Some(cond);
+                if let Some(c) = node.child_by_field_name("condition") {
+                    self.eval(c);
+                }
+                self.goto(&[body, exit], node);
+                self.cur = Some(exit);
+            }
+            "for_statement" => {
+                for i in children_by_field(node, "initialize") {
+                    self.eval(i);
+                }
+                let cond = self.new_block();
+                let body = self.new_block();
+                let update = self.new_block();
+                let exit = self.new_block();
+                self.goto(&[cond], node);
+                self.cur = Some(cond);
+                for c in children_by_field(node, "condition") {
+                    self.eval(c);
+                }
+                self.goto(&[body, exit], node);
+                self.cur = Some(body);
+                self.loops.push((exit, update));
+                if let Some(b) = node.child_by_field_name("body") {
+                    self.lower_stmt(b);
+                }
+                self.loops.pop();
+                self.goto(&[update], node);
+                self.cur = Some(update);
+                for u in children_by_field(node, "update") {
+                    self.eval(u);
+                }
+                self.goto(&[cond], node);
+                self.cur = Some(exit);
+            }
+            "foreach_statement" => self.lower_foreach(node),
+            "switch_statement" => self.lower_switch(node),
+            "break_statement" | "continue_statement" => {
+                let depth = node
+                    .named_child(0)
+                    .and_then(|n| self.text(n).trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                if self.loops.len() >= depth {
+                    let (brk, cont) = self.loops[self.loops.len() - depth];
+                    let target = if node.kind() == "break_statement" {
+                        brk
+                    } else {
+                        cont
+                    };
+                    self.goto(&[target], node);
+                } else {
+                    self.cur = None;
+                }
+            }
+            "try_statement" => self.lower_try(node),
+            "global_declaration" => {
+                for v in named_of(node) {
+                    if v.kind() == "variable_name" {
+                        let name = self.var_name(v).to_string();
+                        let g = self.global_ref(GLOBALS, v);
+                        self.bindings.insert(
+                            name.clone(),
+                            Binding::Global(AccessPath::new(
+                                g.clone(),
+                                [PathSegment::field(&name)],
+                            )),
+                        );
+                    }
+                }
+            }
+            "function_static_declaration" => {
+                let fname = self.program[self.fidx].name.clone();
+                for decl in named_of(node) {
+                    if decl.kind() != "static_variable_declaration" {
+                        continue;
+                    }
+                    let Some(name_node) = decl.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let name = self.var_name(name_node).to_string();
+                    let g = self.global_ref(&format!("{fname}::static"), decl);
+                    let ap = AccessPath::new(g.clone(), [PathSegment::field(&name)]);
+                    self.bindings
+                        .insert(name.clone(), Binding::Global(ap.clone()));
+                    if let Some(value) = decl.child_by_field_name("value") {
+                        let v = self.eval(value);
+                        self.emit(StatementKind::assign(ap, [v]), decl);
+                    }
+                }
+            }
+            kind => {
+                // Anything else is evaluated for its effects.
+                self.note_unhandled(kind);
+                for c in named_of(node) {
+                    self.lower_stmt(c);
+                }
+            }
+        }
+    }
+
+    fn note_unhandled(&mut self, kind: &str) {
+        // `&'static str` keys: tree-sitter kinds are static strings.
+        let kind: &'static str = tree_sitter_kind(kind);
+        *self.unhandled.entry(kind).or_default() += 1;
+    }
+
+    fn lower_if(&mut self, node: Node<'a>) {
+        if let Some(c) = node.child_by_field_name("condition") {
+            self.eval(c);
+        }
+        let then_blk = self.new_block();
+        let else_blk = self.new_block();
+        let join = self.new_block();
+        self.goto(&[then_blk, else_blk], node);
+        self.cur = Some(then_blk);
+        if let Some(b) = node.child_by_field_name("body") {
+            self.lower_stmt(b);
+        }
+        self.goto(&[join], node);
+        self.cur = Some(else_blk);
+        let alts = children_by_field(node, "alternative");
+        if let Some((first, rest)) = alts.split_first() {
+            self.lower_else(*first, rest, join);
+        }
+        self.goto(&[join], node);
+        self.cur = Some(join);
+    }
+
+    /// Lowers an `elseif`/`else` chain into the current block, ending each arm at `join`.
+    fn lower_else(&mut self, clause: Node<'a>, rest: &[Node<'a>], join: BasicBlockIdx) {
+        if clause.kind() == "else_if_clause" {
+            if let Some(c) = clause.child_by_field_name("condition") {
+                self.eval(c);
+            }
+            let then_blk = self.new_block();
+            let else_blk = self.new_block();
+            self.goto(&[then_blk, else_blk], clause);
+            self.cur = Some(then_blk);
+            if let Some(b) = clause.child_by_field_name("body") {
+                self.lower_stmt(b);
+            }
+            self.goto(&[join], clause);
+            self.cur = Some(else_blk);
+            if let Some((first, rest)) = rest.split_first() {
+                self.lower_else(*first, rest, join);
+            }
+        } else if let Some(b) = clause.child_by_field_name("body") {
+            self.lower_stmt(b);
+        }
+    }
+
+    fn lower_switch(&mut self, node: Node<'a>) {
+        if let Some(c) = node.child_by_field_name("condition") {
+            self.eval(c);
+        }
+        let exit = self.new_block();
+        let cases: Vec<Node<'a>> = node
+            .child_by_field_name("body")
+            .map(named_of)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| matches!(c.kind(), "case_statement" | "default_statement"))
+            .collect();
+        let blocks: Vec<BasicBlockIdx> = cases.iter().map(|_| self.new_block()).collect();
+        // Every case can be the one taken, and without a `default` so can none of them.
+        let mut targets = blocks.clone();
+        if !cases.iter().any(|c| c.kind() == "default_statement") {
+            targets.push(exit);
+        }
+        for c in &cases {
+            if let Some(v) = c.child_by_field_name("value") {
+                self.eval(v);
+            }
+        }
+        self.goto(&targets, node);
+        self.loops.push((exit, exit));
+        for (i, c) in cases.iter().enumerate() {
+            // A case without `break` falls through into the next.
+            if self.cur.is_some() {
+                self.goto(&[blocks[i]], *c);
+            }
+            self.cur = Some(blocks[i]);
+            let value = c.child_by_field_name("value");
+            for s in named_of(*c) {
+                if Some(s) != value {
+                    self.lower_stmt(s);
+                }
+            }
+        }
+        self.loops.pop();
+        self.goto(&[exit], node);
+        self.cur = Some(exit);
+    }
+
+    fn lower_try(&mut self, node: Node<'a>) {
+        let handler = self.new_block();
+        let join = self.new_block();
+        // The try body can throw anywhere, so the handlers are reachable from its start.
+        let body_blk = self.new_block();
+        self.goto(&[body_blk, handler], node);
+        self.cur = Some(body_blk);
+        self.tries.push(TryFrame { handler });
+        if let Some(b) = node.child_by_field_name("body") {
+            self.lower_stmt(b);
+        }
+        self.tries.pop();
+        // Leaving the body normally can also reach the handlers: a call in it may have thrown.
+        self.goto(&[join, handler], node);
+
+        let clauses = named_of(node);
+        let catches: Vec<Node<'a>> = clauses
+            .iter()
+            .copied()
+            .filter(|c| c.kind() == "catch_clause")
+            .collect();
+        let catch_blocks: Vec<BasicBlockIdx> = catches.iter().map(|_| self.new_block()).collect();
+        self.cur = Some(handler);
+        let mut targets = catch_blocks.clone();
+        targets.push(join);
+        self.goto(&targets, node);
+        for (c, b) in catches.iter().zip(catch_blocks) {
+            self.cur = Some(b);
+            if let Some(name) = c.child_by_field_name("name") {
+                let exc = self.local_ref(EXC_LOCAL);
+                let dest = self.place(name);
+                self.store(dest, Exp::variable(exc.clone()), name);
+            }
+            if let Some(body) = c.child_by_field_name("body") {
+                self.lower_stmt(body);
+            }
+            self.goto(&[join], *c);
+        }
+        self.cur = Some(join);
+        if let Some(fin) = clauses.iter().find(|c| c.kind() == "finally_clause")
+            && let Some(body) = fin.child_by_field_name("body")
+        {
+            self.lower_stmt(body);
+        }
+    }
+
+    fn lower_throw(&mut self, node: Node<'a>) -> Exp {
+        let v = node
+            .named_child(0)
+            .map(|e| self.eval(e))
+            .unwrap_or_else(empty_exp);
+        let exc = self.local_ref(EXC_LOCAL);
+        self.emit(StatementKind::assign(exc.clone(), [v]), node);
+        match self.tries.last() {
+            Some(frame) => {
+                let h = frame.handler;
+                self.goto(&[h], node);
+            }
+            None => self.ret(None, node),
+        }
+        empty_exp()
+    }
+
+    /// `foreach (C as [K =>] V)`: which element `V` takes is unknown, so `V` is both `C`'s
+    /// shared element field and the whole collection, and `K` is the collection's `%key`. By
+    /// reference (`as &$v`), the body's writes to `V` reach the collection's elements.
+    fn lower_foreach(&mut self, node: Node<'a>) {
+        let body = node.child_by_field_name("body");
+        let header: Vec<Node<'a>> = named_of(node)
+            .into_iter()
+            .filter(|c| Some(*c) != body && c.kind() != "comment")
+            .collect();
+        let (Some(&coll_node), Some(&target)) = (header.first(), header.get(1)) else {
+            return;
+        };
+        let coll_place = self.place_or_temp(coll_node);
+        let cond = self.new_block();
+        let body_blk = self.new_block();
+        let exit = self.new_block();
+        self.goto(&[cond], node);
+        self.cur = Some(cond);
+        self.goto(&[body_blk, exit], node);
+        self.cur = Some(body_blk);
+
+        let (key, value) = if target.kind() == "pair" {
+            (target.named_child(0), target.named_child(1))
+        } else {
+            (None, Some(target))
+        };
+        // The value is an element: one at the shared element field, or one under a string key,
+        // which only the whole collection reaches.
+        let mut elem_path = coll_place.clone();
+        elem_path.push(PathSegment::field(ELEMENT_FIELD));
+        let elem = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(
+                elem.clone(),
+                [Exp::from(elem_path), Exp::from(coll_place.clone())],
+            ),
+            coll_node,
+        );
+        let coll = Exp::variable(elem);
+        if let Some(k) = key {
+            let mut kp = coll_place.clone();
+            kp.push(PathSegment::field(KEY_FIELD));
+            let kv = self.read(kp, coll_node);
+            self.assign_pattern(k, kv);
+        }
+        let mut by_ref = None;
+        if let Some(v) = value {
+            let v = if v.kind() == "by_ref" {
+                let inner = v.named_child(0).unwrap_or(v);
+                by_ref = Some(inner);
+                inner
+            } else {
+                v
+            };
+            self.assign_pattern(v, coll.clone());
+        }
+        self.loops.push((exit, cond));
+        if let Some(b) = body {
+            self.lower_stmt(b);
+        }
+        self.loops.pop();
+        if let Some(v) = by_ref {
+            let val = self.eval(v);
+            let mut elem = coll_place;
+            elem.push(PathSegment::field(ELEMENT_FIELD));
+            self.store(elem, val, v);
+        }
+        self.goto(&[cond], node);
+        self.cur = Some(exit);
+    }
+
+    /// Assigns `value` to a target that may be a destructuring pattern (`[$a, $b]`, `list(...)`).
+    fn assign_pattern(&mut self, target: Node<'a>, value: Exp) {
+        match target.kind() {
+            "list_literal" | "array_creation_expression" => {
+                let src = self.spill(value, target);
+                for el in named_of(target) {
+                    let (key, t) = match el.kind() {
+                        "array_element_initializer" | "pair" if el.named_child_count() == 2 => {
+                            (el.named_child(0), el.named_child(1))
+                        }
+                        "array_element_initializer" | "by_ref" => (None, el.named_child(0)),
+                        _ => (None, Some(el)),
+                    };
+                    let Some(t) = t else { continue };
+                    let seg = match key {
+                        Some(k) => self.key_segment(k),
+                        None => PathSegment::field(ELEMENT_FIELD),
+                    };
+                    let p = AccessPath::new(src.clone(), [seg]);
+                    let v = self.read(p, el);
+                    self.assign_pattern(t, v);
+                }
+            }
+            // `$a[$k] = v` also keeps `$k`, for a `foreach` over `$a` to bind its key to.
+            "subscript_expression"
+                if target
+                    .named_child(1)
+                    .is_some_and(|i| i.kind() != "integer" && self.string_literal(i).is_none()) =>
+            {
+                let (Some(obj), Some(idx)) = (target.named_child(0), target.named_child(1)) else {
+                    return;
+                };
+                let base = self.place_or_temp(obj);
+                let key = self.eval(idx);
+                let mut elem = base.clone();
+                elem.push(PathSegment::field(ELEMENT_FIELD));
+                self.store(elem, value, target);
+                let mut key_path = base;
+                key_path.push(PathSegment::field(KEY_FIELD));
+                self.store(key_path, key, target);
+            }
+            k if is_place_kind(k) => {
+                let p = self.place(target);
+                self.store(p, value.clone(), target);
+                self.mirror(target, value);
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Places
+    // ------------------------------------------------------------------
+
+    /// The access path a place expression denotes, without reading it.
+    fn place(&mut self, node: Node<'a>) -> AccessPath {
+        match node.kind() {
+            "variable_name" => self.var_path(node),
+            "member_access_expression" | "nullsafe_member_access_expression" => {
+                let mut ap = node
+                    .child_by_field_name("object")
+                    .map(|o| self.place_or_temp(o))
+                    .unwrap_or_else(|| AccessPath::from(self.fresh_temp()));
+                if let Some(n) = node.child_by_field_name("name") {
+                    let seg = if n.kind() == "name" {
+                        PathSegment::field(self.text(n))
+                    } else {
+                        // `$o->$p`: a computed property name.
+                        self.eval(n);
+                        PathSegment::field(ELEMENT_FIELD)
+                    };
+                    ap.push(seg);
+                }
+                ap
+            }
+            "scoped_property_access_expression" => {
+                let cls = node
+                    .child_by_field_name("scope")
+                    .map(|s| self.resolve_class(s))
+                    .unwrap_or_default();
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|n| self.var_name(n).to_string())
+                    .unwrap_or_default();
+                let g = self.global_ref(&cls, node);
+                AccessPath::new(g.clone(), [PathSegment::field(&name)])
+            }
+            "subscript_expression" => {
+                let obj = node.named_child(0);
+                let idx = node.named_child(1);
+                // `$GLOBALS['g']` is the global `g`.
+                if let Some(o) = obj
+                    && o.kind() == "variable_name"
+                    && self.var_name(o) == GLOBALS
+                {
+                    let g = self.global_ref(GLOBALS, o);
+                    let seg = match idx {
+                        Some(i) => self.key_segment(i),
+                        None => PathSegment::field(ELEMENT_FIELD),
+                    };
+                    return AccessPath::new(g.clone(), [seg]);
+                }
+                let mut ap = obj
+                    .map(|o| self.place_or_temp(o))
+                    .unwrap_or_else(|| AccessPath::from(self.fresh_temp()));
+                let seg = match idx {
+                    Some(i) => self.key_segment(i),
+                    None => PathSegment::field(ELEMENT_FIELD),
+                };
+                ap.push(seg);
+                ap
+            }
+            "parenthesized_expression" => match node.named_child(0) {
+                Some(inner) => self.place_or_temp(inner),
+                None => AccessPath::from(self.fresh_temp()),
+            },
+            _ => self.place_or_temp(node),
+        }
+    }
+
+    /// A place for `node`: its own if it is one, else a temporary holding its value.
+    fn place_or_temp(&mut self, node: Node<'a>) -> AccessPath {
+        if is_place_kind(node.kind()) || node.kind() == "parenthesized_expression" {
+            return self.place(node);
+        }
+        let v = self.eval(node);
+        AccessPath::from(self.spill(v, node))
+    }
+
+    /// A variable holding `v`: `v`'s own if it is a bare variable, else a fresh temporary.
+    fn spill(&mut self, v: Exp, node: Node<'_>) -> VariableRef {
+        match v {
+            Exp::Path(ap) if ap.is_pathless() => ap.base,
+            other => {
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), [other]), node);
+                t
+            }
+        }
+    }
+
+    /// The path a `$name` denotes here.
+    fn var_path(&mut self, node: Node<'a>) -> AccessPath {
+        let name = self.var_name(node);
+        if name == "this"
+            && let Some(this) = self.this
+        {
+            return AccessPath::from(VariableRef::new_parameter(this));
+        }
+        if name == GLOBALS {
+            return AccessPath::from(self.global_ref(GLOBALS, node));
+        }
+        if is_superglobal(name) {
+            return AccessPath::from(self.global_ref(name, node));
+        }
+        if let Some(Binding::Global(ap)) = self.bindings.get(name) {
+            return ap.clone();
+        }
+        AccessPath::from(self.local_ref(name))
+    }
+
+    /// The field an array key names: a string literal's contents, or the shared element field.
+    fn key_segment(&mut self, key: Node<'a>) -> PathSegment {
+        if let Some(s) = self.string_literal(key)
+            && !s.is_empty()
+        {
+            return PathSegment::field(s);
+        }
+        if key.kind() != "integer" {
+            self.eval(key);
+        }
+        PathSegment::field(ELEMENT_FIELD)
+    }
+
+    /// The contents of a string literal with no interpolation.
+    fn string_literal(&self, node: Node<'_>) -> Option<String> {
+        match node.kind() {
+            "string" => Some(
+                named_of(node)
+                    .iter()
+                    .filter(|c| c.kind() == "string_content")
+                    .map(|c| self.text(*c))
+                    .collect(),
+            ),
+            "encapsed_string" if named_of(node).iter().all(|c| c.kind() == "string_content") => {
+                Some(named_of(node).iter().map(|c| self.text(*c)).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads `ap` into a temporary (or returns it as it is when it is a bare variable).
+    fn read(&mut self, ap: AccessPath, node: Node<'_>) -> Exp {
+        if ap.is_pathless() {
+            return Exp::from(ap);
+        }
+        let t = self.fresh_temp();
+        self.emit(StatementKind::assign(t.clone(), [Exp::from(ap)]), node);
+        Exp::variable(t.clone())
+    }
+
+    /// Writes `value` to `dest`: a copy to a bare variable, a store to a longer path. A write to a
+    /// whole global (`$_POST = ...`) is dropped, since a global is never rebound (G4); its elements
+    /// keep what they held.
+    fn store(&mut self, dest: AccessPath, value: Exp, node: Node<'_>) {
+        if dest.is_pathless() && dest.base.variable.is_global() {
+            self.whole_global_writes += 1;
+            return;
+        }
+        self.emit(StatementKind::assign(dest, [value]), node);
+    }
+
+    /// At top level, an assignment to `$x` also stores `$GLOBALS.x`, the global symbol table
+    /// every function's `global $x` reads.
+    fn mirror(&mut self, target: Node<'a>, value: Exp) {
+        if !self.is_main || target.kind() != "variable_name" {
+            return;
+        }
+        let name = self.var_name(target).to_string();
+        if name == "this" || name == GLOBALS || is_superglobal(&name) {
+            return;
+        }
+        if self.bindings.contains_key(&name) {
+            return;
+        }
+        let g = self.global_ref(GLOBALS, target);
+        self.store(
+            AccessPath::new(g.clone(), [PathSegment::field(&name)]),
+            value,
+            target,
+        );
+    }
+
+    /// At top level, after a call, re-reads each variable of the file that some function reaches
+    /// as a global, since the call may have written it.
+    fn reload_globals(&mut self, node: Node<'a>) {
+        if self.main_globals.is_empty() {
+            return;
+        }
+        let g = self.global_ref(GLOBALS, node);
+        for name in self.main_globals.clone() {
+            let local = self.local_ref(&name);
+            let src = AccessPath::new(g.clone(), [PathSegment::field(&name)]);
+            self.emit(StatementKind::assign(local.clone(), [Exp::from(src)]), node);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions
+    // ------------------------------------------------------------------
+
+    fn eval(&mut self, node: Node<'a>) -> Exp {
+        match node.kind() {
+            k if is_place_kind(k) => {
+                let ap = self.place(node);
+                self.read(ap, node)
+            }
+            "parenthesized_expression" => match node.named_child(0) {
+                Some(inner) => self.eval(inner),
+                None => empty_exp(),
+            },
+            "string"
+            | "integer"
+            | "float"
+            | "boolean"
+            | "null"
+            | "name"
+            | "qualified_name"
+            | "nowdoc"
+            | "class_constant_access_expression" => Exp::new_str(self.text(node)),
+            "encapsed_string" | "heredoc" | "shell_command_expression" => {
+                let mut parts = Vec::new();
+                self.interpolated_parts(node, &mut parts);
+                if parts.is_empty() {
+                    return Exp::new_str(self.text(node));
+                }
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), parts), node);
+                Exp::variable(t.clone())
+            }
+            "assignment_expression" | "reference_assignment_expression" => {
+                let Some(left) = node.child_by_field_name("left") else {
+                    return empty_exp();
+                };
+                let rhs = node
+                    .child_by_field_name("right")
+                    .map(|r| self.eval(r))
+                    .unwrap_or_else(empty_exp);
+                // Keep a value in hand to return: the store's source, read once.
+                let rhs = if matches!(&rhs, Exp::Path(ap) if ap.is_pathless()) {
+                    rhs
+                } else {
+                    Exp::variable(self.spill(rhs, node))
+                };
+                self.assign_pattern(left, rhs.clone());
+                rhs
+            }
+            "augmented_assignment_expression" => {
+                let Some(left) = node.child_by_field_name("left") else {
+                    return empty_exp();
+                };
+                let op = node
+                    .child_by_field_name("operator")
+                    .map(|o| self.text(o))
+                    .unwrap_or("");
+                let old = self.eval(left);
+                let rhs = node
+                    .child_by_field_name("right")
+                    .map(|r| self.eval(r))
+                    .unwrap_or_else(empty_exp);
+                let sources = match op {
+                    ".=" | "??=" => [old, rhs],
+                    _ => [value_of(old), value_of(rhs)],
+                };
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), sources), node);
+                let v = Exp::variable(t.clone());
+                self.assign_pattern(left, v.clone());
+                v
+            }
+            "update_expression" => {
+                if let Some(arg) = node.child_by_field_name("argument").or(node.named_child(0)) {
+                    let old = self.eval(arg);
+                    let t = self.fresh_temp();
+                    self.emit(StatementKind::assign(t.clone(), [value_of(old)]), node);
+                    self.assign_pattern(arg, Exp::variable(t.clone()));
+                    return Exp::variable(t.clone());
+                }
+                empty_exp()
+            }
+            "binary_expression" => {
+                let op = node
+                    .child_by_field_name("operator")
+                    .map(|o| self.text(o))
+                    .unwrap_or("");
+                let left = node
+                    .child_by_field_name("left")
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let right = node
+                    .child_by_field_name("right")
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let sources = match op {
+                    "." | "??" => [left, right],
+                    _ => [value_of(left), value_of(right)],
+                };
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), sources), node);
+                Exp::variable(t.clone())
+            }
+            "conditional_expression" => {
+                let cond = node
+                    .child_by_field_name("condition")
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let alt = node
+                    .child_by_field_name("alternative")
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let sources = match node.child_by_field_name("body") {
+                    Some(b) => [self.eval(b), alt],
+                    // `a ?: b` is `a` when `a` is truthy.
+                    None => [cond, alt],
+                };
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), sources), node);
+                Exp::variable(t.clone())
+            }
+            "unary_op_expression" | "cast_expression" | "error_suppression_expression" => {
+                let whole = node.kind() != "unary_op_expression";
+                let arg = named_of(node)
+                    .into_iter()
+                    .rfind(|c| c.kind() != "cast_type")
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let t = self.fresh_temp();
+                let src = if whole { arg } else { value_of(arg) };
+                self.emit(StatementKind::assign(t.clone(), [src]), node);
+                Exp::variable(t.clone())
+            }
+            "clone_expression" => match node.named_child(0) {
+                Some(n) => {
+                    let v = self.eval(n);
+                    let t = self.fresh_temp();
+                    self.emit(StatementKind::assign(t.clone(), [v]), node);
+                    Exp::variable(t.clone())
+                }
+                None => empty_exp(),
+            },
+            "array_creation_expression" => self.eval_array(node),
+            "anonymous_function" | "arrow_function" => self.eval_closure(node),
+            "function_call_expression"
+            | "member_call_expression"
+            | "nullsafe_member_call_expression"
+            | "scoped_call_expression"
+            | "object_creation_expression" => self.eval_call(node),
+            "print_intrinsic" => {
+                let v = node
+                    .named_child(0)
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                self.call_named("print", vec![v], node)
+            }
+            "include_expression"
+            | "include_once_expression"
+            | "require_expression"
+            | "require_once_expression" => {
+                let v = node
+                    .named_child(0)
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                let name = node.kind().trim_end_matches("_expression").to_string();
+                self.call_named(&name, vec![v], node)
+            }
+            "exit_statement" => {
+                let v = node
+                    .named_child(0)
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                self.call_named("exit", vec![v], node);
+                self.ret(None, node);
+                empty_exp()
+            }
+            "throw_expression" => self.lower_throw(node),
+            "match_expression" => {
+                let mut sources = Vec::new();
+                if let Some(c) = node.child_by_field_name("condition") {
+                    self.eval(c);
+                }
+                let mut stack = vec![node];
+                while let Some(n) = stack.pop() {
+                    for c in named_of(n) {
+                        match c.kind() {
+                            "match_block"
+                            | "match_conditional_expression"
+                            | "match_default_expression" => stack.push(c),
+                            _ => {}
+                        }
+                    }
+                    if let Some(b) = n.child_by_field_name("return_expression") {
+                        sources.push(self.eval(b));
+                    }
+                }
+                let t = self.fresh_temp();
+                if sources.is_empty() {
+                    sources.push(empty_exp());
+                }
+                self.emit(StatementKind::assign(t.clone(), sources), node);
+                Exp::variable(t.clone())
+            }
+            "sequence_expression" => {
+                let mut last = empty_exp();
+                for c in named_of(node) {
+                    last = self.eval(c);
+                }
+                last
+            }
+            kind => {
+                // An expression the lowering does not model: evaluate its operands, so the calls
+                // and assignments inside still happen, and give it their values.
+                self.note_unhandled(kind);
+                let mut sources = Vec::new();
+                for c in named_of(node) {
+                    sources.push(self.eval(c));
+                }
+                if sources.is_empty() {
+                    return Exp::new_str(self.text(node));
+                }
+                let t = self.fresh_temp();
+                self.emit(StatementKind::assign(t.clone(), sources), node);
+                Exp::variable(t.clone())
+            }
+        }
+    }
+
+    /// The values a double-quoted string or heredoc interpolates.
+    fn interpolated_parts(&mut self, node: Node<'a>, out: &mut Vec<Exp>) {
+        for c in named_of(node) {
+            match c.kind() {
+                "string_content" | "escape_sequence" | "heredoc_start" | "heredoc_end"
+                | "string_value" => {}
+                "heredoc_body" => self.interpolated_parts(c, out),
+                _ => out.push(self.eval(c)),
+            }
+        }
+    }
+
+    fn eval_array(&mut self, node: Node<'a>) -> Exp {
+        let t = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(t.clone(), [Exp::new_str("array")]),
+            node,
+        );
+        for el in named_of(node) {
+            if el.kind() != "array_element_initializer" {
+                continue;
+            }
+            let parts = named_of(el);
+            match parts.as_slice() {
+                [k, v] => {
+                    let seg = self.key_segment(*k);
+                    let computed = seg == PathSegment::field(ELEMENT_FIELD);
+                    let val = self.eval(*v);
+                    self.store(AccessPath::new(t.clone(), [seg]), val, el);
+                    if computed && k.kind() != "integer" {
+                        let kv = self.eval(*k);
+                        self.store(
+                            AccessPath::new(t.clone(), [PathSegment::field(KEY_FIELD)]),
+                            kv,
+                            el,
+                        );
+                    }
+                }
+                [v] if v.kind() == "variadic_unpacking" => {
+                    if let Some(inner) = v.named_child(0) {
+                        let src = self.place_or_temp(inner);
+                        let mut elems = src;
+                        elems.push(PathSegment::field(ELEMENT_FIELD));
+                        let val = self.read(elems, el);
+                        self.store(
+                            AccessPath::new(t.clone(), [PathSegment::field(ELEMENT_FIELD)]),
+                            val,
+                            el,
+                        );
+                    }
+                }
+                [v] => {
+                    let val = self.eval(*v);
+                    self.store(
+                        AccessPath::new(t.clone(), [PathSegment::field(ELEMENT_FIELD)]),
+                        val,
+                        el,
+                    );
+                }
+                _ => {}
+            }
+        }
+        Exp::variable(t.clone())
+    }
+
+    /// A closure value: a pointer to a new function, whose captures are stored in its global.
+    fn eval_closure(&mut self, node: Node<'a>) -> Exp {
+        let pos = node.start_position();
+        let name = format!(
+            "{{closure}}@{}:{}:{}",
+            self.units[self.unit].rel,
+            pos.row + 1,
+            pos.column + 1
+        );
+        let fidx = self.new_named_function(name.clone());
+        self.simple_names
+            .insert(fidx, ("{closure}".to_string(), None));
+        let arrow = node.kind() == "arrow_function";
+        let is_static = named_of(node).iter().any(|c| c.kind() == "static_modifier");
+        let has_this = self.this.is_some() && !is_static;
+        let sig = self.signature_of(node, has_this);
+        let params: HashSet<String> = sig.names.iter().cloned().collect();
+        self.signatures.insert(fidx, sig);
+
+        // `use ($a, &$b)` lists the captures; an arrow function captures what it reads.
+        let mut captures: Vec<(String, bool)> = Vec::new();
+        if arrow {
+            let mut seen = BTreeSet::new();
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut stack = vec![body];
+                while let Some(n) = stack.pop() {
+                    if n.kind() == "variable_name" {
+                        let v = self.var_name(n).to_string();
+                        if !params.contains(&v)
+                            && v != "this"
+                            && v != GLOBALS
+                            && !is_superglobal(&v)
+                        {
+                            seen.insert(v);
+                        }
+                    }
+                    stack.extend(named_of(n));
+                }
+            }
+            captures.extend(seen.into_iter().map(|v| (v, false)));
+        } else {
+            for c in named_of(node) {
+                if c.kind() != "anonymous_function_use_clause" {
+                    continue;
+                }
+                for v in named_of(c) {
+                    match v.kind() {
+                        "variable_name" => captures.push((self.var_name(v).to_string(), false)),
+                        "by_ref" => {
+                            if let Some(inner) = v.named_child(0) {
+                                captures.push((self.var_name(inner).to_string(), true));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let g = self.closure_global(fidx);
+        for (cap, by_ref) in &captures {
+            let slot = AccessPath::new(g.clone(), [PathSegment::field(cap)]);
+            let outer = self.var_path_named(cap, node);
+            let v = self.read(outer.clone(), node);
+            self.store(slot.clone(), v, node);
+            if *by_ref {
+                // The closure has not run yet; this read stands for "whenever it runs".
+                let back = self.read(slot, node);
+                self.store(outer, back, node);
+            }
+        }
+        self.work.push(Work {
+            fidx,
+            unit: self.unit,
+            node,
+            namespace: self.namespace.clone(),
+            kind: BodyKind::Closure {
+                class: self.class.clone(),
+                captures: captures.into_iter().map(|(c, _)| c).collect(),
+                arrow,
+                has_this,
+            },
+        });
+        let t = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(
+                t.clone(),
+                [Exp::ObjectRef(CallObject::FunctionPtr(name.into()))],
+            ),
+            node,
+        );
+        Exp::variable(t.clone())
+    }
+
+    /// The path the variable `name` denotes here (as [`Self::var_path`], from a name).
+    fn var_path_named(&mut self, name: &str, node: Node<'_>) -> AccessPath {
+        if name == "this"
+            && let Some(this) = self.this
+        {
+            return AccessPath::from(VariableRef::new_parameter(this));
+        }
+        if let Some(Binding::Global(ap)) = self.bindings.get(name) {
+            return ap.clone();
+        }
+        let _ = node;
+        AccessPath::from(self.local_ref(name))
+    }
+
+    // ------------------------------------------------------------------
+    // Calls
+    // ------------------------------------------------------------------
+
+    /// The lowercased qualified name a class reference denotes (`self`, `static` and `parent`
+    /// resolve against the class being lowered).
+    fn resolve_class_key(&mut self, node: Node<'a>) -> String {
+        let text = self.text(node).trim();
+        match text.to_lowercase().as_str() {
+            "self" | "static" => self.class.clone().unwrap_or_default(),
+            "parent" => self
+                .class
+                .as_ref()
+                .and_then(|c| self.classes.get(c))
+                .and_then(|c| c.extends.clone())
+                .unwrap_or_default(),
+            _ => Self::qualify(&self.namespace, text).to_lowercase(),
+        }
+    }
+
+    /// The qualified name (as declared, when the import declares it) a class reference denotes.
+    fn resolve_class(&mut self, node: Node<'a>) -> String {
+        let key = self.resolve_class_key(node);
+        self.classes.get(&key).map(|c| c.fq.clone()).unwrap_or(key)
+    }
+
+    /// Finds method `m` (lowercased) in `class` or its supertypes.
+    fn find_method(&self, class: &str, m: &str) -> Option<MethodInfo> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![class.to_string()];
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c.clone()) {
+                continue;
+            }
+            if let Some(info) = self.classes.get(&c) {
+                if let Some(mi) = info.methods.get(m) {
+                    return Some(mi.clone());
+                }
+                stack.extend(info.parents.iter().rev().cloned());
+            }
+        }
+        None
+    }
+
+    /// The function a free-function call names: `N\f` in namespace `N` if defined, else `f`.
+    fn resolve_function(&self, name: &str) -> Option<FunctionIdx> {
+        let lc = name.to_lowercase();
+        if let Some(abs) = lc.strip_prefix('\\') {
+            return self.functions.get(abs).copied();
+        }
+        if !self.namespace.is_empty()
+            && let Some(f) = self
+                .functions
+                .get(&format!("{}\\{lc}", self.namespace.to_lowercase()))
+        {
+            return Some(*f);
+        }
+        self.functions.get(&lc).copied()
+    }
+
+    fn eval_call(&mut self, node: Node<'a>) -> Exp {
+        let args_node = node
+            .child_by_field_name("arguments")
+            .or_else(|| named_of(node).into_iter().find(|c| c.kind() == "arguments"));
+        let arg_nodes: Vec<Node<'a>> = args_node
+            .map(named_of)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| matches!(a.kind(), "argument" | "variadic_placeholder"))
+            .collect();
+        match node.kind() {
+            "function_call_expression" => {
+                let Some(f) = node.child_by_field_name("function") else {
+                    return empty_exp();
+                };
+                if matches!(f.kind(), "name" | "qualified_name") {
+                    let name = self.text(f).to_string();
+                    if name.eq_ignore_ascii_case("func_get_args") {
+                        return self.func_get_args(node);
+                    }
+                    match self.resolve_function(&name) {
+                        Some(fidx) => self.call_defined(fidx, None, &arg_nodes, node),
+                        None => {
+                            let args = self.eval_args(&arg_nodes, None);
+                            let name = name.trim_start_matches('\\').to_string();
+                            self.call_named(&name, args, node)
+                        }
+                    }
+                } else {
+                    // A call through a value: a closure, or anything else holding a pointer.
+                    let callee = self.place_or_temp(f);
+                    let callee = match self.read(callee, f) {
+                        Exp::Path(ap) => ap,
+                        other => AccessPath::from(self.spill(other, f)),
+                    };
+                    let args = self.eval_args(&arg_nodes, None);
+                    let style = CallStyle::FuncPtrCall {
+                        callee,
+                        signature: None,
+                    };
+                    self.emit_call(style, args, node)
+                }
+            }
+            "object_creation_expression" => {
+                let cls_node = named_of(node)
+                    .into_iter()
+                    .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"));
+                let Some(cls_node) = cls_node else {
+                    // `new class { ... }` or `new $c`: an untagged value.
+                    let args = self.eval_args(&arg_nodes, None);
+                    let t = self.fresh_temp();
+                    let mut sources = vec![Exp::new_str("object")];
+                    sources.extend(args);
+                    self.emit(StatementKind::assign(t.clone(), sources), node);
+                    return Exp::variable(t.clone());
+                };
+                let key = self.resolve_class_key(cls_node);
+                let fq = self
+                    .classes
+                    .get(&key)
+                    .map(|c| c.fq.clone())
+                    .unwrap_or_else(|| self.text(cls_node).trim_start_matches('\\').to_string());
+                let obj = self.fresh_temp();
+                self.emit(
+                    StatementKind::assign(
+                        obj.clone(),
+                        [Exp::ObjectRef(CallObject::LuaClass(fq.as_str().into()))],
+                    ),
+                    node,
+                );
+                match self.find_method(&key, "__construct") {
+                    Some(ctor) => {
+                        self.call_defined(
+                            ctor.fidx,
+                            Some(Exp::variable(obj.clone())),
+                            &arg_nodes,
+                            node,
+                        );
+                    }
+                    None if !arg_nodes.is_empty() => {
+                        let mut args = vec![Exp::variable(obj.clone())];
+                        args.extend(self.eval_args(&arg_nodes, None));
+                        self.call_named(&format!("{fq}::__construct"), args, node);
+                    }
+                    None => {}
+                }
+                Exp::variable(obj.clone())
+            }
+            "member_call_expression" | "nullsafe_member_call_expression" => {
+                let recv = node
+                    .child_by_field_name("object")
+                    .map(|o| self.eval(o))
+                    .unwrap_or_else(empty_exp);
+                let recv = self.spill(recv, node);
+                let name_node = node.child_by_field_name("name");
+                let method = match name_node {
+                    Some(n) if n.kind() == "name" => self.text(n).to_string(),
+                    Some(n) => {
+                        self.eval(n);
+                        String::new()
+                    }
+                    None => String::new(),
+                };
+                let lc = method.to_lowercase();
+                if self.method_names.contains(&lc) {
+                    let sig = self.method_signature(&lc);
+                    let mut args = vec![Exp::variable(recv.clone())];
+                    let (rest, writeback) = self.eval_args_sig(&arg_nodes, sig.as_ref());
+                    args.extend(rest);
+                    let style = CallStyle::LuaCall {
+                        receiver: recv,
+                        method: Symbol::from(lc.as_str()),
+                    };
+                    let r = self.emit_call(style, args, node);
+                    self.write_back(writeback, node);
+                    r
+                } else {
+                    let mut args = vec![Exp::variable(recv.clone())];
+                    args.extend(self.eval_args(&arg_nodes, None));
+                    let name = if method.is_empty() {
+                        "%dynamic_method".to_string()
+                    } else if self.functions.contains_key(&lc) {
+                        format!("%method::{method}")
+                    } else {
+                        method
+                    };
+                    self.call_named(&name, args, node)
+                }
+            }
+            "scoped_call_expression" => {
+                let scope = node.child_by_field_name("scope");
+                let method = node
+                    .child_by_field_name("name")
+                    .map(|n| self.text(n).to_string())
+                    .unwrap_or_default();
+                let key = scope.map(|s| self.resolve_class_key(s)).unwrap_or_default();
+                match self.find_method(&key, &method.to_lowercase()) {
+                    Some(mi) => {
+                        // `parent::m()` and `self::m()` on an instance method keep `$this`.
+                        let recv = if !mi.is_static {
+                            self.this
+                                .map(|t| Exp::variable(VariableRef::new_parameter(t)))
+                                .or(Some(empty_exp()))
+                        } else {
+                            None
+                        };
+                        self.call_defined(mi.fidx, recv, &arg_nodes, node)
+                    }
+                    None => {
+                        let fq =
+                            self.classes
+                                .get(&key)
+                                .map(|c| c.fq.clone())
+                                .unwrap_or_else(|| {
+                                    scope
+                                        .map(|s| self.text(s).trim_start_matches('\\').to_string())
+                                        .unwrap_or_default()
+                                });
+                        let fq = if key.is_empty() || fq.is_empty() {
+                            scope.map(|s| self.resolve_class(s)).unwrap_or_default()
+                        } else {
+                            fq
+                        };
+                        let mut args = Vec::new();
+                        if let Some(t) = self.this
+                            && scope.is_some_and(|s| {
+                                matches!(
+                                    self.text(s).to_lowercase().as_str(),
+                                    "parent" | "self" | "static"
+                                )
+                            })
+                        {
+                            args.push(Exp::variable(VariableRef::new_parameter(t)));
+                        }
+                        args.extend(self.eval_args(&arg_nodes, None));
+                        self.call_named(&format!("{fq}::{method}"), args, node)
+                    }
+                }
+            }
+            _ => empty_exp(),
+        }
+    }
+
+    /// The by-reference positions shared by every method named `m`, as one signature.
+    fn method_signature(&self, m: &str) -> Option<Signature> {
+        let mut sig: Option<Signature> = None;
+        for info in self.classes.values() {
+            if let Some(mi) = info.methods.get(m)
+                && let Some(s) = self.signatures.get(&mi.fidx)
+            {
+                let merged = sig.get_or_insert_with(|| Signature {
+                    has_this: true,
+                    ..Default::default()
+                });
+                for &b in &s.by_ref {
+                    if !merged.by_ref.contains(&b) {
+                        merged.by_ref.push(b);
+                    }
+                }
+                if merged.names.len() < s.names.len() {
+                    merged.names = s.names.clone();
+                }
+            }
+        }
+        sig
+    }
+
+    /// Calls the function `fidx`, defined in this import.
+    fn call_defined(
+        &mut self,
+        fidx: FunctionIdx,
+        recv: Option<Exp>,
+        arg_nodes: &[Node<'a>],
+        node: Node<'a>,
+    ) -> Exp {
+        let sig = self.signatures.get(&fidx).cloned();
+        let mut args = Vec::new();
+        if sig.as_ref().is_some_and(|s| s.has_this) {
+            args.push(recv.unwrap_or_else(empty_exp));
+        }
+        let (rest, writeback) = self.eval_args_sig(arg_nodes, sig.as_ref());
+        args.extend(rest);
+        let name = self.program[fidx].name.clone();
+        let style = CallStyle::DirectCall {
+            call_edges: CallEdges::Explicit(ThinVec::from(vec![name])),
+        };
+        let r = self.emit_call(style, args, node);
+        self.write_back(writeback, node);
+        r
+    }
+
+    /// Calls the function named `name`, which the import does not define (an external).
+    fn call_named(&mut self, name: &str, args: Vec<Exp>, node: Node<'a>) -> Exp {
+        let argc = self.externals.entry(name.to_string()).or_default();
+        *argc = (*argc).max(args.len());
+        let style = CallStyle::DirectCall {
+            call_edges: CallEdges::Explicit(ThinVec::from(vec![name.to_string()])),
+        };
+        self.emit_call(style, args, node)
+    }
+
+    fn emit_call(&mut self, style: CallStyle, args: Vec<Exp>, node: Node<'a>) -> Exp {
+        let r = self.fresh_temp();
+        self.emit(
+            StatementKind::CallAssign {
+                style,
+                rets: ThinVec::from(vec![r.clone()]),
+                args: ThinVec::from(args),
+            },
+            node,
+        );
+        self.reload_globals(node);
+        Exp::variable(r.clone())
+    }
+
+    /// The arguments of a call whose callee is unknown, in order.
+    fn eval_args(&mut self, arg_nodes: &[Node<'a>], _sig: Option<&Signature>) -> Vec<Exp> {
+        arg_nodes
+            .iter()
+            .map(
+                |a| match a.named_child((a.named_child_count() as u32).saturating_sub(1)) {
+                    Some(v) if v.kind() == "variadic_unpacking" => {
+                        let inner = v.named_child(0).unwrap_or(v);
+                        self.eval(inner)
+                    }
+                    Some(v) => self.eval(v),
+                    None => empty_exp(),
+                },
+            )
+            .collect()
+    }
+
+    /// The arguments of a call to a callee with signature `sig`: named arguments go to the
+    /// parameter of their name, the arguments from a variadic parameter's position on are packed
+    /// into one array, and a by-reference argument is passed in a cell. Returns the arguments and
+    /// the `(cell, place)` pairs to copy back after the call.
+    fn eval_args_sig(
+        &mut self,
+        arg_nodes: &[Node<'a>],
+        sig: Option<&Signature>,
+    ) -> (Vec<Exp>, Vec<(VariableRef, AccessPath)>) {
+        let Some(sig) = sig else {
+            return (self.eval_args(arg_nodes, None), Vec::new());
+        };
+        let mut slots: Vec<Option<Exp>> = vec![None; sig.names.len()];
+        let mut packed: Vec<(Exp, bool)> = Vec::new();
+        let mut extra: Vec<Exp> = Vec::new();
+        let mut writeback = Vec::new();
+        let mut pos = 0usize;
+        for a in arg_nodes {
+            let name = a
+                .child_by_field_name("name")
+                .map(|n| self.text(n).to_string());
+            let Some(v) = a.named_child((a.named_child_count() as u32).saturating_sub(1)) else {
+                continue;
+            };
+            let spread = v.kind() == "variadic_unpacking";
+            let v = if spread {
+                v.named_child(0).unwrap_or(v)
+            } else {
+                v
+            };
+            let i = match &name {
+                Some(n) => sig.names.iter().position(|p| p == n),
+                None => Some(pos),
+            };
+            if name.is_none() {
+                pos += 1;
+            }
+            match i {
+                Some(i) if sig.variadic.is_some_and(|k| i >= k) || spread => {
+                    let e = self.eval(v);
+                    packed.push((e, spread));
+                }
+                Some(i) if i < slots.len() => {
+                    let e = if sig.by_ref.contains(&i) && is_place_kind(v.kind()) {
+                        let (cell, place) = self.pass_by_ref(v);
+                        writeback.push((cell.clone(), place));
+                        Exp::variable(cell.clone())
+                    } else {
+                        self.eval(v)
+                    };
+                    slots[i] = Some(e);
+                }
+                _ => extra.push(self.eval(v)),
+            }
+        }
+        if let Some(k) = sig.variadic
+            && k < slots.len()
+            && !packed.is_empty()
+        {
+            let node = arg_nodes[0];
+            let arr = self.fresh_temp();
+            self.emit(
+                StatementKind::assign(arr.clone(), [Exp::new_str("array")]),
+                node,
+            );
+            for (e, spread) in packed {
+                let e = if spread {
+                    let p = match e {
+                        Exp::Path(mut ap) => {
+                            ap.push(PathSegment::field(ELEMENT_FIELD));
+                            ap
+                        }
+                        other => AccessPath::from(self.spill(other, node)),
+                    };
+                    self.read(p, node)
+                } else {
+                    e
+                };
+                self.store(
+                    AccessPath::new(arr.clone(), [PathSegment::field(ELEMENT_FIELD)]),
+                    e,
+                    node,
+                );
+            }
+            slots[k] = Some(Exp::variable(arr.clone()));
+        } else {
+            extra.extend(packed.into_iter().map(|(e, _)| e));
+        }
+        // Trailing parameters with no argument are left off, as PHP's defaults would fill them.
+        while slots.last().is_some_and(|s| s.is_none()) {
+            slots.pop();
+        }
+        let mut args: Vec<Exp> = slots
+            .into_iter()
+            .map(|s| s.unwrap_or_else(empty_exp))
+            .collect();
+        args.extend(extra);
+        (args, writeback)
+    }
+
+    /// Passes the place `v` by reference: a fresh cell holding its value at `%ref`.
+    fn pass_by_ref(&mut self, v: Node<'a>) -> (VariableRef, AccessPath) {
+        let place = self.place(v);
+        let val = self.read(place.clone(), v);
+        let cell = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(cell.clone(), [Exp::new_str("ref")]),
+            v,
+        );
+        self.store(
+            AccessPath::new(cell.clone(), [PathSegment::field(REF_FIELD)]),
+            val,
+            v,
+        );
+        (cell, place)
+    }
+
+    fn write_back(&mut self, writeback: Vec<(VariableRef, AccessPath)>, node: Node<'a>) {
+        for (cell, place) in writeback {
+            let v = self.read(
+                AccessPath::new(cell.clone(), [PathSegment::field(REF_FIELD)]),
+                node,
+            );
+            self.store(place, v, node);
+        }
+    }
+
+    /// `func_get_args()`: an array of the function's arguments.
+    fn func_get_args(&mut self, node: Node<'a>) -> Exp {
+        let arr = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(arr.clone(), [Exp::new_str("array")]),
+            node,
+        );
+        let n = self.program[self.fidx].params.parameters.len();
+        let first = usize::from(self.this.is_some());
+        let variadic = self
+            .signatures
+            .get(&self.fidx)
+            .and_then(|s| s.variadic)
+            .map(|k| k + first);
+        for i in first..n {
+            let mut p = AccessPath::from(VariableRef::new_parameter(ParameterIdx::new(i)));
+            // The variadic parameter is already an array of the rest.
+            if variadic == Some(i) {
+                p.push(PathSegment::field(ELEMENT_FIELD));
+            }
+            let p = self.read(p, node);
+            self.store(
+                AccessPath::new(arr.clone(), [PathSegment::field(ELEMENT_FIELD)]),
+                p,
+                node,
+            );
+        }
+        Exp::variable(arr.clone())
+    }
+}
+
+fn empty_exp() -> Exp {
+    Exp::new_bytes(Vec::new())
+}
+
+/// `value(e)` for an operand that supplies only its value (S19); a constant stays as it is.
+fn value_of(e: Exp) -> Exp {
+    match e {
+        Exp::Path(ap) => Exp::Value(ap),
+        other => other,
+    }
+}
+
+fn named_of<'a>(node: Node<'a>) -> Vec<Node<'a>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+fn children_by_field<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
+    let mut cursor = node.walk();
+    node.children_by_field_name(field, &mut cursor).collect()
+}
+
+/// The grammar's own `&'static str` for a node kind.
+fn tree_sitter_kind(kind: &str) -> &'static str {
+    let lang: tree_sitter::Language = tree_sitter_php::LANGUAGE_PHP.into();
+    let id = lang.id_for_node_kind(kind, true);
+    lang.node_kind_for_id(id).unwrap_or("?")
+}
+
+#[cfg(test)]
+mod tests;

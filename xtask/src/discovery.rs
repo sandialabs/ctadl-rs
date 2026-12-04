@@ -55,6 +55,13 @@ pub enum Kind {
         query: PathBuf,
         models: PathBuf,
     },
+    /// A `.php` file imported through the PHP frontend, with its `-query.json` (the sink lines)
+    /// and `-query.ctadl` models.
+    Php {
+        source: PathBuf,
+        query: PathBuf,
+        models: PathBuf,
+    },
     /// Java `native` methods plus the shared library implementing them,
     /// co-indexed as two imports of one project so the JNI bridge has both
     /// halves to join. The only two-import case kind.
@@ -119,6 +126,7 @@ impl Kind {
             Kind::Pcode { .. } | Kind::PcodeFacts { .. } => Frontend::Pcode,
             Kind::C { .. } => Frontend::C,
             Kind::Lua { .. } => Frontend::Lua,
+            Kind::Php { .. } => Frontend::Php,
             Kind::Jni { .. } => Frontend::Jni,
             Kind::AndroidIcc { .. } => Frontend::AndroidIcc,
             Kind::Cil { .. } => Frontend::Cil,
@@ -140,6 +148,8 @@ pub enum Frontend {
     /// source lines off the SARIF regions instead of going through Ghidra.
     C,
     Lua,
+    /// The tree-sitter PHP frontend, with the PHP dynamic oracle when `php` is on `PATH`.
+    Php,
     /// Not a frontend of its own: the JNI bridge, which needs the dex *and*
     /// pcode toolchains at once. It selects separately so `--frontend jni` runs
     /// the two-import cases without also running every dex and pcode case.
@@ -157,6 +167,7 @@ impl Frontend {
         Frontend::Jvm,
         Frontend::Pcode,
         Frontend::Lua,
+        Frontend::Php,
         Frontend::Jni,
         Frontend::C,
         Frontend::AndroidIcc,
@@ -170,6 +181,7 @@ impl Frontend {
             Frontend::Pcode => "pcode",
             Frontend::C => "c",
             Frontend::Lua => "lua",
+            Frontend::Php => "php",
             Frontend::Jni => "jni",
             Frontend::AndroidIcc => "android-icc",
             Frontend::Cil => "cil",
@@ -187,12 +199,13 @@ impl FromStr for Frontend {
             "pcode" => Ok(Frontend::Pcode),
             "c" => Ok(Frontend::C),
             "lua" => Ok(Frontend::Lua),
+            "php" => Ok(Frontend::Php),
             "jni" => Ok(Frontend::Jni),
             "android-icc" | "icc" => Ok(Frontend::AndroidIcc),
             "cil" => Ok(Frontend::Cil),
             other => {
                 bail!(
-                    "unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, jni, android-icc, cil)"
+                    "unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, php, jni, android-icc, cil)"
                 )
             }
         }
@@ -228,6 +241,7 @@ pub fn discover(tests_dir: &Path) -> Result<Vec<TestCase>> {
     cases.extend(discover_pcode(&tests_dir.join("c"))?);
     cases.extend(discover_pcode_facts(&tests_dir.join("pcode-facts"))?);
     cases.extend(discover_lua(&tests_dir.join("lua"))?);
+    cases.extend(discover_php(&tests_dir.join("php"))?);
     cases.extend(discover_jni(&tests_dir.join("jni"))?);
     cases.extend(discover_android_icc(&tests_dir.join("android-icc"))?);
     cases.extend(discover_cil(&tests_dir.join("cil"))?);
@@ -430,6 +444,34 @@ fn discover_lua(lua_dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
+/// Pair each `foo.php` with its `foo-query.json` and `foo-query.ctadl`. Cases report as
+/// `Php:foo`.
+fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    if !dir.is_dir() {
+        return Ok(cases);
+    }
+    for entry in read_dir_sorted(dir)? {
+        if entry.extension().and_then(|e| e.to_str()) != Some("php") {
+            continue;
+        }
+        let stem = file_stem(&entry)?;
+        let query = dir.join(format!("{stem}-query.json"));
+        if !query.is_file() {
+            continue;
+        }
+        cases.push(TestCase {
+            name: format!("Php:{stem}"),
+            kind: Kind::Php {
+                source: absolute(&entry)?,
+                models: case_models(&query)?,
+                query: absolute(&query)?,
+            },
+        });
+    }
+    Ok(cases)
+}
+
 /// Pair each `Foo.java` with its sibling `Foo.c` -- the shared library implementing
 /// its `native` methods -- and its kebab-cased `foo.json` (with its [`case_models`]).
 /// All three must be present:
@@ -590,6 +632,7 @@ mod tests {
                     | Kind::Pcode { models, .. }
                     | Kind::C { models, .. }
                     | Kind::Lua { models, .. }
+                    | Kind::Php { models, .. }
                     | Kind::Jni { models, .. } => {
                         assert_eq!(
                             models.extension().and_then(|e| e.to_str()),

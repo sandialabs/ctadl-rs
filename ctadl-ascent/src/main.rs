@@ -325,6 +325,8 @@ pub enum ImportLanguage {
     C,
     /// Treat as Lua source files (parsed with the tree-sitter Lua grammar)
     Lua,
+    /// Treat as PHP source files (parsed with the tree-sitter PHP grammar)
+    Php,
     /// Export pcode via Ghidra. The artifact may be a binary to import, an existing
     /// local Ghidra project (`<name>.gpr` or its directory), or a Ghidra Server
     /// repository URL (`ghidra://…`).
@@ -1431,6 +1433,7 @@ fn autodetect_import_language<P: AsRef<Path>>(
         ImportLanguage::Jvm => Jvm,
         ImportLanguage::C => C,
         ImportLanguage::Lua => Lua,
+        ImportLanguage::Php => Php,
         ImportLanguage::Pcode => Pcode,
         ImportLanguage::Flowy => Flowy,
         ImportLanguage::Cil => Cil,
@@ -1457,6 +1460,7 @@ fn autodetect_import_language<P: AsRef<Path>>(
                 Some("class") => Jvm,
                 Some("jar") => Jar,
                 Some("lua") => Lua,
+                Some("php") => Php,
                 Some("tnt") => Flowy,
                 // A PE file is .NET when it has CLI metadata, and native otherwise.
                 Some("dll" | "exe") if ctadl_ascent::languages::cil::is_cli_image(path) => Cil,
@@ -1791,6 +1795,11 @@ mod tests {
             (&["README"][..], C, vec![]),
             (&["a.c", "sub/b.lua"][..], Mixed, vec![C, Lua]),
             (&["a.h", "b.lua"][..], Mixed, vec![C, Lua]),
+            (&["a.php", "sub/b.php"][..], Php, vec![Php]),
+            (&["a.php", "src/b.c"][..], Mixed, vec![C, Php]),
+            (&["a.php", "b.h"][..], Mixed, vec![C, Php]),
+            (&["a.php", "b.lua"][..], Mixed, vec![Lua, Php]),
+            (&["a.c", "b.lua", "c.php"][..], Mixed, vec![C, Lua, Php]),
         ];
         if assembly.is_some() {
             cases.extend([
@@ -1798,6 +1807,7 @@ mod tests {
                 (&["App.dll", "src/a.c"][..], Mixed, vec![C, Cil]),
                 (&["App.dll", "a.lua"][..], Mixed, vec![Lua, Cil]),
                 (&["App.dll", "a.c", "b.lua"][..], Mixed, vec![C, Lua, Cil]),
+                (&["App.dll", "a.php"][..], Mixed, vec![Php, Cil]),
                 // Only the directory's own assemblies are .NET's.
                 (&["bin/App.dll", "a.c"][..], C, vec![C]),
             ]);

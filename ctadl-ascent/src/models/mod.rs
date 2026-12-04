@@ -59,6 +59,7 @@ pub const DEFAULT_DSL_MODELS: &[(&str, &str)] = &[
     ),
     ("lua-index.ctadl", include_str!("defaults/lua-index.ctadl")),
     ("cil-index.ctadl", include_str!("defaults/cil-index.ctadl")),
+    ("php-index.ctadl", include_str!("defaults/php-index.ctadl")),
 ];
 
 /// Returns the built-in default models for the program `index` was built from, selected by its
@@ -165,6 +166,10 @@ fn default_portcullis_index(
 ) -> Option<usize> {
     if native_code(language, vmt) {
         return Some(1);
+    }
+    // PHP shares Lua's name-based dispatch table, so only the language tells the two apart.
+    if language == Some(ArtifactLanguage::Php) {
+        return Some(4);
     }
     match &vmt.dispatch {
         Dispatch::Java { .. } => Some(0),

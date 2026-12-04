@@ -39,7 +39,7 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 
 | Term | Meaning |
 | --- | --- |
-| **Artifact** | An input: `.dex`, `.jar`, `.class`, APK/XAPK, a directory of C files, a native binary (via Ghidra p-code), .NET assemblies, Lua, Flowy (CTADL's test language), or a directory holding sources in several of these languages ([frontends.md](frontends.md#a-directory-in-several-languages)). |
+| **Artifact** | An input: `.dex`, `.jar`, `.class`, APK/XAPK, a directory of C files, a native binary (via Ghidra p-code), .NET assemblies, Lua, PHP, Flowy (CTADL's test language), or a directory holding sources in several of these languages ([frontends.md](frontends.md#a-directory-in-several-languages)). |
 | **Store** | Where CTADL keeps imports and projects, with their indexes, between runs. |
 | **Import** | An artifact lowered to CTADL IR and saved in the store. An APK yields sub-imports for its native libraries, and a directory holding several languages one sub-import per language; those share globals by name, but their calls into each other are not connected. |
 | **Project** | A named set of imports indexed together. |

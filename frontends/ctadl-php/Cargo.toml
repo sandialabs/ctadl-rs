@@ -1,0 +1,20 @@
+[package]
+name = "ctadl-php"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+ctadl-import = { workspace = true, features = ["ts"] }
+ctadl-ir = { workspace = true, features = ["serde"] }
+hashbrown = "0.16"
+log = "0.4"
+smallvec = "1"
+source-info = { workspace = true, features = ["serde"] }
+tree-sitter = "0.26"
+tree-sitter-php = "0.24"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
