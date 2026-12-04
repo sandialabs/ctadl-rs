@@ -188,6 +188,99 @@ Consequences for measurement:
   this way, use `ctadl diff-query`, which by default compares which sources reach which
   sinks (see *Comparing two query outputs*).
 
+All of this holds for indexes that reached their fixpoint. Two indexes of one project that
+stopped at a time limit (next section) also differ in where each run stopped: the limit is
+wall-clock time, so a run on a busier machine, on another engine or with another `-j` derives
+more or fewer rows in the same time. `ctadl diff-index` then reports tables that differ, the run
+that went on longer usually holding a superset of the other's rows. `ctadl diff-query` reports
+any result only one of them found, and their execution notifications differ even when the
+results do not, because their properties hold the row counts at the stop (`rows`, `totalRows`,
+`sharePercent`, `topSharePercent`). To check a change, compare indexes that reached their
+fixpoint.
+
+# Time-limited indexing
+
+`ctadl index` and `ctadl go` take `--index-timeout <SECS>`, a wall-clock limit on the index
+fixpoint. Without the flag, the limit comes from `CTADL_INDEX_TIMEOUT_SECS`; when both are
+given, the flag wins. Without either, the index runs to its fixpoint.
+
+```
+ctadl index app --index-timeout 600
+CTADL_INDEX_TIMEOUT_SECS=600 ctadl index app      # the same, when the flag is absent
+ctadl go --index-timeout 600 app.apk
+```
+
+The limit covers the fixpoint only, not import, SSA or saving. It is checked between
+iterations of the fixpoint, never inside one, so a run overshoots the limit by however long its
+last iteration took. Ascent runs the fixpoint as a sequence of SCCs; the one running when the
+limit passes stops after its iteration, and the SCCs after it never run.
+
+A run that stops still saves its index. Its tables hold every row the fixpoint had derived when
+it stopped, including those of the SCC that was running, and `ctadl query` reads it as it reads
+any index. Every result from it may be missing flows: a flow that needs rows the run had not yet
+derived is not there. The index says it is partial in three places:
+
+- **Its record.** The `engine` object of `index_config.json` holds `timeout_secs`, the limit
+  (`null` for none), and `reached_fixpoint`, `false` for a run that stopped.
+- **Its profile.** `profile.json` holds the same two keys, `reached_fixpoint` and
+  `timeout_secs`, and, for a run that stopped, `heavy_functions` (below).
+- **Its notifications.** `notifications.sarif` gets one `CTADL0114.index-stopped` notification,
+  level `warning`, message id `timeout`: "the index stopped at its N s limit before reaching a
+  fixpoint; every result from it may be missing flows". Its arguments are the limit and the
+  seconds the fixpoint ran; its properties are `stopReason` (`timeout`) and `timeoutSecs`, the
+  limit (0 when no limit was set). When no function is heavy, it also holds `topSharePercent`,
+  the largest share of `locals` rows any one function had, so a low number tells you the growth
+  is spread out. Being a warning, it is counted in the warnings `ctadl index` logs at the end,
+  and every `ctadl query` on the index copies it into its SARIF. A run that reaches its
+  fixpoint adds none of this.
+
+All three files are in the project's index directory, such as
+`~/.local/state/ctadl/projects/app/index/`.
+
+## Heavy functions
+
+After a run stops, the engine counts the `locals` rows of each function, unconditional and
+conditional, in the state the run stopped in. A function is heavy when it holds at least 25% of
+all `locals` rows and at least 1,000,000 of them; at most the 5 with the most rows are reported,
+most rows first. The global frame counts in the total but is never reported. A function that
+dominates `locals` this way is usually the cause of the blowup, such as sqlite3's VDBE loop or
+Lua's VM loop.
+
+Each heavy function gets one `CTADL0115.heavy-function` notification, level `note`, after the
+`CTADL0114`. On a sqlite3 binary indexed with `--index-timeout 60 -j 1`, its message
+reads (wrapped here):
+
+```
+FUN_004a64a4 holds 197858644 of 205326584 `locals` rows (96%) when the index stopped after 66 s.
+To index without its body, losing every flow through it and the calls it makes unless a
+propagation model keeps them, add to a model file: skip_analysis("FUN_004a64a4");
+```
+
+Its properties are `function` (the full name), `relation` (`locals`), `rows`, `totalRows`,
+`sharePercent` (an integer, rounded down) and `model`, the line to add to a model file. The line
+names the function by its full name, quoted as a Portcullis string, so it parses and matches
+that function as written:
+
+```
+jq -r '.runs[].invocations[].toolExecutionNotifications[]
+       | select(.descriptor.id == "CTADL0115.heavy-function") | .properties.model' \
+  ~/.local/state/ctadl/projects/app/index/notifications.sarif > skip.ctadl
+ctadl index app --models skip.ctadl
+```
+
+Pass the model files the earlier run used too; `--models` names every file the index reads
+besides the built-in defaults.
+
+Skipping a function is not free. `skip_analysis` keeps the function's body out of the index, so
+every flow through its body and through the calls it makes is lost, and the calls are gone from
+the call graph. A `propagation` model on the same function keeps the flows you know of; see
+`skip_analysis` in [portcullis.md](portcullis.md). Treat the notification as a pointer to where
+the index spends its rows, and decide per function whether its flows matter.
+
+`profile.json` lists the same functions under `heavy_functions`, each with `name`, `rows` and
+`share_percent`; the key is absent for a run that reached its fixpoint. The counts depend on
+where the run stopped, so they vary from run to run (see *`index` is not deterministic*).
+
 # Comparing two index runs
 
 To check whether two `ctadl index` runs wrote the same index (serial and parallel, before and
