@@ -1202,6 +1202,8 @@ pub enum ArtifactLanguage {
     Mixed,
     /// Treat as PHP source files
     Php,
+    /// Python source or compiled bytecode.
+    Python,
 }
 
 impl ArtifactLanguage {
@@ -1215,6 +1217,7 @@ impl ArtifactLanguage {
         ArtifactLanguage::Xapk,
         ArtifactLanguage::C,
         ArtifactLanguage::Lua,
+        ArtifactLanguage::Python,
         ArtifactLanguage::Pcode,
         ArtifactLanguage::Flowy,
         ArtifactLanguage::Cil,
@@ -1235,6 +1238,7 @@ impl ArtifactLanguage {
             ArtifactLanguage::C => "c",
             ArtifactLanguage::Lua => "lua",
             ArtifactLanguage::Php => "php",
+            ArtifactLanguage::Python => "python",
             ArtifactLanguage::Pcode => "pcode",
             ArtifactLanguage::Flowy => "flowy",
             ArtifactLanguage::Cil => "cil",

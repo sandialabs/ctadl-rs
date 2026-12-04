@@ -1,0 +1,9 @@
+{
+  over: [
+    {
+      flow: [5, 6, 0],
+      kind: "index",
+      why: "list elements share one access path, so the clean items[0] reads the tainted element",
+    },
+  ],
+}

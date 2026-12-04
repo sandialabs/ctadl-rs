@@ -1,0 +1,9 @@
+{
+  over: [
+    {
+      flow: [5, 7, 0],
+      kind: "computed",
+      why: "the oracle follows values, not computations: len() drops the marker",
+    },
+  ],
+}

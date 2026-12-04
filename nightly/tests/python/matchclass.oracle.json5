@@ -1,0 +1,11 @@
+{
+  known_miss: [
+    {
+      flow: [14, 17, 0],
+      versions: ["3.10"],
+      kind: "unhandled-opcode",
+      ticket: "python-match-3.10",
+      why: "ROT_TWO is dropped",
+    },
+  ],
+}

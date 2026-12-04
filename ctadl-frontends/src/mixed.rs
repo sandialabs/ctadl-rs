@@ -20,6 +20,8 @@ const SOURCE_EXTENSIONS: &[(&str, ArtifactLanguage)] = &[
     ("h", ArtifactLanguage::C),
     ("lua", ArtifactLanguage::Lua),
     ("php", ArtifactLanguage::Php),
+    ("py", ArtifactLanguage::Python),
+    ("pyc", ArtifactLanguage::Python),
 ];
 
 /// The languages `dir` holds code in, each once, in [`SOURCE_EXTENSIONS`] order followed by

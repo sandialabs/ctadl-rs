@@ -23,7 +23,7 @@ ctadl-flowy = { workspace = true, features = ["serde"] }
 ctadl-c.workspace = true
 ctadl-dex.workspace = true
 ctadl-cil.workspace = true
-ctadl-frontends = { workspace = true, features = ["apk", "xapk", "pcode", "lua", "php", "c", "flowy", "cil"] }
+ctadl-frontends = { workspace = true, features = ["apk", "xapk", "pcode", "lua", "php", "c", "flowy", "cil", "python"] }
 ctadl-index.workspace = true
 ctadl-index-diff.workspace = true
 ctadl-query-diff.workspace = true
@@ -31,7 +31,7 @@ ctadl-index-lsm.workspace = true
 ctadl-index-lsm-par.workspace = true
 ctadl-index-par.workspace = true
 ctadl-index-serial.workspace = true
-ctadl-import = { workspace = true, features = ["dex", "jvm", "pcode", "ts", "flowy", "cil"] }
+ctadl-import = { workspace = true, features = ["dex", "jvm", "pcode", "ts", "flowy", "cil", "python"] }
 ctadl-ir = { workspace = true, features = ["serde"] }
 ctadl-jvm.workspace = true
 ctadl-lua.workspace = true

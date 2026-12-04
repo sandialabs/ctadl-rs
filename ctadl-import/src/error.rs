@@ -15,6 +15,15 @@ use thiserror::Error;
 /// error in a per-language type first.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[cfg(feature = "python")]
+    #[error("python serializer error: {0}")]
+    PythonSerialize(#[from] python_bytecode_reader::SerializeError),
+    #[cfg(feature = "python")]
+    #[error("python bytecode parse error: {0}")]
+    PythonParse(#[from] python_bytecode_reader::ParseError),
+    #[cfg(feature = "python")]
+    #[error("python conversion error: {0}")]
+    PythonConversion(String),
     #[error("i/o error")]
     Io(#[from] std::io::Error),
     #[error("path error: {message}")]
