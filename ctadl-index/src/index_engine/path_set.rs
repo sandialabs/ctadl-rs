@@ -42,6 +42,14 @@ pub struct Splits<'a> {
     pub wild: &'a [(Path, Path)],
 }
 
+impl<'a> Splits<'a> {
+    /// The exact splits whose `rest` is not empty: all but the last, `(p, [])`.
+    #[inline]
+    pub fn proper(&self) -> &'a [(Path, Path)] {
+        self.exact.split_last().map_or(&[], |(_, init)| init)
+    }
+}
+
 /// The candidate `body[..n] · [junction] · base`: the first `n` segments of `body`, then an
 /// offset segment when `junction` is `Some`, then the existing path `base`. Normalized: no two
 /// offsets are adjacent and no offset is zero.

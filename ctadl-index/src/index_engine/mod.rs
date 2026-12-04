@@ -1118,7 +1118,7 @@ pub trait CondStores {
     fn cond_heap_report(&self) -> String;
     fn locals_rows(&self) -> Box<dyn Rows<LocalsCondRow> + '_>;
     fn assign_like_rows(&self) -> Box<dyn Rows<AssignLikeCondRow> + '_>;
-    /// Writes the four relations, whose fields hold no rows, to `dump`.
+    /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
     fn dump_cond_stores(&self, dump: &mut dump::RelationDump<'_>);
 }
 
@@ -1225,6 +1225,11 @@ macro_rules! cond_stores {
                     "edge_split",
                 );
                 dump_rows(&assign::AsRows(&self.__ext_dst_ind_common), dump, "ext_dst");
+                dump_rows(
+                    &assign::AsRows(&self.__assign_sparse_ind_common),
+                    dump,
+                    "assign_sparse",
+                );
             }
         }
     };
@@ -1684,13 +1689,24 @@ ascent_source! {
         if let Some(i) = v1.as_formal(),
         let p1 = Path::empty();
 
+    // The edges that read a non-empty source path or have a global end: what the split and
+    // global rules below scan `assign_like` for. Nearly every edge is a whole-variable copy
+    // between locals, so each of those rules scanning all of `assign_like` would do one pass
+    // per rule over rows none of them keeps; this is the one pass.
+    // Held in the `assign_like` store, so a condition that grows replaces the row.
+    #[ds($crate::index_engine::cond_trie::assign)]
+    relation assign_sparse(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    assign_sparse(f, v1, p1, v2, p2, *c) <--
+        assign_like(f, v1, p1, v2, p2, c),
+        if !p2.is_empty() || v1.is_global() || v2.is_global();
+
     // Semantics: G2. A global is a root of local reachability like a formal, in every
     // function that mentions it: in its own text, or in an edge instantiated from a callee's
     // summary, or in the global frame, which mentions every global. The flows its paths reach
     // are summaries (with a formal) or program-level edges (with another global), below.
     relation global_mention(FunctionId, GlobalId);
     global_mention(f, g) <--
-        assign_like(f, v1, _, v2, _, _),
+        assign_sparse(f, v1, _, v2, _, _),
         for g in [v1.as_global(), v2.as_global()].into_iter().flatten();
     global_mention(f, g) <-- callee_info(f, _, v, _, _), if let Some(g) = v.as_global();
     global_mention(f, g) <--
@@ -1731,13 +1747,19 @@ ascent_source! {
     // The exact and wild keys of a `locals` path. Two relations rather than a flag column: a
     // literal in a clause makes Ascent index that column alone, and the planner then drives
     // whole-relation scans off a two-key index.
+    //
+    // Only the proper splits, with a non-empty `rest`: the whole-path split `(p, [])` of a
+    // `locals` path and that of an edge's source path are one match, an edge read whole at a
+    // path `locals` holds whole, which the edge rule below joins directly. Splitting both
+    // sides at it would derive every such step twice and materialize a copy of `assign_like`
+    // in `edge_split` and in `ext_dst`.
     // Held in the `locals` store: same shape, `(f, v, key)` probed exactly, `(rest, p)` leaves.
     #[ds($crate::index_engine::locals_trie)]
     relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
     locals_key(f, v, key, rest, p) <--
         reach_vp(f, v, p),
         path_set(ps),
-        for (key, rest) in ps.splits(p).exact;
+        for (key, rest) in ps.splits(p).proper();
     relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
     locals_key_wild(f, v, key, rest, p) <--
         reach_vp(f, v, p),
@@ -1753,22 +1775,31 @@ ascent_source! {
     // edges and the expanded edges below carry the edge's condition.
     lattice assign_wild(FunctionId, FlowVariable, Path, i64, FlowVariable, Path, Cond);
     assign_wild(f, v2, key, m, v1, p1, *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         if let Some((key, m)) = ps.split_trailing_offset(p2);
-    // The exact and wild keys of an edge's source path.
+    // The proper exact keys and the wild keys of an edge's source path.
     // Held in the `locals` store's shape: `(f, v2, key)` probed exactly.
     #[ds($crate::index_engine::cond_trie::locals)]
     relation edge_split(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
     edge_split(f, v2, key, rest, (*v1, *p1), *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
-        for (key, rest) in ps.splits(p2).exact;
+        for (key, rest) in ps.splits(p2).proper();
     lattice edge_split_wild(FunctionId, FlowVariable, Path, Path, FlowVariable, Path, Cond);
     edge_split_wild(f, v2, key, rest, v1, p1, *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
+        assign_sparse(f, v1, p1, v2, p2, c),
         path_set(ps),
         for (key, rest) in ps.splits(p2).wild;
+
+    // Semantics: S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from
+    // `a.p4` give `v1.p1` reached from `a.p4`: the whole-path split of both sides, joined on
+    // `(f, v2, p2)` with no split relation in between. A `locals` path is a member, so the
+    // `path_set` test the split rules make is already passed.
+    locals(f, v1, p1, a, p4, c) <--
+        assign_like(f, v1, p1, v2, p2, c1),
+        locals(f, v2, p2, a, p4, c2),
+        if let Some(c) = c1.and(*c2);
 
     // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
     // `docs/limitations.md`). `ext_dst` is S6, the forward rule: the suffix `rest` of an
@@ -1829,18 +1860,7 @@ ascent_source! {
 
     // Compute assignments from call sites
     //
-    // Semantics: S10's copies `p_i = a_i` and `r = ret`, written as edges in both directions
-    // between the actual and the call-arg vertex. The reverse edge stands for S8's backward rule
-    // through the copy, filtered by `isout` and the formal's `FormalType`: `SharedFields` is S8's
-    // "the empty suffix moves forward only". `Shared` also writes the whole variable back
-    // ("shared formals" row, adds), and `Copied` writes nothing back ("copied formals" row,
-    // loses).
-    assign_like(func_id, v.clone(), p, cv.clone(), Path::empty(), Cond::Always),
-    assign_like(func_id, cv.clone(), Path::empty(), v.clone(), p, Cond::Always) <--
-        actual_param(call_site_slice, n, vx),
-        let InsnSiteId {func_id, insn_id} = InsnSiteId::unpack_from_slice(&**call_site_slice).unwrap(),
-        let cv = call_arg!(insn_id, *n),
-        let FlowVertex(v, p, ..) = vx;
+    // The assignments from call sites are seeded with the program's own (`EngineInput::new`).
 
     // Compute assignments from summaries: an unconditional summary at every site that calls
     // its function, under the site's condition. A conditional one is applied by rule 3.2.
@@ -2366,7 +2386,7 @@ ascent_source! {
     // into every function.
     relation global_read(FunctionId, GlobalId, Path);
     global_read(f, g, p) <--
-        assign_like(f, _, _, v, p, _),
+        assign_sparse(f, _, _, v, p, _),
         if *f != GLOBAL_FRAME,
         if let Some(g) = v.as_global();
     global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
@@ -2551,6 +2571,20 @@ impl<'a> EngineInput<'a> {
                 )
             },
         ));
+        // Semantics: S10's copies `p_i = a_i` and `r = ret`, written as edges in both directions
+        // between the actual and the call-arg vertex. The reverse edge stands for S8's backward
+        // rule through the copy, filtered by `isout` and the formal's `FormalType`:
+        // `SharedFields` is S8's "the empty suffix moves forward only". `Shared` also writes the
+        // whole variable back ("shared formals" row, adds), and `Copied` writes nothing back
+        // ("copied formals" row, loses). They are facts, so they are built here, straight into
+        // the store, rather than derived in the fixpoint and merged through its delta.
+        assign_like.reserve(2 * facts.actual_param.len());
+        for (site, n, FlowVertex(v, p, ..)) in &facts.actual_param {
+            let InsnSiteId { func_id, insn_id } = InsnSiteId::unpack_from_slice(&**site).unwrap();
+            let cv = call_arg!(insn_id, *n);
+            assign_like.push((func_id, *v, *p, cv, Path::empty()));
+            assign_like.push((func_id, cv, Path::empty(), *v, *p));
+        }
         log::debug!(
             "[mem cp] + assign_like ({} rows, facts.assign consumed): {:.1} MB",
             assign_like.len(),
