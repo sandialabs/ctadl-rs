@@ -2300,9 +2300,17 @@ impl<'a> Lowerer<'a> {
                 let ap = self.eval_lvalue(name_node, blk);
                 Some(self.emit_loads(blk, ap))
             }
-            // A closure's upvalue is called through the value it captured, unless it aliases a
-            // name, as a borrowed local does.
-            None if self.cur_upvalues.contains(name) && self.qname_of(name_node).is_none() => {
+            // A closure's upvalue is called through the value it captured, with the same
+            // exceptions as a borrowed local.
+            None if self.cur_upvalues.contains(name)
+                && self.qname_of(name_node).is_none()
+                && !self
+                    .borrowed
+                    .get(&self.fidx)
+                    .and_then(|b| b.get(name))
+                    .and_then(|decl| self.defined_locals.get(decl))
+                    .is_some_and(|d| d.contains(name)) =>
+            {
                 let ap = self.eval_lvalue(name_node, blk);
                 Some(self.emit_loads(blk, ap))
             }
@@ -3703,6 +3711,7 @@ mod tests {
     fn a_closure_calls_a_captured_value_through_the_value() {
         // An anonymous closure that calls a parameter or local of its enclosing function calls
         // the value it captured, not a function of the same name: here the chunk's `resolve`.
+        // A local that `function f()` defines holds nothing, so a call through it stays by name.
         let src = r#"
             local function wrap(f, resolve)
               return function(v) resolve(f(v)) end
@@ -3714,10 +3723,16 @@ mod tests {
               end)
             end
             local function resolve(v) end
+            local helper
+            if x then
+              function helper() return 1 end
+              add(function() helper() end)
+            end
         "#;
         let info = import_modules(&[("m", src)]);
         assert_eq!(direct_calls(&info, "m.%anon0"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "m.%anon3"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon4"), ["helper"]);
         let dump = info.program.to_string();
         assert!(dump.contains("assign %L0 = @p0.resolve "), "{dump}");
         assert!(
