@@ -2,7 +2,7 @@
 //! iterations and time, with each rule's time, and the heap bytes of the `locals` store and of
 //! every interner. `IndexResult::try_save` writes it next to the index as `profile.json`, so runs
 //! can be compared relation by relation (across commits, or against a run stopped by
-//! `CTADL_INDEX_TIMEOUT_SECS`) without rerunning them with logging on.
+//! `--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) without rerunning them with logging on.
 //!
 //! The counts and times come from the summaries ascent generates (`relation_sizes_summary`,
 //! `scc_times_summary`), which are the only form in which ascent exposes them; this module
@@ -22,7 +22,8 @@ pub const PROFILE_FILE: &str = "profile.json";
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct IndexProfile {
-    /// False when `CTADL_INDEX_TIMEOUT_SECS` stopped the run first; every number is then partial.
+    /// False when the limit (`--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) stopped the run
+    /// first; every number is then partial.
     pub reached_fixpoint: bool,
     pub timeout_secs: Option<u64>,
     /// Wall time of the fixpoint itself, seeding and extraction excluded.
