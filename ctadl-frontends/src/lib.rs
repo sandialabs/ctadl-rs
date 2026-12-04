@@ -11,7 +11,8 @@ of packaging other artifacts rather than languages of their own:
   ([`xapk`]).
 
 Neither one can live in `ctadl-dex`, because that would pull Ghidra into a crate that exists in
-order to avoid it.
+order to avoid it. A directory holding sources in several languages is a container too: each
+language is imported on its own ([`mixed`]).
 
 # Features
 
@@ -36,6 +37,7 @@ pub mod apk_native;
 pub mod budget;
 #[cfg(feature = "flowy")]
 pub mod flowy;
+pub mod mixed;
 #[cfg(feature = "xapk")]
 pub mod xapk;
 
@@ -134,24 +136,9 @@ type BudgetRef<'a> = Option<&'a budget::Budget>;
 type BudgetRef<'a> = Option<&'a std::convert::Infallible>;
 
 /// [`import_artifact`], with the budget a container's sub-imports run under.
-// Only the container-format arms read `opts` and `budget`, and the log line at the end cannot be
-// reached in a build with no language enabled at all. Both depend on the feature set, not on the
-// code.
+// Only the container-format arms read `budget`, and the APK and bundle arms are compiled only
+// with the `apk` feature.
 #[cfg_attr(not(feature = "apk"), allow(unused_variables))]
-#[cfg_attr(
-    not(any(
-        feature = "dex",
-        feature = "jvm",
-        feature = "apk",
-        feature = "xapk",
-        feature = "pcode",
-        feature = "lua",
-        feature = "c",
-        feature = "flowy",
-        feature = "cil"
-    )),
-    allow(unreachable_code)
-)]
 fn import_artifact_in(
     import: &ArtifactImport,
     opts: ImportOptions<'_>,
@@ -166,9 +153,7 @@ fn import_artifact_in(
     );
     #[cfg_attr(not(any(feature = "dex", feature = "jvm")), allow(unused_mut))]
     let mut notifications = Notifications::new();
-    // The type is written out because in a build with no language enabled, every arm returns
-    // early and there is nothing for the compiler to infer from.
-    let program_info: ProgramInfo = match &import.language {
+    let program_info = match &import.language {
         #[cfg(feature = "dex")]
         Dex => {
             let dex = ctadl_dex::import_dex(&import.artifact_path)?;
@@ -195,6 +180,11 @@ fn import_artifact_in(
         }
         #[cfg(not(feature = "xapk"))]
         Xapk => return Err(unsupported(Xapk, "xapk")),
+
+        Mixed => {
+            record_sub_imports(import, mixed::import_languages(import, opts)?)?;
+            ProgramInfo::default()
+        }
 
         #[cfg(feature = "jvm")]
         Jar => {
@@ -413,7 +403,6 @@ fn import_and_save_in(
 /// This reloads the config instead of saving the caller's copy back, because a sub-import may
 /// have changed the parent's config in the meantime. The caller reloads after this call to see
 /// the names written here.
-#[cfg(feature = "apk")]
 fn record_sub_imports(import: &ArtifactImport, sub_imports: Vec<String>) -> Result<(), Error> {
     if sub_imports.is_empty() {
         return Ok(());

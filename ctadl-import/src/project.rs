@@ -351,7 +351,8 @@ pub struct ArtifactImport {
     /// Names of imports derived from this one: the native libraries extracted out of
     /// an APK and lowered through the pcode frontend (see
     /// `ctadl_frontends::apk_native`), or an XAPK's split APKs and their libraries (see
-    /// `ctadl_frontends::xapk`). A project naming this import co-indexes
+    /// `ctadl_frontends::xapk`), or a mixed directory's one import per language (see
+    /// `ctadl_frontends::mixed`). A project naming this import co-indexes
     /// these too, which is what lets the JNI bridge see both halves of the boundary
     /// from a single `ctadl import app.apk`. Empty for every other language.
     #[serde(default)]
@@ -1196,6 +1197,9 @@ pub enum ArtifactLanguage {
     Flowy,
     /// Treat as a .NET assembly (`.dll`/`.exe` with CLI metadata), or a directory of them
     Cil,
+    /// A directory holding sources in more than one language: no code of its own, and one
+    /// sub-import per language.
+    Mixed,
 }
 
 impl ArtifactLanguage {
@@ -1212,6 +1216,7 @@ impl ArtifactLanguage {
         ArtifactLanguage::Pcode,
         ArtifactLanguage::Flowy,
         ArtifactLanguage::Cil,
+        ArtifactLanguage::Mixed,
     ];
 
     /// The lowercase spelling a model generator's `in` block uses. Distinct from the
@@ -1229,6 +1234,7 @@ impl ArtifactLanguage {
             ArtifactLanguage::Pcode => "pcode",
             ArtifactLanguage::Flowy => "flowy",
             ArtifactLanguage::Cil => "cil",
+            ArtifactLanguage::Mixed => "mixed",
         }
     }
 

@@ -79,3 +79,22 @@ Dex is the most mature frontend, so it is the example wherever it meets a princi
 - **Translate what you can, and leave out what's costly.** Dex calls an `invoke-custom` site with an unknown target instead of modeling bootstrap methods.
 - **Record what you leave out.** Dex reports its splitting of R8-merged classes as one notification, with the counts as properties.
 - **Recover where it's safe, and stop where it would mean guessing.** C keeps lowering past a construct tree-sitter can't parse, and `CTADL_ERROR_ON_AST` turns those reports into errors. JVM imports a method `jvm-reader` cannot decode without a body, rather than guess at its instructions, and keeps the rest of the class.
+
+# A directory in several languages
+
+`ctadl import <dir>` imports a directory in every language it holds: C (`.c`, `.h`) and Lua
+(`.lua`) anywhere in its tree, and .NET when the directory itself holds an assembly. A directory
+holding one of them imports as that language, under the directory's name, as it always has. A
+directory holding several imports as a container of language `mixed`, under the directory's name,
+that holds no code itself and records one sub-import per language, named `<name>__<language>`
+(`src__c`, `src__lua`). Each sub-import is the whole directory, read by its own frontend, which
+reads only its own files; this is why a frontend that takes a directory must skip files that are
+not in its language rather than fail on them. Naming the container in `ctadl index` indexes every
+language together. `--language` imports the directory in that one language only.
+
+The languages are indexed together but not joined. They share globals by name, as any imports in
+one project do, but a call from one language into another, such as Lua calling a C function it
+binds, is not connected: there is no bridge like JNI's ([jni.md](jni.md)).
+
+A frontend that reads source files from a directory joins this by adding its extensions to
+`SOURCE_EXTENSIONS` in `ctadl-frontends/src/mixed.rs`.
