@@ -17,8 +17,8 @@ language is imported on its own ([`mixed`]).
 # Features
 
 A program that uses this crate says which languages it reads. The default set is `dex`, `jvm`
-and `apk`. `pcode`, `lua`, `php`, `c`, `xapk`, `flowy` and `cil` are off unless asked for. Each one adds a
-single front-end crate and the matching `ctadl-import` error variants.
+and `apk`. `pcode`, `lua`, `php`, `c`, `xapk`, `flowy` and `cil` are off unless asked for. Each
+one adds a single front-end crate and the matching `ctadl-import` error variants.
 
 [`ArtifactLanguage`] always lists every language, whatever is enabled. It is an enum, so the
 unused names cost nothing, and `--help` should keep naming every language the tool knows about.

@@ -8,12 +8,13 @@
 //!
 //! # What it does
 //!
-//! An import is a single `.php` file or a directory tree of them. Each file's top-level code
-//! becomes a function `__php_main__::<path>` (the path relative to the import root). Every
-//! `function`, every method with a body and every closure becomes a function too. Lowering runs
-//! in two passes over the whole import: [`Lowerer::collect`] records every declaration (functions,
-//! classes and their methods, supertypes and parameter shapes) so that a call in one file can
-//! resolve to a definition in another, then [`Lowerer::lower_function`] lowers each body.
+//! An import is a single `.php` file or a directory tree, of which it reads only the `.php`
+//! files (not following symbolic links). Each file's top-level code becomes a function
+//! `__php_main__::<path>` (the path relative to the import root). Every `function`, every method
+//! with a body and every closure becomes a function too. Lowering runs in two passes over the
+//! whole import: [`Lowerer::collect`] records every declaration (functions, classes and their
+//! methods, supertypes and parameter shapes) so that a call in one file can resolve to a
+//! definition in another, then [`Lowerer::lower_function`] lowers each body.
 //!
 //! # Conventions (S19)
 //!
