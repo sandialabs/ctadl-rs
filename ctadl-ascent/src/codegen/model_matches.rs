@@ -65,6 +65,9 @@ impl std::fmt::Display for BridgeStats {
 #[derive(Debug, Clone, Default)]
 pub struct ModelCodegenReport {
     pub summaries: usize,
+    /// Propagation rows left out because their destination is no output of the formal they
+    /// write.
+    pub not_out: usize,
     pub declared_paths: usize,
     pub bridges: Vec<BridgeStats>,
 }
@@ -93,8 +96,10 @@ pub fn codegen_model_matches(
         .copied()
         .chain(dispatch_propagations(matches))
         .collect();
+    let (summaries, not_out) = codegen_propagations(&propagations, &arg_arity, facts, source_info);
     ModelCodegenReport {
-        summaries: codegen_propagations(&propagations, &arg_arity, facts, source_info),
+        summaries,
+        not_out,
         declared_paths: codegen_declared_paths(matches, facts),
         bridges: codegen_bridges(matches, &num_params, facts, source_info),
     }
@@ -137,18 +142,40 @@ fn dispatch_propagations(
 // Propagations
 // ---------------------------------------------------------------------------
 
-/// Turns matched propagation models into `facts.summary` rows.
+/// Turns matched propagation models into `facts.summary` rows, and returns how many it emitted
+/// and how many it left out.
 ///
 /// This is where a propagation's port paths enter `model_paths` -- the bucket that
 /// concatenates with every program path -- so the port semantics documented for `propagation`
 /// depend on the rows landing here rather than in `facts.paths`.
+///
+/// A row obeys the formal type of the parameter it writes, as a summary derived from a body does
+/// (`isout`): one whose destination is no output of that formal is left out, so a write to the
+/// whole value or the `#value` of a `SharedFields` formal does not reach the caller. A formal the
+/// front end did not declare, such as a synthetic dispatch function's, is `Shared`.
 fn codegen_propagations(
     propagations: &[PropagationMatch],
     arg_arity: &HashMap<FunctionId, i16>,
     facts: &mut IndexFacts,
     source_info: &mut IndexSourceInfo,
-) -> usize {
+) -> (usize, usize) {
+    // The front end's types, before this function adds any; the last row of a key wins, as in
+    // the query's `CompactGraph`.
+    let declared: HashMap<(FunctionId, FlowVariable), FormalType> = facts
+        .formal_param
+        .iter()
+        .map(|(f, v, ty)| ((*f, *v), *ty))
+        .collect();
+    let formal_type = |func_id: FunctionId, root: &Root| {
+        root.as_formal().map(|i| {
+            declared
+                .get(&(func_id, FlowVariable::formal_index(i)))
+                .copied()
+                .unwrap_or(FormalType::Shared)
+        })
+    };
     let mut emitted = 0usize;
+    let mut not_out = 0usize;
     for prop in propagations {
         log::trace!("{:?}", prop);
         let Some(func_id) = source_info
@@ -166,17 +193,30 @@ fn codegen_propagations(
         // function is silently lost. A global is no formal: it is a root by itself (S15).
         for root in dst_roots.iter().chain(&src_roots) {
             if let Some(i) = root.as_formal() {
-                facts.formal_param.push((
-                    func_id,
-                    FlowVariable::formal_index(i),
-                    FormalType::Shared,
-                ));
+                let v = FlowVariable::formal_index(i);
+                if !declared.contains_key(&(func_id, v)) {
+                    facts.formal_param.push((func_id, v, FormalType::Shared));
+                }
             }
         }
         for dst_root in &dst_roots {
+            let out =
+                formal_type(func_id, dst_root).is_none_or(|ty| dst_root.isout(ty, &prop.dst.path));
             for src_root in &src_roots {
                 // Only the identity row is a no-op; `arg(0).f <- arg(0).g` is a real flow.
                 if dst_root == src_root && prop.dst.path == prop.src.path {
+                    continue;
+                }
+                if !out {
+                    log::debug!(
+                        "model propagation {}: {}{} <- {}{} left out, no output of its formal",
+                        prop.function,
+                        dst_root,
+                        prop.dst.path,
+                        src_root,
+                        prop.src.path
+                    );
+                    not_out += 1;
                     continue;
                 }
                 facts
@@ -186,7 +226,7 @@ fn codegen_propagations(
             }
         }
     }
-    emitted
+    (emitted, not_out)
 }
 
 /// The roots one model port denotes. `Argument(*)` is the only one that fans out, and it is
