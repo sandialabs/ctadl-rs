@@ -1240,10 +1240,9 @@ impl<'a> Lowerer<'a> {
                 )
                 .collect(),
         ];
-        // A local borrowed from an enclosing function denotes what it does there, as a local the
-        // function never reassigns does; a reassigned one holds a value, unless it is a file-local
-        // namespace (see `declare_local`). A chunk local the chunk reassigns keeps its chunk-level
-        // meaning above.
+        // A local borrowed from an enclosing function denotes what it does at its declaration, if
+        // it is never reassigned. A reassigned one holds a value, unless it is a file-local
+        // namespace (as in `declare_local`); a reassigned chunk local keeps its meaning above.
         let chunk = self.in_module("%chunk");
         let seeds: Vec<(String, Option<String>)> = self
             .borrowed
@@ -2738,7 +2737,7 @@ fn collect_identifiers(src: &str, node: Node<'_>, out: &mut Vec<String>) {
 /// every name use against Lua's lexical scopes. It fills [`Lowerer::borrowed`] with every such use
 /// and [`Lowerer::cells`] with the locals to keep in a cell: those used from a function that
 /// closure capture ([`Lowerer::eval_closure`]) does not serve, i.e. anything but an anonymous
-/// function directly inside the declaring one.
+/// function directly inside the declaring one. It also fills [`Lowerer::reassigned`].
 ///
 /// Its scopes follow the lowerer's ([`Lowerer::lower_stmts`]), not Lua's where they differ: an
 /// `if` branch opens no scope.
