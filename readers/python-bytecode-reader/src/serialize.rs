@@ -65,7 +65,8 @@ const PACKAGE_FILES: &[(&str, &str)] = &[
 /// # Errors
 ///
 /// - [`SerializeError::NoInterpreter`] if no interpreter can be found.
-/// - [`SerializeError::Python`] if the serializer exits non-zero (stderr attached).
+/// - [`SerializeError::Compile`] if CPython cannot compile the source.
+/// - [`SerializeError::Python`] if the serializer otherwise exits non-zero (stderr attached).
 /// - [`SerializeError::Io`] / [`SerializeError::NonUtf8`] on I/O or decoding failure.
 pub fn run_serializer(source: &Path, fmt: Format) -> Result<String, SerializeError> {
     let python = select_interpreter(source)?;
@@ -82,9 +83,13 @@ pub fn run_serializer(source: &Path, fmt: Format) -> Result<String, SerializeErr
 
     let output = command.output()?;
     if !output.status.success() {
-        return Err(SerializeError::Python {
-            code: output.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        return Err(match output.status.code() {
+            Some(3) => SerializeError::Compile { stderr },
+            code => SerializeError::Python {
+                code: code.unwrap_or(-1),
+                stderr,
+            },
         });
     }
     String::from_utf8(output.stdout).map_err(|_| SerializeError::NonUtf8)

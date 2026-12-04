@@ -34,7 +34,7 @@ use ctadl_ir::cir::call::{CallEdges, CallStyle, FunctionNames, VirtualMethodTabl
 use ctadl_ir::*;
 
 use python_bytecode_reader::model::{BytecodeFile, CodeObject, ConstEntry, Instruction};
-use python_bytecode_reader::{Format, run_serializer};
+use python_bytecode_reader::{Format, SerializeError, run_serializer};
 
 /// Import a Python artifact: either a single `.py`/`.pyc` file, or a directory
 /// that is crawled recursively for every `.py`/`.pyc` file. Each file's bytecode
@@ -68,12 +68,28 @@ fn import_python_dir(dir: &Path) -> Result<ProgramInfo, Error> {
     }
     let mut lowering = Lowering::new();
     lowering.crawl_root = dir.to_path_buf();
+    let mut lowered = 0;
     for (sub_artifact_id, path) in files.iter().enumerate() {
-        let text = run_serializer(path, Format::Stable)?;
+        // A file CPython cannot compile (e.g. Python 2) is skipped, so one stray
+        // file does not lose the rest of the directory.
+        let text = match run_serializer(path, Format::Stable) {
+            Err(SerializeError::Compile { stderr }) => {
+                log::warn!("skipping {}: {}", path.display(), stderr.trim_end());
+                continue;
+            }
+            text => text?,
+        };
         let source = std::fs::read_to_string(path).ok();
         let file = python_bytecode_reader::parse(&text)?;
         lowering.set_file(path, source, sub_artifact_id as u32);
         lowering.lower_module(&file)?;
+        lowered += 1;
+    }
+    if lowered == 0 {
+        return Err(Error::PythonConversion(format!(
+            "no Python file under {} compiles",
+            dir.display()
+        )));
     }
     // All modules registered: now stub the names still undefined program-wide.
     lowering.create_external_stubs();
@@ -2530,6 +2546,26 @@ code_object {
   instruction { offset 8 opname RETURN_VALUE opcode 36 arg none argval none argrepr "" starts_line 3 is_jump_target false jump_targets [] position 3:4-3:12 }
 }
 "#;
+
+    /// A file CPython cannot compile is skipped only within a directory that has
+    /// another file to lower: alone, or as the only file, it fails the import.
+    #[test]
+    fn a_file_that_does_not_compile_fails_unless_another_lowers() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.py");
+        std::fs::write(&old, "print \"python 2\"\n").unwrap();
+        assert!(import_python(&old).is_err());
+        assert!(import_python(dir.path()).is_err());
+
+        std::fs::write(dir.path().join("new.py"), "def f():\n    pass\n").unwrap();
+        let info = import_python(dir.path()).unwrap();
+        assert!(
+            info.program
+                .functions
+                .iter()
+                .any(|f| f.name.contains("new"))
+        );
+    }
 
     #[test]
     fn lowers_and_verifies() {

@@ -177,6 +177,25 @@ fn a_c_and_python_directory_imports_and_indexes_both() {
     );
 }
 
+/// A Python file CPython cannot compile (here Python 2) is skipped; the directory's C and its
+/// other Python still import, and their flows are found.
+#[test]
+fn a_python_file_that_does_not_compile_is_skipped() {
+    imports_and_indexes_each_language(
+        "mixed_c_python2",
+        &[
+            ("a.c", C_PROGRAM),
+            ("pkg/b.py", PYTHON_PROGRAM),
+            ("pkg/old.py", "print \"python 2\"\n"),
+        ],
+        &[
+            ("c", ArtifactLanguage::C),
+            ("python", ArtifactLanguage::Python),
+        ],
+        &["a.c:4", "b.py:2"],
+    );
+}
+
 /// An unchanged directory is not imported again; a change to one language's files re-imports
 /// the directory, and each language's import records the directory's new hash.
 #[test]

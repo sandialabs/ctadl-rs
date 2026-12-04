@@ -58,6 +58,9 @@ pub enum SerializeError {
         magic: String,
         tried: String,
     },
+    /// CPython could not compile the source (a `SyntaxError`, e.g. Python 2).
+    #[error("python source does not compile:\n{stderr}")]
+    Compile { stderr: String },
     #[error("python serializer failed (exit {code}):\n{stderr}")]
     Python { code: i32, stderr: String },
     #[error("python serializer produced non-utf8 output")]

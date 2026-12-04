@@ -2,7 +2,8 @@
 
 Reads ``.py`` source (compiled with ``compile``) or ``.pyc`` (unmarshalled), then
 writes the stable text or JSON oracle to **stdout**. Exits non-zero with a
-diagnostic on stderr on any failure.
+diagnostic on stderr on any failure: 3 if the source does not compile
+(``SyntaxError``, e.g. Python 2 source), 2 on a usage error, 1 otherwise.
 """
 
 import argparse
@@ -73,7 +74,10 @@ def main(argv=None):
 
     try:
         code = _load_code(args.path, args.stdin)
-    except (OSError, ValueError, SyntaxError) as e:
+    except SyntaxError as e:
+        print("error: %s does not compile: %s" % (args.path, e), file=sys.stderr)
+        return 3
+    except (OSError, ValueError) as e:
         print("error: failed to load %s: %s" % (args.path, e), file=sys.stderr)
         return 1
 
