@@ -653,6 +653,69 @@ class MyService extends Service {
     });
 }
 
+/// A helper puts a secret into an intent's extras, and its caller, which never touches the
+/// extras, sends the intent. The send's wildcard sink on the intent must see the taint at
+/// `.<extras>`, which arrives from the helper.
+#[test]
+fn test_android_wildcard_sink_sees_extras_a_callee_wrote() {
+    run_store_test(|| {
+        if !android_tools_available() {
+            return;
+        }
+        let manifest = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
+            <application />
+        </manifest>"#;
+        let app = r#"package com.example;
+
+import android.content.Context;
+import android.content.Intent;
+
+public class Sender {
+    static String secret() { return "s"; }
+    static void writeIt(Intent i) { i.putExtra("k", secret()); }
+    static void go(Context c) {
+        Intent i = new Intent();
+        writeIt(i);
+        c.startActivity(i);
+    }
+}
+"#;
+        let model = r#"{
+  "model_generators": [
+    {
+      "find": "methods",
+      "where": [{"constraint": "signature_match", "name": "secret", "parent": "Lcom/example/Sender;"}],
+      "model": {"sources": [{"kind": "Secret", "port": "Return"}]}
+    },
+    {
+      "find": "methods",
+      "where": [{"constraint": "signature_match", "name": "startActivity", "parent": "Landroid/content/Context;"}],
+      "model": {"sinks": [{"kind": "Exfiltration", "port": "Argument(1)"}]}
+    }
+  ]
+}"#;
+        let name = "wildcard_sink_callee_extras";
+        let (project, dir) =
+            import_index_android_icc_case(name, manifest, app, Some(model.to_string()));
+        let sarif = dir.path().join("out.sarif");
+        crate::common::query(&project, &[dir.path().join("query.json")], &sarif, None).unwrap();
+        let text = std::fs::read_to_string(&sarif).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let paths = doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["ruleId"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("tainted-path"))
+                    && r["kind"].as_str() == Some("fail")
+            })
+            .count();
+        assert_eq!(paths, 1, "SARIF was {text}");
+    });
+}
+
 fn android_tools_available() -> bool {
     which::which("javac").is_ok() && which::which("dx").is_ok()
 }

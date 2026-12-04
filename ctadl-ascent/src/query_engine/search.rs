@@ -61,11 +61,12 @@ pub(super) type HashMap<K, V> = hashbrown::HashMap<K, V, BuildHasherDefault<FxHa
 pub(super) type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 use crate::facts::{
-    FlowEdge, FlowVariable, FunctionId, IdMap, Path, TaintDirection, TaintLevel, TaintState,
+    FlowEdge, FlowVariable, FlowVertex, FunctionId, IdMap, Path, TaintDirection, TaintLevel,
+    TaintState,
 };
 
-use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId};
-use super::{QueryEndpoint, QueryFacts, QueryResult, answer};
+use super::compact::{CompactGraph, CompactNode, SharedVertices};
+use super::{QueryEndpoint, QueryFacts, QueryPath, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
@@ -162,7 +163,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let build_start = Instant::now();
     let graph = CompactGraph::new(&facts);
     let graph_build = build_start.elapsed();
-    let resolved = answer::resolve(&facts.endpoints, &facts.query);
+    let resolved = answer::resolve(&facts.endpoints, &facts.wildcard_sinks, &facts.query);
     let mut stats = answer::AnswerStats::default();
     let search_start = Instant::now();
     let paths = answer::answer_counted(&graph, &resolved, &mut stats);
@@ -191,6 +192,14 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         search.as_millis(),
         graph_drop.as_millis(),
     );
+
+    // A path that ends at an extension of a wildcard sink's port ends at that sink moved to the
+    // access path it reached: an endpoint of the result like the others, with its seed row.
+    let mut facts = facts;
+    facts
+        .endpoints
+        .extend(wildcard_hits(&facts.wildcard_sinks, &paths));
+    super::merge_endpoints(&mut facts.endpoints);
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
     // sink vertex, in content order.
@@ -282,6 +291,31 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     }
 }
 
+/// The wildcard sinks moved to the extensions of their ports that `paths` end at: for each
+/// path whose sink vertex strictly extends a wildcard sink's port, that sink on the vertex.
+fn wildcard_hits(
+    wildcard_sinks: &[(QueryEndpoint,)],
+    paths: &[QueryPath],
+) -> Vec<(QueryEndpoint,)> {
+    let mut by_var: HashMap<(FunctionId, FlowVariable), Vec<&QueryEndpoint>> = HashMap::default();
+    for (ep,) in wildcard_sinks {
+        by_var.entry((ep.infunc, ep.vertex.0)).or_default().push(ep);
+    }
+    let mut hits = Vec::new();
+    let ends: HashSet<TaintVertex> = paths.iter().map(|p| p.sink).collect();
+    for (f, v, p) in ends {
+        for ep in by_var.get(&(f, v)).into_iter().flatten() {
+            if p != ep.vertex.1 && p.is_extension_of(&ep.vertex.1) {
+                hits.push((QueryEndpoint {
+                    vertex: FlowVertex::new(v, p),
+                    ..(*ep).clone()
+                },));
+            }
+        }
+    }
+    hits
+}
+
 /// Everything the matched sources reach, per source: one search per source start node, from
 /// that node alone, with every sink as a target, run to its end. No path is reported. The rows are
 /// a row per call-argument or sink vertex the search arrives at, for each source endpoint on the
@@ -297,21 +331,21 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
 
     // With no constraint on either side, every source and every sink: the sources are the
     // distinct start nodes in content order, each with every endpoint on it.
-    let resolved = answer::resolve(&facts.endpoints, &QuerySpec::default());
+    let resolved = answer::resolve(
+        &facts.endpoints,
+        &facts.wildcard_sinks,
+        &QuerySpec::default(),
+    );
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
     // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let sink_nodes: HashSet<(VarId, Path)> = resolved
-        .sinks
-        .iter()
-        .map(|vertex| graph.endpoint_vertex(vertex))
-        .collect();
+    let sink_nodes = answer::Targets::new(&graph, &resolved);
 
     let starts: Vec<CompactNode> = resolved
         .sources
         .iter()
         .map(|s| graph.endpoint_start(&s.node))
         .collect();
-    let shared = SharedVertices::new(&starts, &sink_nodes);
+    let shared = SharedVertices::new(&starts, |v| sink_nodes.contains(v));
 
     let mut scratch = graph.scratch();
     let mut taint = Vec::new();

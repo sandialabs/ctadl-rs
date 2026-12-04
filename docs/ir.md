@@ -247,8 +247,9 @@ globals (G7).
 
 **S17.** A source or sink on a path `p` labels or observes exactly `p` and `p.#value`, nothing under
 them: a label at `p` says nothing about `p.f`. A model that means depth names more ports. A
-wildcard, where a model language offers one, is a convenience expanded to a finite set of paths
-from the program text, never a path in the IR.
+wildcard, where a model language offers one, is a convenience for the finite set of the port's
+extensions that the program text names, in any function, not only in the sink's own; a finding
+names the extension it reached. It is never a path in the IR.
 
 The observable is the labeling at ports: which sources' labels reach which sinks, per program
 point, as the union over instances of the unfolding. A reported path is a witness from the

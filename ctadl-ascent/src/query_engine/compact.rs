@@ -37,6 +37,18 @@ the next one's starts. Every list is in content order: the search tries successo
 order, so that order decides which path it finds, and the index's row order depends on handles.
 Whether an `Intra` step is a `Global` one is decided when the graph is built: it is when its two
 ends are in different blocks.
+
+# Wildcard sinks
+
+A wildcard sink on a port `a.q` ([`QueryFacts::wildcard_sinks`]) is one endpoint, on the port,
+and matches a taint at any extension `a.q.r`, at whichever access path the taint reaches `a`:
+one the sink's own function names, one a callee wrote (`a.<extras>.k` after a helper's
+`putExtra`), or one a caller passed in. Every such access path the search reaches is already in
+the program's path set, the gate of every step, so nothing is expanded up front: a state on a
+strict extension of a selected port is a target there (`answer::Targets`), and the finding
+names the access path it reached. A sink matches `a.q.r.#value` at `a.q.r`, as an exact sink
+matches its `#value` (`sink_of_value`): the graph takes a *hit* step from the one to the other,
+whose node has no successors, so the value taint does not flow on from its container.
 */
 
 use std::cmp::Ordering;
@@ -62,9 +74,22 @@ fn home(f: FunctionId, v: &FlowVariable) -> FunctionId {
     if v.is_global() { GLOBAL_FRAME } else { f }
 }
 
+/// Whether `p` ends in `#value`.
+pub(crate) fn ends_in_value(p: &Path) -> bool {
+    p.iter().last().is_some_and(|s| s.is_value())
+}
+
+/// `p` without its last segment, when that is `#value`.
+fn value_base(p: &Path) -> Option<Path> {
+    let segments: Vec<_> = p.iter().cloned().collect();
+    let (last, init) = segments.split_last()?;
+    last.is_value()
+        .then(|| Path::from_accesses(init.iter().cloned()))
+}
+
 /// `p·#value`, when it is a materialized path and `p` does not already end in `#value`.
 fn value_path(p: &Path, paths: &HashSet<Path>) -> Option<Path> {
-    if p.iter().last().is_some_and(|s| s.is_value()) {
+    if ends_in_value(p) {
         return None;
     }
     let vp = p.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
@@ -122,6 +147,9 @@ const LEVEL_MASK: u32 = 0b11;
 const FIXED_BIT: u32 = 0b100;
 const RESTRICTED_BIT: u32 = 0b1000;
 const WHOLE_BIT: u32 = 0b1_0000;
+/// A wildcard sink hit: a step from an extension `a.q.r.#value` of a wildcard sink's port
+/// `a.q` to `a.q.r`, the target. Its node has no successors (see the module docs).
+const HIT_BIT: u32 = 0b10_0000;
 /// The flags take the low byte of a node's bits, the origin the 24 bits above them.
 const ORIGIN_SHIFT: u32 = 8;
 const FLAG_MASK: u32 = (1 << ORIGIN_SHIFT) - 1;
@@ -285,20 +313,20 @@ pub(crate) struct SharedVertices {
 }
 
 impl SharedVertices {
-    /// The shared vertices of the start nodes `starts` and the target vertices `targets`. With
+    /// The shared vertices of the start nodes `starts` and the vertices `is_target` holds. With
     /// none, it allocates nothing.
     ///
     /// # Panics
     ///
     /// If there are 2^24 shared vertices or more.
-    pub(crate) fn new(starts: &[CompactNode], targets: &HashSet<(VarId, Path)>) -> Self {
+    pub(crate) fn new(starts: &[CompactNode], is_target: impl Fn(&(VarId, Path)) -> bool) -> Self {
         let mut shared = SharedVertices {
             vertices: Vec::new(),
             numbers: HashMap::default(),
         };
         for start in starts {
             let vertex = (start.var, start.path);
-            if targets.contains(&vertex) && !shared.numbers.contains_key(&vertex) {
+            if is_target(&vertex) && !shared.numbers.contains_key(&vertex) {
                 let number = shared.vertices.len() as u32;
                 assert!(number < ORIGINS, "fewer than 2^24 shared vertices");
                 shared.numbers.insert(vertex, number);
@@ -534,6 +562,9 @@ pub(crate) struct CompactGraph {
     /// The sink paths on each variable, from the backward endpoints, with the step to the
     /// sink's homed key. Bounded by the number of sinks.
     sink_ext_by_var: HashMap<VarId, (Target, Vec<Path>)>,
+    /// The wildcard sink ports on each variable, with the step to its homed key, where a hit
+    /// lands.
+    wildcard_ports: HashMap<VarId, (Target, Vec<Path>)>,
     /// Each source vertex `v.p`, keyed to the step to its `#value` vertex `v.p.#value`. Empty
     /// when the program has no `#value` paths (see [`ctadl_ir::cir::PathSegment::Value`]).
     value_of_source: HashMap<(VarId, Path), (Target, Path)>,
@@ -881,6 +912,24 @@ impl CompactGraph {
         for (_, sinks) in sink_ext_by_var.values_mut() {
             sinks.sort_unstable_by(|a, b| a.content_cmp(b));
         }
+        let mut wildcard_ports: HashMap<VarId, (Target, Vec<Path>)> = HashMap::default();
+        for (ep,) in &facts.wildcard_sinks {
+            let (f, v, p) = (ep.infunc, ep.vertex.0, ep.vertex.1);
+            let own = id(&(f, v)).expect("a wildcard sink is an endpoint");
+            let to = target(
+                own,
+                id(&(home(f, &v), v)).expect("an endpoint's homed key is numbered"),
+            );
+            wildcard_ports
+                .entry(own)
+                .or_insert_with(|| (to, Vec::new()))
+                .1
+                .push(p);
+        }
+        for (_, ports) in wildcard_ports.values_mut() {
+            ports.sort_unstable_by(|a, b| a.content_cmp(b));
+            ports.dedup();
+        }
         drop(num);
 
         let graph = CompactGraph {
@@ -899,6 +948,7 @@ impl CompactGraph {
             calls,
             paths,
             sink_ext_by_var,
+            wildcard_ports,
             value_of_source,
             sink_of_value,
         };
@@ -1102,8 +1152,29 @@ impl CompactGraph {
         node: &CompactNode,
         out: &mut Vec<(CompactNode, FlowEdge)>,
     ) {
+        if node.bits & HIT_BIT != 0 {
+            return;
+        }
         let (v, p, level, scope) = (node.var, node.path, node.level(), node.scope());
         let origin = node.origin_bits();
+
+        // A wildcard sink hit (see the module docs), unless `sink_of_value` below takes the
+        // same step to a sink endpoint.
+        if let Some((t, ports)) = self.wildcard_ports.get(&v)
+            && let Some(base) = value_base(&p)
+            && ports.iter().any(|q| base != *q && base.is_extension_of(q))
+            && !self.sink_of_value.contains_key(&(v, p))
+        {
+            let hit = CompactNode::new(t.var(), base, level, scope).with_origin_bits(origin);
+            out.push((
+                CompactNode {
+                    bits: hit.bits | HIT_BIT,
+                    ..hit
+                },
+                t.edge(),
+            ));
+        }
+
         // Whether a step to `t` is a summary step. It matters for a node with an origin, which
         // the step clears, and for an `assign` step onto a value path, which it makes a whole
         // write; only then is it asked. Only a node on a call-argument variable takes one, so
@@ -1750,7 +1821,9 @@ mod tests {
         let off_targets = node(4, e, TaintLevel::Plain, ObjectScope::All);
         let other = node(5, k, TaintLevel::Plain, ObjectScope::Fixed);
         let targets: HashSet<(VarId, Path)> = HashSet::from_iter([(3, e), (5, k), (6, e)]);
-        let shared = SharedVertices::new(&[off_targets, plain, saturating, other], &targets);
+        let shared = SharedVertices::new(&[off_targets, plain, saturating, other], |v| {
+            targets.contains(v)
+        });
         assert_eq!(shared.len(), 2);
 
         let (plain, saturating) = (shared.start(plain), shared.start(saturating));
@@ -1772,7 +1845,7 @@ mod tests {
             }
         }
 
-        let none = SharedVertices::new(&[off_targets], &targets);
+        let none = SharedVertices::new(&[off_targets], |v| targets.contains(v));
         assert_eq!(none.len(), 0);
         assert_eq!(none.start(off_targets), off_targets);
     }

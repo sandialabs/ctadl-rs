@@ -397,8 +397,7 @@ impl Path {
     /// (unlike [`match_prefix`], whose last component merges offsets). An empty
     /// `port` matches every path.
     ///
-    /// This is the "extension of the port" predicate used to expand wildcard sink
-    /// ports into the concrete paths that live beneath them: a port
+    /// This is the "extension of the port" predicate a wildcard sink matches with: a port
     /// `Argument(3)` (empty path) matches `Argument(3).deref`, `Argument(3).[12].deref`,
     /// etc.; a port `Argument(3).deref` matches `Argument(3).deref.foo` but not
     /// `Argument(3).[12].deref` (the offset precedes the deref, so it is not a suffix).

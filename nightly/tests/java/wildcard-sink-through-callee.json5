@@ -1,0 +1,9 @@
+{
+  // obj.data = source() (20) -> forward(obj) (21) -> sink(o) (15). `sink`'s port is
+  // arg(0), a wildcard; `forward` has no `.data` path on `o`, so only a match on the
+  // extension that arrives from `main` reports it.
+  "expected_lines": [
+    15,
+    20
+  ]
+}

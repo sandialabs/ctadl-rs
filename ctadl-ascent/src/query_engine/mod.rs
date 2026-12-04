@@ -39,6 +39,10 @@ pub struct QueryFacts {
     /// sinks
     #[builder(default)]
     pub endpoints: Vec<(QueryEndpoint,)>,
+    /// The wildcard sinks, each also in `endpoints`: sinks that match a taint at any extension
+    /// of their port's access path, not only at the port.
+    #[builder(default)]
+    pub wildcard_sinks: Vec<(QueryEndpoint,)>,
     /// The query the run answers: which of `endpoints` are its sources and sinks.
     #[builder(default)]
     pub query: QuerySpec,
@@ -110,80 +114,6 @@ impl<'a> std::fmt::Display for QueryResultDisplay<'a> {
         }
         Ok(())
     }
-}
-
-/// A union-find key: a variable within a function. Empty-path copy edges
-/// (`y = x`) are intraprocedural, so the function id is part of the key.
-type CopyKey = (FunctionId, FlowVariable);
-
-/// Union-find `find` with path compression.
-fn copy_find(parent: &mut std::collections::HashMap<CopyKey, CopyKey>, x: CopyKey) -> CopyKey {
-    let mut root = x;
-    while let Some(p) = parent.get(&root) {
-        if *p == root {
-            break;
-        }
-        root = *p;
-    }
-    // Path-compress everything on the way to the root.
-    let mut cur = x;
-    while cur != root {
-        let next = parent.get(&cur).copied().unwrap_or(root);
-        parent.insert(cur, root);
-        cur = next;
-    }
-    root
-}
-
-/// Precomputes the copy-class equivalence consumed by the `copy_alias` relation.
-///
-/// Runs union-find over the empty-path copy edges (`assign_like(f, dst, ∅, src, ∅)`,
-/// i.e. register-to-register moves `dst = src`) and returns, for every variable that
-/// is *not* its group's representative, the pair `(f, member, representative)`
-/// (`member != representative`). Singletons — variables in no copy edge — never enter
-/// the union-find and so produce no rows. This is O(C) where an all-pairs empty-path
-/// alias closure would be Θ(C²): instead of materializing every pair of a C-variable
-/// copy group, we hand the taint engine one edge per non-representative member and let
-/// taint equalize through the representative. SSA register moves form copy groups of
-/// C≈10⁴ variables, where all pairs would be 10⁸ rows or more.
-///
-/// Copies that WRITE a formal are skipped, for the same reason the index's
-/// [`crate::index_engine`] `compute_alias_of_formal` drops them: to avoid sharing taint
-/// in both directions on everything that passes through a parameter slot.
-pub(crate) fn compute_copy_alias(
-    assign: &[(FunctionId, FlowVariable, Path, FlowVariable, Path)],
-) -> Vec<(FunctionId, FlowVariable, FlowVariable)> {
-    use std::collections::HashMap;
-    let mut parent: HashMap<CopyKey, CopyKey> = HashMap::new();
-    for (f, dst, dp, src, sp) in assign {
-        if !dp.is_empty() || !sp.is_empty() {
-            continue;
-        }
-        // A copy that writes a formal; see the doc above. Union-find is direction-blind, so
-        // this edge has to be dropped at construction; there is no way to union "one way".
-        if dst.as_formal().is_some() {
-            continue;
-        }
-        let a: CopyKey = (*f, *dst);
-        let b: CopyKey = (*f, *src);
-        parent.entry(a).or_insert(a);
-        parent.entry(b).or_insert(b);
-        let ra = copy_find(&mut parent, a);
-        let rb = copy_find(&mut parent, b);
-        if ra != rb {
-            parent.insert(ra, rb);
-        }
-    }
-    let keys: Vec<CopyKey> = parent.keys().cloned().collect();
-    let mut out = Vec::with_capacity(keys.len());
-    for k in keys {
-        let root = copy_find(&mut parent, k);
-        if root != k {
-            // dst and src of a copy edge share a function, so k.0 == root.0.
-            out.push((k.0, k.1, root.1));
-        }
-    }
-    out
 }
 
 /// Runs the query-phase taint analysis: answers the run's query with the demand-driven graph
