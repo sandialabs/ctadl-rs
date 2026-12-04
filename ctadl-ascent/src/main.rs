@@ -1131,23 +1131,7 @@ fn init_import_threads(jobs: usize) {
 /// If there are any errors importing or writing to the store
 fn import_artifact_to_store(args: &ImportArgs) -> anyhow::Result<String> {
     let path = &args.artifact;
-    // Detect the language
-    let language = {
-        use project::ArtifactLanguage::*;
-        match autodetect_import_language(path, args.language)? {
-            ImportLanguage::Apk => Apk,
-            ImportLanguage::Xapk => Xapk,
-            ImportLanguage::Dex => Dex,
-            ImportLanguage::Jar => Jar,
-            ImportLanguage::Jvm => Jvm,
-            ImportLanguage::C => C,
-            ImportLanguage::Lua => Lua,
-            ImportLanguage::Pcode => Pcode,
-            ImportLanguage::Flowy => Flowy,
-            ImportLanguage::Cil => Cil,
-            ImportLanguage::Auto => unreachable!(),
-        }
-    };
+    let language = autodetect_import_language(path, args.language)?;
 
     // Use the user-provided name or a derived artifact name.
     let name = match &args.name {
@@ -1427,7 +1411,8 @@ fn inspect_artifact(args: &InspectArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// If language is 'auto', detects a language using extension, url scheme, or file type.
+/// The language `language` names, or if it is 'auto', one detected by url scheme, the languages a
+/// directory holds, extension, or file type.
 ///
 /// # Errors
 ///
@@ -1435,75 +1420,63 @@ fn inspect_artifact(args: &InspectArgs) -> anyhow::Result<()> {
 fn autodetect_import_language<P: AsRef<Path>>(
     path: P,
     language: ImportLanguage,
-) -> anyhow::Result<ImportLanguage> {
+) -> anyhow::Result<project::ArtifactLanguage> {
+    use project::ArtifactLanguage::*;
     let path = path.as_ref();
     Ok(match language {
+        ImportLanguage::Apk => Apk,
+        ImportLanguage::Xapk => Xapk,
+        ImportLanguage::Dex => Dex,
+        ImportLanguage::Jar => Jar,
+        ImportLanguage::Jvm => Jvm,
+        ImportLanguage::C => C,
+        ImportLanguage::Lua => Lua,
+        ImportLanguage::Pcode => Pcode,
+        ImportLanguage::Flowy => Flowy,
+        ImportLanguage::Cil => Cil,
         ImportLanguage::Auto => {
             // A Ghidra Server repository URL has no filename extension; recognize it
             // by scheme and route it through the pcode (Ghidra) frontend.
             if project::is_ghidra_server_url(path) {
-                return Ok(ImportLanguage::Pcode);
+                return Ok(Pcode);
             }
-            // A directory of Lua sources is imported whole (the directory is the `require` root),
-            // and has no extension to detect by; recognize it by containing `.lua` files.
-            if path.is_dir() && dir_contains_lua(path) {
-                return Ok(ImportLanguage::Lua);
-            }
-            // A published .NET app is a directory of assemblies.
-            if path.is_dir() && ctadl_ascent::languages::cil::dir_has_cli_image(path) {
-                return Ok(ImportLanguage::Cil);
+            if path.is_dir() {
+                match ctadl_frontends::mixed::languages_in(path)[..] {
+                    [] => {}
+                    [language] => return Ok(language),
+                    _ => return Ok(Mixed),
+                }
             }
 
             let ext = path.extension().and_then(|e| OsStr::to_str(e));
 
             match ext {
-                Some("dex") => ImportLanguage::Dex,
-                Some("apk") => ImportLanguage::Apk,
-                Some("xapk") => ImportLanguage::Xapk,
-                Some("class") => ImportLanguage::Jvm,
-                Some("jar") => ImportLanguage::Jar,
-                Some("lua") => ImportLanguage::Lua,
-                Some("tnt") => ImportLanguage::Flowy,
+                Some("dex") => Dex,
+                Some("apk") => Apk,
+                Some("xapk") => Xapk,
+                Some("class") => Jvm,
+                Some("jar") => Jar,
+                Some("lua") => Lua,
+                Some("tnt") => Flowy,
                 // A PE file is .NET when it has CLI metadata, and native otherwise.
-                Some("dll" | "exe") if ctadl_ascent::languages::cil::is_cli_image(path) => {
-                    ImportLanguage::Cil
-                }
+                Some("dll" | "exe") if ctadl_ascent::languages::cil::is_cli_image(path) => Cil,
                 // A Ghidra project file: export pcode from the existing project.
-                Some("gpr") => ImportLanguage::Pcode,
+                Some("gpr") => Pcode,
                 // A C source file or header.
-                Some("c") | Some("h") => ImportLanguage::C,
-                // A directory with no recognized extension is treated as a tree
-                // of C sources (headers and `.c` files).
-                _ if path.is_dir() => ImportLanguage::C,
+                Some("c") | Some("h") => C,
+                // A directory with no sources in any language is treated as a tree of C
+                // sources, which the C frontend reports as holding none.
+                _ if path.is_dir() => C,
                 // No recognized extension: if the file's contents look binary,
                 // route it through the pcode (Ghidra) frontend.
-                _ if file_looks_binary(path) => ImportLanguage::Pcode,
+                _ if file_looks_binary(path) => Pcode,
                 Some(ext) => {
                     anyhow::bail!("unrecognized filename extension: '{}'", ext)
                 }
                 None => anyhow::bail!("no filename extension"),
             }
         }
-        _ => language,
     })
-}
-
-/// Whether a directory tree contains any `.lua` file.
-fn dir_contains_lua(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if dir_contains_lua(&path) {
-                return true;
-            }
-        } else if path.extension().and_then(|e| OsStr::to_str(e)) == Some("lua") {
-            return true;
-        }
-    }
-    false
 }
 
 /// Heuristically decides whether `path` refers to a binary file.
@@ -1783,5 +1756,54 @@ mod tests {
             err.contains("NAME"),
             "the error must say what is missing: {err}"
         );
+    }
+
+    /// A directory is imported in every language it holds: as that language when it holds one,
+    /// and as a container of one import per language when it holds several.
+    #[test]
+    fn a_directory_is_detected_by_the_languages_it_holds() {
+        use project::ArtifactLanguage::*;
+        // A .NET assembly, when the dev shell provides the compiled fixtures.
+        let assembly = std::env::var_os("CIL_READER_FIXTURES")
+            .map(|dir| std::fs::read(Path::new(&dir).join("Fields.cs.dll")).unwrap());
+        if assembly.is_none() {
+            eprintln!("CIL_READER_FIXTURES unset: skipping the .NET cases");
+        }
+        let detect = |files: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            for f in files {
+                let p = dir.path().join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                let contents = match (f.ends_with(".dll"), &assembly) {
+                    (true, Some(assembly)) => &assembly[..],
+                    _ => b"",
+                };
+                std::fs::write(p, contents).unwrap();
+            }
+            (
+                autodetect_import_language(dir.path(), ImportLanguage::Auto).unwrap(),
+                ctadl_frontends::mixed::languages_in(dir.path()),
+            )
+        };
+        let mut cases = vec![
+            (&["a.c", "sub/b.h"][..], C, vec![C]),
+            (&["sub/a.lua"][..], Lua, vec![Lua]),
+            (&["README"][..], C, vec![]),
+            (&["a.c", "sub/b.lua"][..], Mixed, vec![C, Lua]),
+            (&["a.h", "b.lua"][..], Mixed, vec![C, Lua]),
+        ];
+        if assembly.is_some() {
+            cases.extend([
+                (&["App.dll"][..], Cil, vec![Cil]),
+                (&["App.dll", "src/a.c"][..], Mixed, vec![C, Cil]),
+                (&["App.dll", "a.lua"][..], Mixed, vec![Lua, Cil]),
+                (&["App.dll", "a.c", "b.lua"][..], Mixed, vec![C, Lua, Cil]),
+                // Only the directory's own assemblies are .NET's.
+                (&["bin/App.dll", "a.c"][..], C, vec![C]),
+            ]);
+        }
+        for (files, language, languages) in cases {
+            assert_eq!(detect(files), (language, languages), "{files:?}");
+        }
     }
 }
