@@ -1795,6 +1795,11 @@ mod tests {
             (&["README"][..], C, vec![]),
             (&["a.c", "sub/b.lua"][..], Mixed, vec![C, Lua]),
             (&["a.h", "b.lua"][..], Mixed, vec![C, Lua]),
+            (&["a.php", "sub/b.php"][..], Php, vec![Php]),
+            (&["a.php", "src/b.c"][..], Mixed, vec![C, Php]),
+            (&["a.php", "b.h"][..], Mixed, vec![C, Php]),
+            (&["a.php", "b.lua"][..], Mixed, vec![Lua, Php]),
+            (&["a.c", "b.lua", "c.php"][..], Mixed, vec![C, Lua, Php]),
         ];
         if assembly.is_some() {
             cases.extend([
@@ -1802,6 +1807,7 @@ mod tests {
                 (&["App.dll", "src/a.c"][..], Mixed, vec![C, Cil]),
                 (&["App.dll", "a.lua"][..], Mixed, vec![Lua, Cil]),
                 (&["App.dll", "a.c", "b.lua"][..], Mixed, vec![C, Lua, Cil]),
+                (&["App.dll", "a.php"][..], Mixed, vec![Php, Cil]),
                 // Only the directory's own assemblies are .NET's.
                 (&["bin/App.dll", "a.c"][..], C, vec![C]),
             ]);

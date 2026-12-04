@@ -30,10 +30,17 @@ end
 lua_sink(lua_source())
 ";
 
+/// A flow from `php_source` to `php_sink` on line 4.
+const PHP_PROGRAM: &str = "<?php
+function php_source() { return \"\"; }
+function php_sink($x) { }
+php_sink(php_source());
+";
+
 const MODEL: &str = r#"{"model_generators":[
-{"find":"methods","where":[{"constraint":"signature_match","names":["c_source","lua_source"]}],
+{"find":"methods","where":[{"constraint":"signature_match","names":["c_source","lua_source","php_source"]}],
  "model":{"sources":[{"port":"Return","kind":"UserInput"}]}},
-{"find":"methods","where":[{"constraint":"signature_match","names":["c_sink","lua_sink"]}],
+{"find":"methods","where":[{"constraint":"signature_match","names":["c_sink","lua_sink","php_sink"]}],
  "model":{"sinks":[{"port":"Argument(0)","kind":"UserInput"}]}}
 ]}"#;
 
@@ -77,30 +84,35 @@ fn sinks(sarif: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// A directory of C and Lua imports both, and indexing it finds the flow in each.
-#[test]
-fn a_c_and_lua_directory_imports_and_indexes_both() {
+/// Imports a directory holding `files` (path, contents) as `name` and checks that it has one
+/// sub-import `<name>__<suffix>` per entry of `languages`, in order; then indexes and queries it
+/// and checks that the sinks found are `expected_sinks`.
+fn imports_and_indexes_each_language(
+    name: &str,
+    files: &[(&str, &str)],
+    languages: &[(&str, ArtifactLanguage)],
+    expected_sinks: &[&str],
+) {
     let store = crate::common::store_dir();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("src");
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::write(dir.join("a.c"), C_PROGRAM).unwrap();
-    std::fs::write(dir.join("lib/b.lua"), LUA_PROGRAM).unwrap();
+    for (file, contents) in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
 
-    let name = "mixed_c_lua";
     import(&dir, name);
     let container = ArtifactImport::load_by_name(name).unwrap();
-    assert_eq!(
-        container.sub_imports,
-        ["mixed_c_lua__c", "mixed_c_lua__lua"]
-    );
+    let children: Vec<String> = languages
+        .iter()
+        .map(|(suffix, _)| format!("{name}__{suffix}"))
+        .collect();
+    assert_eq!(container.sub_imports, children);
     assert_eq!(container.language, ArtifactLanguage::Mixed);
-    for (child, language) in [
-        ("mixed_c_lua__c", ArtifactLanguage::C),
-        ("mixed_c_lua__lua", ArtifactLanguage::Lua),
-    ] {
+    for (child, (_, language)) in children.iter().zip(languages) {
         let child = ArtifactImport::load_by_name(child).unwrap();
-        assert_eq!(child.language, language);
+        assert_eq!(child.language, *language);
         assert_eq!(child.artifact_path, container.artifact_path);
     }
 
@@ -120,9 +132,29 @@ fn a_c_and_lua_directory_imports_and_indexes_both() {
         sarif.as_os_str(),
     ]);
     let sarif: Value = serde_json::from_slice(&std::fs::read(&sarif).unwrap()).unwrap();
-    assert_eq!(
-        sinks(&sarif),
-        BTreeSet::from(["a.c:4".to_string(), "b.lua:9".to_string()])
+    let expected: BTreeSet<String> = expected_sinks.iter().map(|s| s.to_string()).collect();
+    assert_eq!(sinks(&sarif), expected);
+}
+
+/// A directory of C and Lua imports both, and indexing it finds the flow in each.
+#[test]
+fn a_c_and_lua_directory_imports_and_indexes_both() {
+    imports_and_indexes_each_language(
+        "mixed_c_lua",
+        &[("a.c", C_PROGRAM), ("lib/b.lua", LUA_PROGRAM)],
+        &[("c", ArtifactLanguage::C), ("lua", ArtifactLanguage::Lua)],
+        &["a.c:4", "b.lua:9"],
+    );
+}
+
+/// Likewise a directory of PHP and C.
+#[test]
+fn a_php_and_c_directory_imports_and_indexes_both() {
+    imports_and_indexes_each_language(
+        "mixed_php_c",
+        &[("a.c", C_PROGRAM), ("web/b.php", PHP_PROGRAM)],
+        &[("c", ArtifactLanguage::C), ("php", ArtifactLanguage::Php)],
+        &["a.c:4", "b.php:4"],
     );
 }
 
