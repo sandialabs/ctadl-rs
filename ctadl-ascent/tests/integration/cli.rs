@@ -1575,10 +1575,13 @@ fn index_version_gate_rejects_a_different_version() {
 }
 
 /// `--index-timeout` and `CTADL_INDEX_TIMEOUT_SECS` both set the limit, the flag wins when both
-/// are given, and the index record states the limit and whether the fixpoint was reached. Run
-/// as child processes, so the variable is set on each child and never on this shared process.
+/// are given, and the index record states the limit and whether the fixpoint was reached. A run
+/// that stops says so in its notifications, with the largest share of `locals` one function
+/// held, and names no heavy function: none of this program's reaches a million rows. Run as
+/// child processes, so the variable is set on each child and never on this shared process.
 #[test]
 fn index_timeout_flag_and_variable() {
+    use ctadl_import::notifications::{HEAVY_FUNCTION, INDEX_STOPPED, Notifications};
     let project = crate::common::indexed_project(
         "index_timeout_xfer",
         ArtifactLanguage::C,
@@ -1608,12 +1611,29 @@ fn index_timeout_flag_and_variable() {
             .index_config()
             .and_then(|c| c.engine)
             .expect("index record with an engine");
-        (engine.timeout_secs, engine.reached_fixpoint)
+        let notes = Notifications::load(project.index_path().unwrap()).unwrap();
+        // Each stop notification's `timeoutSecs`, and whether it has a `topSharePercent`.
+        let stops: Vec<(serde_json::Value, bool)> = notes
+            .of(&INDEX_STOPPED)
+            .map(|n| {
+                let props = &n.properties.as_ref().unwrap().additional_properties;
+                (
+                    props["timeoutSecs"].clone(),
+                    props.contains_key("topSharePercent"),
+                )
+            })
+            .collect();
+        let heavy = notes.of(&HEAVY_FUNCTION).count();
+        (engine.timeout_secs, engine.reached_fixpoint, stops, heavy)
     };
-    assert_eq!(record(Some("0"), None), (Some(0), false));
-    assert_eq!(record(None, Some("0")), (Some(0), false));
-    assert_eq!(record(Some("100000"), Some("0")), (Some(100000), true));
-    assert_eq!(record(None, None), (None, true));
+    let stopped = || vec![(serde_json::json!(0), true)];
+    assert_eq!(record(Some("0"), None), (Some(0), false, stopped(), 0));
+    assert_eq!(record(None, Some("0")), (Some(0), false, stopped(), 0));
+    assert_eq!(
+        record(Some("100000"), Some("0")),
+        (Some(100000), true, vec![], 0)
+    );
+    assert_eq!(record(None, None), (None, true, vec![], 0));
 }
 
 // ---------------------------------------------------------------------------

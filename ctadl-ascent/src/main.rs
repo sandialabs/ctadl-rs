@@ -1236,6 +1236,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             },
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
+            force_partial: None,
         },
     )?;
     Ok(())
