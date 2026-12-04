@@ -181,10 +181,10 @@ pub struct Endpoint {
     /// The taint label
     pub label: String,
     pub direction: EndpointDirection,
-    /// The parameter index this endpoint's port denotes, if it is (a copy of) a parameter.
-    /// `Some` anchors the endpoint at the function's call sites (the call-arg for this
-    /// formal); `None` (a local such as a `source`'s returned value, or a global) keeps it
-    /// function-anchored.
+    /// The parameter index of the port's base, if the base is (a copy of) a parameter as the
+    /// caller passed it. `Some` anchors the endpoint at the function's call sites (the call-arg
+    /// for this formal, at the port's path); `None` (a local such as a `source`'s returned
+    /// value, or a global) keeps it function-anchored.
     pub formal: Option<i16>,
     pub source_info: SourceInfo,
     /// Optional expected number of distinct source->sink paths to assert for
@@ -196,6 +196,20 @@ pub struct Endpoint {
     /// source) this endpoint -- this is how we encode the call-site-distinct
     /// path expectation that formal-anchored endpoints currently collapse.
     pub path_count: Option<usize>,
+}
+
+impl Endpoint {
+    /// Whether `self` and `other`, endpoints of one program, are on one vertex: on one port of
+    /// one function, or on the argument of one of its parameters at one path.
+    pub fn on_same_vertex(&self, other: &Endpoint) -> bool {
+        self.infunc == other.infunc
+            && self.port.segments == other.port.segments
+            && match (self.formal, other.formal) {
+                (Some(a), Some(b)) => a == b,
+                (None, None) => self.port.base == other.port.base,
+                _ => false,
+            }
+    }
 }
 
 impl Display for Endpoint {
@@ -437,6 +451,9 @@ pub fn compile_program_contents(
     Ok(result)
 }
 
+/// The intrinsics that declare an endpoint. No function may take their names.
+const ENDPOINTS: [&str; 4] = ["source", "errsource", "sink", "errsink"];
+
 #[derive(Debug)]
 struct FlowyCtx {
     /// The program we parse into
@@ -523,7 +540,7 @@ impl FlowyCtx {
         };
 
         let name = def.name.name;
-        if ["source", "sink", "errsource", "errsink"].contains(&name) {
+        if ENDPOINTS.contains(&name) {
             return Err(compile_error(
                 def.name.pos,
                 format!("name is reserved: '{name}'"),
@@ -746,16 +763,45 @@ impl FlowyCtx {
                 let callee = parse_access_path(locals, local_table, callee)?;
                 let actuals = parse_actuals(locals, local_table, args, defined_functions)?;
 
-                let style =
-                    lower_call_style(local_table, callee, &["sink", "errsink"], defined_functions);
+                let style = lower_call_style(local_table, callee, &ENDPOINTS, defined_functions);
 
-                let is_sink = matches!(
-                    &style,
+                // A statement `source(x.y.z, L)` marks the path as a source, as `sink` does.
+                let endpoint = match &style {
                     CallStyle::DirectCall {
                         call_edges: CallEdges::Explicit(edges),
-                    } if edges[0] == "sink" || edges[0] == "errsink"
-                );
-                let args: ThinVec<Exp> = if is_sink {
+                    } if ENDPOINTS.contains(&edges[0].as_ref()) => Some(edges[0].clone()),
+                    _ => None,
+                };
+                if let Some(name) = &endpoint {
+                    let is_source = name.ends_with("source");
+                    let hint = if is_source {
+                        format!("; a source on a new value is `x = {name}(Label)`")
+                    } else {
+                        String::new()
+                    };
+                    if actuals.len() < 2 {
+                        return Err(compile_error(
+                            stmt.pos,
+                            format!(
+                                "`{name}(x, Label)` takes an access path and a taint label{hint}"
+                            ),
+                        ));
+                    }
+                    // A port on a global stays on the lowering temp (`port_of`), and a source on
+                    // that copy would label nothing the program reads.
+                    if is_source
+                        && let ParsedRef::AccessPath(ap) = &actuals[0]
+                        && matches!(ap.base.variable, Variable::Global(_))
+                    {
+                        return Err(compile_error(
+                            stmt.pos,
+                            format!(
+                                "`{name}(x, Label)` on a global's access path is not supported{hint}"
+                            ),
+                        ));
+                    }
+                }
+                let args: ThinVec<Exp> = if endpoint.is_some() {
                     // Lowers `sink(x.y.z, Test)` into `t0 = x.y.z; sink(t0, Test)` so that when
                     // the sink call is removed, x.y.z remains in the program.
                     let tmp = VariableRef::new_local_idx(
@@ -1062,23 +1108,40 @@ struct ExtractSpec {
     function: ArcIntern<str>,
     endpoint_requires: HashMap<ArcIntern<str>, Vec<(Endpoint, FlowSpec)>>,
     /// Maps a variable in the current function to the parameter index it (transitively)
-    /// copies, populated as `Assign` statements are visited. The front-end lowers
-    /// `sink(c, ...)` to `t? = c; sink(t?, ...)`, so the sink's port is a temp; this lets
-    /// the endpoint recover that the temp denotes parameter `c`, which is what anchors the
-    /// endpoint at the function's call sites. Cleared per function.
+    /// copies, populated as `Assign` statements are visited, so that an endpoint on a copy of a
+    /// parameter is anchored at the function's call sites as one on the parameter is. Cleared
+    /// per function.
     param_of: HashMap<VariableRef, i16>,
+    /// The access path each single-source copy into a variable read. The front end lowers
+    /// `sink(x.f, L)` to `t? = x.f; sink(t?, L)`, and this recovers `x.f` from `t?`. Cleared
+    /// per function.
+    read_of: HashMap<VariableRef, AccessPath>,
 }
 
 impl ExtractSpec {
     fn set_function_name(&mut self, function: ArcIntern<str>) {
         self.function = function;
         self.param_of.clear();
+        self.read_of.clear();
     }
 
-    /// The parameter index `var` (transitively) holds, if known.
+    /// The port of an endpoint whose argument is the temp `var`: the path the temp read. A path
+    /// on a global stays on the temp, since an endpoint's port names a global by its name, which
+    /// the program's index of it does not give.
+    fn port_of(&self, var: &VariableRef) -> AccessPath {
+        self.read_of
+            .get(var)
+            .filter(|ap| !matches!(ap.base.variable, Variable::Global(_)))
+            .cloned()
+            .unwrap_or_else(|| AccessPath::from(var.clone()))
+    }
+
+    /// The parameter index `var` (transitively) holds, if known. Only a parameter's entry
+    /// version (0) is the caller's argument; a later version is a value the function wrote.
     fn formal_of(&self, var: &VariableRef) -> Option<i16> {
-        match &var.variable {
-            Variable::Param(idx) => idx.index().try_into().ok(),
+        match (&var.variable, var.version) {
+            (Variable::Param(idx), None | Some(0)) => idx.index().try_into().ok(),
+            (Variable::Param(_), Some(_)) => None,
             _ => self.param_of.get(var).copied(),
         }
     }
@@ -1089,16 +1152,18 @@ impl MutVisitor for ExtractSpec {
         use StatementKind::*;
         self.super_statement(statement, location);
         let stmt = &mut statement.kind;
-        // Track simple variable copies so a sink/source on a parameter-derived temp can
-        // recover the parameter index (see `param_of`). Only single-source, field-free
-        // copies of a parameter (or of an already-tracked variable) carry the index.
         if let Assign { dest, sources } = stmt
             && dest.is_pathless()
-            && sources.len() == 1
-            && let Some(v) = sources[0].variable_ref()
-            && let Some(formal) = self.formal_of(v)
+            && let [Exp::Path(ap)] = &sources[..]
         {
-            self.param_of.insert(dest.base.clone(), formal);
+            self.read_of.insert(dest.base.clone(), ap.clone());
+            // Only field-free copies of a parameter (or of an already-tracked variable) carry
+            // its index.
+            if ap.is_pathless()
+                && let Some(formal) = self.formal_of(&ap.base)
+            {
+                self.param_of.insert(dest.base.clone(), formal);
+            }
         }
         if let CallAssign {
             style:
@@ -1110,66 +1175,43 @@ impl MutVisitor for ExtractSpec {
         } = stmt
             && edges.len() == 1
         {
-            let endpoint_name = edges[0].as_ref();
-            match endpoint_name {
-                "source" | "errsource" => {
-                    let infunc = &self.function;
-                    let port = AccessPath::from(rets[0].clone());
-                    let endpoint = Endpoint {
-                        infunc: infunc.clone(),
-                        port,
-                        direction: EndpointDirection::Source,
-                        label: args[0].str().unwrap().to_string(),
-                        // A `source`'s port is the call's return temp, not a parameter,
-                        // so this is normally `None` (the source stays function-anchored).
-                        formal: self.formal_of(&rets[0]),
-                        source_info: statement.source_info,
-                        // Optional trailing integer: `source(Label, n)`.
-                        path_count: args.get(1).and_then(exp_to_count),
-                    };
-                    let spec = if endpoint_name == "source" {
-                        FlowSpec::FlowPresent
-                    } else if endpoint_name == "errsource" {
-                        FlowSpec::FlowAbsent
-                    } else {
-                        unreachable!()
-                    };
-                    self.endpoint_requires
-                        .entry(infunc.clone())
-                        .or_default()
-                        .push((endpoint, spec));
-                }
-                "sink" | "errsink" => {
-                    let infunc = &self.function;
-                    let port = AccessPath::from(args[0].variable_ref().unwrap().clone());
-                    let formal = self.formal_of(&port.base);
-                    let endpoint = Endpoint {
-                        infunc: infunc.clone(),
-                        port,
-                        direction: EndpointDirection::Sink,
-                        label: args[1].str().unwrap().to_string(),
-                        formal,
-                        source_info: statement.source_info,
-                        // Optional trailing integer: `sink(x, Label, n)`.
-                        path_count: args.get(2).and_then(exp_to_count),
-                    };
-                    let spec = if endpoint_name == "sink" {
-                        FlowSpec::FlowPresent
-                    } else if endpoint_name == "errsink" {
-                        FlowSpec::FlowAbsent
-                    } else {
-                        unreachable!()
-                    };
-                    self.endpoint_requires
-                        .entry(infunc.clone())
-                        .or_default()
-                        .push((endpoint, spec));
-                    // Clear the edges because this call is not a real call. It should be safe to
-                    // leave them in because we disallow defining these functions.
-                    edges.clear();
-                }
-                _ => (),
+            let name = edges[0].as_ref();
+            if !ENDPOINTS.contains(&name) {
+                return;
             }
+            let direction = if name.ends_with("source") {
+                EndpointDirection::Source
+            } else {
+                EndpointDirection::Sink
+            };
+            let spec = if name.starts_with("err") {
+                FlowSpec::FlowAbsent
+            } else {
+                FlowSpec::FlowPresent
+            };
+            // `x = source(L[, n])` is a source on the call's result, a value of its own. Every
+            // other endpoint, `source(x, L[, n])` and `sink(x, L[, n])`, is on the path its
+            // lowering temp read, and is not a call.
+            let (port, label, count) = if rets.is_empty() {
+                let port = self.port_of(args[0].variable_ref().unwrap());
+                edges.clear();
+                (port, &args[1], args.get(2))
+            } else {
+                (AccessPath::from(rets[0].clone()), &args[0], args.get(1))
+            };
+            let endpoint = Endpoint {
+                infunc: self.function.clone(),
+                formal: self.formal_of(&port.base),
+                port,
+                direction,
+                label: label.str().unwrap().to_string(),
+                source_info: statement.source_info,
+                path_count: count.and_then(exp_to_count),
+            };
+            self.endpoint_requires
+                .entry(self.function.clone())
+                .or_default()
+                .push((endpoint, spec));
         }
     }
 }
@@ -1407,5 +1449,71 @@ s:
         let err = compile("def F(a, b): 1\n{\ns:\n    a.* = b;\n    return a;\n}\n")
             .expect_err("'.*' should be rejected");
         assert!(matches!(err, FlowyError::Compile { .. }), "got {err:?}");
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    /// Each endpoint of `src`, by `(direction, label)`.
+    fn endpoints(src: &str) -> HashMap<(String, String), Endpoint> {
+        let prog = compile_program_contents("test.tnt", src).expect("compiles");
+        prog.requirements
+            .endpoint_requires
+            .requires
+            .into_values()
+            .flatten()
+            .map(|(e, _)| ((e.direction.to_string(), e.label.clone()), e))
+            .collect()
+    }
+
+    /// A statement `source(x, L)` and a `sink(x, L)` are on the path written, so they can be on
+    /// one vertex. On a parameter at a path, they are anchored at its argument at each call.
+    /// `y = source(L)` is on the call's result, a value of its own.
+    #[test]
+    fn an_endpoint_is_on_the_path_written() {
+        let eps = endpoints(
+            "def K(p, q) {\ns:\n  x = q;\n  source(x, A);\n  sink(x, A);\n  sink(x.f, B);\n  \
+             source(p.f, C);\n  sink(p.f, C);\n  y = source(D);\n  sink(y, D);\n  return;\n}\n",
+        );
+        let ep = |direction: &str, label: &str| &eps[&(direction.into(), label.into())];
+
+        assert!(ep("source", "%A").on_same_vertex(ep("sink", "%A")));
+        assert_eq!(ep("sink", "%B").port.base, ep("sink", "%A").port.base);
+        assert_eq!(ep("sink", "%B").port.segments, [PathSegment::field("f")]);
+        // `x` is a copy of `q`, so it is anchored at `q`'s argument.
+        assert_eq!(ep("source", "%A").formal, Some(1));
+
+        let on_p = ep("source", "%C");
+        assert_eq!(on_p.formal, Some(0));
+        assert_eq!(on_p.port.segments, [PathSegment::field("f")]);
+        assert!(on_p.on_same_vertex(ep("sink", "%C")));
+
+        assert!(!ep("source", "%D").on_same_vertex(ep("sink", "%D")));
+        assert_eq!(ep("source", "%D").formal, None);
+    }
+
+    /// A statement endpoint names an access path and a taint label, and a statement `source` may
+    /// not name a global's.
+    #[test]
+    fn a_statement_endpoint_needs_a_local_access_path() {
+        for (body, want) in [
+            ("source(A);", "x = source(Label)"),
+            ("sink(x);", "takes an access path and a taint label"),
+            (
+                "source(g.f, A);",
+                "on a global's access path is not supported",
+            ),
+        ] {
+            let src = format!("var g;\ndef F() {{\ns:\n  {body}\n  return;\n}}\n");
+            match compile_program_contents("test.tnt", &src) {
+                Err(FlowyError::Compile { message, line, .. }) => {
+                    assert!(message.contains(want), "{body}: {message}");
+                    assert_eq!(line, 4, "{body}");
+                }
+                other => panic!("{body}: expected a Compile error, got: {other:?}"),
+            }
+        }
     }
 }

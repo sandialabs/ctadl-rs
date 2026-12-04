@@ -74,7 +74,7 @@ label is an identifier in an operand's place.
 ### Programs and files
 
 **F3.** A file is one program. Several programs of one project (G3) are written in one file
-separated by lines `// --- program ---` (`frontends/ctadl-flowy/src/lib.rs:278`); each program is
+separated by lines `// --- program ---` (`frontends/ctadl-flowy/src/lib.rs:292`); each program is
 the file with the other programs' lines blanked, so an error's position is a position in the file.
 Any function may call any other regardless of definition order, and a global is visible in every
 function. Two functions of one name are an error, and so is a function named `source`,
@@ -218,7 +218,7 @@ s:
 ```
 
 ```flowy
-// fixture: frontends/ctadl-flowy/src/lib.rs:1388
+// fixture: frontends/ctadl-flowy/src/lib.rs:1430
 // expect-error: there is no wildcard field
 def F(a, b): 1 {
 s:
@@ -304,22 +304,35 @@ optional flow-path count `n`:
 
 | form | declares |
 | --- | --- |
-| `y.d = source(L);`, `y.d = source(L, n);` | a source, which must reach a sink of taint label `L` |
-| `y.d = errsource(L);` | a source, which must reach none |
+| `y.d = source(L);`, `y.d = source(L, n);` | a source on a new value, which must reach a sink of taint label `L` |
+| `y.d = errsource(L);` | a source on a new value, which must reach none |
+| `source(e, L);`, `source(e, L, n);` | a source on `e`, which must reach a sink of taint label `L` |
+| `errsource(e, L);` | a source on `e`, which must reach none |
 | `sink(e, L);`, `sink(e, L, n);` | a sink, which a source of taint label `L` must reach |
 | `errsink(e, L);` | a sink, which no source of taint label `L` may reach |
 
 `e` is any operand but `value(..)`, usually an access path. The taint label `L` is an identifier
 that names nothing: it is the same taint label whatever `L` is as a variable or a function, and in
 every function. `n`, an integer of zero or more, is the number of flow paths that must reach the
-sink or leave the source (F15). A source is only the result of a call with a destination, and a
-sink only a call statement: `source(...)` as a statement and `y = sink(...)` declare nothing (see
-[Gaps](#gaps)).
+sink or leave the source (F15). A source is the result of a call with a destination, which puts it
+on a value of its own, or a call statement, which puts it on `e` (F11); a sink is only a call
+statement. A call statement of an endpoint with no taint label, `source(L);` or `sink(e);`, is an
+error, and `y = sink(...)` declares nothing (see [Gaps](#gaps)).
+
+```flowy
+// fixture: frontends/ctadl-flowy/src/lib.rs:1500
+// expect-error: takes an access path and a taint label
+def F() {
+s:
+  source(A);
+  return;
+}
+```
 
 ## Semantics
 
 A Flowy program means the IR program it lowers to ([ir.md](ir.md)), observed at its endpoints.
-`compile_program_contents` (`frontends/ctadl-flowy/src/lib.rs:396`) lowers it, verifies it
+`compile_program_contents` (`frontends/ctadl-flowy/src/lib.rs:410`) lowers it, verifies it
 (`CirVerify`), puts each function in SSA form (S16), and then reads the endpoints off the SSA
 form.
 
@@ -343,19 +356,22 @@ own.
 
 ### Endpoints
 
-**F11.** An endpoint is a port (S17): it seeds or observes one variable `t` and `t.#value`,
+**F11.** An endpoint is a port (S17): it seeds or observes one access path `p` and `p.#value`,
 nothing under them.
 
-- **A source** `y.d = source(L)` lowers to `t = source("%L"); y.d = t`. `source` is a function
-  with no body, so the call is zero assignments (S10), and the source is on its result, `t`: a
-  value of its own, which the store or copy then moves to `y.d`.
-- **A sink** `sink(x.s, L)` lowers to `t = x.s; sink(t, "%L")`, and the call is then dropped from
-  the call graph. The sink is on `t`, a copy of `x.s` as it is at the sink: `x` at its version
-  there (S16), the memory under it flow-insensitively. So the sink observes `x.s` and
-  `x.s.#value`, and a sink on an expression that is not an access path (`sink(3, L)`) observes a
+- **A source on a new value** `y.d = source(L)` lowers to `t = source("%L"); y.d = t`. `source`
+  is a function with no body, so the call is zero assignments (S10), and the source is on its
+  result, `t`: a value of its own, which the store or copy then moves to `y.d`.
+- **Every other endpoint**, `sink(x.s, L)` and the call statement `source(x.s, L)`, lowers to
+  `t = x.s; sink(t, "%L")` (or `source(t, "%L")`), and the call is then dropped from the call
+  graph. The endpoint is on the access path as written, `x.s`, which the front end reads back off
+  `t` (`frontends/ctadl-flowy/src/lib.rs:1131`): `x` at its version there (S16), the memory under
+  it flow-insensitively. So a sink observes `x.s` and `x.s.#value`, and the source labels them. An
+  endpoint on an expression that is not an access path (`sink(3, L)`) is on `t`, which holds a
   constant.
 
-Each source and each sink is therefore on a variable no other endpoint is on.
+So endpoints on one access path at one version of its variable are on one vertex (F13), and a
+source on a new value is on a vertex no other endpoint is on.
 
 ```flowy
 // fixture: frontends/ctadl-flowy/tests/semantics/s17_ports.flowy
@@ -370,15 +386,32 @@ s:
 }
 ```
 
-**F12.** A sink whose operand is a parameter, or a local that is a whole-variable copy of one
-(`q = p`, transitively), is **anchored at the caller's argument**: in the engines it is one
-endpoint per call site of its function, on the argument that call passes for that parameter
-(`ctadl-index/src/facts/query_endpoint.rs:147`), so two calls of the function are two flows. A
-function no call reaches keeps the sink in its own body. A sink on an access path that extends
-a parameter (`sink(p.f, L)`) is on the load's `t` and is not anchored, and neither is a source,
-whose port is a call's result. Anchoring changes what the engines report as flow paths and their
-count (F15), not the observable: the reference observes the sink in every instance of the
-function, the same union.
+```flowy
+// fixture: ctadl-ascent/tests/tnt/shared_vertex_no_route.tnt
+def TwoShared() {
+s:
+  source(b, E);
+  c = b;
+  errsource(c, F);
+  errsink(b, E);
+  errsink(b, F);
+  sink(c, E);
+  errsink(c, F);
+  return;
+}
+```
+
+**F12.** An endpoint on an access path whose variable is a parameter at its entry version, or a
+local that is a whole-variable copy of one (`q = p`, transitively), is **anchored at the caller's
+argument**: in the engines it is one endpoint per call site of its function, on the argument that
+call passes for that parameter, at the same access path, so `sink(p.f, L)` in `F(p)` is on `a.f`
+at the call `F(a)` (`ctadl-index/src/facts/query_endpoint.rs:147`); in F14's example,
+`sink(c.foo, Inner)` in `H` is on `b.foo` at `G`'s call. Two calls of the function are two flows.
+This holds for a sink and a call statement source alike, as for a model's port on an argument. A
+function no call reaches keeps the endpoint in its own body. A parameter the function has rebound
+(`p = y`) is a value of its own (F10), and neither it nor a source on a new value is anchored.
+Anchoring changes what the engines report as flow paths and their count (F15), not the
+observable: the reference observes the sink in every instance of the function, the same union.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/callsite_paths.tnt
@@ -404,13 +437,106 @@ s:
 }
 ```
 
+```flowy
+// fixture: ctadl-ascent/tests/tnt/overwritten_param_sink.tnt
+def K(p) {
+s:
+  p = y;
+  errsink(p, S);
+  return;
+}
+def M(x) {
+s:
+  x = errsource(S);
+  K(x);
+  return;
+}
+```
+
 **F13.** A sink reached only by its own source: the query reports no flow path that has no step,
-so a source on a sink's vertex reaches that sink only by a route back to it across a call
-(`ctadl-ascent/src/query_engine/answer.rs:21`). Flowy cannot write such a program: by F11 every
-source and every sink has a variable of its own, and F12 anchors only sinks. So no Flowy test
-exercises this rule; `ctadl-ascent/tests/integration/query_contract.rs:794` builds the query
-facts by hand. The reference would observe such a sink at once, by the source itself, which is
-why a parity comparison (F16) could not include one.
+so a source on a sink's vertex (F11, F12) reaches that sink only by a route back to it across a
+call (`ctadl-ascent/src/query_engine/answer.rs:22`). With no call, nothing leads back: not the
+`#value` round trip, a copy at the empty access path, or a loop through a global
+(`ctadl-ascent/tests/tnt/shared_vertex_no_route.tnt`). A route back goes into a callee and back
+to the vertex (`ctadl-ascent/tests/tnt/shared_vertex_across_call.tnt`), or across a summary edge
+that leads back to it (`ctadl-ascent/tests/tnt/shared_vertex_summary.tnt`, with models). An
+endpoint anchored at a call site (F12) is on that call's argument, so a source and a sink on one
+parameter reach the sink at a call only by a route back to that argument. The reference observes
+such a sink at once, by the source itself, so the comparisons with the reference (F16, F17) leave
+it out. `ctadl-ascent/tests/integration/query_contract.rs` checks every query form on
+`ctadl-ascent/tests/tnt/shared_vertices.tnt`.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/shared_vertex_no_route.tnt
+def ValueTrip() {
+s:
+  errsource(b, V);
+  y = value(b);
+  errsink(b, V);
+  return;
+}
+```
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/shared_vertex_across_call.tnt
+var g;
+var h;
+
+def Put(p) {
+s:
+  g.deref = p;
+  return;
+}
+
+def Entered(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  source(v, E);
+  sink(v, E);
+  Put(v);
+  v2 = g.deref;
+  goto loop, out;
+out:
+  return;
+}
+
+def OnParam(p) {
+s:
+  errsource(p, P);
+  errsink(p, P);
+  return;
+}
+
+def Lone(x) {
+s:
+  OnParam(x);
+  return;
+}
+
+def StoresParam(p) {
+s:
+  source(p, L);
+  sink(p, L);
+  h.deref = p;
+  return;
+}
+
+def Looper(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  StoresParam(v);
+  v2 = h.deref;
+  goto loop, out;
+out:
+  return;
+}
+```
 
 ### Labels
 
@@ -494,7 +620,9 @@ their own:
   [approximations register](limitations.md#approximations-register), declared by a line
   `// parity: <row> <adds|loses>: <function>: <sink>(<label>)#<n> <- <label>`. A line no
   difference matches is a failure too. A program with a sibling model file, or an `//
-  expect-error:` line, is skipped.
+  expect-error:` line, is skipped. A sink that a source of its own taint label is on (F13) is
+  left out of both sides (`ctadl-ascent/tests/integration/common.rs:589`), and so such a program
+  is a `.tnt` fixture, never a corpus program, whose sinks the reference must all satisfy.
 - **The pass differential** (`frontends/ctadl-flowy/tests/passes.rs:1`) checks each IR pass
   against the reference (S18). A program that shows a register row's pass approximation says so
   on a line `// passes: loses <pass>, ...` or `// passes: adds <pass>, ...`.
@@ -503,20 +631,22 @@ their own:
 (`ctadl-ascent/tests/integration/flowy_tests.rs`, `doc_examples`). Each ```` ```flowy ```` block
 is a program; its `// fixture:` line names an existing file it is taken from. A block with an
 `// expect-error:` line must fail to compile with that text. Every other block must pass as a
-`.tnt` fixture (F15) when it is one program, and its sinks and errsinks must hold on the
-reference and on the engines' observable.
+`.tnt` fixture (F15) when it is one program, and its sinks and errsinks must hold on the engines'
+observable, and on the reference's but for a sink that a source of its own taint label is on
+(F13).
 
 ## Gaps
 
 Where the implementation does not yet match the design above:
 
-- `source(x, L);` and bare `source(L);` as statements, and `y = sink(x, L);`, declare nothing:
-  each is an indirect call through a local of that name, with no error.
-- `sink(x);`, with no taint label, panics (`frontends/ctadl-flowy/src/lib.rs:1150`), and so does a
-  summary port naming a local (`frontends/ctadl-flowy/src/lib.rs:855`).
-- F12 anchors a sink on a parameter the function has rebound (`c = d; sink(c, L)`) at the
-  caller's argument: `formal_of` (`frontends/ctadl-flowy/src/lib.rs:1079`) reads any version of a
-  parameter as the caller's.
+- `y = sink(e, L);` declares nothing: it is an indirect call through a local named `sink`, with no
+  error.
+- `y = source();`, with no taint label, panics (`frontends/ctadl-flowy/src/lib.rs:1200`), and so
+  does a summary port naming a local (`frontends/ctadl-flowy/src/lib.rs:901`).
+- An endpoint on a global's access path is not on that access path (F11): a sink is on its copy
+  `t`, which observes the same, and a call statement source is a compile error, since a source on
+  the copy would label nothing the program reads. The engines' endpoint names a global by its
+  name, which the front end does not give (`ctadl-ascent/src/codegen/flowy.rs:579`).
 - A taint label that is a parameter's name, a global's name, a string or an integer is accepted
   and gives an IR label like `@p0`, `$#0` or `<const: 3>`; a global's is its index, not its name.
 - A trailing argument that is not an integer of zero or more is ignored, not an error.

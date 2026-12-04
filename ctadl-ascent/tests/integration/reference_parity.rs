@@ -12,14 +12,16 @@
 //!
 //! naming the row and the observation. A difference with no such line is a bug in the engines
 //! or the reference, and so is a line no difference matches. A `.tnt` program with a sibling
-//! model file is skipped: models are applied by the engines and not by the reference.
+//! model file is skipped: models are applied by the engines and not by the reference. A sink
+//! that a source of its own label is on is left out of both sides
+//! ([`without_sinks_on_own_source`]).
 
 use std::path::{Path, PathBuf};
 
 use ctadl_ascent::codegen::flowy::engine_observable;
 use ctadl_ascent::index_engine::IndexConfig;
 
-use crate::common::reference_observable;
+use crate::common::{reference_observable, without_sinks_on_own_source};
 
 /// Whether a register row's deviation adds flows or loses them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,10 +99,10 @@ fn check(file: &Path) -> Vec<String> {
         return Vec::new();
     }
     let engine = match engine_observable(file, IndexConfig::default()) {
-        Ok(o) => o,
+        Ok(o) => without_sinks_on_own_source(file, &o),
         Err(e) => return vec![format!("the engines failed: {e:#}")],
     };
-    let reference = reference_observable(file);
+    let reference = without_sinks_on_own_source(file, &reference_observable(file));
     let mut diffs: Vec<(Direction, String)> = engine
         .difference(&reference)
         .map(|o| (Direction::Adds, o.clone()))
