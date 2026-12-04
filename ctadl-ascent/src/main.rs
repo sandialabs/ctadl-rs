@@ -1440,8 +1440,6 @@ fn autodetect_import_language<P: AsRef<Path>>(
             if project::is_ghidra_server_url(path) {
                 return Ok(Pcode);
             }
-            // A directory is imported in every language it holds sources in, each its own
-            // import when there are several.
             if path.is_dir() {
                 match ctadl_frontends::mixed::languages_in(path)[..] {
                     [] => {}
