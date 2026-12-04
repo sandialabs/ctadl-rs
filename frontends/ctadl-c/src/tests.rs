@@ -3154,9 +3154,9 @@ fn import_c_registers_externs_and_spans() {
     assert!(has_span, "no statement carried a source-info span");
 }
 
-/// A file that is not valid UTF-8 (here a Latin-1 `é` in a comment, as in httpd's
-/// `mod_version.c`) is imported with its invalid bytes read as spaces, and does not stop the
-/// rest of the directory from importing. Its artifact hash is of the bytes on disk.
+/// A file that is not valid UTF-8 (here a Latin-1 `é` in a comment) is imported with its
+/// invalid bytes read as spaces, and does not stop the rest of the directory from importing.
+/// Its artifact hash is of the bytes on disk.
 #[test_log::test]
 fn import_c_reads_a_non_utf8_file_in_a_directory() {
     let dir = tempfile::tempdir().unwrap();

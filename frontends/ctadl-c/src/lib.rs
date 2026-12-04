@@ -1463,8 +1463,8 @@ fn plan_definitions(
 }
 
 /// The translation units under `path` for [`import_c`]: the file itself, or every `.c` and
-/// `.h` file under a directory, in sorted path order. Bytes that are not valid UTF-8
-/// are read as spaces ([`source_info::decode_source`]), so offsets still match the file.
+/// `.h` file under a directory, in sorted path order. Each file is decoded with
+/// [`source_info::decode_source`], so one that is not valid UTF-8 still imports.
 fn read_c_units(path: &std::path::Path) -> Result<Vec<TranslationUnit>, Error> {
     let mut files = Vec::new();
     if path.is_dir() {
