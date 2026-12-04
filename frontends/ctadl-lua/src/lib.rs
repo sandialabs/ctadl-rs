@@ -359,9 +359,9 @@ struct Lowerer<'a> {
     /// which is before any function nested in it.
     local_aliases: HashMap<(FunctionIdx, String), Option<String>>,
     /// The qualified name of every field a unit assigns into its module table or one of its
-    /// file-local namespaces (`_M.yield = yield` in `kong.tools.yield` gives
-    /// `kong.tools.yield.yield`). Such a field holds a value, so a name that denotes it and no
-    /// definition reaches nothing by name.
+    /// file-local namespaces (`_M.f = f` in module `a.b` gives `a.b.f`). Such a field holds a
+    /// value, which no model names: a call through a local that denotes it, and no definition,
+    /// goes through the local's value.
     assigned_fields: HashSet<String>,
 
     // ---- class / metatable recognition ----
@@ -610,7 +610,7 @@ impl<'a> Lowerer<'a> {
 
     /// Collects, at any nesting depth, the qualified name of each field assigned into the unit's
     /// module table or one of its file-local namespaces (`T.f = ...`, `T.a.f = ...`). A field
-    /// assigned into another module (a spec mocking `pl_path.exists`) is left out: that module's
+    /// assigned into another module (a mock of a library's field) is left out: that module's
     /// name for it may have a model.
     fn scan_assigned_fields(&self, node: Node<'a>, scope: &UnitScope, out: &mut Vec<String>) {
         if node.kind() == "assignment_statement"
@@ -2282,9 +2282,8 @@ impl<'a> Lowerer<'a> {
         match self.lookup(name) {
             // A borrowed local is called through its cell, unless the cell holds no function the
             // index can see: the local aliases a name (`local get = ngx.req.get_headers` at chunk
-            // level), so a model of that name applies; or `function f()` defines it, which
-            // assigns the local nothing. A field some unit assigns a value into has no model
-            // (`local yield = require("kong.tools.yield").yield`): its cell holds that value.
+            // level), so a model of that name applies, unless that name is one of the
+            // `assigned_fields`; or `function f()` defines it, which assigns the local nothing.
             Some(Binding::Cell(decl))
                 if decl != self.fidx
                     && (self
