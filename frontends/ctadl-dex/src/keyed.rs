@@ -24,8 +24,7 @@ goes, and with each call that passes the key on redirected to the callee's speci
 the key it computes. A constant-key site calls the specialization. A site whose key is not a
 known constant still calls `f`, whose body is unchanged, so nothing is lost -- unless `f` is a
 massive dispatcher (see [`KeyedCalls::massive`]): that call is dropped, which is unsound by
-design, and the import reports it in one `CTADL0117.massive-dispatcher-calls-dropped` warning per
-dispatcher.
+design, and reported as `CTADL0117.massive-dispatcher-calls-dropped`.
 
 This is sound because the specialization only runs with the key it is named for: the one call
 that reaches it passes that constant, and a nested call passes what the specialized function
@@ -337,8 +336,7 @@ pub(crate) struct KeyedCalls {
     /// Calls to a massive dispatcher (see [`KeyedCalls::massive`]) that reach no specialization,
     /// by the signature of the method they are in: the pcs of calls lowered with no target.
     dropped: HashMap<String, HashSet<usize>>,
-    /// The same calls by the dispatcher they call: how many, and the smallest signature among
-    /// the methods holding them.
+    /// The same calls by the dispatcher they call (see [`KeyedCalls::dropped_by_dispatcher`]).
     dropped_by_dispatcher: BTreeMap<String, (usize, String)>,
     counts: Counts,
 }
