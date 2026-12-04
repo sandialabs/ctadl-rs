@@ -44,6 +44,19 @@ pub struct IndexProfile {
     /// How many times a rule asked the path set to split a path that is not in it. Each is a
     /// bug that drops rows, so this is 0.
     pub split_misses: usize,
+    /// The functions that held the largest shares of `locals` when the run stopped, most rows
+    /// first. Absent when it reached its fixpoint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub heavy_functions: Vec<HeavyFunctionProfile>,
+}
+
+/// A heavy function of [`IndexProfile::heavy_functions`].
+#[derive(Debug, Clone, Serialize)]
+pub struct HeavyFunctionProfile {
+    pub name: String,
+    pub rows: usize,
+    /// Its share of all `locals` rows, in percent rounded down.
+    pub share_percent: u32,
 }
 
 /// Where the index's bytes are, so a memory regression can be traced to a store.
@@ -239,6 +252,18 @@ mod tests {
             assert!(s["bytes"].as_u64().unwrap() > 0, "{name}");
         }
         assert!(json["memory"]["locals"].is_null());
+        // A run that reached its fixpoint keeps the keys it had; a stopped one lists its heavy
+        // functions.
+        assert!(json.get("heavy_functions").is_none());
+        p.heavy_functions.push(HeavyFunctionProfile {
+            name: "FUN_004a64a4".into(),
+            rows: 71_000_000,
+            share_percent: 91,
+        });
+        assert_eq!(
+            serde_json::to_value(&p).unwrap()["heavy_functions"],
+            serde_json::json!([{"name": "FUN_004a64a4", "rows": 71_000_000, "share_percent": 91}])
+        );
     }
 
     #[test]

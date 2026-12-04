@@ -801,6 +801,7 @@ pub fn index(
         deref_paths,
         copy_cycles: true,
         index_timeout,
+        force_partial: None,
     };
     log::info!("indexing (computing the flow relation)");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.

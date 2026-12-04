@@ -381,6 +381,11 @@ pub struct IndexConfig {
     /// The fixpoint's wall-clock limit. `None` falls back to `CTADL_INDEX_TIMEOUT_SECS`, and
     /// without it the fixpoint runs to the end. See [`EngineInput::new`].
     pub index_timeout: Option<std::time::Duration>,
+    /// Test only: a run that reaches its fixpoint is treated as stopped, so it counts each
+    /// function's `locals` rows, and a function needs only this many rows to be heavy. See
+    /// [`heavy_functions`].
+    #[doc(hidden)]
+    pub force_partial: Option<usize>,
 }
 
 impl Default for IndexConfig {
@@ -394,6 +399,7 @@ impl Default for IndexConfig {
             deref_paths: false,
             copy_cycles: true,
             index_timeout: None,
+            force_partial: None,
         }
     }
 }
@@ -605,6 +611,103 @@ pub struct IndexStats {
     pub hybrid_context_summary: usize,
     /// The copy-cycle members [`copy_cycles`] substituted away before the fixpoint.
     pub copy_cycle_members: usize,
+    /// The functions holding the most `locals` rows when the run stopped. Empty when it reached
+    /// its fixpoint. See [`heavy_functions`].
+    pub heavy_functions: Vec<HeavyFunction>,
+    /// Every `locals` row when the run stopped, the global frame's included; 0 when it reached its
+    /// fixpoint.
+    pub locals_total: usize,
+    /// The largest share of `locals` one function held when the run stopped, in percent rounded
+    /// down. `None` when it reached its fixpoint, or no function but the global frame had a row.
+    pub top_share_percent: Option<u32>,
+}
+
+/// A function that held a large share of the `locals` rows when the run stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeavyFunction {
+    pub function: FunctionId,
+    pub name: String,
+    pub rows: usize,
+}
+
+/// The least share of the `locals` rows, in percent, that makes a function heavy.
+pub const HEAVY_SHARE_PERCENT: usize = 25;
+/// The fewest `locals` rows that make a function heavy.
+pub const HEAVY_MIN_ROWS: usize = 1_000_000;
+/// The most heavy functions reported. At a quarter share no more than four can be heavy; the cap
+/// bounds the report should the share go down.
+pub const MAX_HEAVY_FUNCTIONS: usize = 5;
+
+/// The `locals` rows of each function.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FunctionRows {
+    /// Indexed by function id, which [`IdMap`] hands out densely.
+    by_id: Vec<usize>,
+    /// The rows of [`GLOBAL_FRAME`](crate::facts::GLOBAL_FRAME), whose id is the largest a
+    /// function can have and too large to index `by_id`.
+    global_frame: usize,
+}
+
+impl FunctionRows {
+    /// No rows, with room for the ids below `functions`.
+    pub fn with_functions(functions: usize) -> Self {
+        Self {
+            by_id: vec![0; functions],
+            global_frame: 0,
+        }
+    }
+
+    pub fn add(&mut self, f: FunctionId, rows: usize) {
+        if f == crate::facts::GLOBAL_FRAME {
+            self.global_frame += rows;
+            return;
+        }
+        let i = f.id as usize;
+        if i >= self.by_id.len() {
+            self.by_id.resize(i + 1, 0);
+        }
+        self.by_id[i] += rows;
+    }
+
+    /// Every row, the global frame's included.
+    pub fn total(&self) -> usize {
+        self.by_id.iter().sum::<usize>() + self.global_frame
+    }
+}
+
+/// What [`heavy_functions`] finds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeavyFunctions {
+    /// Most rows first, then lowest id.
+    pub functions: Vec<(FunctionId, usize)>,
+    /// The largest share one function holds, in percent rounded down; `None` when no function
+    /// but the global frame has a row.
+    pub top_share_percent: Option<u32>,
+}
+
+/// The functions holding at least [`HEAVY_SHARE_PERCENT`] of all `rows` and at least `min_rows`
+/// rows, at most [`MAX_HEAVY_FUNCTIONS`] of them. The global frame counts in the total but is
+/// never reported: no model can skip it.
+pub fn heavy_functions(rows: &FunctionRows, min_rows: usize) -> HeavyFunctions {
+    let total = rows.total();
+    let percent = |n: usize| (n as u128 * 100 / total as u128) as u32;
+    let mut by_rows: Vec<(FunctionId, usize)> = rows
+        .by_id
+        .iter()
+        .enumerate()
+        .filter(|&(_, &n)| n > 0)
+        .map(|(i, &n)| (FunctionId::new(i as u32), n))
+        .collect();
+    by_rows.sort_unstable_by_key(|&(f, n)| (std::cmp::Reverse(n), f.id));
+    let top_share_percent = by_rows.first().map(|&(_, n)| percent(n));
+    by_rows.retain(|&(_, n)| {
+        n >= min_rows && n as u128 * 100 >= total as u128 * HEAVY_SHARE_PERCENT as u128
+    });
+    by_rows.truncate(MAX_HEAVY_FUNCTIONS);
+    HeavyFunctions {
+        functions: by_rows,
+        top_share_percent,
+    }
 }
 
 impl IndexStats {
@@ -1113,6 +1216,9 @@ pub trait CondStores {
         without: &W,
     ) -> Vec<AssignLikeRow>;
     fn cond_sizes(&self) -> CondSizes;
+    /// Each function's `locals` rows, `Always` and conditional, with room for the ids below
+    /// `functions`. One pass over the groups of the store, not its rows, when it is in memory.
+    fn locals_rows_by_function(&self, functions: usize) -> FunctionRows;
     /// The heap of the `locals` store's `Always` rows, if they are in memory.
     fn locals_heap_report(&self) -> Option<locals_trie::HeapReport>;
     /// The heap of the conditional rows, one line.
@@ -1177,6 +1283,14 @@ macro_rules! cond_stores {
                     ),
                     reached_variables: self.__locals_ind_common.always_groups(),
                 }
+            }
+            fn locals_rows_by_function(
+                &self,
+                functions: usize,
+            ) -> $crate::index_engine::FunctionRows {
+                let mut rows = $crate::index_engine::FunctionRows::with_functions(functions);
+                self.__locals_ind_common.rows_by_k1(|f, n| rows.add(*f, n));
+                rows
             }
             fn locals_heap_report(&self) -> Option<$crate::index_engine::locals_trie::HeapReport> {
                 self.__locals_ind_common.always_heap()
@@ -3047,6 +3161,7 @@ macro_rules! run_engine {
         prog.intent_send = facts.intent_send.into_iter().collect();
         prog.intent_filter = facts.intent_filter.into_iter().collect();
         prog.intent_component = facts.intent_component.into_iter().collect();
+        let force_partial = config.force_partial;
         prog.config = vec![(config,)].into_iter().collect();
         prog.seed_assign_like(assign_like);
         prog.prog_store = prog_store.into_iter().collect();
@@ -3058,7 +3173,8 @@ macro_rules! run_engine {
 
         let interned_before = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
         let fixpoint_start = std::time::Instant::now();
-        let reached_fixpoint = prog.run_timeout(index_timeout);
+        let ran_to_fixpoint = prog.run_timeout(index_timeout);
+        let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
         let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
         // 2.1 finds a stored target only through a split, and a path outside `path_set` has none.
         #[cfg(debug_assertions)]
@@ -3077,6 +3193,10 @@ macro_rules! run_engine {
         }
         if reached_fixpoint {
             log::info!("index fixpoint reached in {fixpoint_secs:.1} s");
+        } else if ran_to_fixpoint {
+            log::warn!(
+                "index fixpoint reached in {fixpoint_secs:.1} s, but treated as stopped (force_partial)"
+            );
         } else {
             log::warn!(
                 "index run TIMED OUT after {:?} without reaching fixpoint; results and stats below are PARTIAL",
@@ -3170,6 +3290,43 @@ macro_rules! run_engine {
             },
         );
         profile.split_misses = path_set.split_misses();
+        // Counted before any store is drained, and only on a stopped run, so a run that reaches
+        // its fixpoint pays nothing.
+        let heavy = (!reached_fixpoint).then(|| {
+            let scan_start = std::time::Instant::now();
+            let rows = prog.locals_rows_by_function(id_map.map_or(0, |m| m.functions().count()));
+            let total = rows.total();
+            debug_assert_eq!(total, cond_sizes.locals.0, "the scan missed locals rows");
+            let found = $crate::index_engine::heavy_functions(
+                &rows,
+                force_partial.unwrap_or($crate::index_engine::HEAVY_MIN_ROWS),
+            );
+            let functions: Vec<_> = found
+                .functions
+                .iter()
+                .map(|&(function, rows)| $crate::index_engine::HeavyFunction {
+                    function,
+                    name: $crate::index_engine::func_name(id_map, function).to_string(),
+                    rows,
+                })
+                .collect();
+            log::info!(
+                "counted each function's locals rows in {:.2} s: {total} rows, {} heavy, top share {:?}%",
+                scan_start.elapsed().as_secs_f64(),
+                functions.len(),
+                found.top_share_percent,
+            );
+            (total, functions, found.top_share_percent)
+        });
+        let (locals_total, heavy_functions, top_share_percent) = heavy.unwrap_or_default();
+        profile.heavy_functions = heavy_functions
+            .iter()
+            .map(|h| $crate::index_engine::profile::HeavyFunctionProfile {
+                name: h.name.clone(),
+                rows: h.rows,
+                share_percent: (h.rows as u128 * 100 / locals_total as u128) as u32,
+            })
+            .collect();
         if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
             $crate::dump_relations!(&mut dump, prog);
             prog.dump_stores(&mut dump);
@@ -3226,6 +3383,9 @@ macro_rules! run_engine {
             hybrid_context_locals: cond_sizes.locals.1,
             hybrid_context_summary: $crate::index_engine::conditional_count(&prog.summary),
             copy_cycle_members: copy_cycles.len(),
+            heavy_functions,
+            locals_total,
+            top_share_percent,
         };
         stats.log();
         if stats.hybrid_context_locals > 0 {
@@ -3347,5 +3507,56 @@ mod tests {
         // A program that never mentions `#value` keeps its paths.
         let plain = vec![(Path::empty(),), p(".f")];
         assert_eq!(compute_paths(plain.clone(), vec![], false), plain);
+    }
+
+    /// A function is heavy at a quarter of all rows and the row floor, exactly; the global frame
+    /// counts in the total but is never reported; ties order by id.
+    #[test]
+    fn heavy_functions_by_share_and_rows() {
+        let f = FunctionId::new;
+        let counts = |rows: &[(FunctionId, usize)]| {
+            let mut r = FunctionRows::with_functions(2);
+            for &(id, n) in rows {
+                r.add(id, n);
+            }
+            r
+        };
+        let heavy =
+            |rows: &[(FunctionId, usize)], min_rows| heavy_functions(&counts(rows), min_rows);
+
+        // 25% and 1M exactly.
+        let at = heavy(&[(f(0), 1_000_000), (f(1), 3_000_000)], HEAVY_MIN_ROWS);
+        assert_eq!(at.functions, [(f(1), 3_000_000), (f(0), 1_000_000)]);
+        assert_eq!(at.top_share_percent, Some(75));
+        // Just under the share, and just under the floor.
+        let share = heavy(&[(f(0), 1_000_000), (f(1), 3_000_001)], HEAVY_MIN_ROWS);
+        assert_eq!(share.functions, [(f(1), 3_000_001)]);
+        let floor = heavy(&[(f(0), 999_999), (f(1), 2_999_997)], HEAVY_MIN_ROWS);
+        assert_eq!(floor.functions, [(f(1), 2_999_997)]);
+
+        // The global frame at 90%: not reported, but it shrinks the others' shares.
+        let global = heavy(
+            &[(crate::facts::GLOBAL_FRAME, 9_000_000), (f(0), 1_000_000)],
+            HEAVY_MIN_ROWS,
+        );
+        assert!(global.functions.is_empty());
+        assert_eq!(global.top_share_percent, Some(10));
+
+        // Six at 1/6 each are not heavy, and give the top share; four at 25% each, the most a
+        // quarter share allows, all are, ties in id order.
+        let six: Vec<_> = (0..6).map(|i| (f(i), 10)).collect();
+        let spread = heavy(&six, 1);
+        assert!(spread.functions.is_empty());
+        assert_eq!(spread.top_share_percent, Some(16));
+        let four: Vec<_> = [3, 0, 2, 1].map(|i| (f(i), 10)).to_vec();
+        assert_eq!(
+            heavy(&four, 1).functions,
+            [(f(0), 10), (f(1), 10), (f(2), 10), (f(3), 10)]
+        );
+
+        // Only the global frame, or no rows at all: nothing to report, and no division by zero.
+        let only_global = heavy(&[(crate::facts::GLOBAL_FRAME, 5)], 1);
+        assert_eq!(only_global, HeavyFunctions::default());
+        assert_eq!(heavy(&[], 1), HeavyFunctions::default());
     }
 }
