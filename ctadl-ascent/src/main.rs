@@ -629,6 +629,16 @@ pub struct IndexArgs {
     #[arg(long, requires = "lsm", value_name = "SIZE", value_parser = parse_size)]
     pub lsm_memory_budget: Option<usize>,
 
+    /// Stop the fixpoint after this many seconds of wall-clock time, and save what it derived by
+    /// then.
+    ///
+    /// Without this flag the limit comes from `CTADL_INDEX_TIMEOUT_SECS`; without either, the
+    /// index runs to its fixpoint. The limit is checked only between iterations, so a run can
+    /// overshoot it. The index record (`index_config.json`) and `profile.json` state the limit
+    /// and whether the fixpoint was reached.
+    #[arg(long, value_name = "SECS")]
+    pub index_timeout: Option<u64>,
+
     /// How stack slots of native code are promoted to locals before SSA.
     ///
     /// A slot whose address escapes (passed to a call, stored, copied, returned) stays in
@@ -799,6 +809,11 @@ pub struct GoArgs {
     /// See `ctadl index --help`.
     #[arg(long, requires = "lsm", value_name = "SIZE", value_parser = parse_size)]
     pub lsm_memory_budget: Option<usize>,
+
+    /// Stop the index's fixpoint after this many seconds; `CTADL_INDEX_TIMEOUT_SECS` when absent.
+    /// The run can overshoot the limit. See `ctadl index --help`.
+    #[arg(long, value_name = "SECS")]
+    pub index_timeout: Option<u64>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -910,6 +925,7 @@ fn main() -> anyhow::Result<()> {
                 lsm_memtable_limit: args.lsm_memtable_limit,
                 lsm_memory_budget: args.lsm_memory_budget,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
+                index_timeout: args.index_timeout,
             })
             .with_context(|| format!("running 'index' artifacts: {:?}", imported_names))?;
 
@@ -1231,6 +1247,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
                 Storage::Memory
             },
             mem2reg: args.mem2reg.0,
+            index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
         },
     )?;
     Ok(())
@@ -1579,6 +1596,22 @@ mod tests {
         assert_eq!(
             parallelism(&["ctadl", "index", "p", "-j"]),
             Parallelism::from_jobs(0)
+        );
+
+        let timeout = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
+            Command::Index(a) => a.index_timeout,
+            Command::Go(a) => a.index_timeout,
+            _ => panic!("expected index or go"),
+        };
+        assert_eq!(timeout(&["ctadl", "index", "p"]), None);
+        assert_eq!(timeout(&["ctadl", "go", "a.apk"]), None);
+        assert_eq!(
+            timeout(&["ctadl", "index", "p", "--index-timeout", "30"]),
+            Some(30)
+        );
+        assert_eq!(
+            timeout(&["ctadl", "go", "a.apk", "--index-timeout", "30"]),
+            Some(30)
         );
     }
 

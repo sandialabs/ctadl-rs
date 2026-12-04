@@ -1511,6 +1511,48 @@ fn index_version_gate_rejects_a_different_version() {
     });
 }
 
+/// `--index-timeout` and `CTADL_INDEX_TIMEOUT_SECS` both set the limit, the flag wins when both
+/// are given, and the index record states the limit and whether the fixpoint was reached. Run
+/// as child processes, so the variable is set on each child and never on this shared process.
+#[test]
+fn index_timeout_flag_and_variable() {
+    let project = crate::common::indexed_project(
+        "index_timeout_xfer",
+        ArtifactLanguage::C,
+        &c_fixture("xfer.c"),
+        &[c_fixture("xfer.json")],
+    );
+    let record = |flag: Option<&str>, var: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ctadl"));
+        cmd.arg("--store")
+            .arg(crate::common::store_dir())
+            .args(["index", &project.name, "index_timeout_xfer", "-m"])
+            .arg(c_fixture("xfer.json"))
+            .env_remove("CTADL_INDEX_TIMEOUT_SECS");
+        if let Some(secs) = flag {
+            cmd.args(["--index-timeout", secs]);
+        }
+        if let Some(secs) = var {
+            cmd.env("CTADL_INDEX_TIMEOUT_SECS", secs);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "flag {flag:?}, variable {var:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let engine = project
+            .index_config()
+            .and_then(|c| c.engine)
+            .expect("index record with an engine");
+        (engine.timeout_secs, engine.reached_fixpoint)
+    };
+    assert_eq!(record(Some("0"), None), (Some(0), false));
+    assert_eq!(record(None, Some("0")), (Some(0), false));
+    assert_eq!(record(Some("100000"), Some("0")), (Some(100000), true));
+    assert_eq!(record(None, None), (None, true));
+}
+
 // ---------------------------------------------------------------------------
 // `ctadl diff-index`: run as a process, since what it answers with is its exit code (0 the
 // same, 1 different, 2 an error).

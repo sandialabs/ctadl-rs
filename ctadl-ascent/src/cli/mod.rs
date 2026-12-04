@@ -94,6 +94,9 @@ pub struct IndexOptions {
     pub storage: Storage,
     /// How stack slots are promoted before SSA; see [`ssa::Mem2Reg`]. `None` promotes none.
     pub mem2reg: Option<ssa::Mem2Reg>,
+    /// The fixpoint's wall-clock limit (`--index-timeout`); see
+    /// [`crate::index_engine::IndexConfig::index_timeout`].
+    pub index_timeout: Option<std::time::Duration>,
 }
 
 impl Default for IndexOptions {
@@ -110,6 +113,7 @@ impl Default for IndexOptions {
             parallelism: Parallelism::Serial,
             storage: Storage::Memory,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
+            index_timeout: None,
         }
     }
 }
@@ -410,6 +414,7 @@ pub fn index(
         parallelism,
         storage,
         mem2reg,
+        index_timeout,
     } = opts;
     use crate::index_engine::phys_footprint_mb;
     log::info!(
@@ -792,6 +797,7 @@ pub fn index(
         storage,
         deref_paths,
         copy_cycles: true,
+        index_timeout,
     };
     log::info!("indexing (computing the flow relation)");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.
@@ -836,6 +842,11 @@ pub fn index(
         }
     }
 
+    // `try_save` consumes the result; the index record below states how the fixpoint ended.
+    let (timeout_secs, reached_fixpoint) = (
+        result.stats.profile.timeout_secs,
+        result.stats.profile.reached_fixpoint,
+    );
     let path = project.index_path()?;
     result
         .try_save(&path)
@@ -867,6 +878,8 @@ pub fn index(
             hybrid_context: hybrid_context.to_string(),
             deref_paths,
             mem2reg: mem2reg.map_or_else(|| "off".to_string(), |m| m.tag()),
+            timeout_secs,
+            reached_fixpoint,
         }),
     )?;
     log::info!("wrote index to {}", path.display());

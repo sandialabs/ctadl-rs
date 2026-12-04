@@ -378,6 +378,9 @@ pub struct IndexConfig {
     /// Collapses cycles of whole copies before the fixpoint ([`copy_cycles`]). The result is the
     /// same either way.
     pub copy_cycles: bool,
+    /// The fixpoint's wall-clock limit. `None` falls back to `CTADL_INDEX_TIMEOUT_SECS`, and
+    /// without it the fixpoint runs to the end. See [`EngineInput::new`].
+    pub index_timeout: Option<std::time::Duration>,
 }
 
 impl Default for IndexConfig {
@@ -390,6 +393,7 @@ impl Default for IndexConfig {
             storage: Storage::Memory,
             deref_paths: false,
             copy_cycles: true,
+            index_timeout: None,
         }
     }
 }
@@ -2628,17 +2632,17 @@ impl<'a> EngineInput<'a> {
         };
         log::info!("index engine: {parallelism}, {storage:?} storage");
 
-        // Optional wall-clock cap on the fixpoint, gated by env var so normal runs are unaffected
-        // (default `Duration::MAX`: run to fixpoint). Setting `CTADL_INDEX_TIMEOUT_SECS=<n>` stops
-        // the semi-naive loop at the first iteration boundary past <n>s and returns; the
-        // accumulated per-rule / per-scc times are then logged via `scc_times_summary()` in
-        // `run_engine!`.
-        // This is the tool for profiling which rule(s) dominate a run that does not terminate, as
-        // if it hit a fixpoint.
-        let index_timeout = std::env::var("CTADL_INDEX_TIMEOUT_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(std::time::Duration::from_secs)
+        // The limit is checked between iterations, so a run stops at the first iteration
+        // boundary past it and keeps what it derived; `run_engine!` then marks the result partial
+        // and logs the per-rule and per-SCC times. No limit is `Duration::MAX`.
+        let index_timeout = config
+            .index_timeout
+            .or_else(|| {
+                std::env::var("CTADL_INDEX_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .map(std::time::Duration::from_secs)
+            })
             .unwrap_or(std::time::Duration::MAX);
 
         EngineInput {

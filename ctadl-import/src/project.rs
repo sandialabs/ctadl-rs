@@ -246,6 +246,18 @@ pub struct EngineRecord {
     pub deref_paths: bool,
     /// The `--mem2reg` policy the IR passes ran with, `off` for none.
     pub mem2reg: String,
+    /// The fixpoint's wall-clock limit in seconds (`--index-timeout` or
+    /// `CTADL_INDEX_TIMEOUT_SECS`), `None` for none.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// False when the limit stopped the fixpoint first, so the index holds only what was derived
+    /// by then. True for a record written before this field existed.
+    #[serde(default = "reached_fixpoint_default")]
+    pub reached_fixpoint: bool,
+}
+
+fn reached_fixpoint_default() -> bool {
+    true
 }
 
 /// How the index resolved calls, so a query can say what it is reading.
@@ -1307,6 +1319,20 @@ mod tests {
         .expect("old index config");
         assert_eq!(config.version, INDEX_FORMAT_VERSION);
         assert!(config.import_hashes.is_empty());
+
+        let config: IndexConfig = serde_json::from_value(serde_json::json!({
+            "version": INDEX_FORMAT_VERSION,
+            "engine": {
+                "alias_rule": true,
+                "hybrid_context": "decision",
+                "deref_paths": false,
+                "mem2reg": "off",
+            },
+        }))
+        .expect("old engine record");
+        let engine = config.engine.expect("engine record");
+        assert_eq!(engine.timeout_secs, None);
+        assert!(engine.reached_fixpoint);
     }
 
     /// Hashes an artifact as `hash_artifact` does, but reads each file whole: the reference
