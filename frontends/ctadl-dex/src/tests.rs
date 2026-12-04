@@ -1212,7 +1212,7 @@ fn import_invoke_custom(
     prefix: &[u16],
     files: &[Vec<(&str, &str, usize)>],
 ) -> Notifications {
-    let mut importer = Importer::new(merged);
+    let mut importer = Importer::new(merged, Default::default());
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
     for (i, methods) in files.iter().enumerate() {
         let key = ArtifactKey {
@@ -1239,8 +1239,10 @@ fn import_invoke_custom(
                 params: Default::default(),
                 enclosing: Default::default(),
                 clones,
+                specializations: Vec::new(),
             };
-            let mut ctx = Context::for_file(Arc::clone(&importer.merged));
+            let mut ctx =
+                Context::for_file(Arc::clone(&importer.merged), Arc::clone(&importer.keyed));
             let lowered = ctx
                 .lower_job(&dummy_parser(), &job)
                 .expect("the job lowers");
@@ -1356,4 +1358,134 @@ fn an_instruction_span_is_as_long_as_the_instruction() {
             (insns + 18, 2),
         ]
     );
+}
+
+/// The keyed-lookup fixture (`tests/fixtures/keyed`): each function's printed body, by name, and
+/// the import's notifications.
+fn keyed_fixture() -> (std::collections::BTreeMap<String, String>, Notifications) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keyed/keyed.dex");
+    let import = import_dex(&path).expect("the fixture imports");
+    let bodies = import
+        .program_info
+        .program
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), f.to_string()))
+        .collect();
+    (bodies, import.notifications)
+}
+
+/// A constant-key call reaches a specialization narrowed to its key, all the way down the
+/// lookup; an unknown key still reaches the general lookup.
+#[test]
+fn constant_key_calls_reach_specializations() {
+    let (bodies, _) = keyed_fixture();
+    let body = |name: &str| {
+        bodies
+            .get(name)
+            .unwrap_or_else(|| panic!("no function {name}: {:#?}", bodies.keys()))
+            .as_str()
+    };
+    assert!(
+        body("Lkeyed/Di;->useB()Ljava/lang/String;")
+            .contains("direct-call Lkeyed/Di;->get$key1(I)Ljava/lang/Object;")
+    );
+    assert!(
+        body("Lkeyed/Di;->get$key1(I)Ljava/lang/Object;")
+            .contains("direct-call Lkeyed/Di;->dispatch$key1(I)Ljava/lang/Object;")
+    );
+    assert!(
+        body("Lkeyed/Di;->dispatch$key1(I)Ljava/lang/Object;")
+            .contains("direct-call Lkeyed/Di;->table0$key1(I)Ljava/lang/Object;")
+    );
+    let case = body("Lkeyed/Di;->table0$key1(I)Ljava/lang/Object;");
+    assert!(case.contains("Lkeyed/B;"), "{case}");
+    assert!(
+        !case.contains("Lkeyed/A;") && !case.contains("get"),
+        "{case}"
+    );
+    // Key 2 is an alias: its case looks up key 0x100, in table 1.
+    assert!(
+        body("Lkeyed/Di;->table0$key2(I)Ljava/lang/Object;")
+            .contains("direct-call Lkeyed/Di;->get$key256(I)Ljava/lang/Object;")
+    );
+    assert!(
+        body("Lkeyed/Di;->dispatch$key256(I)Ljava/lang/Object;")
+            .contains("direct-call Lkeyed/Di;->table1$key256(I)Ljava/lang/Object;")
+    );
+    // An unknown key: the general lookup, whose body is unchanged.
+    assert!(
+        body("Lkeyed/Di;->useUnknown(I)Ljava/lang/String;")
+            .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;")
+    );
+    let general = body("Lkeyed/Di;->table0(I)Ljava/lang/Object;");
+    assert!(
+        general.contains("Lkeyed/A;") && general.contains("Lkeyed/B;"),
+        "{general}"
+    );
+}
+
+/// A key function that passes on a value computed from its key, as a recursive encoder does, is
+/// specialized for the constant it is called with, but its recursive call stays general: each
+/// level would otherwise ask for a new specialization.
+#[test]
+fn a_computed_key_is_not_followed() {
+    let (bodies, _) = keyed_fixture();
+    let enc = &bodies["Lkeyed/Di;->enc$key1000(I)V"];
+    assert!(enc.contains("direct-call Lkeyed/Di;->enc(I)V"), "{enc}");
+    let specialized: Vec<_> = bodies.keys().filter(|n| n.contains("enc$key")).collect();
+    assert_eq!(specialized, ["Lkeyed/Di;->enc$key1000(I)V"]);
+}
+
+/// The assembler pads a switch payload to a 4-byte boundary with a `nop`, which can land after
+/// a `return` in the same basic block. The block still returns what the `return` returns.
+#[test]
+fn a_return_before_payload_padding_keeps_its_value() {
+    let (bodies, _) = keyed_fixture();
+    // The overflow table's last case, B, is the one the padding follows.
+    let overflow = &bodies["Lkeyed/Di;->overflow(II)Ljava/lang/Object;"];
+    assert!(
+        overflow.contains("java<Lkeyed/B;>")
+            && !overflow.contains("return <const: []>, <const: []>"),
+        "{overflow}"
+    );
+}
+
+/// A call to a massive dispatcher with an unknown key is dropped -- lowered with no target --
+/// rather than bringing every object the dispatcher builds to its result; a constant key still
+/// reaches its specialization. The import warns once per dispatcher, with the count of dropped
+/// calls and the smallest caller.
+#[test]
+fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
+    use ctadl_import::notifications::{self, MASSIVE_DISPATCHER_CALLS_DROPPED};
+    let (bodies, notes) = keyed_fixture();
+    for caller in [
+        "Lkeyed/Di;->useBigUnknown(I)Ljava/lang/Object;",
+        "Lkeyed/Di;->twiceBigUnknown(I)Ljava/lang/Object;",
+    ] {
+        let unknown = &bodies[caller];
+        assert!(!unknown.contains("Lkeyed/Di;->big"), "{unknown}");
+    }
+    assert!(
+        bodies["Lkeyed/Di;->useBig()Ljava/lang/Object;"]
+            .contains("direct-call Lkeyed/Di;->big$key1(I)Ljava/lang/Object;")
+    );
+    // A small dispatcher's unknown-key call stays.
+    assert!(
+        bodies["Lkeyed/Di;->useUnknown(I)Ljava/lang/String;"]
+            .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;")
+    );
+
+    let found: Vec<_> = notes.of(&MASSIVE_DISPATCHER_CALLS_DROPPED).collect();
+    assert_eq!(found.len(), 1, "{notes:?}");
+    let n = found[0];
+    assert_eq!(serde_json::to_value(n).unwrap()["level"], "warning");
+    assert_eq!(
+        notifications::text(n),
+        "Lkeyed/Di;->big(I)Ljava/lang/Object; is a massive key dispatcher; 3 call(s) to it with \
+         an unknown key, or one it is not specialized for, were dropped (unsound by design) and \
+         do nothing, such as the one in Lkeyed/Di;->twiceBigUnknown(I)Ljava/lang/Object;"
+    );
+    assert_eq!(notifications::property_u64(n, "calls"), Some(3));
 }

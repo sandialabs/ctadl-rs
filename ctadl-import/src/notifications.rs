@@ -233,6 +233,26 @@ pub const INVOKE_CUSTOM_WITHOUT_TARGET: Descriptor = Descriptor {
     )],
 };
 
+/// Calls the Dex frontend dropped to a massive key dispatcher: a lookup by `int` key that branches
+/// on it many ways and returns an object, called with a key that is not a constant or whose
+/// specialization was not made. Kept, the call would bring every object the dispatcher builds to
+/// its result. Dropped, it is zero assignments (S10 of `docs/ir.md`), which is unsound by design:
+/// flows through it are missing. One per dispatcher, with the count of calls and the smallest
+/// caller as an example.
+pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
+    id: "CTADL0117.massive-dispatcher-calls-dropped",
+    name: "Calls to a massive dispatcher dropped",
+    description: "Calls to a lookup by key that can build very many objects were dropped rather \
+                  than resolved to all of them, so they are analyzed as doing nothing and flows \
+                  through them are missing.",
+    messages: &[(
+        DEFAULT_MESSAGE,
+        "{0} is a massive key dispatcher; {1} call(s) to it with an unknown key, or one it is \
+         not specialized for, were dropped (unsound by design) and do nothing, such as the one \
+         in {2}",
+    )],
+};
+
 /// A notification's SARIF `level`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
