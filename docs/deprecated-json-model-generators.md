@@ -99,8 +99,8 @@ Portcullis.
 
 Matching is decided **per import**, and only half of it needs an index. Stage 1 runs every
 generator (as its Portcullis migration) against one program's functions, method table and call sites —
-it reads the import and nothing else. Stage 2 resolves the matched names to function ids, fans
-endpoints out over call sites, and expands wildcard sinks; that half needs the index. Since
+it reads the import and nothing else. Stage 2 resolves the matched names to function ids and fans
+endpoints out over call sites; that half needs the index. Since
 functions are never optimized out, the common case — a source or sink that names a function
 call — is fully decided in Stage 1.
 

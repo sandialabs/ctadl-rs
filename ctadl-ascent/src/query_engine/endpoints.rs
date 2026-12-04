@@ -7,17 +7,13 @@
 //! [`QueryEndpoint`](super::QueryEndpoint)s for the query engine.
 //!
 //! This is not a 1:1 conversion. In addition to resolving function names →
-//! [`FunctionId`](crate::facts::FunctionId), it performs two index-dependent expansions:
-//! - **call-site fan-out** — a function-anchored endpoint is fanned into one endpoint per
-//!   matching call site (via
-//!   [`QueryEndpoint::anchored_at_callsites`](super::QueryEndpoint::anchored_at_callsites) /
-//!   [`QueryEndpoint::anchored_at_callsites_filtered`](super::QueryEndpoint::anchored_at_callsites_filtered)),
-//!   needing `facts.call`;
-//! - **sink wildcard expansion** — a wildcard sink port is expanded into the concrete
-//!   paths that live on the argument's copy class (via [`super::compute_copy_alias`]),
-//!   needing `assign_like`. The port is also recorded in
-//!   [`BuiltEndpoints::wildcard_sinks`], for the extensions that reach the argument from
-//!   another function.
+//! [`FunctionId`](crate::facts::FunctionId), it performs an index-dependent expansion,
+//! **call-site fan-out**: a function-anchored endpoint is fanned into one endpoint per
+//! matching call site (via
+//! [`QueryEndpoint::anchored_at_callsites`](super::QueryEndpoint::anchored_at_callsites) /
+//! [`QueryEndpoint::anchored_at_callsites_filtered`](super::QueryEndpoint::anchored_at_callsites_filtered)),
+//! needing `facts.call`. A wildcard sink stays one endpoint on its port; the search matches
+//! the extensions of the port (see "Wildcard sinks" in `compact`).
 //!
 //! Consuming index facts here is therefore expected, not a smell.
 
@@ -37,17 +33,17 @@ use crate::index_engine::IndexFacts;
 pub struct BuiltEndpoints {
     pub endpoints: Vec<(crate::query_engine::QueryEndpoint,)>,
     pub formals: Vec<(facts::FunctionId, facts::FlowVariable, facts::FormalType)>,
-    /// The ports of the wildcard sinks, for `QueryFacts::wildcard_sinks`.
-    pub wildcard_sinks: Vec<(facts::FunctionId, FlowVertex)>,
+    /// The wildcard sinks among `endpoints`, for `QueryFacts::wildcard_sinks`.
+    pub wildcard_sinks: Vec<(crate::query_engine::QueryEndpoint,)>,
     /// Names Stage 1 matched that the index does not contain, deduplicated.
     pub unresolved_functions: BTreeSet<String>,
 }
 
-/// Turn the name-based matched endpoints (Stage 1) into resolved, expanded
-/// `QueryEndpoint`s (Stage 2). See the module docs for the two expansions performed.
+/// Turn the name-based matched endpoints (Stage 1) into resolved, fanned-out
+/// `QueryEndpoint`s (Stage 2). See the module docs.
 ///
-/// Does real index-wide work before touching a single endpoint (`compute_copy_alias` union-finds
-/// the whole `assign_like` relation), so a caller with no matched endpoints should not call it.
+/// Scans the whole `assign_like` relation before touching a single endpoint, so a caller with
+/// no matched endpoints should not call it.
 pub fn build_query_endpoints(
     endpoints: &[crate::models::EndpointMatch],
     facts: &IndexFacts,
@@ -64,51 +60,10 @@ pub fn build_query_endpoints(
     use crate::models::FormalIndexTypeTag;
     let func_num_params = facts.compute_arg_arity();
 
-    // Field paths that actually occur on each `(function, variable)` vertex
-    // in the index graph, keyed by the vertex's *copy class* representative rather
-    // than the vertex itself.
-    //
-    // A wildcard port is anchored at a call-arg vertex (`call-arg(site, i)`), but the
-    // frontend records field paths on the local that the call passes, not on the
-    // synthesized call-arg vertex: `t.headers = h; sink(t)` yields the vertex
-    // `local(t).headers` plus the empty-path copy edges `call-arg ↔ local(t)`. Keying
-    // by vertex therefore finds only the empty path and expands nothing. Copy classes
-    // are exactly the sets of vertices holding the same value, so a path seen on any
-    // member is a real path of the argument — and the copy chain between the actual
-    // and the call-arg vertex may be several hops long, which is why this is the
-    // union-find closure and not a one-hop lookup.
-    let mut copy_rep: HashMap<(facts::FunctionId, FlowVariable), FlowVariable> = HashMap::new();
-    for (func, member, rep) in crate::query_engine::compute_copy_alias(assign_like) {
-        copy_rep.insert((func, member), rep);
-    }
-    // Resolves a vertex to its copy-class representative; a vertex in no copy edge is
-    // its own representative.
-    let rep_of = |func: facts::FunctionId, v: FlowVariable| -> FlowVariable {
-        copy_rep.get(&(func, v)).copied().unwrap_or(v)
-    };
-    let mut vertex_paths: HashMap<(facts::FunctionId, FlowVariable), BTreeSet<facts::Path>> =
-        HashMap::new();
     // All local (SSA-versioned) vertices that actually occur per function, used to resolve a
     // `Variable(name)` base index to an existing versioned vertex (see the `Local` arm below).
     let mut local_vars: HashMap<facts::FunctionId, BTreeSet<FlowVariable>> = HashMap::new();
-    for (func, v1, p1, v2, p2) in assign_like {
-        // A global's paths, in whichever function, are the global frame's vertex's.
-        for (v, p) in [(v1, p1), (v2, p2)] {
-            if v.is_global() {
-                vertex_paths
-                    .entry((facts::GLOBAL_FRAME, *v))
-                    .or_default()
-                    .insert(*p);
-            }
-        }
-        vertex_paths
-            .entry((*func, rep_of(*func, *v1)))
-            .or_default()
-            .insert(*p1);
-        vertex_paths
-            .entry((*func, rep_of(*func, *v2)))
-            .or_default()
-            .insert(*p2);
+    for (func, v1, _, v2, _) in assign_like {
         if v1.is_local() {
             local_vars.entry(*func).or_default().insert(*v1);
         }
@@ -225,13 +180,7 @@ pub fn build_query_endpoints(
             }
         };
 
-        // A wildcard sink port denotes the whole subtree beneath `path` on the sink
-        // call's argument: it matches every concrete access path, rooted at that
-        // argument, that extends the port. The extensions the argument has in this
-        // function become sink vertices below, so a finding names the path it reached;
-        // the search matches any other extension at the port itself (`wildcard_sinks`,
-        // and "Wildcard sinks" in `compact`).
-        let expand_wildcard = wildcard && direction == facts::TaintDirection::Backward;
+        let wildcard_sink = wildcard && direction == facts::TaintDirection::Backward;
 
         let labels: Vec<Label> = label_str.map(Label).into_iter().collect();
 
@@ -242,8 +191,7 @@ pub fn build_query_endpoints(
                 out_formals.push((infunc, var, facts::FormalType::Shared));
             }
             // Anchor at the call sites of `infunc` (the modeled function) so flows that
-            // share a formal but differ by call site stay distinct. Anchoring uses the
-            // port path; wildcard expansion (if any) then happens per anchored vertex.
+            // share a formal but differ by call site stay distinct.
             let base = crate::query_engine::QueryEndpoint {
                 infunc,
                 vertex: FlowVertex::new(var, path),
@@ -262,40 +210,10 @@ pub fn build_query_endpoints(
                 None => vec![base],
             };
             for ep in fanned {
-                if !expand_wildcard {
-                    out_eps.push((ep,));
-                    continue;
+                if wildcard_sink {
+                    wildcard_sinks.push((ep.clone(),));
                 }
-                wildcard_sinks.push((ep.infunc, ep.vertex));
-                // Seed every concrete field path that lives on THIS call's argument
-                // (i.e. on any member of its copy class) and extends the port, always
-                // including the port path itself.
-                let mut seeded_port = false;
-                if let Some(paths) = vertex_paths.get(&(ep.infunc, rep_of(ep.infunc, ep.vertex.0)))
-                {
-                    // A sink on `q` already matches `q.#value` (see `search::value_path`), so a
-                    // path `q.#value` seeds the sink `q`, once.
-                    let mut paths: Vec<facts::Path> = paths
-                        .iter()
-                        .map(|p| strip_value(*p))
-                        .filter(|p| p.is_extension_of(&path))
-                        .collect();
-                    // In content order: endpoint order is the order of the query's seed rows.
-                    paths.sort_unstable_by(|a, b| a.content_cmp(b));
-                    paths.dedup();
-                    for p in paths {
-                        if p == path {
-                            seeded_port = true;
-                        }
-                        out_eps.push((crate::query_engine::QueryEndpoint {
-                            vertex: FlowVertex::new(ep.vertex.0, p),
-                            ..ep.clone()
-                        },));
-                    }
-                }
-                if !seeded_port {
-                    out_eps.push((ep,));
-                }
+                out_eps.push((ep,));
             }
         }
     }
@@ -304,15 +222,6 @@ pub fn build_query_endpoints(
         formals: out_formals,
         wildcard_sinks,
         unresolved_functions,
-    }
-}
-
-/// `p` without a trailing [`PathSegment::Value`](ctadl_ir::cir::PathSegment::Value).
-pub(super) fn strip_value(p: facts::Path) -> facts::Path {
-    let segments: Vec<_> = p.iter().cloned().collect();
-    match segments.split_last() {
-        Some((last, init)) if last.is_value() => facts::Path::from_accesses(init.iter().cloned()),
-        _ => p,
     }
 }
 

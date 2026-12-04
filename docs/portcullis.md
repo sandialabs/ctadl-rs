@@ -203,8 +203,8 @@ is yours to say.
 
 Only half of matching needs an index. The rules are evaluated against each imported program's
 functions, method table and call sites, which needs the import and nothing else; resolving what
-they matched to the index's function ids, fanning endpoints out over call sites and expanding
-wildcard sinks is the half that needs the index. Functions are never optimized out, so a source
+they matched to the index's function ids and fanning endpoints out over call sites is the half
+that needs the index. Functions are never optimized out, so a source
 or sink on a function is fully decided by the first half.
 
 So `ctadl query` without an index, because the project was never indexed or is being indexed
@@ -533,9 +533,9 @@ The point of a model file is to derive these.
   A precise source on a pointer does reach an address computed from it (`q = &p[2]`); what it
   does not reach is the memory at that address. Leave it off for precise sources like `getenv`.
 - **`wildcard`** (sink only): the sink matches any extension of the port's path, one
-  that reaches the argument from a caller or a callee included (`startActivity`'s `arg(1)` sees
-  `.<extras>.k` when a helper did the `putExtra`). On by default; set `false` to require the
-  exact path.
+  that reaches the argument from a caller or a callee included, and the finding names the
+  extension (`startActivity`'s `arg(1)` reports `arg(1).<extras>.k` when a helper did the
+  `putExtra("k", ...)`). On by default; set `false` to require the exact path.
 - **`dispatch`** attaches a model to a call *signature* rather than a function, and **replaces**
   the site's target set with it: one summary row instead of every implementation CHA can reach.
   Anchor it at a `callsig` key. It says exactly one thing —

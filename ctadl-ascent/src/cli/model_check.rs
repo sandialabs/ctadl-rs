@@ -3,7 +3,7 @@
 Model matching is split in two, and only the second half needs an index. **Stage 1** runs every
 rule (a JSON generator as its migration) against one program's functions, method table and call
 sites -- it reads an artifact import and nothing else. **Stage 2** resolves the matched names to
-[`crate::facts::FunctionId`]s, fans endpoints out over call sites, and expands wildcard sinks.
+[`crate::facts::FunctionId`]s and fans endpoints out over call sites.
 
 `ctadl query` runs Stage 1 either way. When the project has no index it cannot run Stage 2, and
 instead of failing outright it reports what Stage 1 alone found (see [`super::query`]) -- which

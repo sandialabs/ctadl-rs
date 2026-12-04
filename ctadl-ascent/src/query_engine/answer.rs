@@ -13,6 +13,10 @@ calls for:
 | `each -> any` | one per start node | at the first target |
 | `each -> each` | one per start node | when every target vertex is reached, or nothing is left |
 
+A selected wildcard sink makes every strict extension of its port a target vertex too ([`Targets`],
+"Wildcard sinks" in [`super::compact`]); those are not known up front, so an `each sink` search
+with one runs until nothing is left.
+
 Each search runs in sweep order, the blocks being functions, from its start nodes to every
 target vertex. A path is the parent chain of the first state the search discovers on a target
 vertex that is a target there: a valid path from its start set, not necessarily a shortest
@@ -38,8 +42,8 @@ use ctadl_ir::graph::Visit;
 use ctadl_ir::graph::sweep::SweepScratch;
 
 use super::QueryEndpoint;
-use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId};
-use super::search::{ObjectScope, TaintNode, TaintVertex};
+use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
+use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
 use crate::facts::{FlowEdge, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
@@ -114,6 +118,9 @@ pub(crate) struct ResolvedQuery {
     pub sources: Vec<QuerySource>,
     /// The distinct vertices of the selected sink endpoints, in content order.
     pub sinks: Vec<TaintVertex>,
+    /// The distinct ports of the selected wildcard sinks, in content order: each also in
+    /// `sinks`.
+    pub wildcard_ports: Vec<TaintVertex>,
 }
 
 /// The start node a source endpoint seeds: its vertex, at the level its saturating flag gives.
@@ -148,8 +155,13 @@ pub(crate) fn debug_assert_merged(endpoints: &[(QueryEndpoint,)]) {
     }
 }
 
-/// Resolves `spec` against the matched `endpoints`, from model files and imports alike.
-pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> ResolvedQuery {
+/// Resolves `spec` against the matched `endpoints`, from model files and imports alike, and
+/// `wildcard_sinks`, those of them that are wildcard sinks.
+pub(crate) fn resolve(
+    endpoints: &[(QueryEndpoint,)],
+    wildcard_sinks: &[(QueryEndpoint,)],
+    spec: &QuerySpec,
+) -> ResolvedQuery {
     let mut selected: Vec<TaintNode> = Vec::new();
     let mut all_sources: Vec<(TaintNode, &QueryEndpoint)> = Vec::new();
     let mut sinks: Vec<TaintVertex> = Vec::new();
@@ -192,11 +204,63 @@ pub(crate) fn resolve(endpoints: &[(QueryEndpoint,)], spec: &QuerySpec) -> Resol
         });
     }
 
+    let mut wildcard_ports: Vec<TaintVertex> = wildcard_sinks
+        .iter()
+        .filter(|(ep,)| spec.sink.selects(&ep.labels))
+        .map(|(ep,)| (ep.infunc, ep.vertex.0, ep.vertex.1))
+        .collect();
+    wildcard_ports.sort_unstable_by(index_vertex_cmp);
+    wildcard_ports.dedup();
+
     ResolvedQuery {
         each_source: spec.source.each,
         each_sink: spec.sink.each,
         sources,
         sinks,
+        wildcard_ports,
+    }
+}
+
+/// The targets of a query's searches: its sink vertices, and every extension of a selected
+/// wildcard sink's port (see "Wildcard sinks" in [`super::compact`]).
+pub(crate) struct Targets {
+    vertices: HashSet<CompactVertex>,
+    /// The selected wildcard sinks' port access paths, by variable.
+    ports: HashMap<VarId, Vec<Path>>,
+}
+
+impl Targets {
+    pub(crate) fn new(graph: &CompactGraph, query: &ResolvedQuery) -> Self {
+        let mut ports: HashMap<VarId, Vec<Path>> = HashMap::default();
+        for port in &query.wildcard_ports {
+            let (var, path) = graph.endpoint_vertex(port);
+            ports.entry(var).or_default().push(path);
+        }
+        Targets {
+            vertices: query
+                .sinks
+                .iter()
+                .map(|t| graph.endpoint_vertex(t))
+                .collect(),
+            ports,
+        }
+    }
+
+    /// Whether `vertex` is a target: a sink vertex, or a strict extension of a selected
+    /// wildcard sink's port that does not end in `#value` (the graph steps from one that
+    /// does to the access path it is the `#value` of).
+    pub(crate) fn contains(&self, vertex: &CompactVertex) -> bool {
+        let (var, p) = vertex;
+        self.vertices.contains(vertex)
+            || self.ports.get(var).is_some_and(|qs| {
+                qs.iter().any(|q| p != q && p.is_extension_of(q)) && !ends_in_value(p)
+            })
+    }
+
+    /// Whether a search that has reached `reached` target vertices has reached them all: never
+    /// with a wildcard sink, whose extensions are not known up front.
+    fn all_reached(&self, reached: usize) -> bool {
+        self.ports.is_empty() && reached == self.vertices.len()
     }
 }
 
@@ -231,18 +295,14 @@ pub(crate) fn answer_counted(
     if query.sources.is_empty() || query.sinks.is_empty() {
         return searches.paths;
     }
-    // The start nodes and target vertices in the graph's terms, translated once.
-    let targets: HashSet<CompactVertex> = query
-        .sinks
-        .iter()
-        .map(|t| graph.endpoint_vertex(t))
-        .collect();
+    // The start nodes and targets in the graph's terms, translated once.
+    let targets = Targets::new(graph, query);
     let starts: Vec<CompactNode> = query
         .sources
         .iter()
         .map(|s| graph.endpoint_start(&s.node))
         .collect();
-    let shared = SharedVertices::new(&starts, &targets);
+    let shared = SharedVertices::new(&starts, |v| targets.contains(v));
     searches.stats.shared_vertices += shared.len();
     let starts: Vec<CompactNode> = starts.into_iter().map(|n| shared.start(n)).collect();
     if query.each_source {
@@ -279,7 +339,7 @@ impl Searches<'_> {
     fn search(
         &mut self,
         starts: &[CompactNode],
-        targets: &HashSet<CompactVertex>,
+        targets: &Targets,
         shared: &SharedVertices,
         each_sink: bool,
     ) {
@@ -296,7 +356,7 @@ impl Searches<'_> {
             );
             let vertex = compact_vertex(n);
             let target = targets.contains(&vertex) && !shared.is_home(n) && seen.insert(vertex);
-            let stop = target && (!each_sink || seen.len() == targets.len());
+            let stop = target && (!each_sink || targets.all_reached(seen.len()));
             Visit { target, stop }
         });
         let search = &found.search;
@@ -377,7 +437,10 @@ mod tests {
     /// The answer to `text`, checking each path is a walk of the graph.
     fn run(facts: &QueryFacts, text: &str) -> Vec<QueryPath> {
         let graph = CompactGraph::new(facts);
-        let paths = answer(&graph, &resolve(&facts.endpoints, &spec(text)));
+        let paths = answer(
+            &graph,
+            &resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text)),
+        );
         for p in &paths {
             assert_walk(&graph, p);
         }
@@ -447,7 +510,7 @@ mod tests {
     /// The (source, sink) variable names of each path of [`run`], checking each starts at a
     /// selected start node and ends at a selected sink vertex.
     fn pairs(facts: &QueryFacts, text: &str) -> Vec<(String, String)> {
-        let resolved = resolve(&facts.endpoints, &spec(text));
+        let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
         run(facts, text)
             .iter()
             .map(|p| {
@@ -566,6 +629,7 @@ mod tests {
         merge_endpoints(&mut facts.endpoints);
         let resolved = resolve(
             &facts.endpoints,
+            &facts.wildcard_sinks,
             &spec(r#"query(source(kind = "A") -> sink);"#),
         );
         assert_eq!(resolved.sources.len(), 1);
@@ -584,7 +648,7 @@ mod tests {
             r#"query(source(kind = "D") -> sink);"#,
             r#"query(source(kind != "A") -> sink);"#,
         ] {
-            let resolved = resolve(&facts.endpoints, &spec(text));
+            let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
             assert!(
                 resolved.sources.iter().any(|s| s.node == plain_s1),
                 "{text}"
@@ -598,7 +662,7 @@ mod tests {
         facts.endpoints.push((unlabelled,));
         merge_endpoints(&mut facts.endpoints);
         let selects_s4 = |text: &str| {
-            resolve(&facts.endpoints, &spec(text))
+            resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text))
                 .sources
                 .iter()
                 .any(|s| s.node.1 == local("s4"))
@@ -631,7 +695,11 @@ mod tests {
             ],
             ..Default::default()
         };
-        let resolved = resolve(&facts.endpoints, &spec("query(each source -> each sink);"));
+        let resolved = resolve(
+            &facts.endpoints,
+            &facts.wildcard_sinks,
+            &spec("query(each source -> each sink);"),
+        );
         assert_eq!(resolved.sources.len(), 2);
         assert!(resolved.sources.iter().all(|s| s.endpoints.len() == 1));
 
@@ -708,7 +776,7 @@ mod tests {
                     expected.iter().map(|(s, t)| pair(s, t)).collect();
                 assert_eq!(pairs(&facts, text), expected, "{what}: {text}");
 
-                let resolved = resolve(&facts.endpoints, &spec(text));
+                let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
                 let mut stats = AnswerStats::default();
                 let paths = answer_counted(&CompactGraph::new(&facts), &resolved, &mut stats);
                 let searches = if resolved.each_source {
@@ -929,46 +997,45 @@ mod tests {
         }
     }
 
-    /// A wildcard sink matches a taint on any extension of its port, one that reaches the
-    /// argument from a callee through the caller's copies included, though the sending function
-    /// has no vertex at that extension: function 2 writes the source into `formal(0).f`, function
-    /// 1 passes `o` to it at site 1 and then to the sink at insn 30. The hit steps onto the port.
+    /// A wildcard sink matches a taint at any strict extension of its port, one that reaches the
+    /// argument from a callee through the caller's copies included, and reports it at the access
+    /// path reached: function 2 writes the source into `formal(0).f`, function 1 passes `o` to it
+    /// at site 1 and then to the sink at insn 30. A write into `formal(0).f.#value` instead is
+    /// reported at `.f` too, by a hit step from `.f.#value`.
     #[test]
     fn a_wildcard_sink_matches_an_extension_from_a_callee() {
         let (caller, callee) = (FunctionId::new(1), FunctionId::new(2));
         let (e, f) = (Path::empty(), field_path("f"));
+        let fv = f.concat(&Path::from_accesses([ctadl_ir::cir::PathSegment::Value]));
         let (o, s) = (local("o"), local("s"));
         let snk = call_arg(30, 0);
+        let sink_ep = on(1, snk, TaintDirection::Backward);
         let mut facts = call_facts(
             FormalType::Shared,
-            vec![
-                on(2, s, TaintDirection::Forward),
-                on(1, snk, TaintDirection::Backward),
-            ],
+            vec![on(2, s, TaintDirection::Forward), sink_ep.clone()],
         );
-        facts.paths.push((f,));
-        facts.assign = vec![
-            (callee, formal(0), f, s, e),
-            (caller, actual(1), e, o, e),
-            (caller, snk, e, o, e),
-        ];
+        facts.paths.extend([(f,), (fv,)]);
         let text = "query(each source -> each sink);";
-        assert!(
-            run(&facts, text).is_empty(),
-            "an exact sink matches no extension"
-        );
-        facts.wildcard_sinks = vec![(caller, FlowVertex::new(snk, e))];
-        let paths = run(&facts, text);
-        assert_eq!(paths.len(), 1, "{paths:?}");
-        assert_eq!(paths[0].sink, (caller, snk, e));
-        let last_two: Vec<_> = paths[0]
-            .steps
-            .iter()
-            .rev()
-            .take(2)
-            .map(|(_, v)| *v)
-            .collect();
-        assert_eq!(last_two, [(caller, snk, e), (caller, snk, f)]);
+        for written in [f, fv] {
+            facts.assign = vec![
+                (callee, formal(0), written, s, e),
+                (caller, actual(1), e, o, e),
+                (caller, snk, e, o, e),
+            ];
+            facts.wildcard_sinks = vec![];
+            assert!(
+                run(&facts, text).is_empty(),
+                "an exact sink matches no extension"
+            );
+            facts.wildcard_sinks = vec![(sink_ep.clone(),)];
+            let paths = run(&facts, text);
+            assert_eq!(paths.len(), 1, "{paths:?}");
+            assert_eq!(paths[0].sink, (caller, snk, f));
+            if written == fv {
+                let before = paths[0].steps.iter().rev().nth(1).map(|(_, v)| *v);
+                assert_eq!(before, Some((caller, snk, fv)), "the hit step");
+            }
+        }
     }
 
     /// Taint that enters a callee through a `Call` edge (moving the search's [`TaintState`] to

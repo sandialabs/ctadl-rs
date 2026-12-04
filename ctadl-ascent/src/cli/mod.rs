@@ -1100,7 +1100,7 @@ pub fn query(
         let mut formal_params = index_facts.formal_param.clone();
         let mut wildcard_sinks = Vec::new();
         // Gated on having something to resolve, not merely on `-m` having been passed: Stage 2
-        // union-finds the whole `assign_like` relation before it touches an endpoint, and a
+        // scans the whole `assign_like` relation before it touches an endpoint, and a
         // model-less or flowy-only query must not pay for that.
         if !model_matches.endpoints.is_empty() {
             let built = query_engine::build_query_endpoints(
@@ -1116,6 +1116,7 @@ pub fn query(
             wildcard_sinks = built.wildcard_sinks;
         }
         query_engine::merge_endpoints(&mut endpoints);
+        query_engine::merge_endpoints(&mut wildcard_sinks);
 
         // Declared: model *ports* of that direction, plus flowy's already-resolved
         // endpoints (one port each). Matched: post-fan-out, merged `QueryEndpoint`s. Counting
