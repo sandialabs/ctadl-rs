@@ -218,7 +218,7 @@ s:
 ```
 
 ```flowy
-// fixture: frontends/ctadl-flowy/src/lib.rs:1434
+// fixture: frontends/ctadl-flowy/src/lib.rs:1430
 // expect-error: there is no wildcard field
 def F(a, b): 1 {
 s:
@@ -320,7 +320,7 @@ statement. A call statement of an endpoint with no taint label, `source(L);` or 
 error, and `y = sink(...)` declares nothing (see [Gaps](#gaps)).
 
 ```flowy
-// fixture: frontends/ctadl-flowy/src/lib.rs:1504
+// fixture: frontends/ctadl-flowy/src/lib.rs:1500
 // expect-error: takes an access path and a taint label
 def F() {
 s:
@@ -641,7 +641,7 @@ Where the implementation does not yet match the design above:
 
 - `y = sink(e, L);` declares nothing: it is an indirect call through a local named `sink`, with no
   error.
-- `y = source();`, with no taint label, panics (`frontends/ctadl-flowy/src/lib.rs:1204`), and so
+- `y = source();`, with no taint label, panics (`frontends/ctadl-flowy/src/lib.rs:1200`), and so
   does a summary port naming a local (`frontends/ctadl-flowy/src/lib.rs:901`).
 - An endpoint on a global's access path is not on that access path (F11): a sink is on its copy
   `t`, which observes the same, and a call statement source is a compile error, since a source on

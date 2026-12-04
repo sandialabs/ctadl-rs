@@ -1152,22 +1152,18 @@ impl MutVisitor for ExtractSpec {
         use StatementKind::*;
         self.super_statement(statement, location);
         let stmt = &mut statement.kind;
-        // Only single-source, field-free copies of a parameter (or of an already-tracked
-        // variable) carry its index.
         if let Assign { dest, sources } = stmt
             && dest.is_pathless()
-            && sources.len() == 1
-            && let Some(v) = sources[0].variable_ref()
-            && let Some(formal) = self.formal_of(v)
-        {
-            self.param_of.insert(dest.base.clone(), formal);
-        }
-        if let Assign { dest, sources } = stmt
-            && dest.is_pathless()
-            && sources.len() == 1
-            && let Exp::Path(ap) = &sources[0]
+            && let [Exp::Path(ap)] = &sources[..]
         {
             self.read_of.insert(dest.base.clone(), ap.clone());
+            // Only field-free copies of a parameter (or of an already-tracked variable) carry
+            // its index.
+            if ap.is_pathless()
+                && let Some(formal) = self.formal_of(&ap.base)
+            {
+                self.param_of.insert(dest.base.clone(), formal);
+            }
         }
         if let CallAssign {
             style:
