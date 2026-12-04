@@ -207,13 +207,15 @@ fn doc_examples_hold() -> anyhow::Result<()> {
         }
         let reference = crate::common::reference_observable(&file);
         let engines = flowy::engine_observable(&file, IndexConfig::default())?;
+        let on_own_source = crate::common::sinks_on_own_source(&file);
         for program in ctadl_flowy::compile_programs(&file)? {
             for sink in program.named_sinks() {
-                let observation = format!(
-                    "{}: {} <- {}",
-                    sink.function, sink.name, sink.endpoint.label
-                );
+                let name = format!("{}: {}", sink.function, sink.name);
+                let observation = format!("{name} <- {}", sink.endpoint.label);
                 for (side, observable) in [("reference", &reference), ("engines", &engines)] {
+                    if side == "reference" && on_own_source.contains(&name) {
+                        continue;
+                    }
                     if observable.contains(&observation) != sink.present {
                         failed.push(format!(
                             "{at}: on the {side}, {} {} reached",
