@@ -305,7 +305,7 @@ struct Context {
     redirect: HashMap<usize, String>,
     /// The pcs of the static calls in the method being lowered that are dropped: lowered with no
     /// target (see [`keyed`]). A redirect takes precedence.
-    dropped: std::collections::HashSet<usize>,
+    dropped: HashSet<usize>,
     /// The pc of the instruction being lowered.
     pc: usize,
     /// The globals the method being lowered uses, in the order it first uses them.
@@ -1145,7 +1145,7 @@ impl Context {
         self.retag = self.merged.retags(&job.sig, None);
         self.invoke_custom = 0;
         self.redirect = self.keyed.redirects(&job.sig, None);
-        self.dropped = self.keyed.dropped(&job.sig).into_iter().collect();
+        self.dropped = self.keyed.dropped(&job.sig);
         if job.empty_union {
             empty_body(&mut base);
         } else {

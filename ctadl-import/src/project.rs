@@ -130,7 +130,7 @@ fn absolutize(path: &Path) -> PathBuf {
 ///   is unchanged, but the C and Lua front ends did not verify their output, so an older import
 ///   of theirs may hold IR that fails verification.
 /// - `17`: the dex front end specializes lookups by constant key (`ctadl_dex`'s `keyed`), and a
-///   return before switch-payload padding keeps its value.
+///   `goto`, `return` or `throw` before switch-payload padding ends its block.
 pub const IMPORT_FORMAT_VERSION: &str = "17";
 
 /// Filename of the serialized IR program inside an import directory.

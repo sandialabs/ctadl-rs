@@ -1,5 +1,5 @@
-# A lookup by constant key, shaped like Facebook's Ultralight: get(id) passes the id to a
-# dispatcher that picks a table from (id >> 8) & 0xf, and each table picks a case from id & 0xff
+# A lookup by constant key, shaped like a dependency-injection container: get(id) passes the id
+# to a dispatcher that picks a table from (id >> 8) & 0xf, and each table picks a case from id & 0xff
 # behind an `if` guard. Table 0's case 2 is an alias for key 0x100.
 .class public Lkeyed/Di;
 .super Ljava/lang/Object;
@@ -64,8 +64,9 @@
     .end packed-switch
 .end method
 
-# Like Ultralight's tables, table 1 hands a case past its switch to an overflow table, passing
-# the key and the decoded case; the overflow table is keyed by the case, its second argument.
+# As in a large container's tables, table 1 hands a case past its switch to an overflow table,
+# passing the key and the decoded case; the overflow table is keyed by the case, its second
+# argument.
 .method public static table1(I)Ljava/lang/Object;
     .registers 3
     and-int/lit16 v0, p0, 0xff
