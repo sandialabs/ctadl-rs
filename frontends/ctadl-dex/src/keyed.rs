@@ -22,7 +22,10 @@ the call sites that pass one a constant. For each key `k` some site needs, a key
 a specialization `f$key<k>`: a copy of `f` with every branch on the key folded to the way `k`
 goes, and with each call that passes the key on redirected to the callee's specialization for
 the key it computes. A constant-key site calls the specialization. A site whose key is not a
-known constant still calls `f`, whose body is unchanged, so nothing is lost.
+known constant still calls `f`, whose body is unchanged, so nothing is lost -- unless `f` is a
+massive dispatcher (see [`KeyedCalls::massive`]): that call is dropped, which is unsound by
+design, and the import reports it in one `CTADL0117.massive-dispatcher-calls-dropped` warning per
+dispatcher.
 
 This is sound because the specialization only runs with the key it is named for: the one call
 that reaches it passes that constant, and a nested call passes what the specialized function
@@ -334,6 +337,9 @@ pub(crate) struct KeyedCalls {
     /// Calls to a massive dispatcher (see [`KeyedCalls::massive`]) that reach no specialization,
     /// by the signature of the method they are in: the pcs of calls lowered with no target.
     dropped: HashMap<String, HashSet<usize>>,
+    /// The same calls by the dispatcher they call: how many, and the smallest signature among
+    /// the methods holding them.
+    dropped_by_dispatcher: BTreeMap<String, (usize, String)>,
     counts: Counts,
 }
 
@@ -510,6 +516,14 @@ impl KeyedCalls {
                     this.counts.redirected += 1;
                 }
                 _ if massive.contains(&callee) => {
+                    let (calls, example) = this
+                        .dropped_by_dispatcher
+                        .entry(callee)
+                        .or_insert_with(|| (0, caller.clone()));
+                    *calls += 1;
+                    if caller < *example {
+                        example.clone_from(&caller);
+                    }
                     this.dropped.entry(caller).or_default().insert(pc);
                     this.counts.dropped += 1;
                 }
@@ -687,6 +701,12 @@ impl KeyedCalls {
     /// The pcs in `sig` of calls lowered with no target (see [`KeyedCalls::massive`]).
     pub(crate) fn dropped(&self, sig: &str) -> HashSet<usize> {
         self.dropped.get(sig).cloned().unwrap_or_default()
+    }
+
+    /// The massive dispatchers some call to which is dropped: for each, how many calls are, and
+    /// the smallest signature among the methods holding them.
+    pub(crate) fn dropped_by_dispatcher(&self) -> &BTreeMap<String, (usize, String)> {
+        &self.dropped_by_dispatcher
     }
 
     /// The keys `sig` is specialized for, if any.

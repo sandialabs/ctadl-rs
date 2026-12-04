@@ -33,7 +33,8 @@ use source_info::{ArtifactKey, SpanLen};
 
 use ctadl_import::error::{Error, ErrorContext};
 use ctadl_import::notifications::{
-    DEFAULT_MESSAGE, INVOKE_CUSTOM_WITHOUT_TARGET, Level, Notifications,
+    DEFAULT_MESSAGE, INVOKE_CUSTOM_WITHOUT_TARGET, Level, MASSIVE_DISPATCHER_CALLS_DROPPED,
+    Notifications,
 };
 use ctadl_ir::cir::call::{
     CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
@@ -80,6 +81,23 @@ fn push_invoke_custom(notifications: &mut Notifications, sites: &BTreeMap<String
             ("methods".to_string(), serde_json::json!(sites.len())),
         ]),
     );
+}
+
+/// Adds one [`MASSIVE_DISPATCHER_CALLS_DROPPED`] per dispatcher in `dropped`, which gives each
+/// its count of dropped calls and an example caller (see [`keyed::KeyedCalls::massive`]).
+fn push_dropped_keyed_calls(
+    notifications: &mut Notifications,
+    dropped: &BTreeMap<String, (usize, String)>,
+) {
+    for (dispatcher, (calls, example)) in dropped {
+        notifications.push(
+            &MASSIVE_DISPATCHER_CALLS_DROPPED,
+            DEFAULT_MESSAGE,
+            Level::Warning,
+            vec![dispatcher.clone(), calls.to_string(), example.clone()],
+            BTreeMap::from([("calls".to_string(), serde_json::json!(calls))]),
+        );
+    }
 }
 
 /// Gives `fdat` a body that returns at once, with no flows.
@@ -994,6 +1012,7 @@ impl Importer {
             notifications.push_code_dropped(kind, dropped);
         }
         push_invoke_custom(&mut notifications, &self.invoke_custom);
+        push_dropped_keyed_calls(&mut notifications, self.keyed.dropped_by_dispatcher());
         if self.keyed_statements > 0 {
             let total: usize = program.functions.iter().map(statement_count).sum();
             log::info!(
