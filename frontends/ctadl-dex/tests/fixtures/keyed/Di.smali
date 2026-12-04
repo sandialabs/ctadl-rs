@@ -511,3 +511,12 @@
     move-result-object p0
     return-object p0
 .end method
+
+# Two more unknown-key calls to the massive dispatcher, in a method whose name sorts first.
+.method public static twiceBigUnknown(I)Ljava/lang/Object;
+    .registers 2
+    invoke-static {p0}, Lkeyed/Di;->big(I)Ljava/lang/Object;
+    invoke-static {p0}, Lkeyed/Di;->big(I)Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method

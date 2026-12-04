@@ -1360,26 +1360,27 @@ fn an_instruction_span_is_as_long_as_the_instruction() {
     );
 }
 
-/// The keyed-lookup fixture (`tests/fixtures/keyed`): each function's printed body, by name.
-fn keyed_fixture() -> std::collections::BTreeMap<String, String> {
+/// The keyed-lookup fixture (`tests/fixtures/keyed`): each function's printed body, by name, and
+/// the import's notifications.
+fn keyed_fixture() -> (std::collections::BTreeMap<String, String>, Notifications) {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keyed/keyed.dex");
-    let program = import_dex(&path)
-        .expect("the fixture imports")
+    let import = import_dex(&path).expect("the fixture imports");
+    let bodies = import
         .program_info
-        .program;
-    program
+        .program
         .functions
         .iter()
         .map(|f| (f.name.clone(), f.to_string()))
-        .collect()
+        .collect();
+    (bodies, import.notifications)
 }
 
 /// A constant-key call reaches a specialization narrowed to its key, all the way down the
 /// lookup; an unknown key still reaches the general lookup.
 #[test]
 fn constant_key_calls_reach_specializations() {
-    let bodies = keyed_fixture();
+    let (bodies, _) = keyed_fixture();
     let body = |name: &str| {
         bodies
             .get(name)
@@ -1430,7 +1431,7 @@ fn constant_key_calls_reach_specializations() {
 /// level would otherwise ask for a new specialization.
 #[test]
 fn a_computed_key_is_not_followed() {
-    let bodies = keyed_fixture();
+    let (bodies, _) = keyed_fixture();
     let enc = &bodies["Lkeyed/Di;->enc$key1000(I)V"];
     assert!(enc.contains("direct-call Lkeyed/Di;->enc(I)V"), "{enc}");
     let specialized: Vec<_> = bodies.keys().filter(|n| n.contains("enc$key")).collect();
@@ -1441,7 +1442,7 @@ fn a_computed_key_is_not_followed() {
 /// a `return` in the same basic block. The block still returns what the `return` returns.
 #[test]
 fn a_return_before_payload_padding_keeps_its_value() {
-    let bodies = keyed_fixture();
+    let (bodies, _) = keyed_fixture();
     // The overflow table's last case, B, is the one the padding follows.
     let overflow = &bodies["Lkeyed/Di;->overflow(II)Ljava/lang/Object;"];
     assert!(
@@ -1453,12 +1454,19 @@ fn a_return_before_payload_padding_keeps_its_value() {
 
 /// A call to a massive dispatcher with an unknown key is dropped -- lowered with no target --
 /// rather than bringing every object the dispatcher builds to its result; a constant key still
-/// reaches its specialization.
+/// reaches its specialization. The import warns once per dispatcher, with the count of dropped
+/// calls and the smallest caller.
 #[test]
 fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
-    let bodies = keyed_fixture();
-    let unknown = &bodies["Lkeyed/Di;->useBigUnknown(I)Ljava/lang/Object;"];
-    assert!(!unknown.contains("Lkeyed/Di;->big"), "{unknown}");
+    use ctadl_import::notifications::{self, MASSIVE_DISPATCHER_CALLS_DROPPED};
+    let (bodies, notes) = keyed_fixture();
+    for caller in [
+        "Lkeyed/Di;->useBigUnknown(I)Ljava/lang/Object;",
+        "Lkeyed/Di;->twiceBigUnknown(I)Ljava/lang/Object;",
+    ] {
+        let unknown = &bodies[caller];
+        assert!(!unknown.contains("Lkeyed/Di;->big"), "{unknown}");
+    }
     assert!(
         bodies["Lkeyed/Di;->useBig()Ljava/lang/Object;"]
             .contains("direct-call Lkeyed/Di;->big$key1(I)Ljava/lang/Object;")
@@ -1468,4 +1476,16 @@ fn an_unknown_key_call_to_a_massive_dispatcher_is_dropped() {
         bodies["Lkeyed/Di;->useUnknown(I)Ljava/lang/String;"]
             .contains("direct-call Lkeyed/Di;->get(I)Ljava/lang/Object;")
     );
+
+    let found: Vec<_> = notes.of(&MASSIVE_DISPATCHER_CALLS_DROPPED).collect();
+    assert_eq!(found.len(), 1, "{notes:?}");
+    let n = found[0];
+    assert_eq!(serde_json::to_value(n).unwrap()["level"], "warning");
+    assert_eq!(
+        notifications::text(n),
+        "Lkeyed/Di;->big(I)Ljava/lang/Object; is a massive key dispatcher; 3 call(s) to it with \
+         an unknown key, or one it is not specialized for, were dropped (unsound by design) and \
+         do nothing, such as the one in Lkeyed/Di;->twiceBigUnknown(I)Ljava/lang/Object;"
+    );
+    assert_eq!(notifications::property_u64(n, "calls"), Some(3));
 }
