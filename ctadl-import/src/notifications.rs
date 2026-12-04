@@ -257,10 +257,10 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
 /// derived by then. One per such index; its `message.id` and its `stopReason` property, `timeout`
 /// or `memory-limit`, say which limit. Arguments of `timeout`: the limit and the seconds the
 /// fixpoint ran; the `timeoutSecs` property holds the limit. Arguments of `memory-limit`: the
-/// limit and the footprint at the stop, both in bytes, and the seconds the fixpoint ran; the
-/// `memoryLimitBytes` and `footprintBytes` properties hold the two sizes. When no function is a
-/// [`HEAVY_FUNCTION`], `topSharePercent` holds the largest share of `locals` rows any one
-/// function had.
+/// limit and the footprint at the stop, each in GiB with one decimal (`16.0`), as the caller
+/// formats them, and the seconds the fixpoint ran; the `memoryLimitBytes` and `footprintBytes`
+/// properties hold the two sizes exactly, in bytes. When no function is a [`HEAVY_FUNCTION`],
+/// `topSharePercent` holds the largest share of `locals` rows any one function had.
 pub const INDEX_STOPPED: Descriptor = Descriptor {
     id: "CTADL0114.index-stopped",
     name: "Index stopped before its fixpoint",
@@ -274,7 +274,7 @@ pub const INDEX_STOPPED: Descriptor = Descriptor {
         ),
         (
             "memory-limit",
-            "the index stopped at its memory limit of {0} bytes ({1} bytes in use) before \
+            "the index stopped at its memory limit of {0} GiB ({1} GiB in use) before \
              reaching a fixpoint; every result from it may be missing flows",
         ),
     ],
@@ -666,6 +666,11 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            INDEX_STOPPED.render("memory-limit", &["16.0".into(), "16.2".into(), "41".into()]),
+            "the index stopped at its memory limit of 16.0 GiB (16.2 GiB in use) before reaching \
+             a fixpoint; every result from it may be missing flows"
+        );
     }
 
     #[test]
