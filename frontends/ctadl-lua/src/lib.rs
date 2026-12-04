@@ -363,7 +363,8 @@ struct Lowerer<'a> {
     /// value, which no model names: a call through a local that denotes it, and no definition,
     /// goes through the local's value.
     assigned_fields: HashSet<String>,
-    /// Every module a `require` names that this import does not contain.
+    /// Every module a `require` names that no unit of this import may be
+    /// ([`Lowerer::may_be_in_import`]).
     external_modules: HashSet<String>,
     /// The locals that hold an [`Lowerer::is_external_object`] value and are never reassigned, by
     /// declaring function and name. Filled, like `local_aliases`, as each declarer is lowered.
@@ -615,11 +616,26 @@ impl<'a> Lowerer<'a> {
         self.unit_scopes[unit] = scope;
     }
 
-    /// Collects every module a `require` in the unit names that the import does not contain.
+    /// Whether some unit of the import may be `module` under another `package.path` root: its
+    /// module name equals `module` or extends it by leading components, or `module` extends it
+    /// (`prosody.util.set` may be the unit `util.set`).
+    fn may_be_in_import(&self, module: &str) -> bool {
+        let module = module.strip_suffix(".init").unwrap_or(module);
+        let extends = |long: &str, short: &str| {
+            long.strip_suffix(short)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        };
+        self.units
+            .iter()
+            .any(|u| extends(&u.module, module) || extends(module, &u.module))
+    }
+
+    /// Collects every module a `require` in the unit names that no unit of the import may be.
     fn scan_external_requires(&self, node: Node<'a>, out: &mut Vec<String>) {
         if node.kind() == "function_call"
             && let Some(module) = self.required_module(node)
-            && self.unit_of_module(&module).is_none()
+            && !self.external_modules.contains(&module)
+            && !self.may_be_in_import(&module)
         {
             out.push(module);
         }
@@ -3584,7 +3600,8 @@ mod tests {
         // method call on it is a call of the bare method name, not a dispatch to every project
         // method of that name (`cache.get`). That holds for a local of the calling function, for
         // one a closure captures or a function borrows, and for the call itself as receiver. A
-        // project constructor's object, a reassigned local and a local that shadows one still
+        // project constructor's object, also when its module is required under another root
+        // (`app.cache` may be `cache`), a reassigned local and a local that shadows one still
         // dispatch.
         let cache = r#"
             local _M = {}
@@ -3611,6 +3628,8 @@ mod tests {
               local r = lrucache.new(1)
               r = c
               r:get()
+              local p = require("app.cache").new()
+              p:get()
             end
             local function shadow()
               local LRU = require("cache").new()
@@ -3631,9 +3650,13 @@ mod tests {
                 "get",
                 "cache.new",
                 "resty.lrucache.new",
+                "app.cache.new",
             ]
         );
-        assert_eq!(lua_calls(&info, "user.direct"), vec!["new", "get", "get"]);
+        assert_eq!(
+            lua_calls(&info, "user.direct"),
+            vec!["new", "get", "get", "get"]
+        );
         assert_eq!(lua_calls(&info, "user.shadow"), vec!["get"]);
     }
 
