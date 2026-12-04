@@ -2303,7 +2303,9 @@ impl<'a> Lowerer<'a> {
             // A closure's upvalue is called through the value it captured, with the same
             // exceptions as a borrowed local.
             None if self.cur_upvalues.contains(name)
-                && self.qname_of(name_node).is_none()
+                && self
+                    .qname_of(name_node)
+                    .is_none_or(|q| self.assigned_fields.contains(&q))
                 && !self
                     .borrowed
                     .get(&self.fidx)
@@ -3705,7 +3707,8 @@ mod tests {
 
         // An alias of a module field that holds a closure names no definition, so a nested
         // function calls it through its cell too, whether the alias is made at chunk level or in
-        // the enclosing function.
+        // the enclosing function, and an anonymous closure that captures the alias calls it
+        // through the value.
         let tools = r#"
             local _M = {}
             local yield
@@ -3719,6 +3722,10 @@ mod tests {
             local function setup()
               local yield_too = require("kong.tools.yield").yield
               local function inner() yield_too() end
+            end
+            local function wrap()
+              local y = require("kong.tools.yield").yield
+              return function() y() end
             end
         "#;
         // A spec that mocks a field of a module outside the import does not make the module's
@@ -3737,6 +3744,9 @@ mod tests {
         ]);
         assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
+        // `%anon2` (`%anon0` and `%anon1` are the other modules' closures) is `wrap`'s closure, whose
+        // upvalue `y` is such an alias.
+        assert_eq!(direct_calls(&info, "caller.%anon2"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.check"), vec!["pl.path.exists"]);
     }
 
