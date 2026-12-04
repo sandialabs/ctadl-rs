@@ -253,6 +253,51 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
     )],
 };
 
+/// An index whose fixpoint stopped at its time or memory limit, so its tables hold only what was
+/// derived by then. One per such index; its `message.id` and its `stopReason` property, `timeout`
+/// or `memory-limit`, say which limit. Arguments of `timeout`: the limit and the seconds the
+/// fixpoint ran; the `timeoutSecs` property holds the limit. Arguments of `memory-limit`: the
+/// limit and the footprint at the stop, each in GiB with one decimal (`16.0`), as the caller
+/// formats them, and the seconds the fixpoint ran; the `memoryLimitBytes` and `footprintBytes`
+/// properties hold the two sizes exactly, in bytes. When no function is a [`HEAVY_FUNCTION`],
+/// `topSharePercent` holds the largest share of `locals` rows any one function had.
+pub const INDEX_STOPPED: Descriptor = Descriptor {
+    id: "CTADL0114.index-stopped",
+    name: "Index stopped before its fixpoint",
+    description: "The index stopped at its time or memory limit before reaching a fixpoint, so \
+                  every result from it may be missing flows.",
+    messages: &[
+        (
+            "timeout",
+            "the index stopped at its {0} s limit before reaching a fixpoint; every result from \
+             it may be missing flows",
+        ),
+        (
+            "memory-limit",
+            "the index stopped at its memory limit of {0} GiB ({1} GiB in use) before \
+             reaching a fixpoint; every result from it may be missing flows",
+        ),
+    ],
+};
+
+/// A function holding a large share of an [`INDEX_STOPPED`] index's rows of one relation when
+/// it stopped, with the model line that indexes it without its body. One per such function,
+/// after the index's [`INDEX_STOPPED`]. Arguments: the function's full name, its rows, all
+/// rows, its share in percent, the relation, the seconds the fixpoint ran, and the model line.
+/// Properties: `function`, `relation`, `rows`, `totalRows`, `sharePercent` and `model`.
+pub const HEAVY_FUNCTION: Descriptor = Descriptor {
+    id: "CTADL0115.heavy-function",
+    name: "Function dominates the index",
+    description: "One function held a large share of the index's rows when it stopped at its \
+                  time limit; skipping its body may let the index reach a fixpoint.",
+    messages: &[(
+        DEFAULT_MESSAGE,
+        "{0} holds {1} of {2} `{4}` rows ({3}%) when the index stopped after {5} s. To index \
+         without its body, losing every flow through it and the calls it makes unless a \
+         propagation model keeps them, add to a model file: {6}",
+    )],
+};
+
 /// A notification's SARIF `level`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -591,6 +636,41 @@ mod tests {
     #[test]
     fn render_fills_the_selected_message() {
         assert_eq!(KIND.render("other", &["a".into(), "b".into()]), "a and b");
+    }
+
+    #[test]
+    fn stop_descriptors_fill_every_placeholder() {
+        let args = |n: usize| (0..n).map(|i| format!("<arg{i}>")).collect::<Vec<_>>();
+        let cases = [
+            (&INDEX_STOPPED, "timeout", 2, 1),
+            (&INDEX_STOPPED, "memory-limit", 3, 2),
+            (&HEAVY_FUNCTION, DEFAULT_MESSAGE, 7, 7),
+        ];
+        for descriptor in [&INDEX_STOPPED, &HEAVY_FUNCTION] {
+            let ids: Vec<_> = descriptor.messages.iter().map(|(id, _)| *id).collect();
+            let tested: Vec<_> = cases
+                .iter()
+                .filter(|case| case.0 == descriptor)
+                .map(|case| case.1)
+                .collect();
+            assert_eq!(ids, tested, "{}", descriptor.id);
+        }
+        for (descriptor, message, arguments, used) in cases {
+            let text = descriptor.render(message, &args(arguments));
+            assert!(!text.contains('{'), "{} {message}: {text}", descriptor.id);
+            for arg in &args(used) {
+                assert!(
+                    text.contains(arg.as_str()),
+                    "{} {message} lacks {arg}: {text}",
+                    descriptor.id
+                );
+            }
+        }
+        assert_eq!(
+            INDEX_STOPPED.render("memory-limit", &["16.0".into(), "16.2".into(), "41".into()]),
+            "the index stopped at its memory limit of 16.0 GiB (16.2 GiB in use) before reaching \
+             a fixpoint; every result from it may be missing flows"
+        );
     }
 
     #[test]

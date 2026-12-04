@@ -1670,3 +1670,9 @@ pub fn quote(s: &str) -> String {
     out.push('"');
     out
 }
+
+/// The model-file line that marks `full_name` with `skip_analysis`, so the index analyzes the
+/// function without its body.
+pub fn skip_analysis_line(full_name: &str) -> String {
+    format!("skip_analysis({});", quote(full_name))
+}
