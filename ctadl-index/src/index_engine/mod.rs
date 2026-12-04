@@ -1392,11 +1392,13 @@ macro_rules! call_arg {
     };
 }
 
-/// Reads this process's current physical footprint (macOS `phys_footprint`, the same number
-/// Activity Monitor's "Memory" column and `footprint(1)` report) in MB. Used for the
-/// `[mem cp]` derivation checkpoints so we can attribute the pre-fixpoint memory spike to the
-/// individual transient buffers in-process (an external sampler can't see sub-second phases).
-/// Returns -1.0 on non-macOS or on error.
+/// Reads this process's current memory footprint in MB: on macOS its `phys_footprint` (the same
+/// number Activity Monitor's "Memory" column and `footprint(1)` report), on Linux its anonymous
+/// memory plus swap ([`anon_plus_swap_mb`]). Neither counts file-backed pages, so the LSM
+/// store's memory-mapped files are left out of both. Used for the `[mem cp]` derivation
+/// checkpoints so we can attribute the pre-fixpoint memory spike to the individual transient
+/// buffers in-process (an external sampler can't see sub-second phases). Returns -1.0 on other
+/// platforms or on error.
 #[cfg(target_os = "macos")]
 pub fn phys_footprint_mb() -> f64 {
     // SAFETY: `proc_pid_rusage` fills a caller-provided `rusage_info_v2` for our own pid. The C
@@ -1417,9 +1419,34 @@ pub fn phys_footprint_mb() -> f64 {
         }
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub fn phys_footprint_mb() -> f64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| anon_plus_swap_mb(&status))
+        .unwrap_or(-1.0)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn phys_footprint_mb() -> f64 {
     -1.0
+}
+
+/// `RssAnon` plus `VmSwap` of a `/proc/<pid>/status` text, in MB: the anonymous pages resident
+/// and swapped out, which is what macOS's `phys_footprint` counts. `None` if either line is
+/// missing (`RssAnon` is Linux 4.5 and later).
+pub fn anon_plus_swap_mb(status: &str) -> Option<f64> {
+    let kb = |field: &str| {
+        status.lines().find_map(|line| {
+            line.strip_prefix(field)?
+                .strip_prefix(':')?
+                .trim()
+                .strip_suffix("kB")?
+                .trim_end()
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    Some((kb("RssAnon")? + kb("VmSwap")?) as f64 / 1024.0)
 }
 
 /// Computes `alias_of_formal`: the whole-variable copy-closure of the formals and globals over
@@ -3186,6 +3213,32 @@ macro_rules! run_engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anon_plus_swap_reads_proc_status() {
+        let status = "Name:\tctadl\nVmRSS:\t  300000 kB\nRssAnon:\t  204800 kB\n\
+                      RssFile:\t   95200 kB\nVmSwap:\t    1024 kB\n";
+        assert_eq!(anon_plus_swap_mb(status), Some(201.0));
+        assert_eq!(anon_plus_swap_mb("RssAnon:\t1024 kB\n"), None);
+        assert_eq!(anon_plus_swap_mb("VmSwap:\t0 kB\n"), None);
+    }
+
+    /// The reading counts memory the process allocates and touches. The bound is loose because
+    /// tests running beside this one allocate and free too.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn footprint_grows_with_touched_allocation() {
+        const MB: usize = 256;
+        let before = phys_footprint_mb();
+        assert!(before > 0.0, "footprint unavailable: {before}");
+        let block = std::hint::black_box(vec![1u8; MB << 20]);
+        let grown = phys_footprint_mb() - before;
+        drop(block);
+        assert!(
+            grown > 0.5 * MB as f64,
+            "footprint grew {grown:.1} MB after touching {MB} MB"
+        );
+    }
 
     #[test]
     fn jobs_convention() {
