@@ -24,6 +24,7 @@ members = [
     "readers/dex-reader",
     "readers/jvm-reader",
     "readers/pcode-reader",
+    "readers/python-bytecode-reader",
     "readers/cil-reader/crates/cil-reader",
     "readers/cil-reader/crates/cil-dump",
     "immortal",
@@ -64,6 +65,7 @@ default-members = [
     "readers/dex-reader",
     "readers/jvm-reader",
     "readers/pcode-reader",
+    "readers/python-bytecode-reader",
     "readers/cil-reader/crates/cil-reader",
     "readers/cil-reader/crates/cil-dump",
     "immortal",
@@ -111,6 +113,7 @@ lsm = { path = "lsm" }
 multiset-diff = { path = "multiset-diff" }
 order-laws = { path = "order-laws" }
 pcode-reader = { path = "readers/pcode-reader" }
+python-bytecode-reader = { path = "readers/python-bytecode-reader" }
 rustc_graphviz = { path = "rustc_graphviz" }
 sarif-canon = { path = "sarif-canon" }
 source-info = { path = "source-info" }
