@@ -772,16 +772,34 @@ impl FlowyCtx {
                     } if ENDPOINTS.contains(&edges[0].as_ref()) => Some(edges[0].clone()),
                     _ => None,
                 };
-                if let Some(name) = &endpoint
-                    && actuals.len() < 2
-                {
-                    return Err(compile_error(
-                        stmt.pos,
-                        format!(
-                            "`{name}(x, Label)` takes a path and a label; \
-                             a source on a new value is `x = source(Label)`"
-                        ),
-                    ));
+                if let Some(name) = &endpoint {
+                    let is_source = name.ends_with("source");
+                    let hint = if is_source {
+                        format!("; a source on a new value is `x = {name}(Label)`")
+                    } else {
+                        String::new()
+                    };
+                    if actuals.len() < 2 {
+                        return Err(compile_error(
+                            stmt.pos,
+                            format!(
+                                "`{name}(x, Label)` takes an access path and a taint label{hint}"
+                            ),
+                        ));
+                    }
+                    // A port on a global stays on the lowering temp (`port_of`), and a source on
+                    // that copy would label nothing the program reads.
+                    if is_source
+                        && let ParsedRef::AccessPath(ap) = &actuals[0]
+                        && matches!(ap.base.variable, Variable::Global(_))
+                    {
+                        return Err(compile_error(
+                            stmt.pos,
+                            format!(
+                                "`{name}(x, Label)` on a global's access path is not supported{hint}"
+                            ),
+                        ));
+                    }
                 }
                 let args: ThinVec<Exp> = if endpoint.is_some() {
                     // Lowers `sink(x.y.z, Test)` into `t0 = x.y.z; sink(t0, Test)` so that when
@@ -1480,18 +1498,26 @@ mod endpoint_tests {
         assert_eq!(ep("source", "%D").formal, None);
     }
 
-    /// A statement `source` names the path it marks; one with only a label is an error.
+    /// A statement endpoint names an access path and a taint label, and a statement `source` may
+    /// not name a global's.
     #[test]
-    fn a_source_statement_needs_a_path() {
-        let err =
-            compile_program_contents("test.tnt", "def F() {\ns:\n  source(A);\n  return;\n}\n")
-                .expect_err("a source statement with no path");
-        match err {
-            FlowyError::Compile { message, line, .. } => {
-                assert!(message.contains("x = source(Label)"), "{message}");
-                assert_eq!(line, 3);
+    fn a_statement_endpoint_needs_a_local_access_path() {
+        for (body, want) in [
+            ("source(A);", "x = source(Label)"),
+            ("sink(x);", "takes an access path and a taint label"),
+            (
+                "source(g.f, A);",
+                "on a global's access path is not supported",
+            ),
+        ] {
+            let src = format!("var g;\ndef F() {{\ns:\n  {body}\n  return;\n}}\n");
+            match compile_program_contents("test.tnt", &src) {
+                Err(FlowyError::Compile { message, line, .. }) => {
+                    assert!(message.contains(want), "{body}: {message}");
+                    assert_eq!(line, 4, "{body}");
+                }
+                other => panic!("{body}: expected a Compile error, got: {other:?}"),
             }
-            other => panic!("expected a Compile error, got: {other:?}"),
         }
     }
 }
