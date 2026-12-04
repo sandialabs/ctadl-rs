@@ -97,6 +97,9 @@ pub struct IndexOptions {
     /// The fixpoint's wall-clock limit (`--index-timeout`); see
     /// [`crate::index_engine::IndexConfig::index_timeout`].
     pub index_timeout: Option<std::time::Duration>,
+    /// Test only; see [`crate::index_engine::IndexConfig::force_partial`].
+    #[doc(hidden)]
+    pub force_partial: Option<usize>,
 }
 
 impl Default for IndexOptions {
@@ -114,6 +117,7 @@ impl Default for IndexOptions {
             storage: Storage::Memory,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
+            force_partial: None,
         }
     }
 }
@@ -357,6 +361,69 @@ fn push_zero_assignment_notes(
     }
 }
 
+/// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], then one
+/// [`notifications::HEAVY_FUNCTION`] per function the engine found heavy, most rows first. A run
+/// that reached its fixpoint adds none. A run stopped by `force_partial` had no limit, so its
+/// `timeoutSecs` is 0.
+fn push_timeout_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
+    let profile = &stats.profile;
+    if profile.reached_fixpoint {
+        return;
+    }
+    let limit = profile.timeout_secs.unwrap_or(0);
+    let fixpoint_secs = format!("{:.0}", profile.fixpoint_secs);
+    let mut properties: std::collections::BTreeMap<String, serde_json::Value> = [
+        ("stopReason".to_string(), serde_json::json!("timeout")),
+        ("timeoutSecs".to_string(), serde_json::json!(limit)),
+    ]
+    .into_iter()
+    .collect();
+    if stats.heavy_functions.is_empty() {
+        properties.insert(
+            "topSharePercent".to_string(),
+            serde_json::json!(stats.top_share_percent.unwrap_or(0)),
+        );
+    }
+    notes.push(
+        &notifications::INDEX_STOPPED,
+        "timeout",
+        Level::Warning,
+        vec![limit.to_string(), fixpoint_secs.clone()],
+        properties,
+    );
+    const RELATION: &str = "locals";
+    let total = stats.locals_total;
+    for heavy in &stats.heavy_functions {
+        let share = (heavy.rows as u128 * 100 / total as u128) as u64;
+        let model = crate::models::portcullis::migrate::skip_analysis_line(&heavy.name);
+        notes.push(
+            &notifications::HEAVY_FUNCTION,
+            notifications::DEFAULT_MESSAGE,
+            Level::Note,
+            vec![
+                heavy.name.clone(),
+                heavy.rows.to_string(),
+                total.to_string(),
+                share.to_string(),
+                RELATION.to_string(),
+                fixpoint_secs.clone(),
+                model.clone(),
+            ],
+            [
+                ("function", serde_json::json!(heavy.name)),
+                ("relation", serde_json::json!(RELATION)),
+                ("rows", serde_json::json!(heavy.rows)),
+                ("totalRows", serde_json::json!(total)),
+                ("sharePercent", serde_json::json!(share)),
+                ("model", serde_json::json!(model)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        );
+    }
+}
+
 /// One [`notifications::ALLOCATOR_BY_SHAPE`] per function `facts` found to be an allocator by
 /// its shape, saying whether the models skipped its body, with the measurements as properties.
 fn push_allocator_notes(
@@ -415,6 +482,7 @@ pub fn index(
         storage,
         mem2reg,
         index_timeout,
+        force_partial,
     } = opts;
     use crate::index_engine::phys_footprint_mb;
     // From here rather than from the engine, so the peak covers loading the imports too.
@@ -801,7 +869,7 @@ pub fn index(
         deref_paths,
         copy_cycles: true,
         index_timeout,
-        force_partial: None,
+        force_partial,
     };
     log::info!("indexing (computing the flow relation)");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.
@@ -822,6 +890,7 @@ pub fn index(
         &declared,
         &sites,
     );
+    push_timeout_notes(&mut notes, &result.stats);
     if !result.intent_pair.is_empty() {
         let explicit = result
             .intent_pair

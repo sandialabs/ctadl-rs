@@ -374,3 +374,102 @@ fn zero_assignment_calls_are_reported() {
         assert!(ids.contains(&id), "{id} in the query's SARIF: {ids:?}");
     }
 }
+
+/// An index stopped before its fixpoint says so in its `notifications.sarif` and names the
+/// function that holds most of its `locals` rows, with the model line that skips it; the query
+/// carries both into its SARIF. Indexed again with that line, the fixpoint is reached and
+/// neither is reported. `force_partial` makes the stop, which a program this small never
+/// reaches by time, and stands in for the million-row floor.
+#[test]
+fn heavy_function_is_reported_and_its_model_line_skips_it() {
+    use ctadl_import::notifications::{self, Notifications};
+
+    import_lua(
+        "heavy_fn",
+        "local function heavy(a, b, c)\n  local t = {}\n  t.x = a\n  t.y = b\n  t.z = c\n  \
+         local u = {p = t, q = t.x, r = t.y}\n  local v = {s = u, w = u.p, k = u.q}\n  \
+         local w = {m = v, n = v.s, o = v.w}\n  return w, v, u, t\nend\n\
+         local function light(x) return x end\n\
+         print(heavy(io.read(), io.read(), io.read()))\nprint(light(1))\n",
+    );
+    let project =
+        AnalysisProject::try_create("heavy_fn", &["heavy_fn"], SubImports::All).expect("project");
+    let notes = || Notifications::load(project.index_path().expect("index path")).expect("notes");
+    let reached_fixpoint = || {
+        project
+            .index_config()
+            .and_then(|c| c.engine)
+            .expect("index record with an engine")
+            .reached_fixpoint
+    };
+    let options = cli::IndexOptions {
+        force_partial: Some(1),
+        ..Default::default()
+    };
+    cli::index(&project, &[], &[], false, options).expect("indexing");
+    let stopped = notes();
+    let stop: Vec<_> = stopped.of(&notifications::INDEX_STOPPED).collect();
+    assert_eq!(stop.len(), 1, "{:?}", stopped.notifications());
+    assert_eq!(stop[0].level, Some(serde_json::json!("warning")));
+    let props = &stop[0]
+        .properties
+        .as_ref()
+        .expect("properties")
+        .additional_properties;
+    assert_eq!(props["stopReason"], "timeout");
+    assert_eq!(props["timeoutSecs"], 0);
+    let heavy: Vec<_> = stopped.of(&notifications::HEAVY_FUNCTION).collect();
+    assert_eq!(heavy.len(), 1, "{:?}", stopped.notifications());
+    let props = &heavy[0]
+        .properties
+        .as_ref()
+        .expect("properties")
+        .additional_properties;
+    assert_eq!(props["function"], "heavy_fn.heavy");
+    assert_eq!(props["relation"], "locals");
+    let model = props["model"].as_str().expect("model").to_string();
+    assert_eq!(model, r#"skip_analysis("heavy_fn.heavy");"#);
+    assert!(!reached_fixpoint(), "the record says the run stopped");
+
+    let sarif = store_dir().join("heavy_fn.sarif");
+    crate::common::query(&project, &[], &sarif, None).expect("querying");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sarif).expect("reading sarif"))
+            .expect("parsing sarif");
+    let ids: Vec<&str> = doc["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .expect("toolExecutionNotifications")
+        .iter()
+        .filter_map(|n| n["descriptor"]["id"].as_str())
+        .collect();
+    for id in [
+        notifications::INDEX_STOPPED.id,
+        notifications::HEAVY_FUNCTION.id,
+    ] {
+        assert!(ids.contains(&id), "{id} in the query's SARIF: {ids:?}");
+    }
+
+    let models = store_dir().join("heavy_fn.ctadl");
+    std::fs::write(&models, &model).expect("writing the model file");
+    cli::index(
+        &project,
+        &[],
+        &[models],
+        false,
+        cli::IndexOptions::default(),
+    )
+    .expect("indexing with the model line");
+    let skipped = notes();
+    for descriptor in [
+        &notifications::INDEX_STOPPED,
+        &notifications::HEAVY_FUNCTION,
+    ] {
+        assert!(
+            skipped.of(descriptor).next().is_none(),
+            "{}: {:?}",
+            descriptor.id,
+            skipped.notifications()
+        );
+    }
+    assert!(reached_fixpoint());
+}
