@@ -3659,16 +3659,49 @@ mod tests {
         // Aliasing must not swallow first-class function values: `h` denotes no name, so the call
         // stays resolved by data flow rather than becoming a direct edge to something named `h`.
         // The same holds for `cb`, which `run` borrows from the chunk: it is called through its
-        // cell.
+        // cell. An anonymous closure likewise calls a parameter or local of its enclosing function
+        // through the value it captured, not a function of the same name (here the chunk's
+        // `resolve`). Only a local that `function f()` defines holds nothing, so a call through it
+        // (`helper`) stays by name.
         let src = r#"
             local cb = function(x) return x end
             local function run(g)
               local h = function(x) return x end
               return h(1), g(2), cb(3)
             end
+            local function wrap(f, resolve)
+              return function(v) resolve(f(v)) end
+            end
+            local function all(new)
+              local done = function(x) return x end
+              return new(function(resolve, reject)
+                later(function(v) resolve(v); done(v) end)
+              end)
+            end
+            local function resolve(v) end
+            local helper
+            if x then
+              function helper() return 1 end
+              add(function() helper() end)
+            end
         "#;
         let info = import_modules(&[("m", src)]);
         assert_eq!(direct_calls(&info, "m.run"), Vec::<String>::new());
+        // `%anon0` and `%anon1` are `cb` and `h`; `%anon2` is `wrap`'s closure, `%anon5` the one
+        // passed to `later` and `%anon6` the one passed to `add`.
+        assert_eq!(direct_calls(&info, "m.%anon2"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon5"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon6"), ["helper"]);
+        let dump = info.program.to_string();
+        assert!(dump.contains("assign %L0 = @p0.resolve "), "{dump}");
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, %L2)"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, @p1)"),
+            "{dump}"
+        );
 
         // An alias of a module field that holds a closure names no definition, so a nested
         // function calls it through its cell too, whether the alias is made at chunk level or in
@@ -3705,44 +3738,6 @@ mod tests {
         assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
         assert_eq!(direct_calls(&info, "caller.check"), vec!["pl.path.exists"]);
-    }
-
-    #[test]
-    fn a_closure_calls_a_captured_value_through_the_value() {
-        // An anonymous closure that calls a parameter or local of its enclosing function calls
-        // the value it captured, not a function of the same name: here the chunk's `resolve`.
-        // A local that `function f()` defines holds nothing, so a call through it stays by name.
-        let src = r#"
-            local function wrap(f, resolve)
-              return function(v) resolve(f(v)) end
-            end
-            local function all(new)
-              local done = function(x) return x end
-              return new(function(resolve, reject)
-                later(function(v) resolve(v); done(v) end)
-              end)
-            end
-            local function resolve(v) end
-            local helper
-            if x then
-              function helper() return 1 end
-              add(function() helper() end)
-            end
-        "#;
-        let info = import_modules(&[("m", src)]);
-        assert_eq!(direct_calls(&info, "m.%anon0"), Vec::<String>::new());
-        assert_eq!(direct_calls(&info, "m.%anon3"), Vec::<String>::new());
-        assert_eq!(direct_calls(&info, "m.%anon4"), ["helper"]);
-        let dump = info.program.to_string();
-        assert!(dump.contains("assign %L0 = @p0.resolve "), "{dump}");
-        assert!(
-            dump.contains("funcptr-call %L0 <indirect-call>(%L0, %L2)"),
-            "{dump}"
-        );
-        assert!(
-            dump.contains("funcptr-call %L0 <indirect-call>(%L0, @p1)"),
-            "{dump}"
-        );
     }
 
     /// The sources of every assignment to a temporary in function `name`, in order, each source
