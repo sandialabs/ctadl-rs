@@ -33,3 +33,16 @@ local function main()
 end
 
 main()
+
+-- An object an external module's constructor makes is no Wrapper, so its
+-- read() is not Wrapper's and the source does not reach the sink.
+function Wrapper:read()
+  return source()
+end
+
+local function external()
+  local buf = require("string.buffer").new()
+  sink(buf:read())
+end
+
+external()
