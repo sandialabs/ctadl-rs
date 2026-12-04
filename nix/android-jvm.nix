@@ -199,7 +199,7 @@ let
     fileset = pkgs.lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
-      ../vendor/ascent_macro
+      ../third_party/ascent_macro
       ../readers/dex-reader
       ../readers/jvm-reader
     ];

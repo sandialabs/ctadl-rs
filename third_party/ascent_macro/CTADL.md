@@ -5,6 +5,8 @@ This is `ascent_macro` 0.8.0 from crates.io (upstream commit
 workspace `Cargo.toml`. It differs from the release only in `src/ascent_codegen.rs`, by the
 change of https://github.com/s-arash/ascent/pull/88 ("Keep partial results on timeout"),
 each hunk marked `// ctadl patch:`. `LICENSE` is upstream's (the crate ships none).
+It lives outside `vendor/` because that is where `cargo vendor` writes, and a crate there
+without `.cargo-checksum.json` breaks the build from vendored sources.
 
 Stock 0.8.0's `run_timeout` returns from inside the running SCC when the time is up. Each SCC
 first moves its relations out of the program struct into locals and moves them back only after

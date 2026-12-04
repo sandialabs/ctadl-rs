@@ -167,6 +167,6 @@ inherits = "release"
 debug = true
 strip = "none"
 
-# ascent_macro 0.8.0 with https://github.com/s-arash/ascent/pull/88; see `vendor/ascent_macro/CTADL.md`.
+# ascent_macro 0.8.0 with https://github.com/s-arash/ascent/pull/88; see `third_party/ascent_macro/CTADL.md`.
 [patch.crates-io]
-ascent_macro = { path = "vendor/ascent_macro" }
+ascent_macro = { path = "third_party/ascent_macro" }
