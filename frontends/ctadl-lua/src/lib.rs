@@ -354,8 +354,8 @@ struct Lowerer<'a> {
     closure_upvalues: HashMap<FunctionIdx, Vec<String>>,
     /// The [`ValuePtr`] of each `local function` whose name its unit uses as a value, by function.
     value_ptrs: HashMap<FunctionIdx, ValuePtr<'a>>,
-    /// The names the unit being collected uses as values: not only as a callee or a definition's
-    /// name. Only a `local function` named here gets a [`ValuePtr`].
+    /// The names the unit being collected reads as values ([`value_names`]). Only a `local function`
+    /// named here gets a [`ValuePtr`].
     value_names: HashSet<String>,
     /// Locals that live in a cell rather than in their declaring function's frame, by declaring
     /// function. Filled by [`BorrowScan`], which says which locals these are.
@@ -2976,16 +2976,20 @@ fn children_by_field<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
     node.children_by_field_name(field, &mut cursor).collect()
 }
 
-/// Collects the identifiers under `node` that are used as values: every one but a callee name, a
-/// definition's name, a parameter, and the field or method name of an index expression.
+/// Collects the identifiers under `node` that are read as values: every one but a callee name, a
+/// name that is declared or assigned, a table constructor's key, a label, and the field or method
+/// name of an index expression.
 fn value_names(src: &str, node: Node<'_>, out: &mut HashSet<String>) {
     for (i, child) in named_of(node).into_iter().enumerate() {
         let field = node.field_name_for_named_child(i as u32);
         match (node.kind(), field) {
-            ("function_call" | "function_declaration", Some("name"))
+            ("function_call" | "function_declaration" | "for_numeric_clause", Some("name"))
             | ("dot_index_expression", Some("field"))
             | ("method_index_expression", Some("method"))
-            | ("parameters", _) => continue,
+            | ("parameters" | "goto_statement" | "label_statement", _) => continue,
+            ("variable_list", _) if child.kind() == "identifier" => continue,
+            // `{ k = v }`, but not `{ [k] = v }`.
+            ("field", Some("name")) if node.child(0).is_some_and(|c| c.kind() != "[") => continue,
             _ => {}
         }
         if child.kind() == "identifier" {
