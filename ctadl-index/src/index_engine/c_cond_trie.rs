@@ -111,6 +111,10 @@ pub trait CAlwaysSet<K1: CCol, K2: CCol, P: CCol, A: CCol, B: CCol>:
     ) -> impl ParallelIterator<Item = R> + 'a;
     /// The number of distinct groups, in either freeze state: a run can leave the store frozen.
     fn num_groups(&self) -> usize;
+    /// As [`super::cond_trie::AlwaysSet::group_lens`], in either freeze state.
+    fn group_lens(&self, mut f: impl FnMut(&K1, usize)) {
+        self.for_each_row(|(k1, ..)| f(k1, 1));
+    }
     /// The heap of the rows, if they are in memory.
     fn heap(&self) -> Option<super::locals_trie::HeapReport> {
         None
@@ -241,6 +245,14 @@ impl<K1: CCol, K2: CCol, P: CCol, A: CCol, B: CCol, S: CAlwaysSet<K1, K2, P, A, 
     #[inline]
     pub fn conditional_len(&self) -> usize {
         self.cond_len.load(Ordering::Relaxed)
+    }
+
+    /// As [`super::cond_trie::CondTrie::rows_by_k1`], in either freeze state.
+    pub fn rows_by_k1(&self, mut f: impl FnMut(&K1, usize)) {
+        self.always.group_lens(&mut f);
+        self.cond.for_each(|(k1, _), leaves| {
+            f(k1, leaves.values().map(Map::len).sum());
+        });
     }
 
     /// The condition a fact holds under here, if any, in either freeze state.

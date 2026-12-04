@@ -71,13 +71,15 @@ const SRC: &str = r"
 /// The two engines are one rule text under two macros, so they must agree on every
 /// relation they return, and on the sizes of the internal ones they do not. Run the parallel
 /// engine on more threads than the program has functions so the rules actually interleave.
+/// Both runs are treated as stopped, so they must also count the same `locals` rows per
+/// function.
 #[test_log::test]
 fn parallel_engine_matches_serial() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
     let id_map = Some(&source_info.sites);
 
-    let config = IndexConfig::default();
+    let config = stopped_config();
     let serial = taint_index_with_config(facts.clone(), config.clone(), id_map);
     let parallel = taint_index_with_config(
         facts,
@@ -97,6 +99,10 @@ fn parallel_engine_matches_serial() {
         serial.stats.hybrid_context_assign > 0,
         "fixture derived no context_assign rows"
     );
+    assert!(
+        !serial.stats.heavy_functions.is_empty(),
+        "fixture has no heavy function"
+    );
     assert_same_index(serial, parallel);
 }
 
@@ -105,13 +111,14 @@ fn parallel_engine_matches_serial() {
 /// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
 /// buffer at all and writes every tuple as a run of its own, and a few KiB, which leaves
 /// room for a few.
+/// Every run is treated as stopped, so each must count the same `locals` rows per function.
 #[test_log::test]
 fn lsm_storage_matches_memory() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
     let id_map = Some(&source_info.sites);
 
-    let config = IndexConfig::default();
+    let config = stopped_config();
     let memory = taint_index_with_config(facts.clone(), config.clone(), id_map);
     assert!(memory.stats.profile.bytes_per_row.is_empty());
     let default_limit = lsm::ascent_provider::DEFAULT_MEMTABLE_LIMIT;
@@ -221,6 +228,15 @@ fn lsm_budget_bounds_write_buffers() {
     lsm::set_memory_budget(None);
 }
 
+/// The default configuration, with each run treated as stopped at its fixpoint and any function
+/// with a row able to be heavy.
+fn stopped_config() -> IndexConfig {
+    IndexConfig {
+        force_partial: Some(1),
+        ..IndexConfig::default()
+    }
+}
+
 /// Asserts two runs of the same facts derived the same index: the same sizes of the internal
 /// relations, and the same rows in every returned relation, compared as multisets.
 ///
@@ -252,6 +268,21 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
         s.hybrid_context_summary, p.hybrid_context_summary,
         "context_summary"
     );
+    assert_eq!(s.heavy_functions, p.heavy_functions, "heavy functions");
+    assert_eq!(
+        s.locals_total, p.locals_total,
+        "locals rows counted by function"
+    );
+    assert_eq!(s.top_share_percent, p.top_share_percent, "top share");
+    for stats in [s, p] {
+        if !stats.profile.reached_fixpoint {
+            assert_eq!(
+                stats.locals_total,
+                stats.final_locals + stats.hybrid_context_locals,
+                "the count by function missed locals rows"
+            );
+        }
+    }
     // Every engine hands `assign_like` over grouped by function, before the multiset
     // comparison below throws the order away.
     for (side, result) in [("first", &a), ("second", &b)] {
@@ -549,6 +580,10 @@ fn fixpoint_interns_nothing() {
             let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
             let profile = &result.stats.profile;
             assert!(profile.reached_fixpoint, "{what}");
+            assert!(
+                result.stats.heavy_functions.is_empty(),
+                "{what}: a fixpoint run scanned"
+            );
             assert_eq!(profile.split_misses, 0, "{what}: split misses");
             let interned = &profile.memory.fixpoint_interned;
             assert_eq!(

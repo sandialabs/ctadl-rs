@@ -127,6 +127,13 @@ pub trait AlwaysSet<K1: Col, K2: Col, P: Col, A: Col, B: Col>: Default {
     fn has_path(&self, key: &(K1, K2, P)) -> bool;
     /// The number of distinct groups.
     fn num_groups(&self) -> usize;
+    /// Hands `f` each group's first column and its number of facts. A group can come more than
+    /// once (see [`Self::UNIQUE_KEYS`]); its counts then add up to its facts.
+    fn group_lens(&self, mut f: impl FnMut(&K1, usize)) {
+        for ((k1, _), group) in self.groups() {
+            f(k1, group.count());
+        }
+    }
     /// The heap of the rows, if they are in memory.
     fn heap(&self) -> Option<super::locals_trie::HeapReport> {
         None
@@ -219,6 +226,15 @@ where
     #[inline]
     pub fn conditional_len(&self) -> usize {
         self.cond_len
+    }
+
+    /// Hands `f` a first column and a number of its facts, `Always` and conditional, until every
+    /// fact is counted once. A first column can come many times; its counts add up.
+    pub fn rows_by_k1(&self, mut f: impl FnMut(&K1, usize)) {
+        self.always.group_lens(&mut f);
+        for ((k1, _), leaves) in &self.cond {
+            f(k1, leaves.values().map(Map::len).sum());
+        }
     }
 
     /// Whether the fact already holds here under `c`: Ascent's existence check.
@@ -1476,7 +1492,7 @@ pub(crate) mod tests {
     use ascent::Lattice;
     use streaming_iterator::StreamingIterator;
 
-    use super::{assign, covers, locals};
+    use super::{AlwaysSet, assign, covers, locals};
     use crate::index_engine::Rows;
     use crate::index_engine::decision::{Cond, DecisionId, DecisionSet};
 
@@ -1721,6 +1737,27 @@ pub(crate) mod tests {
             .collect();
         assert!(!got.is_empty(), "the timed-out run dropped its store");
         assert!(got.len() < want.len(), "the run did not stop early");
+
+        // The stopped store counts by first column what its rows hold, the trie's group lengths
+        // agreeing with a count of the groups' rows.
+        let stopped = &store.__r_ind_common;
+        let by_k1 = |rows: &mut dyn FnMut(&mut dyn FnMut(&u32, usize))| {
+            let mut counts = std::collections::BTreeMap::new();
+            rows(&mut |k1, n| *counts.entry(*k1).or_insert(0) += n);
+            counts
+        };
+        let mut want_by_k1 = std::collections::BTreeMap::new();
+        for r in &got {
+            *want_by_k1.entry(r.0).or_insert(0) += 1;
+        }
+        assert!(stopped.conditional_len() > 0, "no conditional row to count");
+        assert_eq!(by_k1(&mut |f| stopped.rows_by_k1(f)), want_by_k1);
+        assert_eq!(want_by_k1.values().sum::<usize>(), stopped.len());
+        let always = stopped.always();
+        assert_eq!(
+            by_k1(&mut |f| always.group_lens(f)),
+            by_k1(&mut |f| always.groups().for_each(|((k1, _), g)| f(k1, g.count()))),
+        );
         for (a, b, p, m, fp, c) in got {
             assert!(
                 want.iter()
