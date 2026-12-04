@@ -417,6 +417,8 @@ pub fn index(
         index_timeout,
     } = opts;
     use crate::index_engine::phys_footprint_mb;
+    // From here rather than from the engine, so the peak covers loading the imports too.
+    crate::index_engine::watch_peak_footprint();
     log::info!(
         "indexing project '{}' from {} import(s): {}",
         project.name,

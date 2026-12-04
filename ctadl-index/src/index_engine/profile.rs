@@ -1,8 +1,9 @@
 //! What the fixpoint did, in machine-readable form: every relation's tuple count and every SCC's
-//! iterations and time, with each rule's time, and the heap bytes of the `locals` store and of
-//! every interner. `IndexResult::try_save` writes it next to the index as `profile.json`, so runs
-//! can be compared relation by relation (across commits, or against a run stopped by
-//! `--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) without rerunning them with logging on.
+//! iterations and time, with each rule's time, the heap bytes of the `locals` store and of every
+//! interner, and the process's peak memory footprint. `IndexResult::try_save` writes it next to
+//! the index as `profile.json`, so runs can be compared relation by relation (across commits, or
+//! against a run stopped by `--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) without rerunning
+//! them with logging on.
 //!
 //! The counts and times come from the summaries ascent generates (`relation_sizes_summary`,
 //! `scc_times_summary`), which are the only form in which ascent exposes them; this module
@@ -28,6 +29,10 @@ pub struct IndexProfile {
     pub timeout_secs: Option<u64>,
     /// Wall time of the fixpoint itself, seeding and extraction excluded.
     pub fixpoint_secs: f64,
+    /// The process's highest memory footprint in bytes, as `index_engine::peak_footprint_bytes`
+    /// gives it when `IndexResult::try_save` writes the profile, after the index's tables.
+    /// `None` until then, and on a platform with no footprint reading.
+    pub peak_footprint_bytes: Option<u64>,
     pub update_indices_secs: f64,
     /// Tuple count of every relation, by name.
     pub relations: BTreeMap<String, usize>,

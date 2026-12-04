@@ -721,6 +721,7 @@ impl IndexResult {
         // After the tables, so the sizes include anything writing them interned.
         let mut profile = self.stats.profile;
         profile.memory.read_interned();
+        profile.peak_footprint_bytes = peak_footprint_bytes();
         let profile_path = dir.as_ref().join(profile::PROFILE_FILE);
         let file = std::fs::File::create(&profile_path)
             .err_context(|| format!("creating {}", profile_path.display()))?;
@@ -1392,13 +1393,19 @@ macro_rules! call_arg {
     };
 }
 
-/// Reads this process's current physical footprint (macOS `phys_footprint`, the same number
-/// Activity Monitor's "Memory" column and `footprint(1)` report) in MB. Used for the
-/// `[mem cp]` derivation checkpoints so we can attribute the pre-fixpoint memory spike to the
-/// individual transient buffers in-process (an external sampler can't see sub-second phases).
-/// Returns -1.0 on non-macOS or on error.
+/// Reads this process's current memory footprint in bytes: on macOS its `phys_footprint` (the
+/// same number Activity Monitor's "Memory" column and `footprint(1)` report), on Linux its
+/// anonymous memory plus swap (`anon_plus_swap_bytes`). Neither counts file-backed pages, so the
+/// LSM store's memory-mapped files are left out of both. `None` on other platforms or on error.
+/// Every reading also raises [`peak_footprint_bytes`].
+pub fn footprint_bytes() -> Option<u64> {
+    let bytes = read_footprint_bytes()?;
+    PEAK_FOOTPRINT.fetch_max(bytes, std::sync::atomic::Ordering::Relaxed);
+    Some(bytes)
+}
+
 #[cfg(target_os = "macos")]
-pub fn phys_footprint_mb() -> f64 {
+fn read_footprint_bytes() -> Option<u64> {
     // SAFETY: `proc_pid_rusage` fills a caller-provided `rusage_info_v2` for our own pid. The C
     // API takes `rusage_info_t *` (== `void **`); per the header contract we pass our struct
     // pointer reinterpret-cast to that type (NOT the address of a local `void*` — that double
@@ -1410,16 +1417,75 @@ pub fn phys_footprint_mb() -> f64 {
             libc::RUSAGE_INFO_V2,
             info.as_mut_ptr() as *mut libc::rusage_info_t,
         );
-        if rc == 0 {
-            info.assume_init().ri_phys_footprint as f64 / (1024.0 * 1024.0)
-        } else {
-            -1.0
-        }
+        (rc == 0).then(|| info.assume_init().ri_phys_footprint)
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn read_footprint_bytes() -> Option<u64> {
+    anon_plus_swap_bytes(&std::fs::read_to_string("/proc/self/status").ok()?)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_footprint_bytes() -> Option<u64> {
+    None
+}
+
+/// [`footprint_bytes`] in MB, or -1.0 where there is none. Used for the `[mem cp]` derivation
+/// checkpoints so we can attribute the pre-fixpoint memory spike to the individual transient
+/// buffers in-process (an external sampler can't see sub-second phases).
 pub fn phys_footprint_mb() -> f64 {
-    -1.0
+    footprint_bytes().map_or(-1.0, |bytes| bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// The highest [`footprint_bytes`] reading so far; 0 before the first.
+static PEAK_FOOTPRINT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often the thread that [`watch_peak_footprint`] starts reads the footprint.
+const PEAK_FOOTPRINT_PERIOD: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Starts, once per process, a thread that reads the footprint every [`PEAK_FOOTPRINT_PERIOD`]
+/// until the process exits, so [`peak_footprint_bytes`] sees what happens between the readings
+/// the code takes itself. Starts nothing where there is no reading.
+pub fn watch_peak_footprint() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        if footprint_bytes().is_some() {
+            std::thread::Builder::new()
+                .name("peak-footprint".into())
+                .spawn(|| {
+                    loop {
+                        footprint_bytes();
+                        std::thread::sleep(PEAK_FOOTPRINT_PERIOD);
+                    }
+                })
+                .expect("spawning the peak-footprint thread");
+        }
+    });
+}
+
+/// The highest footprint read since the process started watching it ([`watch_peak_footprint`]),
+/// including a reading taken now. It covers every index this process has built. `None` where
+/// there is no reading.
+pub fn peak_footprint_bytes() -> Option<u64> {
+    footprint_bytes()?;
+    Some(PEAK_FOOTPRINT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `RssAnon` plus `VmSwap` of a `/proc/<pid>/status` text, in bytes: the anonymous pages
+/// resident and swapped out. `None` if either line is missing (`RssAnon` is Linux 4.5 and later).
+#[cfg(any(target_os = "linux", test))]
+fn anon_plus_swap_bytes(status: &str) -> Option<u64> {
+    let kb = |field: &str| {
+        status.lines().find_map(|line| {
+            line.strip_prefix(field)?
+                .strip_prefix(':')?
+                .trim()
+                .strip_suffix("kB")?
+                .trim_end()
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    Some((kb("RssAnon")? + kb("VmSwap")?) * 1024)
 }
 
 /// Computes `alias_of_formal`: the whole-variable copy-closure of the formals and globals over
@@ -2459,6 +2525,7 @@ pub struct EngineInput<'a> {
 
 impl<'a> EngineInput<'a> {
     pub fn new(mut facts: IndexFacts, config: IndexConfig, id_map: Option<&'a IdMap>) -> Self {
+        watch_peak_footprint();
         let parallelism = config.parallelism;
         let storage = config.storage;
         // The widening bound is process-global (sets are interned process-wide); one kind of set
@@ -3186,6 +3253,34 @@ macro_rules! run_engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anon_plus_swap_reads_proc_status() {
+        let status = "Name:\tctadl\nVmRSS:\t  300000 kB\nRssAnon:\t  204800 kB\n\
+                      RssFile:\t   95200 kB\nVmSwap:\t    1024 kB\n";
+        assert_eq!(anon_plus_swap_bytes(status), Some(201 << 20));
+        assert_eq!(anon_plus_swap_bytes("RssAnon:\t1024 kB\n"), None);
+        assert_eq!(anon_plus_swap_bytes("VmSwap:\t0 kB\n"), None);
+    }
+
+    /// The reading counts memory the process allocates and touches, and the peak keeps it once
+    /// the memory is freed. The bound is loose because tests running beside this one allocate
+    /// and free too.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn footprint_grows_with_touched_allocation() {
+        const BYTES: usize = 256 << 20;
+        let before = footprint_bytes().expect("footprint unavailable");
+        let block = std::hint::black_box(vec![1u8; BYTES]);
+        let with_block = footprint_bytes().unwrap();
+        drop(block);
+        let grown = with_block.saturating_sub(before);
+        assert!(
+            grown > BYTES as u64 / 2,
+            "footprint grew {grown} bytes after touching {BYTES}"
+        );
+        assert!(peak_footprint_bytes().unwrap() >= with_block);
+    }
 
     #[test]
     fn jobs_convention() {

@@ -2066,6 +2066,20 @@ fn inspect_index_graph_matches_the_stored_assign_relation() {
     });
 }
 
+/// `profile.json` gives the process's peak memory footprint where the platform has a reading.
+#[test]
+fn index_profile_reports_peak_footprint() {
+    let index = &diff_index_project().1;
+    let profile: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(index.join("profile.json")).unwrap()).unwrap();
+    let peak = &profile["peak_footprint_bytes"];
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert!(peak.as_u64().is_some_and(|b| b > 0), "{peak}");
+    } else {
+        assert!(peak.is_null(), "{peak}");
+    }
+}
+
 /// The index saves `assign` grouped by function, in ascending function order.
 #[test]
 fn index_saves_assign_in_function_order() {
