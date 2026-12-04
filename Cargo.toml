@@ -166,3 +166,9 @@ strip = "debuginfo"
 inherits = "release"
 debug = true
 strip = "none"
+
+# ascent_macro 0.8.0 with the upstream fix that keeps a timed-out run's partial results
+# (https://github.com/s-arash/ascent/pull/88); see `vendor/ascent_macro/CTADL.md`. Drop this
+# and the vendored copy once an ascent release includes that change.
+[patch.crates-io]
+ascent_macro = { path = "vendor/ascent_macro" }

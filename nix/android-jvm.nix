@@ -192,11 +192,14 @@ let
   # fail to load, so `preBuild` cuts `members` and `default-members` (the
   # `g` matches both) down to the two readers; naersk runs it in its
   # dependency pass too.
+  # naersk copies every `[patch.crates-io]` path crate into its stub tree, so
+  # those come along although the readers do not use them.
   readersSrc = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../vendor/ascent_macro
       ../readers/dex-reader
       ../readers/jvm-reader
     ];
