@@ -634,8 +634,7 @@ pub struct HeavyFunction {
 pub const HEAVY_SHARE_PERCENT: usize = 25;
 /// The fewest `locals` rows that make a function heavy.
 pub const HEAVY_MIN_ROWS: usize = 1_000_000;
-/// The most heavy functions reported. At a quarter share no more than four can be heavy; the cap
-/// bounds the report should the share go down.
+/// The most heavy functions reported. At a quarter share no more than four can be heavy.
 pub const MAX_HEAVY_FUNCTIONS: usize = 5;
 
 /// The `locals` rows of each function.
