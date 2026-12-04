@@ -1466,6 +1466,9 @@ macro_rules! cond_trie_assign_rel_ind {
 }
 
 #[cfg(test)]
+// `generate_run_timeout`'s `run_timeout` lacks the `allow(clippy::all)` of `run`, so its rule
+// code trips this lint.
+#[allow(clippy::clone_on_copy)]
 pub(crate) mod tests {
     use std::collections::BTreeSet;
 
@@ -1482,6 +1485,7 @@ pub(crate) mod tests {
     // The same rules over the store and over an Ascent lattice. `step` probes `0_1` and `link`
     // probes `0_1_2`; in `assign` order, `0_3` and `0_3_4`.
     ascent::ascent! {
+        #![generate_run_timeout]
         struct StoreLocals;
         relation seed(u32, u32, u32, u32, u32, Cond);
         relation step(u32, u32, u32, Cond);
@@ -1690,6 +1694,40 @@ pub(crate) mod tests {
                 );
                 assert_eq!(store.__r_ind_common.len(), want.len());
             }
+        }
+    }
+
+    /// A timeout keeps what the run derived before it stopped: each row it kept is covered by a
+    /// row of the fixpoint (a later iteration can weaken a row's condition).
+    #[test]
+    fn a_timed_out_run_keeps_its_partial_store() {
+        let input = input(&mut Lcg(1), false, 6);
+        let full = run!(StoreLocals, input);
+        let want: Vec<Row> = locals::AsRows(&full.__r_ind_common)
+            .stream()
+            .cloned()
+            .collect();
+
+        let mut store = StoreLocals {
+            seed: input.seed,
+            step: input.step,
+            link: input.link,
+            ..Default::default()
+        };
+        assert!(!store.run_timeout(std::time::Duration::ZERO));
+        let got: Vec<Row> = locals::AsRows(&store.__r_ind_common)
+            .stream()
+            .cloned()
+            .collect();
+        assert!(!got.is_empty(), "the timed-out run dropped its store");
+        assert!(got.len() < want.len(), "the run did not stop early");
+        for (a, b, p, m, fp, c) in got {
+            assert!(
+                want.iter()
+                    .any(|w| (w.0, w.1, w.2, w.3, w.4) == (a, b, p, m, fp) && covers(w.5, c)),
+                "{:?} is not covered by the fixpoint",
+                (a, b, p, m, fp, c)
+            );
         }
     }
 
