@@ -23,7 +23,7 @@ ctadl-flowy = { workspace = true, features = ["serde"] }
 ctadl-c.workspace = true
 ctadl-dex.workspace = true
 ctadl-cil.workspace = true
-ctadl-frontends = { workspace = true, features = ["apk", "xapk", "pcode", "lua", "c", "flowy", "cil"] }
+ctadl-frontends = { workspace = true, features = ["apk", "xapk", "pcode", "lua", "php", "c", "flowy", "cil"] }
 ctadl-index.workspace = true
 ctadl-index-diff.workspace = true
 ctadl-query-diff.workspace = true

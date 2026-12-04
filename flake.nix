@@ -137,6 +137,9 @@
             cil.cecilDump
             cil.flowRun
             cil.modelRun
+            # The PHP dynamic oracle (`xtask/src/php_oracle.rs`) runs each PHP case under this
+            # PHP; Xdebug gives it the lines each case executed. Without it the oracle self-skips.
+            (pkgs.php.withExtensions ({ enabled, all }: enabled ++ [ all.xdebug ]))
           ];
         };
 
@@ -254,7 +257,7 @@
                   # input), the Cecil goldens and the built fixtures, and diff
                   # against the `cecil-dump` that testEnv puts on PATH.
                   ${self.packages.${system}.default}/bin/xtask regression \
-                    --frontend dex,jvm,pcode,lua,jni,c,android-icc,cil \
+                    --frontend dex,jvm,pcode,lua,php,jni,c,android-icc,cil \
                     --jvm-samples ${./readers/jvm-reader/tests/sample} \
                     --dex-apk ${./xtask/tests/dex/com.noto_54.apk} \
                     --cil-goldens ${./xtask/cil-goldens} \

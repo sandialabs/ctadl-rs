@@ -17,7 +17,7 @@ language is imported on its own ([`mixed`]).
 # Features
 
 A program that uses this crate says which languages it reads. The default set is `dex`, `jvm`
-and `apk`. `pcode`, `lua`, `c`, `xapk`, `flowy` and `cil` are off unless asked for. Each one adds a
+and `apk`. `pcode`, `lua`, `php`, `c`, `xapk`, `flowy` and `cil` are off unless asked for. Each one adds a
 single front-end crate and the matching `ctadl-import` error variants.
 
 [`ArtifactLanguage`] always lists every language, whatever is enabled. It is an enum, so the
@@ -212,6 +212,11 @@ fn import_artifact_in(
         Lua => ctadl_lua::import_lua(&import.artifact_path)?,
         #[cfg(not(feature = "lua"))]
         Lua => return Err(unsupported(Lua, "lua")),
+
+        #[cfg(feature = "php")]
+        Php => ctadl_php::import_php(&import.artifact_path)?,
+        #[cfg(not(feature = "php"))]
+        Php => return Err(unsupported(Php, "php")),
 
         #[cfg(feature = "flowy")]
         Flowy => flowy::import(import)?,

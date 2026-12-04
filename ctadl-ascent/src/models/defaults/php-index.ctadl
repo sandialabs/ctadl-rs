@@ -1,0 +1,40 @@
+// Default propagation models for the PHP frontend (`frontends/ctadl-php`).
+//
+// These match *externals*: functions the import calls but does not define, which the frontend
+// declares with no body under the name the call site spells (`sprintf`, `Exception::__construct`,
+// or a bare method name such as `getMessage` when no class in the import declares it).
+//
+// OBJECT FLOW AND TAINT FLOW (docs/portcullis.md, "Object flow and taint flow"). A string a
+// library function computes from its arguments is taint flow; an element handed back as it is
+// is object flow. Array elements with no literal string key live at the field `."[]"`.
+
+// String functions: the result is computed from every argument.
+propagation(F::return.#value <- F::arg(_)) :-
+  fun(F, name in {"sprintf", "vsprintf", "strval", "trim", "ltrim", "rtrim", "strtolower",
+                  "strtoupper", "ucfirst", "lcfirst", "substr", "str_replace", "str_repeat",
+                  "str_pad", "strrev", "nl2br", "urldecode", "rawurldecode", "base64_decode",
+                  "stripslashes", "json_encode", "serialize", "number_format"});
+
+// `implode($sep, $parts)` and `join`: the result is built from the separator and the elements.
+propagation(F::return.#value <- F::arg(_)),
+  propagation(F::return.#value <- F::arg(1)."[]"),
+  propagation(F::return.#value <- F::arg(0)."[]") :-
+  fun(F, name in {"implode", "join"});
+
+// `explode($sep, $s)` splits the string into elements.
+propagation(F::return."[]".#value <- F::arg(1)) :-
+  fun(F, name in {"explode", "str_split"});
+
+// Functions that hand back an element of their array argument.
+propagation(F::return <- F::arg(0)."[]") :-
+  fun(F, name in {"array_pop", "array_shift", "current", "reset", "end", "array_values"});
+
+// `Exception::__construct($message)` keeps the message, `getMessage()` returns it. The frontend
+// passes the new exception as argument 0.
+propagation(F::arg(0)."message" <- F::arg(1)) :-
+  fun(F),
+  F in {"Exception::__construct", "RuntimeException::__construct",
+        "InvalidArgumentException::__construct", "LogicException::__construct",
+        "ErrorException::__construct"};
+propagation(F::return <- F::arg(0)."message") :-
+  fun(F, name = "getMessage");

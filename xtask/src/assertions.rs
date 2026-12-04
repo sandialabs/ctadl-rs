@@ -614,6 +614,39 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
+/// The `startLine` of each path result's own location: for a taint flow, its sink. Unlike
+/// [`collect_codeflow_start_lines`], this does not depend on which steps the code flow lists.
+pub fn collect_flow_result_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
+    let value = read_json(sarif)?;
+    let mut out = BTreeSet::new();
+    for run in value
+        .get("runs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for result in run
+            .get("results")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if result.get("codeFlows").is_none() {
+                continue;
+            }
+            for loc in result
+                .get("locations")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                collect_int_values(loc, "startLine", &mut out);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Collect every `absoluteAddress` value in a SARIF document's results but the endpoint
 /// results (the addresses the pcode tests map to lines).
 pub fn collect_absolute_addresses(sarif: &Path) -> Result<BTreeSet<i64>> {

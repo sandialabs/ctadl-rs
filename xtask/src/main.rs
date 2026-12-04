@@ -32,6 +32,7 @@ mod discovery;
 mod exec;
 mod jvm;
 mod jvm_opcodes;
+mod php_oracle;
 mod regression;
 mod report_eval;
 mod sarif;

@@ -84,3 +84,18 @@
     propagation: strcpy: Index(0).deref <- Index(1).deref
     propagation: strcpy: Return <- Index(0)
     propagation: strcpy: Return.deref <- Index(1).deref
+
+== php-index.ctadl on cil
+    (nothing)
+
+== php-index.ctadl on java
+    (nothing)
+
+== php-index.ctadl on lua
+    (nothing)
+
+== php-index.ctadl on native
+    (nothing)
+
+== php-index.ctadl on unknown
+    (nothing)

@@ -1200,6 +1200,8 @@ pub enum ArtifactLanguage {
     /// A directory holding sources in more than one language: no code of its own, and one
     /// sub-import per language.
     Mixed,
+    /// Treat as PHP source files. Last, so adding it renumbered no other language.
+    Php,
 }
 
 impl ArtifactLanguage {
@@ -1217,6 +1219,7 @@ impl ArtifactLanguage {
         ArtifactLanguage::Flowy,
         ArtifactLanguage::Cil,
         ArtifactLanguage::Mixed,
+        ArtifactLanguage::Php,
     ];
 
     /// The lowercase spelling a model generator's `in` block uses. Distinct from the
@@ -1231,6 +1234,7 @@ impl ArtifactLanguage {
             ArtifactLanguage::Xapk => "xapk",
             ArtifactLanguage::C => "c",
             ArtifactLanguage::Lua => "lua",
+            ArtifactLanguage::Php => "php",
             ArtifactLanguage::Pcode => "pcode",
             ArtifactLanguage::Flowy => "flowy",
             ArtifactLanguage::Cil => "cil",
