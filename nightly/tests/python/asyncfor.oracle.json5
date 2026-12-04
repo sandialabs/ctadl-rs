@@ -1,0 +1,11 @@
+{
+  known_miss: [
+    {
+      flow: [6, 11, 0],
+      versions: ["3.9", "3.10", "3.11"],
+      kind: "unhandled-opcode",
+      ticket: "python-async-for-pre-3.12",
+      why: "SETUP_FINALLY and YIELD_FROM (3.9, 3.10) and ASYNC_GEN_WRAP (3.11) are dropped",
+    },
+  ],
+}

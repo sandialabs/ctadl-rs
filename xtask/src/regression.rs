@@ -34,6 +34,7 @@ use crate::diff_sql;
 use crate::discovery::{self, Frontend, Kind, Packaging, TestCase};
 use crate::exec;
 use crate::jvm;
+use crate::oracle;
 use crate::php_oracle;
 use crate::sarif;
 
@@ -905,6 +906,20 @@ fn index_notifications(dir: &Path, lines: &mut BTreeSet<String>) -> Result<()> {
 
 fn run_case(case: &TestCase, worker: &Worker) -> Result<Outcome> {
     match &case.kind {
+        Kind::Python {
+            source,
+            models,
+            sidecar,
+            interpreter,
+            version,
+        } => run_python(
+            &case.name,
+            source,
+            models,
+            sidecar.as_deref(),
+            interpreter.as_deref(),
+            version.as_deref(),
+        ),
         Kind::Dex {
             java,
             config,
@@ -2052,6 +2067,27 @@ fn guess_java_home() -> Option<PathBuf> {
     Some(real.parent()?.parent()?.to_path_buf())
 }
 
+/// The Python interpreter to run a case with, if it is usable.
+///
+/// Uses the pinned `interpreter` when set (one per installed version), else
+/// resolves `$PYTHON` / `python3` on PATH, and probes it with `--version` -- so
+/// both an absent interpreter and a non-functional stub (macOS's
+/// `/usr/bin/python3` with no Xcode) are treated as "unavailable" and skipped.
+fn usable_python(interpreter: Option<&Path>) -> Option<PathBuf> {
+    let python = match interpreter {
+        Some(p) => p.to_path_buf(),
+        None => match std::env::var_os("PYTHON") {
+            Some(p) => PathBuf::from(p),
+            None => exec::which("python3")?,
+        },
+    };
+    let mut cmd = Command::new(&python);
+    cmd.arg("--version");
+    exec::run_with_timeout(cmd, "python --version", Duration::from_secs(30))
+        .is_ok_and(|out| out.status.success())
+        .then_some(python)
+}
+
 fn run_ctadl_env(work: &Path, state: &Path, env: &[(String, String)], args: &[&str]) -> Result<()> {
     let mut cmd = ctadl_command(args)?;
     cmd.current_dir(work).env("XDG_STATE_HOME", state);
@@ -2063,6 +2099,91 @@ fn run_ctadl_env(work: &Path, state: &Path, env: &[(String, String)], args: &[&s
         &format!("ctadl {}", args.first().copied().unwrap_or("")),
     )?;
     Ok(())
+}
+
+// --- Python ---------------------------------------------------------------
+
+/// Drive the Python frontend end-to-end: import (`-l python`), index, query, and compare the
+/// flows in the SARIF with the ones the case shows when run under the same interpreter
+/// ([`oracle::python`]), by [`oracle::compare`].
+///
+/// Self-skips (rather than failing) when no Python interpreter is available,
+/// mirroring the Ghidra `find_analyze_headless` skip in the pcode checks.
+fn run_python(
+    name: &str,
+    source: &Path,
+    models: &Path,
+    sidecar: Option<&Path>,
+    interpreter: Option<&Path>,
+    version: Option<&str>,
+) -> Result<Outcome> {
+    let Some(python) = usable_python(interpreter) else {
+        return Ok(Outcome::Skip(
+            "no usable python interpreter (set PYTHON or add a working python3 to PATH)"
+                .to_string(),
+        ));
+    };
+    let sidecar = oracle::Sidecar::read(sidecar)?;
+
+    let work = scratch_dir(name)?;
+    let state = work.join("state");
+    std::fs::create_dir_all(&state)?;
+
+    // Copy the source into the scratch dir so the store path is stable.
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .with_context(|| format!("bad python file name {}", source.display()))?;
+    let src = work.join(format!("{stem}.py"));
+    std::fs::copy(source, &src)
+        .with_context(|| format!("failed to copy {} into scratch dir", source.display()))?;
+
+    let report = oracle::python::run(&python, &src, &sidecar.drivers, &work)?;
+    if report.status.starts_with("syntax-error") {
+        return Ok(oracle::compare(
+            &report,
+            &BTreeSet::new(),
+            &sidecar,
+            version,
+        ));
+    }
+
+    // The import is the only step that runs Python, and the front end reads `$PYTHON`, so this
+    // is how a user targets one version too.
+    let env = [("PYTHON".to_string(), python.to_string_lossy().into_owned())];
+    let project = format!("{stem}_py");
+    let sarif = work.join(format!("{stem}_output.sarif"));
+    run_ctadl_env(
+        &work,
+        &state,
+        &env,
+        &[
+            "import",
+            "-l",
+            "python",
+            &src.to_string_lossy(),
+            "-n",
+            &project,
+        ],
+    )?;
+    run_ctadl(&work, &state, &["index", &project])?;
+    run_ctadl(
+        &work,
+        &state,
+        &[
+            "query",
+            &project,
+            "-m",
+            &models.to_string_lossy(),
+            "-o",
+            &sarif.to_string_lossy(),
+        ],
+    )?;
+    if let Some(why) = assertions::check_result_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    let reported = oracle::reported_flows(&sarif)?;
+    Ok(oracle::compare(&report, &reported, &sidecar, version))
 }
 
 /// Like [`run_ctadl_env`], and also writes the command line, stdout and stderr to

@@ -1,0 +1,11 @@
+{
+  known_miss: [
+    {
+      flow: [8, 9, 0],
+      versions: ["3.14"],
+      kind: "unhandled-opcode",
+      ticket: "python-with-3.14",
+      why: "LOAD_SPECIAL, which 3.14 uses for __enter__ and __exit__, is dropped",
+    },
+  ],
+}

@@ -7,10 +7,13 @@
 //! rather than hard-coding a list, so adding a `.java` + matching `.json` +
 //! `.ctadl` is enough to register a new test.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+
+use crate::exec;
 
 /// A single regression test case.
 pub struct TestCase {
@@ -20,6 +23,17 @@ pub struct TestCase {
 }
 
 pub enum Kind {
+    /// Python source (`.py`), checked against the dynamic oracle ([`crate::oracle`]).
+    /// `interpreter` pins the Python used, and `version` labels it (one case per installed
+    /// version, so a single run covers them all); `None` falls back to `$PYTHON`/`python3`.
+    Python {
+        source: PathBuf,
+        models: PathBuf,
+        /// The case's `<stem>.oracle.json5`, if it has one.
+        sidecar: Option<PathBuf>,
+        interpreter: Option<PathBuf>,
+        version: Option<String>,
+    },
     /// Java compiled to DEX, mapped back to source lines via a dex linemap.
     Dex {
         java: PathBuf,
@@ -130,6 +144,7 @@ impl Kind {
             Kind::Jni { .. } => Frontend::Jni,
             Kind::AndroidIcc { .. } => Frontend::AndroidIcc,
             Kind::Cil { .. } => Frontend::Cil,
+            Kind::Python { .. } => Frontend::Python,
         }
     }
 }
@@ -143,6 +158,7 @@ pub enum Frontend {
     Dex,
     Jvm,
     Pcode,
+    Python,
     /// The tree-sitter C frontend (`ctadl import -l c`). Exercises the same
     /// `tests/c/*.c` sources as `Pcode`, but parses them directly and reads
     /// source lines off the SARIF regions instead of going through Ghidra.
@@ -166,6 +182,7 @@ impl Frontend {
         Frontend::Dex,
         Frontend::Jvm,
         Frontend::Pcode,
+        Frontend::Python,
         Frontend::Lua,
         Frontend::Php,
         Frontend::Jni,
@@ -179,6 +196,7 @@ impl Frontend {
             Frontend::Dex => "dex",
             Frontend::Jvm => "jvm",
             Frontend::Pcode => "pcode",
+            Frontend::Python => "python",
             Frontend::C => "c",
             Frontend::Lua => "lua",
             Frontend::Php => "php",
@@ -197,6 +215,7 @@ impl FromStr for Frontend {
             "dex" => Ok(Frontend::Dex),
             "jvm" => Ok(Frontend::Jvm),
             "pcode" => Ok(Frontend::Pcode),
+            "python" | "py" => Ok(Frontend::Python),
             "c" => Ok(Frontend::C),
             "lua" => Ok(Frontend::Lua),
             "php" => Ok(Frontend::Php),
@@ -205,7 +224,7 @@ impl FromStr for Frontend {
             "cil" => Ok(Frontend::Cil),
             other => {
                 bail!(
-                    "unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, php, jni, android-icc, cil)"
+                    "unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, php, python, jni, android-icc, cil)"
                 )
             }
         }
@@ -239,6 +258,7 @@ pub fn resolve_tests_dir(override_dir: Option<&Path>) -> Result<PathBuf> {
 pub fn discover(tests_dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = discover_dex(&tests_dir.join("java"))?;
     cases.extend(discover_pcode(&tests_dir.join("c"))?);
+    cases.extend(discover_python(&tests_dir.join("python"))?);
     cases.extend(discover_pcode_facts(&tests_dir.join("pcode-facts"))?);
     cases.extend(discover_lua(&tests_dir.join("lua"))?);
     cases.extend(discover_php(&tests_dir.join("php"))?);
@@ -472,6 +492,118 @@ fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
+/// Pair each `foo.py` with its query, `foo-query.ctadl` or else the shared `query.ctadl`, and
+/// its `foo.oracle.json5` if there is one. Names are prefixed `Python:` so they never collide
+/// with a like-named C/Java case.
+///
+/// Each pairing is expanded across every installed versioned interpreter (see
+/// [`discover_python_interpreters`]), so one regression run exercises the Python
+/// frontend on every Python version present. The case name carries the version
+/// (e.g. `Python:closure [3.13]`) so a per-version failure is unambiguous. When no
+/// versioned interpreter is found, a single case falls back to `$PYTHON`/`python3`.
+fn discover_python(py_dir: &Path) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    if !py_dir.is_dir() {
+        return Ok(cases);
+    }
+    let interpreters = discover_python_interpreters();
+    for entry in read_dir_sorted(py_dir)? {
+        if entry.extension().and_then(|e| e.to_str()) != Some("py") {
+            continue;
+        }
+        let stem = file_stem(&entry)?;
+        let specific = py_dir.join(format!("{stem}-query.ctadl"));
+        let shared = py_dir.join("query.ctadl");
+        let models = if specific.is_file() {
+            specific
+        } else if shared.is_file() {
+            shared
+        } else {
+            continue;
+        };
+        let sidecar = py_dir.join(format!("{stem}.oracle.json5"));
+        let sidecar = if sidecar.is_file() {
+            Some(absolute(&sidecar)?)
+        } else {
+            None
+        };
+        let source = absolute(&entry)?;
+        let models = absolute(&models)?;
+        let case =
+            |name: String, interpreter: Option<&PathBuf>, version: Option<&String>| TestCase {
+                name,
+                kind: Kind::Python {
+                    source: source.clone(),
+                    models: models.clone(),
+                    sidecar: sidecar.clone(),
+                    interpreter: interpreter.cloned(),
+                    version: version.cloned(),
+                },
+            };
+        if interpreters.is_empty() {
+            cases.push(case(format!("Python:{stem}"), None, None));
+        }
+        for (label, path) in &interpreters {
+            cases.push(case(
+                format!("Python:{stem} [{label}]"),
+                Some(path),
+                Some(label),
+            ));
+        }
+    }
+    Ok(cases)
+}
+
+/// Discover the versioned Python interpreters to exercise the frontend against.
+///
+/// If `$PYTHON` is set it pins the run to that single interpreter (letting a
+/// caller target one version). Otherwise every `python3.<minor>` / `python3<minor>`
+/// on `PATH` (minors 8..=20, covering current + upcoming releases) is collected,
+/// so one run covers all installed versions. The two naming forms are deduped by
+/// the interpreter's real path (the Nix regression shell exposes `python313`; a
+/// system install exposes `python3.13`, sometimes both). Empty when none are
+/// found, so the caller falls back to the ambient `python3` (and self-skips if
+/// even that is absent).
+pub fn discover_python_interpreters() -> Vec<(String, PathBuf)> {
+    if let Some(pinned) = std::env::var_os("PYTHON") {
+        let path = PathBuf::from(pinned);
+        let label = interpreter_label(&path).unwrap_or_else(|| "PYTHON".to_string());
+        return vec![(label, path)];
+    }
+    let mut found = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    for minor in 8..=20u32 {
+        // One interpreter per minor version: the dotted and undotted names often
+        // both resolve (the Nix shell exposes `python313`, `pkgs.python3` also
+        // ships `python3.13`). Take the first that resolves so a single `3.13`
+        // label -- and thus one scratch dir per case -- is used.
+        let resolved = [format!("python3.{minor}"), format!("python3{minor}")]
+            .into_iter()
+            .find_map(|name| exec::which(&name));
+        let Some(path) = resolved else { continue };
+        // Belt-and-braces: never list the same interpreter twice (e.g. two minors
+        // symlinked to one build), which would collide on the scratch directory.
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(canonical) {
+            found.push((format!("3.{minor}"), path));
+        }
+    }
+    found
+}
+
+/// Best-effort version label (`"3.13"`) for a pinned `$PYTHON`, parsed from its
+/// file name (`python3.13` / `python313`); `None` if it is not version-suffixed.
+fn interpreter_label(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("python3")?;
+    let rest = rest.strip_prefix('.').unwrap_or(rest);
+    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("3.{rest}"))
+    } else {
+        None
+    }
+}
+
 /// Pair each `Foo.java` with its sibling `Foo.c` -- the shared library implementing
 /// its `native` methods -- and its kebab-cased `foo.json` (with its [`case_models`]).
 /// All three must be present:
@@ -633,6 +765,7 @@ mod tests {
                     | Kind::C { models, .. }
                     | Kind::Lua { models, .. }
                     | Kind::Php { models, .. }
+                    | Kind::Python { models, .. }
                     | Kind::Jni { models, .. } => {
                         assert_eq!(
                             models.extension().and_then(|e| e.to_str()),
