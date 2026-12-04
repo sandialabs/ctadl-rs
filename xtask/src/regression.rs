@@ -2148,8 +2148,8 @@ fn run_python(
         ));
     }
 
-    // The import is the only step that runs Python, and the front end reads `$PYTHON`, so this
-    // is how a user targets one version too.
+    // Of ctadl's steps only the import runs Python, and the front end reads `$PYTHON`, so this is
+    // how a user targets one version too.
     let env = [("PYTHON".to_string(), python.to_string_lossy().into_owned())];
     let project = format!("{stem}_py");
     let sarif = work.join(format!("{stem}_output.sarif"));

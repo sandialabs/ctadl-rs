@@ -3,11 +3,7 @@ results reach which sink() arguments.
 
   CTADL_ORACLE_OUT=report.json python3.N -I oracle.py CASE.py [DRIVER...]
 
-The report has the shape `xtask/src/oracle/mod.rs` reads:
-
-  {"status": "ok" | "syntax-error: ..." | "error: ...",
-   "flows": [{"source", "source_line", "sink", "sink_line", "arg", "path"}],
-   "executed": [line, ...]}
+It writes the report `xtask/src/oracle/mod.rs` describes and reads.
 
 `source()` returns a fresh Taint whose text form is a marker (§T<n>§) that
 survives f-strings, formatting, concatenation and case changes. `sink(*args)`

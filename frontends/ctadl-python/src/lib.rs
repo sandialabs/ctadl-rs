@@ -20,8 +20,8 @@
 //! therefore captured across blocks; only values left on the operand stack across
 //! a block boundary are approximated. Unknown opcodes are skipped with a warning.
 //!
-//! Per the load/store invariant (post-#53), memory reads/writes are
-//! assignments through symbolic [`PathSegment::Field`] paths.
+//! Memory reads and writes are assignments through symbolic
+//! [`PathSegment::Field`] paths, as the IR's load/store invariant requires.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1289,9 +1289,8 @@ impl Lowering {
             // All three leave the subject in place (stack_effect +1, no pop), so a
             // following `MATCH_KEYS`/`UNPACK_SEQUENCE` still finds it beneath. Modeled
             // as a fresh pushed value — the boolean/length carries no taint of
-            // interest, and (crucially) the subject is *not* consumed. `GET_LEN` was
-            // previously mis-modeled as a unary op, which popped the subject and
-            // severed taint through every length-guarded sequence/mapping pattern.
+            // interest, and (crucially) the subject is *not* consumed: popping it
+            // would sever taint through every length-guarded sequence/mapping pattern.
             "MATCH_MAPPING" | "MATCH_SEQUENCE" | "GET_LEN" => {
                 sim.push(Slot::val(Exp::variable(self.fresh())));
             }

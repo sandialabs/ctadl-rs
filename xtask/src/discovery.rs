@@ -6,6 +6,9 @@
 //! the ctadl query. We discover cases by pairing each source with its config
 //! rather than hard-coding a list, so adding a `.java` + matching `.json` +
 //! `.ctadl` is enough to register a new test.
+//!
+//! A Python case has no config: running it under the dynamic oracle ([`crate::oracle`]) gives its
+//! answer, so a `.py` file beside the shared `query.ctadl` is enough.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
