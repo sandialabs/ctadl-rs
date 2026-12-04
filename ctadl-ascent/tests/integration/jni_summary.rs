@@ -291,7 +291,8 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
 
 /// The calls that are zero assignments (S10 of `docs/ir.md`): an indirect call no target
 /// reaches and a call to a function with neither a body nor a model are each reported in the
-/// index's `notifications.sarif`, and the query carries both into its SARIF.
+/// index's `notifications.sarif`, and the query carries both into its SARIF. The call without a
+/// body names the caller with the smallest name as its example, under every engine.
 #[test]
 fn zero_assignment_calls_are_reported() {
     use ctadl_ascent::index_engine::{Parallelism, Storage};
@@ -304,21 +305,17 @@ fn zero_assignment_calls_are_reported() {
     );
     let project = AnalysisProject::try_create("zero_calls", &["zero_calls"], SubImports::All)
         .expect("project");
-    let index_notes = |parallelism, storage| {
-        let options = cli::IndexOptions {
-            parallelism,
-            storage,
-            ..Default::default()
-        };
-        cli::index(&project, &[], &[], false, options).expect("indexing");
-        Notifications::load(project.index_path().expect("index path")).expect("notes")
-    };
-    // `zz` calls `print` first, but the example is the caller with the smallest name, under
-    // every engine.
+    let notes = || Notifications::load(project.index_path().expect("index path")).expect("notes");
+    // `zz` calls `print` first, so the example is not the first caller met.
     for parallelism in [Parallelism::Serial, Parallelism::from_jobs(4)] {
         for storage in [Storage::Memory, Storage::Lsm] {
-            let notes = index_notes(parallelism, storage);
-            let args: Vec<_> = notes
+            let options = cli::IndexOptions {
+                parallelism,
+                storage,
+                ..Default::default()
+            };
+            cli::index(&project, &[], &[], false, options).expect("indexing");
+            let args: Vec<_> = notes()
                 .of(&notifications::CALL_WITHOUT_BODY)
                 .map(|n| n.message.arguments.clone())
                 .collect();
@@ -333,7 +330,7 @@ fn zero_assignment_calls_are_reported() {
             );
         }
     }
-    let notes = index_notes(Parallelism::Serial, Storage::Memory);
+    let notes = notes();
     for descriptor in [
         &notifications::UNRESOLVED_INDIRECT_CALL,
         &notifications::CALL_WITHOUT_BODY,
