@@ -363,7 +363,7 @@ fn push_zero_assignment_notes(
 
 /// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], then one
 /// [`notifications::HEAVY_FUNCTION`] per function the engine found heavy, most rows first. A run
-/// that reached its fixpoint adds none. A run stopped by `force_partial` had no limit, so its
+/// that reached its fixpoint adds none. With no limit, as when `force_partial` stopped the run,
 /// `timeoutSecs` is 0.
 fn push_timeout_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
     let profile = &stats.profile;
