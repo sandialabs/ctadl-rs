@@ -1242,23 +1242,25 @@ impl<'a> Lowerer<'a> {
         ];
         // A local borrowed from an enclosing function denotes what it does at its declaration, if
         // it is never reassigned. A reassigned one holds a value, unless it is a file-local
-        // namespace (as in `declare_local`); a reassigned chunk local keeps its meaning above.
+        // namespace (as in `declare_local`). The chunk's top-level locals are seeded above.
         let chunk = self.in_module("%chunk");
+        let unit_scope = &self.unit_scopes[entry.unit];
         let seeds: Vec<(String, Option<String>)> = self
             .borrowed
             .get(&entry.fidx)
             .into_iter()
             .flatten()
-            .filter_map(
-                |(name, &decl)| match self.local_aliases.get(&(decl, name.clone())) {
-                    Some(alias) => Some((name.clone(), alias.clone())),
-                    None if self.program[decl].name == chunk => None,
-                    None => Some((
-                        name.clone(),
-                        self.unit_scopes[entry.unit].namespaces.get(name).cloned(),
-                    )),
-                },
-            )
+            .filter_map(|(name, &decl)| {
+                let alias = self.local_aliases.get(&(decl, name.clone())).cloned();
+                if self.program[decl].name == chunk {
+                    if unit_scope.locals.contains(name) {
+                        return None;
+                    }
+                    return alias.map(|a| (name.clone(), a));
+                }
+                let alias = alias.unwrap_or_else(|| unit_scope.namespaces.get(name).cloned());
+                Some((name.clone(), alias))
+            })
             .collect();
         self.alias_scopes[0].extend(seeds);
         self.labels = HashMap::new();
