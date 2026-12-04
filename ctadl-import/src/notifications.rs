@@ -253,6 +253,41 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
     )],
 };
 
+/// An index whose fixpoint stopped at its time limit, so its tables hold only what was derived
+/// by then. One per index, pushed by `ctadl index` on a run that did not reach its fixpoint.
+/// Arguments: the limit and the seconds the fixpoint ran, both in seconds. The `timeoutSecs`
+/// property holds the limit; when no function is a [`HEAVY_FUNCTION`], `topSharePercent` holds
+/// the largest share of `locals` rows any one function had.
+pub const INDEX_TIMED_OUT: Descriptor = Descriptor {
+    id: "CTADL0114.index-timed-out",
+    name: "Index stopped before its fixpoint",
+    description: "The index stopped at its time limit before reaching a fixpoint, so every \
+                  result from it may be missing flows.",
+    messages: &[(
+        DEFAULT_MESSAGE,
+        "the index stopped at its {0} s limit before reaching a fixpoint; every result from it \
+         may be missing flows",
+    )],
+};
+
+/// A function holding a large share of an [`INDEX_TIMED_OUT`] index's rows of one relation when
+/// it stopped, with the model line that indexes it without its body. One per such function,
+/// after the index's [`INDEX_TIMED_OUT`]. Arguments: the function's full name, its rows, all
+/// rows, its share in percent, the relation, the seconds the fixpoint ran, and the model line.
+/// Properties: `function`, `relation`, `rows`, `totalRows`, `sharePercent` and `model`.
+pub const HEAVY_FUNCTION: Descriptor = Descriptor {
+    id: "CTADL0115.heavy-function",
+    name: "Function dominates the index",
+    description: "One function held a large share of the index's rows when it stopped at its \
+                  time limit; skipping its body may let the index reach a fixpoint.",
+    messages: &[(
+        DEFAULT_MESSAGE,
+        "{0} holds {1} of {2} `{4}` rows ({3}%) when the index stopped after {5} s. To index \
+         without its body, losing every flow through it and the calls it makes unless a \
+         propagation model keeps them, add to a model file: {6}",
+    )],
+};
+
 /// A notification's SARIF `level`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -591,6 +626,22 @@ mod tests {
     #[test]
     fn render_fills_the_selected_message() {
         assert_eq!(KIND.render("other", &["a".into(), "b".into()]), "a and b");
+    }
+
+    #[test]
+    fn timeout_descriptors_fill_every_placeholder() {
+        let args = |n: usize| (0..n).map(|i| format!("<arg{i}>")).collect::<Vec<_>>();
+        for (descriptor, arguments, used) in [(&INDEX_TIMED_OUT, 2, 1), (&HEAVY_FUNCTION, 7, 7)] {
+            let text = descriptor.render(DEFAULT_MESSAGE, &args(arguments));
+            assert!(!text.contains('{'), "{}: {text}", descriptor.id);
+            for arg in &args(used) {
+                assert!(
+                    text.contains(arg.as_str()),
+                    "{} lacks {arg}: {text}",
+                    descriptor.id
+                );
+            }
+        }
     }
 
     #[test]

@@ -1890,6 +1890,21 @@ fn mode_heads_mark_their_functions() {
     );
     let skipped: Vec<String> = m.skip_analysis.iter().map(|f| f.to_string()).collect();
     assert_eq!(skipped, [full("unwind")]);
+
+    // The line a heavy-function notification suggests marks exactly the function it names, by
+    // its full name, which no program needs to declare.
+    for name in [
+        "FUN_004a64a4",
+        "<EXTERNAL>::system@00101008",
+        "Lc/App;->handle()V",
+        r#"a"b"#,
+        r"a\b",
+    ] {
+        let line = portcullis::migrate::skip_analysis_line(name);
+        let m = run(&program_info, &line);
+        let skipped: Vec<String> = m.skip_analysis.iter().map(|f| f.to_string()).collect();
+        assert_eq!(skipped, [name], "{line}");
+    }
 }
 
 /// The functions `skip_analysis` holds, by simple name, sorted: the set orders its `Str`s by
