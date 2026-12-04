@@ -141,3 +141,90 @@ fn every_json_fixture_passes_as_its_migration() -> anyhow::Result<()> {
     assert!(checked > 0, "no fixture has a JSON model file");
     Ok(())
 }
+
+/// The ```` ```flowy ```` blocks of `docs/flowy.md`, each with the line it starts on.
+fn doc_examples(doc: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut block: Option<(usize, String)> = None;
+    for (i, line) in doc.lines().enumerate() {
+        match &mut block {
+            None if line.trim() == "```flowy" => block = Some((i + 1, String::new())),
+            None => {}
+            Some(_) if line.trim() == "```" => out.extend(block.take()),
+            Some((_, text)) => {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+    assert!(block.is_none(), "docs/flowy.md ends inside a flowy block");
+    out
+}
+
+/// The examples of `docs/flowy.md` hold, as its F17 says.
+#[test]
+fn doc_examples_hold() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let doc = std::fs::read_to_string(root.join("docs/flowy.md"))?;
+    let examples = doc_examples(&doc);
+    assert!(!examples.is_empty(), "docs/flowy.md has no flowy blocks");
+    let out = tempfile::tempdir()?;
+    let mut failed = Vec::new();
+    for (line, text) in examples {
+        let at = format!("docs/flowy.md:{line}");
+        let Some(fixture) = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("// fixture:"))
+        else {
+            failed.push(format!("{at}: no `// fixture:` line"));
+            continue;
+        };
+        let fixture = fixture.trim();
+        let fixture = fixture.split_once(':').map_or(fixture, |(path, _)| path);
+        if !root.join(fixture).exists() {
+            failed.push(format!("{at}: the fixture {fixture} does not exist"));
+        }
+        if let Some(want) = text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("// expect-error:"))
+        {
+            match ctadl_flowy::compile_program_contents(&at, &text) {
+                Ok(_) => failed.push(format!("{at}: compiles, but should not")),
+                Err(e) if !e.to_string().contains(want.trim()) => failed.push(format!(
+                    "{at}: the error `{e}` does not say `{}`",
+                    want.trim()
+                )),
+                Err(_) => {}
+            }
+            continue;
+        }
+        let file = out.path().join(format!("flowy_md_{line}.tnt"));
+        std::fs::write(&file, &text)?;
+        if !text.contains(ctadl_flowy::PROGRAM_SEPARATOR)
+            && let Err(e) = tnt_test_with(&file, &[])
+        {
+            failed.push(format!("{at}: {e:#}"));
+        }
+        let reference = crate::common::reference_observable(&file);
+        let engines = flowy::engine_observable(&file, IndexConfig::default())?;
+        for program in ctadl_flowy::compile_programs(&file)? {
+            for sink in program.named_sinks() {
+                let observation = format!(
+                    "{}: {} <- {}",
+                    sink.function, sink.name, sink.endpoint.label
+                );
+                for (side, observable) in [("reference", &reference), ("engines", &engines)] {
+                    if observable.contains(&observation) != sink.present {
+                        failed.push(format!(
+                            "{at}: on the {side}, {} {} reached",
+                            sink.name,
+                            if sink.present { "is not" } else { "is" }
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}

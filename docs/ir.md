@@ -121,9 +121,8 @@ expression as its access path, `value(x.s)`, or `<const: ...>`, and a variable a
 (`%L7` by local index in the fact base), `@p0` for a parameter, and `$name` for a global, the
 name escaped by the field rules (a C static qualified by its unit is `$g$util\.c`), with `_k`
 appended for SSA version `k` (never to a global). A program's dump lists its globals first.
-[flowy](../frontends/ctadl-flowy) is the IR's own test language: `.deref` and `.#value` are
-the segments, `.*` is an error, and an address destination
-`p.[k] = e` is accepted and lowered by the rewrite below.
+Flowy, the IR's test language, writes IR programs by hand with the assertions that test them
+([flowy.md](flowy.md)).
 
 ## Semantics
 

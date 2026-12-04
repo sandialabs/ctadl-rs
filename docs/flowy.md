@@ -1,0 +1,530 @@
+# Flowy, the IR's test language
+
+Flowy expresses a CTADL IR program ([ir.md](ir.md)) by hand, with the assertions that test it in the
+same text: which taint labels must and must not reach a point, and which summaries a function
+must and must not have. It is how the IR's semantics and the engines that compute it are tested:
+
+- `frontends/ctadl-flowy/tests/semantics/*.flowy`, the semantics corpus: one program per rule of
+  [ir.md](ir.md), run on the reference implementation, `ctadl_ir::semantics`.
+- `ctadl-ascent/tests/tnt/*.tnt`: programs run on the engines, the index and the query.
+
+The two are one language; the extension says which harness runs a file. `ctadl import` takes a
+`.tnt` file as Flowy (`ctadl-ascent/src/main.rs:1449`). The rules are numbered F1–F17 so that
+code and tests can cite them. Every example below is a program the test of F17 runs, and each
+names the fixture it is taken from.
+
+The grammar in `frontends/ctadl-flowy/src/parse.rs:169` is authoritative. The tree-sitter grammar,
+`frontends/ctadl-flowy/tree-sitter-flowy/grammar.js`, is a port of it for editors that nothing in
+the workspace builds; where the two differ ([Gaps](#gaps)), it is wrong.
+
+## Syntax
+
+### Lexical rules
+
+**F1.** Whitespace (space, tab, CR, LF) and `//` comments, to the end of the line, separate tokens
+and may appear between any two of them, even inside an access path.
+
+- An **identifier** is `[A-Za-z_][A-Za-z0-9_]*`.
+- The **keywords** are `var`, `def`, `where`, `summaries`, `copied`, `shared_fields`, `shared`,
+  `goto`, `return`, `ptr` and `value`. None is reserved: a keyword is one only where the grammar
+  expects it and an identifier everywhere else (a summary names the return value `return`). A
+  keyword is a whole word, so `returnx;` is not `return x;`.
+- An **integer** is decimal with an optional sign, and fits in 64 bits.
+- A **string** is double-quoted, with the escapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`
+  and `\uXXXX`; its text is kept as written.
+- After a `.`, `deref` is the deref segment and `#value` the value segment (F6). Flowy has no
+  escape, so a field named `deref` cannot be written.
+
+### Grammar
+
+**F2.** A program is a sequence of definitions. The grammar is a PEG: alternatives are ordered and
+the first that matches wins, so `y = value(a);` is a `value` operand and never a call of a function
+named `value`.
+
+```text
+program       = { def } ;
+def           = "var" variable ";"
+              | "def" function_name "(" [ param { "," param } ] ")" [ ":" int ] [ where ]
+                "{" { block } "}" ;
+param         = variable [ "copied" | "shared_fields" | "shared" ] ;
+where         = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
+entry         = access_path ( "<-" | "</-" ) access_path ;
+block         = block_label ":" { stmt } terminator ;
+stmt          = access_path "=" operand { "," operand } ";"     (* assignment *)
+              | access_path "=" access_path actuals ";"         (* call with a result *)
+              | access_path actuals ";" ;                       (* call *)
+actuals       = "(" [ operand { "," operand } ] ")" ;
+terminator    = "goto" block_label { "," block_label } ";"
+              | "return" [ operand ] ";" ;
+operand       = "ptr" "<" function_name ">"
+              | "value" "(" access_path ")"
+              | access_path | int | string ;
+access_path   = variable { segment } ;
+segment       = "." ( "*" | "#value" | field | "[" int "]" ) ;
+function_name = ident ;
+variable      = ident ;
+block_label   = ident ;
+field         = ident ;
+```
+
+The last four are all identifiers; the nonterminal says what one names. `source`, `errsource`,
+`sink` and `errsink` are not in the grammar: an endpoint is written as a call (F9), and its taint
+label is an identifier in an operand's place.
+
+### Programs and files
+
+**F3.** A file is one program. Several programs of one project (G3) are written in one file
+separated by lines `// --- program ---` (`frontends/ctadl-flowy/src/lib.rs:278`); each program is
+the file with the other programs' lines blanked, so an error's position is a position in the file.
+Any function may call any other regardless of definition order, and a global is visible in every
+function. Two functions of one name are an error, and so is a function named `source`,
+`errsource`, `sink` or `errsink`.
+
+```flowy
+// fixture: frontends/ctadl-flowy/tests/semantics/g03_two_programs.flowy
+var g;
+
+def PutG() {
+s:
+  a = source(S);
+  g.deref = a;
+  return;
+}
+
+// --- program ---
+var g;
+
+def Get() {
+s:
+  r = g.deref;
+  sink(r, S);
+  return;
+}
+```
+
+### Functions and blocks
+
+**F4.** `def F(p_0, ..., p_n): k where summaries [...] { blocks }` defines `F`.
+
+- **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
+  `shared`, default `shared_fields`) is the IR's `ParameterType`
+  (`ctadl-ir/src/cir/mod.rs:874`): which of its access paths the caller shares with the callee. The
+  reference implementation does not read it, the engines do (the `shared formals` and `copied
+  formals` rows of the [register](limitations.md#approximations-register)). A parameter may not
+  have a global's name.
+- **`: k`** is the return arity, 0 when absent. Every `return` must carry `k` values and Flowy
+  writes at most one, so `k` is 0 or 1.
+- **Variables** are not declared. A name that is not a parameter or a global is a local of the
+  function.
+- **Blocks.** A block is a block label, statements, and a terminator. The first block is the
+  entry. `goto a, b;` goes to any of its targets, with no condition; a target must be a block label
+  of the function. `return e;` returns `e`, any operand but `value(..)`.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/branching_taint.tnt
+def BranchingTaint() {
+start:
+    x = source(Secret);
+    goto left, right;
+left:
+    y = x;
+    goto merge;
+right:
+    y = "safe";
+    goto merge;
+merge:
+    sink(y, Secret);
+    return;
+}
+```
+
+### Statements
+
+**F5.** A statement is an assignment or a call.
+
+| form | meaning |
+| --- | --- |
+| `y = e;` | a copy (S5); a load when `e` is an access path with segments, `y = x.f` |
+| `y.d = e;` | a store, `d` one or more segments |
+| `y = e_1, ..., e_n;` | one assignment of several operands, each its own assignment (phi-like) |
+| `y = value(x.s);` | `y`'s value is computed from `x.s`'s; `value(..)` is only an assignment's right side |
+| `y = ptr<F>;` | a reference to the function `F` (F14) |
+| `y.d = f(a_1, ..., a_n);` | a call with a result, then a copy or store of it |
+| `f(a_1, ..., a_n);` | a call |
+
+The destination of any of them may be an access path with segments, so a multi-operand assignment
+or a call result can be stored. A callee that is the bare name of a function the program defines
+is a direct call; any other callee is an indirect call through its access path, a local holding
+`ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An undefined bare name
+is an indirect call through a local no one wrote: zero assignments (S10). Extra actuals bind no
+formal.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/value_flow.tnt
+def BaseKeepsMemory() {
+s:
+  p.deref = source(S);
+  i = 4;
+  q = p, value(i);
+  x = q.deref;
+  sink(x, S);
+  return;
+}
+
+def IndexIsValueOnly() {
+s:
+  i = source(S);
+  addr = table, value(i);
+  x = addr.deref;
+  errsink(x, S);
+  sink(addr, S);
+  return;
+}
+```
+
+### Access paths
+
+**F6.** An access path is a variable and a sequence of segments: `.f` a field, `.[k]` an offset,
+`.deref`, and `.#value` (S1). `.*` parses and is an error: Flowy has no wildcard. The variable is
+a parameter if the function has one of that name, a global if the program declares one, and a
+local otherwise.
+
+Access paths are normalized (S2) and classified (S3) as the IR's are, after lowering. So
+`p.[4].[4]` is `p.[8]`, `q.[0].f` is `q.f`, a void access path (`p.#value.f`) is a verifier
+error, and an address destination `p.[k] = e` is the S5 rewrite `p = e.[-k]`.
+
+```flowy
+// fixture: frontends/ctadl-flowy/tests/semantics/s02_normal_form.flowy
+def Offsets() {
+s:
+  a = source(S);
+  p.[4].[4].deref = a;
+  x = p.[8].deref;
+  sink(x, S);
+  q.[0].f = a;
+  y = q.f;
+  sink(y, S);
+  return;
+}
+
+// fixture: ctadl-ascent/tests/tnt/address_dest.tnt
+def AddressDestination() {
+s:
+  e = source(S);
+  p.[8] = e;
+  sink(p, S);
+  return;
+}
+```
+
+```flowy
+// fixture: frontends/ctadl-flowy/src/lib.rs:1388
+// expect-error: there is no wildcard field
+def F(a, b): 1 {
+s:
+    a = b.*;
+    return a;
+}
+```
+
+### Globals
+
+**F7.** `var g;` declares the global `$g` (G1), and `g` names it in every function of the program.
+A global is never rebound (G4): a write to the whole variable, `g = e` or `g = f(a)`, is an error,
+and its storage is below it (`g.deref`, `g.f`). `y = g` copies the global itself, its address in
+C's terms. A parameter of a global's name is an error, so a global is never shadowed.
+
+```flowy
+// fixture: frontends/ctadl-flowy/tests/semantics/s13_globals.flowy
+var g;
+
+def Set(p) {
+s:
+  g.deref = p;
+  return;
+}
+
+def Main() {
+s:
+  a = source(S);
+  Set(a);
+  r = g.deref;
+  sink(r, S);
+  return;
+}
+```
+
+```flowy
+// fixture: frontends/ctadl-flowy/tests/semantics/g04_whole_write.flowy
+// expect-error: a global is never rebound
+var g;
+
+def Rebind(p) {
+s:
+  g = p;
+  return;
+}
+```
+
+### Summaries
+
+**F8.** `where summaries [d <- s, ...]` requires `F`'s summary to have the flow from the port `s`
+to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on
+`return`, a parameter, or a global.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/ex3.tnt
+def Main() {
+start:
+  x.bar = source(Network);
+  r = A(x, y);
+  sink(y.foo, Network);
+  return;
+}
+
+def A(ain, aout)
+where summaries [aout.foo <- ain.bar] {
+start:
+  r = B(ain, aout);
+  return;
+}
+
+def B(bin, bout)
+where summaries [bout.foo <- bin.bar, bout.bar </- bin.bar] {
+start:
+  bout.foo = bin.bar;
+  return;
+}
+```
+
+### Endpoints
+
+**F9.** Sources and sinks are written as calls of four intrinsics, with a taint label `L` and an
+optional flow-path count `n`:
+
+| form | declares |
+| --- | --- |
+| `y.d = source(L);`, `y.d = source(L, n);` | a source, which must reach a sink of taint label `L` |
+| `y.d = errsource(L);` | a source, which must reach none |
+| `sink(e, L);`, `sink(e, L, n);` | a sink, which a source of taint label `L` must reach |
+| `errsink(e, L);` | a sink, which no source of taint label `L` may reach |
+
+`e` is any operand but `value(..)`, usually an access path. The taint label `L` is an identifier
+that names nothing: it is the same taint label whatever `L` is as a variable or a function, and in
+every function. `n`, an integer of zero or more, is the number of flow paths that must reach the
+sink or leave the source (F15). A source is only the result of a call with a destination, and a
+sink only a call statement: `source(...)` as a statement and `y = sink(...)` declare nothing (see
+[Gaps](#gaps)).
+
+## Semantics
+
+A Flowy program means the IR program it lowers to ([ir.md](ir.md)), observed at its endpoints.
+`compile_program_contents` (`frontends/ctadl-flowy/src/lib.rs:396`) lowers it, verifies it
+(`CirVerify`), puts each function in SSA form (S16), and then reads the endpoints off the SSA
+form.
+
+### Lowering
+
+**F10.** Each construct lowers to the IR's:
+
+| Flowy | IR |
+| --- | --- |
+| parameter `p_i` | `@p_i`; its entry version, `@p_i_0`, is the one the caller sees, so rebinding `p_i` never reaches the caller (`ctadl-ir/src/ssa/mod.rs:19`) |
+| local `x` | `%x`, versioned by SSA at each whole-variable write |
+| global `g` | `$g`, never versioned |
+| `y.d = e_1, ..., e_n` | the assignment `y.d = e_1, ..., e_n` |
+| `y.d = f(a...)` | `t = f(a...)`, then `y.d = t`, `t` a fresh local |
+| `f(a...)` | the call, with no results |
+| `goto`, `return` | the terminators; SSA adds the single exit block |
+
+The rest of the IR's syntax (S1–S3, the classification of S5) applies unchanged, and so does its
+semantics: a Flowy test asserts what [ir.md](ir.md) says the program means, and nothing of its
+own.
+
+### Endpoints
+
+**F11.** An endpoint is a port (S17): it seeds or observes one variable `t` and `t.#value`,
+nothing under them.
+
+- **A source** `y.d = source(L)` lowers to `t = source("%L"); y.d = t`. `source` is a function
+  with no body, so the call is zero assignments (S10), and the source is on its result, `t`: a
+  value of its own, which the store or copy then moves to `y.d`.
+- **A sink** `sink(x.s, L)` lowers to `t = x.s; sink(t, "%L")`, and the call is then dropped from
+  the call graph. The sink is on `t`, a copy of `x.s` as it is at the sink: `x` at its version
+  there (S16), the memory under it flow-insensitively. So the sink observes `x.s` and
+  `x.s.#value`, and a sink on an expression that is not an access path (`sink(3, L)`) observes a
+  constant.
+
+Each source and each sink is therefore on a variable no other endpoint is on.
+
+```flowy
+// fixture: frontends/ctadl-flowy/tests/semantics/s17_ports.flowy
+def ExactPorts() {
+s:
+  r = source(S);
+  x = r.f;
+  errsink(x, S);
+  v = r.#value;
+  sink(v, S);
+  return;
+}
+```
+
+**F12.** A sink whose operand is a parameter, or a local that is a whole-variable copy of one
+(`q = p`, transitively), is **anchored at the caller's argument**: in the engines it is one
+endpoint per call site of its function, on the argument that call passes for that parameter
+(`ctadl-index/src/facts/query_endpoint.rs:147`), so two calls of the function are two flows. A
+function no call reaches keeps the sink in its own body. A sink on an access path that extends
+a parameter (`sink(p.f, L)`) is on the load's `t` and is not anchored, and neither is a source,
+whose port is a call's result. Anchoring changes what the engines report as flow paths and their
+count (F15), not the observable: the reference observes the sink in every instance of the
+function, the same union.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/callsite_paths.tnt
+def src():1 {
+s:
+  r = source(S);
+  return r;
+}
+
+def snk(c) {
+s:
+  sink(c, S, 2);
+  return;
+}
+
+def main() {
+s:
+  a = src();
+  snk(a);
+  b = src();
+  snk(b);
+  return;
+}
+```
+
+**F13.** A sink reached only by its own source: the query reports no flow path that has no step,
+so a source on a sink's vertex reaches that sink only by a route back to it across a call
+(`ctadl-ascent/src/query_engine/answer.rs:21`). Flowy cannot write such a program: by F11 every
+source and every sink has a variable of its own, and F12 anchors only sinks. So no Flowy test
+exercises this rule; `ctadl-ascent/tests/integration/query_contract.rs:794` builds the query
+facts by hand. The reference would observe such a sink at once, by the source itself, which is
+why a parity comparison (F16) could not include one.
+
+### Labels
+
+**F14.** A Flowy program makes the IR's labels ([ir.md](ir.md)) of two kinds. A taint label `L`
+(F9) is the IR label `%L`, a string constant the endpoint's call carries (F11), so it is never a
+variable or a function. A function reference `ptr<F>` (F5) is the IR's target label `F` (S11): it
+flows like any label and resolves indirect calls, but no endpoint names it. Labels flow as
+[ir.md](ir.md) says, and a requirement reads only its own taint label: a `sink(x, L)` is reached
+when a source of taint label `L` reaches it, and a source of another taint label that reaches `x`
+is not this sink's flow. One variable may be the sink of one taint label and clean for
+another.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/taint2.tnt
+def F(y):1 {
+s:
+  y = source(Outer);
+  y.foo = source(Inner);
+  x = y;
+  z = x;
+  return z;
+}
+
+def H(c) {
+s:
+  sink(c, Outer);
+  errsink(c, Inner);
+  sink(c.foo, Inner);
+  errsink(c.foo, Outer);
+  return;
+}
+
+def G() {
+s:
+  b = F(a);
+  H(b);
+  return;
+}
+```
+
+## Checking
+
+**F15.** What each harness checks:
+
+| | semantics corpus | `.tnt` fixtures | `ctadl import`, `index`, `query` |
+| --- | --- | --- | --- |
+| runs on | the reference | the index and the query, under each context join | the index and the query |
+| `sink`, `errsink` | reached, not reached | on a flow path, on none | a sink of the run |
+| `source`, `errsource` | seeds its taint label | on a flow path, on none | a source of the run |
+| flow-path count `n` | ignored | exactly `n` flow paths | ignored |
+| `where summaries` | ignored | the summary has the flow, or not | checked by `index`, failures logged |
+| models | none | a sibling `<stem>.models.jsonl` or `.models.ctadl` | `--models` |
+| several programs (F3) | one project | not split (see [Gaps](#gaps)) | not split |
+
+- **The semantics corpus** (`frontends/ctadl-flowy/tests/semantics.rs:1`) evaluates each program
+  on `ctadl_ir::semantics`. A `sink` must be reached by its taint label and an `errsink` must not.
+  A trailing block of `// expect: <function>: <sink>(<label>)#<n> <- <label>` lines, or
+  `// expect: none`, lists the whole observable, every sink each taint label reaches, `#<n>`
+  numbering a function's sinks of one kind in source order. A file with a
+  `// expect-error: <text>` line must fail to compile with an error that says `<text>`.
+- **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:37`) index each program
+  and query it, `each source -> each sink`, under each of the three context joins. A flow path
+  counts for an endpoint only when its other end is an endpoint of the same taint label
+  (`ctadl-ascent/src/codegen/flowy.rs:141`). A `source` must be on a flow path, so a fixture gives
+  every source a sink. A summary requirement holds when the index's summary relation has the row
+  for the two ports, exactly: a flow into `p.f.g` does not satisfy one into `p.f`. Fixtures the
+  engine cannot satisfy yet are listed in `is_known_limitation`
+  (`ctadl-ascent/tests/integration/flowy_tests.rs:80`). Run one with `RUST_LOG=warn cargo run -p
+  ctadl-ascent --example flowy -- <file>.tnt` to see which check fails.
+- **The CLI** treats every endpoint of a `.tnt` import as a source or sink of the run, `err` or
+  not, and reports a flow from any source to any sink, whatever their taint labels: the
+  taint-label rule of F14 is the test harnesses'. `ctadl index` checks the summary requirements and
+  logs failures without failing (`ctadl-ascent/src/cli/mod.rs:827`).
+
+**F16.** Two more tests run every corpus program and every `.tnt` program, and read lines of
+their own:
+
+- **Reference parity** (`ctadl-ascent/tests/integration/reference_parity.rs:1`) computes each
+  program's observable with the engines and with the reference, each sink restricted to its own
+  taint label, and requires every difference to be a row of the
+  [approximations register](limitations.md#approximations-register), declared by a line
+  `// parity: <row> <adds|loses>: <function>: <sink>(<label>)#<n> <- <label>`. A line no
+  difference matches is a failure too. A program with a sibling model file, or an `//
+  expect-error:` line, is skipped.
+- **The pass differential** (`frontends/ctadl-flowy/tests/passes.rs:1`) checks each IR pass
+  against the reference (S18). A program that shows a register row's pass approximation says so
+  on a line `// passes: loses <pass>, ...` or `// passes: adds <pass>, ...`.
+
+**F17.** The examples in this document are tested
+(`ctadl-ascent/tests/integration/flowy_tests.rs`, `doc_examples`). Each ```` ```flowy ```` block
+is a program; its `// fixture:` line names an existing file it is taken from. A block with an
+`// expect-error:` line must fail to compile with that text. Every other block must pass as a
+`.tnt` fixture (F15) when it is one program, and its sinks and errsinks must hold on the
+reference and on the engines' observable.
+
+## Gaps
+
+Where the implementation does not yet match the design above:
+
+- `source(x, L);` and bare `source(L);` as statements, and `y = sink(x, L);`, declare nothing:
+  each is an indirect call through a local of that name, with no error.
+- `sink(x);`, with no taint label, panics (`frontends/ctadl-flowy/src/lib.rs:1150`), and so does a
+  summary port naming a local (`frontends/ctadl-flowy/src/lib.rs:855`).
+- F12 anchors a sink on a parameter the function has rebound (`c = d; sink(c, L)`) at the
+  caller's argument: `formal_of` (`frontends/ctadl-flowy/src/lib.rs:1079`) reads any version of a
+  parameter as the caller's.
+- A taint label that is a parameter's name, a global's name, a string or an integer is accepted
+  and gives an IR label like `@p0`, `$#0` or `<const: 3>`; a global's is its index, not its name.
+- A trailing argument that is not an integer of zero or more is ignored, not an error.
+- Two parameters of one name are accepted, the later one binding the name. Two blocks of one
+  block label give a verifier error that does not say so.
+- The `.tnt` harness and `ctadl import` compile a file as one program
+  (`ctadl-ascent/src/codegen/flowy.rs:298`), so a `// --- program ---` line in a `.tnt` file is a
+  comment there, while reference parity and the pass differential split it.
+- The tree-sitter grammar accepts a statement `y = [x := e];` the language does not have, and
+  rejects `.#value` and `value(..)` (it fails on five fixtures, such as
+  `frontends/ctadl-flowy/tests/semantics/s17_ports.flowy`).

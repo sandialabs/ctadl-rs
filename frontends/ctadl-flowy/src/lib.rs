@@ -1,111 +1,11 @@
 /*!
-The flowy language.
+Flowy, the IR's test language: its parser and its lowering to the IR.
 
-The language defines functions, assignments, calls. It provides constructs for requiring
-function summaries and taint flows, including requiring the absence of summaries and the
-absence of flows.
-
-The basic language is simple. Functions are defined at the top level, and consist of a sequence
-of labeled basic blocks. A basic block contains any number of assignments, function calls, and
-is terminated by a return or goto. The function name `Main` has no special meaning. Function
-calls are pass-by-value. Variables are untyped and do not need to be declared. Assignments can
-refer to fields.
-
-```text
-def Main(a, b, c) {
-start:
-  b.foo = c.baz;
-  a = b;
-  F(a, c);
-goto a, b;
-a:
-  return a.field;
-b:
-  return b.bar;
-}
-```
-
-Assignments can take several forms:
-
-```text
-a = b; // normal
-c.foo = b.bar.baz; // field update
-c = a, d.baz; // multiple flows to a variable
-```
-
-A single field may be updated on the left-hand side. For a field update, the comma operator may not
-be used on the right hand side. To express multiple flows into a field, first assign a variable,
-then update the field: `tmp = a, b; c.foo = tmp;`. The comma operator is used on the right-hand
-side to merge multiple flows into a variable.
-
-The function `F` is required to have a summary that returns its first
-argument. `F` satisfies this requirement.
-
-```text
-def F(a)
-where summaries [return <- a]
-{
-s:
-    return a;
-}
-```
-
-The function `G` is required *not* to have a summary that returns its first argument. `G` does
-*not* satisfy this requirement.
-
-```text
-def G(a)
-where summaries [return </- a]
-{
-s:
-    return a;
-}
-```
-
-The function `H` tests that data flows between source and sink. If the analyzer cannot conclude
-that data flows, the test will fail. If the label (`Data`) were different on either the source
-or sink, the test will fail: in this test language `sink(a, L)` asserts that source label `L`
-reaches `a`. `ctadl query` itself reports a flow from any source to any sink, whatever their
-labels.
-
-```text
-def H(a, b) {
-s:
-  b = source(Data);
-  a = b;
-  sink(a, Data); // Change Data to Sink and the test will fail
-  return;
-}
-```
-
-The call `errsink` (and its companion, `errsource`) is used to test for the absence of a flow;
-if there is a flow from a source to a corresponding `errsink`, the test will fail. The test
-below fails.
-
-```text
-def H(a, b) {
-s:
-  b = source(Data);
-  a = b;
-  errsink(a, Data);
-  return;
-}
-```
-
-Global variables are created at the top level with the `var` syntax:
-
-```text
-var x;
-```
-
-This declares the global `$x` (G1 of `docs/ir.md`), and any function in the
-file referring to `x` accesses that variable. A global is never rebound (G4), so a function reads
-and writes the locations below it: `x.deref = p` and `x.f = p` are stores,
-`p = x.f` is a load, and `p = x` copies the global itself (its address, in C's terms). A
-whole-variable write, `x = p` or `x = f(p)`, is an error. A where-clause port on a global names
-it the same way (`x.deref`). There is no way to have a local variable and a global variable of
-the same name: a parameter of a global's name is an error, and any other use of the name is the
-global.
+[`compile_program_contents`] compiles a program to the IR in SSA form, with the requirements its
+`where summaries` clauses and its `source`/`sink` endpoints declare ([`FlowyRequires`]);
+[`compile_programs`] compiles each program of a file ([`split_programs`]); [`compile_ir`] stops
+before SSA, for the IR passes. The syntax, the lowering and how a test checks the requirements
+are in `docs/flowy.md`.
 */
 use std::{fmt, fmt::Display};
 
