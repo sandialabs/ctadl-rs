@@ -72,6 +72,8 @@ pub mod lsm_cond;
 pub mod path_group;
 pub mod path_set;
 pub mod profile;
+pub mod root_path_store;
+pub mod root_paths;
 pub mod source_info;
 pub mod stop;
 
@@ -680,6 +682,110 @@ impl FunctionRows {
     }
 }
 
+pub type LocalsRpRow = (FunctionId, FlowVariable, Path, root_paths::RootPathSet);
+
+/// `locals` as the rules define it, read after the run: each member of a `locals_rp` set as an
+/// `Always` row, and the `locals` store's conditional rows whose fact no set holds. The store
+/// holds no other `Always` rows than flattened members, and a conditional row a set covers is
+/// one at a group that was not flattened.
+pub struct LocalsView<'a> {
+    sets: &'a dyn Rows<LocalsRpRow>,
+    root_paths: &'a root_paths::RootPaths,
+    conditional: Vec<LocalsCondRow>,
+}
+
+impl<'a> LocalsView<'a> {
+    /// `store` is the `locals` store's rows, of which only the conditional ones are read.
+    pub fn new(
+        sets: &'a dyn Rows<LocalsRpRow>,
+        store: &dyn Rows<LocalsCondRow>,
+        any_conditional: bool,
+        root_paths: &'a root_paths::RootPaths,
+    ) -> Self {
+        let mut conditional = Vec::new();
+        if any_conditional {
+            let mut rows = store.stream();
+            while let Some(row) = rows.next() {
+                if !row.5.is_always() {
+                    conditional.push(*row);
+                }
+            }
+        }
+        if !conditional.is_empty() {
+            let groups: hashbrown::HashSet<_> =
+                conditional.iter().map(|&(f, v, p, ..)| (f, v, p)).collect();
+            let mut covering = HashMap::new();
+            let mut rows = sets.stream();
+            while let Some((f, v, p, s)) = rows.next() {
+                if groups.contains(&(*f, *v, *p)) {
+                    covering.insert((*f, *v, *p), s.clone());
+                }
+            }
+            conditional.retain(|(f, v, p, a, p4, _)| {
+                covering
+                    .get(&(*f, *v, *p))
+                    .is_none_or(|s| !root_paths.contains(*f, s, *a, *p4))
+            });
+        }
+        LocalsView {
+            sets,
+            root_paths,
+            conditional,
+        }
+    }
+
+    /// The `Always` rows.
+    pub fn always_len(&self) -> usize {
+        let mut n = 0;
+        let mut rows = self.sets.stream();
+        while let Some((.., s)) = rows.next() {
+            n += s.len();
+        }
+        n
+    }
+
+    /// The conditional rows.
+    pub fn into_conditional(self) -> Vec<LocalsCondRow> {
+        self.conditional
+    }
+
+    /// The distinct `(f, v)` an `Always` row reaches.
+    pub fn reached_variables(&self) -> usize {
+        let mut reached = hashbrown::HashSet::new();
+        let mut rows = self.sets.stream();
+        while let Some((f, v, _, s)) = rows.next() {
+            if !s.is_empty() {
+                reached.insert((*f, *v));
+            }
+        }
+        reached.len()
+    }
+
+    /// Each function's rows, `Always` and conditional, with room for the ids below `functions`.
+    pub fn rows_by_function(&self, functions: usize) -> FunctionRows {
+        let mut by_function = FunctionRows::with_functions(functions);
+        let mut rows = self.sets.stream();
+        while let Some((f, .., s)) = rows.next() {
+            by_function.add(*f, s.len());
+        }
+        for (f, ..) in &self.conditional {
+            by_function.add(*f, 1);
+        }
+        by_function
+    }
+
+    /// Hands `each` every row.
+    pub fn for_each_row(&self, mut each: impl FnMut(&LocalsCondRow)) {
+        let mut rows = self.sets.stream();
+        while let Some((f, v, p, s)) = rows.next() {
+            for (a, p4) in self.root_paths.paths(*f, s) {
+                each(&(*f, *v, *p, a, p4, Cond::Always));
+            }
+        }
+        self.conditional.iter().for_each(each);
+    }
+}
+
 /// What [`heavy_functions`] finds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeavyFunctions {
@@ -1221,9 +1327,6 @@ pub trait CondStores {
         without: &W,
     ) -> Vec<AssignLikeRow>;
     fn cond_sizes(&self) -> CondSizes;
-    /// Each function's `locals` rows, `Always` and conditional, with room for the ids below
-    /// `functions`. One pass over the groups of the store, not its rows, when it is in memory.
-    fn locals_rows_by_function(&self, functions: usize) -> FunctionRows;
     /// The heap of the `locals` store's `Always` rows, if they are in memory.
     fn locals_heap_report(&self) -> Option<locals_trie::HeapReport>;
     /// The heap of the conditional rows, one line.
@@ -1240,8 +1343,6 @@ pub struct CondSizes {
     pub assign_like: (usize, usize),
     pub edge_split: (usize, usize),
     pub ext_dst: (usize, usize),
-    /// The distinct `(f, v)` an `Always` `locals` row reaches.
-    pub reached_variables: usize,
 }
 
 /// Implements [`CondStores`] for a program whose four conditional relations are in the stores
@@ -1286,16 +1387,7 @@ macro_rules! cond_stores {
                         self.__ext_dst_ind_common.len(),
                         self.__ext_dst_ind_common.conditional_len(),
                     ),
-                    reached_variables: self.__locals_ind_common.always_groups(),
                 }
-            }
-            fn locals_rows_by_function(
-                &self,
-                functions: usize,
-            ) -> $crate::index_engine::FunctionRows {
-                let mut rows = $crate::index_engine::FunctionRows::with_functions(functions);
-                self.__locals_ind_common.rows_by_k1(|f, n| rows.add(*f, n));
-                rows
             }
             fn locals_heap_report(&self) -> Option<$crate::index_engine::locals_trie::HeapReport> {
                 self.__locals_ind_common.always_heap()
@@ -1333,7 +1425,6 @@ macro_rules! cond_stores {
             fn dump_cond_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
                 use $crate::index_engine::dump::dump_rows;
                 use $crate::index_engine::$m::{assign, locals};
-                dump_rows(&locals::AsRows(&self.__locals_ind_common), dump, "locals");
                 dump_rows(
                     &assign::AsRows(&self.__assign_like_ind_common),
                     dump,
@@ -1820,8 +1911,16 @@ ascent_source! {
     // not reason about context (call-target propagation, the critical summaries and resolvents,
     // the aliasing summary, `const_reaches`) and the outputs read only `Always` facts, except
     // that call targets also cross a conditional edge into a global.
+    //
+    // The `Always` rows are derived a group `(f, v, p)` at a time, as `locals_rp`'s root-path
+    // sets ([`root_paths`]), and flattened into `locals` only at the groups some rule reads
+    // there. The conditional rows are derived here one by one, as before.
     #[ds($crate::index_engine::cond_trie::locals)]
     relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
+    #[ds($crate::index_engine::root_path_store)]
+    relation locals_rp(FunctionId, FlowVariable, Path, RootPathSet);
+    // The run's root-path numbering, which `locals_rp`'s sets are bitsets over.
+    relation root_paths(RootPathsRef);
     #[ds($crate::index_engine::cond_trie::assign)]
     relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
     // Real program field-stores (`v.p = ...`, non-empty destination path). Gates the aliasing rule.
@@ -1869,10 +1968,10 @@ ascent_source! {
     lattice call_site(FunctionId, InsnId, FunctionId, Cond);
 
     // Initialize locals with formals
-    locals(infunc, v1, p1.clone(), Root::formal(i), p1.clone(), Cond::Always) <--
+    locals_rp(infunc, v1, Path::empty(), rp.single(*infunc, Root::formal(i), Path::empty())) <--
         formal_param(infunc, v1, _),
         if let Some(i) = v1.as_formal(),
-        let p1 = Path::empty();
+        root_paths(rp);
 
     // The edges that read a non-empty source path or have a global end: what the split and
     // global rules below scan `assign_like` for. Nearly every edge is a whole-variable copy
@@ -1900,9 +1999,10 @@ ascent_source! {
         if let Some(g) = v.as_global();
     global_mention(f, g) <-- const_str_assign(f, v, _, _), if let Some(g) = v.as_global();
     global_mention(GLOBAL_FRAME, g) <-- global_mention(_, g);
-    locals(f, v, Path::empty(), Root::global(*g), Path::empty(), Cond::Always) <--
+    locals_rp(f, v, Path::empty(), rp.single(*f, Root::global(*g), Path::empty())) <--
         global_mention(f, g),
-        let v = FlowVariable::global(*g);
+        let v = FlowVariable::global(*g),
+        root_paths(rp);
 
     // Forward field propagation (context-free), as exact-key joins.
     //
@@ -1928,7 +2028,8 @@ ascent_source! {
     // The distinct `(f, v, p)` reached under any condition, so the splits below run once per
     // path, not once per row (rows outnumber paths thirty to one on a dense binary).
     relation reach_vp(FunctionId, FlowVariable, Path);
-    reach_vp(f, v, p) <-- locals(f, v, p, _, _, _);
+    reach_vp(f, v, p) <-- locals_rp(f, v, p, _);
+    reach_vp(f, v, p) <-- locals_cnd(f, v, p, _, _, _);
     // The exact and wild keys of a `locals` path. Two relations rather than a flag column: a
     // literal in a clause makes Ascent index that column alone, and the planner then drives
     // whole-relation scans off a two-key index.
@@ -1981,9 +2082,22 @@ ascent_source! {
     // `a.p4` give `v1.p1` reached from `a.p4`: the whole-path split of both sides, joined on
     // `(f, v2, p2)` with no split relation in between. A `locals` path is a member, so the
     // `path_set` test the split rules make is already passed.
-    locals(f, v1, p1, a, p4, c) <--
+    //
+    // Each of the four steps below comes in three rules: a group's set across an `Always` edge,
+    // which moves the set whole; the set's members across a conditional edge (`*_cnd`), as rows
+    // under the edge's condition; and a conditional row across any edge (`locals_cnd`).
+    locals_rp(f, v1, p1, s.clone()) <--
+        locals_rp(f, v2, p2, s),
         assign_like(f, v1, p1, v2, p2, c1),
-        locals(f, v2, p2, a, p4, c2),
+        if c1.is_always();
+    locals(f, v1, p1, a, p4, *c1) <--
+        assign_like_cnd(f, v1, p1, v2, p2, c1),
+        locals_rp(f, v2, p2, s),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s);
+    locals(f, v1, p1, a, p4, c) <--
+        locals_cnd(f, v2, p2, a, p4, c2),
+        assign_like(f, v1, p1, v2, p2, c1),
         if let Some(c) = c1.and(*c2);
 
     // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
@@ -2011,9 +2125,18 @@ ascent_source! {
         if let Some((adj, tail)) = rest.wild_rest(*m),
         path_set(ps),
         if let Some(p13) = ps.concat(p1, Some(adj), &tail);
-    locals(f, v1, p13, a, p4, c) <--
+    locals_rp(f, v1, p13, s.clone()) <--
+        locals_rp(f, v2, p23, s),
         ext_dst(f, v1, p13, v2, p23, c1),
-        locals(f, v2, p23, a, p4, c2),
+        if c1.is_always();
+    locals(f, v1, p13, a, p4, *c1) <--
+        ext_dst_cnd(f, v1, p13, v2, p23, c1),
+        locals_rp(f, v2, p23, s),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s);
+    locals(f, v1, p13, a, p4, c) <--
+        locals_cnd(f, v2, p23, a, p4, c2),
+        ext_dst(f, v1, p13, v2, p23, c1),
         if let Some(c) = c1.and(*c2);
 
     // Semantics: `edge_split` and `ext_fml` are S6 applied to a label's suffixes, so a label at
@@ -2022,10 +2145,28 @@ ascent_source! {
     //
     // Formal side: `v1.p1 = v2.p23` with `p23 = p2·rest` and `v2.p2` reached from `a.p4` give
     // `v1.p1` reached from `a.(p4·rest)`. The split is on the edge's source path, and the
-    // `locals` probe is exact.
-    locals(f, v1, p1, a, p43, c) <--
+    // `locals` probe is exact. A set extends by `rest` once per distinct `(set, rest)`
+    // ([`RootPaths::extend`]).
+    locals_rp(f, *v1, *p1, m) <--
+        locals_rp(f, v2, key, s),
         edge_split(f, v2, key, rest, dst, c1),
-        locals(f, v2, key, a, p4, c2),
+        if c1.is_always(),
+        let (v1, p1) = dst,
+        path_set(ps),
+        root_paths(rp),
+        let m = rp.extend(*f, s, ps, None, rest),
+        if !m.is_empty();
+    locals(f, *v1, *p1, a, p43, *c1) <--
+        edge_split_cnd(f, v2, key, rest, dst, c1),
+        locals_rp(f, v2, key, s),
+        let (v1, p1) = dst,
+        path_set(ps),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s),
+        if let Some(p43) = ps.concat(&p4, None, rest);
+    locals(f, v1, p1, a, p43, c) <--
+        locals_cnd(f, v2, key, a, p4, c2),
+        edge_split(f, v2, key, rest, dst, c1),
         if let Some(c) = c1.and(*c2),
         let (v1, p1) = dst,
         path_set(ps),
@@ -2036,12 +2177,76 @@ ascent_source! {
         edge_split_wild(f, v2, key, rest, v1, p1, c),
         locals_wild(f, v2, key, m, p2),
         if let Some((adj, tail)) = rest.wild_rest(*m);
-    locals(f, v1, p1, a, p43, c) <--
+    locals_rp(f, v1, p1, m) <--
+        locals_rp(f, v2, p2, s),
         ext_fml(f, v1, p1, v2, p2, adj, rest, c1),
-        locals(f, v2, p2, a, p4, c2),
+        if c1.is_always(),
+        path_set(ps),
+        root_paths(rp),
+        let m = rp.extend(*f, s, ps, Some(*adj), rest),
+        if !m.is_empty();
+    locals(f, v1, p1, a, p43, *c1) <--
+        ext_fml_cnd(f, v1, p1, v2, p2, adj, rest, c1),
+        locals_rp(f, v2, p2, s),
+        path_set(ps),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s),
+        if let Some(p43) = ps.concat(&p4, Some(*adj), rest);
+    locals(f, v1, p1, a, p43, c) <--
+        locals_cnd(f, v2, p2, a, p4, c2),
+        ext_fml(f, v1, p1, v2, p2, adj, rest, c1),
         if let Some(c) = c1.and(*c2),
         path_set(ps),
         if let Some(p43) = ps.concat(p4, Some(*adj), rest);
+
+    // The conditional edges and rows, apart, so the rules above that read them scan none of the
+    // `Always` ones.
+    relation assign_like_cnd(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    assign_like_cnd(f, v1, p1, v2, p2, *c) <--
+        assign_like(f, v1, p1, v2, p2, c), if !c.is_always();
+    relation ext_dst_cnd(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    ext_dst_cnd(f, v1, p1, v2, p2, *c) <--
+        ext_dst(f, v1, p1, v2, p2, c), if !c.is_always();
+    relation edge_split_cnd(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
+    edge_split_cnd(f, v2, key, rest, *dst, *c) <--
+        edge_split(f, v2, key, rest, dst, c), if !c.is_always();
+    relation ext_fml_cnd(FunctionId, FlowVariable, Path, FlowVariable, Path, i64, Path, Cond);
+    ext_fml_cnd(f, v1, p1, v2, p2, *adj, *rest, *c) <--
+        ext_fml(f, v1, p1, v2, p2, adj, rest, c), if !c.is_always();
+    relation locals_cnd(FunctionId, FlowVariable, Path, Root, Path, Cond);
+    locals_cnd(f, v, p, a, p4, *c) <--
+        locals(f, v, p, a, p4, c), if !c.is_always();
+    // Under `HybridContext::Spill` a conditional row can become `Always`; it joins its group's
+    // set, and moves as a set from there.
+    locals_rp(f, v, p, rp.single(*f, *a, *p4)) <--
+        config(cfg),
+        if matches!(cfg.hybrid_context, HybridContext::Spill(_)),
+        locals_cnd(f, v, p, a, p4, _),
+        locals(f, v, p, a2, p42, c),
+        if c.is_always() && a2 == a && p42 == p4,
+        root_paths(rp);
+
+    // Flattening: a set's members as `Always` rows of `locals`, at the groups a rule reads
+    // there. A rule over `locals_rp`'s delta sees only the members new to the group
+    // ([`root_path_store`]), so each is flattened once. A conditional row at a group that is not
+    // flattened can stand for a fact its set already holds; nothing reads it there, and what it
+    // derives is covered by what the set derives.
+    locals(f, v, p, a, p4, Cond::Always) <--
+        locals_rp(f, v, p, s),
+        if flattened_whole(v),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s);
+    // The other groups some rule reads `locals` at: the aliasing rule's program stores, and the
+    // receivers of the critical and dispatch rules.
+    relation locals_read(FunctionId, FlowVariable, Path);
+    locals_read(f, v, p) <-- prog_store(f, v, p);
+    locals_read(f, v, p) <-- callee_info(f, _, v, p, _);
+    locals(f, v, p, a, p4, Cond::Always) <--
+        locals_rp(f, v, p, s),
+        locals_read(f, v, p),
+        if !flattened_whole(v),
+        root_paths(rp),
+        for (a, p4) in rp.paths(*f, s);
 
     // Compute assignments from call sites
     //
@@ -2904,6 +3109,7 @@ pub mod rules_prelude {
         PackedInsnSiteId, Path, Root, Str, isout,
     };
     pub use crate::index_engine::path_set::PathSetRef;
+    pub use crate::index_engine::root_paths::{RootPathSet, RootPathsRef, flattened_whole};
     pub use packed_struct::PackedStructSlice;
 }
 
@@ -3177,6 +3383,8 @@ macro_rules! run_engine {
         prog.alias_of_formal = alias_of_formal.into_iter().collect();
         prog.paths = paths.iter().cloned().collect();
         prog.path_set = vec![(path_set.clone(),)].into_iter().collect();
+        let root_paths = $crate::index_engine::root_paths::RootPathsRef::default();
+        prog.root_paths = vec![(root_paths.clone(),)].into_iter().collect();
         // `fnptr_call` compares against `C`'s handle: intern it here, not mid-run.
         $crate::facts::CallDispatchKey::c();
 
@@ -3260,6 +3468,47 @@ macro_rules! run_engine {
             sizes.locals_key,
             sizes.bytes_per_row
         );
+        log::debug!("{}", root_paths.stats());
+        // `locals` as the rules define it, from the sets and the store's conditional rows; and,
+        // while the store is borrowed, the dump.
+        let (locals_always, reached_variables, locals_by_function, locals_trace, locals_conditional) = {
+            let store = prog.locals_rows();
+            let view = $crate::index_engine::LocalsView::new(
+                &prog.__locals_rp_ind_common,
+                &*store,
+                cond_sizes.locals.1 > 0,
+                &root_paths,
+            );
+            if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
+                $crate::dump_relations!(&mut dump, prog);
+                prog.dump_stores(&mut dump);
+                prog.dump_cond_stores(&mut dump);
+                $crate::index_engine::dump::dump_rows(
+                    &prog.__locals_rp_ind_common,
+                    &mut dump,
+                    "locals_rp",
+                );
+                dump.relation("locals", |w| view.for_each_row(|r| w.row(r)));
+                dump.finish(&prog.relation_sizes_summary());
+            }
+            (
+                view.always_len(),
+                view.reached_variables(),
+                (!reached_fixpoint).then(|| {
+                    let scan_start = std::time::Instant::now();
+                    let rows = view.rows_by_function(id_map.map_or(0, |m| m.functions().count()));
+                    (rows, scan_start.elapsed())
+                }),
+                {
+                    let mut rows = Vec::new();
+                    if log::log_enabled!(log::Level::Trace) {
+                        view.for_each_row(|r| rows.push(*r));
+                    }
+                    rows
+                },
+                view.into_conditional(),
+            )
+        };
         let locals_heap = prog.locals_heap_report();
         let mut profile = $crate::index_engine::profile::IndexProfile {
             reached_fixpoint,
@@ -3321,11 +3570,9 @@ macro_rules! run_engine {
         profile.split_misses = path_set.split_misses();
         // Counted before any store is drained, and only on a stopped run, so a run that reaches
         // its fixpoint pays nothing.
-        let heavy = (!reached_fixpoint).then(|| {
-            let scan_start = std::time::Instant::now();
-            let rows = prog.locals_rows_by_function(id_map.map_or(0, |m| m.functions().count()));
+        let heavy = locals_by_function.map(|(rows, scan_secs)| {
             let total = rows.total();
-            debug_assert_eq!(total, cond_sizes.locals.0, "the scan missed locals rows");
+            debug_assert_eq!(total, locals_always + locals_conditional.len(), "the scan missed locals rows");
             let found = $crate::index_engine::heavy_functions(
                 &rows,
                 force_partial.unwrap_or($crate::index_engine::HEAVY_MIN_ROWS),
@@ -3341,7 +3588,7 @@ macro_rules! run_engine {
                 .collect();
             log::info!(
                 "counted each function's locals rows in {:.2} s: {total} rows, {} heavy, top share {:?}%",
-                scan_start.elapsed().as_secs_f64(),
+                scan_secs.as_secs_f64(),
                 functions.len(),
                 found.top_share_percent,
             );
@@ -3356,12 +3603,6 @@ macro_rules! run_engine {
                 share_percent: (h.rows as u128 * 100 / locals_total as u128) as u32,
             })
             .collect();
-        if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
-            $crate::dump_relations!(&mut dump, prog);
-            prog.dump_stores(&mut dump);
-            prog.dump_cond_stores(&mut dump);
-            dump.finish(&prog.relation_sizes_summary());
-        }
         let mut call_target_assign_like_out = prog.take_call_target_assign_like();
         log::trace!(
             "hybrid inlining relations:\n{}",
@@ -3370,7 +3611,7 @@ macro_rules! run_engine {
                 resolvent: &prog.resolvent,
                 call_target_assign_like: &call_target_assign_like_out,
                 assign_like: &*prog.assign_like_rows(),
-                locals: &*prog.locals_rows(),
+                locals: &locals_trace,
                 summary: &prog.summary,
                 id_map,
             }
@@ -3396,20 +3637,20 @@ macro_rules! run_engine {
             initial_assign,
             final_assign_like: assign_like_out.len(),
             initial_formals,
-            final_locals: cond_sizes.locals.0 - cond_sizes.locals.1,
+            final_locals: locals_always,
             initial_call_target_assign,
             final_call_target_assign_like: call_target_assign_like_out.len(),
             initial_summary,
             final_summary: summary_out.len(),
             num_functions,
             num_variables,
-            reached_variables: cond_sizes.reached_variables,
+            reached_variables,
             initial_callee_info: prog.callee_info.len(),
             final_resolved_call: prog.resolved_call.len(),
             hybrid_critical_summary: prog.critical_summary.len(),
             hybrid_resolvent: prog.resolvent.len(),
             hybrid_context_assign: cond_sizes.assign_like.1,
-            hybrid_context_locals: cond_sizes.locals.1,
+            hybrid_context_locals: locals_conditional.len(),
             hybrid_context_summary: $crate::index_engine::conditional_count(&prog.summary),
             copy_cycle_members: copy_cycles.len(),
             heavy_functions,
@@ -3420,7 +3661,7 @@ macro_rules! run_engine {
         if stats.hybrid_context_locals > 0 {
             log::debug!(
                 "{}",
-                $crate::index_engine::context_histogram(&*prog.locals_rows(), &prog.resolvent, id_map).trim_end()
+                $crate::index_engine::context_histogram(&locals_conditional, &prog.resolvent, id_map).trim_end()
             );
         }
 
