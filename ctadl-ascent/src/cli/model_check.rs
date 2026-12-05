@@ -71,6 +71,9 @@ pub struct ModelCheckOutcome {
     pub endpoint_stats: BTreeMap<(PathBuf, usize, TaintDirection), EndpointStats>,
     /// What the right side of the files' query names: `sink` when they hold none.
     pub target: Target,
+    /// [`Self::endpoint_stats`] for the generators that declare a sanitizer, which has no
+    /// direction.
+    pub sanitizer_stats: BTreeMap<(PathBuf, usize), EndpointStats>,
 }
 
 impl ModelCheckOutcome {
@@ -109,6 +112,11 @@ impl ModelCheckOutcome {
             .values()
             .filter(|stats| stats.endpoints_matched == 0)
             .count()
+            + self
+                .sanitizer_stats
+                .values()
+                .filter(|stats| stats.endpoints_matched == 0)
+                .count()
             + self.check.index_time_dead.len()
     }
 
@@ -333,6 +341,7 @@ struct GeneratorState {
     /// Whether any checked import's scope admits it.
     applicable: bool,
     declares_endpoints: bool,
+    declares_sanitizer: bool,
     declares_propagation: bool,
     declares_paths: bool,
     /// A `modes` directive.
@@ -342,6 +351,8 @@ struct GeneratorState {
     has_bridge: bool,
     matched: Option<MatchedFunctions>,
     endpoint_stats: BTreeMap<TaintDirection, EndpointStats>,
+    /// Present when the generator declares a sanitizer.
+    sanitizer_stats: Option<EndpointStats>,
     propagation_stats: PropagationStats,
     /// Bridges the generator's rules made, over every import.
     bridge_rows: usize,
@@ -386,6 +397,7 @@ impl FileState {
                 scope_malformed: !scope_errors.is_empty(),
                 applicable: false,
                 declares_endpoints: has_entries(value, "sources") || has_entries(value, "sinks"),
+                declares_sanitizer: false,
                 declares_propagation: has_entries(value, "propagation"),
                 declares_paths: has_entries(value, "access_paths"),
                 declares_modes: has_entries(value, "modes"),
@@ -393,6 +405,7 @@ impl FileState {
                 has_bridge: value.pointer("/model/bridge").is_some(),
                 matched: None,
                 endpoint_stats: BTreeMap::new(),
+                sanitizer_stats: None,
                 propagation_stats: PropagationStats::default(),
                 bridge_rows: 0,
             };
@@ -430,6 +443,10 @@ impl FileState {
                     .heads
                     .iter()
                     .any(|h| matches!(h.kind, HeadKind::Source { .. } | HeadKind::Sink { .. })),
+                declares_sanitizer: rule
+                    .heads
+                    .iter()
+                    .any(|h| matches!(h.kind, HeadKind::Sanitizer { .. })),
                 declares_propagation: rule
                     .heads
                     .iter()
@@ -452,6 +469,7 @@ impl FileState {
                     .any(|h| matches!(h.kind, HeadKind::Bridge { .. })),
                 matched: None,
                 endpoint_stats: BTreeMap::new(),
+                sanitizer_stats: None,
                 propagation_stats: PropagationStats::default(),
                 bridge_rows: 0,
             };
@@ -485,6 +503,14 @@ impl FileState {
                     .endpoint_stats
                     .entry(*direction)
                     .or_default()
+                    .merge(stats);
+            }
+        }
+        for (index, stats) in &load.sanitizer_stats {
+            if let Some(generator) = self.generator_mut(*index) {
+                generator
+                    .sanitizer_stats
+                    .get_or_insert_with(EndpointStats::default)
                     .merge(stats);
             }
         }
@@ -529,10 +555,18 @@ impl FileState {
                     .or_default()
                     .merge(stats);
             }
+            if let Some(stats) = generator.sanitizer_stats.as_ref().filter(|_| attempted) {
+                outcome
+                    .sanitizer_stats
+                    .entry((self.path.clone(), generator.index))
+                    .or_default()
+                    .merge(stats);
+            }
             if !matched_against_a_program {
                 continue;
             }
             let declares_a_model = generator.declares_endpoints
+                || generator.declares_sanitizer
                 || generator.declares_propagation
                 || generator.declares_paths
                 || generator.declares_modes

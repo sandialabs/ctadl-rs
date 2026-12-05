@@ -692,9 +692,9 @@ fn java_collection_generators_name_the_real_array_element() {
     );
 }
 
-/// The defaults are propagation only: CTADL ships no default sources, sinks or `query`
-/// statements, and shipping an endpoint would report the cross product of every default source
-/// and sink in every program (source and sink `kind`s do not have to pair).
+/// The defaults are propagation only: CTADL ships no default sources, sinks, sanitizers or
+/// `query` statements, and shipping an endpoint would report the cross product of every default
+/// source and sink in every program (source and sink `kind`s do not have to pair).
 #[test]
 fn no_shipped_default_declares_an_endpoint() {
     use ctadl_ascent::models::portcullis::{self, ast::HeadKind};
@@ -705,8 +705,14 @@ fn no_shipped_default_declares_an_endpoint() {
         for rule in &file.program.rules {
             for head in &rule.heads {
                 assert!(
-                    !matches!(head.kind, HeadKind::Source { .. } | HeadKind::Sink { .. }),
-                    "{name} declares an endpoint, which `cli::index` discards: {head:?}"
+                    !matches!(
+                        head.kind,
+                        HeadKind::Source { .. }
+                            | HeadKind::Sink { .. }
+                            | HeadKind::Sanitizer { .. }
+                    ),
+                    "{name} declares an endpoint or a sanitizer, which `cli::index` discards: \
+                     {head:?}"
                 );
             }
         }

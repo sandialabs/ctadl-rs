@@ -722,6 +722,8 @@ impl<'a> PortcullisMatcher<'a> {
             errors,
             emitted: rows,
         } = self;
+        // One sanitizer per port, over every file as within one.
+        let mut sanitizers: hashbrown::HashSet<_> = out.sanitizers.iter().copied().collect();
         files
             .iter()
             .zip(rules)
@@ -765,6 +767,11 @@ impl<'a> PortcullisMatcher<'a> {
                         }
                     }
                     file_report.rules.push(stats);
+                }
+                for sanitizer in rows.sanitizer_order {
+                    if sanitizers.insert(sanitizer) {
+                        out.sanitizers.push(sanitizer);
+                    }
                 }
                 errors.extend_unique(emitted);
                 if !errors.is_empty() {
@@ -860,8 +867,8 @@ impl PortcullisReport {
 
     /// The one-line summary each phase logs. `None` when there is nothing to say.
     ///
-    /// The index phase ignores `query` statements as it ignores a rule with only source/sink
-    /// heads, and counts them beside those.
+    /// The index phase ignores `query` statements as it ignores a rule with only
+    /// source/sink/sanitizer heads, and counts them beside those.
     pub fn phase_warning(&self) -> Option<String> {
         let phase = self.files.first().map(|f| f.phase)?;
         let skipped = self.skipped_rules();
@@ -873,7 +880,7 @@ impl PortcullisReport {
             return None;
         }
         let (running, other) = match phase {
-            Phase::Index => ("index", "source/sink"),
+            Phase::Index => ("index", "source/sink/sanitizer"),
             Phase::Query => ("query", "propagation/bridge/access_paths/dispatch/mode"),
             Phase::All => return None,
         };

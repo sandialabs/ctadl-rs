@@ -68,9 +68,17 @@ fn parses_example_rules() {
         // Restricted by kind, and named.
         query(each source(kind = "UserInput") -> sink(kind in {"CommandInjection", "SqlInjection"}),
               name = "injection");
+
+        // A sanitizer takes a `return` or argument port, with an access path, anchored at a
+        // function or at a call site.
+        sanitizer(F::return) :- fun(F, name = "esc");
+        sanitizer(F::arg(0).f) :- fun(F, name = "esc");
+        sanitizer(F::arg(_)) :- fun(F, name = "esc");
+        sanitizer(F::arg(I)) :- fun(F, name = "esc"), param(F, I);
+        sanitizer(S::return) :- fun(C, name = "main"), callsite(C, S, callee_string = "esc");
         "#,
     );
-    assert_eq!(program.rules.len(), 4);
+    assert_eq!(program.rules.len(), 9);
     assert_eq!(program.rules[0].heads.len(), 2);
     assert!(
         matches!(
@@ -129,25 +137,8 @@ fn parses_example_rules() {
         named.sink.selects(&kinds(&["SqlInjection"]))
             && !named.sink.selects(&kinds(&["UserInput"]))
     );
-}
 
-/// A `sanitizer` head takes a `return` or argument port, with an access path, anchored at a
-/// function or at a call site.
-#[test]
-#[ignore = "red: phase 2"]
-fn parses_sanitizer_heads() {
-    let program = parse(
-        r#"
-        sanitizer(F::return) :- fun(F, name = "esc");
-        sanitizer(F::arg(0).f) :- fun(F, name = "esc");
-        sanitizer(F::arg(_)) :- fun(F, name = "esc");
-        sanitizer(F::arg(I)) :- fun(F, name = "esc"), param(F, I);
-        sanitizer(S::return) :- fun(C, name = "main"), callsite(C, S, callee_string = "esc");
-        "#,
-    );
-    assert_eq!(program.rules.len(), 5);
-    let ports: Vec<(&PortExpr, &Head)> = program
-        .rules
+    let ports: Vec<(&PortExpr, &Head)> = program.rules[4..]
         .iter()
         .map(|rule| {
             assert_eq!(rule.heads.len(), 1);
@@ -174,7 +165,7 @@ fn parses_sanitizer_heads() {
         "anchored at the call site: {:?}",
         ports[4].0.anchor
     );
-    for rule in &program.rules {
+    for rule in &program.rules[4..] {
         assert_eq!(
             rule.phases(),
             (false, true),
@@ -384,7 +375,6 @@ fn a_malformed_query_is_named() {
 /// message that names it, rather than a syntax error. A sanitizer takes no attribute, `kind`
 /// included. One row per error: the text, where the error starts, and a piece of its message.
 #[test]
-#[ignore = "red: phase 2"]
 fn a_malformed_sanitizer_is_named() {
     let rows: &[(&str, &str, &str)] = &[
         (

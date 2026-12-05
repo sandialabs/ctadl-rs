@@ -551,7 +551,9 @@ pub fn index(
     // The source/sink heads too, though index time does not analyse them: a matched endpoint
     // in a signature's target set is what refuses a dispatch model (see
     // `codegen::CodegenVisitor::key_facts`), so codegen has to see them as each import is
-    // lowered. Not reported, since `ctadl query` reports on them.
+    // lowered. Not reported, since `ctadl query` reports on them. The sanitizers it matches too
+    // are read by nothing here: codegen reads only the endpoints, so a sanitizer refuses no
+    // dispatch model.
     let mut endpoint_matcher = crate::models::PortcullisMatcher::new(
         &portcullis_models,
         crate::models::PortcullisPhase::Query,

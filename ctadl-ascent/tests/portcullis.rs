@@ -655,8 +655,9 @@ fn each_phase_keeps_its_own_heads_and_counts_the_rest() {
             2usize,
             1usize,
             Some(
-                "ctadl index is ignoring 1 model rule(s) that declare only source/sink heads and \
-                 1 'query' statement(s); they take effect in the other phase",
+                "ctadl index is ignoring 1 model rule(s) that declare only \
+                 source/sink/sanitizer heads and 1 'query' statement(s); they take effect in \
+                 the other phase",
             ),
         ),
         (
@@ -698,14 +699,10 @@ fn each_phase_keeps_its_own_heads_and_counts_the_rest() {
     assert!(index_report.dead_rules().is_empty());
     let (_, query_report) = run_set(&set, portcullis::Phase::Query);
     assert_eq!(query_report.phase_warning(), None);
-}
 
-/// A `sanitizer` head is the query phase's, like a source or sink: the index phase counts the
-/// rule among what it ignores, and the query phase matches it as a sanitizer, never as an
-/// endpoint.
-#[test]
-#[ignore = "red: phase 2"]
-fn each_phase_keeps_its_sanitizer_heads() {
+    // A `sanitizer` head is the query phase's, like a source or sink: the index phase counts
+    // the rule among what it ignores, and the query phase matches it as a sanitizer, never as
+    // an endpoint.
     let file = portcullis::PortcullisFile::from_text(
         "test.ctadl",
         r#"sanitizer(F::return) :- fun(F, name = "emit");"#,
@@ -740,7 +737,6 @@ fn each_phase_keeps_its_sanitizer_heads() {
 /// The endpoint digest is over the files that declare a source or a sink; a file whose only
 /// query-phase heads are sanitizers is not in it.
 #[test]
-#[ignore = "red: phase 2"]
 fn a_sanitizer_file_is_not_an_endpoint_file() {
     let file = |name: &str, text: &str| {
         portcullis::PortcullisFile::from_text(name, text).unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -760,7 +756,6 @@ fn a_sanitizer_file_is_not_an_endpoint_file() {
 
 /// Sanitizer heads of several rules that match one port of one function give one sanitizer.
 #[test]
-#[ignore = "red: phase 2"]
 fn sanitizer_heads_on_one_port_give_one_match() {
     let out = run(
         &java_program(),
@@ -1093,7 +1088,8 @@ fn a_propagation_names_a_global_port() {
 }
 
 /// A global is shared, so no bridge maps one; a flow between two globals is no
-/// function's (G6); and `self` hangs off a global only.
+/// function's (G6); and `self` hangs off a global only. A sanitizer's port is a function's or a
+/// call site's `return` or argument: not `self`, not `local(L)`, and not anchored at a global.
 #[test]
 fn a_self_port_is_rejected_where_a_global_cannot_be() {
     for (rule, want) in [
@@ -1113,21 +1109,6 @@ fn a_self_port_is_rejected_where_a_global_cannot_be() {
             r#"source(G::return) :- global(G);"#,
             "its port is 'G::self'",
         ),
-    ] {
-        let err = match portcullis::PortcullisFile::from_text("test.ctadl", rule) {
-            Err(e) => format!("{e:#}"),
-            Ok(_) => panic!("{rule}: accepted"),
-        };
-        assert!(err.contains(want), "{rule}: {err}");
-    }
-}
-
-/// A sanitizer's port is a function's or a call site's `return` or argument: a `self` port, a
-/// `local(L)` port and a global anchor are each a load error.
-#[test]
-#[ignore = "red: phase 2"]
-fn a_sanitizer_port_is_a_return_or_an_argument() {
-    for (rule, want) in [
         (
             r#"sanitizer(G::self) :- global(G, name = "h");"#,
             "a 'self' port is valid only on a source, a sink or a propagation",

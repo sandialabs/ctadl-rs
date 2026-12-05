@@ -222,6 +222,9 @@ pub struct ModelLoadReport {
     ///
     /// Not keyed by model file; see [`portcullis_endpoint_stats`].
     pub endpoint_stats: BTreeMap<(usize, TaintDirection), EndpointStats>,
+    /// [`Self::endpoint_stats`] for the generators that declare a sanitizer, keyed by generator
+    /// index alone. See [`portcullis_sanitizer_stats`].
+    pub sanitizer_stats: BTreeMap<usize, EndpointStats>,
     /// How many generators declared an index-time-only construct. Lets `ctadl query` say once
     /// that it is ignoring them instead of dropping them in silence.
     pub index_time_models: IndexTimeModelCounts,
@@ -246,12 +249,16 @@ impl ModelLoadReport {
     /// which is what `CTADL0004` and the JSON error messages report.
     pub fn from_portcullis(report: portcullis::PortcullisReport) -> Self {
         let mut endpoint_stats: BTreeMap<(usize, TaintDirection), EndpointStats> = BTreeMap::new();
+        let mut sanitizer_stats: BTreeMap<usize, EndpointStats> = BTreeMap::new();
         let mut matched: BTreeMap<usize, MatchedFunctions> = BTreeMap::new();
         let mut propagation_stats: BTreeMap<usize, PropagationStats> = BTreeMap::new();
         let mut declared_path_stats: BTreeMap<usize, usize> = BTreeMap::new();
         for file in &report.files {
             for (key, stats) in portcullis_endpoint_stats(file) {
                 endpoint_stats.entry(key).or_default().merge(&stats);
+            }
+            for (key, stats) in portcullis_sanitizer_stats(file) {
+                sanitizer_stats.entry(key).or_default().merge(&stats);
             }
             // Keyed by label, so a JSON generator migrated to several rules — one per disjunct
             // of its `where` — reports once, as the union of its rules.
@@ -286,6 +293,7 @@ impl ModelLoadReport {
         let totals = report.totals();
         Self {
             endpoint_stats,
+            sanitizer_stats,
             index_time_models: IndexTimeModelCounts {
                 propagations: report
                     .files
@@ -326,34 +334,54 @@ pub fn portcullis_endpoint_stats(
         ]
         .into_iter()
         .filter(|&(declared, _, _)| declared > 0)
-        .map(move |(declared, rows, direction)| {
-            let mut entry = EndpointStats {
-                ports_declared: declared,
-                endpoints_matched: rows,
-                functions_matched: stats.functions,
-                ..Default::default()
-            };
-            if rows == 0 && !stats.missed_globals.is_empty() {
-                for name in &stats.missed_globals {
-                    entry
-                        .unmatched
-                        .insert(UnmatchedReason::GlobalNotFound(name.clone()));
-                }
-            } else if rows == 0 && stats.missed_locals.is_empty() {
-                entry.unmatched.insert(UnmatchedReason::NoFunctionMatched);
-            } else if rows == 0 {
-                // The functions the `local` atom was asked about are the ones the rest of the
-                // body selected; none of the heads anchored at one.
-                for (name, functions) in &stats.missed_locals {
-                    entry.functions_matched = entry.functions_matched.max(*functions);
-                    entry
-                        .unmatched
-                        .insert(UnmatchedReason::LocalNotFound(name.clone()));
-                }
-            }
-            ((i, direction), entry)
-        })
+        .map(move |(declared, rows, direction)| ((i, direction), port_stats(declared, rows, stats)))
     })
+}
+
+/// [`portcullis_endpoint_stats`] for the rules that declare a sanitizer, keyed by label alone:
+/// a sanitizer has no direction.
+pub fn portcullis_sanitizer_stats(
+    file: &portcullis::PortcullisFileReport,
+) -> impl Iterator<Item = (usize, EndpointStats)> + '_ {
+    file.labels
+        .iter()
+        .zip(&file.rules)
+        .filter(|(_, stats)| stats.sanitizer_heads > 0)
+        .map(|(&i, stats)| {
+            (
+                i,
+                port_stats(stats.sanitizer_heads, stats.sanitizers, stats),
+            )
+        })
+}
+
+/// One rule's counters for the `declared` heads of one kind, which matched `rows` ports.
+fn port_stats(declared: usize, rows: usize, stats: &portcullis::RuleStats) -> EndpointStats {
+    let mut entry = EndpointStats {
+        ports_declared: declared,
+        endpoints_matched: rows,
+        functions_matched: stats.functions,
+        ..Default::default()
+    };
+    if rows == 0 && !stats.missed_globals.is_empty() {
+        for name in &stats.missed_globals {
+            entry
+                .unmatched
+                .insert(UnmatchedReason::GlobalNotFound(name.clone()));
+        }
+    } else if rows == 0 && stats.missed_locals.is_empty() {
+        entry.unmatched.insert(UnmatchedReason::NoFunctionMatched);
+    } else if rows == 0 {
+        // The functions the `local` atom was asked about are the ones the rest of the
+        // body selected; none of the heads anchored at one.
+        for (name, functions) in &stats.missed_locals {
+            entry.functions_matched = entry.functions_matched.max(*functions);
+            entry
+                .unmatched
+                .insert(UnmatchedReason::LocalNotFound(name.clone()));
+        }
+    }
+    entry
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

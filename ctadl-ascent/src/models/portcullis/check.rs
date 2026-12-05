@@ -582,7 +582,9 @@ fn collect_head_vars(head: &Head, out: &mut BTreeSet<String>) {
         out.insert(v.clone());
     }
     let ports: Vec<&PortExpr> = match &head.kind {
-        HeadKind::Source { port, .. } | HeadKind::Sink { port, .. } => vec![port],
+        HeadKind::Source { port, .. }
+        | HeadKind::Sink { port, .. }
+        | HeadKind::Sanitizer { port } => vec![port],
         kind => kind
             .flow()
             .map_or_else(Vec::new, |f| vec![&f.left, &f.right]),
@@ -963,7 +965,9 @@ fn check_head(
     };
 
     let ports: Vec<&PortExpr> = match &head.kind {
-        HeadKind::Source { port, .. } | HeadKind::Sink { port, .. } => vec![port],
+        HeadKind::Source { port, .. }
+        | HeadKind::Sink { port, .. }
+        | HeadKind::Sanitizer { port } => vec![port],
         kind => kind
             .flow()
             .map_or_else(Vec::new, |f| vec![&f.left, &f.right]),

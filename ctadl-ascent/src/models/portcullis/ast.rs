@@ -649,6 +649,7 @@ pub const BUILTIN_OPERATORS: &[&str] = &["regex_match"];
 pub const OUTPUT_RELATIONS: &[&str] = &[
     "source",
     "sink",
+    "sanitizer",
     "propagation",
     "bridge",
     "access_paths",

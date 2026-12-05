@@ -36,7 +36,7 @@ use crate::facts::{self, FormalIndex};
 use crate::models::FormalIndexTypeTag;
 use crate::models::matches::{
     DeepPropagationMatch, DispatchKey, DispatchModel, DispatchPair, Disposition, EndpointMatch,
-    ModelPort, ProgramModelMatches, PropagationMatch,
+    ModelPort, ProgramModelMatches, PropagationMatch, SanitizerMatch,
 };
 use crate::models::spec::{BridgePort, Direction, PortPair, ResolvedBridge};
 
@@ -66,10 +66,15 @@ pub struct RuleStats {
     pub source_heads: usize,
     /// `sink` heads the rule declares.
     pub sink_heads: usize,
+    /// `sanitizer` heads the rule declares.
+    pub sanitizer_heads: usize,
     /// `propagation` heads the rule declares.
     pub propagation_heads: usize,
     pub sources: usize,
     pub sinks: usize,
+    /// Sanitizer ports the rule matched. One port two rules match counts in each, though it
+    /// is one sanitizer.
+    pub sanitizers: usize,
     pub propagations: usize,
     /// Deep reads (`<-*`, `*->`) the rule's `propagation` heads emitted.
     pub deep_propagations: usize,
@@ -101,6 +106,7 @@ impl RuleStats {
     pub fn total_rows(&self) -> usize {
         self.sources
             + self.sinks
+            + self.sanitizers
             + self.propagations
             + self.deep_propagations
             + self.bridges
@@ -115,10 +121,12 @@ impl RuleStats {
         self.functions += other.functions;
         self.source_heads = self.source_heads.max(other.source_heads);
         self.sink_heads = self.sink_heads.max(other.sink_heads);
+        self.sanitizer_heads = self.sanitizer_heads.max(other.sanitizer_heads);
         self.propagation_heads = self.propagation_heads.max(other.propagation_heads);
         self.dispatch_heads = self.dispatch_heads.max(other.dispatch_heads);
         self.sources += other.sources;
         self.sinks += other.sinks;
+        self.sanitizers += other.sanitizers;
         self.propagations += other.propagations;
         self.deep_propagations += other.deep_propagations;
         self.bridges += other.bridges;
@@ -163,7 +171,7 @@ impl Phase {
             (Phase::All, _)
                 | (
                     Phase::Query,
-                    HeadKind::Source { .. } | HeadKind::Sink { .. }
+                    HeadKind::Source { .. } | HeadKind::Sink { .. } | HeadKind::Sanitizer { .. }
                 )
                 | (
                     Phase::Index,
@@ -200,7 +208,7 @@ struct LiveHead {
     seen: HashSet<Vec<Value>>,
 }
 
-/// The sources, sinks and propagations one file has emitted, keyed by the label
+/// The sources, sinks, sanitizers and propagations one file has emitted, keyed by the label
 /// ([`PortcullisFile::label`](super::PortcullisFile::label)) of the rule that emitted them, so each
 /// label emits each row once.
 #[derive(Default)]
@@ -208,6 +216,10 @@ pub struct Emitted {
     endpoints: HashSet<(usize, EndpointMatch)>,
     propagations: HashSet<(usize, PropagationMatch)>,
     deep_propagations: HashSet<(usize, DeepPropagationMatch)>,
+    sanitizers: HashSet<(usize, SanitizerMatch)>,
+    /// What `sanitizers` holds, in the order it was emitted: a port two labels matched is here
+    /// twice, until the file finishes and keeps one sanitizer per port.
+    pub(super) sanitizer_order: Vec<SanitizerMatch>,
 }
 
 /// What emission accumulates besides the rows themselves.
@@ -233,6 +245,7 @@ impl RuleEmitter {
             match head.kind {
                 HeadKind::Source { .. } => stats.source_heads += 1,
                 HeadKind::Sink { .. } => stats.sink_heads += 1,
+                HeadKind::Sanitizer { .. } => stats.sanitizer_heads += 1,
                 HeadKind::Propagation { .. } => stats.propagation_heads += 1,
                 HeadKind::Dispatch { .. } => stats.dispatch_heads += 1,
                 _ => {}
@@ -417,7 +430,31 @@ fn emit_head(
             tally.stats.sinks += 1;
             note_match(tally, site.function);
         }
-        HeadKind::Sanitizer { .. } => todo!("red: phase 2"),
+        HeadKind::Sanitizer { port } => {
+            let Some(site) = resolve_anchor(head, port, binding, errors) else {
+                return;
+            };
+            // `check` rejects a `local(L)` port and a global anchor on a sanitizer.
+            let Some((tag, index)) =
+                resolve_base(&port.port, site.global, port.span, binding, errors)
+            else {
+                return;
+            };
+            let sanitizer = SanitizerMatch {
+                function: site.function,
+                selector_ty: tag,
+                index,
+                path: path_of(&port.port.path),
+                in_function: site.in_function,
+                callsite_scoped: site.callsite_scoped,
+            };
+            if !emitted.sanitizers.insert((rule_label, sanitizer)) {
+                return;
+            }
+            emitted.sanitizer_order.push(sanitizer);
+            tally.stats.sanitizers += 1;
+            note_match(tally, site.function);
+        }
         HeadKind::Propagation { flow } => {
             // A propagation is one function's summary; a port of it may instead name a global,
             // which the summary row is rooted at (G7). The function is the other port's anchor.
@@ -960,7 +997,9 @@ fn head_vars(head: &Head) -> Vec<String> {
         out.insert(v.clone());
     }
     let ports: Vec<&PortExpr> = match &head.kind {
-        HeadKind::Source { port, .. } | HeadKind::Sink { port, .. } => vec![port],
+        HeadKind::Source { port, .. }
+        | HeadKind::Sink { port, .. }
+        | HeadKind::Sanitizer { port } => vec![port],
         kind => kind
             .flow()
             .map_or_else(Vec::new, |f| vec![&f.left, &f.right]),
