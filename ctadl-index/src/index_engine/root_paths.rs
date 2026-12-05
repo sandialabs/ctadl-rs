@@ -145,8 +145,8 @@ struct FnShard {
 
 const SHARDS: usize = 64;
 
-/// A run's root-path numbering and the memo of [`Self::extend`]. Sharded by function, so the parallel engine's
-/// threads rarely wait on one another.
+/// A run's root-path numbering and the memo of [`Self::extend`]. Sharded by function, so the
+/// parallel engine's threads rarely wait on one another.
 pub struct RootPaths {
     functions: Box<[RwLock<FnShard>]>,
     extends: AtomicU64,
@@ -255,7 +255,7 @@ impl RootPaths {
     }
 
     /// The root paths numbered, over every function.
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.functions
             .iter()
             .map(|s| {
@@ -324,8 +324,7 @@ impl std::ops::Deref for RootPathsRef {
 
 /// Whether every group of `v` is flattened into `locals`: a formal, the return or a global, whose
 /// rows the summary rules read, or a call argument, whose rows the critical-path and deep-read
-/// rules read. The
-/// other groups are flattened only where `locals_read` says a rule reads them.
+/// rules read. The other groups are flattened only where `locals_read` says a rule reads them.
 pub fn flattened_whole(v: &FlowVariable) -> bool {
     v.as_root().is_some() || v.is_global() || v.is_call_arg()
 }

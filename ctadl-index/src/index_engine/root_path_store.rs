@@ -59,11 +59,6 @@ fn group_ref<'a, T0, T1, T2>(
     ((&g.0, &g.1, &g.2), s)
 }
 
-/// Joins `s` into `held`; whether it grew.
-fn join(held: &mut RootPathSet, s: &RootPathSet) -> bool {
-    held.join_mut(s)
-}
-
 /// `held` less what `total` holds at the same group; `None` if nothing is left.
 fn refined(held: RootPathSet, total: Option<&RootPathSet>) -> Option<RootPathSet> {
     let left = match total {
@@ -122,7 +117,7 @@ impl<T0: Col, T1: Col, T2: Col> Store<T0, T1, T2> {
             return false;
         }
         match self.sets.get_mut(&g) {
-            Some(held) => join(held, s),
+            Some(held) => held.join_mut(s),
             None => {
                 self.sets.insert(g, s.clone());
                 true
@@ -149,14 +144,10 @@ impl<T0: Col, T1: Col, T2: Col> RelIndexMerge for Store<T0, T1, T2> {
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
         total.absorb(delta);
         let found = std::mem::take(&mut new.sets);
-        delta.sets.extend(
-            found
-                .into_iter()
-                .filter_map(|(g, s)| {
-                    let left = refined(s, total.sets.get(&g))?;
-                    Some((g, left))
-                }),
-        );
+        delta.sets.extend(found.into_iter().filter_map(|(g, s)| {
+            let left = refined(s, total.sets.get(&g))?;
+            Some((g, left))
+        }));
     }
 }
 
@@ -166,15 +157,13 @@ impl<T0: Col, T1: Col, T2: Col> Rows<Row<T0, T1, T2>> for Store<T0, T1, T2> {
     }
 
     fn stream(&self) -> Box<dyn StreamingIterator<Item = Row<T0, T1, T2>> + '_> {
-        Box::new(streaming_iterator::convert(
-            self.sets
-                .iter()
-                .map(|(g, s)| (g.0.clone(), g.1.clone(), g.2.clone(), s.clone())),
-        ))
+        Box::new(streaming_iterator::convert(self.sets.iter().map(
+            |(g, s)| (g.0.clone(), g.1.clone(), g.2.clone(), s.clone()),
+        )))
     }
 }
 
-/// Defines the index marker `$to` over the store `$store`, whose write target is `$wr`.
+/// Defines the index marker `$to` over the store `$store`, whose write target, of type `$wrty`, is `$wrbody`.
 macro_rules! marker {
     ($to:ident, $store:ident, $wrty:ty, $rel:ident => $wrbody:expr) => {
         pub struct $to<T0, T1, T2>(PhantomData<(T0, T1, T2)>);
@@ -226,7 +215,10 @@ pub mod ser {
     {
         type Key = ();
         type Value = RowRef<'a, T0, T1, T2>;
-        type IteratorType = std::iter::Map<Iter<'a, T0, T1, T2>, fn((&'a Group<T0, T1, T2>, &'a RootPathSet)) -> Self::Value>;
+        type IteratorType = std::iter::Map<
+            Iter<'a, T0, T1, T2>,
+            fn((&'a Group<T0, T1, T2>, &'a RootPathSet)) -> Self::Value,
+        >;
         #[inline]
         fn index_get(&'a self, _key: &()) -> Option<Self::IteratorType> {
             Some(self.0.sets.iter().map(row_ref as fn(_) -> _))
@@ -294,7 +286,8 @@ pub mod ser {
         type Key = Row<T0, T1, T2>;
         #[inline]
         fn contains_key(&'a self, r: &Self::Key) -> bool {
-            self.0.covers(&(r.0.clone(), r.1.clone(), r.2.clone()), &r.3)
+            self.0
+                .covers(&(r.0.clone(), r.1.clone(), r.2.clone()), &r.3)
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col> RelIndexRead<'a>
@@ -324,7 +317,10 @@ pub mod ser {
             fn((&'a Group<T0, T1, T2>, &'a RootPathSet)) -> (Self::Key, Self::ValueIteratorType),
         >;
         fn iter_all(&'a self) -> Self::AllIteratorType {
-            self.0.sets.iter().map(|e| (row_ref(e), std::iter::once(&())))
+            self.0
+                .sets
+                .iter()
+                .map(|e| (row_ref(e), std::iter::once(&())))
         }
     }
     impl<T0: Col, T1: Col, T2: Col> RelFullIndexWrite for FullWrite<'_, Store<T0, T1, T2>> {
@@ -392,7 +388,7 @@ impl<T0: Col, T1: Col, T2: Col> CStore<T0, T1, T2> {
             return false;
         }
         match self.sets.unfrozen().entry(g) {
-            Entry::Occupied(mut e) => join(e.get_mut(), s),
+            Entry::Occupied(mut e) => e.get_mut().join_mut(s),
             Entry::Vacant(e) => {
                 e.insert(s.clone());
                 true
@@ -418,7 +414,7 @@ impl<T0: Col, T1: Col, T2: Col> CStore<T0, T1, T2> {
                 let s = s.into_inner();
                 match to.entry(g) {
                     Entry::Occupied(mut e) => {
-                        join(e.get_mut(), &s);
+                        e.get_mut().join_mut(&s);
                     }
                     Entry::Vacant(e) => {
                         e.insert(s);
@@ -439,8 +435,7 @@ impl<T0: Col, T1: Col, T2: Col> CStore<T0, T1, T2> {
     }
 
     fn rows(&self) -> DynIter<'_, RowRef<'_, T0, T1, T2>> {
-        let s = self;
-        DynIter::new(move || s.sets.frozen().iter().map(row_ref))
+        DynIter::new(move || self.sets.frozen().iter().map(row_ref))
     }
 }
 
@@ -471,7 +466,8 @@ impl<T0: Col, T1: Col, T2: Col> Rows<Row<T0, T1, T2>> for CStore<T0, T1, T2> {
 
     fn stream(&self) -> Box<dyn StreamingIterator<Item = Row<T0, T1, T2>> + '_> {
         let mut rows = Vec::with_capacity(self.sets.len());
-        self.sets.for_each(|g, s| rows.push((g.0.clone(), g.1.clone(), g.2.clone(), s.clone())));
+        self.sets
+            .for_each(|g, s| rows.push((g.0.clone(), g.1.clone(), g.2.clone(), s.clone())));
         Box::new(streaming_iterator::convert(rows))
     }
 }
@@ -645,7 +641,8 @@ pub mod par {
         type Key = Row<T0, T1, T2>;
         #[inline]
         fn contains_key(&'a self, r: &Self::Key) -> bool {
-            self.0.covers(&(r.0.clone(), r.1.clone(), r.2.clone()), &r.3)
+            self.0
+                .covers(&(r.0.clone(), r.1.clone(), r.2.clone()), &r.3)
         }
     }
     impl<'a, T0: Col, T1: Col, T2: Col> RelIndexRead<'a>
@@ -735,9 +732,7 @@ pub mod par {
             self.0.insert((r.0, r.1, r.2), &r.3);
         }
     }
-    impl<T0: Col, T1: Col, T2: Col> RelIndexWrite
-        for View<'_, CStore<T0, T1, T2>, ToFull<T0, T1, T2>>
-    {
+    impl<T0: Col, T1: Col, T2: Col> RelIndexWrite for View<'_, CStore<T0, T1, T2>, ToFull<T0, T1, T2>> {
         type Key = Row<T0, T1, T2>;
         type Value = ();
         #[inline]
@@ -825,7 +820,8 @@ mod tests {
 
     #[test]
     fn delta_holds_only_the_members_total_lacked() {
-        let (mut new, mut delta, mut total) = (Store::default(), Store::default(), Store::default());
+        let (mut new, mut delta, mut total) =
+            (Store::default(), Store::default(), Store::default());
         assert!(new.insert((1, 0, 0), &set(&[1, 2])));
         assert!(!new.insert((1, 0, 0), &set(&[2])));
         Store::merge_delta_to_total_new_to_delta(&mut new, &mut delta, &mut total);

@@ -256,7 +256,7 @@ impl DumpCol for RootPathSet {
 /// The number of root paths the run numbered.
 impl DumpCol for RootPathsRef {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
-        write!(out, "{} root paths", self.len()).unwrap()
+        write!(out, "{} root paths", self.count()).unwrap()
     }
 }
 

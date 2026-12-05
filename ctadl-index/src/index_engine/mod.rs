@@ -2027,7 +2027,7 @@ ascent_source! {
     //
     // The `Always` rows are derived a group `(f, v, p)` at a time, as `locals_rp`'s root-path
     // sets ([`root_paths`]), and flattened into `locals` only at the groups some rule reads
-    // there. The conditional rows are derived here one by one, as before.
+    // there. The conditional rows are derived here one by one.
     #[ds($crate::index_engine::cond_trie::locals)]
     relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
     #[ds($crate::index_engine::root_path_store)]
@@ -2340,8 +2340,7 @@ ascent_source! {
         root_paths(rp);
 
     // Flattening: a set's members as `Always` rows of `locals`, at the groups a rule reads
-    // there. A rule over `locals_rp`'s delta sees only the members new to the group
-    // ([`root_path_store`]), so each is flattened once. A conditional row at a group that is not
+    // there, each member once ([`root_path_store`]). A conditional row at a group that is not
     // flattened can stand for a fact its set already holds; nothing reads it there, and what it
     // derives is covered by what the set derives.
     locals(f, v, p, a, p4, Cond::Always) <--
