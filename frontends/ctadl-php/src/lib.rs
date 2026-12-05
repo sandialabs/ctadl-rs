@@ -2255,6 +2255,21 @@ impl<'a> Lowerer<'a> {
             StatementKind::assign(t.clone(), [Exp::new_str("array")]),
             node,
         );
+        self.fill_array(node, AccessPath::from(t.clone()));
+        Exp::variable(t)
+    }
+
+    /// Stores the elements of the array literal `node` under `base`. An element that is itself
+    /// an array literal is filled in place, at the access path it composes to
+    /// (`[['k' => $v]]` stores `$v` at `.[].k`), not copied in from a temporary: the index
+    /// follows a taint only onto access paths the program names, and a read of the outer
+    /// array's element (`foreach`, `$a[0]`) then finds `.k` under it.
+    fn fill_array(&mut self, node: Node<'a>, base: AccessPath) {
+        let at = |seg: PathSegment| {
+            let mut ap = base.clone();
+            ap.push(seg);
+            ap
+        };
         for el in named_of(node) {
             if el.kind() != "array_element_initializer" {
                 continue;
@@ -2264,15 +2279,10 @@ impl<'a> Lowerer<'a> {
                 [k, v] => {
                     let seg = self.key_segment(*k);
                     let computed = seg == PathSegment::field(ELEMENT_FIELD);
-                    let val = self.eval(*v);
-                    self.store(AccessPath::new(t.clone(), [seg]), val, el);
+                    self.store_element(at(seg), *v, el);
                     if computed && k.kind() != "integer" {
                         let kv = self.eval(*k);
-                        self.store(
-                            AccessPath::new(t.clone(), [PathSegment::field(KEY_FIELD)]),
-                            kv,
-                            el,
-                        );
+                        self.store(at(PathSegment::field(KEY_FIELD)), kv, el);
                     }
                 }
                 [v] if v.kind() == "variadic_unpacking" => {
@@ -2281,25 +2291,23 @@ impl<'a> Lowerer<'a> {
                         let mut elems = src;
                         elems.push(PathSegment::field(ELEMENT_FIELD));
                         let val = self.read(elems, el);
-                        self.store(
-                            AccessPath::new(t.clone(), [PathSegment::field(ELEMENT_FIELD)]),
-                            val,
-                            el,
-                        );
+                        self.store(at(PathSegment::field(ELEMENT_FIELD)), val, el);
                     }
                 }
-                [v] => {
-                    let val = self.eval(*v);
-                    self.store(
-                        AccessPath::new(t.clone(), [PathSegment::field(ELEMENT_FIELD)]),
-                        val,
-                        el,
-                    );
-                }
+                [v] => self.store_element(at(PathSegment::field(ELEMENT_FIELD)), *v, el),
                 _ => {}
             }
         }
-        Exp::variable(t.clone())
+    }
+
+    /// Stores the array element `value` at `dest`, filling a nested array literal in place.
+    fn store_element(&mut self, dest: AccessPath, value: Node<'a>, el: Node<'a>) {
+        if value.kind() == "array_creation_expression" {
+            self.fill_array(value, dest);
+        } else {
+            let val = self.eval(value);
+            self.store(dest, val, el);
+        }
     }
 
     /// A closure value: a pointer to a new function, whose captures are stored in its global.

@@ -55,9 +55,6 @@ const LUA_XFAIL: &[&str] = &[];
 const PHP_KNOWN_FAILURES: &[&str] = &[
     // Line 32 calls a string callable (`$callable = 'strval'; $callable($x)`).
     "Php:closures",
-    // Line 27: a nested `foreach` over an element of an element loses the flow; cause not
-    // found yet.
-    "Php:foreach_loop",
     // Line 46 goes through `__call`; magic methods are not modeled.
     "Php:magic",
     // Lines 19 and 25 write through a reference made by `$a = &$b`, which is lowered as a copy.
