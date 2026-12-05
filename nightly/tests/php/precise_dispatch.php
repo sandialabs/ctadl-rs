@@ -2,7 +2,7 @@
 // Guards method calls whose receiver class is known from the source: `$this`, a typed parameter
 // or property, and `static::`. Each resolves over that class's hierarchy, not by method name.
 //
-// Every object is built with `new $class()`, a class named at run time, so no allocation in the
+// Every object is built by `make($class)`, a class named at run time, so no allocation in the
 // program says which class a receiver is: only the declared types and the enclosing class do.
 // `Unrelated` and `Audit` declare methods with the same names as the real targets but are never
 // instantiated, so their sinks must stay clean.
@@ -54,7 +54,7 @@ class Service {
 
     public function __construct() {
         $class = 'Logger';
-        $this->logger = new $class();
+        $this->logger = make($class);
     }
 
     public function act($v) {
@@ -81,9 +81,13 @@ function serve(Service $s, $v) {
 }
 
 $base = 'Base';
-handle(new $base(), $_GET['a']); // Source
+handle(make($base), $_GET['a']); // Source
 $loud = 'Loud';
-handle(new $loud(), $_GET['b']); // Source
+handle(make($loud), $_GET['b']); // Source
 $service = 'LoudService';
-serve(new $service(), $_GET['c']); // Source
+serve(make($service), $_GET['c']); // Source
+
+function make($class) {
+    return new $class();
+}
 ?>

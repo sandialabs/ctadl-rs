@@ -226,6 +226,54 @@ fn a_method_call_on_a_known_class_calls_its_hierarchys_methods() {
     );
 }
 
+/// `new $c(...)` creates each class the source says `$c` can name, calling each one's
+/// constructor; when it cannot say, the value is untagged and no constructor is called.
+#[test]
+fn a_computed_class_name_creates_each_class_it_can_name() {
+    let info = import_str(
+        "<?php
+         class Fs_A { function __construct($x) {} function d() {} }
+         class Fs_B { function __construct($x) {} function d() {} }
+         abstract class Fs_Base { function __construct($x) {} }
+         class Other { function __construct($x) {} function d() {} }
+         function lit() { $c = 'Fs_A'; $o = new $c(1); $o->d(); }
+         function pattern($k) { $k = \"fs_$k\"; $o = new $k(1); $o->d(); }
+         function choice($f) { $c = $f ? Fs_A::class : '\\\\Other'; new $c(1); }
+         function branch($f) { if ($f) { $c = 'Fs_A'; } else { $c = 'Fs_B'; } new $c(1); }
+         function looped() { $c = 'Fs_A'; while (g()) { new $c(1); $c = h(); } }
+         function param($c) { new $c(1); }
+         function shared() { $c = 'Fs_A'; $f = function () use (&$c) { $c = 'Other'; }; new $c(1); }
+         function nomatch($k) { $c = \"Nope_$k\"; new $c(1); }
+         function computed($a, $b) { $c = $a . $b; new $c(1); }",
+    );
+    info.program.verify().unwrap();
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        calls(&info, "lit"),
+        [s(&["Fs_A::__construct"]), s(&["Fs_A::d"])]
+    );
+    // A name with a computed part matches every instantiable class the import declares.
+    assert_eq!(
+        calls(&info, "pattern"),
+        [
+            s(&["Fs_A::__construct", "Fs_B::__construct"]),
+            s(&["Fs_A::d", "Fs_B::d"])
+        ]
+    );
+    assert_eq!(
+        calls(&info, "choice"),
+        [s(&["Fs_A::__construct", "Other::__construct"])]
+    );
+    assert!(ir(&info, "choice").contains("lua<Other>"));
+    // Only a plain assignment in a statement list enclosing the `new` counts, with nothing
+    // between them or around them in a loop that may write the name.
+    assert_eq!(calls(&info, "branch"), Vec::<Vec<String>>::new());
+    assert_eq!(calls(&info, "looped"), [s(&["g"]), s(&["h"])]);
+    for f in ["param", "shared", "nomatch", "computed"] {
+        assert_eq!(calls(&info, f), Vec::<Vec<String>>::new(), "{f}");
+    }
+}
+
 #[test]
 fn a_name_defined_twice_is_renamed_not_merged() {
     let dir = tempfile::tempdir().unwrap();
