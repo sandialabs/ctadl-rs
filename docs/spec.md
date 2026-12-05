@@ -48,8 +48,9 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 | **Global** | A variable a program declares outside any function, written `$name` ([ir.md](ir.md#globals)). One variable for the whole project, shared by every function and every program that declares the name. |
 | **Access path** | A variable followed by a path of fields, offsets, `deref` and `#value` (`x.f.g`, `p.[8].deref`); the unit of taint. Defined, with the IR's semantics, in [ir.md](ir.md). |
 | **Port** | The part of a matched program element that a model attaches to: an argument, the return, or an access path through one. |
+| **Sanitizer** | A port, of a function or of one call site, whose value as the caller sees it after the call is safe for every sink: a flow path that crosses the call onto it is not reported. Declared by a model; see [query.md](query.md#sanitizers). |
 | **Query** | What a run of `ctadl query` reports: one path, or one per source, per sink or per connected pair, between the sources and the sinks it selects: all of them, or those of some kinds. A model file states it; with none, a run reports one path. Defined in [query.md](query.md). |
-| **Model generator** | A declarative rule that finds program elements and attaches sources, sinks, propagations or bridges. See [portcullis.md](portcullis.md), a guide to the current model language, not part of this spec. |
+| **Model generator** | A declarative rule that finds program elements and attaches sources, sinks, sanitizers, propagations or bridges. See [portcullis.md](portcullis.md), a guide to the current model language, not part of this spec. |
 
 ## 3. Requirements
 
@@ -148,7 +149,7 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
                                          Datalog fixpoint)            formatter)
                             ▲                   ▲                         ▲
                             │                   │                         │
-                         models: propagation, bridge, dispatch      models: sources, sinks, query
+                         models: propagation, bridge, dispatch      models: sources, sinks, sanitizers, query
 ```
 
 Each stage reads only what the previous one saved, so stages can be rerun and debugged
@@ -163,10 +164,11 @@ separately.
    approximation, with respect to [ir.md](ir.md)'s semantics. Codegen turns IR, call-resolution policy and
    propagation models into Datalog facts; the index engine runs them to fixpoint, producing
    the call graph and summaries, saved as parquet.
-3. **Query.** Source and sink models are matched by name and signature against the programs,
-   then resolved against the index to call sites and access paths. The query engine answers
-   the run's query with a search over the index, and the formatter maps the paths it found to
-   source locations and writes SARIF. Query results are not persisted.
+3. **Query.** Source, sink and sanitizer models are matched by name and signature against the
+   programs, then resolved against the index to call sites and access paths. The query engine
+   answers the run's query with a search over the index, which takes no step a sanitizer cuts,
+   and the formatter maps the paths it found to source locations and writes SARIF. Query
+   results are not persisted.
 
 ### 4.2 Analysis
 
@@ -245,16 +247,27 @@ more of these to a port of each match:
   another import). Like a call, it maps formals and returns and nothing for globals, which both
   sides already share;
 - a **dispatch**: the targets a virtual call resolves to, replacing call resolution there. Its
-  summary flows may be deep reads too.
+  summary flows may be deep reads too;
+- a **sanitizer**, on the return or an argument: what the call hands back there is safe for
+  every sink. It has no kind. A flow path that crosses such a call onto the port, by the
+  call's summary, a propagation or a return out of its body, is not reported. A sanitizer on a
+  function applies at a call only when every resolved target carries one. It cuts only the
+  crossings the flow path itself takes, not a call hidden in another function's summary, so a
+  wrapper is declared a sanitizer itself.
+  And it cuts only an edge the index has: a function with no body and no propagation already
+  stops every flow, for every sink, so a sanitizer on it cuts nothing until a propagation says
+  what flows through it. Guards and validators, which act through branch conditions, are not
+  sanitizers.
 
-Propagation, bridge and dispatch models are consumed at index time; sources and sinks at query
-time. A model file may also state the run's query, at most one among the files a run loads: one
-path in all, or one per source, per sink or per connected pair, from the sources one side
-selects to the sinks the other selects, all of them or by kind. With no query a run reports one
+Propagation, bridge and dispatch models are consumed at index time; sources, sinks and
+sanitizers at query time, so a sanitizer leaves the index unchanged. A model file may also
+state the run's query, at most one among the files a run loads: one path in all, or one per
+source, per sink or per connected pair, from the sources one side selects to the sinks the
+other selects, all of them or by kind. With no query a run reports one
 path from some source to some sink ([portcullis.md](portcullis.md#queries)). A kind changes
 what is reported only through a query that selects by it, and a side that selects by kind never
 selects a source or sink with no kind. The built-in defaults, per language
-in `ctadl-ascent/src/models/defaults`, declare no source, sink or query.
+in `ctadl-ascent/src/models/defaults`, declare no source, sink, sanitizer or query.
 
 ### 4.4 Source info
 
@@ -286,8 +299,10 @@ array `taintVertices`. No message names a kind. It names its source and sink as 
 `sink`, each the end's vertex, owner, caller when it is at a call, and physical locations, and
 for the source whether it saturates, as that source's or sink's own result does; a source result
 carries `saturating` too. The run records the query it answered in its `query` property, with
-`eachSource` and `eachSink`, whether each side of it is `each`. `CTADL0xxx` notifications report
-on the run itself.
+`eachSource` and `eachSink`, whether each side of it is `each`, and `sanitizerSites`, the number
+of sanitizer sites it applied, when there is one. A sanitizer adds no result and no property to
+a flow path result. `CTADL0xxx` notifications report on the run itself, among them each sanitizer
+rule that cuts nothing, and why.
 
 A `C0007.absorbing-function` result, `kind: "review"` and `level: "none"`, is a flow path from a
 source to argument `k` of a call to a callee with no body and no model, by the test of
