@@ -1473,6 +1473,7 @@ dependencies = [
  "ctadl-ir",
  "hashbrown 0.16.1",
  "log",
+ "serde_json",
  "smallvec",
  "source-info",
  "tempfile",

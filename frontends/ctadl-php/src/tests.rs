@@ -4,7 +4,7 @@ fn import_str(src: &str) -> ProgramInfo {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.php");
     std::fs::write(&path, src).unwrap();
-    import_php(&path).unwrap()
+    import_php(&path).unwrap().program_info
 }
 
 /// Every regression case parses, lowers and verifies.
@@ -17,7 +17,9 @@ fn regression_cases_lower_and_verify() {
         if p.extension().and_then(|e| e.to_str()) != Some("php") {
             continue;
         }
-        let info = import_php(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let info = import_php(&p)
+            .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+            .program_info;
         if let Err(e) = info.program.verify() {
             panic!("{}: {e:?}", p.display());
         }
@@ -349,7 +351,7 @@ fn a_name_defined_twice_is_renamed_not_merged() {
         "<?php namespace N; use C; function f() { return C::m(); }",
     )
     .unwrap();
-    let info = import_php(dir.path()).unwrap();
+    let info = import_php(dir.path()).unwrap().program_info;
     info.program.verify().unwrap();
     let names: Vec<&str> = info
         .program
@@ -376,4 +378,54 @@ fn a_closure_is_a_function_pointer_and_its_captures_live_in_its_global() {
     let main = ir(&info, "__php_main__::t.php");
     assert!(main.contains(&format!("ptr<{}>", closure.name)), "{main}");
     assert!(main.contains("funcptr-call"), "{main}");
+}
+
+/// Node kinds lowered for their operands only, and dropped writes to a whole superglobal, are
+/// each one counted notification per import, not one per site.
+#[test]
+fn unhandled_syntax_is_counted_in_notifications() {
+    use ctadl_import::notifications::{SYNTAX_NOT_LOWERED, property, property_u64};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.php");
+    std::fs::write(
+        &path,
+        "<?php declare(strict_types=1);
+         function g() { yield $_GET['a']; yield 'k' => [1]; }
+         a: goto a;
+         $_POST = []; $_GET = [];",
+    )
+    .unwrap();
+    let notes = import_php(&path).unwrap().notifications;
+    let found: Vec<_> = notes.of(&SYNTAX_NOT_LOWERED).collect();
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let by_message = |id: &str| {
+        *found
+            .iter()
+            .find(|n| n.message.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no `{id}` notification in {found:#?}"))
+    };
+    let kinds = by_message("kinds");
+    // Each unhandled node counts once: its operands (the directive, the label name, the
+    // key-value pair) are not counted under it.
+    assert_eq!(
+        property(kinds, "kinds").unwrap(),
+        &serde_json::json!({
+            "declare_statement": 1,
+            "goto_statement": 1,
+            "named_label_statement": 1,
+            "yield_expression": 2,
+        }),
+    );
+    assert_eq!(property_u64(kinds, "count"), Some(5));
+    assert_eq!(
+        property_u64(by_message("wholeGlobalWrites"), "count"),
+        Some(2)
+    );
+
+    // A comment is not counted, even where the lowering meets it as an expression.
+    let clean = tempfile::tempdir().unwrap();
+    let path = clean.path().join("t.php");
+    std::fs::write(&path, "<?php if (/* c */ $_GET['a']) { echo $_GET['a']; }").unwrap();
+    let notes = import_php(&path).unwrap().notifications;
+    assert!(notes.is_empty(), "{notes:#?}");
 }

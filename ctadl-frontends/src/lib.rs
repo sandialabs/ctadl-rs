@@ -151,7 +151,10 @@ fn import_artifact_in(
         import.name,
         import.artifact_path.display()
     );
-    #[cfg_attr(not(any(feature = "dex", feature = "jvm")), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "dex", feature = "jvm", feature = "php")),
+        allow(unused_mut)
+    )]
     let mut notifications = Notifications::new();
     let program_info = match &import.language {
         #[cfg(feature = "dex")]
@@ -214,7 +217,11 @@ fn import_artifact_in(
         Lua => return Err(unsupported(Lua, "lua")),
 
         #[cfg(feature = "php")]
-        Php => ctadl_php::import_php(&import.artifact_path)?,
+        Php => {
+            let php = ctadl_php::import_php(&import.artifact_path)?;
+            notifications.extend(php.notifications, None);
+            php.program_info
+        }
         #[cfg(not(feature = "php"))]
         Php => return Err(unsupported(Php, "php")),
 
