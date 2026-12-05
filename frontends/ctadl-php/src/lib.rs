@@ -34,7 +34,8 @@
 //!   or computed key, an append `$a[]`, a positional array literal) is
 //!   [`ELEMENT_FIELD`](ctadl_ir::cir::ELEMENT_FIELD) (`[]`), the field the Dex, JVM and CIL front
 //!   ends keep elements at. A computed key's own value is stored at the field `%key`, which is
-//!   where a `foreach` key variable reads it.
+//!   where a `foreach` key variable reads it. An array literal nested in another is stored
+//!   at the composed access path ([`Lowerer::fill_array`]).
 //! - **Globals** ([`Lowerer::global_ref`]). Each superglobal (`$_GET`, `$_POST`, ...) is the
 //!   global of its name, and an element of it is a field: `$_GET['id']` is `$_GET.id`. A write
 //!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
@@ -2261,9 +2262,9 @@ impl<'a> Lowerer<'a> {
 
     /// Stores the elements of the array literal `node` under `base`. An element that is itself
     /// an array literal is filled in place, at the access path it composes to
-    /// (`[['k' => $v]]` stores `$v` at `.[].k`), not copied in from a temporary: the index
-    /// follows a taint only onto access paths the program names, and a read of the outer
-    /// array's element (`foreach`, `$a[0]`) then finds `.k` under it.
+    /// (`[['k' => $v]]` stores `$v` at `.[].k`): the index follows a taint only onto access
+    /// paths the program names, so a read of the outer array's element (`foreach`, `$a[0]`)
+    /// finds `.k` under it only if that path is named.
     fn fill_array(&mut self, node: Node<'a>, base: AccessPath) {
         let at = |seg: PathSegment| {
             let mut ap = base.clone();
