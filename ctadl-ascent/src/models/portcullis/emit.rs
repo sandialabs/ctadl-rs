@@ -417,6 +417,7 @@ fn emit_head(
             tally.stats.sinks += 1;
             note_match(tally, site.function);
         }
+        HeadKind::Sanitizer { .. } => todo!("red: phase 2"),
         HeadKind::Propagation { flow } => {
             // A propagation is one function's summary; a port of it may instead name a global,
             // which the summary row is rooted at (G7). The function is the other port's anchor.

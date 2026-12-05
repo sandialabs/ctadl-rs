@@ -700,6 +700,83 @@ fn each_phase_keeps_its_own_heads_and_counts_the_rest() {
     assert_eq!(query_report.phase_warning(), None);
 }
 
+/// A `sanitizer` head is the query phase's, like a source or sink: the index phase counts the
+/// rule among what it ignores, and the query phase matches it as a sanitizer, never as an
+/// endpoint.
+#[test]
+#[ignore = "red: phase 2"]
+fn each_phase_keeps_its_sanitizer_heads() {
+    let file = portcullis::PortcullisFile::from_text(
+        "test.ctadl",
+        r#"sanitizer(F::return) :- fun(F, name = "emit");"#,
+    )
+    .expect("loads");
+    let set = portcullis::PortcullisModelSet { files: vec![file] };
+    for (phase, sanitizers, warning) in [
+        (
+            portcullis::Phase::Index,
+            0usize,
+            Some(
+                "ctadl index is ignoring 1 model rule(s) that declare only \
+                 source/sink/sanitizer heads; they take effect in the other phase",
+            ),
+        ),
+        (portcullis::Phase::Query, 1usize, None),
+        (portcullis::Phase::All, 1usize, None),
+    ] {
+        let (out, report) = run_set(&set, phase);
+        assert_eq!(out.sanitizers.len(), sanitizers, "{phase:?}");
+        assert!(out.endpoints.is_empty(), "{phase:?}");
+        assert_eq!(report.phase_warning().as_deref(), warning, "{phase:?}");
+        if sanitizers > 0 {
+            let s = &out.sanitizers[0];
+            assert_eq!(s.function.to_string(), "Lc/Log;->emit(Ljava/lang/String;)V");
+            assert_eq!(s.selector_ty, FormalIndexTypeTag::Return);
+            assert!(!s.callsite_scoped, "{phase:?}");
+        }
+    }
+}
+
+/// The endpoint digest is over the files that declare a source or a sink; a file whose only
+/// query-phase heads are sanitizers is not in it.
+#[test]
+#[ignore = "red: phase 2"]
+fn a_sanitizer_file_is_not_an_endpoint_file() {
+    let file = |name: &str, text: &str| {
+        portcullis::PortcullisFile::from_text(name, text).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let set = portcullis::PortcullisModelSet {
+        files: vec![
+            file("sink.ctadl", r#"sink(F::arg(0)) :- fun(F, name = "emit");"#),
+            file(
+                "sanitizer.ctadl",
+                r#"sanitizer(F::return) :- fun(F, name = "emit");"#,
+            ),
+        ],
+    };
+    let files: Vec<&std::path::PathBuf> = set.endpoint_files().collect();
+    assert_eq!(files, vec![&std::path::PathBuf::from("sink.ctadl")]);
+}
+
+/// Sanitizer heads of several rules that match one port of one function give one sanitizer.
+#[test]
+#[ignore = "red: phase 2"]
+fn sanitizer_heads_on_one_port_give_one_match() {
+    let out = run(
+        &java_program(),
+        r#"
+        sanitizer(F::return) :- fun(F, name = "emit");
+        sanitizer(F::return) :- fun(F, parent = "Lc/Log;");
+        "#,
+    );
+    assert_eq!(out.sanitizers.len(), 1, "{:?}", out.sanitizers);
+    assert_eq!(
+        out.sanitizers[0].function.to_string(),
+        "Lc/Log;->emit(Ljava/lang/String;)V"
+    );
+    assert!(out.endpoints.is_empty());
+}
+
 /// Runs every rule of `set` for `phase` against the Java program.
 fn run_set(
     set: &portcullis::PortcullisModelSet,
@@ -1034,6 +1111,33 @@ fn a_self_port_is_rejected_where_a_global_cannot_be() {
         ),
         (
             r#"source(G::return) :- global(G);"#,
+            "its port is 'G::self'",
+        ),
+    ] {
+        let err = match portcullis::PortcullisFile::from_text("test.ctadl", rule) {
+            Err(e) => format!("{e:#}"),
+            Ok(_) => panic!("{rule}: accepted"),
+        };
+        assert!(err.contains(want), "{rule}: {err}");
+    }
+}
+
+/// A sanitizer's port is a function's or a call site's `return` or argument: a `self` port, a
+/// `local(L)` port and a global anchor are each a load error.
+#[test]
+#[ignore = "red: phase 2"]
+fn a_sanitizer_port_is_a_return_or_an_argument() {
+    for (rule, want) in [
+        (
+            r#"sanitizer(G::self) :- global(G, name = "h");"#,
+            "a 'self' port is valid only on a source, a sink or a propagation",
+        ),
+        (
+            r#"sanitizer(F::local(L)) :- fun(F, name = "getter"), local(F, L);"#,
+            "a 'local(L)' port is valid only on a source or sink",
+        ),
+        (
+            r#"sanitizer(G::return) :- global(G);"#,
             "its port is 'G::self'",
         ),
     ] {

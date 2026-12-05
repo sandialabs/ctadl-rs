@@ -131,6 +131,58 @@ fn parses_example_rules() {
     );
 }
 
+/// A `sanitizer` head takes a `return` or argument port, with an access path, anchored at a
+/// function or at a call site.
+#[test]
+#[ignore = "red: phase 2"]
+fn parses_sanitizer_heads() {
+    let program = parse(
+        r#"
+        sanitizer(F::return) :- fun(F, name = "esc");
+        sanitizer(F::arg(0).f) :- fun(F, name = "esc");
+        sanitizer(F::arg(_)) :- fun(F, name = "esc");
+        sanitizer(F::arg(I)) :- fun(F, name = "esc"), param(F, I);
+        sanitizer(S::return) :- fun(C, name = "main"), callsite(C, S, callee_string = "esc");
+        "#,
+    );
+    assert_eq!(program.rules.len(), 5);
+    let ports: Vec<(&PortExpr, &Head)> = program
+        .rules
+        .iter()
+        .map(|rule| {
+            assert_eq!(rule.heads.len(), 1);
+            let head = &rule.heads[0];
+            match &head.kind {
+                HeadKind::Sanitizer { port } => (port, head),
+                other => panic!("expected a sanitizer, got {other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(ports[0].1.kind.relation_name(), "sanitizer");
+    assert!(matches!(ports[0].0.port.base, PortBase::Return));
+    assert!(ports[0].0.port.path.is_empty());
+    assert!(matches!(ports[1].0.port.base, PortBase::Arg(0)));
+    assert_eq!(
+        ports[1].0.port.path,
+        vec![ctadl_ir::cir::PathSegment::field("f")]
+    );
+    assert!(matches!(ports[2].0.port.base, PortBase::AnyArg));
+    assert!(matches!(&ports[3].0.port.base, PortBase::ArgVar(v) if v == "I"));
+    assert!(matches!(ports[4].0.port.base, PortBase::Return));
+    assert!(
+        matches!(&ports[4].0.anchor, Some(Term::Var(v)) if v == "S"),
+        "anchored at the call site: {:?}",
+        ports[4].0.anchor
+    );
+    for rule in &program.rules {
+        assert_eq!(
+            rule.phases(),
+            (false, true),
+            "a sanitizer is read at query time"
+        );
+    }
+}
+
 /// A query has one spelling: `any` left out, constraints in written order, set members sorted,
 /// no `name`. The spelling parses back to a query that selects the same.
 #[test]
@@ -325,6 +377,65 @@ fn a_malformed_query_is_named() {
             "{text}: expected {message:?} at {prefix:?}, got:\n{err}"
         );
         assert!(!err.contains("expected"), "{text}: a syntax error:\n{err}");
+    }
+}
+
+/// Each way a `sanitizer` head can be malformed is an error at the part that is wrong, with a
+/// message that names it, rather than a syntax error. A sanitizer takes no attribute, `kind`
+/// included. One row per error: the text, where the error starts, and a piece of its message.
+#[test]
+#[ignore = "red: phase 2"]
+fn a_malformed_sanitizer_is_named() {
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            r#"sanitizer(F::return, kind = "Sql") :- fun(F);"#,
+            "kind",
+            "'kind' is not an attribute of 'sanitizer'",
+        ),
+        (
+            "sanitizer(F::return, wildcard = true) :- fun(F);",
+            "wildcard",
+            "'wildcard' is not an attribute of 'sanitizer'",
+        ),
+        (
+            "sanitizer(F::return, saturating = true) :- fun(F);",
+            "saturating",
+            "'saturating' is not an attribute of 'sanitizer'",
+        ),
+        (
+            "sanitizer(F::return, strength = 1) :- fun(F);",
+            "strength",
+            "'strength' is not an attribute of 'sanitizer'",
+        ),
+        (
+            "sanitizer(F::return <- F::arg(0)) :- fun(F);",
+            "sanitizer",
+            "'sanitizer' takes a port, not a flow",
+        ),
+        (
+            r#"sanitizer(".f") :- fun(F);"#,
+            "sanitizer",
+            "'sanitizer' takes a port such as 'F::return' or 'F::arg(0)'",
+        ),
+        (
+            "sanitizer() :- fun(F);",
+            "sanitizer",
+            "'sanitizer' takes exactly one port",
+        ),
+    ];
+    for (text, at, message) in rows {
+        let err = check_err(text);
+        let col = text.find(at).expect("the row's position is in its text") + 1;
+        let prefix = format!("test.ctadl:1:{col}: ");
+        assert!(
+            err.lines()
+                .any(|line| line.contains(&prefix) && line.contains(message)),
+            "{text}: expected {message:?} at {prefix:?}, got:\n{err}"
+        );
+        assert!(
+            !err.contains("output relation"),
+            "{text}: a syntax error:\n{err}"
+        );
     }
 }
 

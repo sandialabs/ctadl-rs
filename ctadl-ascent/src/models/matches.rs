@@ -218,6 +218,27 @@ pub struct EndpointMatch {
     pub local_index: Option<u32>,
 }
 
+/// A `sanitizer` head's match, before it is resolved against the index: the port of a function,
+/// or of its call sites, whose output the query treats as safe.
+///
+/// Its own type rather than an [`EndpointMatch`]: it is neither a source nor a sink, and must
+/// not reach what reads endpoints (Stage 2's `QueryEndpoint`s, codegen's dispatch refusal).
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct SanitizerMatch {
+    /// Name of the function. For a callsite-scoped sanitizer this is the callee.
+    pub function: facts::Str,
+    /// Selector type tag for the port.
+    pub selector_ty: FormalIndexTypeTag,
+    /// Formal index, when the selector carries one.
+    pub index: Option<i16>,
+    /// The port's access path.
+    pub path: facts::Path,
+    /// As for [`EndpointMatch::in_function`].
+    pub in_function: Option<facts::Str>,
+    /// As for [`EndpointMatch::callsite_scoped`].
+    pub callsite_scoped: bool,
+}
+
 /// Everything a models file matched, accumulated across every (import x model file) pair.
 ///
 /// Accumulation is append-only and its *order* is only required to be deterministic, not
@@ -240,6 +261,8 @@ pub struct ProgramModelMatches {
     /// endpoints, so deduplicating here would change a reported number. Two model files that
     /// match the same port on the same function legitimately contribute two entries.
     pub endpoints: Vec<EndpointMatch>,
+    /// Matched sanitizer models, query time only.
+    pub sanitizers: Vec<SanitizerMatch>,
     /// Paths a *user* declared (`access_paths`) that occur nowhere in the IR, so nothing else
     /// would ever register them. Phase 2 seeds them into the initial indexer paths.
     ///
@@ -399,6 +422,7 @@ impl ProgramModelMatches {
         self.propagations.is_empty()
             && self.deep_propagations.is_empty()
             && self.endpoints.is_empty()
+            && self.sanitizers.is_empty()
             && self.declared_paths.is_empty()
             && self.skip_analysis.is_empty()
             && self.mem2reg_modes.is_empty()
