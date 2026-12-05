@@ -80,13 +80,7 @@ fn tnt_test_with(filename: &std::path::Path, models: &[std::path::PathBuf]) -> a
 fn is_known_limitation(path: &std::path::Path) -> bool {
     matches!(
         path.file_name().and_then(|n| n.to_str()),
-        Some(
-            "substitute_prefix_demo.tnt"
-                | "path_composition_store.tnt"
-                | "alias_cycle.tnt"
-                // red: phase 7
-                | "sanitizer_cut.tnt"
-        )
+        Some("substitute_prefix_demo.tnt" | "path_composition_store.tnt" | "alias_cycle.tnt")
     )
 }
 

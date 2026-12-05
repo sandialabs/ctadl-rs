@@ -19,7 +19,7 @@ start:
 def main() {
 start:
   s = source(S);
-  source(s, T);
+  errsource(s, T);
   r = esc(s);
   errsink(r, S);
   errsink(r, T);
