@@ -723,8 +723,12 @@ fn read_config(path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_bad_labels, first_bad_step};
+    use super::{
+        codeflow_connects_source_and_sink, collect_codeflow_start_lines, collect_flow_result_lines,
+        ends_problem, first_bad_labels, first_bad_step, read_expected_lines,
+    };
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
 
     /// One path result, with its labels, its ends and one flow: a call step, a summarized step
     /// and a sink step; its source and sink results; and the query recorded: each as
@@ -968,5 +972,109 @@ mod tests {
             { "ruleId": "C0001.tainted-path", "kind": "open", "level": "none" },
         ]}]});
         assert_eq!(first_bad_labels(&none_found), None);
+    }
+
+    /// One absorbing result, as `ctadl query` writes it for `query(source -> each absorbing);`:
+    /// its labels, its `source` and `absorbed` ends, and one flow from a source step through a
+    /// call step and a summarized step to the absorbed step at the call that takes the taint;
+    /// its source result; and the query recorded.
+    fn absorbing_flow() -> Value {
+        let at = |line: i64| json!({ "artifactLocation": { "uri": "a.c" }, "region": { "startLine": line } });
+        let step = |message: &str, line: i64, props: Value| json!({ "location": { "physicalLocation": at(line), "message": { "text": message } }, "properties": props });
+        json!({ "runs": [{ "results": [{
+            "ruleId": "C0007.absorbing-function",
+            "kind": "review",
+            "level": "none",
+            "message": { "text": "Taint reaches argument 0 of log_one, which has no body and no model" },
+            "locations": [{ "physicalLocation": at(9) }],
+            "properties": {
+                "taintLabels": ["File"],
+                "taintVertices": ["call-arg(5, 0)", "call-arg(9, 0)"],
+                "callSitesReached": 1,
+                "source": {
+                    "taintVertex": "call-arg(3, 1)", "owner": "function get_a", "caller": "main",
+                    "saturating": false,
+                },
+                "absorbed": {
+                    "taintVertex": "call-arg(9, 0)", "owner": "function log_one", "caller": "main",
+                    "physicalLocations": [at(9)], "callee": "log_one", "argument": 0,
+                },
+            },
+            "codeFlows": [{ "threadFlows": [{ "locations": [
+                step("source call-arg(3, 1) in get_a", 3,
+                     json!({ "taintVertex": "call-arg(3, 1)" })),
+                step("call call-arg(5, 0) in copy_a", 5,
+                     json!({ "taintVertex": "call-arg(5, 0)", "callee": "copy_a" })),
+                step("call call-arg(7, 0).bar in A", 7,
+                     json!({ "taintVertex": "call-arg(7, 0).bar", "summarized": true })),
+                step("absorbed call-arg(9, 0) in main", 9,
+                     json!({ "taintVertex": "call-arg(9, 0)" })),
+            ]}]}],
+        }, {
+            "ruleId": "C0003.taint-source",
+            "kind": "informational",
+            "locations": [{ "logicalLocations": [{ "index": 0 }] }],
+            "properties": {
+                "taintLabels": ["File"], "taintVertex": "call-arg(3, 1)", "saturating": false,
+            },
+        }],
+        "logicalLocations": [
+            { "kind": "member", "name": "get_a", "fullyQualifiedName": "get_a" },
+        ],
+        "properties": { "query": {
+            "text": "query(source -> each absorbing);", "eachSource": false, "eachSink": true,
+            "results": 1,
+        }},
+        }]})
+    }
+
+    #[test]
+    #[ignore = "red: phase 9"]
+    fn an_absorbed_step_closes_a_flow() {
+        let doc = absorbing_flow();
+        assert_eq!(first_bad_step(&doc), None);
+        let dir = std::env::temp_dir().join(format!("xtask-absorbed-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sarif = dir.join("out.sarif");
+        std::fs::write(&sarif, doc.to_string()).unwrap();
+        let config = dir.join("case.json");
+        std::fs::write(&config, r#"{ "expected_lines": [9] }"#).unwrap();
+        let connects = codeflow_connects_source_and_sink(&sarif).unwrap();
+        let expected = read_expected_lines(&config).unwrap();
+        let reached = collect_codeflow_start_lines(&sarif).unwrap();
+        let result_lines = collect_flow_result_lines(&sarif).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            connects,
+            "the source step and the absorbed step are not connected"
+        );
+        assert_eq!(expected, [9]);
+        assert!(
+            reached.contains(&9),
+            "the absorbed line is not reached: {reached:?}"
+        );
+        assert_eq!(result_lines, BTreeSet::from([9]));
+    }
+
+    #[test]
+    #[ignore = "red: phase 9"]
+    fn a_c0007_result_is_checked() {
+        let doc = absorbing_flow();
+        assert_eq!(first_bad_labels(&doc), None);
+        assert_eq!(ends_problem(&doc["runs"][0]), None);
+        let edits: [(&str, fn(&mut Value)); 2] = [
+            ("an absorbing result with sinkLabels", |d| {
+                result_props(d).insert("sinkLabels".into(), json!(["Exec"]));
+            }),
+            ("an absorbing result with no absorbed", |d| {
+                result_props(d).remove("absorbed");
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = absorbing_flow();
+            edit(&mut doc);
+            assert_ne!(doc, absorbing_flow(), "{what}: the edit changed nothing");
+            assert!(first_bad_labels(&doc).is_some(), "{what}: not reported");
+        }
     }
 }
