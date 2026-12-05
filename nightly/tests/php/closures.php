@@ -30,4 +30,27 @@ echo apply($param, $tainted); // Sink
 
 $callable = 'strval';
 echo $callable($tainted); // Sink
+
+// String callables naming functions the file defines: a concatenation, `call_user_func` and
+// `call_user_func_array`, and one whose function drops its argument.
+function show($v) {
+    echo $v; // Sink
+}
+$show = 'sh' . 'ow';
+$show($tainted);
+
+function run_it($v) {
+    exec($v); // Sink
+}
+call_user_func('run_it', $tainted);
+
+function pass_it($v) {
+    passthru($v); // Sink
+}
+call_user_func_array('pass_it', [$tainted]);
+
+function keep($v) {
+    return 'clean';
+}
+echo call_user_func('keep', $tainted);
 ?>

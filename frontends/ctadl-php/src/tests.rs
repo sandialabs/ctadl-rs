@@ -293,6 +293,45 @@ fn a_computed_class_name_creates_each_class_it_can_name() {
     }
 }
 
+/// `$f(...)`, `call_user_func` and `call_user_func_array` call each function the source says the
+/// callable string can name; when it cannot say, the call stays a call through a value or of
+/// the external `call_user_func`.
+#[test]
+fn a_callable_string_calls_each_function_it_can_name() {
+    let info = import_str(
+        "<?php
+         namespace N;
+         function cb_a($x) {}
+         function cb_b($x) {}
+         class K { static function m($x) {} }
+         function lit() { $f = 'N\\\\cb_a'; $f(1); }
+         function pattern($k) { $f = \"n\\\\cb_$k\"; $f(1); }
+         function builtin($f) { $f = $f ? 'strval' : 'N\\\\cb_b'; $f(1); }
+         function user() { call_user_func('n\\\\CB_A', 1); call_user_func_array('strval', [1]); }
+         function relative() { call_user_func('cb_a', 1); }
+         function param($f) { $f(1); call_user_func($f, 1); }
+         function method() { call_user_func('N\\\\K::m', 1); }
+         function packed($a) { call_user_func_array('N\\\\cb_a', $a); }
+         function nomatch($k) { $f = \"nope_$k\"; $f(1); }",
+    );
+    info.program.verify().unwrap();
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(calls(&info, "N\\lit"), [s(&["N\\cb_a"])]);
+    // A name with a computed part matches every function the import defines.
+    assert_eq!(calls(&info, "N\\pattern"), [s(&["N\\cb_a", "N\\cb_b"])]);
+    // A name the import does not define is an external, named from the global namespace.
+    assert_eq!(calls(&info, "N\\builtin"), [s(&["N\\cb_b", "strval"])]);
+    assert_eq!(calls(&info, "N\\user"), [s(&["N\\cb_a"]), s(&["strval"])]);
+    assert_eq!(calls(&info, "N\\relative"), [s(&["cb_a"])]);
+    for f in ["param", "nomatch"] {
+        let body = ir(&info, &format!("N\\{f}"));
+        assert!(body.contains("funcptr-call"), "{f}: {body}");
+    }
+    assert_eq!(calls(&info, "N\\param"), [s(&["call_user_func"])]);
+    assert_eq!(calls(&info, "N\\method"), [s(&["call_user_func"])]);
+    assert_eq!(calls(&info, "N\\packed"), [s(&["call_user_func_array"])]);
+}
+
 #[test]
 fn a_name_defined_twice_is_renamed_not_merged() {
     let dir = tempfile::tempdir().unwrap();
