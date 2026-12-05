@@ -73,6 +73,7 @@ pub mod path_group;
 pub mod path_set;
 pub mod profile;
 pub mod source_info;
+pub mod stop;
 
 // Column encodings for the relations that `Storage::Lsm` moves onto the `lsm` provider. All of
 // them are `Copy`, fixed-width and free of padding. `Path` and a local `FlowVariable`'s `Str` are
