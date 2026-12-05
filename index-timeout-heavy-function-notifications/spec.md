@@ -107,6 +107,8 @@ sequence the work.
   that index carries it into its SARIF. Its message states the limit and that results are
   partial; its properties hold `timeoutSecs`. A run that reaches its fixpoint adds none.
 
+> Superseded: merged as CTADL0114.index-stopped, messages timeout and memory-limit, property stopReason (#274).
+
 ### The heavy-function scan
 
 - R7. **Heavy functions are found.** After a timed-out run, the engine counts the `locals` rows
@@ -223,6 +225,8 @@ Two descriptors in `ctadl-import/src/notifications.rs`, after `CTADL0113`:
   "the index stopped at its {0} s limit before reaching a fixpoint; every result from it may be
   missing flows". Arguments: limit, then fixpoint seconds. Properties: `timeoutSecs`, and, when no function is
   heavy, `topSharePercent`.
+
+> Superseded: merged as CTADL0114.index-stopped, messages timeout and memory-limit, property stopReason (#274).
 - `CTADL0115.heavy-function`, "Function dominates the index". One message, `default`:
   "{0} holds {1} of {2} `{4}` rows ({3}%) when the index stopped after {5} s. To index without
   its body, losing every flow through it and the calls it makes unless a propagation model
