@@ -662,8 +662,6 @@ proof fn lemma_strict_props_key<A>(oa: spec_fn(A, A) -> Ordering)
     ensures
         strict(ord_props_key(oa)),
 {
-    // statements: phase 11
-    admit();
     lemma_ord_keyed(oa);
     lemma_ord_end(oa);
     lemma_strict_lex(oa);
@@ -676,11 +674,16 @@ proof fn lemma_strict_props_key<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_strict_opt(ord_end(oa));
     let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
     let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
-    lemma_strict_pair(oe, oe);
-    lemma_strict_pair(ob, ord_pair(oe, oe));
-    lemma_strict_pair(o1, ord_pair(ob, ord_pair(oe, oe)));
-    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
-    lemma_strict_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    lemma_strict_pair(o1, o1);
+    lemma_strict_pair(o1, ord_pair(o1, o1));
+    lemma_strict_pair(oe, ord_pair(o1, ord_pair(o1, o1)));
+    lemma_strict_pair(oe, ord_pair(oe, ord_pair(o1, ord_pair(o1, o1))));
+    let ends = ord_pair(oe, ord_pair(oe, ord_pair(oe, ord_pair(o1, ord_pair(o1, o1)))));
+    lemma_strict_pair(oe, ord_pair(oe, ord_pair(oe, ord_pair(o1, ord_pair(o1, o1)))));
+    lemma_strict_pair(ob, ends);
+    lemma_strict_pair(o1, ord_pair(ob, ends));
+    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ends)));
+    lemma_strict_pair(ok, ord_pair(o1, ord_pair(ob, ends)));
     lemma_strict_pair(os, tail);
     lemma_strict_pair(os, ord_pair(os, tail));
     lemma_strict_pair(os, ord_pair(os, ord_pair(os, tail)));
