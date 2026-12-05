@@ -74,11 +74,13 @@ pub enum Kind {
         models: PathBuf,
     },
     /// A `.php` file imported through the PHP frontend, with its `-query.json` (the sink lines)
-    /// and `-query.ctadl` models.
+    /// and `-query.ctadl` models, checked against the dynamic oracle ([`crate::oracle`]) too.
     Php {
         source: PathBuf,
         query: PathBuf,
         models: PathBuf,
+        /// The case's `<stem>.oracle.json5`, if it has one.
+        sidecar: Option<PathBuf>,
     },
     /// Java `native` methods plus the shared library implementing them,
     /// co-indexed as two imports of one project so the JNI bridge has both
@@ -468,8 +470,8 @@ fn discover_lua(lua_dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
-/// Pair each `foo.php` with its `foo-query.json` and `foo-query.ctadl`. Cases report as
-/// `Php:foo`.
+/// Pair each `foo.php` with its `foo-query.json`, `foo-query.ctadl` and `foo.oracle.json5` if
+/// there is one. Cases report as `Php:foo`.
 fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = Vec::new();
     if !dir.is_dir() {
@@ -490,6 +492,7 @@ fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
                 source: absolute(&entry)?,
                 models: case_models(&query)?,
                 query: absolute(&query)?,
+                sidecar: oracle_sidecar(dir, &stem)?,
             },
         });
     }
@@ -527,12 +530,7 @@ fn discover_python(py_dir: &Path) -> Result<Vec<TestCase>> {
         } else {
             continue;
         };
-        let sidecar = py_dir.join(format!("{stem}.oracle.json5"));
-        let sidecar = if sidecar.is_file() {
-            Some(absolute(&sidecar)?)
-        } else {
-            None
-        };
+        let sidecar = oracle_sidecar(py_dir, &stem)?;
         let source = absolute(&entry)?;
         let models = absolute(&models)?;
         let case =
@@ -710,6 +708,12 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>> {
 /// so every input path must be absolute to remain valid after we change cwd.
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::fs::canonicalize(path).with_context(|| format!("failed to resolve {}", path.display()))
+}
+
+/// `dir/<stem>.oracle.json5`, the case's [`crate::oracle::Sidecar`], if there is one.
+fn oracle_sidecar(dir: &Path, stem: &str) -> Result<Option<PathBuf>> {
+    let sidecar = dir.join(format!("{stem}.oracle.json5"));
+    sidecar.is_file().then(|| absolute(&sidecar)).transpose()
 }
 
 fn file_stem(path: &Path) -> Result<String> {

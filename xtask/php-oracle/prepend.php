@@ -1,18 +1,17 @@
 <?php
 // The PHP dynamic oracle: runs a regression case for real and records which sinks tainted data
 // reaches. `cargo xtask regression` loads this with `auto_prepend_file`; see docs/php.md and
-// xtask/src/php_oracle.rs.
+// xtask/src/oracle/php.rs.
 //
 // Sources: every superglobal element the case names with a literal key (`$_GET['id']`) holds a
 // marker string, `§T:_GET.id§`, which string operations carry along. Sinks: the functions named
 // in CTADL_ORACLE_SINKS, which xtask disables with `disable_functions` so that this file can
-// define them, and `echo`/`print`, seen through an output buffer. A sink call whose arguments
-// contain a marker is a flow. With Xdebug loaded, the lines the case executed are recorded too.
+// define them, and `echo`/`print`, seen through an output buffer. A call to a sink named in
+// CTADL_ORACLE_RECORD whose arguments contain a marker is a flow. With Xdebug loaded, the lines
+// the case executed are recorded too.
 //
-// The report, one JSON object, goes to the file named by CTADL_ORACLE_OUT:
-//   {"status": "ok" | "error: ...", "flows": [{"source", "source_line", "sink", "sink_line",
-//    "arg", "path"}], "executed": [lines]}
-// `source_line` and `path` are null: a superglobal source has no line of its own.
+// The report goes to the file named by CTADL_ORACLE_OUT, in the shape xtask/src/oracle/mod.rs
+// gives. `source_line` and `path` are null: a superglobal source has no line of its own.
 
 namespace {
     final class CtadlOracle
@@ -20,6 +19,8 @@ namespace {
         public static string $script = '';
         public static array $flows = [];
         public static string $status = 'ok';
+        /** The sinks whose flows are recorded. */
+        public static array $record = [];
 
         public static function markers(string $text): array
         {
@@ -30,6 +31,9 @@ namespace {
         /** Records a flow for each marker in `$value`, which sink `$sink` received at `$line`. */
         public static function hit(string $sink, int $arg, mixed $value, int $line): void
         {
+            if (!in_array($sink, self::$record, true)) {
+                return;
+            }
             try {
                 $text = is_string($value) ? $value : print_r($value, true);
             } catch (\Throwable $e) {
@@ -83,6 +87,7 @@ namespace {
     }
 
     CtadlOracle::$script = realpath($_SERVER['SCRIPT_FILENAME']);
+    CtadlOracle::$record = explode(',', getenv('CTADL_ORACLE_RECORD') ?: '');
 
     // Sources.
     $src = file_get_contents(CtadlOracle::$script);

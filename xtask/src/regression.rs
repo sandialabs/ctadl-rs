@@ -35,7 +35,6 @@ use crate::discovery::{self, Frontend, Kind, Packaging, TestCase};
 use crate::exec;
 use crate::jvm;
 use crate::oracle;
-use crate::php_oracle;
 use crate::sarif;
 
 /// Fallback base address for SARIF that predates the analyzer emitting
@@ -950,7 +949,8 @@ fn run_case(case: &TestCase, worker: &Worker) -> Result<Outcome> {
             source,
             query,
             models,
-        } => run_php(&case.name, source, query, models),
+            sidecar,
+        } => run_php(&case.name, source, query, models, sidecar.as_deref()),
         Kind::Jni {
             java,
             native,
@@ -1660,19 +1660,25 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
 
 // --- PHP -------------------------------------------------------------------
 
-/// The sinks the PHP cases' shared models name (`tests/php/*-query.ctadl`): the oracle's flows
-/// into any other stubbed function are not compared.
+/// The sinks the PHP cases' shared models name (`tests/php/*-query.ctadl`): the oracle records
+/// flows into no other stubbed function.
 const PHP_MODEL_SINKS: &[&str] = &["echo", "exec", "passthru"];
 
 /// Run one PHP case: import the source through the `php` frontend, index, query, and check the
 /// reported sink lines against `expected_lines` (every one required) and `unexpected_lines`.
 ///
 /// Then, when a `php` is on `PATH` (or in `CTADL_PHP`), run the case for real under the dynamic
-/// oracle ([`crate::php_oracle`]) and check both the case and ctadl against it: `expected_lines`
-/// must be exactly the sink lines the run reached with tainted data (so the case's claims are
-/// true and complete for the path that ran), and ctadl must report every one of them. A line the
-/// oracle never reached may still be reported; whether that is wanted is `unexpected_lines`' job.
-fn run_php(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outcome> {
+/// oracle ([`oracle::php`]): `expected_lines` must be exactly the sink lines the run reached with
+/// tainted data, so the case's claims are true and complete for the path that ran, and the flows
+/// ctadl reports must match the run's, by [`oracle::compare`].
+fn run_php(
+    name: &str,
+    source: &Path,
+    query: &Path,
+    models: &Path,
+    sidecar: Option<&Path>,
+) -> Result<Outcome> {
+    let sidecar = oracle::Sidecar::read(sidecar)?;
     let work = scratch_dir(name)?;
     let state = work.join("state");
     std::fs::create_dir_all(&state)?;
@@ -1708,9 +1714,9 @@ fn run_php(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
     let unexpected = assertions::read_unexpected_lines(query)?;
     let reached = assertions::collect_flow_result_lines(&sarif)?;
 
-    if let Some(php) = php_oracle::find_php() {
-        let report = php_oracle::run(&php, source, &work)?;
-        let dynamic = report.sink_lines(PHP_MODEL_SINKS);
+    if let Some(php) = oracle::php::find_php() {
+        let report = oracle::php::run(&php, source, PHP_MODEL_SINKS, &work)?;
+        let dynamic: BTreeSet<i64> = report.flows.iter().map(|f| f.sink_line).collect();
         if dynamic != expected {
             return Ok(Outcome::Fail(format!(
                 "expected_lines {expected:?} disagree with the PHP oracle, which saw tainted \
@@ -1718,12 +1724,9 @@ fn run_php(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
                 report.status
             )));
         }
-        let missed: Vec<i64> = dynamic.difference(&reached).copied().collect();
-        if !missed.is_empty() {
-            return Ok(Outcome::Fail(format!(
-                "the PHP oracle saw flows into sinks at {missed:?} that ctadl does not report \
-                 (reported {reached:?})"
-            )));
+        let verdict = oracle::compare(&report, &oracle::reported_flows(&sarif)?, &sidecar, None);
+        if !matches!(verdict, Outcome::Pass) {
+            return Ok(verdict);
         }
     }
 

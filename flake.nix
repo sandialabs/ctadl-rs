@@ -166,7 +166,7 @@
             cil.cecilDump
             cil.flowRun
             cil.modelRun
-            # The PHP dynamic oracle (`xtask/src/php_oracle.rs`) runs each PHP case under this
+            # The PHP dynamic oracle (`xtask/src/oracle/php.rs`) runs each PHP case under this
             # PHP; Xdebug gives it the lines each case executed. Without it the oracle self-skips.
             (pkgs.php.withExtensions ({ enabled, all }: enabled ++ [ all.xdebug ]))
           ] ++ pythons;

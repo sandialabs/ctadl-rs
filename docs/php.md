@@ -57,7 +57,7 @@ Nothing but `ctadl` runs at analysis time.
 PHP itself is still the best judge of what a PHP program does, so the tests use it, but only at
 test time. `cargo xtask regression` runs each case in `nightly/tests/php` twice: through ctadl,
 and for real under PHP with an oracle loaded (`xtask/php-oracle/prepend.php`,
-`xtask/src/php_oracle.rs`):
+`xtask/src/oracle/php.rs`):
 
 - **Sources.** Every superglobal element a case names with a literal key (`$_GET['id']`) holds a
   marker string, `§T:_GET.id§`. String operations carry it along.
@@ -67,23 +67,26 @@ and for real under PHP with an oracle loaded (`xtask/php-oracle/prepend.php`,
   reads the writing line off the stack.
 - **Coverage.** With Xdebug loaded, its code coverage records the lines the case executed.
 
-The report gives a status, the flows (source, sink, sink line, argument) and the executed
-lines. A superglobal has no line of its own, so a
-flow's source line is null, and flows are compared by sink line.
+The report gives a status, the flows into the sinks the cases' models name, and the executed
+lines, in the shape the Python oracle writes too (`xtask/src/oracle/mod.rs`). A superglobal has
+no line of its own, so a flow's source line is null, and flows are compared by sink line and
+argument.
 
 A case passes only if:
 
 1. its `expected_lines` are exactly the sink lines the oracle saw tainted data reach, so the case
    is neither stale nor incomplete for the path that ran;
-2. ctadl reports a flow at every one of them;
-3. ctadl reports none at its `unexpected_lines`.
+2. the flows ctadl reports match the run's, by the comparator the Python cases use
+   (`xtask/src/oracle/mod.rs`): every flow the run shows is reported, and every reported flow is
+   one the run shows, or is listed under `over` in the case's optional `<stem>.oracle.json5`
+   with the reason;
+3. ctadl reports a flow at every `expected_lines` entry and none at its `unexpected_lines`.
 
-A sink the run did not reach may still be reported, since ctadl is path-insensitive; a case that
-must not report one lists it in `unexpected_lines`. Cases that fail today for a construct the
-front end does not model are quarantined as XFAIL in `PHP_KNOWN_FAILURES`, each with its reason.
+Cases that fail today for a construct the front end does not model are quarantined as XFAIL in
+`PHP_KNOWN_FAILURES`, each with its reason.
 
 The flake's test environment provides PHP with Xdebug. Without a `php` on `PATH` (or in
-`CTADL_PHP`), the oracle is skipped and only steps 2 and 3 run.
+`CTADL_PHP`), the oracle is skipped and only step 3 runs.
 
 ### Why a dynamic oracle, and what Xdebug adds
 
@@ -94,6 +97,6 @@ instead, and needs no knowledge of opcodes: the Zend VM executes them and the or
 sinks.
 
 Xdebug adds two things the plain prepend file cannot see. Its code coverage gives the lines executed,
-which will tell a flow ctadl over-reports from one whose sink never ran. Its trace mode, with
+which tells a flow ctadl over-reports from one whose sink never ran. Its trace mode, with
 `collect_assignments`, gives every assignment with its line and value, which would give each flow
-its intermediate lines. The checks use neither yet.
+its intermediate lines. The checks do not use it yet.
