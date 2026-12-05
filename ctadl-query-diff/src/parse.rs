@@ -1115,6 +1115,84 @@ mod tests {
         }
     }
 
+    /// A `C0007.absorbing-function` result as `ctadl query` writes one, kept apart from `doc()`
+    /// only while red, after which it sits beside the older `C0007` result there.
+    fn absorbing_result() -> Value {
+        json!({
+            "ruleId": "C0007.absorbing-function",
+            "kind": "review",
+            "level": "none",
+            "message": {
+                "text": "Taint reaches argument 0 of log_one, which has no body and no model"
+            },
+            "locations": [{"logicalLocations": [{"index": 0}]}],
+            "properties": {
+                "taintLabels": ["L"],
+                "sourceFunctions": ["src"],
+                "source": {"taintVertex": "call-arg(20, -1)", "owner": "function src"},
+                "absorbed": {
+                    "taintVertex": "call-arg(21, 0)",
+                    "owner": "function log_one",
+                    "caller": "main",
+                    "physicalLocations": [{
+                        "artifactLocation": {"uri": "a.c", "index": 0},
+                        "region": {"startLine": 21}
+                    }],
+                    "callee": "log_one",
+                    "argument": 0
+                },
+                "callSitesReached": 2
+            }
+        })
+    }
+
+    /// What `reads_kept_fields` will also assert of [`absorbing_result`]: its `absorbed` end,
+    /// that end's callee and argument, and `callSitesReached`; the other results read as
+    /// without it. Separate only while red.
+    #[test]
+    #[ignore = "red: phase 13"]
+    fn reads_absorbed_fields() {
+        let mut atoms = Atoms::new();
+        let base = parse(&doc(), &mut atoms).unwrap();
+        let mut d = doc();
+        d["runs"][0]["results"]
+            .as_array_mut()
+            .unwrap()
+            .insert(3, absorbing_result());
+        let mut parsed = parse(&d, &mut atoms).unwrap();
+        let r = parsed.runs[0].results.remove(3);
+        assert_eq!(parsed, base);
+        let s = |x: Option<u32>| x.map(|a| atoms.get(a));
+        assert_eq!(s(r.rule), Some("C0007.absorbing-function"));
+        assert_eq!((atoms.get(r.kind), atoms.get(r.level)), ("review", "none"));
+        let p = &r.props;
+        assert_eq!(p.labels.as_deref().map(|xs| xs.len()), Some(1));
+        assert_eq!(p.sink_labels, None);
+        assert_eq!(p.sink, None);
+        assert_eq!(
+            s(p.source.as_ref().map(|e| e.vertex)),
+            Some("call-arg(20, -1)")
+        );
+        let absorbed = p.absorbed.as_ref().expect("an `absorbed` end");
+        assert_eq!(atoms.get(absorbed.vertex), "call-arg(21, 0)");
+        assert_eq!(atoms.get(absorbed.owner), "function log_one");
+        assert_eq!(s(absorbed.caller), Some("main"));
+        let lines: Vec<Option<i64>> = absorbed
+            .physical
+            .iter()
+            .map(|ph| ph.region.start_line)
+            .collect();
+        assert_eq!(lines, [Some(21)]);
+        assert_eq!(absorbed.saturating, None);
+        assert_eq!(s(p.absorbed_callee), Some("log_one"));
+        assert_eq!(s(p.absorbed_argument), Some("0"));
+        assert_eq!(s(p.call_sites_reached), Some("2"));
+        assert_eq!(
+            atoms.get_id("Taint reaches argument 0 of log_one, which has no body and no model"),
+            None
+        );
+    }
+
     /// A change to any kept field changes the parse.
     #[test]
     fn kept_fields_matter() {

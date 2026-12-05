@@ -62,6 +62,53 @@ fn flow_with(lines: &[i64], props: &[Option<Value>]) -> Value {
     })
 }
 
+/// A `C0007.absorbing-function` result whose flow visits `lines`, all in `main`, from the
+/// source `source` to argument `argument` of a call to `callee` at the last line, with
+/// `callSitesReached` when `call_sites` is given.
+fn absorbed_flow(
+    lines: &[i64],
+    source: &str,
+    (callee, argument): (&str, u32),
+    call_sites: Option<u32>,
+) -> Value {
+    let mut r = flow(lines);
+    let last = *lines.last().unwrap();
+    let vertex = format!("call-arg({last}, {argument})");
+    let steps = r["codeFlows"][0]["threadFlows"][0]["locations"]
+        .as_array_mut()
+        .unwrap();
+    steps.last_mut().unwrap()["properties"] = json!({"taintVertex": vertex});
+    r["ruleId"] = json!("C0007.absorbing-function");
+    r["kind"] = json!("review");
+    r["level"] = json!("none");
+    r["message"]["text"] = json!(format!(
+        "Taint reaches argument {argument} of {callee}, which has no body and no model"
+    ));
+    r["locations"][0]["physicalLocation"]["region"]["startLine"] = json!(last);
+    let p = r["properties"].as_object_mut().unwrap();
+    p.remove("sinkFunctions");
+    p.remove("sink");
+    p.insert("source".into(), source_end(source));
+    p.insert(
+        "absorbed".into(),
+        json!({
+            "taintVertex": vertex,
+            "owner": format!("function {callee}"),
+            "caller": "main",
+            "physicalLocations": [{
+                "artifactLocation": {"uri": "a.c", "uriBaseId": "SRC0"},
+                "region": {"startLine": last}
+            }],
+            "callee": callee,
+            "argument": argument
+        }),
+    );
+    if let Some(n) = call_sites {
+        p.insert("callSitesReached".into(), json!(n));
+    }
+    r
+}
+
 /// A path result's `source` named `name`: the vertex `local(<name>)` in `main`, not
 /// saturating, with no physical location.
 fn source_end(name: &str) -> Value {
@@ -131,6 +178,13 @@ fn query_of(each_source: bool, each_sink: bool) -> Value {
         "eachSource": each_source,
         "eachSink": each_sink
     })
+}
+
+/// [`query_of`] for the query whose right side is `absorbing`, `each` when `each_absorbing`.
+fn absorbing_query_of(each_source: bool, each_absorbing: bool) -> Value {
+    let mut q = query_of(each_source, each_absorbing);
+    q["text"] = json!(q["text"].as_str().unwrap().replace("sink", "absorbing"));
+    q
 }
 
 /// `d` as the answer of `each source -> each sink`.
@@ -1075,6 +1129,22 @@ fn conn(source: Option<&str>, sink: Option<&str>) -> String {
     Value::Object(m).to_string()
 }
 
+/// A connection of absorbing results as the report prints it, with the source named `source`
+/// and the absorption `(callee, argument)`, each when given.
+fn absorption_conn(source: Option<&str>, absorbed: Option<(&str, u32)>) -> String {
+    let mut m = serde_json::Map::new();
+    if let Some(s) = source {
+        m.insert("source".into(), source_end(s));
+    }
+    if let Some((callee, argument)) = absorbed {
+        m.insert(
+            "absorbed".into(),
+            json!({"callee": callee, "argument": argument}),
+        );
+    }
+    Value::Object(m).to_string()
+}
+
 /// [`conn`] with both ends.
 fn pair(source: &str, sink: &str) -> String {
     conn(Some(source), Some(sink))
@@ -1320,6 +1390,79 @@ fn missing_end_is_an_error() {
     assert_eq!(connection_counts(&r), (0, 0));
 }
 
+/// Under every absorbing form, an absorbing result, of `C0007.absorbing-function` and kind
+/// `review`, without `source` or `absorbed` is an error when connections are compared, and is
+/// compared whole otherwise. The rule's `open` and `notApplicable` results have no properties,
+/// and an older `ctadl query`'s `C0007` results, of kind `informational` with
+/// `taintedFormals`, are compared whole. Separate only while red: these are cases of
+/// `missing_end_is_an_error`.
+#[test]
+#[ignore = "red: phase 13"]
+fn a_missing_absorbed_end_is_an_error() {
+    let f = Files::new();
+    let forms = [(true, true), (true, false), (false, true), (false, false)];
+    for (each_source, each_absorbing) in forms {
+        let file = |name: &str, results: Vec<Value>| {
+            let d = queried(
+                doc(results),
+                absorbing_query_of(each_source, each_absorbing),
+            );
+            f.write(&format!("{each_source}_{each_absorbing}_{name}"), &d)
+        };
+        let calls = each_absorbing.then_some(1);
+        let absorbed = || absorbed_flow(&[3, 5, 7], "a", ("log", 0), calls);
+        let good = file("good.sarif", vec![absorbed(), source(3)]);
+        for key in ["source", "absorbed"] {
+            let mut lacking = absorbed();
+            lacking["properties"].as_object_mut().unwrap().remove(key);
+            let bad = file(&format!("no_{key}.sarif"), vec![lacking, source(3)]);
+            let what = format!("{each_source} {each_absorbing} {key}");
+            for (x, y) in [(&good, &bad), (&bad, &good), (&bad, &bad)] {
+                let e = diff_query(x, y, &pairs_opts()).unwrap_err();
+                assert_eq!(e.file, bad, "{what}");
+                assert!(matches!(e.kind, ErrorKind::MissingEnd), "{what}: {e:?}");
+                let msg = e.to_string();
+                assert!(msg.starts_with(&bad.display().to_string()), "{msg}");
+                assert!(msg.contains("--strict"), "{msg}");
+            }
+            assert_eq!(counts(&diff(&good, &bad)), (vec![(1, 0)], vec![(0, 1)]));
+            assert!(diff(&bad, &bad).identical(), "{what}");
+        }
+
+        let status = |kind: &str| {
+            let mut r = path_rule_result(kind);
+            r["ruleId"] = json!("C0007.absorbing-function");
+            r
+        };
+        let old = |formals: Value| {
+            json!({
+                "ruleId": "C0007",
+                "kind": "informational",
+                "level": "none",
+                "message": {"text": "Absorbing function: main receives tainted data"},
+                "locations": [{"logicalLocations": [{"index": 0}]}],
+                "properties": {"taintedFormals": formals}
+            })
+        };
+        let fine = |formals: Value| {
+            vec![
+                status("open"),
+                status("notApplicable"),
+                old(formals),
+                source(3),
+            ]
+        };
+        let a = file("fine_a.sarif", fine(json!({"0": ["L"]})));
+        let b = file("fine_b.sarif", fine(json!({"0": ["M"]})));
+        let what = format!("{each_source} {each_absorbing} fine");
+        let r = diff_pairs(&a, &good);
+        assert_eq!(connection_counts(&r), (0, 1), "{what}");
+        let r = diff_pairs(&a, &b);
+        assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]), "{what}");
+        assert_eq!(connection_counts(&r), (0, 0), "{what}");
+    }
+}
+
 /// Apart from the path results, the `taintLabels` of source and sink results, and the
 /// notification counting path results with no code flow, a file is compared as in the full
 /// comparison.
@@ -1383,6 +1526,31 @@ fn connections_rest_in_full() {
         };
         assert_eq!(rest, full, "{name}");
     }
+}
+
+/// Two absorbing runs that differ only in a result's `callSitesReached` give the same
+/// connections and are equal when compared by those, and differ in that result compared
+/// whole. Separate only while red: this is a case of `connections_rest_in_full`.
+#[test]
+#[ignore = "red: phase 13"]
+fn call_sites_reached_differs_only_under_strict() {
+    let f = Files::new();
+    let with = |calls: u32| {
+        let d = queried(
+            doc(vec![
+                absorbed_flow(&[3, 5, 7], "a", ("log", 0), Some(calls)),
+                source(3),
+            ]),
+            absorbing_query_of(true, true),
+        );
+        f.write(&format!("calls_{calls}.sarif"), &d)
+    };
+    let (one, two) = (with(1), with(2));
+    let r = diff_pairs(&one, &two);
+    assert!(r.identical(), "{}", r.to_text());
+    assert_eq!(connection_counts(&r), (1, 1));
+    assert_eq!((r.results_a, r.results_b), (1, 1));
+    assert_eq!(counts(&diff(&one, &two)), (vec![(1, 0)], vec![(0, 1)]));
 }
 
 #[test]
@@ -1892,5 +2060,127 @@ fn connections_by_form() {
     let (unsat, sat) = (sat(false), sat(true));
     for r in [diff(&unsat, &sat), diff_pairs(&unsat, &sat)] {
         assert_eq!(counts(&r), (vec![(1, 0)], vec![(0, 1)]));
+    }
+}
+
+/// Rows for `connections_by_form`, under the four absorbing forms: a connection of absorbing
+/// results, those of `C0007.absorbing-function` and kind `review`, is the `source` end and the
+/// absorption `(callee, argument)`, cut down by the form. Neither the absorbed vertex nor its
+/// location is part of it. Separate only while red.
+#[test]
+#[ignore = "red: phase 13"]
+fn absorbing_connections_by_form() {
+    let f = Files::new();
+    let n = std::cell::Cell::new(0);
+    let file = |(s, k): (bool, bool), d: Value| {
+        n.set(n.get() + 1);
+        f.write(
+            &format!("{}.sarif", n.get()),
+            &queried(d, absorbing_query_of(s, k)),
+        )
+    };
+    // Each result at `lines`, from a source to an absorption, with `callSitesReached` under
+    // `each absorbing`.
+    let at = |form: (bool, bool), lines: &[i64], ends: &[(&str, &str, u32)]| {
+        let results = ends
+            .iter()
+            .map(|&(s, c, k)| absorbed_flow(lines, s, (c, k), form.1.then_some(1)))
+            .collect();
+        file(form, doc(results))
+    };
+    let absorbing = |form, ends: &[(&str, &str, u32)]| at(form, &[3, 5, 7], ends);
+    // (what, A, B, connections only in A, only in B, queries differing)
+    type Row = (
+        &'static str,
+        PathBuf,
+        PathBuf,
+        Vec<String>,
+        Vec<String>,
+        usize,
+    );
+    let each_each = (true, true);
+    let each_any = (true, false);
+    let any_each = (false, true);
+    let any_any = (false, false);
+    let src = |s: &str| absorption_conn(Some(s), None);
+    let abs = |c: &str, k: u32| absorption_conn(None, Some((c, k)));
+    let both = |s: &str, c: &str, k: u32| absorption_conn(Some(s), Some((c, k)));
+    let rows: Vec<Row> = vec![
+        (
+            "each -> any absorbing, changed absorption",
+            absorbing(each_any, &[("a", "log", 0)]),
+            absorbing(each_any, &[("a", "put", 1)]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "each -> any absorbing, changed source",
+            absorbing(each_any, &[("a", "log", 0)]),
+            absorbing(each_any, &[("b", "log", 0)]),
+            vec![src("a")],
+            vec![src("b")],
+            0,
+        ),
+        (
+            "any -> each absorbing, changed source",
+            absorbing(any_each, &[("a", "log", 0)]),
+            absorbing(any_each, &[("b", "log", 0)]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "any -> each absorbing, changed callee",
+            absorbing(any_each, &[("a", "log", 0)]),
+            absorbing(any_each, &[("a", "put", 0)]),
+            vec![abs("log", 0)],
+            vec![abs("put", 0)],
+            0,
+        ),
+        (
+            "each -> each absorbing, changed argument",
+            absorbing(each_each, &[("a", "log", 0)]),
+            absorbing(each_each, &[("a", "log", 1)]),
+            vec![both("a", "log", 0)],
+            vec![both("a", "log", 1)],
+            0,
+        ),
+        (
+            "each -> each absorbing, the absorption at another call",
+            absorbing(each_each, &[("a", "log", 0)]),
+            at(each_each, &[3, 5, 9], &[("a", "log", 0)]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "any -> any absorbing, other ends",
+            absorbing(any_any, &[("a", "log", 0), ("b", "put", 1)]),
+            absorbing(any_any, &[("c", "snk", 2)]),
+            vec![],
+            vec![],
+            0,
+        ),
+        (
+            "any -> any absorbing, a result against none",
+            absorbing(any_any, &[("a", "log", 0)]),
+            absorbing(any_any, &[]),
+            vec![absorption_conn(None, None)],
+            vec![],
+            0,
+        ),
+    ];
+    for (what, a, b, in_a, in_b, queries) in &rows {
+        let r = diff_pairs(a, b);
+        assert_eq!(only_in(&r), (in_a.clone(), in_b.clone()), "{what}");
+        assert_eq!(r.queries_differ(), *queries, "{what}");
+        assert_eq!(r.results_differ(), 0, "{what}");
+        assert_eq!(
+            r.identical(),
+            in_a.is_empty() && in_b.is_empty() && *queries == 0,
+            "{what}"
+        );
+        assert!(!diff(a, b).identical(), "{what}");
     }
 }

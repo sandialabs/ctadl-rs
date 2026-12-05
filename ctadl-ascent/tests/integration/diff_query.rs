@@ -78,6 +78,24 @@ fn ties_each_source() -> &'static Path {
     TIES.get_or_init(|| ties_query("each source -> sink", "diff_query_ties_each_source"))
 }
 
+/// `ties.c`'s SARIF for `query`, an absorbing query, written to `<out>.sarif` in the store. It
+/// is answered with a model of the sources alone, so `sink_omega` and `sink_beta` absorb what
+/// reaches them.
+fn ties_absorbing(query: &str, out: &str) -> PathBuf {
+    static SOURCES: OnceLock<PathBuf> = OnceLock::new();
+    let sources = SOURCES.get_or_init(|| {
+        let path = store_dir().join("diff_query_ties_sources.ctadl");
+        std::fs::write(
+            &path,
+            "source(F::return, kind = \"zeta\") :- fun(F, name = \"src_zeta\");\n\
+             source(F::return, kind = \"alpha\") :- fun(F, name = \"src_alpha\");\n",
+        )
+        .unwrap();
+        path
+    });
+    query_one(ties_project(), std::slice::from_ref(sources), query, out)
+}
+
 /// `ties.c`'s SARIF.
 fn sarif() -> PathBuf {
     ties().to_path_buf()
@@ -1220,12 +1238,14 @@ fn changed_step_property() {
 /// The rule of the results that, of kind `fail` or with no kind, are path results.
 const PATH_RULE: &str = "C0001.tainted-path";
 
+/// The rule of the results that, of kind `review`, are absorbing results.
+const ABSORBING_RULE: &str = "C0007.absorbing-function";
+
+/// Whether `result` gives a connection: whether it is a path result or an absorbing result.
 fn is_path_result(result: &Value) -> bool {
-    result["ruleId"] == PATH_RULE
-        && matches!(
-            result.get("kind").and_then(Value::as_str),
-            None | Some("fail")
-        )
+    let kind = result.get("kind").and_then(Value::as_str);
+    (result["ruleId"] == PATH_RULE && matches!(kind, None | Some("fail")))
+        || (result["ruleId"] == ABSORBING_RULE && kind == Some("review"))
 }
 
 /// Which sides of a query are `each`: the source's, then the sink's.
@@ -1318,16 +1338,27 @@ fn end_key(end: &Value) -> Value {
     Value::Object(m)
 }
 
-/// A connection read from `props`, a path result's properties or a printed connection: the
-/// ends `form` keeps, each as [`end_key`] reads it, as text.
+/// A connection read from `props`, a path or absorbing result's properties or a printed
+/// connection: the ends `form` keeps, each as [`end_key`] reads it, but for an `absorbed` end,
+/// of which only the absorption, its `callee` and `argument`, is read; as text.
 fn connection_key(props: &Value, form: Form) -> String {
     let mut m = Map::new();
-    for (key, keep) in [("source", form.0), ("sink", form.1)] {
+    let right = if props.get("absorbed").is_some() {
+        "absorbed"
+    } else {
+        "sink"
+    };
+    for (key, keep) in [("source", form.0), (right, form.1)] {
         if keep {
             let end = props
                 .get(key)
                 .unwrap_or_else(|| panic!("no {key}: {props}"));
-            m.insert(key.into(), end_key(end));
+            let read = if key == "absorbed" {
+                Value::Object(only_keys(end, &["callee", "argument"]))
+            } else {
+                end_key(end)
+            };
+            m.insert(key.into(), read);
         }
     }
     Value::Object(m).to_string()
@@ -1792,6 +1823,80 @@ fn connections_follow_the_form() {
                     .rows
                     .iter()
                     .any(|r| r.row.contains(r#""owner":"function omega""#)),
+                "{what}:\n{}",
+                report.to_text()
+            );
+
+            let after = wit(&doc);
+            if kept {
+                assert_eq!(after.difference(&conns).count(), 1, "{what}");
+            } else {
+                assert_eq!(after, conns, "{what}");
+            }
+            assert_conns_reported(&diff_pairs(&base.path, &b), form, &conns, &after, &what);
+        }
+    }
+}
+
+/// What `connections_follow_the_form` will also check, of `ties.c`'s absorbing runs under the
+/// four forms. Changing the owner of the source of one absorbing result is a new connection
+/// when the form keeps the source; changing the callee of its absorbed end is one when the form
+/// keeps the absorption; changing the owner of its absorbed end is none, since a connection
+/// reads only the absorption of that end. Compared whole, each is that result changed.
+/// Separate only while red.
+#[test]
+#[ignore = "red: phase 13"]
+fn absorbing_connections_follow_the_form() {
+    for (query, out, expected) in [
+        (
+            "each source -> each absorbing",
+            "diff_query_ties_absorbing",
+            (true, true),
+        ),
+        (
+            "each source -> absorbing",
+            "diff_query_ties_absorbing_each_source",
+            (true, false),
+        ),
+        (
+            "source -> each absorbing",
+            "diff_query_ties_absorbing_each_absorbing",
+            (false, true),
+        ),
+        (
+            "source -> absorbing",
+            "diff_query_ties_absorbing_any",
+            (false, false),
+        ),
+    ] {
+        let path = ties_absorbing(query, out);
+        let base = Base::new(&path, &format!("ties.c, {query}"));
+        let name = &base.name;
+        let form = form(&base.doc);
+        assert_eq!(form, expected, "{name}");
+        assert!(
+            results(&base.doc).iter().all(|r| rule(r) != PATH_RULE),
+            "{name}: a path result"
+        );
+        let conns = base_wit(&base);
+        let first = path_results(&base.doc)[0];
+        for (end, key, value, kept) in [
+            ("source", "owner", "function omega", form.0),
+            ("absorbed", "callee", "omega", form.1),
+            ("absorbed", "owner", "function omega", false),
+        ] {
+            let what = format!("{name}: the {end} {key} of result {first} changed");
+            let mut doc = base.doc.clone();
+            let field = &mut results_mut(&mut doc)[first]["properties"][end][key];
+            assert!(field.is_string(), "{what}: no {end}.{key}");
+            *field = json!(value);
+            assert_changed(&base.doc, &doc, &what);
+            let (_tmp, b) = write(&doc);
+
+            let report = diff(&base.path, &b);
+            let shown = format!(r#""{key}":"{value}""#);
+            assert!(
+                report.more_in_b.rows.iter().any(|r| r.row.contains(&shown)),
                 "{what}:\n{}",
                 report.to_text()
             );
