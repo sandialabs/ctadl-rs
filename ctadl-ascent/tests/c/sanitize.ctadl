@@ -1,0 +1,11 @@
+// The sources and sinks of `sanitize.c`. Each caller has a source of its own, whose kind says
+// what becomes of its flow path: `Cut` where a sanitizer on `esc` cuts it, `Kept` where it does
+// not, `Ext` where there is none. The sanitizers are in files the tests write, passed to
+// `ctadl query` only.
+source(F::return, kind = "Cut") :- fun(F, name = "src_sql_escaped");
+source(F::return, kind = "Kept") :- fun(F, name = "src_sql_raw");
+source(F::return, kind = "Cut") :- fun(F, name = "src_html_escaped");
+source(F::return, kind = "Kept") :- fun(F, name = "src_wrapped");
+source(F::return, kind = "Ext") :- fun(F, name = "src_ext_escaped");
+sink(F::arg(0), kind = "Sql") :- fun(F, name = "sink_sql");
+sink(F::arg(0), kind = "Html") :- fun(F, name = "sink_html");

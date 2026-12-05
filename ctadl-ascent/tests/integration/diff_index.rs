@@ -25,7 +25,7 @@ use ctadl_index::index_engine::unpack_site;
 use ctadl_index_diff::{Options, Report, Sample, TableReport, diff_index};
 use source_info::FileSpanId;
 
-use crate::common::{copy_index, store_dir};
+use crate::common::{c_fixture, copy_index, store_dir};
 
 /// Direct calls, a function pointer passed as an argument, and one stored in a struct field.
 /// In `wrap`, `apply(twice, b)` and `through(&o, r)` are two calls with different arguments.
@@ -88,7 +88,13 @@ fn index_project(
         cli::import(&import, cli::ImportOptions::default()).unwrap();
         names.push(name);
     }
-    let project = AnalysisProject::try_create(project, &names, SubImports::All).unwrap();
+    index_imports(project, &names, models)
+}
+
+/// Indexes the imports `names`, already in the store, as `project` with `models`, and returns
+/// the index directory.
+fn index_imports(project: &str, names: &[&str], models: &[PathBuf]) -> PathBuf {
+    let project = AnalysisProject::try_create(project, names, SubImports::All).unwrap();
     cli::index(&project, &[], models, false, cli::IndexOptions::default()).unwrap();
     project.dir().join("index")
 }
@@ -771,4 +777,24 @@ fn swapped_call_targets_reported() {
             );
         }
     }
+}
+
+/// `ctadl index` ignores sanitizers: `sanitize.c` indexed with its sources and sinks gives the
+/// same index whether or not the models also hold a sanitizer, which `ctadl query` would read.
+#[test]
+fn a_sanitizer_file_does_not_change_the_index() {
+    let sanitizers = store_dir().join("diff_index_sanitizers.ctadl");
+    let name = "diff_index_sanitize";
+    let import =
+        ArtifactImport::try_create(name, ArtifactLanguage::C, &c_fixture("sanitize.c")).unwrap();
+    cli::import(&import, cli::ImportOptions::default()).unwrap();
+    std::fs::write(
+        &sanitizers,
+        "sanitizer(F::return) :- fun(F, name = \"esc\");\n",
+    )
+    .unwrap();
+    let models = [c_fixture("sanitize.ctadl"), sanitizers];
+    let without = index_imports("diff_index_unsanitized_proj", &[name], &models[..1]);
+    let with = index_imports("diff_index_sanitized_proj", &[name], &models);
+    assert_identical(&without, &with, "indexed with a sanitizer file");
 }
