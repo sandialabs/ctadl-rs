@@ -1435,7 +1435,7 @@ impl Lowering {
             // `SEND` branches once the awaitable is done. On 3.12+ the target is an
             // `END_SEND` and `receiver, value` are still on the stack. 3.11 has no
             // `END_SEND`: the jump leaves only the result, so seed the target with
-            // the receiver alone, standing for the result as `END_SEND`'s does.
+            // the receiver alone, standing for the result as it does in `END_SEND`.
             "SEND" => {
                 let at_end_send = |t: &i64| {
                     co.instructions
