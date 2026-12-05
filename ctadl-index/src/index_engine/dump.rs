@@ -197,6 +197,7 @@ impl DumpCol for IndexConfig {
             deref_paths,
             copy_cycles: _,
             index_timeout: _,
+            index_memory_limit: _,
             force_partial: _,
         } = self;
         write!(

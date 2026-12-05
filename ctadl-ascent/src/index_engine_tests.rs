@@ -555,27 +555,7 @@ fn fixpoint_interns_nothing() {
     for src in [SRC, SRC_OFFSETS, SRC_NESTED_TARGET] {
         let (program, _) = program_from_string(src);
         let (facts, source_info) = index_program(program);
-        for config in [
-            IndexConfig::default(),
-            IndexConfig {
-                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-                ..IndexConfig::default()
-            },
-            IndexConfig {
-                storage: Storage::Lsm,
-                ..IndexConfig::default()
-            },
-            IndexConfig {
-                storage: Storage::Lsm,
-                parallelism: Parallelism::Threads(NonZeroUsize::new(2).unwrap()),
-                ..IndexConfig::default()
-            },
-            IndexConfig {
-                storage: Storage::Lsm,
-                parallelism: Parallelism::Threads(NonZeroUsize::new(4).unwrap()),
-                ..IndexConfig::default()
-            },
-        ] {
+        for config in every_engine() {
             let what = format!("{:?} {:?}", config.parallelism, config.storage);
             let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
             let profile = &result.stats.profile;
@@ -596,6 +576,74 @@ fn fixpoint_interns_nothing() {
                 "{what}: the fixpoint interned {interned:?}"
             );
         }
+    }
+}
+
+/// The default configuration on each engine: in memory serial and on eight threads, and LSM
+/// storage serial and on two and four threads.
+fn every_engine() -> [IndexConfig; 5] {
+    let threads = |n| Parallelism::Threads(NonZeroUsize::new(n).unwrap());
+    [
+        IndexConfig::default(),
+        IndexConfig {
+            parallelism: threads(8),
+            ..IndexConfig::default()
+        },
+        IndexConfig {
+            storage: Storage::Lsm,
+            ..IndexConfig::default()
+        },
+        IndexConfig {
+            storage: Storage::Lsm,
+            parallelism: threads(2),
+            ..IndexConfig::default()
+        },
+        IndexConfig {
+            storage: Storage::Lsm,
+            parallelism: threads(4),
+            ..IndexConfig::default()
+        },
+    ]
+}
+
+/// A memory limit stops every engine. A one-byte limit stops each run at its first check, so
+/// every engine keeps the same rows as the serial one; a limit no run reaches changes nothing.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test_log::test]
+fn a_memory_limit_stops_every_engine() {
+    let (program, _) = program_from_string(SRC);
+    let (facts, source_info) = index_program(program);
+    let run = |config: &IndexConfig, index_memory_limit| {
+        taint_index_with_config(
+            facts.clone(),
+            IndexConfig {
+                index_memory_limit,
+                ..config.clone()
+            },
+            Some(&source_info.sites),
+        )
+    };
+    let serial = IndexConfig::default();
+    for config in every_engine() {
+        let what = format!("{:?} {:?}", config.parallelism, config.storage);
+        let stopped = run(&config, Some(1));
+        let profile = &stopped.stats.profile;
+        assert!(!profile.reached_fixpoint, "{what}");
+        assert_eq!(
+            profile.stop_reason,
+            Some(stop::StopReason::MemoryLimit),
+            "{what}"
+        );
+        assert_eq!(profile.memory_limit_bytes, Some(1), "{what}");
+        assert!(profile.stop_footprint_bytes >= Some(1), "{what}");
+        assert_same_index(run(&serial, Some(1)), stopped);
+
+        let unreached = run(&config, Some(u64::MAX));
+        let profile = &unreached.stats.profile;
+        assert!(profile.reached_fixpoint, "{what}");
+        assert_eq!(profile.stop_reason, None, "{what}");
+        assert_eq!(profile.stop_footprint_bytes, None, "{what}");
+        assert_same_index(run(&config, None), unreached);
     }
 }
 

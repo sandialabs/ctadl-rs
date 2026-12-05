@@ -382,6 +382,10 @@ pub struct IndexConfig {
     /// The fixpoint's wall-clock limit. `None` falls back to `CTADL_INDEX_TIMEOUT_SECS`, and
     /// without it the fixpoint runs to the end. See [`EngineInput::new`].
     pub index_timeout: Option<std::time::Duration>,
+    /// A limit in bytes on the process's memory footprint ([`footprint_bytes`]), checked where
+    /// the time limit is, between iterations. A run stops at the first check at or over it, so
+    /// this bounds where the fixpoint stops, not the run's peak. `None` is no limit.
+    pub index_memory_limit: Option<u64>,
     /// Test only: a run that reaches its fixpoint is treated as stopped, so it counts each
     /// function's `locals` rows, and a function needs only this many rows to be heavy. See
     /// [`heavy_functions`].
@@ -400,6 +404,7 @@ impl Default for IndexConfig {
             deref_paths: false,
             copy_cycles: true,
             index_timeout: None,
+            index_memory_limit: None,
             force_partial: None,
         }
     }
@@ -2628,6 +2633,7 @@ pub struct EngineInput<'a> {
     /// The substitution made in `assign_like` and `facts.callee_info`, undone in the output.
     pub copy_cycles: copy_cycles::CopyCycles,
     pub index_timeout: std::time::Duration,
+    pub index_memory_limit: Option<u64>,
     pub id_map: Option<&'a IdMap>,
     pub initial_assign: usize,
     pub initial_call_target_assign: usize,
@@ -2847,9 +2853,10 @@ impl<'a> EngineInput<'a> {
         };
         log::info!("index engine: {parallelism}, {storage:?} storage");
 
-        // The limit is checked between iterations, so a run stops at the first iteration
-        // boundary past it and keeps what it derived; `run_engine!` then marks the result partial
-        // and logs the per-rule and per-SCC times. No limit is `Duration::MAX`.
+        // The limits are checked between iterations, so a run stops at the first iteration
+        // boundary past one and keeps what it derived; `run_engine!` then marks the result
+        // partial and logs the per-rule and per-SCC times. No time limit is `Duration::MAX`.
+        let index_memory_limit = config.index_memory_limit;
         let index_timeout = config
             .index_timeout
             .or_else(|| {
@@ -2871,6 +2878,7 @@ impl<'a> EngineInput<'a> {
             path_set,
             copy_cycles,
             index_timeout,
+            index_memory_limit,
             id_map,
             initial_assign,
             initial_call_target_assign,
@@ -3114,6 +3122,7 @@ macro_rules! run_engine {
             path_set,
             copy_cycles,
             index_timeout,
+            index_memory_limit,
             id_map,
             initial_assign,
             initial_call_target_assign,
@@ -3173,9 +3182,19 @@ macro_rules! run_engine {
 
         let interned_before = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
         let fixpoint_start = std::time::Instant::now();
-        let ran_to_fixpoint = prog.run_timeout(index_timeout);
+        let mut stop_policy = $crate::index_engine::stop::StopPolicy::new(index_timeout, index_memory_limit);
+        let ran_to_fixpoint = prog.run_until(|| {
+            stop_policy
+                .check(fixpoint_start.elapsed(), $crate::index_engine::footprint_bytes)
+                .is_some()
+        });
         let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
         let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
+        // A run that `force_partial` treats as stopped reports a time stop.
+        let stop_reason = (!reached_fixpoint).then(|| {
+            stop_policy.reason().unwrap_or($crate::index_engine::stop::StopReason::Timeout)
+        });
+        let stop_footprint_bytes = stop_policy.stop_footprint_bytes();
         // 2.1 finds a stored target only through a split, and a path outside `path_set` has none.
         #[cfg(debug_assertions)]
         for (f, n, p) in prog.critical_summary.iter() {
@@ -3196,6 +3215,13 @@ macro_rules! run_engine {
         } else if ran_to_fixpoint {
             log::warn!(
                 "index fixpoint reached in {fixpoint_secs:.1} s, but treated as stopped (force_partial)"
+            );
+        } else if let (Some(limit), Some(footprint)) = (index_memory_limit, stop_footprint_bytes) {
+            log::warn!(
+                "index run stopped at its memory limit ({:.1} GiB; footprint {:.1} GiB) without \
+                 reaching fixpoint; results and stats below are PARTIAL",
+                limit as f64 / (1u64 << 30) as f64,
+                footprint as f64 / (1u64 << 30) as f64,
             );
         } else {
             log::warn!(
@@ -3238,6 +3264,9 @@ macro_rules! run_engine {
         let mut profile = $crate::index_engine::profile::IndexProfile {
             reached_fixpoint,
             timeout_secs: (index_timeout != std::time::Duration::MAX).then(|| index_timeout.as_secs()),
+            memory_limit_bytes: index_memory_limit,
+            stop_reason,
+            stop_footprint_bytes,
             fixpoint_secs,
             bytes_per_row: sizes
                 .bytes_per_row
