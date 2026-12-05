@@ -253,6 +253,30 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
     )],
 };
 
+/// Syntax a source frontend met but does not lower in full, so flows through it may be missing.
+/// One per import and kind of gap, which its `message.id` names: `kinds`, constructs of a kind
+/// the frontend has no lowering for (the PHP frontend lowers such a node for its operands only),
+/// counted by kind in the `kinds` property and in all in `count`; `wholeGlobalWrites`, PHP writes
+/// to a whole superglobal, which are dropped, counted in `count`.
+pub const SYNTAX_NOT_LOWERED: Descriptor = Descriptor {
+    id: "CTADL0118.syntax-not-lowered",
+    name: "Syntax not lowered",
+    description: "The frontend met syntax it does not lower in full, so flows through it may be \
+                  missing.",
+    messages: &[
+        (
+            "kinds",
+            "{0} construct(s) of {1} kind(s) the frontend does not handle were not lowered in \
+             full, such as {2}",
+        ),
+        (
+            "wholeGlobalWrites",
+            "{0} write(s) to a whole superglobal were dropped; reads of its elements do not see \
+             the values written",
+        ),
+    ],
+};
+
 /// An index whose fixpoint stopped at its time or memory limit, so its tables hold only what was
 /// derived by then. One per such index; its `message.id` and its `stopReason` property, `timeout`
 /// or `memory-limit`, say which limit. Arguments of `timeout`: the limit and the seconds the
@@ -414,6 +438,45 @@ impl Notifications {
             [
                 ("count".to_string(), serde_json::json!(dropped.len())),
                 ("dropped".to_string(), serde_json::Value::Array(list)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    }
+
+    /// Adds the [`SYNTAX_NOT_LOWERED`] `kinds` notification of `kinds`, each a construct kind and
+    /// how often the import met it, unless it is empty. The examples are the most frequent kinds,
+    /// each with its count.
+    pub fn push_syntax_not_lowered<'k>(
+        &mut self,
+        kinds: impl IntoIterator<Item = (&'k str, usize)>,
+    ) {
+        /// The kinds the message shows; the `kinds` property holds them all.
+        const SHOWN: usize = 3;
+        let kinds: BTreeMap<&str, usize> = kinds.into_iter().collect();
+        if kinds.is_empty() {
+            return;
+        }
+        let count: usize = kinds.values().sum();
+        let mut by_count: Vec<(&str, usize)> = kinds.iter().map(|(k, n)| (*k, *n)).collect();
+        by_count.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let mut shown: Vec<String> = by_count
+            .iter()
+            .take(SHOWN)
+            .map(|(k, n)| format!("{k} ({n})"))
+            .collect();
+        if by_count.len() > SHOWN {
+            shown.push("...".to_string());
+        }
+        log::warn!("{count} construct(s) not lowered in full, by kind: {kinds:?}");
+        self.push(
+            &SYNTAX_NOT_LOWERED,
+            "kinds",
+            Level::Warning,
+            vec![count.to_string(), kinds.len().to_string(), shown.join(", ")],
+            [
+                ("count".to_string(), serde_json::json!(count)),
+                ("kinds".to_string(), serde_json::json!(kinds)),
             ]
             .into_iter()
             .collect(),
@@ -670,6 +733,25 @@ mod tests {
             INDEX_STOPPED.render("memory-limit", &["16.0".into(), "16.2".into(), "41".into()]),
             "the index stopped at its memory limit of 16.0 GiB (16.2 GiB in use) before reaching \
              a fixpoint; every result from it may be missing flows"
+        );
+    }
+
+    #[test]
+    fn syntax_not_lowered_shows_the_most_frequent_kinds() {
+        let mut n = Notifications::default();
+        n.push_syntax_not_lowered([]);
+        assert!(n.is_empty());
+        n.push_syntax_not_lowered([("d", 1), ("b", 3), ("a", 2), ("c", 2)]);
+        let only = &n.notifications()[0];
+        assert_eq!(
+            text(only),
+            "8 construct(s) of 4 kind(s) the frontend does not handle were not lowered in full, \
+             such as b (3), a (2), c (2), ..."
+        );
+        assert_eq!(property_u64(only, "count"), Some(8));
+        assert_eq!(
+            property(only, "kinds"),
+            Some(&serde_json::json!({"a": 2, "b": 3, "c": 2, "d": 1}))
         );
     }
 

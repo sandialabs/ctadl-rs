@@ -39,7 +39,7 @@
 //! - **Globals** ([`Lowerer::global_ref`]). Each superglobal (`$_GET`, `$_POST`, ...) is the
 //!   global of its name, and an element of it is a field: `$_GET['id']` is `$_GET.id`. A write
 //!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
-//!   in the log ([`Lowerer::store`]). The PHP
+//!   in a notification ([`Lowerer::store`], [`SYNTAX_NOT_LOWERED`]). The PHP
 //!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
 //!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
 //!   assignment kills an earlier one, and also stores every assignment to `$x`, or to an
@@ -99,7 +99,7 @@
 //! call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
-//! count of such nodes, by kind, is logged once at the end of the import.
+//! count of such nodes, by kind, is one [`SYNTAX_NOT_LOWERED`] notification of the import.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -113,6 +113,7 @@ use source_info::{ArtifactKey, ArtifactMetadata, SourceInfoBuilder, SpanLen};
 use tree_sitter::{Node, Parser, Tree};
 
 use ctadl_import::error::{Error, ErrorContext};
+use ctadl_import::notifications::{Level, Notifications, SYNTAX_NOT_LOWERED};
 
 /// The field a by-reference cell keeps its value at.
 const REF_FIELD: &str = "%ref";
@@ -159,8 +160,14 @@ struct SourceUnit {
     source: String,
 }
 
+/// A PHP import: the IR, and what the import has to say about it.
+pub struct PhpImport {
+    pub program_info: ProgramInfo,
+    pub notifications: Notifications,
+}
+
 /// Parses a PHP artifact, a `.php` file or a directory of them, and translates it into CTADL IR.
-pub fn import_php(path: &Path) -> Result<ProgramInfo, Error> {
+pub fn import_php(path: &Path) -> Result<PhpImport, Error> {
     lower_units(collect_units(path)?)
 }
 
@@ -225,8 +232,8 @@ fn collect_php_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Parses and lowers every unit of an import into one [`ProgramInfo`].
-fn lower_units(units: Vec<SourceUnit>) -> Result<ProgramInfo, Error> {
+/// Parses and lowers every unit of an import into one [`PhpImport`].
+fn lower_units(units: Vec<SourceUnit>) -> Result<PhpImport, Error> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_php::LANGUAGE_PHP.into())
@@ -266,12 +273,16 @@ fn lower_units(units: Vec<SourceUnit>) -> Result<ProgramInfo, Error> {
     let mut lowerer = Lowerer::new(&parsed, &trees);
     lowerer.run();
     let vmt = lowerer.build_vmt();
+    let notifications = lowerer.notifications();
     let program = std::mem::take(&mut lowerer.program);
     let source_info = lowerer.sib.finish();
-    Ok(ProgramInfo {
-        program,
-        source_info,
-        vmt,
+    Ok(PhpImport {
+        program_info: ProgramInfo {
+            program,
+            source_info,
+            vmt,
+        },
+        notifications,
     })
 }
 
@@ -536,18 +547,31 @@ impl<'a> Lowerer<'a> {
                 self.renamed
             );
         }
+    }
+
+    /// The import's [`SYNTAX_NOT_LOWERED`] notifications: the node kinds lowered for their
+    /// operands only, and the writes to a whole superglobal dropped.
+    fn notifications(&self) -> Notifications {
+        let mut out = Notifications::default();
+        out.push_syntax_not_lowered(self.unhandled.iter().map(|(k, n)| (*k, *n)));
         if self.whole_global_writes > 0 {
             log::warn!(
                 "php: {} write(s) to a whole superglobal dropped",
                 self.whole_global_writes
             );
-        }
-        if !self.unhandled.is_empty() {
-            log::warn!(
-                "php: node kinds lowered for their operands only: {:?}",
-                self.unhandled
+            out.push(
+                &SYNTAX_NOT_LOWERED,
+                "wholeGlobalWrites",
+                Level::Warning,
+                vec![self.whole_global_writes.to_string()],
+                [(
+                    "count".to_string(),
+                    serde_json::json!(self.whole_global_writes),
+                )]
+                .into(),
             );
         }
+        out
     }
 
     // ------------------------------------------------------------------
