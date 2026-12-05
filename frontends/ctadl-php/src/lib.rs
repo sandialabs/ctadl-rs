@@ -39,7 +39,8 @@
 //!   in the log ([`Lowerer::store`]). The PHP
 //!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
 //!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
-//!   assignment kills an earlier one, and also stores every assignment to `$GLOBALS.<name>`;
+//!   assignment kills an earlier one, and also stores every assignment to `$x`, or to an
+//!   element or property of it, at the same path under `$GLOBALS.x` ([`Lowerer::mirror`]);
 //!   after each call it re-reads the names some function reaches as globals. A function's
 //!   `static $s` is the field `s` of the global `<function>::static`. A static property `C::$p`
 //!   is the field `p` of the global `C`.
@@ -1675,15 +1676,17 @@ impl<'a> Lowerer<'a> {
                 let key = self.eval(idx);
                 let mut elem = base.clone();
                 elem.push(PathSegment::field(ELEMENT_FIELD));
-                self.store(elem, value, target);
+                self.store(elem.clone(), value.clone(), target);
+                self.mirror(target, &elem, value);
                 let mut key_path = base;
                 key_path.push(PathSegment::field(KEY_FIELD));
-                self.store(key_path, key, target);
+                self.store(key_path.clone(), key.clone(), target);
+                self.mirror(target, &key_path, key);
             }
             k if is_place_kind(k) => {
                 let p = self.place(target);
-                self.store(p, value.clone(), target);
-                self.mirror(target, value);
+                self.store(p.clone(), value.clone(), target);
+                self.mirror(target, &p, value);
             }
             _ => {}
         }
@@ -1851,25 +1854,37 @@ impl<'a> Lowerer<'a> {
         self.emit(StatementKind::assign(dest, [value]), node);
     }
 
-    /// At top level, an assignment to `$x` also stores `$GLOBALS.x`, the global symbol table
+    /// At top level, an assignment to `$x`, or to an element or property of it (`dest`, the path
+    /// `target` denotes), also stores `$GLOBALS.x` at the same path: the global symbol table
     /// every function's `global $x` reads.
-    fn mirror(&mut self, target: Node<'a>, value: Exp) {
-        if !self.is_main || target.kind() != "variable_name" {
+    fn mirror(&mut self, target: Node<'a>, dest: &AccessPath, value: Exp) {
+        if !self.is_main {
             return;
         }
-        let name = self.var_name(target).to_string();
+        let mut root = target;
+        while let Some(obj) = match root.kind() {
+            "subscript_expression" => root.named_child(0),
+            "member_access_expression" | "nullsafe_member_access_expression" => {
+                root.child_by_field_name("object")
+            }
+            _ => None,
+        } {
+            root = obj;
+        }
+        if root.kind() != "variable_name" {
+            return;
+        }
+        let name = self.var_name(root).to_string();
         if name == "this" || name == GLOBALS || is_superglobal(&name) {
             return;
         }
         if self.bindings.contains_key(&name) {
             return;
         }
-        let g = self.global_ref(GLOBALS, target);
-        self.store(
-            AccessPath::new(g.clone(), [PathSegment::field(&name)]),
-            value,
-            target,
-        );
+        let g = self.global_ref(GLOBALS, root);
+        let mut ap = AccessPath::new(g.clone(), [PathSegment::field(&name)]);
+        ap.extend(dest.segments.iter().cloned());
+        self.store(ap, value, target);
     }
 
     /// At top level, after a call, re-reads each variable of the file that some function reaches
