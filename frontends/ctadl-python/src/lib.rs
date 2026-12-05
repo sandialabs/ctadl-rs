@@ -1182,8 +1182,8 @@ impl Lowering {
             // 3.14 replaced `BEFORE_WITH` with `LOAD_SPECIAL` of `__exit__` and
             // `__enter__`, each called by a following `CALL`. Like a method
             // `LOAD_ATTR`, it pops the manager and pushes the method, then the
-            // manager as self. The `__enter__` call is then an ordinary call on the
-            // manager, so a tainted manager taints the `as` target.
+            // manager as self, so the `as` target is the result of an ordinary
+            // `__enter__(manager)` call.
             "LOAD_SPECIAL" => {
                 let name = insn.argrepr.clone().unwrap_or_default();
                 let mgr = self.pop_exp(sim);
