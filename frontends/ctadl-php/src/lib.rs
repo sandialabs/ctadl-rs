@@ -2873,9 +2873,23 @@ impl<'a> Lowerer<'a> {
     fn infer_property_classes(&mut self) {
         let mut writes = std::mem::take(&mut self.property_writes);
         let mut computed: Vec<Vec<NamePart>> = Vec::new();
+        // Only these methods can take a property by reference; looking up any other
+        // method's signature scans every class.
+        let by_ref_methods: HashSet<String> = self
+            .classes
+            .values()
+            .flat_map(|c| c.methods.iter())
+            .filter(|(_, mi)| {
+                self.signatures
+                    .get(&mi.fidx)
+                    .is_some_and(|s| !s.by_ref.is_empty())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
         for w in self.work.clone() {
             self.enter(&w);
-            self.known_locals = self.local_classes(&w);
+            self.known_locals = HashMap::new();
+            let mut locals_known = false;
             if matches!(w.kind, BodyKind::Function { class: Some(_), .. }) {
                 for p in self.param_nodes(w.node) {
                     if p.kind() != "property_promotion_parameter" {
@@ -2936,7 +2950,18 @@ impl<'a> Lowerer<'a> {
                     }
                     _ => {}
                 }
-                if let Some(sig) = self.callee_signature(n) {
+                let method = matches!(
+                    n.kind(),
+                    "member_call_expression"
+                        | "nullsafe_member_call_expression"
+                        | "scoped_call_expression"
+                );
+                if passes_a_property(n)
+                    && (!method
+                        || n.child_by_field_name("name")
+                            .is_some_and(|m| by_ref_methods.contains(&self.text(m).to_lowercase())))
+                    && let Some(sig) = self.callee_signature(n)
+                {
                     targets.extend(
                         self.by_ref_arguments(n, &sig)
                             .into_iter()
@@ -2944,7 +2969,14 @@ impl<'a> Lowerer<'a> {
                     );
                 }
                 for (target, value) in targets {
-                    self.property_written(target, value, &mut writes, &mut computed);
+                    self.property_written(
+                        target,
+                        value,
+                        &w,
+                        &mut locals_known,
+                        &mut writes,
+                        &mut computed,
+                    );
                 }
                 stack.extend(named_of(n));
             }
@@ -2960,12 +2992,15 @@ impl<'a> Lowerer<'a> {
         self.property_writes = writes;
     }
 
-    /// Records in `writes` (or `computed`) that `target` is written `value` (`None`: some value
-    /// [`Lowerer::infer_property_classes`] cannot tell), when `target` is a property.
+    /// Records in `writes` (or `computed`) that `target`, in the body of `w`, is written `value`
+    /// (`None`: some value [`Lowerer::infer_property_classes`] cannot tell), when `target` is a
+    /// property. `locals_known` says whether [`Lowerer::known_locals`] already holds `w`'s.
     fn property_written(
         &mut self,
         target: Node<'a>,
         value: Option<Node<'a>>,
+        w: &Work<'a>,
+        locals_known: &mut bool,
         writes: &mut HashMap<String, Option<BTreeSet<KnownClass>>>,
         computed: &mut Vec<Vec<NamePart>>,
     ) {
@@ -2978,6 +3013,10 @@ impl<'a> Lowerer<'a> {
         if name.kind() != "name" {
             let patterns = self.name_patterns(name, 0);
             if patterns.iter().any(|p| matches_any_name(p)) {
+                if !*locals_known {
+                    self.known_locals = self.local_classes(w);
+                    *locals_known = true;
+                }
                 if let Some(ks) = target
                     .child_by_field_name("object")
                     .and_then(|o| self.receiver_classes(o))
@@ -4174,6 +4213,31 @@ fn member_accesses(n: Node<'_>) -> Vec<Node<'_>> {
         return vec![n];
     }
     named_of(n).into_iter().flat_map(member_accesses).collect()
+}
+
+/// Whether the call `n` passes a property `$o->p` as an argument.
+fn passes_a_property(n: Node<'_>) -> bool {
+    if !matches!(
+        n.kind(),
+        "function_call_expression"
+            | "member_call_expression"
+            | "nullsafe_member_call_expression"
+            | "scoped_call_expression"
+            | "object_creation_expression"
+    ) {
+        return false;
+    }
+    let args = n
+        .child_by_field_name("arguments")
+        .or_else(|| named_of(n).into_iter().find(|c| c.kind() == "arguments"));
+    args.is_some_and(|args| {
+        named_of(args).into_iter().any(|a| {
+            a.kind() == "argument"
+                && named_of(a)
+                    .last()
+                    .is_some_and(|v| v.kind() == "member_access_expression")
+        })
+    })
 }
 
 /// Whether the constant expression `e` names a constant or creates an object.
