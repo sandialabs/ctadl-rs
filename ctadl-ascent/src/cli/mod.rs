@@ -1281,7 +1281,6 @@ pub fn query(
                     .merge(&stats);
             }
         }
-        // The run keeps one sanitizer per port; this names the rules behind each.
         let mut sanitizer_rules: BTreeMap<(std::path::PathBuf, usize), Vec<_>> = BTreeMap::new();
         for file in &portcullis_report.files {
             for (rule, sanitizer) in &file.sanitizers {

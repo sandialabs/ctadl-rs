@@ -1777,24 +1777,24 @@ mod tests {
         let reach: BTreeSet<_> = [pair("s1", "t2"), pair("s2", "t2")].into();
         let none_to_t1 = |answer: &[(String, String)]| answer.iter().all(|(_, t)| t != "t1");
 
-        // One path in all, and it is in the table.
+        // One flow path in all, and it is in the table.
         let any_any = pairs(&facts, "query(source -> sink);");
         assert_eq!(any_any.len(), 1, "{any_any:?}");
         assert!(reach.contains(&any_any[0]), "{any_any:?}");
 
-        // One path from each source that reaches a sink: s1 and s2, not s3.
+        // One flow path from each source that reaches a sink: s1 and s2, not s3.
         let each_any = pairs(&facts, "query(each source -> sink);");
         let starts: Vec<&str> = each_any.iter().map(|(s, _)| s.as_str()).collect();
         assert_eq!(starts, ["s1", "s2"], "{each_any:?}");
         assert!(each_any.iter().all(|p| reach.contains(p)), "{each_any:?}");
 
-        // One path to each sink a source reaches: t2 alone, not t1 behind the sanitizer.
+        // One flow path to each sink a source reaches: t2 alone, not t1 behind the sanitizer.
         let any_each = pairs(&facts, "query(source -> each sink);");
         let sinks: BTreeSet<&str> = any_each.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(sinks, ["t2"].into(), "{any_each:?}");
         assert_eq!(any_each.len(), 1, "{any_each:?}");
 
-        // One path for each pair with a path: the table itself.
+        // One flow path for each pair with one: the table itself.
         let each_each = pairs(&facts, "query(each source -> each sink);");
         assert_eq!(each_each.len(), reach.len(), "{each_each:?}");
         assert_eq!(each_each.iter().cloned().collect::<BTreeSet<_>>(), reach);

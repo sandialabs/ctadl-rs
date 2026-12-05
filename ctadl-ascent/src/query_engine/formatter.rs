@@ -890,8 +890,8 @@ fn build_invocation(
                     serde_json::json!(unmatched_declarations),
                 ),
             ]);
-            // Only in a run with sanitizer sites, so that a run without them has the properties it
-            // had before sanitizers existed, which `ctadl diff-query` compares.
+            // Only in a run with sanitizer sites, so that a run without them has the properties of
+            // one whose models hold no sanitizer, which `ctadl diff-query` compares.
             if diagnostics.sanitizer_sites > 0 {
                 properties.insert(
                     "sanitizerSites".to_string(),

@@ -173,7 +173,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     let drop_start = Instant::now();
     drop(graph);
     let graph_drop = drop_start.elapsed();
-    // Only with a sanitizer site, so a run without one logs the line it did before them.
+    // Only with a sanitizer site, so a run without one logs the line of a run with no sanitizer.
     let sanitizer_sites = match facts.sanitizers.len() {
         0 => String::new(),
         n => format!(" sanitizer_sites={n}"),
