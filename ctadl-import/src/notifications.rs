@@ -255,9 +255,9 @@ pub const MASSIVE_DISPATCHER_CALLS_DROPPED: Descriptor = Descriptor {
 
 /// Syntax a source frontend met but does not lower in full, so flows through it may be missing.
 /// One per import and kind of gap, which its `message.id` names: `kinds`, constructs of a kind
-/// the frontend has no lowering for (the PHP frontend lowers such a node for its operands only),
-/// counted by kind in the `kinds` property and in all in `count`; `wholeGlobalWrites`, PHP writes
-/// to a whole superglobal, which are dropped, counted in `count`.
+/// the frontend has no lowering for, counted by kind in the `kinds` property and in all in
+/// `count`; `wholeGlobalWrites`, PHP writes to a whole superglobal, which are dropped, counted in
+/// `count`.
 pub const SYNTAX_NOT_LOWERED: Descriptor = Descriptor {
     id: "CTADL0118.syntax-not-lowered",
     name: "Syntax not lowered",
