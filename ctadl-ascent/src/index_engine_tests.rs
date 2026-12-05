@@ -128,6 +128,43 @@ fn parallel_engine_matches_serial() {
     assert_same_index(serial, parallel);
 }
 
+/// The copy and field rules move a group's root paths as one set, and `locals` keeps rows only
+/// where a rule reads them: the temporaries between `q` and the return hold none, and the
+/// return still holds `q.l`.
+#[test]
+fn locals_holds_rows_only_where_read() {
+    let (program, _) = program_from_string(
+        r"
+        struct pair { int *l; int *r; };
+        int *pick(struct pair *q) {
+            struct pair *t = q;
+            int *u = t->l;
+            int *w = u;
+            return w;
+        }",
+    );
+    let (facts, source_info) = index_program(program);
+    let result = taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites));
+    let pick = func_id(&source_info.sites, "pick");
+    assert!(
+        result.summary.iter().any(|(f, d, dp, s, sp)| {
+            *f == pick
+                && d.as_formal().map(|i| *i) == Some(-1)
+                && dp.is_empty()
+                && s.as_formal().map(|i| *i) == Some(0)
+                && !sp.is_empty()
+        }),
+        "summary = {:?}",
+        result.summary
+    );
+    let stored = result.stats.profile.relations["locals"];
+    assert!(
+        stored < result.stats.final_locals,
+        "locals stores {stored} rows of {}",
+        result.stats.final_locals
+    );
+}
+
 /// The LSM storage holds the same relations as the tries, so the engine must derive the
 /// same index, serial or parallel. A tiny write buffer makes every index spill into several
 /// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
