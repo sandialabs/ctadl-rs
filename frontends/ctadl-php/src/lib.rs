@@ -2890,9 +2890,10 @@ impl<'a> Lowerer<'a> {
                         .child_by_field_name("type")
                         .filter(|_| by_value)
                         .and_then(|t| self.type_classes(t, &self.namespace, self.class.as_deref()));
-                    let name = match by_value {
-                        true => Some(name),
-                        false => named_of(name).into_iter().next(),
+                    let name = if by_value {
+                        Some(name)
+                    } else {
+                        named_of(name).into_iter().next()
                     };
                     if let Some(name) = name {
                         note_property_write(&mut writes, self.var_name(name), classes);

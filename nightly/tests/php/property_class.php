@@ -1,11 +1,11 @@
 <?php
 // Guards calls on an untyped property whose class the front end infers: every write to the
 // property's name in the program is `new` of a known class (here through a computed
-// `new $kind`, as WordPress's `WP_Filesystem_ftpsockets` stores its `ftp` object) or `null`.
+// `new $client`) or `null`.
 // The filesystem object itself is built from a computed class name and reached through a
 // global, so its `delete` is resolved by name and the call on its property must be direct.
 //
-// The other properties are each also written a `Decoy*` in `Unused`, which never runs. Each is
+// The other properties are each also written a `Decoy` in `Unused`, which never runs. Each is
 // written in a way that makes its class unknown (a call's value, a by-reference argument), or
 // belongs to a class whose properties change other than by name (one written under a computed
 // name, one with `__set`), so calls on it go by the receiver's allocation and the decoys' sinks
