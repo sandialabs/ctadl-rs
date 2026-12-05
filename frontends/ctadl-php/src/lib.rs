@@ -53,9 +53,11 @@
 //!   declares one, with the new value as argument 0. `new $c(...)` does the same for each class
 //!   the import declares that `$c` can name ([`Lowerer::name_classes`]), and otherwise makes an
 //!   untagged value and calls no constructor. A method call `$o->m(...)` passes `$o` as
-//!   argument 0. When the source says which class `$o` is ([`Lowerer::receiver_classes`]), it
-//!   is a direct call of every `m` that class or, unless `$o` came from `new`, a subclass runs
-//!   ([`Lowerer::dispatch_targets`]); `static::m()` is the same for the enclosing class. Else,
+//!   argument 0. When the source says which class `$o` is ([`Lowerer::receiver_classes`]), by a
+//!   declared type, by `new`, or as a property every write of which in the import is `new` or
+//!   `null` ([`Lowerer::infer_property_classes`]), it is a direct call of every `m` that class
+//!   or, unless `$o` came from `new`, a subclass runs ([`Lowerer::dispatch_targets`]);
+//!   `static::m()` is the same for the enclosing class. Else,
 //!   when some class in the import declares `m` it is a [`CallStyle::LuaCall`], resolved by
 //!   method name through the class hierarchy (interfaces and used traits count as supertypes),
 //!   and otherwise a direct call of the external `m` (`%method::m` when a free function is named
@@ -443,6 +445,11 @@ struct Lowerer<'a> {
     unhandled: BTreeMap<&'static str, usize>,
     /// How many unhandled nodes enclose the node being lowered.
     unhandled_depth: usize,
+    /// For each instance property name, the classes of the objects the import writes to it, or
+    /// `None` when some write may store anything else ([`Lowerer::infer_property_classes`]).
+    property_writes: HashMap<String, Option<BTreeSet<KnownClass>>>,
+    /// Classes some of whose objects may have a property written under a computed name.
+    dynamic_property_classes: HashSet<String>,
     /// Writes to a whole superglobal (`$_POST = ...`), which are dropped.
     whole_global_writes: usize,
 
@@ -501,6 +508,8 @@ impl<'a> Lowerer<'a> {
             externals: BTreeMap::new(),
             unhandled: BTreeMap::new(),
             unhandled_depth: 0,
+            property_writes: HashMap::new(),
+            dynamic_property_classes: HashSet::new(),
             whole_global_writes: 0,
             unit: 0,
             fidx: FunctionIdx::new(0),
@@ -545,6 +554,7 @@ impl<'a> Lowerer<'a> {
                     .push(key.clone());
             }
         }
+        self.infer_property_classes();
         // Closures are found while lowering, and pushed onto `work` behind everything else.
         let mut i = 0;
         while i < self.work.len() {
@@ -859,9 +869,23 @@ impl<'a> Lowerer<'a> {
                         .any(|m| m.kind() == "static_modifier")
                     {
                         let ty = child.child_by_field_name("type");
+                        let hooked = named_of(child)
+                            .iter()
+                            .any(|c| c.kind() == "property_hook_list");
                         for element in named_of(child) {
                             if element.kind() == "property_element" {
                                 let name = element.child_by_field_name("name");
+                                // Hooks may store or return anything, and a constant may be an
+                                // enum case, an object.
+                                if let Some(name) = name
+                                    && (hooked
+                                        || element
+                                            .child_by_field_name("default_value")
+                                            .is_some_and(names_a_constant))
+                                {
+                                    self.property_writes
+                                        .insert(self.var_name(name).to_string(), None);
+                                }
                                 self.declare_property(cls, &namespace, name, ty);
                             }
                         }
@@ -1159,15 +1183,11 @@ impl<'a> Lowerer<'a> {
     // Functions
     // ------------------------------------------------------------------
 
-    fn lower_function(&mut self, w: &Work<'a>) {
+    /// Sets the per-function state that says what names mean in the body of `w`.
+    fn enter(&mut self, w: &Work<'a>) {
         self.unit = w.unit;
         self.fidx = w.fidx;
-        self.temp_counter = 0;
         self.bindings = HashMap::new();
-        self.loops = Vec::new();
-        self.tries = Vec::new();
-        self.by_ref_params = Vec::new();
-        self.references = HashMap::new();
         self.namespace = w.namespace.clone();
         self.is_main = matches!(w.kind, BodyKind::Main);
         self.main_globals = if self.is_main {
@@ -1177,25 +1197,33 @@ impl<'a> Lowerer<'a> {
         } else {
             Vec::new()
         };
-        self.this = None;
         self.class = match &w.kind {
             BodyKind::Main => None,
             BodyKind::Function { class, .. } | BodyKind::Closure { class, .. } => class.clone(),
         };
-        let entry = self.new_block();
-        self.cur = Some(entry);
-
         let has_this = match &w.kind {
             BodyKind::Function { class, is_static } => class.is_some() && !is_static,
             BodyKind::Closure { has_this, .. } => *has_this,
             BodyKind::Main => false,
         };
-        if has_this {
+        self.this = has_this.then(|| ParameterIdx::new(0));
+    }
+
+    fn lower_function(&mut self, w: &Work<'a>) {
+        self.enter(w);
+        self.temp_counter = 0;
+        self.loops = Vec::new();
+        self.tries = Vec::new();
+        self.by_ref_params = Vec::new();
+        self.references = HashMap::new();
+        let entry = self.new_block();
+        self.cur = Some(entry);
+
+        if self.this.is_some() {
             self.program[self.fidx]
                 .params
                 .parameters
                 .push(ParameterType::SharedFields);
-            self.this = Some(ParameterIdx::new(0));
         }
         if let BodyKind::Closure { captures, .. } = &w.kind {
             let g = self.closure_global(w.fidx);
@@ -2606,7 +2634,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The classes the source says the value of expression `node` is: `$this`, a local
-    /// [`Lowerer::local_classes`] knows, `new C`, or a property its declaring class types.
+    /// [`Lowerer::local_classes`] knows, `new C`, or a property of a known object whose classes
+    /// [`Lowerer::property_classes`] knows.
     fn receiver_classes(&self, node: Node<'a>) -> Option<Vec<KnownClass>> {
         match node.kind() {
             "variable_name" => match self.var_name(node) {
@@ -2631,7 +2660,7 @@ impl<'a> Lowerer<'a> {
                 let name = self.text(name);
                 let mut out = BTreeSet::new();
                 for o in objects {
-                    out.extend(self.property_classes(&o.class, name)?.iter().cloned());
+                    out.extend(self.property_classes(&o, name)?);
                 }
                 Some(out.into_iter().collect())
             }
@@ -2639,10 +2668,13 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The classes property `name` of `class` is declared to hold, by `class` or a supertype.
-    fn property_classes(&self, class: &str, name: &str) -> Option<&Vec<KnownClass>> {
+    /// The classes property `name` of an object of class `o` holds: those `o`'s class or a
+    /// supertype declares it to hold, else those every write to `name` in the import gives it
+    /// ([`Lowerer::infer_property_classes`]), unless the object may be of a class whose properties
+    /// change other than by name ([`Lowerer::has_dynamic_properties`]).
+    fn property_classes(&self, o: &KnownClass, name: &str) -> Option<Vec<KnownClass>> {
         let mut seen = HashSet::new();
-        let mut stack = vec![class];
+        let mut stack = vec![o.class.as_str()];
         while let Some(c) = stack.pop() {
             if !seen.insert(c) {
                 continue;
@@ -2651,11 +2683,50 @@ impl<'a> Lowerer<'a> {
                 continue;
             };
             if let Some(known) = info.property_classes.get(name) {
-                return Some(known);
+                return Some(known.clone());
             }
             stack.extend(info.parents.iter().map(String::as_str));
         }
-        None
+        let written = self.property_writes.get(name)?.as_ref()?;
+        let mut classes = vec![o.class.as_str()];
+        let mut seen: HashSet<&str> = classes.iter().copied().collect();
+        let mut i = 0;
+        while o.or_subclass && i < classes.len() {
+            for s in self.subtypes.get(classes[i]).into_iter().flatten() {
+                if seen.insert(s) {
+                    classes.push(s);
+                }
+            }
+            i += 1;
+        }
+        if written.is_empty() || classes.iter().any(|c| self.has_dynamic_properties(c)) {
+            return None;
+        }
+        Some(written.iter().cloned().collect())
+    }
+
+    /// Whether an object of exactly `class` may have its properties read or written other than by
+    /// name: `class` or a supertype handles them in `__get` or `__set`, or is one of
+    /// [`Lowerer::dynamic_property_classes`].
+    fn has_dynamic_properties(&self, class: &str) -> bool {
+        if self.find_method(class, "__get").is_some() || self.find_method(class, "__set").is_some()
+        {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        let mut stack = vec![class];
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            if self.dynamic_property_classes.contains(c) {
+                return true;
+            }
+            if let Some(info) = self.classes.get(c) {
+                stack.extend(info.parents.iter().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// The classes each local of the function `w` lowers is known to hold, whatever the flow: its
@@ -2775,7 +2846,9 @@ impl<'a> Lowerer<'a> {
             }
             if let Some(sig) = self.callee_signature(n) {
                 for v in self.by_ref_arguments(n, &sig) {
-                    unknown(&mut known, self.var_name(v));
+                    if v.kind() == "variable_name" {
+                        unknown(&mut known, self.var_name(v));
+                    }
                 }
             }
             stack.extend(named_of(n));
@@ -2786,6 +2859,142 @@ impl<'a> Lowerer<'a> {
                 Some((name, k.filter(|k| !k.is_empty())?.into_iter().collect()))
             })
             .collect()
+    }
+
+    /// Fills [`Lowerer::property_writes`] from every write `$o->p = v` in the import, whatever `$o`
+    /// is and whatever the flow: `new C(...)` (or a `new $x(...)` [`Lowerer::created_classes`]
+    /// knows) adds its classes to `p`, `null` adds none, and any other value makes `p` unknown, as
+    /// does a write by reference, by `foreach`, `list()`, `++` or an operator assignment other
+    /// than `??=`, a by-reference argument, an untyped promoted constructor parameter, a default
+    /// that names a constant, and a property hook. A write under a computed name `$o->$x` makes
+    /// unknown each name `$x` may be; when it may be any name, it is instead recorded against the
+    /// classes [`Lowerer::receiver_classes`] knows for `$o` ([`Lowerer::dynamic_property_classes`]),
+    /// and left out when it knows none.
+    fn infer_property_classes(&mut self) {
+        let mut writes = std::mem::take(&mut self.property_writes);
+        let mut computed: Vec<Vec<NamePart>> = Vec::new();
+        for w in self.work.clone() {
+            self.enter(&w);
+            self.known_locals = self.local_classes(&w);
+            if matches!(w.kind, BodyKind::Function { class: Some(_), .. }) {
+                for p in self.param_nodes(w.node) {
+                    if p.kind() != "property_promotion_parameter" {
+                        continue;
+                    }
+                    let Some(name) = p.child_by_field_name("name") else {
+                        continue;
+                    };
+                    // A by-reference promotion `&$p` makes `p` a reference.
+                    let by_value = name.kind() == "variable_name";
+                    let classes = p
+                        .child_by_field_name("type")
+                        .filter(|_| by_value)
+                        .and_then(|t| self.type_classes(t, &self.namespace, self.class.as_deref()));
+                    let name = match by_value {
+                        true => Some(name),
+                        false => named_of(name).into_iter().next(),
+                    };
+                    if let Some(name) = name {
+                        note_property_write(&mut writes, self.var_name(name), classes);
+                    }
+                }
+            }
+            let mut stack = vec![w.node];
+            while let Some(n) = stack.pop() {
+                let mut targets: Vec<(Node<'a>, Option<Node<'a>>)> = Vec::new();
+                match n.kind() {
+                    // Their methods are work items of their own.
+                    k if is_type_declaration(k) => continue,
+                    "assignment_expression" => {
+                        if let Some(left) = n.child_by_field_name("left") {
+                            targets.push((left, n.child_by_field_name("right")));
+                        }
+                    }
+                    "augmented_assignment_expression" => {
+                        let coalesce = n
+                            .child_by_field_name("operator")
+                            .is_some_and(|o| self.text(o) == "??=");
+                        if let Some(left) = n.child_by_field_name("left") {
+                            targets
+                                .push((left, n.child_by_field_name("right").filter(|_| coalesce)));
+                        }
+                    }
+                    "reference_assignment_expression" | "by_ref" | "update_expression" => {
+                        targets.extend(named_of(n).into_iter().map(|c| (c, None)));
+                    }
+                    "list_literal" => {
+                        targets.extend(member_accesses(n).into_iter().map(|c| (c, None)))
+                    }
+                    "foreach_statement" => {
+                        let body = n.child_by_field_name("body");
+                        for c in named_of(n).into_iter().skip(1) {
+                            if Some(c) != body {
+                                targets.extend(member_accesses(c).into_iter().map(|c| (c, None)));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(sig) = self.callee_signature(n) {
+                    targets.extend(
+                        self.by_ref_arguments(n, &sig)
+                            .into_iter()
+                            .map(|a| (a, None)),
+                    );
+                }
+                for (target, value) in targets {
+                    self.property_written(target, value, &mut writes, &mut computed);
+                }
+                stack.extend(named_of(n));
+            }
+        }
+        for (name, set) in writes.iter_mut() {
+            if computed
+                .iter()
+                .any(|p| name_matches(p, &name.to_lowercase()))
+            {
+                *set = None;
+            }
+        }
+        self.property_writes = writes;
+    }
+
+    /// Records in `writes` (or `computed`) that `target` is written `value` (`None`: some value
+    /// [`Lowerer::infer_property_classes`] cannot tell), when `target` is a property.
+    fn property_written(
+        &mut self,
+        target: Node<'a>,
+        value: Option<Node<'a>>,
+        writes: &mut HashMap<String, Option<BTreeSet<KnownClass>>>,
+        computed: &mut Vec<Vec<NamePart>>,
+    ) {
+        if target.kind() != "member_access_expression" {
+            return;
+        }
+        let Some(name) = target.child_by_field_name("name") else {
+            return;
+        };
+        if name.kind() != "name" {
+            let patterns = self.name_patterns(name, 0);
+            if patterns.iter().any(|p| matches_any_name(p)) {
+                if let Some(ks) = target
+                    .child_by_field_name("object")
+                    .and_then(|o| self.receiver_classes(o))
+                {
+                    self.dynamic_property_classes
+                        .extend(ks.into_iter().map(|k| k.class));
+                }
+            } else {
+                computed.extend(patterns);
+            }
+            return;
+        }
+        let classes = match value.map(|v| (v.kind(), v)) {
+            Some(("null", _)) => Some(Vec::new()),
+            Some(("object_creation_expression", v)) => self.created_classes(v),
+            _ => None,
+        };
+        note_property_write(writes, self.text(name), classes);
     }
 
     /// Whether `n` names variables at run time: `$$x`, or a call of `extract()` or `parse_str()`.
@@ -2832,7 +3041,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The variables `call` passes to by-reference parameters of `sig`.
+    /// The arguments `call` passes to by-reference parameters of `sig`.
     fn by_ref_arguments(&self, call: Node<'a>, sig: &Signature) -> Vec<Node<'a>> {
         let Some(args) = call
             .child_by_field_name("arguments")
@@ -2854,7 +3063,6 @@ impl<'a> Lowerer<'a> {
                 }
             };
             if let Some(v) = a.named_child((a.named_child_count() as u32).saturating_sub(1))
-                && v.kind() == "variable_name"
                 && i.is_some_and(|i| sig.by_ref.contains(&i))
             {
                 out.push(v);
@@ -3188,7 +3396,7 @@ impl<'a> Lowerer<'a> {
                 && self
                     .by_ref_arguments(n, &sig)
                     .into_iter()
-                    .any(|v| self.var_name(v) == var)
+                    .any(|v| v.kind() == "variable_name" && self.var_name(v) == var)
             {
                 return true;
             }
@@ -3932,6 +4140,50 @@ fn name_matches(pattern: &[NamePart], name: &str) -> bool {
         }
     }
     !anchored || rest.is_empty()
+}
+
+/// Whether `pattern` matches every name: it spells out no literal text.
+fn matches_any_name(pattern: &[NamePart]) -> bool {
+    pattern
+        .iter()
+        .all(|p| matches!(p, NamePart::Lit(s) if s.is_empty()) || matches!(p, NamePart::Any))
+}
+
+/// Notes in `writes` a write to the property `name` of an object of one of `classes`, or, when
+/// `None`, of a value that may be anything.
+fn note_property_write(
+    writes: &mut HashMap<String, Option<BTreeSet<KnownClass>>>,
+    name: &str,
+    classes: Option<Vec<KnownClass>>,
+) {
+    let entry = writes
+        .entry(name.to_string())
+        .or_insert_with(|| Some(BTreeSet::new()));
+    match (entry.as_mut(), classes) {
+        (Some(set), Some(ks)) => set.extend(ks),
+        (_, None) => *entry = None,
+        (None, Some(_)) => {}
+    }
+}
+
+/// The property accesses `$o->p` an assignment target `n` may write: `n` itself, or else the
+/// outermost ones among its descendants.
+fn member_accesses(n: Node<'_>) -> Vec<Node<'_>> {
+    if n.kind() == "member_access_expression" {
+        return vec![n];
+    }
+    named_of(n).into_iter().flat_map(member_accesses).collect()
+}
+
+/// Whether the constant expression `e` names a constant or creates an object.
+fn names_a_constant(e: Node<'_>) -> bool {
+    matches!(
+        e.kind(),
+        "name"
+            | "qualified_name"
+            | "class_constant_access_expression"
+            | "object_creation_expression"
+    ) || named_of(e).into_iter().any(names_a_constant)
 }
 
 fn named_of<'a>(node: Node<'a>) -> Vec<Node<'a>> {

@@ -334,6 +334,81 @@ fn a_callable_string_calls_each_function_it_can_name() {
     assert_eq!(calls(&info, "N\\packed"), [s(&["call_user_func_array"])]);
 }
 
+/// A property every write of which in the import is `new` (or `null`) holds those classes, so a
+/// call on it is direct; any other write leaves it to name dispatch.
+#[test]
+fn a_property_written_only_new_holds_that_class() {
+    let info = import_str(
+        "<?php
+         class Ftp { function mdel($f) {} }
+         class Other { function mdel($f) {} }
+         enum Suit { case A; }
+         function fill(&$x) {}
+         class Fs {
+             public $ftp;
+             public $def = Suit::A;
+             function __construct(public $prom) {
+                 $this->ftp = new Ftp();
+                 $this->both = new Ftp();
+                 $this->nulled = null;
+                 $this->nulled = new Ftp();
+                 $c = 'Ftp';
+                 $this->computed = new $c();
+                 $this->lazy ??= new Ftp();
+                 $this->any = new Ftp();
+                 $this->any = g();
+                 $this->ref = new Ftp();
+                 $r = &$this->ref;
+                 [$this->listed] = h();
+                 fill($this->arg);
+                 $this->pat_x = new Ftp();
+                 $this->def = new Ftp();
+                 $this->prom = new Ftp();
+             }
+             function go() {
+                 $this->ftp->mdel(1);
+                 $this->both->mdel(1);
+                 $this->nulled->mdel(1);
+                 $this->computed->mdel(1);
+                 $this->lazy->mdel(1);
+                 $this->any->mdel(1);
+                 $this->ref->mdel(1);
+                 $this->listed->mdel(1);
+                 $this->arg->mdel(1);
+                 $this->pat_x->mdel(1);
+                 $this->def->mdel(1);
+                 $this->prom->mdel(1);
+             }
+         }
+         function elsewhere($o, $k) { $o->both = new Other(); $o->{'pat_' . $k} = 1; }
+         class Dyn { function set($k, $v) { $this->$k = $v; } function go() { $this->ftp->mdel(1); } }
+         class Magic { function __set($n, $v) {} function go() { $this->ftp->mdel(1); } }",
+    );
+    info.program.verify().unwrap();
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let by_name = s(&["lua-call mdel"]);
+    let go = calls(&info, "Fs::go");
+    assert_eq!(
+        go[..5],
+        [
+            s(&["Ftp::mdel"]),
+            // Written `new` of two classes, by any receiver.
+            s(&["Ftp::mdel", "Other::mdel"]),
+            s(&["Ftp::mdel"]),
+            // A `new $c` whose class the source spells out, and `??=`.
+            s(&["Ftp::mdel"]),
+            s(&["Ftp::mdel"]),
+        ]
+    );
+    // Also written a call's value, a reference, by `list()`, as a by-reference argument, under a
+    // computed name that may be `pat_x`, with a default that names a constant, and as an untyped
+    // promoted parameter.
+    assert_eq!(go[5..], vec![by_name.clone(); 7]);
+    // A class whose properties are written under any name, or handled by `__set`.
+    assert_eq!(calls(&info, "Dyn::go"), calls(&info, "Magic::go"));
+    assert_eq!(calls(&info, "Magic::go"), [by_name]);
+}
+
 #[test]
 fn a_name_defined_twice_is_renamed_not_merged() {
     let dir = tempfile::tempdir().unwrap();
