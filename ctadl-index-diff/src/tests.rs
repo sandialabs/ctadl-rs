@@ -78,6 +78,8 @@ struct Fixture {
     callee_resolvents: Vec<schema::callee_resolvents::Record>,
     resolved_call: Vec<schema::resolved_call::Record>,
     summary: Vec<schema::summary::Record>,
+    deep_summary: Vec<schema::deep_summary::Record>,
+    deep_assign: Vec<schema::deep_assign::Record>,
     globals: Vec<schema::globals::Record>,
     global_flow: Vec<schema::global_flow::Record>,
     paths: Vec<schema::paths::Record>,
@@ -194,6 +196,15 @@ impl Fixture {
                     e,
                 ),
             ],
+            deep_summary: vec![(
+                f(FOO),
+                Root::from(-1i16),
+                path(".#value"),
+                Root::from(0i16),
+                e,
+            )],
+            // Main reads everything under the argument of its call of foo into `s`.
+            deep_assign: vec![(f(MAIN), local("s"), path(".#value"), ids.arg(10, 0), e)],
             globals: vec![
                 (GlobalId::new("g"), ids.import(0), Some(ids.span(5))),
                 (GlobalId::new("h"), ids.import(1), None),
@@ -294,6 +305,8 @@ impl Fixture {
             callee_resolvents,
             resolved_call,
             summary,
+            deep_summary,
+            deep_assign,
             globals,
             global_flow,
             paths,
@@ -782,6 +795,78 @@ fn table_on_one_side() {
     let t = diff(&a, &b, &Options::default());
     let t = table(&t, "intent_pair");
     assert_eq!((t.in_a, t.in_b, t.only_in_a), (true, true, 1));
+}
+
+/// A fixture with both deep tables written empty.
+fn without_deep_rows() -> Fixture {
+    let mut fx = Fixture::new(PLAIN);
+    fx.deep_summary.clear();
+    fx.deep_assign.clear();
+    fx
+}
+
+/// Deletes both deep tables' files from `dir`, as an index written before they existed.
+fn remove_deep_tables(dir: &tempfile::TempDir) {
+    for f in [
+        schema::deep_summary::FILENAME,
+        schema::deep_assign::FILENAME,
+    ] {
+        std::fs::remove_file(dir.path().join(f)).unwrap();
+    }
+}
+
+#[test]
+fn absent_deep_tables_equal_empty() {
+    let a = without_deep_rows().write();
+    let b = without_deep_rows().write();
+    remove_deep_tables(&b);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let r = diff(x, y, &Options::default());
+        assert!(r.identical(), "{}", r.to_text());
+        for name in ["deep_summary", "deep_assign"] {
+            let t = table(&r, name);
+            assert_eq!((t.in_a, t.in_b, t.rows_a, t.rows_b), (true, true, 0, 0));
+        }
+    }
+    // With neither side holding them, they are not compared at all.
+    let c = without_deep_rows().write();
+    remove_deep_tables(&c);
+    let r = diff(&b, &c, &Options::default());
+    assert!(r.identical(), "{}", r.to_text());
+    assert!(!r.tables.iter().any(|t| t.table.starts_with("deep_")));
+}
+
+#[test]
+fn absent_deep_table_differs_from_nonempty() {
+    let a = Fixture::new(PLAIN).write();
+    let b = Fixture::new(PLAIN).write();
+    remove_deep_tables(&b);
+    let r = diff(&a, &b, &Options::default());
+    let differing: Vec<&str> = r.differing().map(|t| t.table.as_str()).collect();
+    assert_eq!(
+        differing,
+        ["deep_assign", "deep_summary"],
+        "{}",
+        r.to_text()
+    );
+    let t = table(&r, "deep_assign");
+    assert_eq!((t.rows_a, t.rows_b, t.only_in_a), (1, 0, 1));
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "main\tlocal(s)\t.#value\tcall-arg(main@foo(-1:call-arg(this, -1), 0:local(x)), 0)\t"
+    );
+}
+
+/// A deep table that is present but unreadable is an error, not an empty table.
+#[test]
+fn corrupt_deep_table_is_an_error() {
+    let a = Fixture::new(PLAIN).write();
+    let b = Fixture::new(PLAIN).write();
+    let file = a.path().join(schema::deep_summary::FILENAME);
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    let err = diff_err(&a, &b);
+    assert!(err.starts_with("loading deep_summary in A ("), "{err}");
 }
 
 /// Two fixtures that differ in several tables, in several ways.

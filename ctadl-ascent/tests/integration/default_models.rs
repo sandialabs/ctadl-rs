@@ -635,34 +635,35 @@ fn default_fixtures() -> [(&'static str, ProgramInfo); 5] {
 /// keeps its order. Dispatch models are compared by disposition only: provenance records which
 /// file and which generator or rule a model came from, so two loaders *must* differ there.
 fn default_rows(m: &ProgramModelMatches) -> BTreeSet<String> {
-    use ctadl_ascent::models::matches::{Disposition, ModelPort};
+    use ctadl_ascent::models::matches::{DispatchPair, Disposition, ModelPort};
     let port = |p: &ModelPort| {
         let index = p.index.map(|i| format!("({i})")).unwrap_or_default();
         format!("{:?}{index}{}", p.tag, p.path.to_dot_string())
     };
-    let ports = |ps: &[(ModelPort, ModelPort)]| {
+    let ports = |ps: &[DispatchPair]| {
         ps.iter()
-            .map(|(dst, src)| format!("{} <- {}", port(dst), port(src)))
+            .map(|p| {
+                let arrow = if p.deep { "<-*" } else { "<-" };
+                format!("{} {arrow} {}", port(&p.dst), port(&p.src))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
     let mut out = BTreeSet::new();
     for p in &m.propagations {
-        let dst = ModelPort {
-            tag: p.dst.tag,
-            index: p.dst.index,
-            path: p.dst.path,
-        };
-        let src = ModelPort {
-            tag: p.src.tag,
-            index: p.src.index,
-            path: p.src.path,
-        };
         out.insert(format!(
             "propagation: {}: {} <- {}",
             p.function,
-            port(&dst),
-            port(&src)
+            port(&p.dst),
+            port(&p.src)
+        ));
+    }
+    for p in &m.deep_propagations {
+        out.insert(format!(
+            "propagation: {}: {} <-* {}",
+            p.function,
+            port(&p.dst),
+            port(&p.src)
         ));
     }
     for p in &m.declared_paths {

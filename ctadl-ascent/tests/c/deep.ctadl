@@ -1,0 +1,7 @@
+// `digest`'s result is computed from everything its argument points to, so the source stored at
+// `o->name` reaches `sink_hit` only through the deep read.
+propagation(F::return.#value <-* F::arg(0)) :- fun(F, name = "digest");
+
+source(F::return, kind = "UserInput") :- fun(F, name = "source");
+
+sink(F::arg(0), kind = "TaintedData") :- fun(F, name = "sink_hit");

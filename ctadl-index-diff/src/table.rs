@@ -148,7 +148,11 @@ macro_rules! diff_table {
             type Canon = $canon;
 
             fn try_load(dir: &FsPath) -> Result<Vec<Self::Record>, ctadl_index::error::Error> {
-                schema::$module::try_load(dir)
+                if Table::$ty.absent_is_empty() {
+                    schema::$module::try_load_or_empty(dir)
+                } else {
+                    schema::$module::try_load(dir)
+                }
             }
 
             fn canon($cx: &LoadCx<'_>, $row: &Self::Record) -> Result<Self::Canon, String> {
@@ -231,6 +235,21 @@ mod tables {
     diff_table!(Summary, summary, insns: false,
         |cx, (f, d, dp, s, sp)| -> (FnName, Root, Path, Root, Path) {
             Ok((cx.func(*f)?, *d, *dp, *s, *sp))
+        },
+        function: |r| Some(r.0)
+    );
+
+    diff_table!(DeepSummary, deep_summary, insns: false,
+        |cx, (f, d, dp, s, sp)| -> (FnName, Root, Path, Root, Path) {
+            Ok((cx.func(*f)?, *d, *dp, *s, *sp))
+        },
+        function: |r| Some(r.0)
+    );
+
+    diff_table!(DeepAssign, deep_assign, insns: true,
+        |cx, (f, dv, dp, sv, sp)| -> (FnName, CanonVar, Path, CanonVar, Path) {
+            let f = cx.func(*f)?;
+            Ok((f, cx.var(f, *dv)?, *dp, cx.var(f, *sv)?, *sp))
         },
         function: |r| Some(r.0)
     );
@@ -346,6 +365,8 @@ pub(crate) fn needs_insns(table: Table) -> bool {
         Table::CalleeResolvents => tables::CalleeResolvents::INSNS,
         Table::ResolvedCall => tables::ResolvedCall::INSNS,
         Table::Summary => tables::Summary::INSNS,
+        Table::DeepSummary => tables::DeepSummary::INSNS,
+        Table::DeepAssign => tables::DeepAssign::INSNS,
         Table::Globals => tables::Globals::INSNS,
         Table::GlobalFlow => tables::GlobalFlow::INSNS,
         Table::Paths => tables::Paths::INSNS,
@@ -492,6 +513,8 @@ pub(crate) fn diff_one(
         Table::CalleeResolvents => diff_table::<tables::CalleeResolvents>(pair, filter),
         Table::ResolvedCall => diff_table::<tables::ResolvedCall>(pair, filter),
         Table::Summary => diff_table::<tables::Summary>(pair, filter),
+        Table::DeepSummary => diff_table::<tables::DeepSummary>(pair, filter),
+        Table::DeepAssign => diff_table::<tables::DeepAssign>(pair, filter),
         Table::Globals => diff_table::<tables::Globals>(pair, filter),
         Table::GlobalFlow => diff_table::<tables::GlobalFlow>(pair, filter),
         Table::Paths => diff_table::<tables::Paths>(pair, filter),

@@ -552,7 +552,9 @@ impl FileState {
             }
             // A propagation that emitted no row is dead exactly as an endpoint that produced no
             // row is; the phase that would have consumed it is `ctadl index`.
-            if generator.declares_propagation && generator.propagation_stats.rows == 0 {
+            if generator.declares_propagation
+                && generator.propagation_stats.rows + generator.propagation_stats.deep_rows == 0
+            {
                 outcome.check.index_time_dead.push(IndexTimeDead {
                     file: self.path.clone(),
                     index: generator.index,

@@ -44,12 +44,16 @@ pub struct PropagationStats {
     pub ports_declared: usize,
     /// [`PropagationMatch`](super::PropagationMatch) rows emitted for those entries. Summed.
     pub rows: usize,
+    /// [`DeepPropagationMatch`](super::DeepPropagationMatch) rows emitted for those entries,
+    /// which `rows` does not count. Summed.
+    pub deep_rows: usize,
 }
 
 impl PropagationStats {
     pub fn merge(&mut self, other: &Self) {
         self.ports_declared = self.ports_declared.max(other.ports_declared);
         self.rows += other.rows;
+        self.deep_rows += other.deep_rows;
     }
 }
 

@@ -48,7 +48,7 @@ def           = "var" variable ";"
                 "{" { block } "}" ;
 param         = variable [ "copied" | "shared_fields" | "shared" ] ;
 where         = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
-entry         = access_path ( "<-" | "</-" ) access_path ;
+entry         = access_path ( "<-" | "</-" | "<-*" | "</-*" ) access_path ;
 block         = block_label ":" { stmt } terminator ;
 stmt          = access_path "=" operand { "," operand } ";"     (* assignment *)
               | access_path "=" access_path actuals ";"         (* call with a result *)
@@ -270,7 +270,10 @@ s:
 
 **F8.** `where summaries [d <- s, ...]` requires `F`'s summary to have the flow from the port `s`
 to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on
-`return`, a parameter, or a global.
+`return`, a parameter, or a global. `d <-* s` and `d </-* s` do the same for a deep summary, which
+only a model's deep read makes ([portcullis.md](portcullis.md#deep-reads)):
+`where summaries [return.#value <-* o]` requires that the value of the return reads `o` and every
+access path under it (`ctadl-ascent/tests/tnt/deep_to_string.tnt`).
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/ex3.tnt

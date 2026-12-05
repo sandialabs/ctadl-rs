@@ -14,7 +14,7 @@ use serde::Serialize;
 
 pub use immortal::Stats;
 
-use crate::facts::{CallDispatchKey, CallTargetObject, PathId, Str};
+use crate::facts::{CallDispatchKey, CallTargetObject, DeepResultId, PathId, Str};
 use crate::index_engine::decision;
 use crate::index_engine::locals_trie::HeapReport;
 use crate::index_engine::stop::StopReason;
@@ -52,6 +52,40 @@ pub struct IndexProfile {
     /// How many times a rule asked the path set to split a path that is not in it. Each is a
     /// bug that drops rows, so this is 0.
     pub split_misses: usize,
+    /// The `locals` rows whose source is a site root, `Always` ones. Only when the run has
+    /// deep sites, as are the next two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_source_locals_always: Option<usize>,
+    /// The conditional `locals` rows whose source is a site root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_source_locals_conditional: Option<usize>,
+    /// The largest number of sites in one function.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_sites_per_function: Option<usize>,
+    /// How many scans of `locals` the rule that finds each site's whole result started. 0 when
+    /// the run has no deep summary: the rule is then never evaluated.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub site_out_scans: usize,
+    /// The distinct `(caller, insn, callee)` whose call holds only under a decision, with a
+    /// callee that has a deep summary: calls that got no deep site. This and the next five are
+    /// present only when the run has a deep summary or a deep site, and are read from the final
+    /// relations after the fixpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_skip_calls: Option<usize>,
+    /// The distinct `(function, site, locals row)` for which a deep-read rule would derive a row
+    /// if that conditional `locals` row held unconditionally, all its other premises holding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_skip_matches: Option<usize>,
+    /// The `deep_out` rows `(f, s, n, q·r)`, `r` non-empty, with `(f, s, n, q)` also a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_out_subsumed: Option<usize>,
+    /// The `deep_summary` rows `(f, n1, p1, n, q·r)`, `r` non-empty, with `(f, n1, p1, n, q)`
+    /// also a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_summary_subsumed: Option<usize>,
+    /// Per-function checks of the bounds on the deep-read relations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_bounds: Option<DeepBounds>,
     /// The functions that held the largest shares of `locals` when the run stopped, most rows
     /// first. Absent when it reached its fixpoint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -65,6 +99,49 @@ pub struct HeavyFunctionProfile {
     pub rows: usize,
     /// Its share of all `locals` rows, in percent rounded down.
     pub share_percent: u32,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Each function's rows of a deep-read relation against their bound, which is computed from
+/// other relations.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DeepBounds {
+    /// `deep_assign` rows against the sum, over the function's unconditional call triples, of
+    /// the callee's deep summaries.
+    pub deep_assign: BoundCheck,
+    /// `site_out` rows against the function's `locals` rows with a site source.
+    pub site_out: BoundCheck,
+    /// `deep_out` rows against `sites × pairs`: the function's distinct site IDs, and the
+    /// distinct formal or global source pairs `(n, q)` its deep-read rules could pair with a
+    /// site, counted from `locals` and `deep_above` without `deep_out`.
+    pub deep_out: BoundCheck,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BoundCheck {
+    /// The functions with a row of the relation.
+    pub functions: usize,
+    /// The functions whose rows exceed their bound. 0 unless the engine has a bug.
+    pub violations: usize,
+    /// The function with the largest rows-to-bound ratio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worst: Option<BoundWorst>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BoundWorst {
+    pub function: String,
+    pub function_id: u32,
+    pub rows: usize,
+    pub bound: usize,
+    /// The two factors of a `deep_out` bound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sites: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<usize>,
 }
 
 /// Where the index's bytes are, so a memory regression can be traced to a store.
@@ -92,6 +169,7 @@ impl MemoryProfile {
             ("CallTargetObject", CallTargetObject::stats()),
             ("CallDispatchKey", CallDispatchKey::stats()),
             ("Path", PathId::stats()),
+            ("DeepResultId", DeepResultId::stats()),
         ]);
         self.interned.extend(decision::interner_stats());
     }

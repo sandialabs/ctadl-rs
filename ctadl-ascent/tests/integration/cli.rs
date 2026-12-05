@@ -1824,6 +1824,117 @@ fn unreadable_table() {
     assert!(err.contains("call"), "the error names the table: {err}");
 }
 
+/// An index written before the deep tables existed has neither file. The query still loads
+/// it and finds what it found before, and `diff-index` finds it identical to the index it was
+/// copied from, which has both tables empty.
+#[test]
+fn an_index_without_deep_tables_still_loads() {
+    use ctadl_ascent::facts::schema;
+
+    run_store_test(|| {
+        let project = index_xfer_project("deep_absent_xfer", "deep_absent_xfer_proj");
+        let index = project.dir().join("index");
+        let (_tmp, original) = crate::common::copy_index(&index);
+        let models = [c_fixture("xfer.json")];
+        let out_dir = tempdir().unwrap();
+        let flows = |name: &str| {
+            let sarif = out_dir.path().join(name);
+            cli::query(&project, &models, &sarif, None).unwrap();
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
+            doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r["ruleId"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("tainted-path"))
+                        && r["kind"].as_str() == Some("fail")
+                })
+                .count()
+        };
+        let before = flows("before.sarif");
+        assert_eq!(before, 1);
+
+        for f in [
+            schema::deep_summary::FILENAME,
+            schema::deep_assign::FILENAME,
+        ] {
+            assert!(index.join(f).is_file(), "the index writes {f}, even empty");
+            std::fs::remove_file(index.join(f)).unwrap();
+        }
+        assert_eq!(flows("after.sarif"), before);
+
+        let (code, out, err) = run_diff_index(&original, &project.name);
+        assert_eq!(code, 0, "{out}{err}");
+        assert_eq!(out.lines().next(), Some("IDENTICAL"), "{out}");
+        assert!(out.contains("\ndeep_assign: same, 0 rows\n"), "{out}");
+        assert!(out.contains("\ndeep_summary: same, 0 rows\n"), "{out}");
+    });
+}
+
+/// The query loads the index's deep reads from disk and steps over them: in `tests/c/deep.c`,
+/// the source stored at `o->name` reaches `sink_hit(r)` only through the deep read `deep.ctadl`
+/// gives `digest(o)`. Indexed without that model, the same query finds nothing.
+#[test]
+fn query_reads_deep_assign_from_disk() {
+    use ctadl_ascent::codegen::CallResolutionStrategy;
+    use ctadl_ascent::facts::schema;
+
+    run_store_test(|| {
+        let import =
+            ArtifactImport::try_create("test_deep_c", ArtifactLanguage::C, &c_fixture("deep.c"))
+                .unwrap();
+        cli::import(&import, cli::ImportOptions::default()).unwrap();
+        let models = [c_fixture("deep.ctadl")];
+        let sinks_reached = |project_name: &str, index_models: &[PathBuf]| {
+            let project =
+                AnalysisProject::try_create(project_name, &["test_deep_c"], SubImports::All)
+                    .unwrap();
+            cli::index(
+                &project,
+                &[],
+                index_models,
+                false,
+                cli::IndexOptions {
+                    strategy: CallResolutionStrategy::default(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let deep_assign = schema::deep_assign::try_load(project.dir().join("index")).unwrap();
+            let out_dir = tempdir().unwrap();
+            let sarif = out_dir.path().join("out.sarif");
+            cli::query(&project, &models, &sarif, None).unwrap();
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
+            let reached: Vec<String> = doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r["ruleId"]
+                        .as_str()
+                        .is_some_and(|id| id.contains("tainted-path"))
+                        && r["kind"].as_str() == Some("fail")
+                })
+                .flat_map(|r| r["properties"]["sinkFunctions"].as_array().unwrap())
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect();
+            (deep_assign.len(), reached)
+        };
+
+        let (deep_rows, reached) = sinks_reached("test_deep_c_proj", &models);
+        assert_eq!(deep_rows, 1, "the index saves the deep read at `digest(o)`");
+        assert_eq!(reached, ["sink_hit"]);
+
+        let (deep_rows, reached) = sinks_reached("test_deep_c_no_model_proj", &[]);
+        assert_eq!(deep_rows, 0);
+        assert!(reached.is_empty(), "{reached:?}");
+    });
+}
+
 // ---------------------------------------------------------------------------
 // `ctadl diff-query`: run as a process, since what it answers with is its exit code (0 the
 // same, 1 different, 2 an error).

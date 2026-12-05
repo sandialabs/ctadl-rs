@@ -140,6 +140,7 @@ struct Indexed {
     source_info: IndexSourceInfo,
     report: ctadl_ascent::codegen::CodegenReport,
     summary: Vec<(fx::FunctionId, fx::Root, fx::Path, fx::Root, fx::Path)>,
+    deep_summary: Vec<(fx::FunctionId, fx::Root, fx::Path, fx::Root, fx::Path)>,
 }
 
 impl Indexed {
@@ -183,13 +184,42 @@ impl Indexed {
 /// Runs the loader, phase 1 and phase 2 over the fixture with the given generators, plus any
 /// endpoints the source/sink guard should see.
 fn index_with(generators: Vec<serde_json::Value>, endpoint_functions: &[&str]) -> Indexed {
+    index_loading(
+        |match_index, matches| {
+            load_json(match_index, generators, matches).expect("loading models");
+        },
+        endpoint_functions,
+    )
+}
+
+/// [`index_with`] for a model written in the DSL, which can state what JSON cannot.
+fn index_with_text(model: &str) -> Indexed {
+    use ctadl_ascent::models::{
+        PortcullisFile, PortcullisMatcher, PortcullisModelSet, PortcullisPhase,
+    };
+    index_loading(
+        |match_index, matches| {
+            let file = PortcullisFile::from_text("test.ctadl", model).expect("parsing models");
+            let set = PortcullisModelSet { files: vec![file] };
+            let mut matcher = PortcullisMatcher::new(&set, PortcullisPhase::All);
+            matcher.observe_import(match_index, matches);
+            matcher.finish(matches).expect("loading models");
+        },
+        &[],
+    )
+}
+
+fn index_loading(
+    load: impl FnOnce(&ProgramMatchIndex<'_>, &mut ProgramModelMatches),
+    endpoint_functions: &[&str],
+) -> Indexed {
     let mut info = program_info();
     let mut matches = ProgramModelMatches::default();
     {
         let keys = DispatchKeys::from_program(&info.program);
         let match_index =
             ProgramMatchIndex::new_with_dispatch(&info, ImportScope::unknown(), Some(&keys));
-        load_json(&match_index, generators, &mut matches).expect("loading models");
+        load(&match_index, &mut matches);
     }
     for function in endpoint_functions {
         matches.endpoints.push(endpoint(function));
@@ -217,12 +247,13 @@ fn index_with(generators: Vec<serde_json::Value>, endpoint_functions: &[&str]) -
         &mut facts,
         &mut source_info,
     );
-    let summary = taint_index(facts.clone()).summary;
+    let result = taint_index(facts.clone());
     Indexed {
         facts,
         source_info,
         report,
-        summary,
+        summary: result.summary,
+        deep_summary: result.deep_summary,
     }
 }
 
@@ -295,6 +326,42 @@ fn a_model_replaces_the_targets_and_carries_the_flow() {
         (buckets.java_sites, buckets.modelled, buckets.cha),
         (1, 1, 0)
     );
+}
+
+/// A deep pair in a dispatch model replaces the targets as an ordinary one does, and the
+/// caller reads its argument deeply at the result's value: a deep summary, and no ordinary one.
+#[test]
+fn a_deep_dispatch_model_gives_the_caller_a_deep_summary() {
+    let indexed =
+        index_with_text(r#"K::dispatch(return.#value <-* arg(1)) :- callsig(K, name = "next");"#);
+    assert_eq!(indexed.callees(), vec![SYNTHETIC.to_string()]);
+    let synthetic = indexed.id(SYNTHETIC).expect("the synthetic function");
+    assert!(
+        indexed
+            .facts
+            .deep_summary
+            .iter()
+            .any(|(f, ..)| *f == synthetic),
+        "the synthetic function carries the model's deep summary"
+    );
+    assert!(
+        !indexed.facts.summary.iter().any(|(f, ..)| *f == synthetic),
+        "and no ordinary one"
+    );
+    let caller = indexed.id(CALLER).expect("the caller");
+    let value = fx::Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+    assert!(
+        indexed.deep_summary.contains(&(
+            caller,
+            (-1i16).into(),
+            value,
+            1i16.into(),
+            fx::Path::empty()
+        )),
+        "the caller reads its argument deeply: {:?}",
+        indexed.deep_summary
+    );
+    assert!(!indexed.caller_propagates(), "a deep read is not a copy");
 }
 
 /// An empty propagation list discards the target set: the site has no callee and nothing flows.

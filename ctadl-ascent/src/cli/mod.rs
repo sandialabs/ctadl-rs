@@ -238,11 +238,12 @@ fn report_portcullis(report: &crate::models::PortcullisReport) {
     }
     let totals = report.totals();
     log::info!(
-        "Portcullis: {} source, {} sink, {} propagation, {} bridge, {} access-path, {} \
-         dispatch, {} mode head(s) kept for this phase",
+        "Portcullis: {} source, {} sink, {} propagation, {} deep read, {} bridge, {} \
+         access-path, {} dispatch, {} mode head(s) kept for this phase",
         totals.sources,
         totals.sinks,
         totals.propagations,
+        totals.deep_propagations,
         totals.bridges,
         totals.declared_paths,
         totals.dispatch,
@@ -731,9 +732,10 @@ pub fn index(
     // when an APK brings its native libraries in as pcode sub-imports (see
     // [`ctadl_frontends::apk_native`]).
     log::debug!(
-        "[mem cp] after import loop ({} propagation match(es), {} declared path(s), {} bridge(s) \
-         retained): {:.1} MB",
+        "[mem cp] after import loop ({} propagation match(es), {} deep read match(es), {} \
+         declared path(s), {} bridge(s) retained): {:.1} MB",
         model_matches.propagations.len(),
+        model_matches.deep_propagations.len(),
         model_matches.declared_paths.len(),
         model_matches.resolved_bridges.len(),
         phys_footprint_mb()
@@ -769,10 +771,11 @@ pub fn index(
     );
     let android_intent_stats = android_intent::emit_phase2_facts(&mut facts, &source_info.sites);
     log::info!(
-        "models: {} summary row(s), {} left out as no output of the formal they write, {} \
-         declared access path(s), {} function body(ies) not analyzed",
+        "models: {} summary row(s), {} left out as no output of the formal they write, {} deep \
+         summary row(s), {} declared access path(s), {} function body(ies) not analyzed",
         model_report.summaries,
         model_report.not_out,
+        model_report.deep_summaries,
         model_report.declared_paths,
         codegen_report.skipped_bodies
     );
@@ -1206,9 +1209,10 @@ pub fn query(
         }
         log::debug!(
             "[mem cp] after query model accumulation ({} endpoint match(es), {} propagation \
-             match(es) ignored): {:.1} MB",
+             match(es) and {} deep read match(es) ignored): {:.1} MB",
             model_matches.endpoints.len(),
             model_matches.propagations.len(),
+            model_matches.deep_propagations.len(),
             crate::index_engine::phys_footprint_mb()
         );
         warn_on_endpoint_digest_mismatch(indexed_policy.as_ref(), &files_declaring_endpoints)?;
@@ -1299,8 +1303,8 @@ pub fn query(
         });
 
         // `actual_param` and `call` are also needed by `FormatFacts` below, so the
-        // query facts take clones and the originals feed the formatter. `assign` and
-        // `paths` are consumed only by the query engine, so they are moved.
+        // query facts take clones and the originals feed the formatter. `assign`,
+        // `deep_assign` and `paths` are consumed only by the query engine, so they are moved.
         builder
             .query(query)
             .endpoints(endpoints)
@@ -1310,6 +1314,7 @@ pub fn query(
             .call(final_call.clone())
             .bodiless(bodiless)
             .assign(index_result.assign_like)
+            .deep_assign(index_result.deep_assign)
             .paths(index_result.paths);
         builder.build().unwrap()
     };
@@ -1796,10 +1801,11 @@ fn report_globals(facts: &IndexFacts, source_info: &IndexSourceInfo) {
     }
 }
 
-/// Maps a previously indexed project's summaries into the current project.
+/// Maps a previously indexed project's summaries and deep summaries into the current project.
 ///
-/// A summary is kept only when its function is in the current project's `IdMap` by name.
-/// `mapped_per_function` counts the summaries kept per function in the current project.
+/// A summary or deep summary is kept only when its function is in the current project's `IdMap`
+/// by name. `mapped_per_function` counts the rows of both kept per function in the current
+/// project.
 ///
 /// Only unconditional `summary` rows are mapped; conditional ones and `critical_summary` are
 /// not.
@@ -1826,39 +1832,59 @@ fn load_and_map_summaries(
         source_summaries.len()
     );
 
-    let mut mapped_summaries = 0;
-    let mut discarded_summaries = 0;
+    // Moves each row of `rows` whose function the current project has, by name, into `out`
+    // under its current id. Returns how many it kept and how many it discarded.
+    let mut map_rows =
+        |rows: Vec<crate::index_engine::FunctionSummary>,
+         out: &mut Vec<crate::index_engine::FunctionSummary>| {
+            let (mut mapped, mut discarded) = (0usize, 0usize);
+            for (source_func_id, dst_index, dst_path, src_index, src_path) in rows {
+                let Some(source_func_name) = source_id_map.get_function(source_func_id) else {
+                    log::warn!(
+                        "Source function ID {} not found in source id map",
+                        source_func_id.id
+                    );
+                    discarded += 1;
+                    continue;
+                };
 
-    for (source_func_id, dst_index, dst_path, src_index, src_path) in source_summaries {
-        let Some(source_func_name) = source_id_map.get_function(source_func_id) else {
-            log::warn!(
-                "Source function ID {} not found in source id map",
-                source_func_id.id
-            );
-            discarded_summaries += 1;
-            continue;
+                let Some(target_func_id) = current_id_map.get_function_id(source_func_name.clone())
+                else {
+                    log::trace!(
+                        "Function {} not found in current project, discarding summary",
+                        source_func_name
+                    );
+                    discarded += 1;
+                    continue;
+                };
+
+                out.push((target_func_id, dst_index, dst_path, src_index, src_path));
+                *mapped_per_function.entry(target_func_id).or_default() += 1;
+                mapped += 1;
+            }
+            (mapped, discarded)
         };
 
-        let Some(target_func_id) = current_id_map.get_function_id(source_func_name.clone()) else {
-            log::trace!(
-                "Function {} not found in current project, discarding summary",
-                source_func_name
-            );
-            discarded_summaries += 1;
-            continue;
-        };
-
-        current_facts
-            .summary
-            .push((target_func_id, dst_index, dst_path, src_index, src_path));
-        *mapped_per_function.entry(target_func_id).or_default() += 1;
-        mapped_summaries += 1;
-    }
-
+    let (mapped, discarded) = map_rows(source_summaries, &mut current_facts.summary);
     log::info!(
         "Summary mapping complete: {} mapped, {} discarded",
-        mapped_summaries,
-        discarded_summaries
+        mapped,
+        discarded
+    );
+
+    // An index written before deep summaries were saved has no such table, and none of them.
+    let source_deep = crate::facts::schema::deep_summary::try_load_or_empty(&summary_index_path)
+        .err_context(|| {
+            format!(
+                "loading source project deep summaries: {}",
+                summary_project_name
+            )
+        })?;
+    let (mapped, discarded) = map_rows(source_deep, &mut current_facts.deep_summary);
+    log::info!(
+        "Deep summary mapping complete: {} mapped, {} discarded",
+        mapped,
+        discarded
     );
 
     // A global is its name (G3), so the rows rooted at a global above need no mapping, and the

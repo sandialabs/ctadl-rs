@@ -590,6 +590,175 @@ pub(crate) mod tests {
         );
     }
 
+    /// Facts with the one deep read `y.<d> <-* x.<key>` in function 0 (locals `x` and `y`), every
+    /// path in `paths` (and the empty one) materialized, and `endpoints`.
+    fn deep_facts(d: &str, key: &str, paths: &[&str], endpoints: Vec<QueryEndpoint>) -> QueryFacts {
+        let (x, y) = (local("x"), local("y"));
+        let f = FunctionId::new(0);
+        QueryFacts {
+            deep_assign: vec![(f, y, Path::parse(d).unwrap(), x, Path::parse(key).unwrap())],
+            paths: std::iter::once(Path::empty())
+                .chain(paths.iter().map(|p| Path::parse(p).unwrap()))
+                .map(|p| (p,))
+                .collect(),
+            endpoints: endpoints.into_iter().map(|e| (e,)).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Whether a source reaches the sink vertex `(f, v, path)`.
+    fn reaches(facts: &QueryFacts, f: u32, v: FlowVariable, path: &str) -> bool {
+        let path = Path::parse(path).unwrap();
+        reach_projection(facts)
+            .iter()
+            .any(|r| r.0 == FunctionId::new(f) && r.2 == v && r.3 == path)
+    }
+
+    fn local(name: &str) -> FlowVariable {
+        FlowVariable::local(name.into())
+    }
+
+    /// A taint at `x.f.g` takes the deep read `y.#value <-* x.f`: `.g` is under the key.
+    #[test]
+    fn deep_edge_carries_a_field_label() {
+        let (x, y) = (local("x"), local("y"));
+        let facts = deep_facts(
+            ".#value",
+            ".f",
+            &[".f", ".f.g", ".#value"],
+            vec![
+                source_at(0, x, Path::parse(".f.g").unwrap()),
+                sink_at(0, y, Path::parse(".#value").unwrap()),
+            ],
+        );
+        assert!(reaches(&facts, 0, y, ".#value"));
+        let f = FunctionId::new(0);
+        assert_eq!(
+            answer_query(facts, None).taint_edge,
+            vec![(
+                FlowEdge::Intra,
+                f,
+                x,
+                Path::parse(".f.g").unwrap(),
+                f,
+                y,
+                Path::parse(".#value").unwrap()
+            )]
+        );
+    }
+
+    /// A taint at the key itself takes the read: the rest is empty.
+    #[test]
+    fn deep_edge_carries_the_key_itself() {
+        let (x, y) = (local("x"), local("y"));
+        let facts = deep_facts(
+            ".#value",
+            ".f",
+            &[".f", ".#value"],
+            vec![
+                source_at(0, x, Path::parse(".f").unwrap()),
+                sink_at(0, y, Path::parse(".#value").unwrap()),
+            ],
+        );
+        assert!(reaches(&facts, 0, y, ".#value"));
+    }
+
+    /// The key is matched segment by segment: `x.[8]` is not under `x.[4]`, though offset
+    /// arithmetic would relate them.
+    #[test]
+    fn deep_edge_needs_an_exact_prefix() {
+        let (x, y) = (local("x"), local("y"));
+        let facts = deep_facts(
+            "",
+            ".[4]",
+            &[".[4]", ".[8]"],
+            vec![
+                source_at(0, x, Path::parse(".[8]").unwrap()),
+                sink(0, y),
+            ],
+        );
+        assert!(!reaches(&facts, 0, y, ""));
+        assert!(answer_query(facts, None).taint_edge.is_empty());
+    }
+
+    /// A saturating source crossing `y <-* x` reaches a sink on `y`, but nothing under `y`:
+    /// neither a sink on `y.f` nor one on a load `z = y.f`. The step lands at `Plain`.
+    #[test]
+    fn deep_edge_does_not_carry_saturation() {
+        let (x, y, z) = (local("x"), local("y"), local("z"));
+        let mut facts = deep_facts(
+            "",
+            "",
+            &[".f"],
+            vec![
+                source(0, x, true),
+                sink(0, y),
+                sink_at(0, y, Path::parse(".f").unwrap()),
+                sink(0, z),
+            ],
+        );
+        facts.assign.push((
+            FunctionId::new(0),
+            z,
+            Path::empty(),
+            y,
+            Path::parse(".f").unwrap(),
+        ));
+        assert!(reaches(&facts, 0, y, ""));
+        assert!(!reaches(&facts, 0, y, ".f"));
+        assert!(!reaches(&facts, 0, z, ""));
+    }
+
+    /// No label crosses a deep read backward: a taint at `y` does not reach `x`, and one at
+    /// `y.#value` does not reach `x`'s fields.
+    #[test]
+    fn deep_edge_moves_nothing_backward() {
+        let (x, y) = (local("x"), local("y"));
+        for (src, snk) in [("", ""), (".#value", ".f")] {
+            let facts = deep_facts(
+                ".#value",
+                "",
+                &[".f", ".#value"],
+                vec![
+                    source_at(0, y, Path::parse(src).unwrap()),
+                    sink_at(0, x, Path::parse(snk).unwrap()),
+                ],
+            );
+            assert!(!reaches(&facts, 0, x, snk), "y{src} reached x{snk}");
+            assert!(answer_query(facts, None).taint_edge.is_empty());
+        }
+    }
+
+    /// A deep read of a global is keyed at the global frame, where a taint on the global lives,
+    /// and the step into the reading function is a `Global` edge.
+    #[test]
+    fn deep_edge_from_a_global_source() {
+        let f = FunctionId::new(0);
+        let g = FlowVariable::global(crate::facts::GlobalId::new("g"));
+        let y = local("y");
+        let mut src = source_at(0, g, Path::parse(".f").unwrap());
+        src.infunc = crate::facts::GLOBAL_FRAME;
+        let facts = QueryFacts {
+            deep_assign: vec![(f, y, Path::empty(), g, Path::empty())],
+            paths: vec![(Path::empty(),), (Path::parse(".f").unwrap(),)],
+            endpoints: vec![(src,), (sink(0, y),)],
+            ..Default::default()
+        };
+        assert!(reaches(&facts, 0, y, ""));
+        assert_eq!(
+            answer_query(facts, None).taint_edge,
+            vec![(
+                FlowEdge::Global,
+                crate::facts::GLOBAL_FRAME,
+                g,
+                Path::parse(".f").unwrap(),
+                f,
+                y,
+                Path::empty()
+            )]
+        );
+    }
+
     #[test]
     fn activity_get_intent_lifecycle_bridge_reaches_sink() {
         let sender = FunctionId::new(1);

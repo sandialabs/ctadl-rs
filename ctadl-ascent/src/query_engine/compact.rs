@@ -1,8 +1,8 @@
 /*! The taint graph the query searches, with dense variable ids and array adjacency.
 
 [`CompactGraph`] is implicit: its edges are computed on demand from indexed program tables, never
-materialized. They cover direct assigns with path substitution, address computations off a
-tainted value, field-alias back-flow from loads, the backward copy hop that carries object
+materialized. They cover direct assigns with path substitution, deep reads, address computations
+off a tainted value, field-alias back-flow from loads, the backward copy hop that carries object
 identity (see [`ObjectScope`]), and formal/actual call-boundary steps. A node names its variable
 by a dense [`VarId`] instead of a `(FunctionId, FlowVariable)` key, and the successor function
 finds a variable's edges by indexing arrays with that id: no hash lookup keyed by function or
@@ -13,6 +13,7 @@ variable.
 Every variable key a search can reach is numbered when the graph is built:
 
 - both ends of every `assign` row, each under [`home`]: a global is the global frame's;
+- both ends of every `deep_assign` row, the same way;
 - every `formal_param` key;
 - for every call and every formal of its callee that can flow out, the caller's call-argument
   variable the return step lands on;
@@ -450,6 +451,14 @@ struct AddrEdge {
     dp: Path,
 }
 
+/// A deep read `dst.d <-* src.key` from its source.
+#[derive(Clone, Copy, Debug)]
+struct DeepEdge {
+    key: Path,
+    dst: Target,
+    d: Path,
+}
+
 /// A load `x = a.q`, from either end: `other` is the end it is not listed under.
 #[derive(Clone, Copy, Debug)]
 struct LoadEdge {
@@ -651,6 +660,9 @@ pub(crate) struct CompactGraph {
     /// (C's `&a[2]`, pcode's `PTRADD`), by source id and keyed by the path `k` before the
     /// offset.
     addrs_by_src: Adjacency<AddrEdge>,
+    /// Deep reads `y.d <-* x.key` by the id of `home(f, x)`, grouped by key. Forward only: no
+    /// other list holds them, so no step moves a label from `y` back to `x`.
+    deep_by_src: Adjacency<DeepEdge>,
     /// Field/offset loads `x = a.q` (destination path empty, `q` non-empty) by the id of `x`'s
     /// own key.
     loads_by_dst: Adjacency<LoadEdge>,
@@ -724,6 +736,11 @@ impl CompactGraph {
             last_src = Some((key, id));
             src_id.push(id);
         }
+        let (mut deep_src_id, mut deep_dst_id): (Vec<u32>, Vec<u32>) = facts
+            .deep_assign
+            .iter()
+            .map(|(f, y, _, x, _)| (num.number((home(*f, x), *x)), num.number((home(*f, y), *y))))
+            .unzip();
         let mut formal_ty_given: Vec<Option<FormalType>> = Vec::new();
         let mut formals: Vec<(FunctionId, i16, u32)> = Vec::new();
         for (f, v, ty) in &facts.formal_param {
@@ -834,7 +851,12 @@ impl CompactGraph {
         for b in 0..block_function.len() {
             block_of[block_start[b] as usize..block_start[b + 1] as usize].fill(b as u32);
         }
-        for i in src_id.iter_mut().chain(dst_id.iter_mut()) {
+        for i in src_id
+            .iter_mut()
+            .chain(dst_id.iter_mut())
+            .chain(deep_src_id.iter_mut())
+            .chain(deep_dst_id.iter_mut())
+        {
             *i = perm[*i as usize];
         }
         for pair in &mut pairs {
@@ -911,6 +933,27 @@ impl CompactGraph {
             },
         );
         drop(addr_keys);
+        let deep_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, y, d, _, key)) in facts.deep_assign.iter().enumerate() {
+                    push(deep_src_id[row], (*key, *f, *y, *d, row as u32));
+                }
+            },
+            |a, b| {
+                a.0.content_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.content_cmp(&b.2))
+                    .then_with(|| a.3.content_cmp(&b.3))
+            },
+            |a, b| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3,
+            |v, (key, _, _, d, row)| DeepEdge {
+                key,
+                dst: target(v, deep_dst_id[row as usize]),
+                d,
+            },
+        );
+        drop((deep_src_id, deep_dst_id));
         let is_load = |dp: &Path, sp: &Path| dp.is_empty() && !sp.is_empty();
         let loads_by_dst = bucketed(
             n,
@@ -1095,6 +1138,7 @@ impl CompactGraph {
             endpoint_ids,
             assign_by_src,
             addrs_by_src,
+            deep_by_src,
             loads_by_dst,
             loads_by_src,
             copies_by_dst,
@@ -1153,6 +1197,7 @@ impl CompactGraph {
             ("endpoint_ids", table(&self.endpoint_ids)),
             ("assign_by_src", self.assign_by_src.bytes()),
             ("addrs_by_src", self.addrs_by_src.bytes()),
+            ("deep_by_src", self.deep_by_src.bytes()),
             ("loads_by_dst", self.loads_by_dst.bytes()),
             ("loads_by_src", self.loads_by_src.bytes()),
             ("copies_by_dst", self.copies_by_dst.bytes()),
@@ -1421,6 +1466,28 @@ impl CompactGraph {
                     e.dst.edge(),
                     origin != 0 && summary(e.dst),
                 );
+            }
+        }
+
+        // Deep read `y.d <-* x.key`: a taint at `x.(key·rest)` reaches `y.d` when `rest` passes
+        // the segment policy, `Path::under`. A summary step onto a value path of an argument is a
+        // call's write to its whole value, as for an `assign` row; any other step is a fresh
+        // derivation, `All`. The destination is `Plain`: carrying saturation across would let
+        // the saturating rules below taint what lies under `y.d`, which the read gives nothing.
+        for e in self.deep_by_src.of(v) {
+            if let Some(rest) = p.strip_exact_prefix(&e.key)
+                && rest.under()
+                && self.paths.contains(&e.d)
+            {
+                let value = is_value_path(&e.d);
+                let across = (origin != 0 || value) && summary(e.dst);
+                let scope2 =
+                    if across && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
+                        ObjectScope::Whole
+                    } else {
+                        ObjectScope::All
+                    };
+                push(e.dst.var(), e.d, TaintLevel::Plain, scope2, e.dst.edge(), across);
             }
         }
 

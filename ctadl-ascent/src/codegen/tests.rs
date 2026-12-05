@@ -179,6 +179,7 @@ fn test_basic2_source_sink() {
         call: facts.call,
         bodiless: Vec::new(),
         assign: index_result.assign_like,
+        deep_assign: index_result.deep_assign,
         paths: facts.paths,
         query: Default::default(),
         wildcard_sinks: Vec::new(),
@@ -967,18 +968,19 @@ mod ladder {
     }
 
     fn model() -> Disposition {
-        Disposition::Model(vec![(
-            crate::models::ModelPort {
+        Disposition::Model(vec![crate::models::DispatchPair {
+            dst: crate::models::ModelPort {
                 tag: crate::models::FormalIndexTypeTag::Return,
                 index: None,
                 path: fx::Path::empty(),
             },
-            crate::models::ModelPort {
+            src: crate::models::ModelPort {
                 tag: crate::models::FormalIndexTypeTag::Index,
                 index: Some(0),
                 path: fx::Path::empty(),
             },
-        )])
+            deep: false,
+        }])
     }
 
     fn threshold_first() -> CallPolicy {

@@ -65,6 +65,7 @@ pub mod c_locals_trie;
 pub mod cond_trie;
 pub mod copy_cycles;
 pub mod decision;
+pub mod deep_counts;
 pub mod dump;
 pub mod hybrid_set;
 pub mod locals_trie;
@@ -72,6 +73,7 @@ pub mod lsm_cond;
 pub mod path_group;
 pub mod path_set;
 pub mod profile;
+pub mod site;
 pub mod source_info;
 pub mod stop;
 
@@ -136,6 +138,10 @@ pub struct IndexFacts {
     pub callee_resolvents: Vec<(CallTargetObject, CallDispatchKey, FunctionId)>,
     #[builder(default)]
     pub summary: Vec<FunctionSummary>,
+    /// Deep summaries `(f, dst, p1, src, p2)`: `dst.p1` gets the labels of every location
+    /// under `src.p2`. Never part of `summary`.
+    #[builder(default)]
+    pub deep_summary: Vec<FunctionSummary>,
     #[builder(default)]
     pub paths: Vec<(Path,)>,
     /// Functions where string-constant propagation is worth computing.
@@ -785,6 +791,11 @@ pub struct IndexResult {
     pub paths: Vec<(Path,)>,
     pub external_function: Vec<(FunctionId,)>,
     pub global_flow: Vec<GlobalFlow>,
+    /// The deep summaries: the input ones, passed through.
+    pub deep_summary: Vec<FunctionSummary>,
+    /// The deep sites without their ids, `(f, y, d, x, key)`: `y.d` gets the labels of every
+    /// location under `x.key`. Distinct.
+    pub deep_assign: Vec<AssignLikeRow>,
     pub stats: IndexStats,
 }
 
@@ -796,11 +807,13 @@ impl IndexResult {
         // here, in the parquet writer, not in the fixpoint. Report row counts too so peak
         // bytes can be attributed to a specific table.
         log::debug!(
-            "[mem cp] result.try_save start (summary={} assign_like={} paths={} ext={}): {:.1} MB",
+            "[mem cp] result.try_save start (summary={} assign_like={} paths={} ext={} deep_summary={} deep_assign={}): {:.1} MB",
             self.summary.len(),
             self.assign_like.len(),
             self.paths.len(),
             self.external_function.len(),
+            self.deep_summary.len(),
+            self.deep_assign.len(),
             phys_footprint_mb()
         );
         summary::try_save(&dir, self.summary)?;
@@ -826,6 +839,10 @@ impl IndexResult {
         global_flow::try_save(&dir, self.global_flow)?;
         resolved_call::try_save(&dir, self.resolved_call)?;
         intent_pair::try_save(&dir, self.intent_pair)?;
+        // Written even when empty: the directory is not cleared between runs, so a skipped
+        // write could leave an earlier run's rows behind.
+        deep_summary::try_save(&dir, self.deep_summary)?;
+        deep_assign::try_save(&dir, self.deep_assign)?;
         // After the tables, so the sizes include anything writing them interned.
         let mut profile = self.stats.profile;
         profile.memory.read_interned();
@@ -851,6 +868,7 @@ impl IndexResult {
         let resolved_call = resolved_call::try_load(&dir)?;
         let intent_pair = intent_pair::try_load(&dir)?;
         let global_flow = global_flow::try_load(&dir)?;
+        let deep_assign = deep_assign::try_load_or_empty(&dir)?;
         Ok(IndexResult {
             summary,
             assign_like,
@@ -861,6 +879,8 @@ impl IndexResult {
             paths,
             external_function,
             global_flow,
+            deep_summary: Vec::new(),
+            deep_assign,
             stats: IndexStats::default(),
         })
     }
@@ -942,7 +962,8 @@ impl IndexResult {
 
     /// The callees in `final_call` with neither a body nor a model. A function has no body when
     /// it is declared without one (`external_function`) or not declared at all (`declared` holds
-    /// the functions with a `formal_param` row); it has no model when it has no `summary` row.
+    /// the functions with a `formal_param` row); it has no model when it has neither a `summary`
+    /// nor a `deep_summary` row.
     pub fn bodiless_callees(
         &self,
         final_call: &[(PackedInsnSiteId, FunctionId)],
@@ -950,8 +971,12 @@ impl IndexResult {
     ) -> std::collections::BTreeSet<FunctionId> {
         let external: std::collections::BTreeSet<FunctionId> =
             self.external_function.iter().map(|(f,)| *f).collect();
-        let summarized: std::collections::BTreeSet<FunctionId> =
-            self.summary.iter().map(|(f, ..)| *f).collect();
+        let summarized: std::collections::BTreeSet<FunctionId> = self
+            .summary
+            .iter()
+            .chain(&self.deep_summary)
+            .map(|(f, ..)| *f)
+            .collect();
         final_call
             .iter()
             .map(|(_, callee)| *callee)
@@ -1118,6 +1143,23 @@ pub fn global_flow_rows(assign_like: &[AssignLikeRow]) -> Vec<GlobalFlow> {
         .collect()
 }
 
+/// The rows of `rows`, each once: a seeded relation keeps a row given twice.
+pub fn distinct_rows<'a, T: Copy + Eq + std::hash::Hash + 'a>(
+    rows: impl Iterator<Item = &'a T>,
+) -> Vec<T> {
+    let rows: hashbrown::HashSet<T> = rows.copied().collect();
+    rows.into_iter().collect()
+}
+
+/// The largest number of distinct sites, deep-read destinations `y.d`, in one function.
+pub fn max_sites_per_function<'a>(deep_assign: impl Iterator<Item = &'a AssignLikeRow>) -> usize {
+    let mut per: HashMap<FunctionId, hashbrown::HashSet<(FlowVariable, Path)>> = HashMap::new();
+    for &(f, y, d, ..) in deep_assign {
+        per.entry(f).or_default().insert((y, d));
+    }
+    per.values().map(|s| s.len()).max().unwrap_or(0)
+}
+
 /// How many rows of a relation of five columns and a [`Cond`] are conditional.
 pub fn conditional_count<A, B, C, D, E>(rows: &dyn Rows<(A, B, C, D, E, Cond)>) -> usize {
     let mut n = 0;
@@ -1242,7 +1284,9 @@ pub trait CondStores {
         &mut self,
         without: &W,
     ) -> Vec<AssignLikeRow>;
-    fn cond_sizes(&self) -> CondSizes;
+    /// The row counts. With `site_sources`, also counts the `locals` rows with a site source,
+    /// which takes a pass over `locals`.
+    fn cond_sizes(&self, site_sources: bool) -> CondSizes;
     /// Each function's `locals` rows, `Always` and conditional, with room for the ids below
     /// `functions`. One pass over the groups of the store, not its rows, when it is in memory.
     fn locals_rows_by_function(&self, functions: usize) -> FunctionRows;
@@ -1264,6 +1308,24 @@ pub struct CondSizes {
     pub ext_dst: (usize, usize),
     /// The distinct `(f, v)` an `Always` `locals` row reaches.
     pub reached_variables: usize,
+    /// The `locals` rows whose source is a site root: `(Always, conditional)`, when asked for.
+    pub site_sources: Option<(usize, usize)>,
+}
+
+/// The rows of `locals` whose source is a site root: `(Always, conditional)`.
+pub fn site_source_counts(locals: &dyn Rows<LocalsCondRow>) -> (usize, usize) {
+    let (mut always, mut conditional) = (0, 0);
+    let mut rows = locals.stream();
+    while let Some((_, _, _, r, _, cond)) = rows.next() {
+        if r.is_site() {
+            if cond.is_always() {
+                always += 1;
+            } else {
+                conditional += 1;
+            }
+        }
+    }
+    (always, conditional)
 }
 
 /// Implements [`CondStores`] for a program whose four conditional relations are in the stores
@@ -1290,7 +1352,7 @@ macro_rules! cond_stores {
                     without,
                 )
             }
-            fn cond_sizes(&self) -> $crate::index_engine::CondSizes {
+            fn cond_sizes(&self, site_sources: bool) -> $crate::index_engine::CondSizes {
                 $crate::index_engine::CondSizes {
                     locals: (
                         self.__locals_ind_common.len(),
@@ -1309,6 +1371,11 @@ macro_rules! cond_stores {
                         self.__ext_dst_ind_common.conditional_len(),
                     ),
                     reached_variables: self.__locals_ind_common.always_groups(),
+                    site_sources: site_sources.then(|| {
+                        $crate::index_engine::site_source_counts(
+                            &$crate::index_engine::$m::locals::AsRows(&self.__locals_ind_common),
+                        )
+                    }),
                 }
             }
             fn locals_rows_by_function(
@@ -1483,14 +1550,17 @@ impl std::fmt::Display for HybridInliningRelations<'_> {
             }
             let cs = cond.to_string();
             let name = func_name(self.id_map, *func_id);
+            // A site prints as `site#N`, which needs no `arg` prefix.
+            let arg = if formal_idx.is_site() { "" } else { "arg" };
 
             writeln!(
                 f,
-                "  {} {}({}): {} from arg{}{}",
+                "  {} {}({}): {} from {}{}{}",
                 cs,
                 name,
                 func_id.id,
                 vertex_str(var, path),
+                arg,
                 formal_idx,
                 formal_path.to_dot_string()
             )?;
@@ -2079,6 +2149,127 @@ ascent_source! {
         let v1 = call_arg!(*insn, *n1),
         let v2 = call_arg!(*insn, *n2);
 
+    // Deep reads. This is a variant of a feature we don't support, the `*` access path. A deep
+    // summary `n1.p1 <-* n2.p2` of a callee says `n1.p1` gets the labels of every access path
+    // extension of `n2.p2`.
+    relation deep_summary(FunctionId, Root, Path, Root, Path);
+
+    // A callee's deep summary at an (unconditional) call, `(caller, y, d, x, key)`: the caller's
+    // `y.d <-* x.key` between the call-arg vertices. Like `assign_like`, but for the deep
+    // summaries' instantiations.
+    relation deep_assign(FunctionId, FlowVariable, Path, FlowVariable, Path);
+    deep_assign(caller, call_arg!(*insn, *n1), *p1, call_arg!(*insn, *n2), *p2) <--
+        deep_summary(callee, n1, p1, n2, p2),
+        call_site(caller, insn, callee, c),
+        if c.is_always();
+    // The deep result at `y.d`, as a root of local reachability: `y.d` holds all of it. The
+    // rules that read `locals` carry it wherever it flows, and the ones that make summaries or
+    // program-level edges skip it, so it never reaches the output. Its site is interned by its
+    // destination `(f, y, d)`, so the deep reads into one destination share a site.
+    locals(f, y, d, Root::site(s), Path::EMPTY, Cond::Always) <--
+        deep_assign(f, y, d, _, _),
+        deep_on(_),
+        let s = DeepResultId::intern(&(*f, *y, *d));
+
+    // What a deep site `y.d <-* x.key` reads: the roots whose labels are under `x.key`, and from
+    // them the deep summaries of the function. These are the only rules that compute "under",
+    // and nothing they derive enters `locals`.
+    //
+    // Each rule has at most two clauses in the `locals` SCC, written first and adjacent, since
+    // Ascent keeps clause order in its semi-naive variants and reorders only a leading two-clause
+    // join. They probe `locals` and `locals_key` only on `(f, x, k)`, an index their stores
+    // already have; a literal or another key there would ask for an index the stores lack.
+    //
+    // One row, present only when the run has a deep summary. The rule that scans `locals`
+    // deltas is gated on it, so a run without deep summaries evaluates none of these rules.
+    // Every other rule here, and the site seed above, has a relation in its body that is empty
+    // without deep summaries; it also ends its joins with `deep_on`, since Ascent tests a
+    // rule's relations for emptiness only when it has more than a two-clause join, and
+    // without that test an empty join still costs a parallel iteration in every round.
+    relation deep_on(DeepOn);
+    // `x.k` with `k = key·rest` under `key`: the reached locations a site reads.
+    relation deep_under(FunctionId, FlowVariable, Path, DeepResultId);
+    deep_under(f, x, k, s) <--
+        deep_assign(f, y, d, x, key),
+        locals_key(f, x, key, rest, k),
+        deep_on(_),
+        if rest.under(),
+        let s = DeepResultId::intern(&(*f, *y, *d));
+    // `x.key` itself, which `locals_key` leaves out: it holds only the proper splits.
+    deep_under(f, x, key, s) <--
+        deep_assign(f, y, d, x, key),
+        reach_vp(f, x, key),
+        deep_on(_),
+        let s = DeepResultId::intern(&(*f, *y, *d));
+    // `key = k·rest` with `rest` non-empty: the prefixes `k` of a site's key.
+    relation deep_above(FunctionId, FlowVariable, Path, DeepResultId, Path);
+    deep_above(f, x, *k, s, *rest) <--
+        deep_assign(f, y, d, x, key),
+        deep_on(_),
+        let s = DeepResultId::intern(&(*f, *y, *d)),
+        path_set(ps),
+        for (k, rest) in ps.splits(key).exact,
+        if !rest.is_empty();
+    // The formal and global locations `n.q` whose labels a site reads.
+    relation deep_out(FunctionId, DeepResultId, Root, Path);
+    // `x.k` holds `n.q`, so `x.key` has `n.q`'s labels under it.
+    deep_out(f, s, n, q) <--
+        deep_under(f, x, k, s),
+        locals(f, x, k, n, q, c),
+        deep_on(_),
+        if c.is_always(),
+        if !n.is_site();
+    // `x.k` holds `n.q`, so `x.key = x.k·rest` holds `n.(q·rest)`.
+    deep_out(f, s, n, q2) <--
+        deep_above(f, x, k, s, rest),
+        locals(f, x, k, n, q, c),
+        deep_on(_),
+        if c.is_always(),
+        if !n.is_site(),
+        path_set(ps),
+        if let Some(q2) = ps.concat(q, None, rest);
+    // The locations that hold a site's whole result. A non-empty source path is a field of the
+    // result, which a deep read gives nothing.
+    relation site_out(FunctionId, DeepResultId, FlowVariable, Path);
+    site_out(f, s, x, p) <--
+        deep_on(on),
+        if on.scan(),
+        locals(f, x, p, r, q, c),
+        if let Some(s) = r.as_site(),
+        if q.is_empty(),
+        if c.is_always();
+    // Nested deep reads: a location under `s`'s key holds `s2`'s whole result, so `s` reads
+    // what `s2` read.
+    relation site_nest(FunctionId, DeepResultId, DeepResultId);
+    site_nest(f, s, s2) <--
+        deep_under(f, x, k, s),
+        site_out(f, s2, x, k),
+        deep_on(_);
+    deep_out(f, s, n, q) <--
+        site_nest(f, s, s2),
+        deep_out(f, s2, n, q),
+        deep_on(_);
+    // A site's result reaches an out-root: a formal, or a global path (which `formal_param`
+    // does not list).
+    relation site_dst(FunctionId, DeepResultId, Root, Path);
+    site_dst(f, s, n1, p1) <--
+        site_out(f, s, dst, p1),
+        formal_param(f, dst, ty),
+        deep_on(_),
+        if let Some(n1) = dst.as_root(),
+        if n1.isout(*ty, p1);
+    site_dst(f, s, Root::global(g), p1) <--
+        site_out(f, s, dst, p1),
+        deep_on(_),
+        if *f != GLOBAL_FRAME,
+        if let Some(g) = dst.as_global();
+    // Semantics: G6. A deep read between two globals is no function's summary.
+    deep_summary(f, n1, p1, n, q) <--
+        site_dst(f, s, n1, p1),
+        deep_out(f, s, n, q),
+        deep_on(_),
+        if !(n1.is_global() && n.is_global());
+
     const_reaches(func_id, v.clone(), p.clone(), s) <--
         intent_frame(func_id),
         const_str_assign(func_id, v, p, s);
@@ -2090,6 +2281,20 @@ ascent_source! {
         if c.is_always(),
         path_set(ps),
         if let Some(p_new) = ps.substitute_prefix(p_context, p2, p1);
+
+    // A string crosses a deep site `y.d <-* x.key` only when it is the object read, at `x.key`
+    // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
+    // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
+    // the string.
+    const_reaches(f, y, d2, s) <--
+        deep_assign(f, y, d, x, key),
+        const_reaches(f, x, p, s),
+        intent_frame(f),
+        if let Some(rest) = p.strip_exact_prefix(key),
+        if rest.is_empty() || rest.is_value(),
+        let d2 = d.without_trailing_value(),
+        path_set(ps),
+        if d2.is_empty() || ps.contains(&d2);
 
     intent_pair(func_id, bridge_insn, recv, IntentPairKind::Explicit) <--
         intent_send(func_id, bridge_insn, send_insn, n, kind),
@@ -2129,7 +2334,8 @@ ascent_source! {
         formal_param(infunc, dst_var, formal_ty),
         if let Some(n1) = dst_var.as_root(),
         if n1.isout(*formal_ty, p1),
-        if n1 != *n2 || p1 != p2;
+        if n1 != *n2 || p1 != p2,
+        if !n2.is_site();
 
     // Semantics: G6. A flow into a global path is a summary when it comes from a
     // formal, and from another global path only under a decision (rule 3.2 applies it at
@@ -2142,7 +2348,8 @@ ascent_source! {
         if *f != GLOBAL_FRAME,
         if let Some(g) = v.as_global(),
         if !(n2.is_global() && c.is_always()),
-        if Root::global(g) != *n2 || p1 != p2;
+        if Root::global(g) != *n2 || p1 != p2,
+        if !n2.is_site();
     assign_like(GLOBAL_FRAME, v, p1, FlowVariable::global(h), p2, Cond::Always) <--
         locals(f, v, p1, n2, p2, c),
         if *f != GLOBAL_FRAME,
@@ -2190,7 +2397,8 @@ ascent_source! {
         alias_of_formal(infunc, v1, n1),
         config(c),
         if c.alias_rule,
-        if n1 != n2 || *p1 != *bp;
+        if n1 != n2 || *p1 != *bp,
+        if !n2.is_site();
 
     // Hybrid Inlining Rules:
     // Phase 1: propagate up the stack from indirect calls
@@ -2803,9 +3011,11 @@ impl<'a> EngineInput<'a> {
         // those are program paths (already in `program_paths`), and the one-level concat rules below
         // combine `model_paths` with `program_paths`. Adding `facts.paths` makes model_paths ≈
         // program_paths, turning that concat into a program×program self-join (|facts.paths|² rows).
+        // A deep summary's ports are model paths too, closed the same way.
         let summary_paths: HashSet<_> = facts
             .summary
             .iter()
+            .chain(&facts.deep_summary)
             .flat_map(|(_, _, p1, _, p2)| [(*p1,), (*p2,)])
             .collect();
         log::debug!(
@@ -2921,11 +3131,12 @@ pub mod rules_prelude {
     };
     pub use crate::call_arg;
     pub use crate::facts::{
-        CallDispatchKey, CallTargetObject, FlowVariable, FlowVertex, FormalIndex, FormalType,
-        FunctionId, GLOBAL_FRAME, GlobalId, InsnId, InsnSiteId, IntentKind, IntentPairKind,
-        PackedInsnSiteId, Path, Root, Str, isout,
+        CallDispatchKey, CallTargetObject, DeepResultId, FlowVariable, FlowVertex, FormalIndex,
+        FormalType, FunctionId, GLOBAL_FRAME, GlobalId, InsnId, InsnSiteId, IntentKind,
+        IntentPairKind, PackedInsnSiteId, Path, Root, Str, isout,
     };
     pub use crate::index_engine::path_set::PathSetRef;
+    pub use crate::index_engine::site::DeepOn;
     pub use packed_struct::PackedStructSlice;
 }
 
@@ -3180,6 +3391,11 @@ macro_rules! run_engine {
                 .into_iter()
                 .map(|(f, n1, p1, n2, p2)| (f, n1, p1, n2, p2, $crate::index_engine::Cond::Always)),
         );
+        prog.deep_summary = facts.deep_summary.iter().copied().collect();
+        let deep_on = $crate::index_engine::site::DeepOn::default();
+        if !facts.deep_summary.is_empty() {
+            prog.deep_on = vec![(deep_on.clone(),)].into_iter().collect();
+        }
         prog.const_str_assign = facts
             .const_str_assign
             .into_iter()
@@ -3271,7 +3487,8 @@ macro_rules! run_engine {
             prog.relation_sizes_summary()
         );
         let sizes = prog.store_sizes();
-        let cond_sizes = prog.cond_sizes();
+        let has_deep_sites = !prog.deep_assign.is_empty();
+        let cond_sizes = prog.cond_sizes(has_deep_sites);
         log::debug!(
             "[relsizes] byods-backed (rows, conditional): assign_like {:?}, locals {:?}, \
              edge_split {:?}, ext_dst {:?}; locals_key size: {}; bytes per row: {:?}",
@@ -3378,6 +3595,33 @@ macro_rules! run_engine {
                 share_percent: (h.rows as u128 * 100 / locals_total as u128) as u32,
             })
             .collect();
+        profile.site_out_scans = deep_on.scans();
+        if let Some((always, conditional)) = cond_sizes.site_sources {
+            profile.site_source_locals_always = Some(always);
+            profile.site_source_locals_conditional = Some(conditional);
+            profile.max_sites_per_function = Some($crate::index_engine::max_sites_per_function(
+                prog.deep_assign.iter(),
+            ));
+        }
+        if has_deep_sites || !facts.deep_summary.is_empty() {
+            let locals = prog.locals_rows();
+            $crate::index_engine::deep_counts::record(
+                &$crate::index_engine::deep_counts::DeepRelations {
+                    deep_summary: &prog.deep_summary,
+                    deep_assign: &prog.deep_assign,
+                    call_site: &prog.call_site,
+                    deep_under: &prog.deep_under,
+                    deep_above: &prog.deep_above,
+                    deep_out: &prog.deep_out,
+                    site_out: &prog.site_out,
+                    formal_param: &prog.formal_param,
+                    locals: &*locals,
+                    path_set: &path_set,
+                    id_map,
+                },
+                &mut profile,
+            );
+        }
         if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
             $crate::dump_relations!(&mut dump, prog);
             prog.dump_stores(&mut dump);
@@ -3412,6 +3656,7 @@ macro_rules! run_engine {
         // whole table. The order within a function stays the drain's; nothing relies on it.
         // Sorted after `global_flow_rows` so that table keeps the drain's order.
         assign_like_out.sort_unstable_by_key(|r| r.0);
+        let deep_assign_out = $crate::index_engine::distinct_rows(prog.deep_assign.iter());
 
         let stats = $crate::index_engine::IndexStats {
             profile,
@@ -3456,6 +3701,8 @@ macro_rules! run_engine {
             paths: prog.paths.into_iter().collect(),
             external_function: facts.external_function,
             global_flow: global_flow_out,
+            deep_summary: $crate::index_engine::distinct_rows(prog.deep_summary.iter()),
+            deep_assign: deep_assign_out,
             stats,
         }
     }};

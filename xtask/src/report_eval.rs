@@ -411,13 +411,16 @@ fn wrap_with_time(cmd: Command) -> (Command, bool) {
 
 /// The `peak memory footprint` line of macOS `/usr/bin/time -l`, in MB.
 fn peak_mb(stderr: &str) -> Option<f64> {
-    for line in stderr.lines() {
-        let line = line.trim();
-        if let Some(bytes) = line.strip_suffix("peak memory footprint") {
-            return bytes.trim().parse::<f64>().ok().map(|b| b / 1e6);
-        }
-    }
-    None
+    peak_bytes(stderr).map(|b| b as f64 / 1e6)
+}
+
+/// The `peak memory footprint` line of macOS `/usr/bin/time -l`, in bytes.
+pub(crate) fn peak_bytes(stderr: &str) -> Option<u64> {
+    stderr.lines().find_map(|line| {
+        line.trim()
+            .strip_suffix("peak memory footprint")
+            .and_then(|bytes| bytes.trim().parse().ok())
+    })
 }
 
 fn discover(dir: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>> {
@@ -444,7 +447,7 @@ fn file_name(path: &Path) -> String {
 /// A filename-safe stem. The corpus filenames carry `+` and percent-encoded characters, so
 /// nothing may assume they are tidy -- paths are passed as arguments and never through a
 /// shell, and derived filenames go through here.
-fn slug(path: &Path) -> String {
+pub(crate) fn slug(path: &Path) -> String {
     file_name(path)
         .chars()
         .map(|c| {

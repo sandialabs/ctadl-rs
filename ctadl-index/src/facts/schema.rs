@@ -7,7 +7,7 @@ use std::path;
 
 use source_info::FileSpanId;
 
-use crate::error::Error;
+use crate::error::{Error, ErrorContext};
 use crate::facts::QueryEndpoint;
 use crate::facts::parquet;
 use crate::facts::{
@@ -32,6 +32,18 @@ macro_rules! save_load {
         pub fn try_load<P: AsRef<path::Path>>(path: P) -> Result<Vec<Record>, Error> {
             let path = path.as_ref();
             parquet::Reader::new(path.join(FILENAME)).read_vec(&COLUMNS)
+        }
+
+        /// [`try_load`], except that a missing file reads as an empty table. Any other error,
+        /// such as a file that is present but unreadable or corrupt, is returned.
+        pub fn try_load_or_empty<P: AsRef<path::Path>>(path: P) -> Result<Vec<Record>, Error> {
+            let path = path.as_ref();
+            let file = path.join(FILENAME);
+            match std::fs::metadata(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(e) => Err(e).err_context(|| format!("reading metadata of {}", file.display())),
+                Ok(_) => try_load(path),
+            }
         }
     };
 }
@@ -75,6 +87,13 @@ macro_rules! tables {
                     match self {
                         $(Table::[<$name:camel>] => stringify!($name),)*
                     }
+                }
+
+                /// Whether an index without the table's file holds the table, empty. Only the
+                /// tables added after the index format's version was fixed are; any other
+                /// table missing from an index is absent.
+                pub fn absent_is_empty(self) -> bool {
+                    matches!(self, Table::DeepSummary | Table::DeepAssign)
                 }
 
                 /// The table stored in `filename`, if any.
@@ -150,6 +169,20 @@ tables! {
         /// A function's flow from root `src.src_path` to root `dst.dst_path`.
         pub type Record = (FunctionId, Root, Path, Root, Path);
         pub const COLUMNS: [&str; 5] = ["func_id", "dst", "dst_path", "src", "src_path"];
+    }
+
+    deep_summary {
+        /// A function's deep flow: `dst.dst_path` gets the labels of every location under
+        /// `src.src_path`.
+        pub type Record = (FunctionId, Root, Path, Root, Path);
+        pub const COLUMNS: [&str; 5] = ["func_id", "dst", "dst_path", "src", "src_path"];
+    }
+
+    deep_assign {
+        /// A deep site without its id: `dst_var.dst_path` gets the labels of every location
+        /// under `src_var.src_path`.
+        pub type Record = (FunctionId, FlowVariable, Path, FlowVariable, Path);
+        pub const COLUMNS: [&str; 5] = ["func_id", "dst_var", "dst_path", "src_var", "src_path"];
     }
 
     globals {
@@ -269,7 +302,7 @@ mod tests {
         let names: std::collections::BTreeSet<_> =
             super::Table::ALL.iter().map(|t| t.filename()).collect();
         assert_eq!(names.len(), super::Table::ALL.len());
-        assert_eq!(super::Table::ALL.len(), 22);
+        assert_eq!(super::Table::ALL.len(), 24);
     }
 
     /// A table's file name and name lead back to it; a file no table is stored in leads
@@ -311,6 +344,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A missing file reads as an empty table; a present one that is corrupt is an error,
+    /// not an empty table.
+    #[test]
+    fn try_load_or_empty_empties_only_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            super::deep_assign::try_load_or_empty(dir.path())
+                .unwrap()
+                .is_empty()
+        );
+        let rows: Vec<super::deep_assign::Record> = vec![(
+            FunctionId::new(1),
+            FlowVariable::default(),
+            Path::empty(),
+            FlowVariable::default(),
+            Path::empty(),
+        )];
+        super::deep_assign::try_save(dir.path(), rows.clone()).unwrap();
+        assert_eq!(
+            super::deep_assign::try_load_or_empty(dir.path()).unwrap(),
+            rows
+        );
+        let file = dir.path().join(super::deep_assign::FILENAME);
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(super::deep_assign::try_load_or_empty(dir.path()).is_err());
+        assert!(super::Table::DeepAssign.absent_is_empty());
+        assert!(super::Table::DeepSummary.absent_is_empty());
+        assert!(!super::Table::Summary.absent_is_empty());
     }
 
     /// The `call_target_assign` schema encodes a [`CallTargetObject`] into a tag column

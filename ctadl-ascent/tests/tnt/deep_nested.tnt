@@ -1,0 +1,27 @@
+// DEEP READS 3/4 -- a deep read of a deep read.
+//
+// `first` is a deep read of `x`, whose three fields hold `a`, `b` and `c`. Reading `first`
+// deeply again reaches all three through `first`'s value, so the outer result reads each
+// formal deeply.
+def digest(v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def nest(a, b, c): 1
+where summaries [
+  return.#value <-* a, return.#value <-* b, return.#value <-* c,
+  return </- a, return </- b, return </- c
+]
+{
+start:
+  x = "box";
+  x.f = a;
+  x.g = b;
+  x.h = c;
+  first = digest(x);
+  second = digest(first);
+  return second;
+}

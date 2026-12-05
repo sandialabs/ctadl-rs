@@ -1360,7 +1360,8 @@ type FlowVariableRefEncoding = (
 );
 
 /// A [`facts::Root`] is two columns, `<name>_index` (the formal, null for a global) and
-/// `<name>_global` (the global's name, null for a formal).
+/// `<name>_global` (the global's name, null for a formal). A site root has no encoding: sites
+/// are numbered per run and never saved, so encoding one panics.
 impl EncodeColumn<facts::Root> for DefaultEncoder {
     #[inline]
     fn encode_column(name: &str, col: Vec<facts::Root>) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
@@ -1372,6 +1373,9 @@ impl EncodeColumn<facts::Root> for DefaultEncoder {
                 .map(|r| match r.kind() {
                     facts::RootKind::Formal(i) => (Some(i), None),
                     facts::RootKind::Global(g) => (None, Some(g.name())),
+                    facts::RootKind::Site(s) => {
+                        panic!("internal error: {s} in column {name}: a site root is never saved")
+                    }
                 })
                 .collect_vec(),
         )
