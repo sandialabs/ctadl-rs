@@ -288,6 +288,18 @@ struct FuncEntry<'a> {
     is_method: bool,
 }
 
+/// The function a `local function f` value points to: `f%ptr`, which takes a leading `%self`, as a
+/// closure does, and calls `f` with the rest. A call through a function value passes the value as
+/// `%self` (see [`Lowerer::eval_call`]), which `f` itself has no parameter for.
+struct ValuePtr<'a> {
+    fidx: FunctionIdx,
+    /// `f%ptr`, the VMT's simple name for it.
+    simple: String,
+    unit: usize,
+    /// The `local function f` declaration, for the span.
+    decl: Node<'a>,
+}
+
 /// Chunk-level name facts for one source unit, recovered before that unit is lowered. These drive
 /// both fully-qualified definition names and call-site name resolution.
 #[derive(Default)]
@@ -340,6 +352,11 @@ struct Lowerer<'a> {
     /// enclosing function stores each captured value into a field of the closure object, and the
     /// closure body reads it back from its synthetic self-parameter (`build_var`).
     closure_upvalues: HashMap<FunctionIdx, Vec<String>>,
+    /// The [`ValuePtr`] of each `local function` whose name its unit uses as a value, by function.
+    value_ptrs: HashMap<FunctionIdx, ValuePtr<'a>>,
+    /// The names the unit being collected reads as values ([`value_names`]). Only a `local function`
+    /// named here gets a [`ValuePtr`].
+    value_names: HashSet<String>,
     /// Locals that live in a cell rather than in their declaring function's frame, by declaring
     /// function. Filled by [`BorrowScan`], which says which locals these are.
     cells: HashMap<FunctionIdx, HashSet<String>>,
@@ -449,6 +466,8 @@ impl<'a> Lowerer<'a> {
             anon_counter: 0,
             func_by_node: HashMap::new(),
             closure_upvalues: HashMap::new(),
+            value_ptrs: HashMap::new(),
+            value_names: HashSet::new(),
             cells: HashMap::new(),
             borrowed: HashMap::new(),
             cell_sites: HashMap::new(),
@@ -500,6 +519,12 @@ impl<'a> Lowerer<'a> {
         for entry in self.funcs.clone() {
             self.unit = entry.unit;
             self.lower_function(&entry)?;
+        }
+        // After lowering, which sets each function's parameters and return arity.
+        let mut ptrs: Vec<FunctionIdx> = self.value_ptrs.keys().copied().collect();
+        ptrs.sort();
+        for f in ptrs {
+            self.lower_value_ptr(f);
         }
         // After lowering, not before: the `externals` column is the set of called names minus the
         // defined ones, and only the call lowering knows what was called. Nothing in lowering
@@ -1119,13 +1144,17 @@ impl<'a> Lowerer<'a> {
         // definition -- and collection has already run over every unit by the time this does, so
         // the column is complete. Order follows `self.funcs`, which the collection walk builds
         // deterministically; no sort needed.
+        let mut ptrs: Vec<&ValuePtr<'_>> = self.value_ptrs.values().collect();
+        ptrs.sort_by_key(|p| p.fidx);
         let functions: Vec<(Symbol, Symbol)> = self
             .funcs
             .iter()
-            .map(|entry| {
+            .map(|entry| (entry.fidx, entry.simple.as_str()))
+            .chain(ptrs.iter().map(|p| (p.fidx, p.simple.as_str())))
+            .map(|(fidx, simple)| {
                 (
-                    Symbol::from(entry.simple.as_str()),
-                    Symbol::from(self.program[entry.fidx].name.as_str()),
+                    Symbol::from(simple),
+                    Symbol::from(self.program[fidx].name.as_str()),
                 )
             })
             .collect();
@@ -1192,6 +1221,8 @@ impl<'a> Lowerer<'a> {
             params: None,
             is_method: false,
         });
+        self.value_names.clear();
+        value_names(self.src(), root, &mut self.value_names);
         self.collect_nested(root);
 
         let mut scan = BorrowScan {
@@ -1243,6 +1274,18 @@ impl<'a> Lowerer<'a> {
                     if is_local && let Some(name) = name_node.filter(|n| n.kind() == "identifier") {
                         let simple = self.node_text(name).to_string();
                         let qualified = self.program[fidx].name.clone();
+                        if self.value_names.contains(&simple) {
+                            let ptr = self.new_named_function(format!("{qualified}%ptr"));
+                            self.value_ptrs.insert(
+                                fidx,
+                                ValuePtr {
+                                    fidx: ptr,
+                                    simple: format!("{simple}%ptr"),
+                                    unit: self.unit,
+                                    decl: child,
+                                },
+                            );
+                        }
                         self.unit_scopes[self.unit]
                             .aliases
                             .entry(simple)
@@ -1448,6 +1491,42 @@ impl<'a> Lowerer<'a> {
         // Any block still lacking a terminator falls off the end: give it an implicit return.
         self.finalize_terminators(entry.fidx);
         Ok(())
+    }
+
+    /// Lowers `f`'s [`ValuePtr`]: `f%ptr(%self, a1, .., an)` returns what `f(a1, .., an)` does.
+    fn lower_value_ptr(&mut self, f: FunctionIdx) {
+        let ptr = &self.value_ptrs[&f];
+        let (fidx, unit, decl) = (ptr.fidx, ptr.unit, ptr.decl);
+        self.unit = unit;
+        self.fidx = fidx;
+        self.scopes = vec![HashMap::new()];
+        self.temp_counter = 0;
+        self.cur_span = self.span(decl);
+        let nparams = self.program[f].params.parameters.len();
+        for i in 0..=nparams {
+            self.add_param(&format!("%p{i}"), i);
+        }
+        let return_type = self.program[f].return_type;
+        self.program[fidx].set_return_type(return_type);
+        let blk = self.new_block();
+        let rets: ThinVec<VariableRef> =
+            (0..return_type.arity).map(|_| self.fresh_temp()).collect();
+        let args: ThinVec<Exp> = (1..=nparams)
+            .map(|i| Exp::variable(VariableRef::new_parameter(ParameterIdx::new(i))))
+            .collect();
+        let callee = self.program[f].name.clone();
+        let style = CallStyle::DirectCall {
+            call_edges: CallEdges::Explicit(ThinVec::from(vec![callee])),
+        };
+        self.push_stmt(
+            blk,
+            StatementKind::CallAssign {
+                style,
+                rets: rets.clone(),
+                args,
+            },
+        );
+        self.set_return(blk, rets.into_iter().map(Exp::variable).collect());
     }
 
     fn add_param(&mut self, name: &str, idx: usize) {
@@ -1762,6 +1841,19 @@ impl<'a> Lowerer<'a> {
                         self.declare_local(&nm);
                         self.declare_alias(&nm, qualified);
                         self.record_local_alias(&nm);
+                        // A local the unit uses as a value holds a pointer to the function, so a
+                        // call through a value that came from it (`apply(f)`) reaches `f`.
+                        if let Some(b) = *cur
+                            && let Some(ptr) = self
+                                .func_by_node
+                                .get(&(self.unit, s.id()))
+                                .and_then(|f| self.value_ptrs.get(f))
+                        {
+                            let ptr = self.program[ptr.fidx].name.clone();
+                            let target = self.eval_lvalue(name, b);
+                            let ptr = Exp::ObjectRef(CallObject::FunctionPtr(ptr.into()));
+                            self.assign_to(b, target, ptr);
+                        }
                     }
                 }
                 "variable_declaration" => {
@@ -2884,6 +2976,32 @@ fn children_by_field<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
     node.children_by_field_name(field, &mut cursor).collect()
 }
 
+/// Collects the identifiers under `node` that are read as values: every one but a callee name, a
+/// name that is declared or assigned, a table constructor's key, a label, and the field or method
+/// name of an index expression.
+fn value_names(src: &str, node: Node<'_>, out: &mut HashSet<String>) {
+    for (i, child) in named_of(node).into_iter().enumerate() {
+        let field = node.field_name_for_named_child(i as u32);
+        match (node.kind(), field) {
+            ("function_call" | "function_declaration" | "for_numeric_clause", Some("name"))
+            | ("dot_index_expression", Some("field"))
+            | ("method_index_expression", Some("method"))
+            | ("parameters" | "goto_statement" | "label_statement", _) => continue,
+            ("variable_list", _) if child.kind() == "identifier" => continue,
+            // `{ k = v }`, but not `{ [k] = v }`.
+            ("field", Some("name")) if node.child(0).is_some_and(|c| c.kind() != "[") => continue,
+            _ => {}
+        }
+        if child.kind() == "identifier" {
+            if let Ok(t) = child.utf8_text(src.as_bytes()) {
+                out.insert(t.trim().to_string());
+            }
+        } else {
+            value_names(src, child, out);
+        }
+    }
+}
+
 /// Collects the value-position identifier names referenced in `node`, not descending into nested
 /// function bodies. The `field`/`method` component of an index expression is a member name, not a
 /// variable reference, so only the `table` side is followed. Used to find a closure's free names.
@@ -3399,10 +3517,14 @@ mod tests {
     fn vmt_carries_a_simple_name_for_every_function() {
         // Every kind of definition the frontend names: the synthetic chunk, a `local function`, a
         // module-table field, a `:` method, and an anonymous function. The VMT's simple name is the
-        // identifier each definition writes, never the module qualification around it.
+        // identifier each definition writes, never the module qualification around it. A `local
+        // function` used as a value (`run`) also gets the `%ptr` function its value points to; one
+        // only called (`helper`) does not.
         let src = r#"
             local M = {}
             local function helper() return 1 end
+            local function run(x) return x end
+            M.run = run
             function M.read() return helper() end
             local Account = {}
             Account.__index = Account
@@ -3419,6 +3541,8 @@ mod tests {
                 ("deposit".to_string(), "m.Account.deposit".to_string()),
                 ("helper".to_string(), "m.helper".to_string()),
                 ("read".to_string(), "m.read".to_string()),
+                ("run".to_string(), "m.run".to_string()),
+                ("run%ptr".to_string(), "m.run%ptr".to_string()),
             ]
         );
         // The column covers the whole program, not just the class methods.
@@ -3428,6 +3552,12 @@ mod tests {
                 .map(|(_, fq)| fq.clone())
                 .collect::<Vec<_>>(),
             function_names(&info)
+        );
+        let dump = info.program.to_string();
+        assert!(
+            dump.contains("assign %L2 = ptr<m.run%ptr>")
+                && dump.contains("%L0, %L1 = direct-call m.run(@p1)"),
+            "{dump}"
         );
     }
 
