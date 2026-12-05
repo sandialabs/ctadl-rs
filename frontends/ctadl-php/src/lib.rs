@@ -2499,15 +2499,7 @@ impl<'a> Lowerer<'a> {
                     );
                     continue;
                 }
-                "dynamic_variable_name" => return HashMap::new(),
-                "function_call_expression"
-                    if n.child_by_field_name("function").is_some_and(|f| {
-                        let f = self.text(f).trim_start_matches('\\');
-                        f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
-                    }) =>
-                {
-                    return HashMap::new();
-                }
+                _ if self.names_variables_at_run_time(n) => return HashMap::new(),
                 "assignment_expression" => {
                     if let (Some(left), Some(right)) = (
                         n.child_by_field_name("left"),
@@ -2561,6 +2553,18 @@ impl<'a> Lowerer<'a> {
                 Some((name, k.filter(|k| !k.is_empty())?.into_iter().collect()))
             })
             .collect()
+    }
+
+    /// Whether `n` names variables at run time: `$$x`, or a call of `extract()` or `parse_str()`.
+    fn names_variables_at_run_time(&self, n: Node<'a>) -> bool {
+        match n.kind() {
+            "dynamic_variable_name" => true,
+            "function_call_expression" => n.child_by_field_name("function").is_some_and(|f| {
+                let f = self.text(f).trim_start_matches('\\');
+                f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
+            }),
+            _ => false,
+        }
     }
 
     /// The signature the lowering passes `call`'s arguments by, when `call` is a kind of call
@@ -2910,15 +2914,7 @@ impl<'a> Lowerer<'a> {
                 | "anonymous_function"
                 | "anonymous_class" => continue,
                 k if is_type_declaration(k) => continue,
-                "dynamic_variable_name" => return true,
-                "function_call_expression"
-                    if n.child_by_field_name("function").is_some_and(|f| {
-                        let f = self.text(f).trim_start_matches('\\');
-                        f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
-                    }) =>
-                {
-                    return true;
-                }
+                _ if self.names_variables_at_run_time(n) => return true,
                 "assignment_expression"
                 | "augmented_assignment_expression"
                 | "reference_assignment_expression"
