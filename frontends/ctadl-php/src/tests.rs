@@ -110,27 +110,119 @@ fn an_undefined_callee_is_declared_with_its_widest_arity() {
     assert_eq!(exec.params.parameters.len(), 3);
 }
 
+/// The callees of each call `name` makes, in order: a direct call's explicit edges, or
+/// `lua-call <method>` for a call left to name dispatch.
+fn calls(info: &ProgramInfo, name: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for b in function(info, name).blocks.iter() {
+        for s in b.statements.iter() {
+            match &s.kind {
+                StatementKind::CallAssign {
+                    style:
+                        CallStyle::DirectCall {
+                            call_edges: CallEdges::Explicit(edges),
+                        },
+                    ..
+                } => {
+                    let mut edges: Vec<String> = edges.iter().cloned().collect();
+                    edges.sort();
+                    out.push(edges);
+                }
+                StatementKind::CallAssign {
+                    style: CallStyle::LuaCall { method, .. },
+                    ..
+                } => out.push(vec![format!("lua-call {method}")]),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A method call whose receiver class the front end knows calls the methods that class and its
+/// subclasses run for that name; any other receiver is dispatched by name.
 #[test]
-fn a_method_call_dispatches_by_name_when_a_class_declares_it() {
+fn a_method_call_on_a_known_class_calls_its_hierarchys_methods() {
     let info = import_str(
-        "<?php class A { function run($v) { echo $v; } }
+        "<?php
+         trait T { function m() { return 1; } }
+         class P {
+             private P $dep;
+             function m() { return 0; }
+             function go() { return $this->m(); }
+             static function s() {}
+             function late() { return static::s(); }
+             function own() { return self::s(); }
+         }
+         class C extends P { use T; static function s() {} }
+         interface I { function run($v); }
+         class R1 implements I { function run($v) {} }
+         abstract class R2 implements I {}
+         class R3 extends R2 { function run($v) {} }
+         class Magic extends P { function __call($n, $a) {} }
+         function f(I $i, ?P $p, $u, $w) {
+             $i->run(1);
+             $p->go();
+             $u->go();
+             $x = new C();
+             $x->go();
+             $y = null;
+             $y = new P();
+             $y->go();
+             $w = new P();
+             $w = g();
+             $w->go();
+             (new R1())->run(2);
+             $i->other();
+         }
+         function h(P $p) { $p->dep->go(); }
          function helper() {}
-         $o = new A(); $o->run(1); $o->other(2); $o->helper(3);",
+         $o = new P(); $o->run(1); $o->helper(3);",
     );
     info.program.verify().unwrap();
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // `$this` in `P` is a `P`, a `C` (whose trait's `m` wins over the inherited one) or a
+    // `Magic`, which inherits `P::m`.
+    assert_eq!(calls(&info, "P::go"), [s(&["P::m", "T::m"])]);
+    // `static::` is late bound; `self::` is not.
+    assert_eq!(calls(&info, "P::late"), [s(&["C::s", "P::s"])]);
+    assert_eq!(calls(&info, "P::own"), [s(&["P::s"])]);
+    assert_eq!(
+        calls(&info, "f"),
+        [
+            // A parameter declared as an interface: every implementation, abstract ones left out.
+            s(&["R1::run", "R3::run"]),
+            // A nullable class parameter.
+            s(&["P::go"]),
+            // An untyped parameter is dispatched by name.
+            s(&["lua-call go"]),
+            // A local only ever assigned `new C` (or null) is a `C`, and no subclass.
+            s(&["P::go"]),
+            s(&["P::go"]),
+            // A local assigned anything else is not known, whatever else it holds.
+            s(&["g"]),
+            s(&["lua-call go"]),
+            s(&["R1::run"]),
+            // No class in the hierarchy runs `other`: it is called by name.
+            s(&["other"]),
+        ]
+    );
+    // A typed property names its class.
+    assert_eq!(calls(&info, "h"), [s(&["P::go"])]);
+    let main = calls(&info, "__php_main__::t.php");
+    // `P` has no `run`, so the call is by name; an undeclared method named like a free function
+    // is an external of its own.
+    assert!(main.contains(&s(&["lua-call run"])), "{main:?}");
+    assert!(main.contains(&s(&["%method::helper"])), "{main:?}");
     let main = ir(&info, "__php_main__::t.php");
-    assert!(main.contains("lua-call"), "{main}");
-    assert!(main.contains("lua<A>"), "{main}");
-    assert!(main.contains("direct-call other("), "{main}");
-    // An undeclared method named like a free function is an external of its own.
-    assert!(main.contains("direct-call %method::helper("), "{main}");
+    assert!(main.contains("lua<P>"), "{main}");
     let Dispatch::Lua { methods, .. } = &info.vmt.dispatch else {
         panic!("expected the name-dispatch table");
     };
     assert!(
         methods
             .iter()
-            .any(|(c, m, f)| &**c == "A" && &**m == "run" && &**f == "A::run")
+            .any(|(c, m, f)| &**c == "R1" && &**m == "run" && &**f == "R1::run")
     );
 }
 

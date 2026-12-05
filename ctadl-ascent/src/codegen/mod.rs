@@ -70,6 +70,21 @@ pub enum CallResolutionStrategy {
     LegacyMixed,
 }
 
+impl CallResolutionStrategy {
+    /// The strategy an import in `language` is lowered under: `self`, except that a mixed
+    /// strategy is [`Hi`](Self::Hi) for PHP. The PHP front end already calls the methods a
+    /// receiver of a class the source names can run, so the calls it leaves to name dispatch
+    /// have receivers of unknown class. Every class's method of that name, as static edges,
+    /// would merge the summaries of unrelated classes; resolving them only through the
+    /// receiver's allocation tag does not (Lua keeps them, see the [`CallStyle::LuaCall`] arm).
+    pub fn for_language(self, language: crate::project::ArtifactLanguage) -> Self {
+        match (self, language) {
+            (Self::Mixed | Self::LegacyMixed, crate::project::ArtifactLanguage::Php) => Self::Hi,
+            (strategy, _) => strategy,
+        }
+    }
+}
+
 /// Which rung the ladder tries first, the dispatch model or the threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum DispatchOrder {
