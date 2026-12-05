@@ -1455,11 +1455,14 @@ impl Lowering {
                 self.push_match_success_flag(sim);
             }
 
-            // --- Formatting (3.12+ f-string lowering) ---
-            // `FORMAT_WITH_SPEC` pops the format spec and the value, pushing the
-            // formatted result; the value's taint passes through. (`FORMAT_SIMPLE`
-            // and the older `FORMAT_VALUE` are handled as unary ops.)
-            "FORMAT_WITH_SPEC" => {
+            // --- Formatting ---
+            // `FORMAT_WITH_SPEC` (3.13+), and `FORMAT_VALUE` with its spec flag
+            // 0x04 (<=3.12), pop the format spec and the value, pushing the
+            // formatted result; the value's taint passes through. Without a spec,
+            // `FORMAT_SIMPLE` and `FORMAT_VALUE` are unary ops.
+            "FORMAT_WITH_SPEC" | "FORMAT_VALUE"
+                if op == "FORMAT_WITH_SPEC" || insn.arg.unwrap_or(0) & 0x04 != 0 =>
+            {
                 self.pop_exp(sim); // format spec
                 let value = self.pop_exp(sim);
                 let tmp = self.fresh();
