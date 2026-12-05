@@ -33,7 +33,6 @@ mod exec;
 mod jvm;
 mod jvm_opcodes;
 mod oracle;
-mod php_oracle;
 mod regression;
 mod report_eval;
 mod sarif;

@@ -31,7 +31,7 @@
 //!
 //! ```text
 //! {
-//!   drivers: ["main(flag=True)"],  // what the oracle runs after the module body
+//!   drivers: ["main(flag=True)"],  // Python: what the oracle runs after the module body
 //!   over: [{flow: [2, 3, 0], kind: "index", why: "..."}],
 //!   known_miss: [{flow: [6, 11, 0], versions: ["3.9"], kind: "...", ticket: "...", why: "..."}],
 //! }
@@ -39,8 +39,9 @@
 //!
 //! A `flow` is `[source line or null, sink line, argument]`; a null source line matches any.
 //! `versions` limits an entry to those interpreter versions; without it the entry applies to
-//! every one.
+//! every one. Only Python runs are labelled with a version.
 
+pub mod php;
 pub mod python;
 
 use std::collections::BTreeSet;
@@ -450,6 +451,38 @@ mod tests {
                 &report(&[flow(None, 12, 0)], &[]),
                 &[f],
                 &none,
+                None,
+                "pass",
+            ),
+            (
+                "null source line, missed",
+                &report(&[flow(None, 12, 0), flow(None, 14, 0)], &[12, 14]),
+                &[f],
+                &none,
+                None,
+                "fail",
+            ),
+            (
+                "null source line, unwitnessed",
+                &report(&[flow(None, 12, 0)], &[10, 12]),
+                &[f, flow(Some(10), 14, 0)],
+                &none,
+                None,
+                "fail",
+            ),
+            (
+                "no line coverage",
+                &report(&[flow(None, 12, 0)], &[]),
+                &[f, flow(Some(10), 14, 0)],
+                &none,
+                None,
+                "fail",
+            ),
+            (
+                "no line coverage, listed over",
+                &report(&[flow(None, 12, 0)], &[]),
+                &[f, flow(Some(10), 14, 0)],
+                &over,
                 None,
                 "pass",
             ),
