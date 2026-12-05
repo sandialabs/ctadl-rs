@@ -1231,10 +1231,13 @@ pub mod assign {
         FromRows<(T0, T1, T2, T3, T4)> for Store<T0, T1, T2, T3, T4, S>
     {
         fn from_rows(rows: Vec<(T0, T1, T2, T3, T4)>) -> Self {
-            let store = Self::default();
+            let mut store = Self::default();
             for (f, vd, pd, vs, ps) in rows {
                 store.always.c_insert(&(f, vs, ps, vd, pd));
             }
+            // A run stopped before any rule reads the store never freezes it, and the store's
+            // output reads only what is settled.
+            store.always.settle();
             store
         }
     }

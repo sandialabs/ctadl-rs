@@ -869,6 +869,7 @@ pub fn index(
         deref_paths,
         copy_cycles: true,
         index_timeout,
+        index_memory_limit: None,
         force_partial,
     };
     log::info!("indexing (computing the flow relation)");

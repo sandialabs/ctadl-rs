@@ -2,8 +2,7 @@
 //! iterations and time, with each rule's time, the heap bytes of the `locals` store and of every
 //! interner, and the process's peak memory footprint. `IndexResult::try_save` writes it next to
 //! the index as `profile.json`, so runs can be compared relation by relation (across commits, or
-//! against a run stopped by `--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) without rerunning
-//! them with logging on.
+//! against a run stopped at its time or memory limit) without rerunning them with logging on.
 //!
 //! The counts and times come from the summaries ascent generates (`relation_sizes_summary`,
 //! `scc_times_summary`), which are the only form in which ascent exposes them; this module
@@ -18,15 +17,24 @@ pub use immortal::Stats;
 use crate::facts::{CallDispatchKey, CallTargetObject, PathId, Str};
 use crate::index_engine::decision;
 use crate::index_engine::locals_trie::HeapReport;
+use crate::index_engine::stop::StopReason;
 
 pub const PROFILE_FILE: &str = "profile.json";
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct IndexProfile {
-    /// False when the limit (`--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`) stopped the run
-    /// first; every number is then partial.
+    /// False when a limit (`--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`, or the memory
+    /// limit) stopped the run first; every number is then partial.
     pub reached_fixpoint: bool,
     pub timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+    /// Which limit stopped the run; `None` when it reached its fixpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+    /// The footprint reading a memory stop stopped at, in bytes. `None` for a time stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_footprint_bytes: Option<u64>,
     /// Wall time of the fixpoint itself, seeding and extraction excluded.
     pub fixpoint_secs: f64,
     /// The process's highest memory footprint in bytes, as `index_engine::peak_footprint_bytes`
@@ -255,6 +263,19 @@ mod tests {
         // A run that reached its fixpoint keeps the keys it had; a stopped one lists its heavy
         // functions.
         assert!(json.get("heavy_functions").is_none());
+        for key in ["memory_limit_bytes", "stop_reason", "stop_footprint_bytes"] {
+            assert!(json.get(key).is_none(), "{key}");
+        }
+        let stopped = serde_json::to_value(IndexProfile {
+            memory_limit_bytes: Some(4 << 30),
+            stop_reason: Some(StopReason::MemoryLimit),
+            stop_footprint_bytes: Some(5 << 30),
+            ..p.clone()
+        })
+        .unwrap();
+        assert_eq!(stopped["memory_limit_bytes"], 4u64 << 30);
+        assert_eq!(stopped["stop_reason"], "memory-limit");
+        assert_eq!(stopped["stop_footprint_bytes"], 5u64 << 30);
         p.heavy_functions.push(HeavyFunctionProfile {
             name: "FUN_004a64a4".into(),
             rows: 71_000_000,
