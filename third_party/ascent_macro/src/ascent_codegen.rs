@@ -195,14 +195,20 @@ pub(crate) fn compile_mir(mir: &AscentMir, is_ascent_run: bool) -> proc_macro2::
    let run_timeout_func = if !generate_run_timeout {
       quote! {}
    } else {
+      // ctadl patch: run_until (a caller-supplied stop condition)
       quote! {
-         #[allow(unused_imports, noop_method_call, suspicious_double_ref_op)]
          #[doc = "Runs the Ascent program to a fixed point or until the timeout is reached. In case of a timeout returns false"]
          pub fn run_timeout(&mut self, timeout: ::std::time::Duration) -> bool {
             let __start_time = ::ascent::internal::Instant::now();
+            self.run_until(|| timeout < ::std::time::Duration::MAX && __start_time.elapsed() >= timeout)
+         }
+
+         #[allow(unused_imports, noop_method_call, suspicious_double_ref_op)]
+         #[doc = "Runs the Ascent program to a fixed point or until `stop` returns true. `stop` is called after each iteration of a looping SCC that has not converged and after each SCC that runs once. If it stops the run, returns false"]
+         pub fn run_until(&mut self, mut stop: impl FnMut() -> bool) -> bool {
             // ctadl patch: ascent PR #88 (a timeout keeps partial results)
             macro_rules! __check_return_conditions {($($cleanup:tt)*) => {
-               if timeout < ::std::time::Duration::MAX && __start_time.elapsed() >= timeout {
+               if stop() {
                   $($cleanup)*
                   return false;
                }

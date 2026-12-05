@@ -7,9 +7,11 @@ below. The rest of the repository is under the license in `LICENSE`.
 
 - Upstream: https://github.com/s-arash/ascent (crates.io: `ascent_macro`)
 - Location: `third_party/ascent_macro/` (vendored)
-- Modified: yes. The code generation change of
-  https://github.com/s-arash/ascent/pull/88 is applied to
-  `src/ascent_codegen.rs`; see `third_party/ascent_macro/CTADL.md`.
+- Modified: yes. Two code generation changes are applied to
+  `src/ascent_codegen.rs`: the change of
+  https://github.com/s-arash/ascent/pull/88, and `run_until`, a run that
+  stops at a caller-supplied condition; see
+  `third_party/ascent_macro/CTADL.md`.
 - License: MIT (copy at `third_party/ascent_macro/LICENSE`)
 
 ```
