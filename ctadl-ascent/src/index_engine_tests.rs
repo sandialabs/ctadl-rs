@@ -1718,7 +1718,9 @@ mod deep {
     }
 
     /// `sb = append(sb, o)`, `n` times, with `append: this.#value <-* arg1` returning `this`.
-    /// Returns the `locals` rows with a site source.
+    /// Returns the `locals` rows with a site source. Every engine indexes a chain of up to 100
+    /// calls; a longer one, only the serial in-memory engine: the LSM engine scans `locals` to
+    /// estimate its size at each of the chain's rounds, which takes minutes at a thousand.
     fn chained_appends(n: usize) -> usize {
         let body: String = (0..n).map(|_| "sb = append(sb, o);\n").collect();
         let src = format!(
@@ -1730,7 +1732,11 @@ mod deep {
         facts
             .summary
             .push((append, ret(), Path::EMPTY, arg(0), Path::EMPTY));
-        let result = index_all(&facts, &si);
+        let result = if n <= 100 {
+            index_all(&facts, &si)
+        } else {
+            taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites))
+        };
         assert_eq!(result.deep_assign.len(), n);
         let p = &result.stats.profile;
         assert_eq!(p.max_sites_per_function, Some(n));
