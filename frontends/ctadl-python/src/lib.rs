@@ -657,7 +657,10 @@ impl Lowering {
             // --- No stack effect ---
             "RESUME" | "NOP" | "PRECALL" | "CACHE" | "MAKE_CELL" | "COPY_FREE_VARS"
             | "KW_NAMES" | "EXTENDED_ARG" | "RETURN_GENERATOR" | "SETUP_ANNOTATIONS"
-            | "POP_BLOCK" | "POP_EXCEPT" | "NOT_TAKEN" => {}
+            | "POP_BLOCK" | "POP_EXCEPT" | "NOT_TAKEN" | "SETUP_FINALLY" => {}
+            // 3.10 generator entry: pops the `None` a generator is first sent,
+            // which the simulated stack never holds.
+            "GEN_START" => {}
 
             // Entry of an exception handler: push the in-flight exception so the
             // handler's `STORE_FAST` (`except E as e`) binds it. Connected to the
@@ -1270,8 +1273,9 @@ impl Lowering {
             // --- Intrinsics (3.12+) ---
             // `CALL_INTRINSIC_1` is a unary intrinsic (import-star, typevar,
             // list-to-tuple, unary +/-, …); `CALL_INTRINSIC_2` a binary one. Model
-            // each as data-flow through a temp so taint passes through.
-            "CALL_INTRINSIC_1" => {
+            // each as data-flow through a temp so taint passes through. 3.11's
+            // `ASYNC_GEN_WRAP` is one of those unary intrinsics as its own opcode.
+            "CALL_INTRINSIC_1" | "ASYNC_GEN_WRAP" => {
                 let a = self.pop_exp(sim);
                 let tmp = self.fresh();
                 stmts.push(Statement::new(StatementKind::assign(tmp.clone(), [a]), si));
@@ -1307,12 +1311,13 @@ impl Lowering {
                 let elt = self.load_attr(stmts, ivar, ITEM_FIELD, si);
                 sim.push(Slot::val(Exp::variable(elt)));
             }
-            // `END_SEND` (3.12+): `receiver, value -> value`. The kept value is what
-            // driving the awaitable/generator produced (`await coro()`, `async for`
-            // items, `yield from`), so it carries the receiver's taint. Derive it
-            // from both operands rather than dropping the receiver outright, which
-            // would sever taint flowing out of the awaited object.
-            "END_SEND" => {
+            // `END_SEND` (3.12+) and `YIELD_FROM` (<=3.10): `receiver, value ->
+            // value`. The kept value is what driving the awaitable/generator
+            // produced (`await coro()`, `async for` items, `yield from`), so it
+            // carries the receiver's taint. Derive it from both operands rather
+            // than dropping the receiver outright, which would sever taint flowing
+            // out of the awaited object.
+            "END_SEND" | "YIELD_FROM" => {
                 let value = self.pop_exp(sim);
                 let receiver = self.pop_exp(sim);
                 let tmp = self.fresh();
@@ -1453,6 +1458,30 @@ impl Lowering {
             "JUMP_IF_NOT_EXC_MATCH" => {
                 self.pop_exp(sim);
                 self.pop_exp(sim);
+                if is_last {
+                    return Ok(Some(goto_from(&insn.jump_targets, true)));
+                }
+            }
+
+            // `SEND` branches once the awaitable is done. On 3.12+ the target is an
+            // `END_SEND` and `receiver, value` are still on the stack. 3.11 has no
+            // `END_SEND`: the jump leaves only the result, so seed the target with
+            // the receiver alone, standing for the result as it does in `END_SEND`.
+            "SEND" => {
+                let at_end_send = |t: &i64| {
+                    co.instructions
+                        .iter()
+                        .any(|i| i.offset == *t && i.opname == "END_SEND")
+                };
+                if !insn.jump_targets.iter().all(at_end_send) {
+                    let mut done_stack = sim.snapshot();
+                    done_stack.pop(); // the value sent in
+                    for t in &insn.jump_targets {
+                        if let Some(&b) = block_of_offset.get(t) {
+                            self.block_entry_overrides.insert(b, done_stack.clone());
+                        }
+                    }
+                }
                 if is_last {
                     return Ok(Some(goto_from(&insn.jump_targets, true)));
                 }
