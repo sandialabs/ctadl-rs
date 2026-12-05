@@ -4,7 +4,7 @@
 $g_tainted = $_GET['input']; // Source
 $g_sink = 'clean';
 // An element write before any call, to a variable the file never assigns whole (as in a file
-// another includes), still reaches `global $page` (line 40).
+// another includes), reaches `global $page` in render() below.
 $page['body'] .= $_POST['include'];
 
 function readsGlobal() {
