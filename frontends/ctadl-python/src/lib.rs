@@ -1026,7 +1026,24 @@ impl Lowering {
             // --- Calls ---
             "CALL" | "CALL_FUNCTION" | "CALL_METHOD" | "CALL_KW" | "CALL_FUNCTION_KW" => {
                 let argc = insn.arg.unwrap_or(0) as usize;
-                self.lower_call(op, argc, sim, stmts, si);
+                // Zero-argument `super()` takes self from the frame, not from its
+                // arguments. Before 3.12 (no `LOAD_SUPER_ATTR`) `super().m()` calls
+                // the builtin and loads `m` off its result; stand the first
+                // parameter in for that result, as `LOAD_SUPER_ATTR` reads `m` off
+                // self.
+                if argc == 0
+                    && nparams > 0
+                    && sim.peek_at(1).and_then(|s| s.name.as_deref()) == Some("super")
+                {
+                    self.pop_slot(sim);
+                    if op != "CALL_FUNCTION" {
+                        self.pop_slot(sim); // 3.11+ NULL
+                    }
+                    let this = VariableRef::new_parameter(ParameterIdx::new(0));
+                    sim.push(Slot::val(Exp::variable(this)));
+                } else {
+                    self.lower_call(op, argc, sim, stmts, si);
+                }
             }
             "CALL_FUNCTION_EX" => {
                 self.lower_call_ex(insn, sim, stmts, si);
@@ -2935,5 +2952,76 @@ code_object {
         }
         assert_eq!(argc.get("identity"), Some(&1), "calls were {argc:?}");
         assert_eq!(argc.get("meth"), Some(&2), "calls were {argc:?}");
+    }
+
+    #[test]
+    fn zero_argument_super_reads_the_method_off_self() {
+        // `def leak(self): return super().r()` as CPython 3.10 compiles it.
+        let text = r#"
+bytecode_format 1
+code_object {
+  name "<module>"
+  qualname "<module>"
+  filename "t.py"
+  first_line 1
+  flags 64
+  arg_count 0
+  kwonly_count 0
+  names ["leak"]
+  varnames []
+  consts [code 1, str "leak", none]
+  instruction { offset 0 opname LOAD_CONST opcode 100 arg 0 argval code 1 argrepr none starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 2 opname LOAD_CONST opcode 100 arg 1 argval str "leak" argrepr "'leak'" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 4 opname MAKE_FUNCTION opcode 132 arg 0 argval int 0 argrepr "" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 6 opname STORE_NAME opcode 90 arg 0 argval str "leak" argrepr "leak" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 8 opname LOAD_CONST opcode 100 arg 2 argval none argrepr "None" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 10 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 1 is_jump_target false jump_targets [] position none }
+  code_object {
+    name "leak"
+    qualname "leak"
+    filename "t.py"
+    first_line 1
+    flags 3
+    arg_count 1
+    kwonly_count 0
+    names ["super", "r"]
+    varnames ["self"]
+    consts [none]
+    instruction { offset 0 opname LOAD_GLOBAL opcode 116 arg 0 argval str "super" argrepr "super" starts_line 2 is_jump_target false jump_targets [] position none }
+    instruction { offset 2 opname CALL_FUNCTION opcode 131 arg 0 argval int 0 argrepr "" starts_line 2 is_jump_target false jump_targets [] position none }
+    instruction { offset 4 opname LOAD_METHOD opcode 160 arg 1 argval str "r" argrepr "r" starts_line 2 is_jump_target false jump_targets [] position none }
+    instruction { offset 6 opname CALL_METHOD opcode 161 arg 0 argval int 0 argrepr "" starts_line 2 is_jump_target false jump_targets [] position none }
+    instruction { offset 8 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 2 is_jump_target false jump_targets [] position none }
+  }
+}
+"#;
+        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let leak = info
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "t.leak")
+            .expect("leak function");
+        let mut calls: BTreeMap<String, Vec<Exp>> = BTreeMap::new();
+        for block in leak.blocks.iter() {
+            for stmt in block.statements.iter() {
+                if let StatementKind::CallAssign {
+                    style:
+                        CallStyle::DirectCall {
+                            call_edges: CallEdges::Explicit(e),
+                        },
+                    args,
+                    ..
+                } = &stmt.kind
+                {
+                    for edge in e.iter() {
+                        calls.insert(edge.clone(), args.to_vec());
+                    }
+                }
+            }
+        }
+        let this = Exp::variable(VariableRef::new_parameter(ParameterIdx::new(0)));
+        assert_eq!(calls.get("r"), Some(&vec![this]), "calls were {calls:?}");
+        assert!(!calls.contains_key("super"), "calls were {calls:?}");
     }
 }
