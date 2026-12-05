@@ -19,7 +19,9 @@
 //! object's insides are the object.
 //!
 //! **Comparison.** A flow is covered by a modeled pair `(i, p') -> (j, q')` with `p = p'·s` and
-//! `q = q'·s`, as in `cil:taint`, so a model of the whole object covers its elements. An
+//! `q = q'·s`, as in `cil:taint`, so a model of the whole object covers its elements. A deep
+//! read `(j, q') <-* (i, p')` covers a flow from any `p` under `p'` to `q'` itself, or to `q'`
+//! without a trailing `#value`, since a string result is its own value. An
 //! uncovered flow fails, unless an entry of `xtask/cil-models-known.json5` accepts it. A modeled
 //! pair that covers no flow and has no dependence behind it in any trial is *unconfirmed*: it is
 //! listed, not failed, since a pair may be right and only out of the runner's reach (an index
@@ -69,6 +71,31 @@ const MAX_LISTED: usize = 12;
 
 /// A port and a path: `Argument(n)` is `n`, `Return` is [`RETURN_INDEX`].
 type Loc = (FormalIndex, Vec<PathSegment>);
+
+/// A modeled pair: a copy `src -> dst`, or, if `deep`, a read of `src` and every path under it
+/// into `dst`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Pair {
+    src: Loc,
+    dst: Loc,
+    deep: bool,
+}
+
+impl Pair {
+    /// Whether this pair covers the flow `f -> t`.
+    fn covers(&self, f: &Loc, t: &Loc) -> bool {
+        if self.deep {
+            covers_deep(&self.src, &self.dst, f, t)
+        } else {
+            covers(&self.src, &self.dst, f, t)
+        }
+    }
+
+    fn show(&self) -> String {
+        let arrow = if self.deep { "*->" } else { "->" };
+        format!("{} {arrow} {}", show(&self.src), show(&self.dst))
+    }
+}
 
 #[derive(Deserialize)]
 struct Row {
@@ -332,24 +359,33 @@ pub fn run(xtask_dir: &Path, work: &Path) -> Result<Outcome> {
             failures.push(format!("{name}:{line}: rule selects no method: {text}"));
         }
     }
-    let mut modeled: BTreeMap<String, BTreeSet<(Loc, Loc)>> = BTreeMap::new();
-    for p in &matches.propagations {
-        let fid = p.function.to_string();
+    let mut modeled: BTreeMap<String, BTreeSet<Pair>> = BTreeMap::new();
+    let copies = matches
+        .propagations
+        .iter()
+        .map(|p| (&p.function, &p.src, &p.dst, false));
+    let deep = matches
+        .deep_propagations
+        .iter()
+        .map(|p| (&p.function, &p.src, &p.dst, true));
+    for (function, src_port, dst_port, deep) in copies.chain(deep) {
+        let fid = function.to_string();
         let n = arity.get(fid.as_str()).copied().unwrap_or(0);
-        for src in expand(&p.src, n) {
-            for dst in expand(&p.dst, n) {
-                modeled
-                    .entry(fid.clone())
-                    .or_default()
-                    .insert((src.clone(), dst));
+        for src in expand(src_port, n) {
+            for dst in expand(dst_port, n) {
+                modeled.entry(fid.clone()).or_default().insert(Pair {
+                    src: src.clone(),
+                    dst,
+                    deep,
+                });
             }
         }
     }
     let mut selected = String::new();
     for (fid, pairs) in &modeled {
         let _ = writeln!(selected, "{fid}");
-        for (s, d) in pairs {
-            let _ = writeln!(selected, "    {} -> {}", show(s), show(d));
+        for pair in pairs {
+            let _ = writeln!(selected, "    {}", pair.show());
         }
     }
     std::fs::write(dir.join("modeled.txt"), selected)?;
@@ -416,11 +452,11 @@ pub fn run(xtask_dir: &Path, work: &Path) -> Result<Outcome> {
         }
         checked += 1;
         let _ = writeln!(text, "  ran {} of {} trials", run.ran, TRIALS);
-        let mut used: BTreeSet<&(Loc, Loc)> = BTreeSet::new();
+        let mut used: BTreeSet<&Pair> = BTreeSet::new();
         for flow in &run.flows {
-            let covering: Vec<&(Loc, Loc)> = pairs
+            let covering: Vec<&Pair> = pairs
                 .iter()
-                .filter(|(s, d)| flow.from.iter().any(|f| covers(s, d, f, &flow.to)))
+                .filter(|pair| flow.from.iter().any(|f| pair.covers(f, &flow.to)))
                 .collect();
             if !covering.is_empty() {
                 used.extend(covering);
@@ -451,7 +487,7 @@ pub fn run(xtask_dir: &Path, work: &Path) -> Result<Outcome> {
             }
         }
         for pair in pairs {
-            let (s, d) = pair;
+            let (s, d) = (&pair.src, &pair.dst);
             let n = arity.get(run.fid.as_str()).copied().unwrap_or(0);
             let beyond = |l: &Loc| usize::try_from(*l.0).is_ok_and(|i| i >= n);
             if beyond(s) || beyond(d) {
@@ -459,10 +495,10 @@ pub fn run(xtask_dir: &Path, work: &Path) -> Result<Outcome> {
             }
             if used.contains(pair) || run.depends.contains(&(s.0, d.0)) {
                 confirmed += 1;
-                let _ = writeln!(text, "  ok:          {} -> {}", show(s), show(d));
+                let _ = writeln!(text, "  ok:          {}", pair.show());
             } else {
                 unconfirmed += 1;
-                let _ = writeln!(text, "  unconfirmed: {} -> {}", show(s), show(d));
+                let _ = writeln!(text, "  unconfirmed: {}", pair.show());
             }
         }
     }
@@ -649,6 +685,19 @@ fn covers(s: &Loc, d: &Loc, f: &Loc, t: &Loc) -> bool {
     suffix_rides || into_value
 }
 
+/// Whether the deep read `d <-* s` covers the flow `f -> t`: the same ports, `f`'s path under
+/// `s`'s at any depth, and `t` the destination itself, or the destination without its trailing
+/// `#value`.
+fn covers_deep(s: &Loc, d: &Loc, f: &Loc, t: &Loc) -> bool {
+    s.0 == f.0
+        && d.0 == t.0
+        && f.1.starts_with(&s.1)
+        && (t.1 == d.1
+            || d.1
+                .split_last()
+                .is_some_and(|(last, init)| *last == PathSegment::Value && init == t.1.as_slice()))
+}
+
 /// A location in port spelling: `Argument(0).\[]`, `Return.deref`.
 fn show(l: &Loc) -> String {
     let port = if *l.0 < 0 {
@@ -751,6 +800,19 @@ mod tests {
         );
         // A path out of the grammar is an error, not a guess.
         assert!(serde_json::from_str::<Flow>(r#"{"from": [], "to": [-1, ".[]"]}"#).is_err());
+    }
+
+    #[test]
+    fn a_deep_read_covers_every_path_under_its_source_at_its_value() {
+        let (s, d) = (loc(0, ""), loc(-1, ".#value"));
+        // A field of the receiver, at any depth, reaches the result ...
+        assert!(covers_deep(&s, &d, &loc(0, r".<C::f>.\[]"), &loc(-1, "")));
+        assert!(covers_deep(&s, &d, &loc(0, ".deref"), &loc(-1, ".#value")));
+        // ... but not the result's own fields, nor from another argument.
+        assert!(!covers_deep(&s, &d, &loc(0, ""), &loc(-1, r".\[]")));
+        assert!(!covers_deep(&s, &d, &loc(1, ""), &loc(-1, "")));
+        // A copy does not take a field out of its object.
+        assert!(!covers(&s, &loc(-1, ""), &loc(0, ".<C::f>"), &loc(-1, "")));
     }
 
     #[test]

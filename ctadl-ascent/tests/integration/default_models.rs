@@ -43,14 +43,22 @@ fn function(name: &str) -> FunctionData {
 }
 
 /// Java call sites whose static signatures exercise every shape a dispatch default takes: a
-/// modelled one (`toString`), an element-level container read and write, a discard (`size`), an
-/// `inline` (`close`), and a closure-shaped marker (`Runnable.run`).
+/// modelled one (`toString`), the other deep digests (`hashCode`, `equals`), a string-like
+/// class's exact copy (`StringBuilder.toString`), an element-level container read and write, a
+/// discard (`size`), an `inline` (`close`), and a closure-shaped marker (`Runnable.run`).
 ///
 /// The equivalence test below needs these because a `find: "dispatch"` generator matches call
 /// *signatures*, not methods: with no call sites the dispatch universe is empty and every
 /// dispatch default matches nothing, which would pass while proving nothing.
 const DISPATCH_SITES: &[(&str, &str, &str)] = &[
     ("Ljava/lang/Object;", "toString", "()Ljava/lang/String;"),
+    ("Ljava/lang/Object;", "hashCode", "()I"),
+    ("Ljava/lang/Object;", "equals", "(Ljava/lang/Object;)Z"),
+    (
+        "Ljava/lang/StringBuilder;",
+        "toString",
+        "()Ljava/lang/String;",
+    ),
     ("Ljava/util/Iterator;", "next", "()Ljava/lang/Object;"),
     (
         "Ljava/util/Map;",
@@ -111,6 +119,18 @@ const NATIVE_UNWINDER: &str = "Unwind_Resume";
 const JAVA_PROBE: &str = "Ljava/lang/String;->toString()Ljava/lang/String;";
 /// Matches the `List.add` collection generator, whose port names the array element.
 const JAVA_LIST_ADD: &str = "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z";
+/// A program class's `toString`, which the generic rule reads deeply.
+const JAVA_TO_STRING: &str = "Lcom/example/C;->toString()Ljava/lang/String;";
+/// Gson's overloads: one returns the digest; a writer overload and `fromJson` keep their copy.
+const GSON: &str = "Lcom/google/gson/Gson;";
+const GSON_METHODS: [(&str, &str); 3] = [
+    ("toJson", "(Ljava/lang/Object;)Ljava/lang/String;"),
+    ("toJson", "(Ljava/lang/Object;Ljava/lang/Appendable;)V"),
+    (
+        "fromJson",
+        "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
+    ),
+];
 
 fn program(vmt: VirtualMethodTable, names: &[&str]) -> ProgramInfo {
     program_with(vmt, names, Vec::new())
@@ -132,7 +152,11 @@ fn program_with(vmt: VirtualMethodTable, names: &[&str], extra: Vec<FunctionData
 }
 
 fn java_program() -> ProgramInfo {
-    let methods = vec![
+    let gson: Vec<String> = GSON_METHODS
+        .iter()
+        .map(|(name, desc)| format!("{GSON}->{name}{desc}"))
+        .collect();
+    let mut methods = vec![
         (
             JavaClass("Ljava/lang/String;".into()),
             JavaSimpleName("toString".into()),
@@ -160,7 +184,29 @@ fn java_program() -> ProgramInfo {
             JavaSignature("(Ljava/lang/Object;)Z".into()),
             JavaMethod(JAVA_LIST_ADD.into()),
         ),
+        (
+            JavaClass("Lcom/example/C;".into()),
+            JavaSimpleName("toString".into()),
+            JavaSignature("()Ljava/lang/String;".into()),
+            JavaMethod(JAVA_TO_STRING.into()),
+        ),
     ];
+    for ((name, desc), fid) in GSON_METHODS.iter().zip(&gson) {
+        methods.push((
+            JavaClass(GSON.into()),
+            JavaSimpleName((*name).into()),
+            JavaSignature((*desc).into()),
+            JavaMethod(fid.as_str().into()),
+        ));
+    }
+    let mut names = vec![
+        JAVA_PROBE,
+        "Lcom/example/C;->strcpy(I)V",
+        "Lcom/example/C;->format(I)V",
+        JAVA_LIST_ADD,
+        JAVA_TO_STRING,
+    ];
+    names.extend(gson.iter().map(String::as_str));
     program_with(
         test_vmt::with_method_names(VirtualMethodTable::new(Dispatch::Java {
             methods,
@@ -169,12 +215,7 @@ fn java_program() -> ProgramInfo {
             abstract_methods: Default::default(),
             natives: Default::default(),
         })),
-        &[
-            JAVA_PROBE,
-            "Lcom/example/C;->strcpy(I)V",
-            "Lcom/example/C;->format(I)V",
-            JAVA_LIST_ADD,
-        ],
+        &names,
         vec![dispatch_caller()],
     )
 }
@@ -193,14 +234,24 @@ fn native_program() -> ProgramInfo {
     )
 }
 
+/// Lua's digest, `tostring`, and `tonumber`, which shared its rule and keeps its copy.
+const LUA_DIGESTS: [&str; 2] = ["tostring", "tonumber"];
+
 fn lua_program() -> ProgramInfo {
-    let functions: Vec<(Symbol, Symbol)> = [NATIVE_PROBE, LUA_PROBE, JAVA_PROBE]
+    let names = [
+        NATIVE_PROBE,
+        LUA_PROBE,
+        JAVA_PROBE,
+        LUA_DIGESTS[0],
+        LUA_DIGESTS[1],
+    ];
+    let functions: Vec<(Symbol, Symbol)> = names
         .into_iter()
         .map(|n| (Symbol::from(n), Symbol::from(n)))
         .collect();
     program(
         test_vmt::lua(Vec::new(), &functions, &[], Default::default()),
-        &[NATIVE_PROBE, LUA_PROBE, JAVA_PROBE],
+        &names,
     )
 }
 
@@ -211,6 +262,81 @@ const CIL_CONCAT: &str =
 const CIL_CURRENT: &str =
     "[System.Private.CoreLib]System.Collections.Generic.List`1/Enumerator::get_Current()->!0";
 const CIL_TUPLE: &str = "[System.Private.CoreLib]System.ValueTuple`2::.ctor(!0,!1)->System.Void";
+/// `Object.ToString`, a digest, and System.Text.Json's overloads: a value serialized to a string,
+/// which is a digest, beside the stream, byte-array, structured-result and deserializer ones,
+/// which keep their copies.
+const CIL_OBJECT: &str = "[System.Private.CoreLib]System.Object";
+const CIL_JSON: &str = "[System.Text.Json]System.Text.Json.JsonSerializer";
+const CIL_JSON_METHODS: [(&str, &str); 5] = [
+    (
+        "Serialize``1",
+        "(!!0,System.Text.Json.JsonSerializerOptions)->System.String",
+    ),
+    (
+        "Serialize``1",
+        "(System.IO.Stream,!!0,System.Text.Json.JsonSerializerOptions)->System.Void",
+    ),
+    (
+        "SerializeToUtf8Bytes``1",
+        "(!!0,System.Text.Json.JsonSerializerOptions)->System.Byte[]",
+    ),
+    (
+        "SerializeToNode``1",
+        "(!!0,System.Text.Json.JsonSerializerOptions)->System.Text.Json.Nodes.JsonNode",
+    ),
+    (
+        "Deserialize``1",
+        "(System.String,System.Text.Json.JsonSerializerOptions)->!!0",
+    ),
+];
+/// .NET call sites for the Object contract's dispatch defaults, and a string-like class's.
+const CIL_DISPATCH_SITES: &[(&str, &str, &str)] = &[
+    (CIL_OBJECT, "ToString", "()->System.String"),
+    (CIL_OBJECT, "GetHashCode", "()->System.Int32"),
+    (CIL_OBJECT, "Equals", "(System.Object)->System.Boolean"),
+    (
+        "[System.Private.CoreLib]System.Text.StringBuilder",
+        "ToString",
+        "()->System.String",
+    ),
+    (
+        "[System.Private.CoreLib]System.Collections.Generic.IEqualityComparer`1",
+        "Equals",
+        "(!0,!0)->System.Boolean",
+    ),
+];
+
+/// A function whose body is one `callvirt` per [`CIL_DISPATCH_SITES`] entry.
+fn cil_dispatch_caller() -> FunctionData {
+    use ctadl_ir::builder::FunctionBuilder;
+    use ctadl_ir::cir::call::CallStyle;
+
+    let mut f = FunctionData {
+        name: "[App]Caller::Run()->System.Void".to_string(),
+        ..Default::default()
+    };
+    let mut fb = FunctionBuilder::new(&mut f);
+    let body = fb.add_block();
+    let mut b = fb.at_block(body);
+    for (cls, name, desc) in CIL_DISPATCH_SITES {
+        let recv = b.new_local_var("recv");
+        let result = b.new_local_var("result");
+        b.create_call(
+            CallStyle::CilCall {
+                receiver: recv,
+                method: ctadl_ir::cir::CilMethodRef {
+                    cls: (*cls).into(),
+                    simple_name: (*name).into(),
+                    descriptor: (*desc).into(),
+                }
+                .into(),
+            },
+            vec![result],
+            Vec::new(),
+        );
+    }
+    f
+}
 
 fn cil_program() -> ProgramInfo {
     let row = |cls: &str, simple: &str, sig: &str, fid: &str| {
@@ -221,7 +347,7 @@ fn cil_program() -> ProgramInfo {
             CilMethod(fid.into()),
         )
     };
-    let methods = vec![
+    let mut methods = vec![
         row(
             "[System.Private.CoreLib]System.String",
             "Concat",
@@ -254,6 +380,20 @@ fn cil_program() -> ProgramInfo {
             "[App]C::format()->System.Void",
         ),
     ];
+    methods.push(row(
+        CIL_OBJECT,
+        "ToString",
+        "()->System.String",
+        &format!("{CIL_OBJECT}::ToString()->System.String"),
+    ));
+    for (name, desc) in CIL_JSON_METHODS {
+        methods.push(row(
+            CIL_JSON,
+            name,
+            desc,
+            &format!("{CIL_JSON}::{name}{desc}"),
+        ));
+    }
     let names: Vec<String> = methods.iter().map(|m| m.3.to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let vmt = test_vmt::with_method_names(VirtualMethodTable::new(Dispatch::Cil {
@@ -263,7 +403,7 @@ fn cil_program() -> ProgramInfo {
         abstract_methods: Default::default(),
         pinvokes: Default::default(),
     }));
-    program(vmt, &names)
+    program_with(vmt, &names, vec![cil_dispatch_caller()])
 }
 
 /// A table with no dispatch. Read with no language, or as flowy, it selects no defaults.
