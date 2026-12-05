@@ -1052,7 +1052,7 @@ impl Lowering {
                 let i = insn.arg.unwrap_or(1) as usize;
                 sim.swap(i);
             }
-            // <=3.10 rotations: move the top down to slot `n` (1 = top).
+            // <=3.10 stack rotations; 3.11+ uses `SWAP`.
             "ROT_TWO" => sim.rot(2),
             "ROT_THREE" => sim.rot(3),
             "ROT_FOUR" => sim.rot(4),
@@ -1935,8 +1935,8 @@ impl Lowering {
         out
     }
 
-    /// On 3.10, `MATCH_KEYS` and `MATCH_CLASS` push a success bool above their
-    /// result, which the following `POP_JUMP_IF_FALSE` tests; 3.11 dropped it.
+    /// Push the success bool that 3.10's `MATCH_KEYS` and `MATCH_CLASS` leave
+    /// above their result (3.11 dropped it). A no-op on 3.11+.
     fn push_match_success_flag(&mut self, sim: &mut StackSim) {
         if self.pre_3_11 {
             sim.push(Slot::val(Exp::variable(self.fresh())));
