@@ -1713,8 +1713,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A timeout keeps what the run derived before it stopped: each row it kept is covered by a
-    /// row of the fixpoint (a later iteration can weaken a row's condition).
+    /// A run stopped by a timeout or by `run_until` keeps what it derived before it stopped:
+    /// each row it kept is covered by a row of the fixpoint (a later iteration can weaken a
+    /// row's condition), and a later stop keeps no fewer rows.
     #[test]
     fn a_timed_out_run_keeps_its_partial_store() {
         let input = input(&mut Lcg(1), false, 6);
@@ -1725,9 +1726,9 @@ pub(crate) mod tests {
             .collect();
 
         let mut store = StoreLocals {
-            seed: input.seed,
-            step: input.step,
-            link: input.link,
+            seed: input.seed.clone(),
+            step: input.step.clone(),
+            link: input.link.clone(),
             ..Default::default()
         };
         assert!(!store.run_timeout(std::time::Duration::ZERO));
@@ -1758,14 +1759,56 @@ pub(crate) mod tests {
             by_k1(&mut |f| always.group_lens(f)),
             by_k1(&mut |f| always.groups().for_each(|((k1, _), g)| f(k1, g.count()))),
         );
-        for (a, b, p, m, fp, c) in got {
+        let covered = |got: &[Row]| {
+            for &(a, b, p, m, fp, c) in got {
+                assert!(
+                    want.iter()
+                        .any(|w| (w.0, w.1, w.2, w.3, w.4) == (a, b, p, m, fp) && covers(w.5, c)),
+                    "{:?} is not covered by the fixpoint",
+                    (a, b, p, m, fp, c)
+                );
+            }
+        };
+        covered(&got);
+
+        let run_until = |stop: &mut dyn FnMut() -> bool| {
+            let mut store = StoreLocals {
+                seed: input.seed.clone(),
+                step: input.step.clone(),
+                link: input.link.clone(),
+                ..Default::default()
+            };
+            let reached = store.run_until(stop);
+            let rows: Vec<Row> = locals::AsRows(&store.__r_ind_common)
+                .stream()
+                .cloned()
+                .collect();
+            (reached, rows)
+        };
+        let mut before = 0;
+        for k in 1..=3 {
+            let mut calls = 0;
+            let (reached, got) = run_until(&mut || {
+                calls += 1;
+                calls == k
+            });
+            assert!(!reached, "stopped at check {k}, yet reached the fixpoint");
+            assert_eq!(calls, k, "the stop condition was not asked once per check");
             assert!(
-                want.iter()
-                    .any(|w| (w.0, w.1, w.2, w.3, w.4) == (a, b, p, m, fp) && covers(w.5, c)),
-                "{:?} is not covered by the fixpoint",
-                (a, b, p, m, fp, c)
+                !got.is_empty(),
+                "the run stopped at check {k} dropped its store"
             );
+            assert!(
+                got.len() >= before,
+                "check {k} kept fewer rows than check {}",
+                k - 1
+            );
+            covered(&got);
+            before = got.len();
         }
+        let (reached, got) = run_until(&mut || false);
+        assert!(reached);
+        assert_eq!(sorted(got), sorted(want.iter().cloned()));
     }
 
     #[test]
