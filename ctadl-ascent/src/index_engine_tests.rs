@@ -579,8 +579,8 @@ fn fixpoint_interns_nothing() {
     }
 }
 
-/// The default configuration on each engine: serial, parallel, and LSM storage on one, two and
-/// four threads.
+/// The default configuration on each engine: in memory serial and on eight threads, and LSM
+/// storage serial and on two and four threads.
 fn every_engine() -> [IndexConfig; 5] {
     let threads = |n| Parallelism::Threads(NonZeroUsize::new(n).unwrap());
     [
