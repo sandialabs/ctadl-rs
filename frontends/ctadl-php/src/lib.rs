@@ -71,7 +71,7 @@
 //!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
 //!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
 //!   caller reads the argument back from it after the call. A reference assignment `$a = &$b` is
-//!   a copy.
+//!   a copy, after which a write to `$a` also writes `$b` ([`Lowerer::bind_reference`]).
 //! - **Closures** ([`Lowerer::eval_closure`]). A closure value is a pointer to its function. Each
 //!   capture `use ($x)` (or each free variable of an arrow function) is stored at the field `x`
 //!   of the global named after the closure where the closure is created, and the closure body
@@ -86,9 +86,9 @@
 //!
 //! # What it leaves out
 //!
-//! References other than parameters and captures (`$a = &$b` does not make `$a` and `$b` one
-//! variable), magic methods (`__get`, `__call`, `__toString`, `ArrayAccess`), string callables,
-//! `include`/`require` (each is lowered as an ordinary call), exceptions that cross a call, and
+//! Writes through another name of a reference's place (after `$a = &$arr['k']`, a write to
+//! `$arr['k']` does not reach `$a`), magic methods (`__get`, `__call`, `__toString`,
+//! `ArrayAccess`), string callables, `include`/`require` (each is lowered as an ordinary call), exceptions that cross a call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
 //! count of such nodes, by kind, is logged once at the end of the import.
@@ -433,6 +433,10 @@ struct Lowerer<'a> {
     loops: Vec<(BasicBlockIdx, BasicBlockIdx)>,
     tries: Vec<TryFrame>,
     by_ref_params: Vec<(ParameterIdx, String)>,
+    /// The places each local is bound to by a reference assignment ([`Lowerer::bind_reference`]).
+    references: HashMap<VariableRef, Vec<Node<'a>>>,
+    /// The locals whose write [`Lowerer::store`] is passing on to their references.
+    writing_references: Vec<VariableRef>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -480,6 +484,8 @@ impl<'a> Lowerer<'a> {
             loops: Vec::new(),
             tries: Vec::new(),
             by_ref_params: Vec::new(),
+            references: HashMap::new(),
+            writing_references: Vec::new(),
         }
     }
 
@@ -1116,6 +1122,7 @@ impl<'a> Lowerer<'a> {
         self.loops = Vec::new();
         self.tries = Vec::new();
         self.by_ref_params = Vec::new();
+        self.references = HashMap::new();
         self.namespace = w.namespace.clone();
         self.is_main = matches!(w.kind, BodyKind::Main);
         self.main_globals = if self.is_main {
@@ -1953,13 +1960,49 @@ impl<'a> Lowerer<'a> {
 
     /// Writes `value` to `dest`: a copy to a bare variable, a store to a longer path. A write to a
     /// whole global (`$_POST = ...`) is dropped, since a global is never rebound (G4); its elements
-    /// keep what they held.
+    /// keep what they held. A write to a local bound by reference also writes the places it is
+    /// bound to.
     fn store(&mut self, dest: AccessPath, value: Exp, node: Node<'_>) {
         if dest.is_pathless() && dest.base.variable.is_global() {
             self.whole_global_writes += 1;
             return;
         }
-        self.emit(StatementKind::assign(dest, [value]), node);
+        let bound = dest
+            .is_pathless()
+            .then(|| dest.base.clone())
+            .filter(|v| !self.writing_references.contains(v))
+            .and_then(|v| Some((self.references.get(&v)?.clone(), v)));
+        self.emit(StatementKind::assign(dest, [value.clone()]), node);
+        if let Some((places, local)) = bound {
+            self.writing_references.push(local);
+            for p in places {
+                let ap = self.place(p);
+                self.store(ap.clone(), value.clone(), node);
+                self.mirror(p, &ap, value.clone());
+            }
+            self.writing_references.pop();
+        }
+    }
+
+    /// Binds the local `$x` of `$x = &place` to `place`: from here on, a write to `$x` also
+    /// writes `place`, and for `$x = &$y` a write to `$y` also writes `$x`. A write to `place` by
+    /// any other name does not reach `$x`.
+    fn bind_reference(&mut self, left: Node<'a>, right: Node<'a>) {
+        if left.kind() != "variable_name" || !is_place_kind(right.kind()) {
+            return;
+        }
+        let local = |this: &mut Self, n: Node<'a>| {
+            let ap = this.var_path(n);
+            (ap.is_pathless() && !ap.base.variable.is_global()).then_some(ap.base)
+        };
+        if let Some(x) = local(self, left) {
+            self.references.entry(x).or_default().push(right);
+        }
+        if right.kind() == "variable_name"
+            && let Some(y) = local(self, right)
+        {
+            self.references.entry(y).or_default().push(left);
+        }
     }
 
     /// At top level, an assignment to `$x`, or to an element or property of it (`dest`, the path
@@ -2057,6 +2100,11 @@ impl<'a> Lowerer<'a> {
                     Exp::variable(self.spill(rhs, node))
                 };
                 self.assign_pattern(left, rhs.clone());
+                if node.kind() == "reference_assignment_expression"
+                    && let Some(right) = node.child_by_field_name("right")
+                {
+                    self.bind_reference(left, right);
+                }
                 rhs
             }
             "augmented_assignment_expression" => {

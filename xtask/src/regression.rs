@@ -57,8 +57,6 @@ const PHP_KNOWN_FAILURES: &[&str] = &[
     "Php:closures",
     // Line 46 goes through `__call`; magic methods are not modeled.
     "Php:magic",
-    // Lines 19 and 25 write through a reference made by `$a = &$b`, which is lowered as a copy.
-    "Php:references",
 ];
 
 /// JVM E2E cases known to fail today, quarantined as XFAIL. Every other
