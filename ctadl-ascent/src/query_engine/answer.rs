@@ -1447,6 +1447,39 @@ mod tests {
         ] {
             assert_eq!(run(&facts, text), run(&reversed, text), "{text}");
         }
+
+        // Nor on the order of the sanitizers: `s1` reaches `t1` only through the return of the
+        // call at 10, sanitized at `.f` and at the empty access path, and `s2` around it.
+        let f = FunctionId::new(1);
+        let e = Path::empty();
+        let copy = |dst, src| (f, dst, e, src, e);
+        let (arg, ret) = (call_arg(10, 0), call_arg(10, RETURN_INDEX));
+        let mut sanitized = facts_with(
+            vec![
+                copy(arg, local("s1")),
+                copy(ret, arg),
+                copy(local("t1"), ret),
+                copy(local("t1"), local("s2")),
+            ],
+            vec![(e,)],
+            vec![
+                source(1, local("s1"), false),
+                source(1, local("s2"), false),
+                sink(1, local("t1")),
+            ],
+        );
+        sanitized.call = vec![(site(10), FunctionId::new(2))];
+        sanitized.sanitizers = vec![
+            sanitizer(10, RETURN_INDEX, field_path("f"), Some(local("t1"))),
+            sanitizer(10, RETURN_INDEX, e, Some(local("t1"))),
+            sanitizer(10, 0, e, Some(local("s1"))),
+        ];
+        let mut reversed = sanitized.clone();
+        reversed.endpoints.reverse();
+        reversed.sanitizers.reverse();
+        let text = "query(each source -> each sink);";
+        assert_eq!(pairs(&sanitized, text), [pair("s2", "t1")]);
+        assert_eq!(run(&sanitized, text), run(&reversed, text));
     }
 
     /// The sanitizer on `formal` of function 1's call at `insn`, at `path`, with its wired actual.
@@ -1472,7 +1505,6 @@ mod tests {
     /// call, and not a call whose summary holds the call to the sanitizer. Each row is answered
     /// with its sanitizers and without them.
     #[test]
-    #[ignore = "red: phase 5"]
     fn a_sanitizer_cuts_the_crossing() {
         let (caller, esc, w) = (FunctionId::new(1), FunctionId::new(2), FunctionId::new(3));
         let e = Path::empty();
@@ -1713,7 +1745,6 @@ mod tests {
     /// `t1` is reached only through the sanitized return, so no form answers it, and each
     /// answers one flow path per unit of its form over the rest.
     #[test]
-    #[ignore = "red: phase 5"]
     fn each_form_answers_its_table_with_a_sanitizer() {
         let f = FunctionId::new(1);
         let e = Path::empty();

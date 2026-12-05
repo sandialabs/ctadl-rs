@@ -58,6 +58,14 @@ With bodiless callees ([`QueryFacts::bodiless`]), each call-argument variable `c
 side table built once with the graph. A variable that holds a sink endpoint, wildcard or not, has
 none: the sink says what that argument is. The table changes no edge; an absorbing search reads
 it to tell its targets (`answer::Targets`).
+
+# Sanitizers
+
+A sanitizer site ([`QueryFacts::sanitizers`]) is a barrier on its call-argument variable, at the
+port's access path. A crossing of the call onto that variable, at the access path or an
+extension of it, is not a successor: what the call writes there is safe. Every other step onto
+the variable is kept, the caller's copy of an actual into it among them, so data still enters
+the call. The barriers are the graph's, the same for every search.
 */
 
 use std::cmp::Ordering;
@@ -546,6 +554,16 @@ impl<E> SideTable<E> {
 /// order.
 pub(crate) type Absorption = (FunctionId, FormalIndex);
 
+/// A sanitizer site's port on its call-argument variable: a crossing of the call onto the
+/// variable at `path` or an extension of it is not taken. `actual` is the variable the call
+/// wires to the port, under [`home`], or [`NO_VAR`]: a step from any other global onto the
+/// port is a summary of a callee that hands back a global it read, and so a crossing.
+#[derive(Clone, Copy, Debug)]
+struct Barrier {
+    path: Path,
+    actual: VarId,
+}
+
 /// Lists of edges per variable: `edges[offsets[v]..offsets[v + 1]]` is `v`'s.
 struct Adjacency<E> {
     offsets: Vec<u32>,
@@ -703,6 +721,8 @@ pub(crate) struct CompactGraph {
     /// with a bodiless callee ([`QueryFacts::bodiless`]), one per such callee, sorted. A
     /// variable that holds a sink endpoint has none.
     absorptions: SideTable<Absorption>,
+    /// The sanitizer sites' barriers, by their call-argument variable.
+    barriers: SideTable<Barrier>,
 }
 
 /// The sorted `(key, value)` rows whose key is `k`.
@@ -1128,6 +1148,29 @@ impl CompactGraph {
             rows.dedup();
         }
         let absorptions = SideTable::new(n, rows);
+        // A site whose variable has no id has no step onto it, and so no barrier.
+        let barriers = SideTable::new(
+            n,
+            facts
+                .sanitizers
+                .iter()
+                .filter_map(|s| {
+                    let InsnSiteId { insn_id, .. } = InsnSiteId::try_from(&s.site).unwrap();
+                    let var = id(&(s.caller, FlowVariable::call_actual(insn_id, s.formal)))?;
+                    let actual = s
+                        .actual
+                        .and_then(|a| id(&(home(s.caller, &a), a)))
+                        .unwrap_or(NO_VAR);
+                    Some((
+                        var,
+                        Barrier {
+                            path: s.path,
+                            actual,
+                        },
+                    ))
+                })
+                .collect(),
+        );
         drop(num);
 
         let graph = CompactGraph {
@@ -1151,6 +1194,7 @@ impl CompactGraph {
             value_of_source,
             sink_of_value,
             absorptions,
+            barriers,
         };
         graph.log_sizes(facts.call.len());
         graph
@@ -1177,7 +1221,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 18] {
+    fn sizes(&self) -> [(&'static str, usize); 19] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -1215,6 +1259,7 @@ impl CompactGraph {
             ("value_of_source", table(&self.value_of_source)),
             ("sink_of_value", table(&self.sink_of_value)),
             ("absorptions", self.absorptions.bytes()),
+            ("barriers", self.barriers.bytes()),
         ]
     }
 
@@ -1365,11 +1410,48 @@ impl CompactGraph {
     /// hop or the field-alias back-flow from a `Whole` node at a value path, or a step that
     /// keeps a `Whole` node's scope. Both steps that make one go across a call, so a `Whole`
     /// node has no origin.
+    ///
+    /// A sanitized step is left out (see [`cuts`](Self::cuts)). A graph with no barrier
+    /// branches on that once per call and gives the successors it would without sanitizers, in
+    /// the same order.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
         out: &mut Vec<(CompactNode, FlowEdge)>,
     ) {
+        if self.barriers.is_empty() {
+            self.successors_cut::<false>(node, out);
+        } else {
+            self.successors_cut::<true>(node, out);
+        }
+    }
+
+    /// Whether a step from `from` onto `to` at `p` is a sanitized step: `to` has a barrier at an
+    /// access path `p` is an extension of, and the step is a crossing of the barrier's call. A
+    /// `Return` step is one (`returning`); a step along an `assign` row, an address step or a
+    /// saturating read is one when it comes from another call-argument variable of the call,
+    /// or from a global other than the barrier's wired actual. The bit test comes first, so a
+    /// step onto a variable without a barrier pays only that.
+    #[inline]
+    fn cuts(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
+        self.barriers.has(to)
+            && self.barriers.of(to).iter().any(|b| {
+                p.is_extension_of(&b.path)
+                    && (returning
+                        || self.same_call(from, to)
+                        || (self.keys[from as usize].1.is_global() && from != b.actual))
+            })
+    }
+
+    /// [`successors_into`](Self::successors_into), testing each step that may cross a call
+    /// against the barriers when `BARRED`.
+    fn successors_cut<const BARRED: bool>(
+        &self,
+        node: &CompactNode,
+        out: &mut Vec<(CompactNode, FlowEdge)>,
+    ) {
+        let cut =
+            |to: VarId, p: &Path, returning: bool| BARRED && self.cuts(node.var, to, p, returning);
         if node.bits & HIT_BIT != 0 {
             return;
         }
@@ -1438,6 +1520,7 @@ impl CompactGraph {
         for e in self.assign_by_src.of(v) {
             if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
                 && self.paths.contains(&p2)
+                && !cut(e.dst.var(), &p2, false)
             {
                 let value = is_value_path(&p2);
                 let across = (origin != 0 || value) && summary(e.dst);
@@ -1457,7 +1540,7 @@ impl CompactGraph {
         // at `src.k`, so a taint on that value reaches it, where the direct assign step above
         // only carries taint that lies under the offset. A fresh derivation, so `All`.
         for e in self.addrs_by_src.of(v) {
-            if e.key == p && self.paths.contains(&e.dp) {
+            if e.key == p && self.paths.contains(&e.dp) && !cut(e.dst.var(), &e.dp, false) {
                 push(
                     e.dst.var(),
                     e.dp,
@@ -1537,7 +1620,7 @@ impl CompactGraph {
         // such edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior.
         if level == TaintLevel::Saturating {
             for e in self.loads_by_src.of(v) {
-                if saturating_read(&e.q, &p) {
+                if saturating_read(&e.q, &p) && !cut(e.other.var(), &Path::empty(), false) {
                     push(
                         e.other.var(),
                         Path::empty(),
@@ -1582,6 +1665,9 @@ impl CompactGraph {
                 ObjectScope::All
             };
             for (site, to) in returns {
+                if cut(*to, &p, true) {
+                    continue;
+                }
                 push(*to, p, level, scope2, FlowEdge::Return(*site), true);
             }
         }
@@ -2080,7 +2166,6 @@ mod tests {
     /// `assign` row onto it from another call-argument variable of the call or from a global
     /// other than the barrier's wired actual. The wiring `call_arg(10, 1) = x` is kept.
     #[test]
-    #[ignore = "red: phase 5"]
     fn a_barrier_removes_only_the_crossings() {
         let caller = FunctionId::new(1);
         let x = FlowVariable::local("x".into());
