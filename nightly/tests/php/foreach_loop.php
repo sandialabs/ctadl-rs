@@ -1,6 +1,6 @@
 <?php
 // Taint through foreach: tainted values, tainted keys, by-reference iteration,
-// and nested iteration over a tainted array of arrays.
+// and iteration over an array literal of arrays, nested or reading a field of each row.
 $tainted = $_GET['input']; // Source
 
 $values = ['a' => 'clean', 'b' => $tainted];
@@ -26,5 +26,10 @@ foreach ($matrix as $row) {
     foreach ($row as $cell) {
         echo $cell; // Sink
     }
+}
+
+$records = [['name' => $tainted], ['name' => 'clean']];
+foreach ($records as $record) {
+    exec($record['name']); // Sink
 }
 ?>
