@@ -886,6 +886,7 @@ fn main() -> anyhow::Result<()> {
                 .with_context(|| format!("running 'report' project: {:?}", args.name))?;
         }
         Command::Go(args) => {
+            // Here, and again in `cli::index`, so an unsupported limit fails before any import.
             if args.index_memory_limit.is_some() {
                 cli::check_memory_limit_supported()?;
             }

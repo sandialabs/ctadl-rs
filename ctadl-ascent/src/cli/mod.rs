@@ -369,7 +369,7 @@ fn push_zero_assignment_notes(
 /// that stopped it, then one [`notifications::HEAVY_FUNCTION`] per function the engine found
 /// heavy, most rows first. A run that reached its fixpoint adds none. A run that `force_partial`
 /// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit.
-fn push_timeout_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
+fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
     use crate::index_engine::stop::StopReason;
     let profile = &stats.profile;
     if profile.reached_fixpoint {
@@ -479,8 +479,7 @@ fn push_allocator_notes(
 }
 
 /// Refuses `--index-memory-limit` on a platform with no footprint reading to check it against,
-/// from one reading taken now. `index` runs it before loading any import, and `ctadl go` before
-/// importing any artifact.
+/// from one reading taken now. [`index`] runs it before loading any import.
 pub fn check_memory_limit_supported() -> Result<(), Error> {
     crate::index_engine::stop::check_memory_limit_supported(crate::index_engine::footprint_bytes())
         .map_err(|context| Error::Context {
@@ -929,7 +928,7 @@ pub fn index(
         &declared,
         &sites,
     );
-    push_timeout_notes(&mut notes, &result.stats);
+    push_stop_notes(&mut notes, &result.stats);
     if !result.intent_pair.is_empty() {
         let explicit = result
             .intent_pair
