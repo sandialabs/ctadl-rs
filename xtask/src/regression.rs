@@ -52,10 +52,7 @@ const LUA_XFAIL: &[&str] = &[];
 /// PHP cases known to fail today, each for a construct the frontend does not model yet (see
 /// `frontends/ctadl-php`, "What it leaves out"). Quarantined as XFAIL; every other `Php:*` case
 /// is enforced. Delete an entry once the case passes.
-const PHP_KNOWN_FAILURES: &[&str] = &[
-    // Line 32 calls a string callable (`$callable = 'strval'; $callable($x)`).
-    "Php:closures",
-];
+const PHP_KNOWN_FAILURES: &[&str] = &[];
 
 /// JVM E2E cases known to fail today, quarantined as XFAIL. Every other
 /// `Jvm:*` case is enforced, as in [`C_KNOWN_FAILURES`].

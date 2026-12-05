@@ -71,6 +71,13 @@
 //!   declares is also a `LuaCall` of `__call`, when some class declares one, with the name `m`
 //!   and an array of the arguments. `C::m(...)` of an `m` that `C` does not resolve calls
 //!   `C::__callStatic` the same way. `$o(...)` on an `$o` of a known class calls its `__invoke`.
+//! - **String callables** ([`Lowerer::callable_functions`]). `$f(...)`, `call_user_func($f,
+//!   ...)` and `call_user_func_array($f, [...])` whose `$f` the source spells out, as
+//!   [`Lowerer::name_patterns`] reads it, are a direct call of each free function `$f` can name:
+//!   for an exact name, the function of that name (from the global namespace) or else the
+//!   external of that name; for a name with computed parts, each function the import defines
+//!   that matches. Otherwise `$f(...)` stays a call through a value, and the other two calls of
+//!   externals.
 //! - **References** ([`Lowerer::lower_params`], [`Lowerer::pass_by_ref`]). A by-reference
 //!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
 //!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
@@ -95,7 +102,8 @@
 //! place (after `$a = &$arr['k']`, a write to `$arr['k']` does not reach `$a`), `__call` for a
 //! method some class declares, other magic methods (`__get`, `__set`, `__toString` and
 //! `ArrayAccess` are never called: a property or element is a field whatever the class), string
-//! callables, `include`/`require` (each is lowered as an ordinary call), exceptions that cross a
+//! callables the source does not spell out and method callables (`'C::m'`, `[$o, 'm']`),
+//! `include`/`require` (each is lowered as an ordinary call), exceptions that cross a
 //! call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
@@ -3179,6 +3187,124 @@ impl<'a> Lowerer<'a> {
         self.functions.get(&lc).copied()
     }
 
+    /// The free functions the callable string `e` (of `$f(...)` or `call_user_func`) may name,
+    /// when the source spells out enough of it ([`Lowerer::name_patterns`]): the ones this import
+    /// defines, and the names of external ones. An exact name is the function of that name, from
+    /// the global namespace, as PHP resolves a callable string; a name with computed parts is
+    /// every function the import defines that matches it. `None` when some pattern is all
+    /// computed parts, names a method (`C::m`) or matches no function.
+    fn callable_functions(&self, e: Node<'a>) -> Option<(Vec<FunctionIdx>, Vec<String>)> {
+        let mut defined = BTreeSet::new();
+        let mut external = BTreeSet::new();
+        for pattern in self.name_patterns(e, 0) {
+            match pattern.as_slice() {
+                [NamePart::Lit(name)] => {
+                    let name = name.trim_start_matches('\\');
+                    if name.is_empty() || name.contains("::") {
+                        return None;
+                    }
+                    match self.functions.get(name) {
+                        Some(f) => defined.insert(*f),
+                        None => external.insert(name.to_string()),
+                    };
+                }
+                parts if parts.iter().any(|p| matches!(p, NamePart::Lit(_))) => {
+                    let before = defined.len();
+                    defined.extend(
+                        self.functions
+                            .iter()
+                            .filter(|(key, _)| name_matches(parts, key))
+                            .map(|(_, f)| *f),
+                    );
+                    if defined.len() == before {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (!defined.is_empty() || !external.is_empty()).then(|| {
+            (
+                defined.into_iter().collect(),
+                external.into_iter().collect(),
+            )
+        })
+    }
+
+    /// Calls the functions a callable string names ([`Lowerer::callable_functions`]): those
+    /// `defined` in this import and the `external` ones, with the arguments `arg_nodes`.
+    fn call_functions(
+        &mut self,
+        defined: &[FunctionIdx],
+        external: &[String],
+        arg_nodes: &[Node<'a>],
+        node: Node<'a>,
+    ) -> Exp {
+        let sig = self.targets_signature(defined);
+        let (args, writeback) = self.eval_args_sig(arg_nodes, sig.as_ref());
+        for name in external {
+            let argc = self.externals.entry(name.clone()).or_default();
+            *argc = (*argc).max(args.len());
+        }
+        let names: Vec<String> = defined
+            .iter()
+            .map(|f| self.program[*f].name.clone())
+            .chain(external.iter().cloned())
+            .collect();
+        let style = CallStyle::DirectCall {
+            call_edges: CallEdges::Explicit(ThinVec::from(names)),
+        };
+        let r = self.emit_call(style, args, node);
+        self.write_back(writeback, node);
+        r
+    }
+
+    /// The callable and the arguments of `call_user_func($f, ...)` or
+    /// `call_user_func_array($f, $args)`, as argument nodes for the call they make, when the call
+    /// is one of those and the source spells out its arguments: each one after the callable, or
+    /// each element of the array literal `$args`.
+    fn user_func_call(
+        &self,
+        name: &str,
+        arg_nodes: &[Node<'a>],
+    ) -> Option<(Node<'a>, Vec<Node<'a>>)> {
+        let value = |a: &Node<'a>| {
+            (a.kind() == "argument" && a.child_by_field_name("name").is_none())
+                .then(|| a.named_child(0))
+                .flatten()
+                .filter(|v| v.kind() != "variadic_unpacking")
+        };
+        let name = name.trim_start_matches('\\');
+        let packed = name.eq_ignore_ascii_case("call_user_func_array");
+        if !packed && !name.eq_ignore_ascii_case("call_user_func") {
+            return None;
+        }
+        let (callable, rest) = arg_nodes.split_first()?;
+        let callable = value(callable)?;
+        if !packed {
+            return Some((callable, rest.to_vec()));
+        }
+        let [array] = rest else { return None };
+        let array = value(array)?;
+        if array.kind() != "array_creation_expression" {
+            return None;
+        }
+        let elements = named_of(array)
+            .into_iter()
+            .filter(|el| el.kind() == "array_element_initializer")
+            .collect::<Vec<_>>();
+        // A keyed element passes a named argument, and a spread one any number.
+        if elements.iter().any(|el| {
+            el.named_child_count() != 1
+                || el
+                    .named_child(0)
+                    .is_some_and(|v| v.kind() == "variadic_unpacking")
+        }) {
+            return None;
+        }
+        Some((callable, elements))
+    }
+
     fn eval_call(&mut self, node: Node<'a>) -> Exp {
         let args_node = node
             .child_by_field_name("arguments")
@@ -3199,7 +3325,15 @@ impl<'a> Lowerer<'a> {
                     if name.eq_ignore_ascii_case("func_get_args") {
                         return self.func_get_args(node);
                     }
-                    match self.resolve_function(&name) {
+                    let fidx = self.resolve_function(&name);
+                    if fidx.is_none()
+                        && let Some((callable, args)) = self.user_func_call(&name, &arg_nodes)
+                        && let Some((defined, external)) = self.callable_functions(callable)
+                    {
+                        self.eval(callable);
+                        return self.call_functions(&defined, &external, &args, node);
+                    }
+                    match fidx {
                         Some(fidx) => self.call_defined(fidx, None, &arg_nodes, node),
                         None => {
                             let args = self.eval_args(&arg_nodes, None);
@@ -3213,6 +3347,9 @@ impl<'a> Lowerer<'a> {
                 {
                     let recv = self.eval(f);
                     self.call_targets(&targets, Some(recv), &arg_nodes, node)
+                } else if let Some((defined, external)) = self.callable_functions(f) {
+                    self.eval(f);
+                    self.call_functions(&defined, &external, &arg_nodes, node)
                 } else {
                     // A call through a value: a closure, or anything else holding a pointer.
                     let callee = self.place_or_temp(f);
@@ -3433,16 +3570,9 @@ impl<'a> Lowerer<'a> {
         self.call_targets(&[fidx], recv, arg_nodes, node)
     }
 
-    /// Calls whichever of `targets`, methods defined in this import, the receiver runs. Methods
-    /// overriding one another are all static or all not, so they agree on taking `$this`;
-    /// arguments are passed by reference where any target takes them so.
-    fn call_targets(
-        &mut self,
-        targets: &[FunctionIdx],
-        recv: Option<Exp>,
-        arg_nodes: &[Node<'a>],
-        node: Node<'a>,
-    ) -> Exp {
+    /// One signature to pass arguments to every one of `targets` by: by reference where any
+    /// takes them so, and with a variadic parameter only where all agree on it.
+    fn targets_signature(&self, targets: &[FunctionIdx]) -> Option<Signature> {
         let mut sig: Option<Signature> = None;
         for s in targets.iter().filter_map(|f| self.signatures.get(f)) {
             match &mut sig {
@@ -3455,6 +3585,20 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        sig
+    }
+
+    /// Calls whichever of `targets`, methods defined in this import, the receiver runs. Methods
+    /// overriding one another are all static or all not, so they agree on taking `$this`;
+    /// arguments are passed by reference where any target takes them so.
+    fn call_targets(
+        &mut self,
+        targets: &[FunctionIdx],
+        recv: Option<Exp>,
+        arg_nodes: &[Node<'a>],
+        node: Node<'a>,
+    ) -> Exp {
+        let sig = self.targets_signature(targets);
         let mut args = Vec::new();
         if sig.as_ref().is_some_and(|s| s.has_this) {
             args.push(recv.unwrap_or_else(empty_exp));
