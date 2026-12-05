@@ -9,8 +9,9 @@ argument on the path belongs to.
 The main entry point is [`format_sarif`]. It formats the answer in SARIF.
 
 The output is meant both for loading into a visualizer for a human to look at and for reading
-by a program: each path is a `C0001` result with a code flow of the steps that explain it, and
-each matched source and sink is a `C0003` or `C0004` result.
+by a program: each path is a `C0001` result with a code flow of the steps that explain it, or a
+`C0007` result when the query names `absorbing`, and each matched source and sink is a `C0003` or
+`C0004` result.
 
 */
 use std::fs::File;
@@ -35,6 +36,7 @@ use source_info::{LineMap, offset_to_line_column};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use ctadl_import::notifications::DEFAULT_MESSAGE;
 pub use ctadl_import::sarif::utc_timestamp;
 use ctadl_import::sarif::{
     notification, notification_descriptor, notification_descriptor_multi,
@@ -48,9 +50,10 @@ use crate::facts::{
     InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintState,
 };
 use crate::models::portcullis::QuerySpec;
+use crate::models::portcullis::ast::Target;
 use crate::models::{EndpointStats, UnmatchedReason};
 use crate::project::{AnalysisProject, ArtifactLanguage};
-use crate::query_engine::{QueryEndpoint, QueryPath};
+use crate::query_engine::{Absorbed, QueryEndpoint, QueryPath};
 
 /// One instruction's source location, as the index recorded it.
 ///
@@ -137,6 +140,12 @@ const TAINT_SINK_RULE_ID: &str = "C0004.taint-sink";
 const TAINT_SINK_RULE_NAME: &str = "Tainted data sink";
 const TAINT_SINK_RULE_DESCRIPTION: &str = "Tainted data sinks";
 
+// SARIF rule identifier for an absorbing result
+const ABSORBING_FUNCTION_RULE_ID: &str = "C0007.absorbing-function";
+const ABSORBING_FUNCTION_RULE_NAME: &str = "Absorbing functions";
+const ABSORBING_FUNCTION_RULE_DESCRIPTION: &str =
+    "Taint that reaches an argument of a function with no body and no model";
+
 // Notification descriptor ids (SARIF §3.19.24, referenced from
 // `invocation.toolConfigurationNotifications` / `toolExecutionNotifications`). The
 // `CTADL00xx` block describes how the query was *configured*; the `CTADL01xx` block
@@ -193,6 +202,26 @@ pub struct QueryDiagnostics {
     /// The query the run answered. `None` for a run that answers none, which only checks the
     /// model files.
     pub query: Option<RunQuery>,
+    /// What the right side of the run's query names: `absorbing` makes the run's rule `C0007`,
+    /// whose status reads the sources alone.
+    pub target: Target,
+    /// For an absorbing query, the calls to a callee with no body and no model.
+    pub bodiless_calls: usize,
+}
+
+impl QueryDiagnostics {
+    fn absorbing(&self) -> bool {
+        self.target == Target::Absorbing
+    }
+
+    /// The rule whose results answer the run's query.
+    fn rule_id(&self) -> &'static str {
+        if self.absorbing() {
+            ABSORBING_FUNCTION_RULE_ID
+        } else {
+            TAINTED_PATH_RULE_ID
+        }
+    }
 }
 
 /// The query a run answered, and whether each of its sides selected a matched endpoint.
@@ -280,9 +309,9 @@ pub struct BridgeDiagnosis {
     pub message: String,
 }
 
-/// What happened to the `C0001.tainted-path` rule this run. Exactly one of these holds, and
-/// it is what the single non-`fail` `C0001` result (if any) reports — see
-/// [`path_status_result`].
+/// What happened to the run's rule, `C0001.tainted-path` or `C0007.absorbing-function`, this run.
+/// Exactly one of these holds, and it is what the rule's single status result (if any) reports —
+/// see [`path_status_result`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathOutcome {
     /// One end of the query was empty, so the rule could not be evaluated. Carries the
@@ -290,14 +319,14 @@ enum PathOutcome {
     NotApplicable(String),
     /// Both ends matched and the search completed without finding a flow.
     NoneFound,
-    /// Flows were found and reported as `kind: "fail"` results.
+    /// Flows were found and reported as `C0001` or `C0007` results.
     Found(usize),
 }
 
 /// Counts collected while assembling path results, for the `CTADL01xx` notifications.
 #[derive(Debug, Default, Clone, Copy)]
 struct PathStats {
-    /// `C0001` path results emitted: one per path found.
+    /// `C0001` or `C0007` results emitted: one per flow path found.
     reported: usize,
     /// Of those, the ones with no code flow, because no step of the path resolves to a
     /// location.
@@ -326,7 +355,7 @@ fn build_invocation(
 
     // --- Configuration: what the models declared (§3.20.22). ---
     // First, because it says what every count below it does and does not mean. `associatedRule`
-    // for the same reason `CTADL0006`/`CTADL0007` carry it: this is why `C0001` was not
+    // for the same reason `CTADL0006`/`CTADL0007` carry it: this is why the run's rule was not
     // evaluated.
     if let Some(check) = &diagnostics.model_check {
         // "no program" is a real outcome -- every import failed to load, and the errors below
@@ -372,7 +401,7 @@ fn build_invocation(
         );
         notif.associated_rule = Some(
             ReportingDescriptorReference::builder()
-                .id(TAINTED_PATH_RULE_ID.to_string())
+                .id(diagnostics.rule_id().to_string())
                 .build(),
         );
         config_notifications.push(notif);
@@ -404,8 +433,23 @@ fn build_invocation(
         }
     }
 
-    if diagnostics.sources_declared == 0 && diagnostics.sinks_declared == 0 {
-        config_notifications.push(notification(
+    // An absorbing query needs no sink: only a lack of sources makes it vacuous, and when no
+    // sink was declared either, the notification says nothing of sinks.
+    match (
+        diagnostics.absorbing(),
+        diagnostics.sources_declared,
+        diagnostics.sinks_declared,
+    ) {
+        (true, 0, 0) => config_notifications.push(notification_with_message_id(
+            NOTIF_NO_SOURCES_CONFIGURED,
+            NO_SOURCES_NO_SINKS,
+            "error",
+            Vec::new(),
+            "No taint sources were configured. A taint query with no source is vacuous."
+                .to_string(),
+            BTreeMap::from([("sinksDeclared".to_string(), serde_json::json!(0))]),
+        )),
+        (false, 0, 0) => config_notifications.push(notification(
             NOTIF_NO_ENDPOINTS,
             "error",
             vec![model_files.len().to_string()],
@@ -418,37 +462,34 @@ fn build_invocation(
                 "modelFiles".to_string(),
                 serde_json::json!(model_files.len()),
             )]),
-        ));
-    } else if diagnostics.sources_declared == 0 {
-        config_notifications.push(notification(
+        )),
+        (_, 0, sinks_declared) => config_notifications.push(notification(
             NOTIF_NO_SOURCES_CONFIGURED,
             "error",
-            vec![diagnostics.sinks_declared.to_string()],
+            vec![sinks_declared.to_string()],
             format!(
-                "No taint sources were configured, but {} sink port(s) were declared. A taint \
-                 query with no source is vacuous.",
-                diagnostics.sinks_declared
+                "No taint sources were configured, but {sinks_declared} sink port(s) were \
+                 declared. A taint query with no source is vacuous.",
             ),
             BTreeMap::from([(
                 "sinksDeclared".to_string(),
-                serde_json::json!(diagnostics.sinks_declared),
+                serde_json::json!(sinks_declared),
             )]),
-        ));
-    } else if diagnostics.sinks_declared == 0 {
-        config_notifications.push(notification(
+        )),
+        (false, sources_declared, 0) => config_notifications.push(notification(
             NOTIF_NO_SINKS_CONFIGURED,
             "error",
-            vec![diagnostics.sources_declared.to_string()],
+            vec![sources_declared.to_string()],
             format!(
-                "No taint sinks were configured, but {} source port(s) were declared. A taint \
-                 query with no sink is vacuous.",
-                diagnostics.sources_declared
+                "No taint sinks were configured, but {sources_declared} source port(s) were \
+                 declared. A taint query with no sink is vacuous.",
             ),
             BTreeMap::from([(
                 "sourcesDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared),
+                serde_json::json!(sources_declared),
             )]),
-        ));
+        )),
+        _ => {}
     }
 
     // CTADL0004: a generator that declared a port and produced no endpoint. The
@@ -635,17 +676,18 @@ fn build_invocation(
     }
 
     // CTADL0006/0007: declared but nothing survived to a `QueryEndpoint`. These carry
-    // `associatedRule` (§3.58.3) because they explain why `C0001` could not be evaluated.
-    let associate_c0001 = |mut notif: Notification| -> Notification {
+    // `associatedRule` (§3.58.3) because they explain why the run's rule, `C0001` or `C0007`,
+    // could not be evaluated.
+    let associate_rule = |mut notif: Notification| -> Notification {
         notif.associated_rule = Some(
             ReportingDescriptorReference::builder()
-                .id(TAINTED_PATH_RULE_ID.to_string())
+                .id(diagnostics.rule_id().to_string())
                 .build(),
         );
         notif
     };
     if diagnostics.sources_declared > 0 && diagnostics.sources_matched == 0 {
-        config_notifications.push(associate_c0001(notification(
+        config_notifications.push(associate_rule(notification(
             NOTIF_NO_SOURCES_MATCHED,
             "error",
             vec![diagnostics.sources_declared.to_string()],
@@ -660,8 +702,11 @@ fn build_invocation(
             )]),
         )));
     }
-    if diagnostics.sinks_declared > 0 && diagnostics.sinks_matched == 0 {
-        config_notifications.push(associate_c0001(notification(
+    // An absorbing run needs no sink, so a declared sink that matched nothing does not fail it:
+    // `CTADL0004` and `CTADL0005` name what did not match.
+    if !diagnostics.absorbing() && diagnostics.sinks_declared > 0 && diagnostics.sinks_matched == 0
+    {
+        config_notifications.push(associate_rule(notification(
             NOTIF_NO_SINKS_MATCHED,
             "error",
             vec![diagnostics.sinks_declared.to_string()],
@@ -681,10 +726,17 @@ fn build_invocation(
     // vacuous, whether some endpoint of that side matched and none has a selected kind, or
     // none matched at all.
     if let Some(query) = &diagnostics.query {
-        for (side, selects) in [
+        // An absorbing query's right side selects absorptions, not sinks.
+        let sides = [
             ("source", query.source_selects),
             ("sink", query.sink_selects),
-        ] {
+        ];
+        let sides = if diagnostics.absorbing() {
+            &sides[..1]
+        } else {
+            &sides[..]
+        };
+        for &(side, selects) in sides {
             if !selects {
                 config_notifications.push(notification(
                     NOTIF_QUERY_SIDE_SELECTS_NOTHING,
@@ -783,39 +835,53 @@ fn build_invocation(
         ]),
     ));
 
-    match outcome {
-        PathOutcome::NoneFound => {
-            exec_notifications.push(notification(
+    // In an absorbing run the descriptors of these two carry its text (see `ctadl_tool`).
+    if *outcome == PathOutcome::NoneFound {
+        let sources = diagnostics.sources_matched;
+        let sinks = diagnostics.sinks_matched;
+        exec_notifications.push(if diagnostics.absorbing() {
+            notification(
                 NOTIF_NO_PATHS,
                 "note",
-                vec![
-                    diagnostics.sources_matched.to_string(),
-                    diagnostics.sinks_matched.to_string(),
-                ],
+                vec![sources.to_string()],
                 format!(
-                    "Path search completed over {} source and {} sink endpoints and found no \
-                     source-to-sink flow.",
-                    diagnostics.sources_matched, diagnostics.sinks_matched
+                    "Absorbing search completed over {sources} source endpoints and found no \
+                     absorption."
                 ),
                 BTreeMap::new(),
-            ));
-        }
-        PathOutcome::NotApplicable(_) | PathOutcome::Found(_) => {}
+            )
+        } else {
+            notification(
+                NOTIF_NO_PATHS,
+                "note",
+                vec![sources.to_string(), sinks.to_string()],
+                format!(
+                    "Path search completed over {sources} source and {sinks} sink endpoints and \
+                     found no source-to-sink flow."
+                ),
+                BTreeMap::new(),
+            )
+        });
     }
 
     if path_stats.without_code_flow > 0 {
+        let without = path_stats.without_code_flow;
+        let what = if diagnostics.absorbing() {
+            "absorbing result(s)"
+        } else {
+            "source-to-sink path(s)"
+        };
         exec_notifications.push(notification(
             NOTIF_PATH_WITHOUT_CODE_FLOW,
             "warning",
-            vec![path_stats.without_code_flow.to_string()],
+            vec![without.to_string()],
             format!(
-                "{} source-to-sink path(s) were reported without a code flow, because no step \
-                 of them resolves to a source location.",
-                path_stats.without_code_flow
+                "{without} {what} were reported without a code flow, because no step of them \
+                 resolves to a source location."
             ),
             BTreeMap::from([(
                 "pathsWithoutCodeFlow".to_string(),
-                serde_json::json!(path_stats.without_code_flow),
+                serde_json::json!(without),
             )]),
         ));
     }
@@ -851,9 +917,22 @@ fn build_invocation(
         .build()
 }
 
-/// Why the taint query has an empty end, if it does. `Some` means `C0001` cannot be
-/// evaluated at all: there is nothing to search from, or nothing to search for.
+/// Why the taint query has an empty end, if it does. `Some` means the run's rule cannot be
+/// evaluated at all: there is nothing to search from, or nothing to search for. An absorbing
+/// query searches for the calls to a callee with no body and no model, so its sinks play no
+/// part.
 pub fn empty_end_reason(diagnostics: &QueryDiagnostics) -> Option<String> {
+    if diagnostics.absorbing() {
+        return if diagnostics.sources_declared == 0 {
+            Some("no taint sources were configured".to_string())
+        } else if diagnostics.sources_matched == 0 {
+            Some("no configured source matched the program".to_string())
+        } else if diagnostics.bodiless_calls == 0 {
+            Some("the index has no bodiless call".to_string())
+        } else {
+            None
+        };
+    }
     match (
         diagnostics.sources_declared,
         diagnostics.sinks_declared,
@@ -870,30 +949,38 @@ pub fn empty_end_reason(diagnostics: &QueryDiagnostics) -> Option<String> {
     }
 }
 
-/// The single `C0001` result reporting the rule's *evaluation state* when no path result
-/// was emitted (§3.27.9).
+/// The single result of the run's rule, `C0001` or for an absorbing run `C0007`, reporting the
+/// rule's *evaluation state* when no result of it was emitted (§3.27.9).
 ///
 /// `notApplicable` means the rule was not evaluated because one end of the query was empty.
 /// `open` means it *was* evaluated and the tool has insufficient information to decide —
 /// CTADL does not prove the absence of a flow, so `pass` would overclaim.
-fn path_status_result(outcome: &PathOutcome) -> Option<SarifResult> {
+fn path_status_result(outcome: &PathOutcome, target: Target) -> Option<SarifResult> {
+    let (rule_id, analysis, found) = match target {
+        Target::Sink => (
+            TAINTED_PATH_RULE_ID,
+            "Taint path analysis",
+            "source-to-sink flow",
+        ),
+        Target::Absorbing => (ABSORBING_FUNCTION_RULE_ID, "Absorbing search", "absorption"),
+    };
     let (kind, text) = match outcome {
         PathOutcome::Found(_) => return None,
         PathOutcome::NotApplicable(reason) => (
             ResultKind::NotApplicable,
-            format!("Taint path analysis was not applicable: {reason}."),
+            format!("{analysis} was not applicable: {reason}."),
         ),
         PathOutcome::NoneFound => (
             ResultKind::Open,
-            "Taint path analysis ran to completion and found no source-to-sink flow. CTADL \
-             does not prove the absence of a flow, so this is reported as 'open' rather than \
-             'pass'."
-                .to_string(),
+            format!(
+                "{analysis} ran to completion and found no {found}. CTADL does not prove the \
+                 absence of a flow, so this is reported as 'open' rather than 'pass'."
+            ),
         ),
     };
     Some(
         SarifResult::builder()
-            .rule_id(TAINTED_PATH_RULE_ID.to_string())
+            .rule_id(rule_id.to_string())
             .kind(kind)
             // §3.27.10: when `kind` is not "fail", `level` SHALL be "none".
             .level(ResultLevel::None)
@@ -1008,6 +1095,10 @@ const DEAD_INDEX_TIME: &str = "indexTimeDeclaration";
 /// *counts* is not, so each unit gets its own sentence.
 const SUMMARY_DEFAULT: &str = "default";
 const SUMMARY_MODEL_CHECK: &str = "modelCheckOnly";
+
+/// The `message.id` of `CTADL0002` in an absorbing run that declared no sink either: its text
+/// says nothing of sinks.
+const NO_SOURCES_NO_SINKS: &str = "noSinksDeclared";
 
 /// The prose, `message.id` and `message.arguments` for one `CTADL0004`.
 struct UnmatchedMessage {
@@ -1125,8 +1216,11 @@ fn unmatched_reason_phrase(reason: &UnmatchedReason) -> String {
 }
 
 /// The `CTADL00xx`/`CTADL01xx` descriptors, declared once in `tool.driver.notifications`
-/// (§3.19.24) so every notification's `message.id` resolves.
-fn notification_descriptors() -> Vec<ReportingDescriptor> {
+/// (§3.19.24) so every notification's `message.id` resolves. In an absorbing run (`absorbing`),
+/// the descriptors of the notifications it words for its absorbing results carry that text.
+fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
+    const NO_SOURCES: &str = "No taint sources were configured, but {0} sink endpoint(s) were. A \
+                              taint query with no source is vacuous.";
     vec![
         notification_descriptor(
             NOTIF_NO_ENDPOINTS,
@@ -1135,13 +1229,28 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
             "No taint sources or sinks were configured ({0} model file(s) loaded, no built-in \
              endpoints), so the query has nothing to search for.",
         ),
-        notification_descriptor(
-            NOTIF_NO_SOURCES_CONFIGURED,
-            "No sources configured",
-            "Sinks were declared but no source was",
-            "No taint sources were configured, but {0} sink endpoint(s) were. A taint query \
-             with no source is vacuous.",
-        ),
+        if absorbing {
+            notification_descriptor_multi(
+                NOTIF_NO_SOURCES_CONFIGURED,
+                "No sources configured",
+                "No source was declared",
+                &[
+                    (DEFAULT_MESSAGE, NO_SOURCES),
+                    (
+                        NO_SOURCES_NO_SINKS,
+                        "No taint sources were configured. A taint query with no source is \
+                         vacuous.",
+                    ),
+                ],
+            )
+        } else {
+            notification_descriptor(
+                NOTIF_NO_SOURCES_CONFIGURED,
+                "No sources configured",
+                "Sinks were declared but no source was",
+                NO_SOURCES,
+            )
+        },
         notification_descriptor(
             NOTIF_NO_SINKS_CONFIGURED,
             "No sinks configured",
@@ -1271,19 +1380,33 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
                 ),
             ],
         ),
-        notification_descriptor(
-            NOTIF_NO_PATHS,
-            "No paths found",
-            "Path search completed without finding a flow",
-            "Path search completed over {0} source and {1} sink endpoints and found no \
-             source-to-sink flow.",
-        ),
+        if absorbing {
+            notification_descriptor(
+                NOTIF_NO_PATHS,
+                "No paths found",
+                "Absorbing search completed without finding an absorption",
+                "Absorbing search completed over {0} source endpoints and found no absorption.",
+            )
+        } else {
+            notification_descriptor(
+                NOTIF_NO_PATHS,
+                "No paths found",
+                "Path search completed without finding a flow",
+                "Path search completed over {0} source and {1} sink endpoints and found no \
+                 source-to-sink flow.",
+            )
+        },
         notification_descriptor(
             NOTIF_PATH_WITHOUT_CODE_FLOW,
             "Path without a code flow",
             "A path was reported without a code flow",
-            "{0} source-to-sink path(s) were reported without a code flow, because no step of \
-             them resolves to a source location.",
+            if absorbing {
+                "{0} absorbing result(s) were reported without a code flow, because no step of \
+                 them resolves to a source location."
+            } else {
+                "{0} source-to-sink path(s) were reported without a code flow, because no step \
+                 of them resolves to a source location."
+            },
         ),
     ]
 }
@@ -1310,7 +1433,7 @@ pub struct FormatFacts {
     pub call: Vec<(PackedInsnSiteId, FunctionId)>,
     #[builder(default)]
     pub id_to_name: BTreeMap<u32, String>,
-    /// The answer to the run's query: one `C0001` result per path, in this order.
+    /// The answer to the run's query: one `C0001` or `C0007` result per flow path, in this order.
     #[builder(default)]
     pub paths: Vec<QueryPath>,
 }
@@ -1412,7 +1535,7 @@ pub fn format_sarif(
 }
 
 /// Writes the SARIF a run with no index could produce: the model check's notifications, and no
-/// results but `C0001`'s own not-applicable status.
+/// results but the not-applicable status of the query's rule, `C0001` or `C0007`.
 ///
 /// The same tool descriptor, the same invocation, the same notification vocabulary as
 /// [`format_sarif`] -- a consumer reads this file the way it reads any other. What is missing is
@@ -1428,14 +1551,16 @@ pub fn format_model_check_sarif(
     );
     let invocation = build_invocation(diagnostics, &outcome, PathStats::default());
     let execution_successful = invocation.execution_successful;
-    let results: Vec<SarifResult> = path_status_result(&outcome).into_iter().collect();
+    let results: Vec<SarifResult> = path_status_result(&outcome, diagnostics.target)
+        .into_iter()
+        .collect();
     let sarif = sarif_document(
         project,
         invocation,
         results,
         SarifData::default(),
         Vec::new(),
-        &diagnostics.index_notifications,
+        diagnostics,
         None,
     );
     write_sarif(&sarif, output)?;
@@ -1507,7 +1632,7 @@ async fn async_format_sarif(
         .await
         .err_context(|| "formatting results")?;
 
-    // What happened to `C0001` this run. Decided here rather than per import: the endpoint
+    // What happened to the run's rule this run. Decided here rather than per import: the endpoint
     // counts are run-wide, and exactly one status result may be emitted no matter how many
     // imports the project has.
     let path_outcome = if let Some(reason) = empty_end_reason(diagnostics) {
@@ -1517,7 +1642,7 @@ async fn async_format_sarif(
     } else {
         PathOutcome::Found(path_stats.reported)
     };
-    results.extend(path_status_result(&path_outcome));
+    results.extend(path_status_result(&path_outcome, diagnostics.target));
 
     let invocation = build_invocation(diagnostics, &path_outcome, path_stats);
     let execution_successful = invocation.execution_successful;
@@ -1529,7 +1654,7 @@ async fn async_format_sarif(
             results,
             sarif_data,
             parquet_dirs,
-            &diagnostics.index_notifications,
+            diagnostics,
             diagnostics
                 .query
                 .as_ref()
@@ -1541,10 +1666,11 @@ async fn async_format_sarif(
 
 /// The `tool` object every CTADL SARIF run carries: the `C000x` rules, and the `CTADL00xx` /
 /// `CTADL01xx` notification descriptors declared once (§3.19.24) so that every `message.id` a
-/// notification selects resolves.
-fn ctadl_tool() -> Tool {
+/// notification selects resolves. `C0007` is listed only in an absorbing run (`absorbing`), whose
+/// descriptors carry its own text (see [`notification_descriptors`]).
+fn ctadl_tool(absorbing: bool) -> Tool {
     let mut driver = ctadl_import::sarif::driver();
-    driver.rules = Some(vec![
+    let mut rules = vec![
         ReportingDescriptor::builder()
             .id(TAINTED_PATH_RULE_ID)
             .name(TAINTED_PATH_RULE_NAME)
@@ -1590,13 +1716,34 @@ fn ctadl_tool() -> Tool {
                     .build(),
             )]))
             .build(),
-    ]);
-    driver.notifications = Some(notification_descriptors());
+    ];
+    if absorbing {
+        rules.push(
+            ReportingDescriptor::builder()
+                .id(ABSORBING_FUNCTION_RULE_ID)
+                .name(ABSORBING_FUNCTION_RULE_NAME)
+                .short_description(
+                    MultiformatMessageString::builder()
+                        .text(ABSORBING_FUNCTION_RULE_DESCRIPTION)
+                        .build(),
+                )
+                .message_strings(BTreeMap::from([(
+                    "default".to_string(),
+                    MultiformatMessageString::builder()
+                        .text("Taint reaches an argument of a function with no body and no model.")
+                        .build(),
+                )]))
+                .build(),
+        );
+    }
+    driver.rules = Some(rules);
+    driver.notifications = Some(notification_descriptors(absorbing));
     Tool::builder().driver(driver).build()
 }
 
-/// Assembles the run, and the document around it, out of what a run produced. The tool declares
-/// `index_notifications`' descriptors beside its own. `query` is the query the run answered, with
+/// Assembles the run, and the document around it, out of what a run produced. The tool is the
+/// one for the run's rule (see [`ctadl_tool`]), and declares the descriptors of the index's
+/// notifications beside its own. `query` is the query the run answered, with
 /// its number of path results; the run's `query` property records it.
 ///
 /// Shared by the indexed path and the model-check one so that the two files differ only in what
@@ -1607,12 +1754,12 @@ fn sarif_document(
     results: Vec<SarifResult>,
     sarif_data: SarifData,
     parquet_dirs: Vec<String>,
-    index_notifications: &ctadl_import::notifications::Notifications,
+    diagnostics: &QueryDiagnostics,
     query: Option<(&QuerySpec, usize)>,
 ) -> serde_json::Value {
-    let mut tool = ctadl_tool();
+    let mut tool = ctadl_tool(diagnostics.absorbing());
     let declared = tool.driver.notifications.get_or_insert_with(Vec::new);
-    for descriptor in index_notifications.descriptors() {
+    for descriptor in diagnostics.index_notifications.descriptors() {
         if !declared.iter().any(|d| d.id == descriptor.id) {
             declared.push(descriptor.clone());
         }
@@ -2206,10 +2353,11 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 .unwrap_or_else(|| format!("func#{}", fid.id))
         };
         // Emit a located code-flow step for a call instruction, deduping against the
-        // previous step's location. An `endpoint` step (`source ...`/`sink ...`) is deduped
-        // only against a step at the same instruction: a source-level location can be a
-        // whole statement (a CIL sequence point), so in `Sink(F(Source()))` every call has
-        // the one location, and deduping by it alone would drop the sink step. The message,
+        // previous step's location. An `endpoint` step (`source ...`, `sink ...` or
+        // `absorbed ...`) is deduped only against a step at the same instruction: a
+        // source-level location can be a whole statement (a CIL sequence point), so in
+        // `Sink(F(Source()))` every call has the one location, and deduping by it alone would
+        // drop the sink step. The message,
         // `<word> <vertex> in <function>`, and the step's properties are both rendered from
         // `step`, so they cannot disagree about the vertex; whether the step is written does
         // not depend on it. `kinds` are the
@@ -2331,12 +2479,15 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // vertices at one site: the flow can visit a *non-endpoint* formal of the very
         // call the sink is anchored on (e.g. `call-arg(43, -2)` when the sink is
         // `call-arg(43, 0)`), which shares the sink's location and would otherwise
-        // swallow its step.
+        // swallow its step. An absorbing flow path ends at no sink endpoint but at its
+        // absorbing call, which is an end the same way.
+        let absorbed_site = path.absorbed.and_then(|_| call_arg_site(&path.sink));
         let endpoint_vertices = [nodes[0], path.sink];
         let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = sources
             .iter()
             .chain(sinks)
             .filter_map(|ep| ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()))
+            .chain(absorbed_site)
             .map(|s| (s.func_id, s.insn_id))
             .collect();
 
@@ -2442,6 +2593,26 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 },
             );
         }
+        // An absorbing flow path closes at its call, which names no callee: the function holding
+        // the call is the one named.
+        if let Some(site) = absorbed_site {
+            push_site_step(
+                &mut thread_flow_locations,
+                &mut last_loc_id,
+                &mut last_site,
+                &mut exec_order,
+                &site,
+                true,
+                vec!["taint".to_string()],
+                "absorbed",
+                FlowStep {
+                    var: path.sink.1,
+                    path: path.sink.2,
+                    callee: StepCallee::Endpoint,
+                    named: path.sink.0,
+                },
+            );
+        }
 
         code_flows.push(last_site.map(|site| {
             let code_flow = CodeFlow::builder()
@@ -2495,10 +2666,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     );
     results.extend(source_sink_results);
 
+    // Each absorbed end, built once: the results of `each source -> each absorbing` outnumber
+    // the call arguments they end at.
+    let mut absorbed_ends: HashMap<(FlowNode, FunctionId, FormalIndex), AbsorbedEnd> =
+        HashMap::new();
     let mut path_stats = PathStats::default();
     for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
         let taint_labels = distinct_labels(sources);
-        let sink_labels = distinct_labels(sinks);
 
         // Name the source and sink functions so consumers can match on them directly
         // instead of reconstructing them from the taint statement vertex -- see
@@ -2541,9 +2715,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         }));
         let mut additional_properties = BTreeMap::from([
             ("taintLabels".to_string(), serde_json::json!(taint_labels)),
-            ("sinkLabels".to_string(), serde_json::json!(sink_labels)),
             ("source".to_string(), ends[sources[0]].clone()),
-            ("sink".to_string(), ends[sinks[0]].clone()),
         ]);
         if !source_functions.is_empty() {
             additional_properties.insert(
@@ -2551,23 +2723,71 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 serde_json::json!(source_functions),
             );
         }
-        if !sink_functions.is_empty() {
-            additional_properties.insert(
-                "sinkFunctions".to_string(),
-                serde_json::json!(sink_functions),
-            );
-        }
 
-        let mut result = SarifResult::builder()
-            .rule_id(TAINTED_PATH_RULE_ID.to_string())
-            // A reported taint path is a finding, not a note: `kind: "fail"` puts
-            // it on the same axis as the `open`/`notApplicable` states the rule
-            // reports when it finds nothing (§3.27.9). `informational` there and
-            // `open` here would be incoherent.
-            .kind(ResultKind::Fail)
-            .level(ResultLevel::Warning)
-            .message(Message::builder().text("Taint flow").build())
-            .build();
+        // A flow path to a sink is a `C0001` finding; a flow path to an absorption is a `C0007`
+        // result for a person to review, which names no sink.
+        let absorbed = path.absorbed.map(|absorbed| {
+            let end = absorbed_ends
+                .entry((path.sink, absorbed.callee, absorbed.argument))
+                .or_insert_with(|| {
+                    absorbed_end(
+                        sarif_data,
+                        path.sink,
+                        absorbed,
+                        &names,
+                        &source_data.all_locations,
+                    )
+                });
+            (absorbed, &*end)
+        });
+        let mut result = match absorbed {
+            None => {
+                additional_properties.insert(
+                    "sinkLabels".to_string(),
+                    serde_json::json!(distinct_labels(sinks)),
+                );
+                additional_properties.insert("sink".to_string(), ends[sinks[0]].clone());
+                if !sink_functions.is_empty() {
+                    additional_properties.insert(
+                        "sinkFunctions".to_string(),
+                        serde_json::json!(sink_functions),
+                    );
+                }
+                SarifResult::builder()
+                    .rule_id(TAINTED_PATH_RULE_ID.to_string())
+                    // A reported taint path is a finding, not a note: `kind: "fail"` puts
+                    // it on the same axis as the `open`/`notApplicable` states the rule
+                    // reports when it finds nothing (§3.27.9). `informational` there and
+                    // `open` here would be incoherent.
+                    .kind(ResultKind::Fail)
+                    .level(ResultLevel::Warning)
+                    .message(Message::builder().text("Taint flow").build())
+                    .build()
+            }
+            Some((absorbed, end)) => {
+                additional_properties.insert("absorbed".to_string(), end.end.clone());
+                if let Some(calls) = absorbed.call_sites {
+                    additional_properties
+                        .insert("callSitesReached".to_string(), serde_json::json!(calls));
+                }
+                SarifResult::builder()
+                    .rule_id(ABSORBING_FUNCTION_RULE_ID.to_string())
+                    // Not a flaw but a place where the analysis lost the data, which a person
+                    // should look at. §3.27.10: when `kind` is not "fail", `level` SHALL be
+                    // "none".
+                    .kind(ResultKind::Review)
+                    .level(ResultLevel::None)
+                    .message(
+                        Message::builder()
+                            .text(format!(
+                                "Taint reaches argument {} of {}, which has no body and no model",
+                                absorbed.argument, end.callee
+                            ))
+                            .build(),
+                    )
+                    .build()
+            }
+        };
         match code_flow {
             Some((code_flow, site)) => {
                 // The primary location is the last step's.
@@ -2590,8 +2810,12 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 result.code_flows = Some(vec![code_flow]);
             }
             None => {
-                // No step of the path resolves: it is reported where its sink is named.
-                let (_, logical_location) = endpoint_logical_location(sarif_data, sinks[0], &names);
+                // No step of the path resolves: it is reported where its sink, or the callee
+                // that absorbs it, is named.
+                let logical_location = match absorbed {
+                    None => endpoint_logical_location(sarif_data, sinks[0], &names).1,
+                    Some((_, end)) => end.logical_location.clone(),
+                };
                 result.locations = Some(vec![
                     Location::builder()
                         .logical_locations(vec![logical_location])
@@ -2653,7 +2877,8 @@ struct FlowStep {
 /// What a code-flow step says about the callee of the call it is at.
 enum StepCallee {
     /// A source or sink step says nothing: every callee of its call site is in its result's
-    /// `sourceFunctions` or `sinkFunctions`.
+    /// `sourceFunctions` or `sinkFunctions`. Neither does an absorbed step: its result's
+    /// `absorbed` end names the callee.
     Endpoint,
     /// `callee`: the function the path enters at the call, or, on a return step, the one it
     /// returns from.
@@ -2762,6 +2987,18 @@ fn endpoint_logical_location(
             (format!("function {name}"), name, "member")
         }
     };
+    (
+        owner,
+        named_logical_location(sarif_data, fully_qualified_name, kind),
+    )
+}
+
+/// A reference to the run's logical location named `fully_qualified_name`, added if it is new.
+fn named_logical_location(
+    sarif_data: &mut SarifData,
+    fully_qualified_name: String,
+    kind: &str,
+) -> LogicalLocation {
     let loc_idx = *sarif_data
         .global_logical_locations_map
         .entry(fully_qualified_name.clone())
@@ -2776,10 +3013,7 @@ fn endpoint_logical_location(
             );
             idx
         });
-    (
-        owner,
-        LogicalLocation::builder().index(loc_idx as i64).build(),
-    )
+    LogicalLocation::builder().index(loc_idx as i64).build()
 }
 
 /// Where an endpoint is: its vertex as written, the owner its message names, the function that
@@ -2874,6 +3108,57 @@ fn endpoint_place(
         owner,
         caller,
         locations,
+    }
+}
+
+/// An absorbing result's `absorbed` end, the name of its callee, and the logical location naming
+/// that callee.
+struct AbsorbedEnd {
+    end: serde_json::Value,
+    callee: String,
+    logical_location: LogicalLocation,
+}
+
+/// The end of an absorbing flow path at `node`, argument `absorbed.argument` of a call to
+/// `absorbed.callee`: written as an [`EndpointPlace`]'s end is, at the call's location, with the
+/// function holding the call as its `caller`, plus the `callee` and the `argument`.
+fn absorbed_end(
+    sarif_data: &mut SarifData,
+    node: FlowNode,
+    absorbed: Absorbed,
+    names: &EndpointNames<'_>,
+    all_locations: &BTreeMap<(u32, u64), Location>,
+) -> AbsorbedEnd {
+    let name = |f: FunctionId| {
+        names
+            .id_to_name
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    let callee = name(absorbed.callee);
+    let logical_location = named_logical_location(sarif_data, callee.clone(), "member");
+    let mut location = node
+        .1
+        .as_call_arg()
+        .and_then(|packed| CallArgId::try_from(packed).ok())
+        .and_then(|CallArgId { insn_id, .. }| all_locations.get(&(node.0.id, insn_id.id)))
+        .cloned()
+        .unwrap_or_default();
+    location.logical_locations = Some(vec![logical_location.clone()]);
+    let place = EndpointPlace {
+        vertex: vertex_text(&node.1, &node.2),
+        owner: format!("function {callee}"),
+        caller: Some(name(node.0)),
+        locations: vec![location],
+    };
+    let mut end = place.end(None);
+    end["callee"] = serde_json::json!(callee);
+    end["argument"] = serde_json::json!(*absorbed.argument);
+    AbsorbedEnd {
+        end,
+        callee,
+        logical_location,
     }
 }
 

@@ -531,12 +531,17 @@ fn a_path_result_carries_its_labels() {
 
 /// A query whose source side selects no matched source: the run warns, naming the side and the
 /// query, records the query with no result, and reports no flow found, with the exit status of
-/// a run whose query selects every endpoint.
+/// a run whose query selects every endpoint. An absorbing query does the same, with `C0007`'s
+/// status.
 #[test]
 fn a_side_that_selects_nothing_is_named() {
     let form = r#"source(kind = "Nope") -> sink"#;
     let doc: Value = serde_json::from_str(&labels_sarif(LabelsModel::Kinds, Some(form))).unwrap();
     check_side_selects_nothing(form, &doc, TAINTED_PATH, labels_each_source());
+
+    let form = r#"source(kind = "Nope") -> absorbing"#;
+    let doc = absorbing_doc(AbsorbingModel::Sink.path(), form);
+    check_side_selects_nothing(form, &doc, ABSORBING_FUNCTION, absorbing_each_each());
 }
 
 const TAINTED_PATH: &str = "C0001.tainted-path";
@@ -745,23 +750,6 @@ fn absorbing_selections() -> [Kinds; 3] {
     [Kinds::Eq("A"), Kinds::Ne("A"), Kinds::In(&["Nope"])]
 }
 
-/// What [`every_form_follows_from_the_table`] will check of the absorbing forms: each of the four,
-/// bare and selecting its sources by kind, reports paths from its sources to the absorptions
-/// they reach only, each unit of the form once, and exactly the units the table gives, under a
-/// model with a sink and one without.
-#[test]
-#[ignore = "red: phase 7"]
-fn every_absorbing_form_follows_from_the_table() {
-    for model in AbsorbingModel::ALL {
-        check_forms(
-            &format!("absorbing.c with {model:?}"),
-            &model.table(),
-            &absorbing_forms(absorbing_selections()),
-            |form| absorbing_answer(model, form),
-        );
-    }
-}
-
 /// The SARIF of `absorbing.c` with `absorbing.ctadl` under `each source -> each absorbing`.
 fn absorbing_each_each() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
@@ -800,9 +788,8 @@ fn rule_ids(doc: &Value) -> BTreeSet<String> {
 /// source reaches the argument at; and its code flow closes at the call. An absorbing run lists
 /// `C0007`, writes no `C0001` result but still `C0004` results for its sinks, needs no sink, names
 /// `C0007` where a sink run names `C0001`, and names only callees `CTADL0111` names. Which
-/// sources reach which absorptions is [`every_absorbing_form_follows_from_the_table`]'s.
+/// sources reach which absorptions is [`every_form_follows_from_the_table`]'s.
 #[test]
-#[ignore = "red: phase 7"]
 fn an_absorbing_result_carries_its_ends() {
     let doc = absorbing_each_each();
     let run = &doc["runs"][0];
@@ -1040,16 +1027,6 @@ fn an_absorbing_result_carries_its_ends() {
         1,
         "{sink_run}"
     );
-}
-
-/// What [`a_side_that_selects_nothing_is_named`] will check of an absorbing query whose source
-/// side selects no matched source: the same, with `C0007`'s status.
-#[test]
-#[ignore = "red: phase 7"]
-fn an_absorbing_source_side_that_selects_nothing_is_named() {
-    let form = r#"source(kind = "Nope") -> absorbing"#;
-    let doc = absorbing_doc(AbsorbingModel::Sink.path(), form);
-    check_side_selects_nothing(form, &doc, ABSORBING_FUNCTION, absorbing_each_each());
 }
 
 // The Flowy fixtures, on the engine.
@@ -1392,7 +1369,8 @@ fn each_each_is_the_reach_table() {
 /// Each of the four forms, bare and selecting by `kind =`, `!=` and `in` on either side, reports
 /// paths from its sources to its sinks only, with a flow, each unit of the form once, and exactly
 /// the units the table gives. With no kind on any endpoint, the bare forms report the same flows
-/// and every form that selects by kind reports none.
+/// and every form that selects by kind reports none. The four absorbing forms report flow paths to
+/// the absorptions their sources reach the same way.
 #[test]
 fn every_form_follows_from_the_table() {
     for model in LabelsModel::ALL {
@@ -1401,6 +1379,15 @@ fn every_form_follows_from_the_table() {
             &model.table(),
             &labels_forms(),
             |form| labels_answer(model, form),
+        );
+    }
+    // The absorbing forms, under a model with a sink and one without.
+    for model in AbsorbingModel::ALL {
+        check_forms(
+            &format!("absorbing.c with {model:?}"),
+            &model.table(),
+            &absorbing_forms(absorbing_selections()),
+            |form| absorbing_answer(model, form),
         );
     }
 

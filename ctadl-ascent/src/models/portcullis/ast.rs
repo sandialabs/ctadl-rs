@@ -95,8 +95,9 @@ pub struct Query {
 
 /// What the right side of a [`Query`] names: `sink`, the declared sinks, or `absorbing`, the
 /// calls that absorb a value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Target {
+    #[default]
     Sink,
     Absorbing,
 }

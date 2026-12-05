@@ -183,6 +183,25 @@ fn run_pipeline(out: &Path) {
         Some(&out.join("taint.dot")),
     )
     .unwrap();
+    // A model of the sources alone, so `sink_omega` and `sink_beta` absorb what reaches them,
+    // over the same tied flow paths.
+    let sources = out.join("sources.ctadl");
+    std::fs::write(
+        &sources,
+        "source(F::return, kind = \"zeta\") :- fun(F, name = \"src_zeta\");\n\
+         source(F::return, kind = \"alpha\") :- fun(F, name = \"src_alpha\");\n",
+    )
+    .unwrap();
+    crate::common::query(
+        &project,
+        &[
+            sources,
+            crate::common::query_file(out, "each source -> each absorbing"),
+        ],
+        &out.join("absorbing.sarif"),
+        None,
+    )
+    .unwrap();
 }
 
 fn child(role: &str) {
@@ -297,6 +316,10 @@ fn output_does_not_depend_on_intern_order() {
     assert!(
         a["query.sarif"].contains("C0001.tainted-path"),
         "the fixture must report a taint flow"
+    );
+    assert!(
+        a["absorbing.sarif"].contains("C0007.absorbing-function"),
+        "the fixture must report an absorption"
     );
     let differing: Vec<&String> = a.keys().filter(|k| a[*k] != b[*k]).collect();
     for name in &differing {
