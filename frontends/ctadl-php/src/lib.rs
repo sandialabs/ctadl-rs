@@ -99,7 +99,8 @@
 //! call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
-//! count of such nodes, by kind, is one [`SYNTAX_NOT_LOWERED`] notification of the import.
+//! count of such nodes, by kind, is one [`SYNTAX_NOT_LOWERED`] notification of the import (an
+//! unhandled node inside another is part of it and not counted, nor is a comment).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -429,8 +430,11 @@ struct Lowerer<'a> {
     work: Vec<Work<'a>>,
     /// Called names no definition claims, with the widest argument count passed.
     externals: BTreeMap<String, usize>,
-    /// Node kinds the lowering does not handle, with how often each was met.
+    /// Node kinds the lowering does not handle, with how often each was met outside another
+    /// such node.
     unhandled: BTreeMap<&'static str, usize>,
+    /// How many unhandled nodes enclose the node being lowered.
+    unhandled_depth: usize,
     /// Writes to a whole superglobal (`$_POST = ...`), which are dropped.
     whole_global_writes: usize,
 
@@ -488,6 +492,7 @@ impl<'a> Lowerer<'a> {
             work: Vec::new(),
             externals: BTreeMap::new(),
             unhandled: BTreeMap::new(),
+            unhandled_depth: 0,
             whole_global_writes: 0,
             unit: 0,
             fidx: FunctionIdx::new(0),
@@ -1555,18 +1560,27 @@ impl<'a> Lowerer<'a> {
             }
             kind => {
                 // Anything else is evaluated for its effects.
-                self.note_unhandled(kind);
-                for c in named_of(node) {
-                    self.lower_stmt(c);
-                }
+                self.unhandled(kind, |this| {
+                    for c in named_of(node) {
+                        this.lower_stmt(c);
+                    }
+                });
             }
         }
     }
 
-    fn note_unhandled(&mut self, kind: &str) {
-        // `&'static str` keys: tree-sitter kinds are static strings.
-        let kind: &'static str = tree_sitter_kind(kind);
-        *self.unhandled.entry(kind).or_default() += 1;
+    /// Lowers a node of `kind` the lowering does not handle through `lower`, counting it unless
+    /// it is a comment or another such node encloses it (its operands are not gaps of their own).
+    fn unhandled<R>(&mut self, kind: &str, lower: impl FnOnce(&mut Self) -> R) -> R {
+        if self.unhandled_depth == 0 && kind != "comment" {
+            // `&'static str` keys: tree-sitter kinds are static strings.
+            let kind: &'static str = tree_sitter_kind(kind);
+            *self.unhandled.entry(kind).or_default() += 1;
+        }
+        self.unhandled_depth += 1;
+        let r = lower(self);
+        self.unhandled_depth -= 1;
+        r
     }
 
     fn lower_if(&mut self, node: Node<'a>) {
@@ -2307,11 +2321,9 @@ impl<'a> Lowerer<'a> {
             kind => {
                 // An expression the lowering does not model: evaluate its operands, so the calls
                 // and assignments inside still happen, and give it their values.
-                self.note_unhandled(kind);
-                let mut sources = Vec::new();
-                for c in named_of(node) {
-                    sources.push(self.eval(c));
-                }
+                let sources: Vec<Exp> = self.unhandled(kind, |this| {
+                    named_of(node).into_iter().map(|c| this.eval(c)).collect()
+                });
                 if sources.is_empty() {
                     return Exp::new_str(self.text(node));
                 }

@@ -350,7 +350,8 @@ fn unhandled_syntax_is_counted_in_notifications() {
     let path = dir.path().join("t.php");
     std::fs::write(
         &path,
-        "<?php function g() { yield $_GET['a']; yield 1; }
+        "<?php declare(strict_types=1);
+         function g() { yield $_GET['a']; yield 'k' => [1]; }
          a: goto a;
          $_POST = []; $_GET = [];",
     )
@@ -365,19 +366,27 @@ fn unhandled_syntax_is_counted_in_notifications() {
             .unwrap_or_else(|| panic!("no `{id}` notification in {found:#?}"))
     };
     let kinds = by_message("kinds");
-    // Counted by kind, the operands of an unhandled node included.
-    let by_kind = property(kinds, "kinds").unwrap().as_object().unwrap();
-    assert_eq!(by_kind["yield_expression"], 2, "{by_kind:?}");
-    assert_eq!(by_kind["goto_statement"], 1, "{by_kind:?}");
-    let total: u64 = by_kind.values().map(|n| n.as_u64().unwrap()).sum();
-    assert_eq!(property_u64(kinds, "count"), Some(total));
+    // Each unhandled node counts once: its operands (the directive, the label name, the
+    // key-value pair) are not counted under it.
+    assert_eq!(
+        property(kinds, "kinds").unwrap(),
+        &serde_json::json!({
+            "declare_statement": 1,
+            "goto_statement": 1,
+            "named_label_statement": 1,
+            "yield_expression": 2,
+        }),
+    );
+    assert_eq!(property_u64(kinds, "count"), Some(5));
     assert_eq!(
         property_u64(by_message("wholeGlobalWrites"), "count"),
         Some(2)
     );
 
+    // A comment is not counted, even where the lowering meets it as an expression.
     let clean = tempfile::tempdir().unwrap();
     let path = clean.path().join("t.php");
-    std::fs::write(&path, "<?php echo $_GET['a'];").unwrap();
-    assert!(import_php(&path).unwrap().notifications.is_empty());
+    std::fs::write(&path, "<?php if (/* c */ $_GET['a']) { echo $_GET['a']; }").unwrap();
+    let notes = import_php(&path).unwrap().notifications;
+    assert!(notes.is_empty(), "{notes:#?}");
 }
