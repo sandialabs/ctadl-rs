@@ -1072,6 +1072,11 @@ impl Lowering {
                 let i = insn.arg.unwrap_or(1) as usize;
                 sim.swap(i);
             }
+            // <=3.10 stack rotations; 3.11+ uses `SWAP`.
+            "ROT_TWO" => sim.rot(2),
+            "ROT_THREE" => sim.rot(3),
+            "ROT_FOUR" => sim.rot(4),
+            "ROT_N" => sim.rot(insn.arg.unwrap_or(0) as usize),
             "POP_TOP" => {
                 self.pop_exp(sim);
             }
@@ -1414,6 +1419,7 @@ impl Lowering {
                     self.store_attr(stmts, tmp.clone(), ITEM_FIELD, Exp::variable(elt), si);
                 }
                 sim.push(Slot::val(Exp::variable(tmp)));
+                self.push_match_success_flag(sim);
             }
             // `MATCH_CLASS`: TOS = names tuple, TOS1 = class, TOS2 = subject. Pops all
             // three and pushes a tuple of the matched attribute values (taint flows
@@ -1446,6 +1452,7 @@ impl Lowering {
                     self.store_attr(stmts, tmp.clone(), ITEM_FIELD, Exp::variable(elt), si);
                 }
                 sim.push(Slot::val(Exp::variable(tmp)));
+                self.push_match_success_flag(sim);
             }
 
             // --- Formatting (3.12+ f-string lowering) ---
@@ -2005,6 +2012,14 @@ impl Lowering {
         out
     }
 
+    /// Push the success bool that 3.10's `MATCH_KEYS` and `MATCH_CLASS` leave
+    /// above their result (3.11 dropped it). A no-op on 3.11+.
+    fn push_match_success_flag(&mut self, sim: &mut StackSim) {
+        if self.pre_3_11 {
+            sim.push(Slot::val(Exp::variable(self.fresh())));
+        }
+    }
+
     /// A fresh, empty container temporary usable as a load/store base for its
     /// element (`.item`) field.
     fn new_container(&mut self, stmts: &mut Vec<Statement>, si: SourceInfo) -> VariableRef {
@@ -2424,6 +2439,15 @@ impl StackSim {
             return None;
         }
         self.stack.get(self.stack.len() - i)
+    }
+
+    /// Move the top down to the slot `n` positions from the top, lifting the
+    /// slots above it by one (`ROT_N(n)`).
+    fn rot(&mut self, n: usize) {
+        let len = self.stack.len();
+        if n >= 2 && n <= len {
+            self.stack[len - n..].rotate_right(1);
+        }
     }
 
     /// Swap the top with the slot `i` positions down (`SWAP(i)`).
