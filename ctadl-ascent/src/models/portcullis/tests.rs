@@ -169,12 +169,9 @@ fn a_query_has_one_canonical_text() {
         "query(source -> sink);"
     );
     assert_eq!(QuerySpec::default_query().text, "query(source -> sink);");
-}
+    assert_eq!(QuerySpec::default_query().target, Target::Sink);
 
-/// A query on `absorbing` has one spelling too, and its spec names the absorbing target.
-#[test]
-#[ignore = "red: phase 3"]
-fn absorbing_has_one_canonical_text() {
+    // A query on `absorbing` has one spelling too, and its spec names the absorbing target.
     let query = parse("query(any source -> each absorbing);")
         .queries
         .remove(0);
@@ -201,7 +198,7 @@ fn a_malformed_query_is_named() {
         (
             "query(source -> source);",
             "source);",
-            "the sink side of a query names 'sink', not 'source'",
+            "the sink side of a query names 'sink' or 'absorbing', not 'source'",
         ),
         (
             "query(each -> sink);",
@@ -211,10 +208,15 @@ fn a_malformed_query_is_named() {
         (
             "query(any source -> each);",
             "each",
-            "the sink side of a query names 'sink', not 'each'",
+            "the sink side of a query names 'sink' or 'absorbing', not 'each'",
         ),
         ("query(sink <- source);", "<-", "joins its sides with '->'"),
         // What a side selects by.
+        (
+            r#"query(source -> absorbing(kind = "A"));"#,
+            "absorbing",
+            "'absorbing' takes no 'kind' constraint",
+        ),
         (
             r#"query(source(label = "A") -> sink);"#,
             "label",
@@ -313,34 +315,6 @@ fn a_malformed_query_is_named() {
         ),
         (r#"query(source -> sink, "x");"#, "\"x\"", "nothing else"),
     ];
-    assert_malformed_queries(rows);
-}
-
-/// A query on `absorbing` that is malformed is named the same way.
-#[test]
-#[ignore = "red: phase 3"]
-fn a_malformed_absorbing_query_is_named() {
-    assert_malformed_queries(&[
-        (
-            r#"query(source -> absorbing(kind = "A"));"#,
-            "absorbing",
-            "'absorbing' takes no 'kind' constraint",
-        ),
-        (
-            "query(source -> source);",
-            "source);",
-            "the sink side of a query names 'sink' or 'absorbing', not 'source'",
-        ),
-        (
-            "query(any source -> each);",
-            "each",
-            "the sink side of a query names 'sink' or 'absorbing', not 'each'",
-        ),
-    ]);
-}
-
-/// Each row's text fails to load with its message, at the column where its `at` starts.
-fn assert_malformed_queries(rows: &[(&str, &str, &str)]) {
     for (text, at, message) in rows {
         let err = check_err(text);
         let col = text.find(at).expect("the row's position is in its text") + 1;

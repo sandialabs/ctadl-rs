@@ -80,7 +80,8 @@ impl Rule {
 }
 
 /// A `query(<side> -> <side>, name = "...");` statement: which paths a run reports, from the
-/// sources the left side selects to the sinks the right side selects.
+/// sources the left side selects to the sinks the right side selects, or to the calls that
+/// absorb a value when the right side names `absorbing`.
 ///
 /// It is a statement of its own, not a head: it derives nothing and no phase matches it.
 #[derive(Clone, Debug)]
@@ -100,6 +101,16 @@ pub enum Target {
     Absorbing,
 }
 
+impl Target {
+    /// The relation the right side names.
+    pub fn relation(self) -> &'static str {
+        match self {
+            Target::Sink => "sink",
+            Target::Absorbing => "absorbing",
+        }
+    }
+}
+
 impl Query {
     /// The query in one fixed spelling: `any` left out, constraints in written order, set
     /// members sorted, and no `name`. Two queries with the same text select the same sources
@@ -108,13 +119,14 @@ impl Query {
         format!(
             "query({} -> {});",
             self.source.canonical_text("source"),
-            self.sink.canonical_text("sink")
+            self.sink.canonical_text(self.target.relation())
         )
     }
 }
 
 /// One end of a [`Query`]: a quantifier and a selection by `kind`. Which relation it names is
-/// fixed by the end: `source` on the left, `sink` on the right.
+/// fixed by the end: `source` on the left, and on the right `sink` or `absorbing`, as the
+/// query's [`Target`] records.
 #[derive(Clone, Debug)]
 pub struct Side {
     /// `each`: one path per selected source (or sink). Otherwise `any`: one path in all.
