@@ -115,15 +115,16 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 - N3. **No silent loss.** Whatever the analysis drops (an unresolved call, an unlinked native
   method, an unmatched model, a possibly stale summary) is reported in the log or SARIF. A
   quiet result must not be mistaken for a clean one. An index whose fixpoint stopped at its
-  time limit is saved and queryable, but says so in its notifications, which every query on it
-  carries, and names the functions, if any, that held most of its rows.
+  time or memory limit is saved and queryable, but says so in its notifications, which every
+  query on it carries, and names the functions, if any, that held most of its rows.
 - N4. **Traceability.** Every finding, and every step of a flow, points back to the artifact
   it came from: a file, line and column for source code, an address for a binary. Locations
   survive every IR pass, and a location that cannot be confirmed against the artifact is
   flagged, not guessed.
 - N5. **Reproducibility.** An index records the options it was built with, including its time
-  limit and whether it reached its fixpoint; known non-determinism, including where a
-  time-limited run stops, is documented ([debugging.md](debugging.md)).
+  and memory limits, whether it reached its fixpoint and, if not, which limit stopped it; known
+  non-determinism, including where a run with a limit stops, is documented
+  ([debugging.md](debugging.md)).
 - N6. **Extensibility.** A new language needs only a front end producing IR (and a VMT); SSA,
   summaries, models and output come for free. New library behaviour or endpoints need only
   model generators; new analysis needs only Datalog rules.

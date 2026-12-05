@@ -189,16 +189,17 @@ Consequences for measurement:
   sinks (see *Comparing two query outputs*).
 
 All of this holds for indexes that reached their fixpoint. Two indexes of one project that
-stopped at a time limit (next section) also differ in where each run stopped: the limit is
-wall-clock time, so a run on a busier machine, on another engine or with another `-j` derives
-more or fewer rows in the same time. `ctadl diff-index` then reports tables that differ, the run
-that went on longer usually holding a superset of the other's rows. `ctadl diff-query` reports
-any result only one of them found, and their execution notifications differ even when the
-results do not, because their properties hold the row counts at the stop (`rows`, `totalRows`,
-`sharePercent`, `topSharePercent`). To check a change, compare indexes that reached their
-fixpoint.
+stopped at a time or memory limit (next section) also differ in where each run stopped: a time
+limit is wall-clock time, so a run on a busier machine, on another index engine or with
+another `-j` derives more or fewer rows in the same time, and the memory a run holds for the
+same rows differs between index engines and `-j`. `ctadl diff-index` then reports tables that
+differ, the run that went on longer usually holding a superset of the other's rows.
+`ctadl diff-query` reports any result only one of them found, and their execution
+notifications differ even when the results do not, because their properties hold the row
+counts at the stop (`rows`, `totalRows`, `sharePercent`, `topSharePercent`). To check a change,
+compare indexes that reached their fixpoint.
 
-# Time-limited indexing
+# Time- and memory-limited indexing
 
 `ctadl index` and `ctadl go` take `--index-timeout <SECS>`, a wall-clock limit on the index
 fixpoint. Without the flag, the limit comes from `CTADL_INDEX_TIMEOUT_SECS`; when both are
@@ -215,24 +216,64 @@ iterations of the fixpoint, never inside one, so a run overshoots the limit by h
 last iteration took. Ascent runs the fixpoint as a sequence of SCCs; the one running when the
 limit passes stops after its iteration, and the SCCs after it never run.
 
+They also take `--index-memory-limit <SIZE>`, a limit on the process's memory footprint, in
+the syntax of `--lsm-memory-budget` (`12G`, `4096M`; powers of 1024, a bare number is bytes).
+There is no default and no environment variable for it.
+
+```
+ctadl index app --index-memory-limit 12G
+ctadl go --index-memory-limit 12G app.apk
+```
+
+The footprint is read at the same checks as the time limit, and the run stops at the first
+check where it is at or over the limit. It is the whole process's footprint, not only the
+fixpoint's relations: the facts, the IR and the index's stores count too. On macOS it is
+`phys_footprint`; on Linux, anonymous memory, resident or swapped (`RssAnon` plus `VmSwap`).
+Neither counts the pages of files mapped for reading, so the run files of an `--lsm` run are
+not in it, and a limit an in-memory run reaches may never stop the same run under `--lsm`. A
+run whose footprint is already over the limit when the fixpoint starts stops at the first check
+and saves a nearly empty index.
+
+The memory limit is not a hard cap on the run. It decides where the fixpoint stops, and a run
+lands past it by up to one iteration's growth, which is about 4 GiB on a large APK. Saving the
+index after the stop can use more.
+
+The memory limit works on macOS and Linux only. Elsewhere, `ctadl index` and `ctadl go` refuse
+the flag before doing any work (`ctadl go` before importing anything): "--index-memory-limit
+needs a reading of the process's memory footprint, which ctadl has only on macOS and Linux". A
+reading that fails during the run does not stop it; ctadl logs a warning the first time.
+
+With both limits set, the run stops at the first check where either is reached; when both are
+reached at the same check, the stop is reported as a time stop.
+
 A run that stops still saves its index. Its tables hold every row the fixpoint had derived when
 it stopped, including those of the SCC that was running, and `ctadl query` reads it as it reads
 any index. Every result from it may be missing flows: a flow that needs rows the run had not yet
 derived is not there. The index says it is partial in three places:
 
-- **Its record.** The `engine` object of `index_config.json` holds `timeout_secs`, the limit
-  (`null` for none), and `reached_fixpoint`, `false` for a run that stopped.
-- **Its profile.** `profile.json` holds the same two keys, `reached_fixpoint` and
-  `timeout_secs`, and, for a run that stopped, `heavy_functions` (below).
+- **Its record.** The `engine` object of `index_config.json` holds `timeout_secs` and
+  `memory_limit_bytes`, the two limits (`null` for none); `reached_fixpoint`, `false` for a run
+  that stopped; and `stop_reason`, the limit that stopped it, `timeout` or `memory-limit`
+  (`null` for a run that reached its fixpoint).
+- **Its profile.** `profile.json` holds `reached_fixpoint` and `timeout_secs`, and
+  `memory_limit_bytes` when a memory limit is set. For a run that stopped it also holds
+  `stop_reason` and `heavy_functions` (below), and for a memory stop `stop_footprint_bytes`, the
+  footprint at the check that stopped it.
 - **Its notifications.** `notifications.sarif` gets one `CTADL0114.index-stopped` notification,
-  level `warning`, message id `timeout`: "the index stopped at its N s limit before reaching a
-  fixpoint; every result from it may be missing flows". Its arguments are the limit and the
-  seconds the fixpoint ran; its properties are `stopReason` (`timeout`) and `timeoutSecs`, the
-  limit (0 when no limit was set). When no function is heavy, it also holds `topSharePercent`,
-  the largest share of `locals` rows any one function had, so a low number tells you the growth
-  is spread out. Being a warning, it is counted in the warnings `ctadl index` logs at the end,
-  and every `ctadl query` on the index copies it into its SARIF. A run that reaches its
-  fixpoint adds none of this.
+  level `warning`. Its message id and its `stopReason` property are the stop reason.
+  - Message `timeout`: "the index stopped at its N s limit before reaching a fixpoint; every
+    result from it may be missing flows". Its arguments are the limit and the seconds the
+    fixpoint ran; its `timeoutSecs` property is the limit (0 when no limit was set).
+  - Message `memory-limit`: "the index stopped at its memory limit of L GiB (F GiB in use)
+    before reaching a fixpoint; every result from it may be missing flows". Its arguments are
+    the limit and the footprint at the stop, in GiB with one decimal, and the seconds the
+    fixpoint ran; its `memoryLimitBytes` and `footprintBytes` properties are the two sizes in
+    bytes.
+
+  When no function is heavy, it also holds `topSharePercent`, the largest share of `locals`
+  rows any one function had, so a low number tells you the growth is spread out. Being a
+  warning, it is counted in the warnings `ctadl index` logs at the end, and every `ctadl query`
+  on the index copies it into its SARIF. A run that reaches its fixpoint adds none of this.
 
 All three files are in the project's index directory, such as
 `~/.local/state/ctadl/projects/app/index/`.
