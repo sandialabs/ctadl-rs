@@ -267,9 +267,12 @@ pub struct BuiltSanitizers {
 
 /// Resolves sanitizer matches to the call sites where they apply, as
 /// [`build_query_endpoints`] resolves endpoints: a function-anchored match applies at each call
-/// site of the function whose every resolved target carries a sanitizer on the port, and a
-/// call-site-anchored one at each matching site. `arity` is
+/// site of the function whose every resolved target carries a function-anchored sanitizer on
+/// the port, and a call-site-anchored one at each matching site. `arity` is
 /// [`IndexFacts::compute_arg_arity`]'s, for `arg(_)`.
+///
+/// Two linear passes over `call` and one over `actual_param`, and only when some match resolves:
+/// O(|call| + |actual_param|) time and O(sites) space.
 pub fn build_sanitizer_sites(
     sanitizers: &[SanitizerMatch],
     idmap: &facts::IdMap,
@@ -277,8 +280,159 @@ pub fn build_sanitizer_sites(
     call: &[(PackedInsnSiteId, facts::FunctionId)],
     actual_param: &[(PackedInsnSiteId, facts::FormalIndex, FlowVertex)],
 ) -> BuiltSanitizers {
-    let _ = (sanitizers, idmap, arity, call, actual_param);
-    todo!("red: phase 4")
+    use crate::models::FormalIndexTypeTag;
+    use facts::{FormalIndex, FunctionId, InsnSiteId};
+
+    /// A match with its names resolved. `caller_filter` is `None` for a function anchor, and
+    /// `Some(None)` for a call-site anchor on any caller.
+    struct Resolved<'a> {
+        m: &'a SanitizerMatch,
+        callee: FunctionId,
+        caller_filter: Option<Option<FunctionId>>,
+        formals: Vec<FormalIndex>,
+    }
+
+    let mut unresolved_functions = BTreeSet::new();
+    let mut resolve = |name: facts::Str| {
+        let id = idmap.get_function_id(facts::Function(name));
+        if id.is_none() {
+            unresolved_functions.insert(name.to_string());
+        }
+        id
+    };
+    let mut resolved = Vec::new();
+    for m in sanitizers {
+        let Some(callee) = resolve(m.function) else {
+            continue;
+        };
+        let caller_filter = match (m.callsite_scoped, m.in_function) {
+            (false, _) => None,
+            (true, None) => Some(None),
+            (true, Some(name)) => match resolve(name) {
+                Some(id) => Some(Some(id)),
+                None => continue,
+            },
+        };
+        let formals = match m.selector_ty {
+            FormalIndexTypeTag::Index => vec![FormalIndex::new(m.index.expect("index missing"))],
+            FormalIndexTypeTag::Return => vec![FormalIndex::new(RETURN_INDEX)],
+            FormalIndexTypeTag::AnyArgument => (0..arity.get(&callee).copied().unwrap_or(0))
+                .map(FormalIndex::new)
+                .collect(),
+            // The model check rejects a sanitizer on a global or a local.
+            FormalIndexTypeTag::Global(_) | FormalIndexTypeTag::Local => Vec::new(),
+        };
+        resolved.push(Resolved {
+            m,
+            callee,
+            caller_filter,
+            formals,
+        });
+    }
+    if resolved.is_empty() {
+        return BuiltSanitizers {
+            sites: Vec::new(),
+            skipped: Vec::new(),
+            unresolved_functions,
+        };
+    }
+
+    // The first pass collects the sites of each matched function, the second every target of
+    // those sites.
+    let mut sites_of: HashMap<FunctionId, Vec<PackedInsnSiteId>> =
+        resolved.iter().map(|r| (r.callee, Vec::new())).collect();
+    let mut targets: HashMap<PackedInsnSiteId, Vec<FunctionId>> = HashMap::new();
+    for (site, callee) in call {
+        if let Some(sites) = sites_of.get_mut(callee) {
+            sites.push(*site);
+            targets.entry(*site).or_default();
+        }
+    }
+    for (site, callee) in call {
+        if let Some(ts) = targets.get_mut(site) {
+            ts.push(*callee);
+        }
+    }
+
+    // The ports a function anchor sanitizes, for the test that every target of a site carries
+    // one.
+    let sanitized: std::collections::HashSet<(FunctionId, FormalIndex, facts::Path)> = resolved
+        .iter()
+        .filter(|r| r.caller_filter.is_none())
+        .flat_map(|r| r.formals.iter().map(|f| (r.callee, *f, r.m.path)))
+        .collect();
+
+    let mut ports: Vec<(FunctionId, PackedInsnSiteId, FormalIndex, facts::Path)> = Vec::new();
+    let mut skipped = Vec::new();
+    for r in &resolved {
+        let mut any_site = false;
+        for site in &sites_of[&r.callee] {
+            let Ok(insn_site) = InsnSiteId::try_from(site) else {
+                continue;
+            };
+            let caller = insn_site.func_id;
+            match r.caller_filter {
+                Some(Some(want)) if caller != want => continue,
+                Some(_) => {}
+                None => {
+                    let every_target = |formal: &FormalIndex| {
+                        targets[site]
+                            .iter()
+                            .all(|t| sanitized.contains(&(*t, *formal, r.m.path)))
+                    };
+                    if !r.formals.iter().all(every_target) {
+                        any_site = true;
+                        skipped.push((*r.m, Some(*site), SkipReason::TargetNotSanitized));
+                        continue;
+                    }
+                }
+            }
+            any_site = true;
+            ports.extend(r.formals.iter().map(|f| (caller, *site, *f, r.m.path)));
+        }
+        if !any_site {
+            skipped.push((*r.m, None, SkipReason::NoCallSite));
+        }
+    }
+    ports.sort_unstable_by(|a, b| {
+        (a.0, a.1, a.2)
+            .cmp(&(b.0, b.1, b.2))
+            .then_with(|| a.3.content_cmp(&b.3))
+    });
+    ports.dedup();
+
+    // The wired actual of each `(site, formal)`. Each producer writes at most one row per pair.
+    let mut actual: HashMap<(PackedInsnSiteId, FormalIndex), Option<FlowVariable>> = ports
+        .iter()
+        .map(|(_, site, formal, _)| ((*site, *formal), None))
+        .collect();
+    for (site, formal, vertex) in actual_param {
+        if let Some(slot) = actual.get_mut(&(*site, *formal)) {
+            debug_assert!(
+                slot.is_none(),
+                "two actual_param rows on {site:?} {formal:?}"
+            );
+            *slot = Some(vertex.0);
+        }
+    }
+
+    let sites = ports
+        .into_iter()
+        .map(
+            |(caller, site, formal, path)| crate::query_engine::SanitizerSite {
+                caller,
+                site,
+                formal,
+                path,
+                actual: actual[&(site, formal)],
+            },
+        )
+        .collect();
+    BuiltSanitizers {
+        sites,
+        skipped,
+        unresolved_functions,
+    }
 }
 
 #[cfg(test)]
@@ -378,7 +532,6 @@ mod tests {
     /// actuals wired at the return are `r10`, `r12` and `r20` (site 11 drops it), and at the
     /// arguments of site 20 `c0` and `c1`. `esc` has two arguments.
     #[test]
-    #[ignore = "red: phase 4"]
     fn sanitizer_sites_resolve_like_endpoints() {
         use super::{SkipReason, build_sanitizer_sites};
         use crate::facts::{FormalIndex, Function, IdMap, RETURN_INDEX};
