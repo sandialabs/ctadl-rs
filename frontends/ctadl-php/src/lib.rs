@@ -430,8 +430,8 @@ struct Lowerer<'a> {
     work: Vec<Work<'a>>,
     /// Called names no definition claims, with the widest argument count passed.
     externals: BTreeMap<String, usize>,
-    /// Node kinds the lowering does not handle, with how often each was met outside another
-    /// such node.
+    /// Node kinds the lowering does not handle, with how many were counted
+    /// ([`Lowerer::lower_unhandled`]).
     unhandled: BTreeMap<&'static str, usize>,
     /// How many unhandled nodes enclose the node being lowered.
     unhandled_depth: usize,
@@ -1560,7 +1560,7 @@ impl<'a> Lowerer<'a> {
             }
             kind => {
                 // Anything else is evaluated for its effects.
-                self.unhandled(kind, |this| {
+                self.lower_unhandled(kind, |this| {
                     for c in named_of(node) {
                         this.lower_stmt(c);
                     }
@@ -1571,7 +1571,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lowers a node of `kind` the lowering does not handle through `lower`, counting it unless
     /// it is a comment or another such node encloses it (its operands are not gaps of their own).
-    fn unhandled<R>(&mut self, kind: &str, lower: impl FnOnce(&mut Self) -> R) -> R {
+    fn lower_unhandled<R>(&mut self, kind: &str, lower: impl FnOnce(&mut Self) -> R) -> R {
         if self.unhandled_depth == 0 && kind != "comment" {
             // `&'static str` keys: tree-sitter kinds are static strings.
             let kind: &'static str = tree_sitter_kind(kind);
@@ -2321,7 +2321,7 @@ impl<'a> Lowerer<'a> {
             kind => {
                 // An expression the lowering does not model: evaluate its operands, so the calls
                 // and assignments inside still happen, and give it their values.
-                let sources: Vec<Exp> = self.unhandled(kind, |this| {
+                let sources: Vec<Exp> = self.lower_unhandled(kind, |this| {
                     named_of(node).into_iter().map(|c| this.eval(c)).collect()
                 });
                 if sources.is_empty() {
