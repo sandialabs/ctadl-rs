@@ -46,3 +46,19 @@ local function external()
 end
 
 external()
+
+-- Nor is a method call on the external module table itself a call of a
+-- project constructor, so its object holds no Reader's data.
+local Reader = {}
+Reader.__index = Reader
+
+function Reader.new()
+  return setmetatable({ data = source() }, Reader)
+end
+
+local function external_module()
+  local buffer = require("string.buffer")
+  sink(buffer:new().data)
+end
+
+external_module()

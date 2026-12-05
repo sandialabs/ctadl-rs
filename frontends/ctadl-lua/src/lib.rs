@@ -1603,6 +1603,13 @@ impl<'a> Lowerer<'a> {
             .is_some_and(|i| self.external_scopes[i].contains(name))
     }
 
+    /// Whether `node` names an external module's table (`redis` after
+    /// `local redis = require "resty.redis"`), which no project class has as an instance either.
+    fn is_external_module(&self, node: Node<'a>) -> bool {
+        self.qname_of(node)
+            .is_some_and(|q| self.external_modules.contains(&q))
+    }
+
     /// Whether `node` evaluates to an object made by an external module's constructor
     /// (`require("string.buffer").new()`, `lrucache.new(n)`, `redis:new()`), or names a local
     /// holding one. No project class has such an object as an instance.
@@ -1623,9 +1630,7 @@ impl<'a> Lowerer<'a> {
                             .or_else(|| callee.child_by_field_name("method")),
                     );
                     method.is_some_and(|m| self.node_text(m) == "new")
-                        && table
-                            .and_then(|t| self.qname_of(t))
-                            .is_some_and(|q| self.external_modules.contains(&q))
+                        && table.is_some_and(|t| self.is_external_module(t))
                 }),
             _ => false,
         }
@@ -2472,6 +2477,7 @@ impl<'a> Lowerer<'a> {
                     if self.method_names.contains(&method)
                         && !self.method_is_opaque(&method)
                         && !self.is_external_object(table)
+                        && !self.is_external_module(table)
                     {
                         lua_method = Some((recv_var, method.clone()));
                     }
@@ -3599,10 +3605,10 @@ mod tests {
         // An object an external module's `new` makes is no instance of a project class, so a
         // method call on it is a call of the bare method name, not a dispatch to every project
         // method of that name (`cache.get`). That holds for a local of the calling function, for
-        // one a closure captures or a function borrows, and for the call itself as receiver. A
-        // project constructor's object, also when its module is required under another root
-        // (`app.cache` may be `cache`), a reassigned local and a local that shadows one still
-        // dispatch.
+        // one a closure captures or a function borrows, for the call itself as receiver, and for
+        // the external module table itself (`lrucache:new()`). A project constructor's object,
+        // also when its module is required under another root (`app.cache` may be `cache`), a
+        // reassigned local and a local that shadows one still dispatch.
         let cache = r#"
             local _M = {}
             local mt = { __index = _M }
@@ -3630,6 +3636,9 @@ mod tests {
               r:get()
               local p = require("app.cache").new()
               p:get()
+              lrucache:new()
+              local m = require("app.cache")
+              m:new()
             end
             local function shadow()
               local LRU = require("cache").new()
@@ -3645,17 +3654,20 @@ mod tests {
             direct_calls(&info, "user.direct"),
             vec![
                 "require",
+                "new",
                 "get",
                 "string.buffer.new",
                 "get",
                 "cache.new",
                 "resty.lrucache.new",
                 "app.cache.new",
+                "new",
+                "require",
             ]
         );
         assert_eq!(
             lua_calls(&info, "user.direct"),
-            vec!["new", "get", "get", "get"]
+            vec!["get", "get", "get", "new"]
         );
         assert_eq!(lua_calls(&info, "user.shadow"), vec!["get"]);
     }
