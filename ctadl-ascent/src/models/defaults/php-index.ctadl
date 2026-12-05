@@ -13,7 +13,8 @@ propagation(F::return.#value <- F::arg(_)) :-
   fun(F, name in {"sprintf", "vsprintf", "strval", "trim", "ltrim", "rtrim", "strtolower",
                   "strtoupper", "ucfirst", "lcfirst", "substr", "str_replace", "str_repeat",
                   "str_pad", "strrev", "nl2br", "urldecode", "rawurldecode", "base64_decode",
-                  "stripslashes", "json_encode", "serialize", "number_format"});
+                  "stripslashes", "json_encode", "serialize", "number_format", "preg_replace",
+                  "basename"});
 
 // `implode($sep, $parts)` and `join`: the result is built from the separator and the elements.
 propagation(F::return.#value <- F::arg(_)),
