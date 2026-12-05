@@ -250,10 +250,18 @@ pub struct EngineRecord {
     /// `CTADL_INDEX_TIMEOUT_SECS`), `None` for none.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// False when the limit stopped the fixpoint first, so the index holds only what was derived
+    /// The fixpoint's limit on the process's memory footprint in bytes
+    /// (`--index-memory-limit`), `None` for none.
+    #[serde(default)]
+    pub memory_limit_bytes: Option<u64>,
+    /// False when a limit stopped the fixpoint first, so the index holds only what was derived
     /// by then. True for a record written before this field existed.
     #[serde(default = "reached_fixpoint_default")]
     pub reached_fixpoint: bool,
+    /// Which limit stopped the fixpoint, `timeout` or `memory-limit`; `None` when it reached its
+    /// fixpoint.
+    #[serde(default)]
+    pub stop_reason: Option<String>,
 }
 
 fn reached_fixpoint_default() -> bool {
@@ -1347,6 +1355,8 @@ mod tests {
         let engine = config.engine.expect("engine record");
         assert_eq!(engine.timeout_secs, None);
         assert!(engine.reached_fixpoint);
+        assert_eq!(engine.memory_limit_bytes, None);
+        assert_eq!(engine.stop_reason, None);
     }
 
     /// Hashes an artifact as `hash_artifact` does, but reads each file whole: the reference

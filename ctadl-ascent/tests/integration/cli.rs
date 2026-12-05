@@ -1574,13 +1574,16 @@ fn index_version_gate_rejects_a_different_version() {
     });
 }
 
-/// `--index-timeout` and `CTADL_INDEX_TIMEOUT_SECS` both set the limit, the flag wins when both
-/// are given, and the index record states the limit and whether the fixpoint was reached. A run
-/// that stops says so in its notifications, with the largest share of `locals` one function
-/// held, and names no heavy function: none of this program's reaches a million rows. Run as
-/// child processes, so the variable is set on each child and never on this shared process.
+/// `--index-timeout` and `CTADL_INDEX_TIMEOUT_SECS` both set the time limit, the flag wins when
+/// both are given, and `--index-memory-limit` sets the memory limit. The index record states
+/// both limits, whether the fixpoint was reached and which limit stopped it. A run that stops
+/// says so in its notifications, by the limit that stopped it, with the largest share of
+/// `locals` one function held, and names no heavy function: none of this program's reaches a
+/// million rows. A memory limit the run never reaches leaves the tables as they are without it.
+/// Run as child processes, so the variable is set on each child and never on this shared
+/// process.
 #[test]
-fn index_timeout_flag_and_variable() {
+fn index_limits_flags_and_variable() {
     use ctadl_import::notifications::{HEAVY_FUNCTION, INDEX_STOPPED, Notifications};
     let project = crate::common::indexed_project(
         "index_timeout_xfer",
@@ -1588,7 +1591,7 @@ fn index_timeout_flag_and_variable() {
         &c_fixture("xfer.c"),
         &[c_fixture("xfer.json")],
     );
-    let record = |flag: Option<&str>, var: Option<&str>| {
+    let record = |flag: Option<&str>, var: Option<&str>, memory: Option<&str>| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ctadl"));
         cmd.arg("--store")
             .arg(crate::common::store_dir())
@@ -1601,10 +1604,13 @@ fn index_timeout_flag_and_variable() {
         if let Some(secs) = var {
             cmd.env("CTADL_INDEX_TIMEOUT_SECS", secs);
         }
+        if let Some(size) = memory {
+            cmd.args(["--index-memory-limit", size]);
+        }
         let out = cmd.output().unwrap();
         assert!(
             out.status.success(),
-            "flag {flag:?}, variable {var:?}: {}",
+            "flag {flag:?}, variable {var:?}, memory {memory:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let engine = project
@@ -1612,28 +1618,103 @@ fn index_timeout_flag_and_variable() {
             .and_then(|c| c.engine)
             .expect("index record with an engine");
         let notes = Notifications::load(project.index_path().unwrap()).unwrap();
-        // Each stop notification's `timeoutSecs`, and whether it has a `topSharePercent`.
-        let stops: Vec<(serde_json::Value, bool)> = notes
+        // Each stop notification's message id and properties, with `footprintBytes`, which
+        // changes from run to run, as whether it is positive, and `topSharePercent` as present.
+        let stops: Vec<(Option<String>, serde_json::Value)> = notes
             .of(&INDEX_STOPPED)
             .map(|n| {
-                let props = &n.properties.as_ref().unwrap().additional_properties;
-                (
-                    props["timeoutSecs"].clone(),
-                    props.contains_key("topSharePercent"),
-                )
+                let mut props = n.properties.as_ref().unwrap().additional_properties.clone();
+                if let Some(bytes) = props.get_mut("footprintBytes") {
+                    *bytes = serde_json::json!(bytes.as_u64().unwrap() > 0);
+                }
+                if let Some(share) = props.get_mut("topSharePercent") {
+                    *share = serde_json::json!(true);
+                }
+                (n.message.id.clone(), serde_json::json!(props))
             })
             .collect();
         let heavy = notes.of(&HEAVY_FUNCTION).count();
-        (engine.timeout_secs, engine.reached_fixpoint, stops, heavy)
+        (
+            engine.timeout_secs,
+            engine.memory_limit_bytes,
+            engine.reached_fixpoint,
+            engine.stop_reason,
+            stops,
+            heavy,
+        )
     };
-    let stopped = || vec![(serde_json::json!(0), true)];
-    assert_eq!(record(Some("0"), None), (Some(0), false, stopped(), 0));
-    assert_eq!(record(None, Some("0")), (Some(0), false, stopped(), 0));
+    let timeout = Some("timeout".to_string());
+    let stopped_for_time = || {
+        vec![(
+            timeout.clone(),
+            serde_json::json!({"stopReason": "timeout", "timeoutSecs": 0, "topSharePercent": true}),
+        )]
+    };
     assert_eq!(
-        record(Some("100000"), Some("0")),
-        (Some(100000), true, vec![], 0)
+        record(Some("0"), None, None),
+        (Some(0), None, false, timeout.clone(), stopped_for_time(), 0)
     );
-    assert_eq!(record(None, None), (None, true, vec![], 0));
+    assert_eq!(
+        record(None, Some("0"), None),
+        (Some(0), None, false, timeout.clone(), stopped_for_time(), 0)
+    );
+    assert_eq!(
+        record(Some("100000"), Some("0"), None),
+        (Some(100000), None, true, None, vec![], 0)
+    );
+
+    // Only macOS and Linux have the footprint reading the memory limit is checked against.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let memory_limit = Some("memory-limit".to_string());
+        assert_eq!(
+            record(None, None, Some("1")),
+            (
+                None,
+                Some(1),
+                false,
+                memory_limit.clone(),
+                vec![(
+                    memory_limit,
+                    serde_json::json!({
+                        "stopReason": "memory-limit",
+                        "memoryLimitBytes": 1,
+                        "footprintBytes": true,
+                        "topSharePercent": true,
+                    }),
+                )],
+                0
+            )
+        );
+        // Time is checked first, so it wins when both limits are reached at the same check.
+        assert_eq!(
+            record(Some("0"), None, Some("1T")),
+            (
+                Some(0),
+                Some(1 << 40),
+                false,
+                timeout.clone(),
+                stopped_for_time(),
+                0
+            )
+        );
+        assert_eq!(
+            record(None, None, Some("1T")),
+            (None, Some(1 << 40), true, None, vec![], 0)
+        );
+        let (_tmp, with_limit) = crate::common::copy_index(&project.index_path().unwrap());
+        assert_eq!(
+            record(None, None, None),
+            (None, None, true, None, vec![], 0)
+        );
+        let (code, out, err) = run_diff_index(&with_limit, &project.name);
+        assert_eq!(code, 0, "{out}{err}");
+        assert_eq!(out.lines().next(), Some("IDENTICAL"), "{out}");
+    }
+    assert_eq!(
+        record(None, None, None),
+        (None, None, true, None, vec![], 0)
+    );
 }
 
 // ---------------------------------------------------------------------------

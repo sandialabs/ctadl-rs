@@ -97,6 +97,9 @@ pub struct IndexOptions {
     /// The fixpoint's wall-clock limit (`--index-timeout`); see
     /// [`crate::index_engine::IndexConfig::index_timeout`].
     pub index_timeout: Option<std::time::Duration>,
+    /// The fixpoint's limit on the process's memory footprint in bytes (`--index-memory-limit`);
+    /// see [`crate::index_engine::IndexConfig::index_memory_limit`].
+    pub index_memory_limit: Option<u64>,
     /// Test only; see [`crate::index_engine::IndexConfig::force_partial`].
     #[doc(hidden)]
     pub force_partial: Option<usize>,
@@ -117,6 +120,7 @@ impl Default for IndexOptions {
             storage: Storage::Memory,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
+            index_memory_limit: None,
             force_partial: None,
         }
     }
@@ -361,23 +365,42 @@ fn push_zero_assignment_notes(
     }
 }
 
-/// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], then one
-/// [`notifications::HEAVY_FUNCTION`] per function the engine found heavy, most rows first. A run
-/// that reached its fixpoint adds none. With no limit, as when `force_partial` stopped the run,
-/// `timeoutSecs` is 0.
-fn push_timeout_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
+/// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], by the limit
+/// that stopped it, then one [`notifications::HEAVY_FUNCTION`] per function the engine found
+/// heavy, most rows first. A run that reached its fixpoint adds none. A run that `force_partial`
+/// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit.
+fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
+    use crate::index_engine::stop::StopReason;
     let profile = &stats.profile;
     if profile.reached_fixpoint {
         return;
     }
-    let limit = profile.timeout_secs.unwrap_or(0);
     let fixpoint_secs = format!("{:.0}", profile.fixpoint_secs);
-    let mut properties: std::collections::BTreeMap<String, serde_json::Value> = [
-        ("stopReason".to_string(), serde_json::json!("timeout")),
-        ("timeoutSecs".to_string(), serde_json::json!(limit)),
-    ]
-    .into_iter()
-    .collect();
+    let reason = profile.stop_reason.unwrap_or(StopReason::Timeout);
+    let (arguments, mut properties): (_, std::collections::BTreeMap<String, serde_json::Value>) =
+        match reason {
+            StopReason::Timeout => {
+                let limit = profile.timeout_secs.unwrap_or(0);
+                (
+                    vec![limit.to_string(), fixpoint_secs.clone()],
+                    [("timeoutSecs".to_string(), serde_json::json!(limit))].into(),
+                )
+            }
+            StopReason::MemoryLimit => {
+                let limit = profile.memory_limit_bytes.unwrap_or(0);
+                let footprint = profile.stop_footprint_bytes.unwrap_or(0);
+                let gib = |bytes: u64| format!("{:.1}", bytes as f64 / (1u64 << 30) as f64);
+                (
+                    vec![gib(limit), gib(footprint), fixpoint_secs.clone()],
+                    [
+                        ("memoryLimitBytes".to_string(), serde_json::json!(limit)),
+                        ("footprintBytes".to_string(), serde_json::json!(footprint)),
+                    ]
+                    .into(),
+                )
+            }
+        };
+    properties.insert("stopReason".to_string(), serde_json::json!(reason.as_str()));
     if stats.heavy_functions.is_empty() {
         properties.insert(
             "topSharePercent".to_string(),
@@ -386,9 +409,9 @@ fn push_timeout_notes(notes: &mut Notifications, stats: &crate::index_engine::In
     }
     notes.push(
         &notifications::INDEX_STOPPED,
-        "timeout",
+        reason.as_str(),
         Level::Warning,
-        vec![limit.to_string(), fixpoint_secs.clone()],
+        arguments,
         properties,
     );
     const RELATION: &str = "locals";
@@ -455,6 +478,16 @@ fn push_allocator_notes(
     }
 }
 
+/// Refuses `--index-memory-limit` on a platform with no footprint reading to check it against,
+/// from one reading taken now. [`index`] runs it before loading any import.
+pub fn check_memory_limit_supported() -> Result<(), Error> {
+    crate::index_engine::stop::check_memory_limit_supported(crate::index_engine::footprint_bytes())
+        .map_err(|context| Error::Context {
+            context,
+            source: Box::new(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        })
+}
+
 /// Indexes a project
 /// If summary_projects is provided, loads summaries from those projects and maps them into the
 /// current project. Their imports' native halves (symbol tables and `RegisterNatives` tables, never
@@ -482,8 +515,12 @@ pub fn index(
         storage,
         mem2reg,
         index_timeout,
+        index_memory_limit,
         force_partial,
     } = opts;
+    if index_memory_limit.is_some() {
+        check_memory_limit_supported()?;
+    }
     use crate::index_engine::phys_footprint_mb;
     // From here rather than from the engine, so the peak covers loading the imports too.
     crate::index_engine::watch_peak_footprint();
@@ -869,7 +906,7 @@ pub fn index(
         deref_paths,
         copy_cycles: true,
         index_timeout,
-        index_memory_limit: None,
+        index_memory_limit,
         force_partial,
     };
     log::info!("indexing (computing the flow relation)");
@@ -891,7 +928,7 @@ pub fn index(
         &declared,
         &sites,
     );
-    push_timeout_notes(&mut notes, &result.stats);
+    push_stop_notes(&mut notes, &result.stats);
     if !result.intent_pair.is_empty() {
         let explicit = result
             .intent_pair
@@ -917,10 +954,13 @@ pub fn index(
     }
 
     // `try_save` consumes the result; the index record below states how the fixpoint ended.
-    let (timeout_secs, reached_fixpoint) = (
-        result.stats.profile.timeout_secs,
-        result.stats.profile.reached_fixpoint,
+    let profile = &result.stats.profile;
+    let (timeout_secs, memory_limit_bytes, reached_fixpoint) = (
+        profile.timeout_secs,
+        profile.memory_limit_bytes,
+        profile.reached_fixpoint,
     );
+    let stop_reason = profile.stop_reason.map(|r| r.as_str().to_string());
     let path = project.index_path()?;
     result
         .try_save(&path)
@@ -953,7 +993,9 @@ pub fn index(
             deref_paths,
             mem2reg: mem2reg.map_or_else(|| "off".to_string(), |m| m.tag()),
             timeout_secs,
+            memory_limit_bytes,
             reached_fixpoint,
+            stop_reason,
         }),
     )?;
     log::info!("wrote index to {}", path.display());
