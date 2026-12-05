@@ -413,7 +413,7 @@ impl Path {
     }
 
     /// The segment policy of a deep read: true when `x.key·self` is under `x.key`, so that a
-    /// deep read of `x.key` carries its labels. The index and the query both ask it.
+    /// deep read of `x.key` carries its labels.
     pub fn under(&self) -> bool {
         self.iter().all(|s| match s {
             cir::PathSegment::Field(_)

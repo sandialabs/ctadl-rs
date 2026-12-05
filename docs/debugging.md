@@ -743,8 +743,8 @@ should have the deep summary `return.#value <-* o`.
 one call), `deep_under` and `deep_above` (the paths under or above a site's source port that
 the function reached), `site_out` and `site_dst` (where a site's result goes), `site_nest`
 (a site reading another's result) and `deep_out` (the formal and global paths a site reads).
-The engine treats a site's result as a root of its own, which a dump prints by its key,
-`site<f yd>`: the function and the deep read's destination, the callee's deep-summary
+The index engine treats a site's result as a root of its own, which a dump prints by its key,
+`site<f y.d>`: the function and the deep read's destination, the callee's deep-summary
 destination at the call.
 
 `profile.json` has these keys only in a run with deep reads:
@@ -758,7 +758,7 @@ destination at the call.
 | `deep_skip_matches` | distinct `(function, site, locals row)` for which a deep-read rule would derive a row if that conditional `locals` row held unconditionally |
 | `deep_out_subsumed` | `deep_out` rows `(f, s, n, q·r)` whose `(f, s, n, q)` is also a row |
 | `deep_summary_subsumed` | the same for `deep_summary`, keyed by `(f, dst, dst_path, src)` |
-| `deep_bounds` | per-function checks of `deep_assign`, `site_out` and `deep_out` against their bounds: `{functions, violations, worst}` each, `worst` naming the function with the largest rows-to-bound ratio. `violations` is 0 unless the engine has a bug |
+| `deep_bounds` | per-function checks of `deep_assign`, `site_out` and `deep_out` against their bounds: `{functions, violations, worst}` each, `worst` naming the function with the largest rows-to-bound ratio. `violations` is 0 unless the index engine has a bug |
 
 The two skip counts measure what the [approximations register](limitations.md#approximations-register)'s
 `deep reads unconditional` row loses; the two subsumed counts measure rows a pruning pass could

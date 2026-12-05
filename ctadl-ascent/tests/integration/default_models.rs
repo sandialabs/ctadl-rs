@@ -234,7 +234,7 @@ fn native_program() -> ProgramInfo {
     )
 }
 
-/// Lua's digest, `tostring`, and `tonumber`, which shared its rule and keeps its copy.
+/// Lua's digest, `tostring`, and `tonumber`, which keeps its copy.
 const LUA_DIGESTS: [&str; 2] = ["tostring", "tonumber"];
 
 fn lua_program() -> ProgramInfo {

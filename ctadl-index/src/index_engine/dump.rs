@@ -104,7 +104,7 @@ impl DumpCol for FunctionId {
     }
 }
 
-/// A site by its key, `site<f y d>`, since ids are numbered in the order an engine finds the
+/// A site by its key, `site<f y.d>`, since ids are numbered in the order an index engine finds the
 /// sites.
 impl DumpCol for DeepResultId {
     fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {

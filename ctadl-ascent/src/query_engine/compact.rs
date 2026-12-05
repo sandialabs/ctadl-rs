@@ -1487,7 +1487,14 @@ impl CompactGraph {
                     } else {
                         ObjectScope::All
                     };
-                push(e.dst.var(), e.d, TaintLevel::Plain, scope2, e.dst.edge(), across);
+                push(
+                    e.dst.var(),
+                    e.d,
+                    TaintLevel::Plain,
+                    scope2,
+                    e.dst.edge(),
+                    across,
+                );
             }
         }
 

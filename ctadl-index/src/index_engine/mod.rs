@@ -791,7 +791,7 @@ pub struct IndexResult {
     pub paths: Vec<(Path,)>,
     pub external_function: Vec<(FunctionId,)>,
     pub global_flow: Vec<GlobalFlow>,
-    /// The deep summaries: the input ones, passed through.
+    /// The deep summaries, the input ones and the derived ones. Distinct.
     pub deep_summary: Vec<FunctionSummary>,
     /// The deep sites without their ids, `(f, y, d, x, key)`: `y.d` gets the labels of every
     /// location under `x.key`. Distinct.

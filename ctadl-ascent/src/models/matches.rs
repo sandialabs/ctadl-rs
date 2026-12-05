@@ -231,8 +231,7 @@ pub struct ProgramModelMatches {
     /// seeds `model_paths` -- so a propagation's paths keep the model-path bucket discipline
     /// that lets them concatenate with every program path.
     pub propagations: Vec<PropagationMatch>,
-    /// Matched deep reads in propagation models. Never folded into
-    /// [`Self::propagations`]: a deep read is not a copy.
+    /// Matched deep reads in propagation models.
     pub deep_propagations: Vec<DeepPropagationMatch>,
     /// Matched source/sink models. `ctadl query` runs Stage 2 over these; `ctadl index` ignores
     /// them and says so once (see `cli::index`'s "declare source/sink models" warning).

@@ -124,7 +124,7 @@ pub struct DeepBounds {
 pub struct BoundCheck {
     /// The functions with a row of the relation.
     pub functions: usize,
-    /// The functions whose rows exceed their bound. 0 unless the engine has a bug.
+    /// The functions whose rows exceed their bound. 0 unless the index engine has a bug.
     pub violations: usize,
     /// The function with the largest rows-to-bound ratio.
     #[serde(skip_serializing_if = "Option::is_none")]

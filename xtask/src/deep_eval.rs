@@ -57,7 +57,7 @@ pub struct Options {
     pub only: Vec<String>,
     /// The deep run's binary; the current release build when absent.
     pub ctadl: Option<PathBuf>,
-    /// The control run's binary; `ctadl` when absent.
+    /// The control run's binary; the deep run's when absent.
     pub control_ctadl: Option<PathBuf>,
     /// Extra model files for the deep run's index only.
     pub deep_models: Vec<PathBuf>,
@@ -67,10 +67,10 @@ pub struct Options {
     pub ghidra_home: Option<PathBuf>,
     /// Import only an APK's Dex, not its native libraries.
     pub no_native_libs: bool,
-    /// `ctadl index -j` for both runs; the serial engine when absent.
+    /// `ctadl index -j` for both runs; the serial index engine when absent.
     pub index_jobs: Option<usize>,
     pub out: PathBuf,
-    /// An earlier output directory (this harness's, or the throwaway baseline script's) to
+    /// An earlier output directory (this harness's, or the baseline script's) to
     /// check the control run against.
     pub compare_to: Option<PathBuf>,
     /// Keep an app's earlier `record.json` instead of measuring it again.
@@ -1470,8 +1470,8 @@ fn compare_baseline_findings(
     Ok(())
 }
 
-/// Redoes a kept record's findings comparisons from the SARIF files its runs left, so a record
-/// written by an earlier version of this harness is reported in full.
+/// Redoes a kept record's findings comparisons from the SARIF files its runs left, so a
+/// `--resume`d record gets the current comparisons.
 fn refresh_findings(opts: &Options, app: &App, dir: &Path, rec: &mut AppRecord) -> Result<()> {
     let findings =
         |run: &Option<RunRecord>, name: &str| -> Result<Option<BTreeMap<String, usize>>> {
@@ -2203,7 +2203,7 @@ mod tests {
 
     #[test]
     fn counts_are_read_from_a_profile() {
-        // An engine that knows nothing of deep reads.
+        // A profile from an index engine that knows nothing of deep reads.
         let old = json!({
             "reached_fixpoint": true,
             "relations": {"locals": 10, "summary": 2, "assign_like": 7, "paths": 4}

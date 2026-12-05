@@ -38,15 +38,12 @@ impl Default for Options {
 /// this build reads.
 ///
 /// Every table either side holds is compared, one at a time; a table on one side only is a
-/// difference, unless an index without the table holds it empty
-/// ([`Table::absent_is_empty`]), when the side without it is compared as empty. A `.parquet` file no table is stored in is listed in the report and not
-/// compared. An error names the table and the side it is about.
+/// difference, unless an index without the table holds it empty ([`Table::absent_is_empty`]),
+/// when the side without it is compared as empty. A `.parquet` file no table is stored in is
+/// listed in the report and not compared. An error names the table and the side it is about.
 pub fn diff_index(a: &FsPath, b: &FsPath, opts: &Options) -> Result<Report, Error> {
     let files = [parquet_files(a, Side::A)?, parquet_files(b, Side::B)?];
     let present = |side: usize, t: Table| files[side].contains(t.filename());
-    // A table that an index without its file holds empty is present on both sides once either
-    // side has it, so that an index from before the table existed compares equal to one that
-    // has it empty.
     let compared =
         |side: usize, t: Table| present(side, t) || (t.absent_is_empty() && present(1 - side, t));
 

@@ -618,49 +618,37 @@ pub(crate) mod tests {
         FlowVariable::local(name.into())
     }
 
-    /// A taint at `x.f.g` takes the deep read `y.#value <-* x.f`: `.g` is under the key.
+    /// A taint under the key, at `x.f.g`, or at the key itself, `x.f`, takes the deep read
+    /// `y.#value <-* x.f`, in one step.
     #[test]
-    fn deep_edge_carries_a_field_label() {
+    fn deep_edge_carries_a_label_under_its_key() {
         let (x, y) = (local("x"), local("y"));
-        let facts = deep_facts(
-            ".#value",
-            ".f",
-            &[".f", ".f.g", ".#value"],
-            vec![
-                source_at(0, x, Path::parse(".f.g").unwrap()),
-                sink_at(0, y, Path::parse(".#value").unwrap()),
-            ],
-        );
-        assert!(reaches(&facts, 0, y, ".#value"));
-        let f = FunctionId::new(0);
-        assert_eq!(
-            answer_query(facts, None).taint_edge,
-            vec![(
-                FlowEdge::Intra,
-                f,
-                x,
-                Path::parse(".f.g").unwrap(),
-                f,
-                y,
-                Path::parse(".#value").unwrap()
-            )]
-        );
-    }
-
-    /// A taint at the key itself takes the read: the rest is empty.
-    #[test]
-    fn deep_edge_carries_the_key_itself() {
-        let (x, y) = (local("x"), local("y"));
-        let facts = deep_facts(
-            ".#value",
-            ".f",
-            &[".f", ".#value"],
-            vec![
-                source_at(0, x, Path::parse(".f").unwrap()),
-                sink_at(0, y, Path::parse(".#value").unwrap()),
-            ],
-        );
-        assert!(reaches(&facts, 0, y, ".#value"));
+        for src in [".f.g", ".f"] {
+            let facts = deep_facts(
+                ".#value",
+                ".f",
+                &[".f", ".f.g", ".#value"],
+                vec![
+                    source_at(0, x, Path::parse(src).unwrap()),
+                    sink_at(0, y, Path::parse(".#value").unwrap()),
+                ],
+            );
+            assert!(reaches(&facts, 0, y, ".#value"), "from x{src}");
+            let f = FunctionId::new(0);
+            assert_eq!(
+                answer_query(facts, None).taint_edge,
+                vec![(
+                    FlowEdge::Intra,
+                    f,
+                    x,
+                    Path::parse(src).unwrap(),
+                    f,
+                    y,
+                    Path::parse(".#value").unwrap()
+                )],
+                "from x{src}"
+            );
+        }
     }
 
     /// The key is matched segment by segment: `x.[8]` is not under `x.[4]`, though offset
@@ -672,10 +660,7 @@ pub(crate) mod tests {
             "",
             ".[4]",
             &[".[4]", ".[8]"],
-            vec![
-                source_at(0, x, Path::parse(".[8]").unwrap()),
-                sink(0, y),
-            ],
+            vec![source_at(0, x, Path::parse(".[8]").unwrap()), sink(0, y)],
         );
         assert!(!reaches(&facts, 0, y, ""));
         assert!(answer_query(facts, None).taint_edge.is_empty());

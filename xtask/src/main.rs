@@ -4,7 +4,8 @@
 //! runs. `report-eval` sweeps `ctadl report` across a directory of real apps and keeps the
 //! per-app JSON; it is a measurement tool rather than a check, and nothing depends on it
 //! passing. `deep-eval` measures deep models against a control on real apps, under the
-//! memory guard, the same way. `cil` regenerates the CIL goldens and opcode table, and runs single CIL checks.
+//! memory guard, the same way. `cil` regenerates the CIL goldens and opcode table, and runs
+//! single CIL checks.
 //! `dex-opcodes` checks dex-reader's opcode semantics against ART on a device.
 //!
 //! Usage:
