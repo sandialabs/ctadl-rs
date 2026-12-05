@@ -46,7 +46,9 @@
 //! - **Calls** ([`Lowerer::eval_call`]). Every function returns one value. A call to a named
 //!   function is a direct call by its resolved name. `new C(...)` tags a fresh value with the
 //!   class (`CallObject::LuaClass`) and calls `C`'s constructor, if any class in its hierarchy
-//!   declares one, with the new value as argument 0. A method call `$o->m(...)` passes `$o` as
+//!   declares one, with the new value as argument 0. `new $c(...)` does the same for each class
+//!   the import declares that `$c` can name ([`Lowerer::name_classes`]), and otherwise makes an
+//!   untagged value and calls no constructor. A method call `$o->m(...)` passes `$o` as
 //!   argument 0. When the source says which class `$o` is ([`Lowerer::receiver_classes`]), it
 //!   is a direct call of every `m` that class or, unless `$o` came from `new`, a subclass runs
 //!   ([`Lowerer::dispatch_targets`]); `static::m()` is the same for the enclosing class. Else,
@@ -2386,7 +2388,7 @@ impl<'a> Lowerer<'a> {
                 name => self.known_locals.get(name).cloned(),
             },
             "parenthesized_expression" => self.receiver_classes(named_of(node).into_iter().next()?),
-            "object_creation_expression" => self.created_class(node).map(|k| vec![k]),
+            "object_creation_expression" => self.created_classes(node),
             "member_access_expression" | "nullsafe_member_access_expression" => {
                 let objects = self.receiver_classes(node.child_by_field_name("object")?)?;
                 let name = node.child_by_field_name("name")?;
@@ -2497,15 +2499,7 @@ impl<'a> Lowerer<'a> {
                     );
                     continue;
                 }
-                "dynamic_variable_name" => return HashMap::new(),
-                "function_call_expression"
-                    if n.child_by_field_name("function").is_some_and(|f| {
-                        let f = self.text(f).trim_start_matches('\\');
-                        f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
-                    }) =>
-                {
-                    return HashMap::new();
-                }
+                _ if self.names_variables_at_run_time(n) => return HashMap::new(),
                 "assignment_expression" => {
                     if let (Some(left), Some(right)) = (
                         n.child_by_field_name("left"),
@@ -2515,8 +2509,8 @@ impl<'a> Lowerer<'a> {
                         let name = self.var_name(left);
                         match right.kind() {
                             "null" => {}
-                            "object_creation_expression" => match self.created_class(right) {
-                                Some(k) => add(&mut known, name, k),
+                            "object_creation_expression" => match self.created_classes(right) {
+                                Some(ks) => ks.into_iter().for_each(|k| add(&mut known, name, k)),
                                 None => unknown(&mut known, name),
                             },
                             _ => unknown(&mut known, name),
@@ -2561,6 +2555,18 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
+    /// Whether `n` names variables at run time: `$$x`, or a call of `extract()` or `parse_str()`.
+    fn names_variables_at_run_time(&self, n: Node<'a>) -> bool {
+        match n.kind() {
+            "dynamic_variable_name" => true,
+            "function_call_expression" => n.child_by_field_name("function").is_some_and(|f| {
+                let f = self.text(f).trim_start_matches('\\');
+                f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
+            }),
+            _ => false,
+        }
+    }
+
     /// The signature the lowering passes `call`'s arguments by, when `call` is a kind of call
     /// that can pass them by reference.
     fn callee_signature(&self, call: Node<'a>) -> Option<Signature> {
@@ -2581,8 +2587,13 @@ impl<'a> Lowerer<'a> {
                 self.method_signature(&self.text(name).to_lowercase())
             }
             "object_creation_expression" => {
-                let ctor = self.find_method(&self.created_class(call)?.class, "__construct")?;
-                self.signatures.get(&ctor.fidx).cloned()
+                let mut sig: Option<Signature> = None;
+                for ctor in self.constructors(&self.created_classes(call)?) {
+                    if let Some(s) = self.signatures.get(&ctor) {
+                        sig.get_or_insert_with(|| s.clone()).widen(s);
+                    }
+                }
+                sig
             }
             _ => None,
         }
@@ -2619,12 +2630,31 @@ impl<'a> Lowerer<'a> {
         out
     }
 
-    /// The class `new C(...)` (or `new self`, `new static`, `new parent`) creates, when the source
-    /// names it.
-    fn created_class(&self, node: Node<'a>) -> Option<KnownClass> {
+    /// The classes `new C(...)` (or `new self`, `new static`, `new parent`) creates, when the
+    /// source names it, or `new $x(...)` creates, when [`Lowerer::name_classes`] knows them.
+    fn created_classes(&self, node: Node<'a>) -> Option<Vec<KnownClass>> {
         let cls = named_of(node)
             .into_iter()
-            .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"))?;
+            .find(|c| c.kind() != "arguments" && c.kind() != "comment")?;
+        match cls.kind() {
+            "name" | "qualified_name" | "relative_scope" => Some(vec![self.class_ref(cls)?]),
+            "anonymous_class" => None,
+            _ => self.name_classes(cls),
+        }
+    }
+
+    /// The constructors, defined in this import, that creating one of `classes` runs.
+    fn constructors(&self, classes: &[KnownClass]) -> Vec<FunctionIdx> {
+        let ctors: BTreeSet<FunctionIdx> = classes
+            .iter()
+            .filter_map(|k| self.find_method(&k.class, "__construct"))
+            .map(|m| m.fidx)
+            .collect();
+        ctors.into_iter().collect()
+    }
+
+    /// The class a class reference (`C`, `self`, `static`, `parent`) names.
+    fn class_ref(&self, cls: Node<'a>) -> Option<KnownClass> {
         let text = self.text(cls).trim();
         let (class, or_subclass) = match text.to_lowercase().as_str() {
             "self" => (self.class.clone()?, false),
@@ -2636,6 +2666,299 @@ impl<'a> Lowerer<'a> {
             _ => (Self::qualify(&self.namespace, text).to_lowercase(), false),
         };
         Some(KnownClass { class, or_subclass })
+    }
+
+    /// The classes the class-name string `e` of a `new $x(...)` may denote, when the source
+    /// spells out enough of it: the classes the import declares whose names match one of its
+    /// [`Lowerer::name_patterns`], an exact name or one with computed parts (each match
+    /// instantiable). `None` when some pattern is all computed parts or matches no class: the
+    /// value may be of any class, or of one outside the import.
+    fn name_classes(&self, e: Node<'a>) -> Option<Vec<KnownClass>> {
+        let mut out = BTreeSet::new();
+        for pattern in self.name_patterns(e, 0) {
+            let class = match pattern.as_slice() {
+                [NamePart::Lit(name)] => {
+                    let name = name.trim_start_matches('\\');
+                    self.classes.get(name)?;
+                    vec![name.to_string()]
+                }
+                parts if parts.iter().any(|p| matches!(p, NamePart::Lit(_))) => {
+                    let matched: Vec<String> = self
+                        .classes
+                        .iter()
+                        .filter(|(key, info)| info.concrete && name_matches(parts, key))
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    if matched.is_empty() {
+                        return None;
+                    }
+                    matched
+                }
+                _ => return None,
+            };
+            out.extend(class.into_iter().map(|class| KnownClass {
+                class,
+                or_subclass: false,
+            }));
+        }
+        (!out.is_empty()).then(|| out.into_iter().collect())
+    }
+
+    /// The strings expression `e` may evaluate to, as patterns of lowercased literal parts and
+    /// computed parts ([`NamePart::Any`]): a string literal, `C::class`, a concatenation or
+    /// interpolation, either side of `?:` or `??`, and a local's
+    /// [`Lowerer::last_assignment`], up to a few assignments back.
+    fn name_patterns(&self, e: Node<'a>, depth: usize) -> Vec<Vec<NamePart>> {
+        /// More patterns than this make the string any string.
+        const MAX_PATTERNS: usize = 16;
+        let any = || vec![vec![NamePart::Any]];
+        let union = |sides: &[Option<Node<'a>>]| {
+            let mut out = Vec::new();
+            for s in sides.iter().flatten() {
+                out.extend(self.name_patterns(*s, depth));
+            }
+            if out.len() > MAX_PATTERNS { any() } else { out }
+        };
+        match e.kind() {
+            "string" | "encapsed_string" => {
+                let mut pattern = vec![NamePart::Lit(String::new())];
+                for c in named_of(e) {
+                    let part = match c.kind() {
+                        "string_content" => NamePart::Lit(self.text(c).to_lowercase()),
+                        "escape_sequence" => match self.text(c) {
+                            "\\\\" => NamePart::Lit("\\".into()),
+                            "\\'" | "\\\"" | "\\$" => NamePart::Lit(self.text(c)[1..].into()),
+                            _ => NamePart::Any,
+                        },
+                        _ => NamePart::Any,
+                    };
+                    push_part(&mut pattern, part);
+                }
+                vec![pattern]
+            }
+            "class_constant_access_expression" => match named_of(e).as_slice() {
+                [scope, name] if self.text(*name).eq_ignore_ascii_case("class") => {
+                    match self.class_ref(*scope) {
+                        Some(k) if !k.or_subclass => vec![vec![NamePart::Lit(k.class)]],
+                        _ => any(),
+                    }
+                }
+                _ => any(),
+            },
+            "binary_expression" => {
+                let (left, right) = (
+                    e.child_by_field_name("left"),
+                    e.child_by_field_name("right"),
+                );
+                match e.child_by_field_name("operator").map(|o| self.text(o)) {
+                    Some(".") => {
+                        let (Some(left), Some(right)) = (left, right) else {
+                            return any();
+                        };
+                        let (left, right) = (
+                            self.name_patterns(left, depth),
+                            self.name_patterns(right, depth),
+                        );
+                        if left.len() * right.len() > MAX_PATTERNS {
+                            return any();
+                        }
+                        let mut out = Vec::new();
+                        for l in &left {
+                            for r in &right {
+                                let mut p = l.clone();
+                                r.iter().for_each(|part| push_part(&mut p, part.clone()));
+                                out.push(p);
+                            }
+                        }
+                        out
+                    }
+                    Some("??") => union(&[left, right]),
+                    _ => any(),
+                }
+            }
+            "conditional_expression" => {
+                let body = e.child_by_field_name("body");
+                let alt = e.child_by_field_name("alternative");
+                match body {
+                    Some(_) => union(&[body, alt]),
+                    None => union(&[e.child_by_field_name("condition"), alt]),
+                }
+            }
+            "parenthesized_expression" => match named_of(e).as_slice() {
+                [inner] => self.name_patterns(*inner, depth),
+                _ => any(),
+            },
+            "variable_name" if depth < 4 => match self.last_assignment(self.var_name(e), e) {
+                Some(v) => self.name_patterns(v, depth + 1),
+                None => any(),
+            },
+            _ => any(),
+        }
+    }
+
+    /// The value the local `var` was last assigned before `at`, when the source says it for
+    /// certain: the right side of a plain `$var = ...;` statement earlier in a statement list
+    /// enclosing `at`, with nothing between them that may write `var` ([`Lowerer::may_write`])
+    /// and no loop around `at` that writes it. `None` when something other than the body may
+    /// change `var` between them: it is a by-reference parameter, a captured variable, a global or
+    /// static, a reference, or a top-level variable some function reaches as a global.
+    fn last_assignment(&self, var: &str, at: Node<'a>) -> Option<Node<'a>> {
+        if self.is_main && self.main_globals.iter().any(|g| g == var) {
+            return None;
+        }
+        let mut function = at;
+        while !matches!(
+            function.kind(),
+            "function_definition"
+                | "method_declaration"
+                | "anonymous_function"
+                | "arrow_function"
+                | "program"
+        ) {
+            function = function.parent()?;
+        }
+        let shared = self.param_nodes(function).into_iter().any(|p| {
+            p.child_by_field_name("name")
+                .is_some_and(|n| self.var_name(n) == var)
+                && named_of(p).iter().any(|c| c.kind() == "reference_modifier")
+        }) || self.shares_local(function, var);
+        if shared {
+            return None;
+        }
+        let mut cur = at;
+        while cur != function {
+            let parent = cur.parent()?;
+            if matches!(
+                parent.kind(),
+                "while_statement" | "do_statement" | "for_statement" | "foreach_statement"
+            ) && self.may_write(parent, var)
+            {
+                return None;
+            }
+            let sequence = matches!(
+                parent.kind(),
+                "compound_statement"
+                    | "program"
+                    | "colon_block"
+                    | "case_statement"
+                    | "default_statement"
+            );
+            let mut prev = cur.prev_named_sibling();
+            while let Some(s) = prev {
+                if sequence
+                    && s.kind() == "expression_statement"
+                    && let Some(a) = s.named_child(0)
+                    && a.kind() == "assignment_expression"
+                    && let (Some(left), Some(right)) = (
+                        a.child_by_field_name("left"),
+                        a.child_by_field_name("right"),
+                    )
+                    && left.kind() == "variable_name"
+                    && self.var_name(left) == var
+                {
+                    return Some(right);
+                }
+                if self.may_write(s, var) {
+                    return None;
+                }
+                prev = s.prev_named_sibling();
+            }
+            cur = parent;
+        }
+        None
+    }
+
+    /// Whether the body of `function` lets code other than its own statements change its local
+    /// `var`: it declares `var` `global` or `static`, binds it by reference (`&$var` in a closure's
+    /// `use`, an array or `$a = &$var`), captures it in a closure's `use`, or names variables at
+    /// run time.
+    fn shares_local(&self, function: Node<'a>, var: &str) -> bool {
+        let mut stack = vec![function];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "dynamic_variable_name" => return true,
+                "global_declaration"
+                | "function_static_declaration"
+                | "by_ref"
+                | "reference_assignment_expression"
+                | "anonymous_function_use_clause" => {
+                    let mut names = BTreeSet::new();
+                    self.variable_names(n, &mut names);
+                    if names.contains(var) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(named_of(n));
+        }
+        false
+    }
+
+    /// Whether running `node` may write the local `var`: an assignment to it or into it, `++`,
+    /// `list()`, `foreach`, `catch`, `unset`, a by-reference argument to a callee the import
+    /// declares (other than the constructor of a computed class), or naming variables at run time
+    /// (`$$x`, `extract()`, `parse_str()`).
+    fn may_write(&self, node: Node<'a>, var: &str) -> bool {
+        let mentions = |n: Node<'a>| {
+            let mut names = BTreeSet::new();
+            self.variable_names(n, &mut names);
+            names.contains(var)
+        };
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "function_definition"
+                | "method_declaration"
+                | "arrow_function"
+                | "anonymous_function"
+                | "anonymous_class" => continue,
+                k if is_type_declaration(k) => continue,
+                _ if self.names_variables_at_run_time(n) => return true,
+                "assignment_expression"
+                | "augmented_assignment_expression"
+                | "reference_assignment_expression"
+                    if n.child_by_field_name("left").is_some_and(mentions) =>
+                {
+                    return true;
+                }
+                "update_expression" | "list_literal" | "unset_statement" if mentions(n) => {
+                    return true;
+                }
+                "catch_clause"
+                    if n.child_by_field_name("name")
+                        .is_some_and(|v| self.var_name(v) == var) =>
+                {
+                    return true;
+                }
+                "foreach_statement" => {
+                    let body = n.child_by_field_name("body");
+                    if named_of(n)
+                        .into_iter()
+                        .skip(1)
+                        .any(|c| Some(c) != body && mentions(c))
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            let computed_new = n.kind() == "object_creation_expression"
+                && !named_of(n)
+                    .iter()
+                    .any(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"));
+            if !computed_new
+                && let Some(sig) = self.callee_signature(n)
+                && self
+                    .by_ref_arguments(n, &sig)
+                    .into_iter()
+                    .any(|v| self.var_name(v) == var)
+            {
+                return true;
+            }
+            stack.extend(named_of(n));
+        }
+        false
     }
 
     /// The function a free-function call names: `N\f` in namespace `N` if defined, else `f`.
@@ -2698,11 +3021,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
             "object_creation_expression" => {
-                let cls_node = named_of(node)
-                    .into_iter()
-                    .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"));
-                let Some(cls_node) = cls_node else {
-                    // `new class { ... }` or `new $c`: an untagged value.
+                let Some(classes) = self.created_classes(node) else {
+                    // `new class { ... }`, or `new $c` of a class the source does not tell: an
+                    // untagged value.
                     let args = self.eval_args(&arg_nodes, None);
                     let t = self.fresh_temp();
                     let mut sources = vec![Exp::new_str("object")];
@@ -2710,35 +3031,31 @@ impl<'a> Lowerer<'a> {
                     self.emit(StatementKind::assign(t.clone(), sources), node);
                     return Exp::variable(t.clone());
                 };
-                let key = self.resolve_class_key(cls_node);
-                let fq = self
-                    .classes
-                    .get(&key)
-                    .map(|c| c.fq.clone())
-                    .unwrap_or_else(|| self.text(cls_node).trim_start_matches('\\').to_string());
+                let named = named_of(node)
+                    .into_iter()
+                    .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"));
+                let fqs: Vec<String> = classes
+                    .iter()
+                    .map(|k| match (self.classes.get(&k.class), named) {
+                        (Some(c), _) => c.fq.clone(),
+                        (None, Some(n)) => self.text(n).trim_start_matches('\\').to_string(),
+                        (None, None) => k.class.clone(),
+                    })
+                    .collect();
                 let obj = self.fresh_temp();
-                self.emit(
-                    StatementKind::assign(
-                        obj.clone(),
-                        [Exp::ObjectRef(CallObject::LuaClass(fq.as_str().into()))],
-                    ),
-                    node,
-                );
-                match self.find_method(&key, "__construct") {
-                    Some(ctor) => {
-                        self.call_defined(
-                            ctor.fidx,
-                            Some(Exp::variable(obj.clone())),
-                            &arg_nodes,
-                            node,
-                        );
+                let tags = fqs
+                    .iter()
+                    .map(|fq| Exp::ObjectRef(CallObject::LuaClass(fq.as_str().into())));
+                self.emit(StatementKind::assign(obj.clone(), tags), node);
+                let ctors = self.constructors(&classes);
+                if !ctors.is_empty() {
+                    self.call_targets(&ctors, Some(Exp::variable(obj.clone())), &arg_nodes, node);
+                } else if !arg_nodes.is_empty() {
+                    let mut args = vec![Exp::variable(obj.clone())];
+                    args.extend(self.eval_args(&arg_nodes, None));
+                    for fq in &fqs {
+                        self.call_named(&format!("{fq}::__construct"), args.clone(), node);
                     }
-                    None if !arg_nodes.is_empty() => {
-                        let mut args = vec![Exp::variable(obj.clone())];
-                        args.extend(self.eval_args(&arg_nodes, None));
-                        self.call_named(&format!("{fq}::__construct"), args, node);
-                    }
-                    None => {}
                 }
                 Exp::variable(obj.clone())
             }
@@ -3134,6 +3451,58 @@ fn value_of(e: Exp) -> Exp {
         Exp::Path(ap) => Exp::Value(ap),
         other => other,
     }
+}
+
+/// A part of a string pattern ([`Lowerer::name_patterns`]).
+#[derive(Clone)]
+enum NamePart {
+    /// Lowercased literal text.
+    Lit(String),
+    /// Any text, computed at run time.
+    Any,
+}
+
+/// Appends `part` to `pattern`, merging it with a last part of the same kind.
+fn push_part(pattern: &mut Vec<NamePart>, part: NamePart) {
+    match (pattern.last_mut(), part) {
+        (Some(NamePart::Lit(last)), NamePart::Lit(s)) => last.push_str(&s),
+        (Some(NamePart::Any), NamePart::Any) => {}
+        (_, part) => pattern.push(part),
+    }
+}
+
+/// Whether the lowercased class name `name` matches `pattern` (a leading `\` is ignored).
+fn name_matches(pattern: &[NamePart], name: &str) -> bool {
+    let mut rest = name;
+    let mut anchored = true;
+    for (i, part) in pattern.iter().enumerate() {
+        match part {
+            NamePart::Any => anchored = false,
+            NamePart::Lit(lit) => {
+                let lit = if i == 0 {
+                    lit.trim_start_matches('\\')
+                } else {
+                    lit
+                };
+                let last = i + 1 == pattern.len();
+                if anchored {
+                    let Some(r) = rest.strip_prefix(lit) else {
+                        return false;
+                    };
+                    rest = r;
+                } else if last {
+                    return rest.ends_with(lit);
+                } else {
+                    let Some(at) = rest.find(lit) else {
+                        return false;
+                    };
+                    rest = &rest[at + lit.len()..];
+                }
+                anchored = true;
+            }
+        }
+    }
+    !anchored || rest.is_empty()
 }
 
 fn named_of<'a>(node: Node<'a>) -> Vec<Node<'a>> {
