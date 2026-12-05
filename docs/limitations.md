@@ -55,11 +55,9 @@
   (`return.#value <-* arg(0)`, [portcullis.md](portcullis.md#deep-reads)): the result's value
   reads everything under the object, and the result holds none of the object's fields. A finding
   that a copy model would report at a field under a string, or one that needs a saturating source
-  to stay saturating through `toString`, is not reported. On the Bluesky app with the Android
-  privacy models, the reported flow paths fall from 1097 to 691: 221 fewer results at a field
-  under a sink's string argument, at sink sites still reported, and 191 fewer at 64 sink sites a
-  saturating `File.listFiles` source reached only through a `toString` dispatch, along chains of
-  framework internals that hold no real flow. Every source still reaches a sink.
+  to stay saturating through `toString`, is not reported: a result at a field under a sink's
+  string argument, or at a sink that a saturating source (such as `File.listFiles`) reaches only
+  through a `toString` dispatch.
 
 ## Approximations register
 
