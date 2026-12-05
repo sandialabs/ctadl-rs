@@ -290,10 +290,9 @@ fn push_escape_note(notes: &mut Notifications, note: &ssa::EscapeNote) {
 /// The calls that are zero assignments (S10 of `docs/ir.md`), collected after the fixpoint: one
 /// [`notifications::UNRESOLVED_INDIRECT_CALL`] per function with an indirect call no target
 /// reached, and one [`notifications::CALL_WITHOUT_BODY`] per function called with neither a body
-/// nor a model. A function has no body when it is declared without one, or not declared at all
-/// (`declared` holds the functions with formals); it has no model when it has no summary. Each
-/// names the smallest of its examples by the printed name, so neither the order codegen emits the
-/// calls in nor the order the fixpoint resolves them in can change it.
+/// nor a model ([`crate::index_engine::IndexResult::bodiless_callees`]). Each names the smallest
+/// of its examples by the printed name, so neither the order codegen emits the calls in nor the
+/// order the fixpoint resolves them in can change it.
 fn push_zero_assignment_notes(
     notes: &mut Notifications,
     result: &crate::index_engine::IndexResult,
@@ -333,26 +332,24 @@ fn push_zero_assignment_notes(
                 .collect(),
         );
     }
-    let external: BTreeSet<crate::facts::FunctionId> =
-        result.external_function.iter().map(|(f,)| *f).collect();
-    let summarized: BTreeSet<crate::facts::FunctionId> =
-        result.summary.iter().map(|(f, ..)| *f).collect();
-    let mut bodyless: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let bodiless = result.bodiless_callees(&final_call, declared);
+    let mut bodyless_calls: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (site, callee) in &final_call {
-        let no_body = external.contains(callee) || !declared.contains(callee);
-        if !no_body || summarized.contains(callee) {
+        if !bodiless.contains(callee) {
             continue;
         }
         let caller = crate::facts::InsnSiteId::try_from(*site)
             .map(|s| name(s.func_id))
             .unwrap_or_default();
-        let (count, example) = bodyless.entry(name(*callee)).or_insert((0, caller.clone()));
+        let (count, example) = bodyless_calls
+            .entry(name(*callee))
+            .or_insert((0, caller.clone()));
         *count += 1;
         if caller < *example {
             *example = caller;
         }
     }
-    for (callee, (count, example)) in bodyless {
+    for (callee, (count, example)) in bodyless_calls {
         notes.push(
             &notifications::CALL_WITHOUT_BODY,
             notifications::DEFAULT_MESSAGE,
