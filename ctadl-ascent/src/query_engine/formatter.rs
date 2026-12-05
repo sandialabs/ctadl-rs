@@ -53,7 +53,7 @@ use crate::models::portcullis::QuerySpec;
 use crate::models::portcullis::ast::Target;
 use crate::models::{EndpointStats, UnmatchedReason};
 use crate::project::{AnalysisProject, ArtifactLanguage};
-use crate::query_engine::{Absorbed, QueryEndpoint, QueryPath};
+use crate::query_engine::{Absorbed, QueryEndpoint, QueryPath, SkipReason};
 
 /// One instruction's source location, as the index recorded it.
 ///
@@ -165,6 +165,7 @@ const NOTIF_BRIDGE_DIAGNOSIS: &str = "CTADL0010.bridge-model-diagnosis";
 const NOTIF_GENERATOR_MATCHED: &str = "CTADL0011.generator-matched";
 const NOTIF_MODEL_FILE_ERROR: &str = "CTADL0012.model-file-error";
 const NOTIF_QUERY_SIDE_SELECTS_NOTHING: &str = "CTADL0013.query-side-selects-nothing";
+const NOTIF_SANITIZER_WITHOUT_SITE: &str = "CTADL0014.sanitizer-without-site";
 const NOTIF_MATCH_SUMMARY: &str = "CTADL0100.endpoint-match-summary";
 const NOTIF_NO_PATHS: &str = "CTADL0102.no-paths-found";
 const NOTIF_PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
@@ -182,6 +183,13 @@ pub struct QueryDiagnostics {
     /// What Stage 1 did, keyed by (model file, generator index, direction). A zero
     /// `endpoints_matched` is a generator that declared a port and matched nothing.
     pub generator_stats: BTreeMap<(path::PathBuf, usize, TaintDirection), EndpointStats>,
+    /// [`Self::generator_stats`] for the generators that declare a sanitizer, which has no
+    /// direction.
+    pub sanitizer_stats: BTreeMap<(path::PathBuf, usize), EndpointStats>,
+    /// The sanitizer sites the run applied.
+    pub sanitizer_sites: usize,
+    /// The sanitizer rules that cut nothing, each with why, in (file, generator) order.
+    pub sanitizers_without_site: Vec<SanitizerWithoutSite>,
     /// Names Stage 1 matched that the index does not contain (see [`BuiltEndpoints`]).
     ///
     /// [`BuiltEndpoints`]: crate::query_engine::BuiltEndpoints
@@ -222,6 +230,14 @@ impl QueryDiagnostics {
             TAINTED_PATH_RULE_ID
         }
     }
+}
+
+/// A sanitizer rule that matched a function but cuts nothing, as `CTADL0014` names it.
+#[derive(Debug, Clone)]
+pub struct SanitizerWithoutSite {
+    pub file: path::PathBuf,
+    pub generator: usize,
+    pub reason: SkipReason,
 }
 
 /// The query a run answered, and whether each of its sides selected a matched endpoint.
@@ -496,19 +512,34 @@ fn build_invocation(
     // notification points at the model *file* — `EndpointMatch` carries no provenance and
     // serde_json gives no spans, so there is no line/column to point at. Which of the
     // several ways it can produce nothing happened is what `unmatched_message` reports:
-    // "matched no function" is only one of them.
+    // "matched no function" is only one of them. A sanitizer rule gets one too, but its ports
+    // are not among the source and sink ports `CTADL0100` counts.
     let mut unmatched_declarations = 0usize;
     let mut ports_unmatched = 0usize;
-    for ((file, index, direction), stats) in &diagnostics.generator_stats {
+    let declarations = diagnostics
+        .generator_stats
+        .iter()
+        .map(|((file, index, direction), stats)| {
+            let direction = match direction {
+                TaintDirection::Forward => "source",
+                TaintDirection::Backward => "sink",
+            };
+            (file, index, direction, stats)
+        })
+        .chain(
+            diagnostics
+                .sanitizer_stats
+                .iter()
+                .map(|((file, index), stats)| (file, index, "sanitizer", stats)),
+        );
+    for (file, index, direction, stats) in declarations {
         if stats.endpoints_matched > 0 {
             continue;
         }
         unmatched_declarations += 1;
-        ports_unmatched += stats.ports_declared;
-        let direction = match direction {
-            TaintDirection::Forward => "source",
-            TaintDirection::Backward => "sink",
-        };
+        if direction != "sanitizer" {
+            ports_unmatched += stats.ports_declared;
+        }
         let file_display = file.display().to_string();
         let detail = unmatched_message(*index, &file_display, direction, stats);
         let mut properties = BTreeMap::from([
@@ -675,6 +706,31 @@ fn build_invocation(
         ));
     }
 
+    // CTADL0014: a sanitizer rule that matched a function but cuts nothing.
+    for unsited in &diagnostics.sanitizers_without_site {
+        let file = unsited.file.display().to_string();
+        let index = unsited.generator;
+        let reason = unsited.reason.id();
+        config_notifications.push(at_file(
+            notification_with_message_id(
+                NOTIF_SANITIZER_WITHOUT_SITE,
+                reason,
+                "warning",
+                vec![index.to_string(), file.clone()],
+                format!(
+                    "Model rule {index} in '{file}' declares a sanitizer {}",
+                    sanitizer_without_site_clause(unsited.reason)
+                ),
+                BTreeMap::from([
+                    ("file".to_string(), serde_json::json!(file)),
+                    ("generator".to_string(), serde_json::json!(index)),
+                    ("reason".to_string(), serde_json::json!(reason)),
+                ]),
+            ),
+            &unsited.file,
+        ));
+    }
+
     // CTADL0006/0007: declared but nothing survived to a `QueryEndpoint`. These carry
     // `associatedRule` (§3.58.3) because they explain why the run's rule, `C0001` or `C0007`,
     // could not be evaluated.
@@ -801,38 +857,49 @@ fn build_invocation(
                 ports_unmatched
             )
         },
-        BTreeMap::from([
-            (
-                "sourcesDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared),
-            ),
-            (
-                "sinksDeclared".to_string(),
-                serde_json::json!(diagnostics.sinks_declared),
-            ),
-            (
-                "sourcesMatched".to_string(),
-                serde_json::json!(diagnostics.sources_matched),
-            ),
-            (
-                "sinksMatched".to_string(),
-                serde_json::json!(diagnostics.sinks_matched),
-            ),
-            (
-                "portsDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared + diagnostics.sinks_declared),
-            ),
-            (
-                "portsUnmatched".to_string(),
-                serde_json::json!(ports_unmatched),
-            ),
-            // One per `CTADL0004` above: the (generator, direction) declarations that
-            // produced no endpoint. In generator-direction units, not ports.
-            (
-                "unmatchedDeclarations".to_string(),
-                serde_json::json!(unmatched_declarations),
-            ),
-        ]),
+        {
+            let mut properties = BTreeMap::from([
+                (
+                    "sourcesDeclared".to_string(),
+                    serde_json::json!(diagnostics.sources_declared),
+                ),
+                (
+                    "sinksDeclared".to_string(),
+                    serde_json::json!(diagnostics.sinks_declared),
+                ),
+                (
+                    "sourcesMatched".to_string(),
+                    serde_json::json!(diagnostics.sources_matched),
+                ),
+                (
+                    "sinksMatched".to_string(),
+                    serde_json::json!(diagnostics.sinks_matched),
+                ),
+                (
+                    "portsDeclared".to_string(),
+                    serde_json::json!(diagnostics.sources_declared + diagnostics.sinks_declared),
+                ),
+                (
+                    "portsUnmatched".to_string(),
+                    serde_json::json!(ports_unmatched),
+                ),
+                // One per `CTADL0004` above: the (generator, direction) declarations, and the
+                // sanitizer rules, that produced no endpoint. In declaration units, not ports.
+                (
+                    "unmatchedDeclarations".to_string(),
+                    serde_json::json!(unmatched_declarations),
+                ),
+            ]);
+            // Only in a run with sanitizer sites, so that a run without them has the properties it
+            // had before sanitizers existed, which `ctadl diff-query` compares.
+            if diagnostics.sanitizer_sites > 0 {
+                properties.insert(
+                    "sanitizerSites".to_string(),
+                    serde_json::json!(diagnostics.sanitizer_sites),
+                );
+            }
+            properties
+        },
     ));
 
     // In an absorbing run its descriptor carries the absorbing text (see `ctadl_tool`).
@@ -1210,12 +1277,53 @@ fn unmatched_reason_phrase(reason: &UnmatchedReason) -> String {
     }
 }
 
+/// What follows "declares a sanitizer" in `CTADL0014`'s message for `reason`.
+fn sanitizer_without_site_clause(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::NoCallSite => "on a function the index has no call of, so it cuts nothing.",
+        SkipReason::TargetNotSanitized => {
+            "on a function whose every call can also reach a target with no sanitizer on the \
+             port, so it cuts nothing."
+        }
+        SkipReason::WritesPastArguments => {
+            "at a call whose model writes its rows past the call's arguments, between the \
+             caller's own variables, so no step crosses onto the port and it cuts nothing at \
+             that call."
+        }
+        SkipReason::NoBodyOrSummary => {
+            "on calls whose callees have no body and no summary, so no step crosses them and it \
+             cuts nothing until the index has a propagation for them."
+        }
+    }
+}
+
 /// The `CTADL00xx`/`CTADL01xx` descriptors, declared once in `tool.driver.notifications`
 /// (§3.19.24) so every notification's `message.id` resolves. In an absorbing run (`absorbing`),
 /// the descriptors of the notifications it words for its absorbing results carry that text.
 fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
     const NO_SOURCES: &str = "No taint sources were configured, but {0} sink endpoint(s) were. A \
                               taint query with no source is vacuous.";
+    let without_site: Vec<(&str, String)> = [
+        SkipReason::NoCallSite,
+        SkipReason::TargetNotSanitized,
+        SkipReason::WritesPastArguments,
+        SkipReason::NoBodyOrSummary,
+    ]
+    .into_iter()
+    .map(|reason| {
+        (
+            reason.id(),
+            format!(
+                "Model rule {{0}} in '{{1}}' declares a sanitizer {}",
+                sanitizer_without_site_clause(reason)
+            ),
+        )
+    })
+    .collect();
+    let without_site: Vec<(&str, &str)> = without_site
+        .iter()
+        .map(|(id, text)| (*id, text.as_str()))
+        .collect();
     vec![
         notification_descriptor(
             NOTIF_NO_ENDPOINTS,
@@ -1355,6 +1463,12 @@ fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
             "Query side selects nothing",
             "A side of the run's query selects no matched endpoint",
             "The {0} side of {1} selects no matched {0} endpoint, so the query reports no path.",
+        ),
+        notification_descriptor_multi(
+            NOTIF_SANITIZER_WITHOUT_SITE,
+            "Sanitizer without a site",
+            "A sanitizer rule matched a function but cuts nothing",
+            &without_site,
         ),
         notification_descriptor_multi(
             NOTIF_MATCH_SUMMARY,
@@ -1648,7 +1762,7 @@ async fn async_format_sarif(
             diagnostics
                 .query
                 .as_ref()
-                .map(|q| (&q.spec, path_stats.reported)),
+                .map(|q| (&q.spec, path_stats.reported, diagnostics.sanitizer_sites)),
         ),
         execution_successful,
     ))
@@ -1733,8 +1847,9 @@ fn ctadl_tool(absorbing: bool) -> Tool {
 
 /// Assembles the run, and the document around it, out of what a run produced. The tool is the
 /// one for the run's rule (see [`ctadl_tool`]), and declares the descriptors of the index's
-/// notifications beside its own. `query` is the query the run answered, with
-/// its number of path results; the run's `query` property records it.
+/// notifications beside its own. `query` is the query the run answered, with its number of flow
+/// path results and of sanitizer sites; the run's `query` property records them, the sites only
+/// when there are some.
 ///
 /// Shared by the indexed path and the model-check one so that the two files differ only in what
 /// they *say* -- same tool, same key order, same shape.
@@ -1745,7 +1860,7 @@ fn sarif_document(
     sarif_data: SarifData,
     parquet_dirs: Vec<String>,
     diagnostics: &QueryDiagnostics,
-    query: Option<(&QuerySpec, usize)>,
+    query: Option<(&QuerySpec, usize, usize)>,
 ) -> serde_json::Value {
     let mut tool = ctadl_tool(diagnostics.absorbing());
     let declared = tool.driver.notifications.get_or_insert_with(Vec::new);
@@ -1802,7 +1917,7 @@ fn sarif_document(
     if !original_uri_base_ids.is_empty() {
         run.original_uri_base_ids = Some(original_uri_base_ids);
     }
-    if let Some((spec, results)) = query {
+    if let Some((spec, results, sanitizer_sites)) = query {
         let mut recorded = serde_json::Map::new();
         recorded.insert("text".to_string(), serde_json::json!(spec.text));
         recorded.insert(
@@ -1814,6 +1929,12 @@ fn sarif_document(
             recorded.insert("name".to_string(), serde_json::json!(name));
         }
         recorded.insert("results".to_string(), serde_json::json!(results));
+        if sanitizer_sites > 0 {
+            recorded.insert(
+                "sanitizerSites".to_string(),
+                serde_json::json!(sanitizer_sites),
+            );
+        }
         run.properties = Some(
             PropertyBag::builder()
                 .additional_properties(BTreeMap::from([(

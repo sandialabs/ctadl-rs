@@ -1217,27 +1217,10 @@ fn match_summary(doc: &Value) -> &Value {
     found[0]
 }
 
-/// With a sanitizer on `esc`'s return, every form reports exactly the unsanitized flow paths of
-/// `sanitize.c`: none through a call of `esc`, to a sink of either kind, and the one through
-/// `wrap`, whose own summary crosses the call.
-#[test]
-#[ignore = "red: phase 7"]
-fn sanitized_forms_follow_from_the_table() {
-    for model in [None, Some(SanitizeModel::Esc)] {
-        check_forms(
-            &format!("sanitize.c with {model:?}"),
-            &SanitizeModel::table(model),
-            &sanitize_forms(),
-            |form| sanitize_answer(model, form),
-        );
-    }
-}
-
 /// A sanitizer rule that matches no function changes no flow path result, no run property and
 /// no notification but its own `CTADL0004`, which `CTADL0100` counts among the unmatched
 /// declarations.
 #[test]
-#[ignore = "red: phase 7"]
 fn sanitizers_do_not_change_a_run_without_sites() {
     let query = Some("each source -> each sink");
     let without = sanitize_sarif(None, query);
@@ -1295,7 +1278,6 @@ fn sanitizers_do_not_change_a_run_without_sites() {
 /// a run with none records neither, whether or not its models hold a sanitizer. `esc` is called
 /// in `sql_escaped`, `html_escaped` and `wrap`: three sites.
 #[test]
-#[ignore = "red: phase 7"]
 fn a_sanitized_run_is_recorded() {
     for (model, sites) in [
         (Some(SanitizeModel::Esc), Some(3)),
@@ -1321,7 +1303,6 @@ fn a_sanitized_run_is_recorded() {
 /// so no step crosses it. Rule 0, on `esc`, has sites and is not named. The descriptor is in the
 /// driver's, as every notification's is.
 #[test]
-#[ignore = "red: phase 7"]
 fn a_sanitizer_without_a_site_is_named() {
     let doc = sanitize_sarif(
         Some(SanitizeModel::Unsited),
@@ -1734,6 +1715,17 @@ fn every_form_follows_from_the_table() {
             &model.table(),
             &absorbing_forms(absorbing_selections()),
             |form| absorbing_answer(model, form),
+        );
+    }
+    // sanitize.c, without sanitizers and with one on `esc`'s return: every form reports exactly
+    // the unsanitized flow paths, none through a call of `esc`, to a sink of either kind, and the
+    // one through `wrap`, whose own summary crosses the call.
+    for model in [None, Some(SanitizeModel::Esc)] {
+        check_forms(
+            &format!("sanitize.c with {model:?}"),
+            &SanitizeModel::table(model),
+            &sanitize_forms(),
+            |form| sanitize_answer(model, form),
         );
     }
 

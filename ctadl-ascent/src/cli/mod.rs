@@ -9,7 +9,7 @@ all the intermediate files should be stored; the API below this should be writte
 as parameters.
 */
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub mod diff_index;
@@ -1092,6 +1092,66 @@ pub struct QueryStatus {
     pub model_check_only: bool,
 }
 
+/// The sanitizer rules that cut nothing, each with the first reason that holds
+/// ([`query_engine::sanitizer_rule_reason`]), in (file, rule) order. `rules` names the
+/// sanitizers each rule emitted, and `bodiless` the callees with no body and no model
+/// ([`IndexResult::bodiless_callees`]). Only the callees of the sites are tested for a model
+/// that writes past their arguments, and only when there is a site.
+fn sanitizers_without_site(
+    built: &query_engine::BuiltSanitizers,
+    rules: &BTreeMap<(std::path::PathBuf, usize), Vec<crate::models::matches::SanitizerMatch>>,
+    bodiless: &BTreeSet<facts::FunctionId>,
+    ids: &facts::IdMap,
+) -> Vec<query_engine::formatter::SanitizerWithoutSite> {
+    let callees: BTreeSet<facts::FunctionId> = built
+        .site_callees
+        .iter()
+        .flat_map(|(_, callees)| callees.iter().copied())
+        .collect();
+    let kinds: HashMap<facts::FunctionId, query_engine::SiteCallee> = callees
+        .iter()
+        .map(|callee| {
+            let name = crate::index_engine::func_name(Some(ids), *callee);
+            let kind = query_engine::SiteCallee {
+                writes_past_arguments: android_intent::is_rewritten_extras_call(name),
+                bodiless: bodiless.contains(callee),
+            };
+            (*callee, kind)
+        })
+        .collect();
+    let site_callees: HashMap<_, &[facts::FunctionId]> = built
+        .site_callees
+        .iter()
+        .map(|(sanitizer, callees)| (*sanitizer, callees.as_slice()))
+        .collect();
+    let mut skipped: HashMap<_, Vec<query_engine::SkipReason>> = HashMap::new();
+    for (sanitizer, _, reason) in &built.skipped {
+        skipped.entry(*sanitizer).or_default().push(*reason);
+    }
+    rules
+        .iter()
+        .filter_map(|((file, generator), sanitizers)| {
+            let callees: Vec<query_engine::SiteCallee> = sanitizers
+                .iter()
+                .filter_map(|s| site_callees.get(s))
+                .flat_map(|callees| callees.iter().map(|c| kinds[c]))
+                .collect();
+            let skipped: Vec<query_engine::SkipReason> = sanitizers
+                .iter()
+                .filter_map(|s| skipped.get(s))
+                .flatten()
+                .copied()
+                .collect();
+            let reason = query_engine::sanitizer_rule_reason(&callees, &skipped)?;
+            Some(query_engine::formatter::SanitizerWithoutSite {
+                file: file.clone(),
+                generator: *generator,
+                reason,
+            })
+        })
+        .collect()
+}
+
 /// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
@@ -1153,24 +1213,28 @@ pub fn query(
         let mut model_matches = crate::models::ProgramModelMatches::default();
         let portcullis_models = crate::models::PortcullisModelSet::scan(models)?;
         let query = portcullis_models.query_spec()?;
-        // The callees an absorbing query's taint can end at, by the test `CTADL0111` uses. The
-        // declared functions are the index's, not the formals query-time endpoints add below.
-        let bodiless: Vec<(facts::FunctionId,)> =
-            if query.target == crate::models::portcullis::ast::Target::Absorbing {
+        // The callees with no body and no model, by the test `CTADL0111` uses: an absorbing
+        // query's taint can end at one, and a sanitizer rule whose callees are all such cuts
+        // nothing. The declared functions are the index's, not the formals query-time endpoints
+        // add below.
+        let absorbing = query.target == crate::models::portcullis::ast::Target::Absorbing;
+        let bodiless: BTreeSet<facts::FunctionId> =
+            if absorbing || portcullis_models.declares_sanitizer() {
                 let declared: BTreeSet<facts::FunctionId> = index_facts
                     .formal_param
                     .iter()
                     .map(|(f, _, _)| *f)
                     .collect();
-                let bodiless = index_result.bodiless_callees(&final_call, &declared);
-                diagnostics.bodiless_calls = final_call
-                    .iter()
-                    .filter(|(_, callee)| bodiless.contains(callee))
-                    .count();
-                bodiless.into_iter().map(|f| (f,)).collect()
+                index_result.bodiless_callees(&final_call, &declared)
             } else {
-                Vec::new()
+                BTreeSet::new()
             };
+        if absorbing {
+            diagnostics.bodiless_calls = final_call
+                .iter()
+                .filter(|(_, callee)| bodiless.contains(callee))
+                .count();
+        }
         diagnostics.target = query.target;
         // Nothing after this reads them.
         drop(std::mem::take(&mut index_result.summary));
@@ -1208,6 +1272,23 @@ pub fn query(
                     .entry((file.path.clone(), rule, direction))
                     .or_default()
                     .merge(&stats);
+            }
+            for (rule, stats) in crate::models::portcullis_sanitizer_stats(file) {
+                diagnostics
+                    .sanitizer_stats
+                    .entry((file.path.clone(), rule))
+                    .or_default()
+                    .merge(&stats);
+            }
+        }
+        // The run keeps one sanitizer per port; this names the rules behind each.
+        let mut sanitizer_rules: BTreeMap<(std::path::PathBuf, usize), Vec<_>> = BTreeMap::new();
+        for file in &portcullis_report.files {
+            for (rule, sanitizer) in &file.sanitizers {
+                sanitizer_rules
+                    .entry((file.path.clone(), *rule))
+                    .or_default()
+                    .push(*sanitizer);
             }
         }
         log::debug!(
@@ -1256,6 +1337,23 @@ pub fn query(
             endpoints.extend(built.endpoints);
             formal_params.extend(built.formals);
             wildcard_sinks = built.wildcard_sinks;
+        }
+        let mut sanitizers = Vec::new();
+        if !model_matches.sanitizers.is_empty() {
+            let built = query_engine::build_sanitizer_sites(
+                &model_matches.sanitizers,
+                &ids,
+                &index_facts.compute_arg_arity().into_iter().collect(),
+                &final_call,
+                &index_facts.actual_param,
+            );
+            diagnostics
+                .unresolved_functions
+                .extend(built.unresolved_functions.iter().cloned());
+            diagnostics.sanitizers_without_site =
+                sanitizers_without_site(&built, &sanitizer_rules, &bodiless, &ids);
+            diagnostics.sanitizer_sites = built.sites.len();
+            sanitizers = built.sites;
         }
         query_engine::merge_endpoints(&mut endpoints);
         query_engine::merge_endpoints(&mut wildcard_sinks);
@@ -1312,10 +1410,15 @@ pub fn query(
             .query(query)
             .endpoints(endpoints)
             .wildcard_sinks(wildcard_sinks)
+            .sanitizers(sanitizers)
             .formal_param(formal_params)
             .actual_param(index_facts.actual_param.clone())
             .call(final_call.clone())
-            .bodiless(bodiless)
+            .bodiless(if absorbing {
+                bodiless.into_iter().map(|f| (f,)).collect()
+            } else {
+                Vec::new()
+            })
             .assign(index_result.assign_like)
             .deep_assign(index_result.deep_assign)
             .paths(index_result.paths);

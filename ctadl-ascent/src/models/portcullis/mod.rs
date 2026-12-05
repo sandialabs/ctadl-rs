@@ -50,6 +50,7 @@ use std::path::{Path as FsPath, PathBuf};
 use crate::error::{Error, ErrorContext};
 use crate::models::ProgramModelMatches;
 use crate::models::match_index::ProgramMatchIndex;
+use crate::models::matches::SanitizerMatch;
 
 pub mod allocator;
 pub mod ast;
@@ -508,6 +509,17 @@ impl PortcullisModelSet {
         self.files.iter().any(|f| f.program.uses_callsig())
     }
 
+    /// Whether any rule in the set has a `sanitizer` head.
+    pub fn declares_sanitizer(&self) -> bool {
+        self.files.iter().any(|f| {
+            f.program.rules.iter().any(|r| {
+                r.heads
+                    .iter()
+                    .any(|h| matches!(h.kind, ast::HeadKind::Sanitizer { .. }))
+            })
+        })
+    }
+
     /// The files with a rule that has a `source` or `sink` head, whether or not it matches.
     /// What the endpoint digest an index records is taken over, so a property of the files
     /// alone: `ctadl index` and `ctadl query` must agree on it without matching anything.
@@ -737,6 +749,7 @@ impl<'a> PortcullisMatcher<'a> {
                     labels: (0..rules.len()).map(|ri| file.label(ri)).collect(),
                     skipped_rules: 0,
                     queries: file.program.queries.len(),
+                    sanitizers: Vec::new(),
                 };
                 let mut emitted = PortcullisErrors::default();
                 for (ri, state) in rules.into_iter().enumerate() {
@@ -773,6 +786,7 @@ impl<'a> PortcullisMatcher<'a> {
                         out.sanitizers.push(sanitizer);
                     }
                 }
+                file_report.sanitizers = rows.sanitizers.into_iter().collect();
                 errors.extend_unique(emitted);
                 if !errors.is_empty() {
                     return Err(file.error(errors));
@@ -925,6 +939,10 @@ pub struct PortcullisFileReport {
     pub skipped_rules: usize,
     /// The file's `query` statements, which only `ctadl query` reads.
     pub queries: usize,
+    /// Each sanitizer the file emitted, once per label that emitted it, in no particular order.
+    /// The run keeps one sanitizer per port over every rule and file; this names the rules
+    /// behind one.
+    pub sanitizers: Vec<(usize, SanitizerMatch)>,
 }
 
 impl PortcullisFileReport {

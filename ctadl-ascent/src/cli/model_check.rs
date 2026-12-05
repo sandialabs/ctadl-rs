@@ -137,6 +137,7 @@ impl ModelCheckOutcome {
         );
         QueryDiagnostics {
             generator_stats: self.endpoint_stats,
+            sanitizer_stats: self.sanitizer_stats,
             sources_declared,
             sinks_declared,
             sources_matched,

@@ -161,8 +161,8 @@ pub mod search;
 
 pub use answer::{Absorbed, QueryPath};
 pub use endpoints::{
-    BuiltEndpoints, BuiltSanitizers, SkipReason, build_query_endpoints, build_sanitizer_sites,
-    merge_endpoints,
+    BuiltEndpoints, BuiltSanitizers, SiteCallee, SkipReason, build_query_endpoints,
+    build_sanitizer_sites, merge_endpoints, sanitizer_rule_reason,
 };
 pub use search::reach_projection;
 

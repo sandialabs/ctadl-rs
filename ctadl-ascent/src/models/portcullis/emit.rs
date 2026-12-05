@@ -216,7 +216,9 @@ pub struct Emitted {
     endpoints: HashSet<(usize, EndpointMatch)>,
     propagations: HashSet<(usize, PropagationMatch)>,
     deep_propagations: HashSet<(usize, DeepPropagationMatch)>,
-    sanitizers: HashSet<(usize, SanitizerMatch)>,
+    /// Which labels emitted each sanitizer. The file report keeps it, so that a sanitizer that
+    /// applies at no site can be traced back to the rules that declared it.
+    pub(super) sanitizers: HashSet<(usize, SanitizerMatch)>,
     /// What `sanitizers` holds, in the order it was emitted: a port two labels matched is here
     /// twice, until the file finishes and keeps one sanitizer per port.
     pub(super) sanitizer_order: Vec<SanitizerMatch>,

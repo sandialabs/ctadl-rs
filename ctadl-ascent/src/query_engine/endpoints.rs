@@ -245,13 +245,65 @@ pub fn merge_endpoints(endpoints: &mut Vec<(crate::query_engine::QueryEndpoint,)
     });
 }
 
-/// Why a sanitizer match left out a call site, or applies at none.
+/// Why a sanitizer match left out a call site, or why a sanitizer rule cuts nothing. The first
+/// two are what [`build_sanitizer_sites`] records; [`sanitizer_rule_reason`] picks among all four.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SkipReason {
     /// The function has no call site in the index.
     NoCallSite,
     /// The site has a resolved target that carries no sanitizer on the port.
     TargetNotSanitized,
+    /// A site's callee is a call whose model writes its rows past the call's arguments, between
+    /// the caller's own variables, so no step crosses onto the port.
+    WritesPastArguments,
+    /// Every site's callee has no body and no `summary` row, so no step crosses the call.
+    NoBodyOrSummary,
+}
+
+impl SkipReason {
+    /// The reason as an identifier, for a notification's `message.id` and `reason`.
+    pub fn id(self) -> &'static str {
+        match self {
+            SkipReason::NoCallSite => "noCallSite",
+            SkipReason::TargetNotSanitized => "targetNotSanitized",
+            SkipReason::WritesPastArguments => "writesPastArguments",
+            SkipReason::NoBodyOrSummary => "noBodyOrSummary",
+        }
+    }
+}
+
+/// What the query knows of a callee at a sanitizer site.
+#[derive(Clone, Copy, Debug)]
+pub struct SiteCallee {
+    /// A call whose model writes past its arguments.
+    pub writes_past_arguments: bool,
+    /// No body and no `summary` row.
+    pub bodiless: bool,
+}
+
+/// Why one sanitizer rule cuts nothing, if it does not. `callees` are the callees at the rule's
+/// sites, and `skipped` what its matches left out.
+///
+/// A rule with no site gets [`SkipReason::NoCallSite`] when none of its matches has a call site,
+/// and [`SkipReason::TargetNotSanitized`] otherwise. A rule with a site gets the first that holds
+/// of [`SkipReason::WritesPastArguments`] (for any callee) and [`SkipReason::NoBodyOrSummary`]
+/// (for every callee), or none. A rule that matched no indexed function has neither, and gets
+/// none: `CTADL0005` names its function.
+pub fn sanitizer_rule_reason(callees: &[SiteCallee], skipped: &[SkipReason]) -> Option<SkipReason> {
+    if callees.is_empty() {
+        return if skipped.contains(&SkipReason::TargetNotSanitized) {
+            Some(SkipReason::TargetNotSanitized)
+        } else {
+            skipped.first().map(|_| SkipReason::NoCallSite)
+        };
+    }
+    if callees.iter().any(|c| c.writes_past_arguments) {
+        Some(SkipReason::WritesPastArguments)
+    } else if callees.iter().all(|c| c.bodiless) {
+        Some(SkipReason::NoBodyOrSummary)
+    } else {
+        None
+    }
 }
 
 /// The outcome of resolving sanitizer matches against the index.
@@ -261,6 +313,9 @@ pub struct BuiltSanitizers {
     /// What each match left out: a call site of a function-anchored match with a target that
     /// is not sanitized, with the site; or a match with no call site at all, with none.
     pub skipped: Vec<(SanitizerMatch, Option<PackedInsnSiteId>, SkipReason)>,
+    /// Each match that applies at a site, with every resolved target of its sites, sorted and
+    /// deduplicated.
+    pub site_callees: Vec<(SanitizerMatch, Vec<facts::FunctionId>)>,
     /// Names matched that the index does not contain, deduplicated.
     pub unresolved_functions: BTreeSet<String>,
 }
@@ -333,6 +388,7 @@ pub fn build_sanitizer_sites(
         return BuiltSanitizers {
             sites: Vec::new(),
             skipped: Vec::new(),
+            site_callees: Vec::new(),
             unresolved_functions,
         };
     }
@@ -364,8 +420,10 @@ pub fn build_sanitizer_sites(
 
     let mut ports: Vec<(FunctionId, PackedInsnSiteId, FormalIndex, facts::Path)> = Vec::new();
     let mut skipped = Vec::new();
+    let mut site_callees = Vec::new();
     for r in &resolved {
         let mut any_site = false;
+        let mut callees = Vec::new();
         for site in &sites_of[&r.callee] {
             let Ok(insn_site) = InsnSiteId::try_from(site) else {
                 continue;
@@ -388,10 +446,18 @@ pub fn build_sanitizer_sites(
                 }
             }
             any_site = true;
+            if !r.formals.is_empty() {
+                callees.extend_from_slice(&targets[site]);
+            }
             ports.extend(r.formals.iter().map(|f| (caller, *site, *f, r.m.path)));
         }
         if !any_site {
             skipped.push((*r.m, None, SkipReason::NoCallSite));
+        }
+        if !callees.is_empty() {
+            callees.sort_unstable();
+            callees.dedup();
+            site_callees.push((*r.m, callees));
         }
     }
     ports.sort_unstable_by(|a, b| {
@@ -431,6 +497,7 @@ pub fn build_sanitizer_sites(
     BuiltSanitizers {
         sites,
         skipped,
+        site_callees,
         unresolved_functions,
     }
 }
@@ -671,6 +738,58 @@ mod tests {
             assert_eq!(got, skipped, "{what}");
             let unresolved: BTreeSet<String> = unresolved.iter().map(|s| s.to_string()).collect();
             assert_eq!(built.unresolved_functions, unresolved, "{what}");
+        }
+    }
+
+    /// A sanitizer rule is named by the first reason that holds: with no site, whether any of
+    /// its matches had a call site; with sites, a call whose model writes past its arguments
+    /// before a callee with no body, and none when a step can cross one of its calls.
+    #[test]
+    fn a_skipped_sanitizer_gets_the_first_reason_that_holds() {
+        use super::{SiteCallee, SkipReason, sanitizer_rule_reason};
+        let callee = |writes_past_arguments, bodiless| SiteCallee {
+            writes_past_arguments,
+            bodiless,
+        };
+        let (crossable, bodiless) = (callee(false, false), callee(false, true));
+        let rewritten = |bodiless| callee(true, bodiless);
+        use SkipReason::*;
+        let rows: Vec<(&str, Vec<SiteCallee>, Vec<SkipReason>, Option<SkipReason>)> = vec![
+            ("no match resolved", vec![], vec![], None),
+            ("no call site", vec![], vec![NoCallSite], Some(NoCallSite)),
+            (
+                "a site with a target that is not sanitized",
+                vec![],
+                vec![NoCallSite, TargetNotSanitized],
+                Some(TargetNotSanitized),
+            ),
+            (
+                "a rewritten call with a body",
+                vec![rewritten(false), crossable],
+                vec![],
+                Some(WritesPastArguments),
+            ),
+            (
+                "a rewritten call with no body",
+                vec![bodiless, rewritten(true)],
+                vec![],
+                Some(WritesPastArguments),
+            ),
+            (
+                "every callee bodiless",
+                vec![bodiless, bodiless],
+                vec![TargetNotSanitized],
+                Some(NoBodyOrSummary),
+            ),
+            (
+                "one site a step can cross",
+                vec![bodiless, crossable],
+                vec![NoCallSite],
+                None,
+            ),
+        ];
+        for (what, callees, skipped, want) in rows {
+            assert_eq!(sanitizer_rule_reason(&callees, &skipped), want, "{what}");
         }
     }
 }
