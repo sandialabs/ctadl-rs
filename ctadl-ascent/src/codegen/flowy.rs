@@ -409,6 +409,7 @@ pub fn check_with_config<P: AsRef<Path>>(
         endpoints,
         wildcard_sinks: Vec::new(),
         query: check_query(),
+        sanitizers: Vec::new(),
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 

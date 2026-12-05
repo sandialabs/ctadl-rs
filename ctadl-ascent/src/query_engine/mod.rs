@@ -55,6 +55,27 @@ pub struct QueryFacts {
     /// The query the run answers: which of `endpoints` are its sources and sinks.
     #[builder(default)]
     pub query: QuerySpec,
+    /// The sanitizer sites: the call sites whose output at a port the query treats as safe.
+    #[builder(default)]
+    pub sanitizers: Vec<SanitizerSite>,
+}
+
+/// A call site where a sanitizer applies, and its port there: the call-argument variable of
+/// `formal` at `site`, at `path` and every extension of it. A step that carries the call's
+/// output onto that vertex is not taken.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct SanitizerSite {
+    /// The function the call is in.
+    pub caller: FunctionId,
+    /// The call instruction.
+    pub site: PackedInsnSiteId,
+    /// The port: the return or an argument.
+    pub formal: FormalIndex,
+    /// The port's access path.
+    pub path: Path,
+    /// The variable the call wires to the port, from `actual_param`; `None` when there is none
+    /// (a return the caller drops).
+    pub actual: Option<FlowVariable>,
 }
 
 /// Every relation is in content order, never handle order: the formatter numbers graph nodes
@@ -139,7 +160,10 @@ pub mod formatter;
 pub mod search;
 
 pub use answer::{Absorbed, QueryPath};
-pub use endpoints::{BuiltEndpoints, build_query_endpoints, merge_endpoints};
+pub use endpoints::{
+    BuiltEndpoints, BuiltSanitizers, SkipReason, build_query_endpoints, build_sanitizer_sites,
+    merge_endpoints,
+};
 pub use search::reach_projection;
 
 struct DisplayTaint<'a> {

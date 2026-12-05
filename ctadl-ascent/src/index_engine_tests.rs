@@ -1405,6 +1405,7 @@ mod globals {
             paths: result.paths,
             query: Default::default(),
             wildcard_sinks: Vec::new(),
+            sanitizers: Vec::new(),
             endpoints: vec![
                 (endpoint(
                     FlowVariable::formal_index(0i16.into()),

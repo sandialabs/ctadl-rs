@@ -22,6 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::codegen::RETURN_INDEX;
 use crate::facts::{self, FlowVariable, FlowVertex, Label, PackedInsnSiteId};
 use crate::index_engine::IndexFacts;
+use crate::models::matches::SanitizerMatch;
 
 /// The outcome of Stage 2: the resolved endpoints, the formals they register, and the
 /// names that could not be resolved at all.
@@ -244,6 +245,42 @@ pub fn merge_endpoints(endpoints: &mut Vec<(crate::query_engine::QueryEndpoint,)
     });
 }
 
+/// Why a sanitizer match left out a call site, or applies at none.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum SkipReason {
+    /// The function has no call site in the index.
+    NoCallSite,
+    /// The site has a resolved target that carries no sanitizer on the port.
+    TargetNotSanitized,
+}
+
+/// The outcome of resolving sanitizer matches against the index.
+pub struct BuiltSanitizers {
+    /// The sanitizer sites, one per `(site, formal, access path)`, in content order.
+    pub sites: Vec<crate::query_engine::SanitizerSite>,
+    /// What each match left out: a call site of a function-anchored match with a target that
+    /// is not sanitized, with the site; or a match with no call site at all, with none.
+    pub skipped: Vec<(SanitizerMatch, Option<PackedInsnSiteId>, SkipReason)>,
+    /// Names matched that the index does not contain, deduplicated.
+    pub unresolved_functions: BTreeSet<String>,
+}
+
+/// Resolves sanitizer matches to the call sites where they apply, as
+/// [`build_query_endpoints`] resolves endpoints: a function-anchored match applies at each call
+/// site of the function whose every resolved target carries a sanitizer on the port, and a
+/// call-site-anchored one at each matching site. `arity` is
+/// [`IndexFacts::compute_arg_arity`]'s, for `arg(_)`.
+pub fn build_sanitizer_sites(
+    sanitizers: &[SanitizerMatch],
+    idmap: &facts::IdMap,
+    arity: &HashMap<facts::FunctionId, i16>,
+    call: &[(PackedInsnSiteId, facts::FunctionId)],
+    actual_param: &[(PackedInsnSiteId, facts::FormalIndex, FlowVertex)],
+) -> BuiltSanitizers {
+    let _ = (sanitizers, idmap, arity, call, actual_param);
+    todo!("red: phase 4")
+}
+
 #[cfg(test)]
 mod tests {
     use super::merge_endpoints;
@@ -333,6 +370,154 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(k(&other), k(&merged));
+        }
+    }
+
+    /// One `call` relation: `f` calls `esc` at sites 10 and 11 and at a virtual site 12 whose
+    /// targets are `esc` and `other`, and `g` calls `esc` at site 20. `lonely` has no call. The
+    /// actuals wired at the return are `r10`, `r12` and `r20` (site 11 drops it), and at the
+    /// arguments of site 20 `c0` and `c1`. `esc` has two arguments.
+    #[test]
+    #[ignore = "red: phase 4"]
+    fn sanitizer_sites_resolve_like_endpoints() {
+        use super::{SkipReason, build_sanitizer_sites};
+        use crate::facts::{FormalIndex, Function, IdMap, RETURN_INDEX};
+        use crate::models::FormalIndexTypeTag;
+        use crate::models::matches::SanitizerMatch;
+        use crate::query_engine::SanitizerSite;
+        use std::collections::{BTreeSet, HashMap};
+
+        let mut idmap = IdMap::new();
+        let mut add = |name: &str| idmap.get_or_add_function(Function(name.into()));
+        let (f, esc, other, g) = (add("f"), add("esc"), add("other"), add("g"));
+        add("lonely");
+        let at = |func: FunctionId, insn: u64| {
+            PackedInsnSiteId::try_from_parts(func, InsnId::new(insn)).unwrap()
+        };
+        let call = vec![
+            (at(f, 10), esc),
+            (at(f, 11), esc),
+            (at(f, 12), esc),
+            (at(f, 12), other),
+            (at(g, 20), esc),
+        ];
+        let ret = FormalIndex::new(RETURN_INDEX);
+        let (a0, a1) = (FormalIndex::new(0), FormalIndex::new(1));
+        let local = |name: &str| FlowVariable::local(name.into());
+        let wired =
+            |site, formal, var: &str| (site, formal, FlowVertex::new(local(var), Path::empty()));
+        let actual_param = vec![
+            wired(at(f, 10), ret, "r10"),
+            wired(at(f, 12), ret, "r12"),
+            wired(at(g, 20), ret, "r20"),
+            wired(at(g, 20), a0, "c0"),
+            wired(at(g, 20), a1, "c1"),
+        ];
+        let arity: HashMap<FunctionId, i16> = [(esc, 2), (other, 2)].into();
+
+        let on_return = |function: &str| SanitizerMatch {
+            function: function.into(),
+            selector_ty: FormalIndexTypeTag::Return,
+            index: None,
+            path: Path::empty(),
+            in_function: None,
+            callsite_scoped: false,
+        };
+        let at_callsites = |m: SanitizerMatch, caller: Option<&str>| SanitizerMatch {
+            in_function: caller.map(Into::into),
+            callsite_scoped: true,
+            ..m
+        };
+        let any_argument = SanitizerMatch {
+            selector_ty: FormalIndexTypeTag::AnyArgument,
+            ..on_return("esc")
+        };
+        let site = |caller, insn, formal, actual: Option<&str>| SanitizerSite {
+            caller,
+            site: at(caller, insn),
+            formal,
+            path: Path::empty(),
+            actual: actual.map(local),
+        };
+        let (s10, s11, s12, s20) = (
+            site(f, 10, ret, Some("r10")),
+            site(f, 11, ret, None),
+            site(f, 12, ret, Some("r12")),
+            site(g, 20, ret, Some("r20")),
+        );
+
+        type Skipped = Vec<(&'static str, Option<PackedInsnSiteId>, SkipReason)>;
+        let rows: Vec<(
+            &str,
+            Vec<SanitizerMatch>,
+            Vec<SanitizerSite>,
+            Skipped,
+            &[&str],
+        )> = vec![
+            (
+                "a function anchor leaves out a site with a target that is not sanitized",
+                vec![on_return("esc")],
+                vec![s10, s11, s20],
+                vec![("esc", Some(at(f, 12)), SkipReason::TargetNotSanitized)],
+                &[],
+            ),
+            (
+                "with every target of site 12 sanitized, it is a site",
+                vec![on_return("esc"), on_return("other")],
+                vec![s10, s11, s12, s20],
+                vec![],
+                &[],
+            ),
+            (
+                "a call-site anchor filtered to f takes f's sites with no target test",
+                vec![at_callsites(on_return("esc"), Some("f"))],
+                vec![s10, s11, s12],
+                vec![],
+                &[],
+            ),
+            (
+                "arg(_) gives one site per argument up to the arity",
+                vec![at_callsites(any_argument, Some("g"))],
+                vec![site(g, 20, a0, Some("c0")), site(g, 20, a1, Some("c1"))],
+                vec![],
+                &[],
+            ),
+            (
+                "two matches on one port give one site",
+                vec![
+                    at_callsites(on_return("esc"), Some("f")),
+                    at_callsites(on_return("esc"), None),
+                ],
+                vec![s10, s11, s12, s20],
+                vec![],
+                &[],
+            ),
+            (
+                "a name not in the index",
+                vec![on_return("missing")],
+                vec![],
+                vec![],
+                &["missing"],
+            ),
+            (
+                "a function with no call",
+                vec![on_return("lonely")],
+                vec![],
+                vec![("lonely", None, SkipReason::NoCallSite)],
+                &[],
+            ),
+        ];
+        for (what, matches, sites, skipped, unresolved) in rows {
+            let built = build_sanitizer_sites(&matches, &idmap, &arity, &call, &actual_param);
+            assert_eq!(built.sites, sites, "{what}");
+            let got: Vec<_> = built
+                .skipped
+                .iter()
+                .map(|(m, site, reason)| (m.function.as_str(), *site, *reason))
+                .collect();
+            assert_eq!(got, skipped, "{what}");
+            let unresolved: BTreeSet<String> = unresolved.iter().map(|s| s.to_string()).collect();
+            assert_eq!(built.unresolved_functions, unresolved, "{what}");
         }
     }
 }

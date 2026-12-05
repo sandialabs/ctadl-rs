@@ -183,6 +183,7 @@ fn test_basic2_source_sink() {
         paths: facts.paths,
         query: Default::default(),
         wildcard_sinks: Vec::new(),
+        sanitizers: Vec::new(),
         endpoints: [ss.source.clone(), ss.sink.clone()]
             .into_iter()
             .map(|e| (QueryEndpoint::from_taint_endpoint(&source_info.sites, e),))
