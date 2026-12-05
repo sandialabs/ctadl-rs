@@ -30,4 +30,9 @@ function swapIn(&$target) {
 $swapped = 'clean';
 swapIn($swapped);
 echo $swapped; // Sink
+
+$target = 'clean';
+$name = &$target;
+$target = $tainted;
+exec($name); // Sink
 ?>

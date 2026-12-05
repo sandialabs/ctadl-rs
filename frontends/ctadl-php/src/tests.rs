@@ -102,6 +102,23 @@ fn a_by_reference_parameter_is_passed_in_a_cell() {
     assert!(main.contains(".%ref"), "{main}");
 }
 
+/// A write to `$r` after `$r = &$a['k']` writes `$a['k']` too, up to the end of the block that
+/// holds the reference assignment.
+#[test]
+fn a_reference_assignment_binds_to_the_end_of_its_block() {
+    let info = import_str(
+        "<?php function f($c, $t, $u) {
+             $a = ['k' => 1];
+             if ($c) { $r = &$a['k']; $r = $t; }
+             $r = $u;
+             return $a;
+         }",
+    );
+    let f = ir(&info, "f");
+    assert!(f.contains("store %a.k := %t"), "{f}");
+    assert!(!f.contains("store %a.k := %u"), "{f}");
+}
+
 #[test]
 fn an_undefined_callee_is_declared_with_its_widest_arity() {
     let info = import_str("<?php exec('a'); exec('a', $o, $r);");
@@ -203,8 +220,10 @@ fn a_method_call_on_a_known_class_calls_its_hierarchys_methods() {
             s(&["g"]),
             s(&["lua-call go"]),
             s(&["R1::run"]),
-            // No class in the hierarchy runs `other`: it is called by name.
+            // No class in the hierarchy runs `other`: it is called by name, and, since `Magic`
+            // declares `__call`, through `__call` too.
             s(&["other"]),
+            s(&["lua-call __call"]),
         ]
     );
     // A typed property names its class.

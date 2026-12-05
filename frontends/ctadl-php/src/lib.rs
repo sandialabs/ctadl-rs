@@ -67,11 +67,16 @@
 //!   name and the receiver's run-time class. The import's language, not the table, says it is
 //!   PHP, and makes the mixed strategy resolve a PHP `LuaCall` only through the receiver's
 //!   allocation tag (`CallResolutionStrategy::for_language` in ctadl-ascent).
+//! - **Magic methods** ([`Lowerer::magic_args`]). A method call `$o->m(...)` of an `m` no class
+//!   declares is also a `LuaCall` of `__call`, when some class declares one, with the name `m`
+//!   and an array of the arguments. `C::m(...)` of an `m` that `C` does not resolve calls
+//!   `C::__callStatic` the same way. `$o(...)` on an `$o` of a known class calls its `__invoke`.
 //! - **References** ([`Lowerer::lower_params`], [`Lowerer::pass_by_ref`]). A by-reference
 //!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
 //!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
 //!   caller reads the argument back from it after the call. A reference assignment `$a = &$b` is
-//!   a copy.
+//!   a copy, after which, to the end of the enclosing block, a write to `$a` also writes `$b`
+//!   ([`Lowerer::bind_reference`]).
 //! - **Closures** ([`Lowerer::eval_closure`]). A closure value is a pointer to its function. Each
 //!   capture `use ($x)` (or each free variable of an arrow function) is stored at the field `x`
 //!   of the global named after the closure where the closure is created, and the closure body
@@ -86,9 +91,12 @@
 //!
 //! # What it leaves out
 //!
-//! References other than parameters and captures (`$a = &$b` does not make `$a` and `$b` one
-//! variable), magic methods (`__get`, `__call`, `__toString`, `ArrayAccess`), string callables,
-//! `include`/`require` (each is lowered as an ordinary call), exceptions that cross a call, and
+//! A write through a reference after the block that made it ends, or through another name of its
+//! place (after `$a = &$arr['k']`, a write to `$arr['k']` does not reach `$a`), `__call` for a
+//! method some class declares, other magic methods (`__get`, `__set`, `__toString` and
+//! `ArrayAccess` are never called: a property or element is a field whatever the class), string
+//! callables, `include`/`require` (each is lowered as an ordinary call), exceptions that cross a
+//! call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
 //! count of such nodes, by kind, is logged once at the end of the import.
@@ -433,6 +441,10 @@ struct Lowerer<'a> {
     loops: Vec<(BasicBlockIdx, BasicBlockIdx)>,
     tries: Vec<TryFrame>,
     by_ref_params: Vec<(ParameterIdx, String)>,
+    /// The places each local is bound to by a reference assignment ([`Lowerer::bind_reference`]).
+    references: HashMap<VariableRef, Vec<Node<'a>>>,
+    /// The locals whose write [`Lowerer::store`] is passing on to their references.
+    writing_references: Vec<VariableRef>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -480,6 +492,8 @@ impl<'a> Lowerer<'a> {
             loops: Vec::new(),
             tries: Vec::new(),
             by_ref_params: Vec::new(),
+            references: HashMap::new(),
+            writing_references: Vec::new(),
         }
     }
 
@@ -1116,6 +1130,7 @@ impl<'a> Lowerer<'a> {
         self.loops = Vec::new();
         self.tries = Vec::new();
         self.by_ref_params = Vec::new();
+        self.references = HashMap::new();
         self.namespace = w.namespace.clone();
         self.is_main = matches!(w.kind, BodyKind::Main);
         self.main_globals = if self.is_main {
@@ -1363,7 +1378,11 @@ impl<'a> Lowerer<'a> {
                     None => self.namespace = name,
                 }
             }
-            "compound_statement" | "declaration_list" | "colon_block" => self.lower_stmts(node),
+            "compound_statement" | "declaration_list" | "colon_block" => {
+                let saved = self.references.clone();
+                self.lower_stmts(node);
+                self.references = saved;
+            }
             "expression_statement" => {
                 for e in named_of(node) {
                     self.eval(e);
@@ -1953,13 +1972,49 @@ impl<'a> Lowerer<'a> {
 
     /// Writes `value` to `dest`: a copy to a bare variable, a store to a longer path. A write to a
     /// whole global (`$_POST = ...`) is dropped, since a global is never rebound (G4); its elements
-    /// keep what they held.
+    /// keep what they held. A write to a local bound by reference also writes the places it is
+    /// bound to.
     fn store(&mut self, dest: AccessPath, value: Exp, node: Node<'_>) {
         if dest.is_pathless() && dest.base.variable.is_global() {
             self.whole_global_writes += 1;
             return;
         }
-        self.emit(StatementKind::assign(dest, [value]), node);
+        let bound = dest
+            .is_pathless()
+            .then(|| dest.base.clone())
+            .filter(|v| !self.writing_references.contains(v))
+            .and_then(|v| Some((self.references.get(&v)?.clone(), v)));
+        self.emit(StatementKind::assign(dest, [value.clone()]), node);
+        if let Some((places, local)) = bound {
+            self.writing_references.push(local);
+            for p in places {
+                let ap = self.place(p);
+                self.store(ap.clone(), value.clone(), node);
+                self.mirror(p, &ap, value.clone());
+            }
+            self.writing_references.pop();
+        }
+    }
+
+    /// Binds the local `$x` of `$x = &place` to `place`: from here to the end of the enclosing
+    /// block, a write to `$x` also writes `place`, and for `$x = &$y` a write to `$y` also writes
+    /// `$x`. A write to `place` by any other name does not reach `$x`.
+    fn bind_reference(&mut self, left: Node<'a>, right: Node<'a>) {
+        if left.kind() != "variable_name" || !is_place_kind(right.kind()) {
+            return;
+        }
+        let local = |this: &mut Self, n: Node<'a>| {
+            let ap = this.var_path(n);
+            (ap.is_pathless() && !ap.base.variable.is_global()).then_some(ap.base)
+        };
+        if let Some(x) = local(self, left) {
+            self.references.entry(x).or_default().push(right);
+        }
+        if right.kind() == "variable_name"
+            && let Some(y) = local(self, right)
+        {
+            self.references.entry(y).or_default().push(left);
+        }
     }
 
     /// At top level, an assignment to `$x`, or to an element or property of it (`dest`, the path
@@ -2057,6 +2112,11 @@ impl<'a> Lowerer<'a> {
                     Exp::variable(self.spill(rhs, node))
                 };
                 self.assign_pattern(left, rhs.clone());
+                if node.kind() == "reference_assignment_expression"
+                    && let Some(right) = node.child_by_field_name("right")
+                {
+                    self.bind_reference(left, right);
+                }
                 rhs
             }
             "augmented_assignment_expression" => {
@@ -3147,6 +3207,12 @@ impl<'a> Lowerer<'a> {
                             self.call_named(&name, args, node)
                         }
                     }
+                } else if let Some(targets) = self
+                    .receiver_classes(f)
+                    .and_then(|k| self.dispatch_targets(&k, "__invoke"))
+                {
+                    let recv = self.eval(f);
+                    self.call_targets(&targets, Some(recv), &arg_nodes, node)
                 } else {
                     // A call through a value: a closure, or anything else holding a pointer.
                     let callee = self.place_or_temp(f);
@@ -3238,9 +3304,23 @@ impl<'a> Lowerer<'a> {
                     } else if self.functions.contains_key(&lc) {
                         format!("%method::{method}")
                     } else {
-                        method
+                        method.clone()
                     };
-                    self.call_named(&name, args, node)
+                    let r = self.call_named(&name, args.clone(), node);
+                    if method.is_empty() || !self.method_names.contains("__call") {
+                        return r;
+                    }
+                    // No class declares `m`, so a receiver of a class with `__call` runs that.
+                    let rest = self.magic_args(&method, args.split_off(1), node);
+                    args.extend(rest);
+                    let style = CallStyle::LuaCall {
+                        receiver: recv,
+                        method: Symbol::from("__call"),
+                    };
+                    let magic = self.emit_call(style, args, node);
+                    let t = self.fresh_temp();
+                    self.emit(StatementKind::assign(t.clone(), [r, magic]), node);
+                    Exp::variable(t)
                 }
             }
             "scoped_call_expression" => {
@@ -3282,6 +3362,15 @@ impl<'a> Lowerer<'a> {
                         self.call_defined(mi.fidx, recv, &arg_nodes, node)
                     }
                     None => {
+                        if let Some(magic) = self.find_method(&key, "__callstatic") {
+                            let args = self.eval_args(&arg_nodes, None);
+                            let args = self.magic_args(&method, args, node);
+                            let name = self.program[magic.fidx].name.clone();
+                            let style = CallStyle::DirectCall {
+                                call_edges: CallEdges::Explicit(ThinVec::from(vec![name])),
+                            };
+                            return self.emit_call(style, args.into(), node);
+                        }
                         let fq =
                             self.classes
                                 .get(&key)
@@ -3550,6 +3639,24 @@ impl<'a> Lowerer<'a> {
             );
             self.store(place, v, node);
         }
+    }
+
+    /// The arguments `__call` and `__callStatic` receive for a call of `method` with `args`: the
+    /// method's name and an array of the arguments.
+    fn magic_args(&mut self, method: &str, args: Vec<Exp>, node: Node<'a>) -> [Exp; 2] {
+        let arr = self.fresh_temp();
+        self.emit(
+            StatementKind::assign(arr.clone(), [Exp::new_str("array")]),
+            node,
+        );
+        for a in args {
+            self.store(
+                AccessPath::new(arr.clone(), [PathSegment::field(ELEMENT_FIELD)]),
+                a,
+                node,
+            );
+        }
+        [Exp::new_str(method), Exp::variable(arr)]
     }
 
     /// `func_get_args()`: an array of the function's arguments.
