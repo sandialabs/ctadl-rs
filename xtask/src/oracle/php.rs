@@ -28,7 +28,7 @@ pub fn find_php() -> Option<PathBuf> {
 }
 
 /// Runs `case` under `php` in `work` and reads back its report, which holds only the flows into
-/// `sinks` (the ones the case's models name).
+/// `sinks`.
 pub fn run(php: &Path, case: &Path, sinks: &[&str], work: &Path) -> Result<Report> {
     let prepend = work.join("oracle-prepend.php");
     std::fs::write(&prepend, PREPEND)?;
