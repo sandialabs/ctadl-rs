@@ -75,7 +75,8 @@
 //!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
 //!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
 //!   caller reads the argument back from it after the call. A reference assignment `$a = &$b` is
-//!   a copy, after which a write to `$a` also writes `$b` ([`Lowerer::bind_reference`]).
+//!   a copy, after which, to the end of the enclosing block, a write to `$a` also writes `$b`
+//!   ([`Lowerer::bind_reference`]).
 //! - **Closures** ([`Lowerer::eval_closure`]). A closure value is a pointer to its function. Each
 //!   capture `use ($x)` (or each free variable of an arrow function) is stored at the field `x`
 //!   of the global named after the closure where the closure is created, and the closure body
@@ -90,11 +91,12 @@
 //!
 //! # What it leaves out
 //!
-//! Writes through another name of a reference's place (after `$a = &$arr['k']`, a write to
-//! `$arr['k']` does not reach `$a`), `__call` for a method some class declares, other magic
-//! methods (`__get`, `__set`, `__toString` and `ArrayAccess` are never called: a property or
-//! element is a field whatever the class), string callables, `include`/`require` (each is lowered
-//! as an ordinary call), exceptions that cross a call, and
+//! A write through a reference after the block that made it ends, or through another name of its
+//! place (after `$a = &$arr['k']`, a write to `$arr['k']` does not reach `$a`), `__call` for a
+//! method some class declares, other magic methods (`__get`, `__set`, `__toString` and
+//! `ArrayAccess` are never called: a property or element is a field whatever the class), string
+//! callables, `include`/`require` (each is lowered as an ordinary call), exceptions that cross a
+//! call, and
 //! `eval`. A file with a syntax error is skipped in a directory import and fails a single-file
 //! import. A node kind the lowering does not handle is evaluated for its operands only, and the
 //! count of such nodes, by kind, is logged once at the end of the import.
@@ -1376,7 +1378,11 @@ impl<'a> Lowerer<'a> {
                     None => self.namespace = name,
                 }
             }
-            "compound_statement" | "declaration_list" | "colon_block" => self.lower_stmts(node),
+            "compound_statement" | "declaration_list" | "colon_block" => {
+                let saved = self.references.clone();
+                self.lower_stmts(node);
+                self.references = saved;
+            }
             "expression_statement" => {
                 for e in named_of(node) {
                     self.eval(e);
@@ -1990,9 +1996,9 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Binds the local `$x` of `$x = &place` to `place`: from here on, a write to `$x` also
-    /// writes `place`, and for `$x = &$y` a write to `$y` also writes `$x`. A write to `place` by
-    /// any other name does not reach `$x`.
+    /// Binds the local `$x` of `$x = &place` to `place`: from here to the end of the enclosing
+    /// block, a write to `$x` also writes `place`, and for `$x = &$y` a write to `$y` also writes
+    /// `$x`. A write to `place` by any other name does not reach `$x`.
     fn bind_reference(&mut self, left: Node<'a>, right: Node<'a>) {
         if left.kind() != "variable_name" || !is_place_kind(right.kind()) {
             return;
