@@ -2446,6 +2446,14 @@ impl<'a> Lowerer<'a> {
                 set.insert(k);
             }
         }
+        let forget_all = |known: &mut HashMap<String, Option<BTreeSet<KnownClass>>>,
+                          n: Node<'a>| {
+            let mut names = BTreeSet::new();
+            self.variable_names(n, &mut names);
+            for name in &names {
+                unknown(known, name);
+            }
+        };
         let class = self.class.as_deref();
         let body = match w.kind {
             BodyKind::Main => {
@@ -2522,13 +2530,7 @@ impl<'a> Lowerer<'a> {
                 | "by_ref"
                 | "list_literal"
                 | "global_declaration"
-                | "function_static_declaration" => {
-                    let mut names = BTreeSet::new();
-                    self.variable_names(n, &mut names);
-                    for name in &names {
-                        unknown(&mut known, name);
-                    }
-                }
+                | "function_static_declaration" => forget_all(&mut known, n),
                 "catch_clause" => {
                     if let Some(v) = n.child_by_field_name("name") {
                         unknown(&mut known, self.var_name(v));
@@ -2538,11 +2540,7 @@ impl<'a> Lowerer<'a> {
                     let body = n.child_by_field_name("body");
                     for c in named_of(n).into_iter().skip(1) {
                         if Some(c) != body {
-                            let mut names = BTreeSet::new();
-                            self.variable_names(c, &mut names);
-                            for name in &names {
-                                unknown(&mut known, name);
-                            }
+                            forget_all(&mut known, c);
                         }
                     }
                 }
@@ -2566,10 +2564,6 @@ impl<'a> Lowerer<'a> {
     /// The signature the lowering passes `call`'s arguments by, when `call` is a kind of call
     /// that can pass them by reference.
     fn callee_signature(&self, call: Node<'a>) -> Option<Signature> {
-        let method = || {
-            let name = call.child_by_field_name("name")?;
-            self.method_signature(&self.text(name).to_lowercase())
-        };
         match call.kind() {
             "function_call_expression" => {
                 let f = call.child_by_field_name("function")?;
@@ -2582,7 +2576,10 @@ impl<'a> Lowerer<'a> {
             }
             "member_call_expression"
             | "nullsafe_member_call_expression"
-            | "scoped_call_expression" => method(),
+            | "scoped_call_expression" => {
+                let name = call.child_by_field_name("name")?;
+                self.method_signature(&self.text(name).to_lowercase())
+            }
             "object_creation_expression" => {
                 let ctor = self.find_method(&self.created_class(call)?.class, "__construct")?;
                 self.signatures.get(&ctor.fidx).cloned()
