@@ -186,6 +186,9 @@ struct Lowering {
     /// `RESUME`, added in 3.11). Those versions push the function's qualname above
     /// its code object before `MAKE_FUNCTION`; 3.11+ dropped that stack slot.
     pre_3_11: bool,
+    /// Names the current module binds by an import at module scope (`import m`,
+    /// `from p import m`).
+    module_imports: BTreeSet<String>,
     /// Exception-handler blocks (those beginning with `PUSH_EXC_INFO`) of the
     /// function currently being lowered, so a `raise` can route to them.
     handler_blocks: Vec<BasicBlockIdx>,
@@ -255,6 +258,7 @@ impl Lowering {
             in_generator: false,
             for_exhaust_pops_iter: false,
             pre_3_11: false,
+            module_imports: BTreeSet::new(),
             handler_blocks: Vec::new(),
             block_entry_overrides: BTreeMap::new(),
             line_column_cursor: BTreeMap::new(),
@@ -319,6 +323,19 @@ impl Lowering {
         // keep growing, so already-lowered modules are untouched.
         self.functions.clear();
         self.func_names.clear();
+        self.module_imports = file
+            .code_objects
+            .iter()
+            .flat_map(|co| co.instructions.windows(2))
+            .filter(|w| {
+                matches!(w[0].opname.as_str(), "IMPORT_NAME" | "IMPORT_FROM")
+                    && matches!(w[1].opname.as_str(), "STORE_NAME" | "STORE_GLOBAL")
+            })
+            .filter_map(|w| match &w[1].argval {
+                ConstEntry::Str(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         // Pass 1: create a function for every code object, numbering them in the
         // same pre-order the serializer used (module first, then nested in
         // co_consts order), so `code N` references resolve.
@@ -752,8 +769,12 @@ impl Lowering {
                 if op == "LOAD_GLOBAL" && pushes_null_marker(insn) {
                     sim.push(Slot::null());
                 }
+                let module = self.module_imports.contains(&name);
                 let v = self.load_global(stmts, &name, si);
-                sim.push(Slot::named(Exp::variable(v), Some(name)));
+                sim.push(Slot {
+                    module,
+                    ..Slot::named(Exp::variable(v), Some(name))
+                });
             }
             "LOAD_BUILD_CLASS" => {
                 sim.push(Slot::named(
@@ -788,10 +809,17 @@ impl Lowering {
             }
             "LOAD_METHOD" => {
                 let name = self.name_operand(co, insn);
-                let obj = self.pop_exp(sim);
-                let obj_var = self.as_variable(stmts, obj, si);
+                let obj = self.pop_slot(sim);
+                let obj_var = self.as_variable(stmts, obj.exp, si);
                 let loaded = self.load_attr(stmts, obj_var.clone(), &name, si);
-                sim.push(Slot::val(Exp::variable(obj_var)));
+                // On a module the method is a plain function, so the call passes no
+                // self. <=3.10 still emits `LOAD_METHOD` for `m.f(x)` on an imported
+                // `m`; 3.11+ compiles it as `LOAD_ATTR` and a plain call.
+                sim.push(if obj.module {
+                    Slot::null()
+                } else {
+                    Slot::val(Exp::variable(obj_var))
+                });
                 sim.push(Slot::named(Exp::variable(loaded), Some(name)));
             }
             "STORE_ATTR" => {
@@ -2240,6 +2268,8 @@ struct Slot {
     name: Option<String>,
     /// A `PUSH_NULL` / self-or-null placeholder.
     is_null: bool,
+    /// A load of a name in [`Lowering::module_imports`].
+    module: bool,
 }
 
 impl Slot {
@@ -2248,6 +2278,7 @@ impl Slot {
             exp,
             name: None,
             is_null: false,
+            module: false,
         }
     }
     fn null() -> Self {
@@ -2255,6 +2286,7 @@ impl Slot {
             exp: Exp::new_bytes(Vec::new()),
             name: None,
             is_null: true,
+            module: false,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2262,6 +2294,7 @@ impl Slot {
             exp,
             name,
             is_null: false,
+            module: false,
         }
     }
 }
@@ -2818,5 +2851,89 @@ code_object {
             a_handler.signature.as_ref().unwrap().to_string(),
             "t.A.handler"
         );
+    }
+
+    /// A `LOAD_METHOD` call on an imported module passes only its arguments; on
+    /// any other object it passes the object as `self` too.
+    #[test]
+    fn a_method_call_on_an_imported_module_passes_no_receiver() {
+        // `import helper` / `def main(): helper.identity(1); obj.meth(1)` as
+        // CPython 3.10 compiles it.
+        let text = r#"
+bytecode_format 1
+code_object {
+  name "<module>"
+  qualname "<module>"
+  filename "t.py"
+  first_line 1
+  flags 64
+  arg_count 0
+  kwonly_count 0
+  names ["helper", "main"]
+  varnames []
+  consts [int 0, none, code 1, str "main"]
+  instruction { offset 0 opname LOAD_CONST opcode 100 arg 0 argval int 0 argrepr "0" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 2 opname LOAD_CONST opcode 100 arg 1 argval none argrepr "None" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 4 opname IMPORT_NAME opcode 108 arg 0 argval str "helper" argrepr "helper" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 6 opname STORE_NAME opcode 90 arg 0 argval str "helper" argrepr "helper" starts_line 1 is_jump_target false jump_targets [] position none }
+  instruction { offset 8 opname LOAD_CONST opcode 100 arg 2 argval code 1 argrepr none starts_line 4 is_jump_target false jump_targets [] position none }
+  instruction { offset 10 opname LOAD_CONST opcode 100 arg 3 argval str "main" argrepr "'main'" starts_line 4 is_jump_target false jump_targets [] position none }
+  instruction { offset 12 opname MAKE_FUNCTION opcode 132 arg 0 argval int 0 argrepr "" starts_line 4 is_jump_target false jump_targets [] position none }
+  instruction { offset 14 opname STORE_NAME opcode 90 arg 1 argval str "main" argrepr "main" starts_line 4 is_jump_target false jump_targets [] position none }
+  instruction { offset 16 opname LOAD_CONST opcode 100 arg 1 argval none argrepr "None" starts_line 4 is_jump_target false jump_targets [] position none }
+  instruction { offset 18 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 4 is_jump_target false jump_targets [] position none }
+  code_object {
+    name "main"
+    qualname "main"
+    filename "t.py"
+    first_line 4
+    flags 67
+    arg_count 0
+    kwonly_count 0
+    names ["helper", "identity", "obj", "meth"]
+    varnames []
+    consts [none, int 1]
+    instruction { offset 0 opname LOAD_GLOBAL opcode 116 arg 0 argval str "helper" argrepr "helper" starts_line 5 is_jump_target false jump_targets [] position none }
+    instruction { offset 2 opname LOAD_METHOD opcode 160 arg 1 argval str "identity" argrepr "identity" starts_line 5 is_jump_target false jump_targets [] position none }
+    instruction { offset 4 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 5 is_jump_target false jump_targets [] position none }
+    instruction { offset 6 opname CALL_METHOD opcode 161 arg 1 argval int 1 argrepr "" starts_line 5 is_jump_target false jump_targets [] position none }
+    instruction { offset 8 opname POP_TOP opcode 1 arg none argval none argrepr "" starts_line 5 is_jump_target false jump_targets [] position none }
+    instruction { offset 10 opname LOAD_GLOBAL opcode 116 arg 2 argval str "obj" argrepr "obj" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 12 opname LOAD_METHOD opcode 160 arg 3 argval str "meth" argrepr "meth" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 14 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 16 opname CALL_METHOD opcode 161 arg 1 argval int 1 argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 18 opname POP_TOP opcode 1 arg none argval none argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 20 opname LOAD_CONST opcode 100 arg 0 argval none argrepr "None" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 22 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
+  }
+}
+"#;
+        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let main = info
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "t.main")
+            .expect("main function");
+        let mut argc: BTreeMap<String, usize> = BTreeMap::new();
+        for block in main.blocks.iter() {
+            for stmt in block.statements.iter() {
+                if let StatementKind::CallAssign {
+                    style:
+                        CallStyle::DirectCall {
+                            call_edges: CallEdges::Explicit(e),
+                        },
+                    args,
+                    ..
+                } = &stmt.kind
+                {
+                    for edge in e.iter() {
+                        argc.insert(edge.clone(), args.len());
+                    }
+                }
+            }
+        }
+        assert_eq!(argc.get("identity"), Some(&1), "calls were {argc:?}");
+        assert_eq!(argc.get("meth"), Some(&2), "calls were {argc:?}");
     }
 }
