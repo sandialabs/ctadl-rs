@@ -203,8 +203,10 @@ fn a_method_call_on_a_known_class_calls_its_hierarchys_methods() {
             s(&["g"]),
             s(&["lua-call go"]),
             s(&["R1::run"]),
-            // No class in the hierarchy runs `other`: it is called by name.
+            // No class in the hierarchy runs `other`: it is called by name, and, since `Magic`
+            // declares `__call`, through `__call` too.
             s(&["other"]),
+            s(&["lua-call __call"]),
         ]
     );
     // A typed property names its class.
