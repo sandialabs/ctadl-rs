@@ -131,7 +131,7 @@ fn matched_unmatched_and_scoped_out_are_distinct() {
 /// A sanitizer rule is counted like a source or sink rule: one that matched is live
 /// (`CTADL0011`), one that matched nothing is dead (`CTADL0004`).
 #[test]
-#[ignore = "red: phase 2"]
+#[ignore = "red: phase 7"]
 fn matched_and_unmatched_sanitizers_are_distinct() {
     let file = model_file(
         ".ctadl",
