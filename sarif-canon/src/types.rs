@@ -64,7 +64,7 @@ pub struct Keyed<A> {
     pub values: Vec<A>,
 }
 
-/// A path result's `source` or `sink`.
+/// A path result's `source` or `sink`, or an absorbing result's `absorbed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct End<A> {
     /// `taintVertex`.
@@ -105,6 +105,15 @@ pub struct Props<A> {
     pub source: Option<End<A>>,
     /// `sink`, a path result's sink.
     pub sink: Option<End<A>>,
+    /// `absorbed`, an absorbing result's end: the argument of a call that absorbs the taint.
+    pub absorbed: Option<End<A>>,
+    /// `absorbed.callee`, the function that call calls.
+    pub absorbed_callee: Option<A>,
+    /// `absorbed.argument`, the position of that argument.
+    pub absorbed_argument: Option<A>,
+    /// `callSitesReached`, how many calls to that callee the result's search reaches at that
+    /// argument.
+    pub call_sites_reached: Option<A>,
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +290,10 @@ pub struct PropsV<A> {
     pub saturating: Option<bool>,
     pub source: Option<EndV<A>>,
     pub sink: Option<EndV<A>>,
+    pub absorbed: Option<EndV<A>>,
+    pub absorbed_callee: Option<A>,
+    pub absorbed_argument: Option<A>,
+    pub call_sites_reached: Option<A>,
 }
 
 pub struct RawRunV<A> {
@@ -402,6 +415,10 @@ impl<A> Props<A> {
             saturating: self.saturating,
             source: opt_end(self.source),
             sink: opt_end(self.sink),
+            absorbed: opt_end(self.absorbed),
+            absorbed_callee: self.absorbed_callee,
+            absorbed_argument: self.absorbed_argument,
+            call_sites_reached: self.call_sites_reached,
         }
     }
 }

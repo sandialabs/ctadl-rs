@@ -477,6 +477,10 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
             .transpose()?,
         source: get("source").map(|v| end(v, &SOURCE, atoms)).transpose()?,
         sink: get("sink").map(|v| end(v, &SINK, atoms)).transpose()?,
+        absorbed: None,
+        absorbed_callee: None,
+        absorbed_argument: None,
+        call_sites_reached: None,
     })
 }
 
@@ -919,6 +923,10 @@ mod tests {
             saturating: None,
             source: None,
             sink: None,
+            absorbed: None,
+            absorbed_callee: None,
+            absorbed_argument: None,
+            call_sites_reached: None,
         };
         let no_region = Region {
             start_line: None,

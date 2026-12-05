@@ -239,6 +239,10 @@ mod tests {
                 saturating: None,
                 source: None,
                 sink: None,
+                absorbed: None,
+                absorbed_callee: None,
+                absorbed_argument: None,
+                call_sites_reached: None,
             },
         }
     }
