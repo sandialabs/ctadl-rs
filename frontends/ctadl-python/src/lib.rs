@@ -1137,6 +1137,24 @@ impl Lowering {
                 ));
             }
 
+            // 3.14 replaced `LOAD_ASSERTION_ERROR` with this table of builtins: an
+            // `assert` raises the first, and `tuple`/`all`/`any` of a generator are
+            // inlined behind an `is` test against these.
+            "LOAD_COMMON_CONSTANT" => {
+                const COMMON: [&str; 5] = [
+                    "AssertionError",
+                    "NotImplementedError",
+                    "tuple",
+                    "all",
+                    "any",
+                ];
+                let name = insn.arg.and_then(|a| COMMON.get(a as usize)).map_or_else(
+                    || insn.argrepr.clone().unwrap_or_default(),
+                    |n| n.to_string(),
+                );
+                sim.push(Slot::named(Exp::new_str(&name), Some(name)));
+            }
+
             // --- With statements (3.11+) ---
             // `BEFORE_WITH` / `BEFORE_ASYNC_WITH` replace the context manager with
             // its `__exit__` (kept below for the exception path) and push the
@@ -1160,6 +1178,19 @@ impl Lowering {
                 ));
                 sim.push(Slot::val(Exp::variable(exit)));
                 sim.push(Slot::val(Exp::variable(entered)));
+            }
+            // 3.14 replaced `BEFORE_WITH` with `LOAD_SPECIAL` of `__exit__` and
+            // `__enter__`, each called by a following `CALL`. Like a method
+            // `LOAD_ATTR`, it pops the manager and pushes the method, then the
+            // manager as self, so the `as` target is the result of an ordinary
+            // `__enter__(manager)` call.
+            "LOAD_SPECIAL" => {
+                let name = insn.argrepr.clone().unwrap_or_default();
+                let mgr = self.pop_exp(sim);
+                let mvar = self.as_variable(stmts, mgr, si);
+                let method = self.load_attr(stmts, mvar.clone(), &name, si);
+                sim.push(Slot::named(Exp::variable(method), Some(name)));
+                sim.push(Slot::val(Exp::variable(mvar)));
             }
             // On the exception path of a `with`, call `__exit__(type, val, tb)` and
             // push its result. Consumes nothing (the exit fn and exc info are left
