@@ -23,8 +23,10 @@
 //! - **Names** ([`Lowerer::collect`]). A free function is named by its namespace-qualified name
 //!   (`App\helper`), a method by `<class>::<name>` with the class namespace-qualified, a closure
 //!   by `{closure}@<path>:<line>:<column>`. PHP function and class names are case-insensitive, so
-//!   call sites resolve by the lowercased name. A second definition of a name already taken (two
-//!   files that each define `helper()`) is renamed `helper%1` and logged, never merged.
+//!   call sites resolve by the lowercased name, after the `use` imports of the namespace and file
+//!   they are written in ([`Lowerer::qualify_class`], [`Lowerer::resolve_function`]). A second
+//!   definition of a name already taken (two files that each define `helper()`) is renamed
+//!   `helper%1` and logged, never merged.
 //! - **Locals.** `$x` is the local `x`. A parameter is copied into the local of its name on entry,
 //!   so the body can rebind it; `$this` is parameter 0 of a non-static method.
 //! - **Fields** ([`Lowerer::key_segment`]). A property `$o->p` is the field `p`. An array element
@@ -268,6 +270,15 @@ struct MethodInfo {
     is_static: bool,
 }
 
+/// The names one namespace of one file imports with `use`, by lowercased alias.
+#[derive(Default)]
+struct Imports {
+    /// Classes and namespaces (`use A\B;`, `use A\B as C;`).
+    classes: HashMap<String, String>,
+    /// Functions (`use function A\f;`).
+    functions: HashMap<String, String>,
+}
+
 /// A class, interface, trait or enum.
 #[derive(Default, Clone)]
 struct ClassInfo {
@@ -378,6 +389,8 @@ struct Lowerer<'a> {
     functions: HashMap<String, FunctionIdx>,
     /// Types by lowercased qualified name.
     classes: BTreeMap<String, ClassInfo>,
+    /// The `use` imports of each file (by unit) and namespace in it.
+    imports: HashMap<(usize, String), Imports>,
     /// Every lowercased method name some type declares with a body.
     method_names: HashSet<String>,
     /// Each type's direct subtypes (classes extending it, implementing it or using it), by
@@ -437,6 +450,7 @@ impl<'a> Lowerer<'a> {
             sib: SourceInfoBuilder::new(ArtifactMetadata::new()),
             functions: HashMap::new(),
             classes: BTreeMap::new(),
+            imports: HashMap::new(),
             method_names: HashSet::new(),
             subtypes: HashMap::new(),
             signatures: HashMap::new(),
@@ -563,6 +577,85 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The imports of `namespace` in the file being read.
+    fn imports_of(&self, namespace: &str) -> Option<&Imports> {
+        self.imports.get(&(self.unit, namespace.to_string()))
+    }
+
+    /// The qualified name a class reference `name` written in `namespace` denotes: its first
+    /// segment replaced by what a `use` imports under that alias, else qualified by `namespace`.
+    fn qualify_class(&self, namespace: &str, name: &str) -> String {
+        if !name.starts_with('\\') {
+            let (first, rest) = match name.split_once('\\') {
+                Some((first, rest)) => (first, Some(rest)),
+                None => (name, None),
+            };
+            if let Some(fq) = self
+                .imports_of(namespace)
+                .and_then(|i| i.classes.get(&first.to_lowercase()))
+            {
+                return match rest {
+                    Some(rest) => format!("{fq}\\{rest}"),
+                    None => fq.clone(),
+                };
+            }
+        }
+        Self::qualify(namespace, name)
+    }
+
+    /// Records the classes, namespaces and functions a `use` declaration imports into
+    /// `namespace`. Imported constants are not recorded.
+    fn collect_imports(&mut self, decl: Node<'a>, namespace: &str) {
+        let kind_of = |n: Node<'_>| {
+            n.child_by_field_name("type")
+                .map(|t| self.text(t).to_lowercase())
+        };
+        let decl_kind = kind_of(decl);
+        // `use A\{B, C}` names the prefix `A` once, for every clause in the group.
+        let prefix = named_of(decl)
+            .into_iter()
+            .find(|n| n.kind() == "namespace_name")
+            .map(|n| self.text(n).trim_matches('\\'));
+        let clauses = decl
+            .child_by_field_name("body")
+            .map_or_else(|| named_of(decl), named_of);
+        let mut imported = Vec::new();
+        for clause in clauses {
+            if clause.kind() != "namespace_use_clause" {
+                continue;
+            }
+            let kind = kind_of(clause).or(decl_kind.clone());
+            let Some(target) = clause.named_child(0) else {
+                continue;
+            };
+            let target = self.text(target).trim_start_matches('\\');
+            let fq = match prefix {
+                Some(p) => format!("{p}\\{target}"),
+                None => target.to_string(),
+            };
+            let alias = match clause.child_by_field_name("alias") {
+                Some(a) => self.text(a).to_string(),
+                None => fq.rsplit('\\').next().unwrap_or_default().to_string(),
+            };
+            imported.push((kind, alias.to_lowercase(), fq));
+        }
+        let imports = self
+            .imports
+            .entry((self.unit, namespace.to_string()))
+            .or_default();
+        for (kind, alias, fq) in imported {
+            match kind.as_deref() {
+                Some("const") => {}
+                Some("function") => {
+                    imports.functions.insert(alias, fq);
+                }
+                _ => {
+                    imports.classes.insert(alias, fq);
+                }
+            }
+        }
+    }
+
     /// Allocates a function named `base`, or `base%N` if `base` is taken.
     fn new_named_function(&mut self, base: String) -> FunctionIdx {
         let name = if self.used_names.contains(&base) {
@@ -600,6 +693,7 @@ impl<'a> Lowerer<'a> {
                         None => namespace = name,
                     }
                 }
+                "namespace_use_declaration" => self.collect_imports(child, &namespace),
                 kind if is_type_declaration(kind) => {
                     let name = child
                         .child_by_field_name("name")
@@ -614,11 +708,12 @@ impl<'a> Lowerer<'a> {
                                 if matches!(n.kind(), "name" | "qualified_name") {
                                     if c.kind() == "base_clause" && extends.is_none() {
                                         extends = Some(
-                                            Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                            self.qualify_class(&namespace, self.text(n))
+                                                .to_lowercase(),
                                         );
                                     }
                                     parents.push(
-                                        Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                        self.qualify_class(&namespace, self.text(n)).to_lowercase(),
                                     );
                                 }
                             }
@@ -630,7 +725,8 @@ impl<'a> Lowerer<'a> {
                                 for n in named_of(member) {
                                     if matches!(n.kind(), "name" | "qualified_name") {
                                         parents.push(
-                                            Self::qualify(&namespace, self.text(n)).to_lowercase(),
+                                            self.qualify_class(&namespace, self.text(n))
+                                                .to_lowercase(),
                                         );
                                     }
                                 }
@@ -826,7 +922,7 @@ impl<'a> Lowerer<'a> {
                 let class = match text.to_lowercase().as_str() {
                     "self" | "static" => class?.to_string(),
                     "parent" => self.classes.get(class?)?.extends.clone()?,
-                    _ => Self::qualify(namespace, text).to_lowercase(),
+                    _ => self.qualify_class(namespace, text).to_lowercase(),
                 };
                 out.push(KnownClass {
                     class,
@@ -1250,8 +1346,17 @@ impl<'a> Lowerer<'a> {
             | "use_declaration" => {}
             k if is_type_declaration(k) => {}
             "namespace_definition" => {
-                if let Some(body) = node.child_by_field_name("body") {
-                    self.lower_stmts(body);
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|n| self.text(n).to_string())
+                    .unwrap_or_default();
+                match node.child_by_field_name("body") {
+                    Some(body) => {
+                        let outer = std::mem::replace(&mut self.namespace, name);
+                        self.lower_stmts(body);
+                        self.namespace = outer;
+                    }
+                    None => self.namespace = name,
                 }
             }
             "compound_statement" | "declaration_list" | "colon_block" => self.lower_stmts(node),
@@ -2303,7 +2408,7 @@ impl<'a> Lowerer<'a> {
                 .and_then(|c| self.classes.get(c))
                 .and_then(|c| c.extends.clone())
                 .unwrap_or_default(),
-            _ => Self::qualify(&self.namespace, text).to_lowercase(),
+            _ => self.qualify_class(&self.namespace, text).to_lowercase(),
         }
     }
 
@@ -2633,16 +2738,29 @@ impl<'a> Lowerer<'a> {
                 self.classes.get(self.class.as_ref()?)?.extends.clone()?,
                 false,
             ),
-            _ => (Self::qualify(&self.namespace, text).to_lowercase(), false),
+            _ => (
+                self.qualify_class(&self.namespace, text).to_lowercase(),
+                false,
+            ),
         };
         Some(KnownClass { class, or_subclass })
     }
 
     /// The function a free-function call names: `N\f` in namespace `N` if defined, else `f`.
+    /// A name a `use` imports (for `A\f`, whose `A` a `use` imports) names the imported function.
     fn resolve_function(&self, name: &str) -> Option<FunctionIdx> {
         let lc = name.to_lowercase();
         if let Some(abs) = lc.strip_prefix('\\') {
             return self.functions.get(abs).copied();
+        }
+        if let Some(imports) = self.imports_of(&self.namespace) {
+            let imported = match lc.split_once('\\') {
+                Some((first, rest)) => imports.classes.get(first).map(|fq| format!("{fq}\\{rest}")),
+                None => imports.functions.get(&lc).cloned(),
+            };
+            if let Some(fq) = imported {
+                return self.functions.get(&fq.to_lowercase()).copied();
+            }
         }
         if !self.namespace.is_empty()
             && let Some(f) = self
