@@ -145,8 +145,8 @@ struct FnShard {
 
 const SHARDS: usize = 64;
 
-/// A run's root-path numbering and the memo of [`Self::extend`]. Sharded by function, so the parallel engine's
-/// threads rarely wait on one another.
+/// A run's root-path numbering and the memo of [`Self::extend`]. Sharded by function, so the
+/// parallel engine's threads rarely wait on one another.
 pub struct RootPaths {
     functions: Box<[RwLock<FnShard>]>,
     extends: AtomicU64,
@@ -255,7 +255,7 @@ impl RootPaths {
     }
 
     /// The root paths numbered, over every function.
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.functions
             .iter()
             .map(|s| {
