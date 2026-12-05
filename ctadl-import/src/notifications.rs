@@ -288,8 +288,8 @@ pub const INDEX_STOPPED: Descriptor = Descriptor {
 pub const HEAVY_FUNCTION: Descriptor = Descriptor {
     id: "CTADL0115.heavy-function",
     name: "Function dominates the index",
-    description: "One function held a large share of the index's rows when it stopped at its \
-                  time limit; skipping its body may let the index reach a fixpoint.",
+    description: "One function held a large share of the index's rows when it stopped before its \
+                  fixpoint; skipping its body may let the index reach a fixpoint.",
     messages: &[(
         DEFAULT_MESSAGE,
         "{0} holds {1} of {2} `{4}` rows ({3}%) when the index stopped after {5} s. To index \

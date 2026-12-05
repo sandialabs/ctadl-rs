@@ -644,6 +644,19 @@ pub struct IndexArgs {
     #[arg(long, value_name = "SECS")]
     pub index_timeout: Option<u64>,
 
+    /// Stop the fixpoint once the process's memory footprint reaches this size, e.g. `12G` or
+    /// `4096M` (powers of 1024; a bare number is bytes), and save what it derived by then, as
+    /// `--index-timeout` does.
+    ///
+    /// The footprint is the whole process's (facts, IR and the index's stores, not only the
+    /// fixpoint's relations), read only between fixpoint iterations. It is not a hard cap: a run
+    /// stops past the limit by up to one iteration's growth, and saving the index can use more.
+    /// With `--index-timeout` too, the run stops at whichever limit it reaches first. macOS and
+    /// Linux only. The index record (`index_config.json`) and `profile.json` state the limit and
+    /// which limit stopped the run.
+    #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+    pub index_memory_limit: Option<usize>,
+
     /// How stack slots of native code are promoted to locals before SSA.
     ///
     /// A slot whose address escapes (passed to a call, stored, copied, returned) stays in
@@ -819,6 +832,11 @@ pub struct GoArgs {
     /// The run can overshoot the limit. See `ctadl index --help`.
     #[arg(long, value_name = "SECS")]
     pub index_timeout: Option<u64>,
+
+    /// Stop the index's fixpoint once the process's memory footprint reaches this size. See
+    /// `ctadl index --help`.
+    #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+    pub index_memory_limit: Option<usize>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -868,6 +886,9 @@ fn main() -> anyhow::Result<()> {
                 .with_context(|| format!("running 'report' project: {:?}", args.name))?;
         }
         Command::Go(args) => {
+            if args.index_memory_limit.is_some() {
+                cli::check_memory_limit_supported()?;
+            }
             // Use the user-provided name or one derived from the first artifact.
             let name = match &args.name {
                 Some(n) => n.clone(),
@@ -931,6 +952,7 @@ fn main() -> anyhow::Result<()> {
                 lsm_memory_budget: args.lsm_memory_budget,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
                 index_timeout: args.index_timeout,
+                index_memory_limit: args.index_memory_limit,
             })
             .with_context(|| format!("running 'index' artifacts: {:?}", imported_names))?;
 
@@ -1237,6 +1259,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             },
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
+            index_memory_limit: args.index_memory_limit.map(|bytes| bytes as u64),
             force_partial: None,
         },
     )?;
@@ -1595,6 +1618,23 @@ mod tests {
         assert_eq!(
             timeout(&["ctadl", "go", "a.apk", "--index-timeout", "30"]),
             Some(30)
+        );
+
+        let memory_limit = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd
+        {
+            Command::Index(a) => a.index_memory_limit,
+            Command::Go(a) => a.index_memory_limit,
+            _ => panic!("expected index or go"),
+        };
+        assert_eq!(memory_limit(&["ctadl", "index", "p"]), None);
+        assert_eq!(memory_limit(&["ctadl", "go", "a.apk"]), None);
+        assert_eq!(
+            memory_limit(&["ctadl", "index", "p", "--index-memory-limit", "4G"]),
+            Some(4 << 30)
+        );
+        assert_eq!(
+            memory_limit(&["ctadl", "go", "a.apk", "--index-memory-limit", "4G"]),
+            Some(4 << 30)
         );
     }
 
