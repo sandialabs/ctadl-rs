@@ -21,6 +21,7 @@ use crate::facts::{
     PackedInsnSiteId, Path, Root, Str,
 };
 use crate::index_engine::path_set::PathSetRef;
+use crate::index_engine::root_paths::{RootPathSet, RootPathsRef};
 use crate::index_engine::site::DeepOn;
 use crate::index_engine::{
     Cond, Decision, DecisionId, DecisionSet, IndexConfig, Rows, unpack_site,
@@ -245,6 +246,20 @@ impl DumpCol for PathSetRef {
     }
 }
 
+/// The set's size; its members are the `locals` rows of its group.
+impl DumpCol for RootPathSet {
+    fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
+        write!(out, "{} root paths", self.len()).unwrap()
+    }
+}
+
+/// The number of root paths the run numbered.
+impl DumpCol for RootPathsRef {
+    fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
+        write!(out, "{} root paths", self.len()).unwrap()
+    }
+}
+
 /// A whole row: a tuple of columns.
 pub trait DumpRow {
     fn dump_row(&self, cx: &Cx<'_>, out: &mut String);
@@ -445,7 +460,8 @@ macro_rules! dump_relations {
             context_summary_top, set_establishes_direct, set_establishes_via, context_summary_d,
             top_summary_func, tag_closure_func, global_mention, alias_flow, global_read,
             global_label_key, global_label_read, deep_summary, deep_assign, deep_on,
-            deep_under, deep_above, deep_out, site_out, site_nest, site_dst
+            deep_under, deep_above, deep_out, site_out, site_nest, site_dst, root_paths,
+            locals_read, locals_cnd, assign_like_cnd, ext_dst_cnd, edge_split_cnd, ext_fml_cnd
         ])
     };
     (@each $dump:expr, $prog:expr, [$($rel:ident),* $(,)?]) => {

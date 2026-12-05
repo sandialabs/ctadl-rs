@@ -1319,9 +1319,6 @@ where
     fn num_groups(&self) -> usize {
         self.fwd.len()
     }
-    fn group_lens(&self, mut f: impl FnMut(&F, usize)) {
-        self.fwd.for_each(|(fk, _), group| f(fk, group.len()));
-    }
     fn heap(&self) -> Option<HeapReport> {
         Some(self.heap_report())
     }
