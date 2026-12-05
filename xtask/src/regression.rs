@@ -63,9 +63,6 @@ const PHP_KNOWN_FAILURES: &[&str] = &[
     "Php:magic",
     // Lines 19 and 25 write through a reference made by `$a = &$b`, which is lowered as a copy.
     "Php:references",
-    // Name-based dispatch (`LuaCall`) keeps every class's `run` as a target under the default
-    // mixed strategy, so `Danger::run`'s sink (line 23) is reported too.
-    "Php:virtual_dispatch",
 ];
 
 /// JVM E2E cases known to fail today, quarantined as XFAIL. Every other

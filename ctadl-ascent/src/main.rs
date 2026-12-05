@@ -420,7 +420,8 @@ pub struct CallPolicyArgs {
     ///
     /// `mixed` is the ladder: an `invoke-super` resolves to its one real target, then a
     /// dispatch model, then the threshold below, then hybrid inlining. `legacy-mixed` is CHA
-    /// when the site has exactly one target and hybrid inlining otherwise.
+    /// when the site has exactly one target and hybrid inlining otherwise. Both are `hi` for a
+    /// PHP import.
     #[arg(long, value_enum, default_value_t = CallResolutionStrategy::Mixed)]
     pub strategy: CallResolutionStrategy,
 

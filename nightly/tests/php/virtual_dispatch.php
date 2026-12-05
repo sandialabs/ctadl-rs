@@ -28,4 +28,11 @@ $tainted = $_GET['input']; // Source
 
 $obj = new Safe();
 $obj->run($tainted);
+
+// The same call through an untyped parameter, where only the allocation says which `run` it is.
+function relay($o, $v) {
+    $o->run($v);
+}
+
+relay($obj, $tainted);
 ?>

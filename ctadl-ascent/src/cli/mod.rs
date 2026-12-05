@@ -675,7 +675,7 @@ pub fn index(
             program_info,
             &mut facts,
             &mut source_info,
-            strategy,
+            strategy.for_language(import.language),
             call_policy,
             &model_matches,
         ));

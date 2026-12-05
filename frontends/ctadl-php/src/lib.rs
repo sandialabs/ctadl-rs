@@ -47,16 +47,20 @@
 //!   function is a direct call by its resolved name. `new C(...)` tags a fresh value with the
 //!   class (`CallObject::LuaClass`) and calls `C`'s constructor, if any class in its hierarchy
 //!   declares one, with the new value as argument 0. A method call `$o->m(...)` passes `$o` as
-//!   argument 0; when some class in the import declares `m` it is a [`CallStyle::LuaCall`],
-//!   resolved by method name through the class hierarchy (interfaces and used traits count as
-//!   supertypes), and otherwise a direct call of the external `m` (`%method::m` when a free
-//!   function is named `m`). A call through a value
-//!   (`$f(...)`) is a [`CallStyle::FuncPtrCall`]. A function the import calls but does not define
-//!   is declared with no body and as many parameters as its widest call site passes.
+//!   argument 0. When the source says which class `$o` is ([`Lowerer::receiver_classes`]), it
+//!   is a direct call of every `m` that class or, unless `$o` came from `new`, a subclass runs
+//!   ([`Lowerer::dispatch_targets`]); `static::m()` is the same for the enclosing class. Else,
+//!   when some class in the import declares `m` it is a [`CallStyle::LuaCall`], resolved by
+//!   method name through the class hierarchy (interfaces and used traits count as supertypes),
+//!   and otherwise a direct call of the external `m` (`%method::m` when a free function is named
+//!   `m`). A call through a value (`$f(...)`) is a [`CallStyle::FuncPtrCall`]. A function the
+//!   import calls but does not define is declared with no body and as many parameters as its
+//!   widest call site passes.
 //! - **Dispatch.** PHP reuses the Lua front end's name-based dispatch ([`Dispatch::Lua`],
-//!   [`CallStyle::LuaCall`], `CallObject::LuaClass`) unchanged: both languages resolve a method
-//!   by its name and the receiver's run-time class, with no static receiver type. The import's
-//!   language, not the table, says it is PHP.
+//!   [`CallStyle::LuaCall`], `CallObject::LuaClass`): both languages resolve a method by its
+//!   name and the receiver's run-time class. The import's language, not the table, says it is
+//!   PHP, and makes the mixed strategy resolve a PHP `LuaCall` only through the receiver's
+//!   allocation tag (`CallResolutionStrategy::for_language` in ctadl-ascent).
 //! - **References** ([`Lowerer::lower_params`], [`Lowerer::pass_by_ref`]). A by-reference
 //!   parameter `&$p` receives a cell: the caller stores the argument at the cell's field `%ref`,
 //!   the callee reads `p` from it on entry and writes `p` back to it at every return, and the
@@ -276,6 +280,20 @@ struct ClassInfo {
     extends: Option<String>,
     /// Its methods with a body, by lowercased name.
     methods: BTreeMap<String, MethodInfo>,
+    /// Whether it can be instantiated: a class that is not abstract, or an enum.
+    concrete: bool,
+    /// The classes its instance properties declare, by property name.
+    property_classes: BTreeMap<String, Vec<KnownClass>>,
+}
+
+/// A class the source says a receiver is.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct KnownClass {
+    /// The class's lowercased qualified name.
+    class: String,
+    /// Whether the receiver may also be a subclass (a declared type, `$this`), not only the class
+    /// itself (`new C`).
+    or_subclass: bool,
 }
 
 /// What a call site needs to know about a callee's parameters.
@@ -289,6 +307,21 @@ struct Signature {
     variadic: Option<usize>,
     /// Whether parameter 0 is `$this`, which `names` does not count.
     has_this: bool,
+}
+
+impl Signature {
+    /// Widens this shape to pass arguments as `other` does too: by reference where either takes
+    /// them so, and with the longer list of parameter names.
+    fn widen(&mut self, other: &Signature) {
+        for &b in &other.by_ref {
+            if !self.by_ref.contains(&b) {
+                self.by_ref.push(b);
+            }
+        }
+        if self.names.len() < other.names.len() {
+            self.names = other.names.clone();
+        }
+    }
 }
 
 /// What kind of body a function lowers.
@@ -347,6 +380,9 @@ struct Lowerer<'a> {
     classes: BTreeMap<String, ClassInfo>,
     /// Every lowercased method name some type declares with a body.
     method_names: HashSet<String>,
+    /// Each type's direct subtypes (classes extending it, implementing it or using it), by
+    /// lowercased name.
+    subtypes: HashMap<String, Vec<String>>,
     signatures: HashMap<FunctionIdx, Signature>,
     /// The simple name each function's definition wrote, and its declaring class.
     simple_names: HashMap<FunctionIdx, (String, Option<String>)>,
@@ -374,6 +410,8 @@ struct Lowerer<'a> {
     main_globals: Vec<String>,
     class: Option<String>,
     this: Option<ParameterIdx>,
+    /// The classes each local is known to hold ([`Lowerer::local_classes`]).
+    known_locals: HashMap<String, Vec<KnownClass>>,
     namespace: String,
     loops: Vec<(BasicBlockIdx, BasicBlockIdx)>,
     tries: Vec<TryFrame>,
@@ -400,6 +438,7 @@ impl<'a> Lowerer<'a> {
             functions: HashMap::new(),
             classes: BTreeMap::new(),
             method_names: HashSet::new(),
+            subtypes: HashMap::new(),
             signatures: HashMap::new(),
             simple_names: HashMap::new(),
             used_names: HashSet::new(),
@@ -418,6 +457,7 @@ impl<'a> Lowerer<'a> {
             main_globals: Vec::new(),
             class: None,
             this: None,
+            known_locals: HashMap::new(),
             namespace: String::new(),
             loops: Vec::new(),
             tries: Vec::new(),
@@ -440,6 +480,14 @@ impl<'a> Lowerer<'a> {
                 kind: BodyKind::Main,
             });
             self.collect(root, String::new(), None);
+        }
+        for (key, info) in &self.classes {
+            for p in &info.parents {
+                self.subtypes
+                    .entry(p.clone())
+                    .or_default()
+                    .push(key.clone());
+            }
         }
         // Closures are found while lowering, and pushed onto `work` behind everything else.
         let mut i = 0;
@@ -590,10 +638,16 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                     let key = fq.to_lowercase();
+                    let concrete = kind == "enum_declaration"
+                        || (kind == "class_declaration"
+                            && !named_of(child)
+                                .iter()
+                                .any(|m| m.kind() == "abstract_modifier"));
                     let info = self.classes.entry(key.clone()).or_default();
                     info.fq = fq;
                     info.parents.extend(parents);
                     info.extends = info.extends.take().or(extends);
+                    info.concrete |= concrete;
                     if let Some(body) = child.child_by_field_name("body") {
                         self.collect(body, namespace.clone(), Some(key));
                     }
@@ -612,6 +666,15 @@ impl<'a> Lowerer<'a> {
                     let is_static = named_of(child)
                         .iter()
                         .any(|m| m.kind() == "static_modifier");
+                    if name.eq_ignore_ascii_case("__construct") {
+                        for p in self.param_nodes(child) {
+                            if p.kind() == "property_promotion_parameter" {
+                                let ty = p.child_by_field_name("type");
+                                let name = p.child_by_field_name("name");
+                                self.declare_property(&cls, &namespace, name, ty);
+                            }
+                        }
+                    }
                     let cls_fq = self.classes[&cls].fq.clone();
                     let fidx = self.new_named_function(format!("{cls_fq}::{name}"));
                     let sig = self.signature_of(child, !is_static);
@@ -635,6 +698,23 @@ impl<'a> Lowerer<'a> {
                         },
                     });
                     self.collect_globals(child);
+                }
+                "property_declaration" => {
+                    let Some(cls) = class.as_deref() else {
+                        continue;
+                    };
+                    if !named_of(child)
+                        .iter()
+                        .any(|m| m.kind() == "static_modifier")
+                    {
+                        let ty = child.child_by_field_name("type");
+                        for element in named_of(child) {
+                            if element.kind() == "property_element" {
+                                let name = element.child_by_field_name("name");
+                                self.declare_property(cls, &namespace, name, ty);
+                            }
+                        }
+                    }
                 }
                 "function_definition" => {
                     let name = child
@@ -697,6 +777,76 @@ impl<'a> Lowerer<'a> {
             }
             stack.extend(named_of(n));
         }
+    }
+
+    /// Records the classes the instance property `name` of `class` is declared (`ty`) to hold.
+    fn declare_property(
+        &mut self,
+        class: &str,
+        namespace: &str,
+        name: Option<Node<'a>>,
+        ty: Option<Node<'a>>,
+    ) {
+        let (Some(name), Some(ty)) = (name, ty) else {
+            return;
+        };
+        let name = self.var_name(name).to_string();
+        if let Some(known) = self.type_classes(ty, namespace, Some(class))
+            && let Some(info) = self.classes.get_mut(class)
+        {
+            info.property_classes.insert(name, known);
+        }
+    }
+
+    /// The classes a value of the declared type `ty` may be, or `None` when the type admits an
+    /// object of any class (`object`, `mixed`, an intersection type) or no object at all. A
+    /// scalar member of a union (`C|false`) cannot receive a method call, so it is left out.
+    /// `class` is the type declaring `ty`, which `self` and `parent` name.
+    fn type_classes(
+        &self,
+        ty: Node<'_>,
+        namespace: &str,
+        class: Option<&str>,
+    ) -> Option<Vec<KnownClass>> {
+        let mut out = Vec::new();
+        self.add_type_classes(ty, namespace, class, &mut out)?;
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn add_type_classes(
+        &self,
+        ty: Node<'_>,
+        namespace: &str,
+        class: Option<&str>,
+        out: &mut Vec<KnownClass>,
+    ) -> Option<()> {
+        match ty.kind() {
+            "named_type" => {
+                let text = self.text(ty).trim();
+                let class = match text.to_lowercase().as_str() {
+                    "self" | "static" => class?.to_string(),
+                    "parent" => self.classes.get(class?)?.extends.clone()?,
+                    _ => Self::qualify(namespace, text).to_lowercase(),
+                };
+                out.push(KnownClass {
+                    class,
+                    or_subclass: true,
+                });
+            }
+            "optional_type" | "union_type" => {
+                for t in named_of(ty) {
+                    self.add_type_classes(t, namespace, class, out)?;
+                }
+            }
+            "primitive_type" => {
+                let name = self.text(ty).trim().to_lowercase();
+                if matches!(name.as_str(), "mixed" | "object" | "iterable" | "callable") {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     /// The parameter shape of a function, method or closure node.
@@ -904,6 +1054,7 @@ impl<'a> Lowerer<'a> {
                 );
             }
         }
+        self.known_locals = self.local_classes(w);
         if !self.is_main {
             self.lower_params(w.node);
         }
@@ -2162,7 +2313,8 @@ impl<'a> Lowerer<'a> {
         self.classes.get(&key).map(|c| c.fq.clone()).unwrap_or(key)
     }
 
-    /// Finds method `m` (lowercased) in `class` or its supertypes.
+    /// Finds method `m` (lowercased) in `class` or its supertypes, in PHP's order: the class's own
+    /// methods, then its traits', then those of the class it extends.
     fn find_method(&self, class: &str, m: &str) -> Option<MethodInfo> {
         let mut seen = HashSet::new();
         let mut stack = vec![class.to_string()];
@@ -2174,10 +2326,319 @@ impl<'a> Lowerer<'a> {
                 if let Some(mi) = info.methods.get(m) {
                     return Some(mi.clone());
                 }
-                stack.extend(info.parents.iter().rev().cloned());
+                // The stack pops the class it extends last.
+                stack.extend(info.extends.iter().cloned());
+                stack.extend(
+                    info.parents
+                        .iter()
+                        .filter(|p| info.extends.as_ref() != Some(*p))
+                        .rev()
+                        .cloned(),
+                );
             }
         }
         None
+    }
+
+    /// The methods a call of `m` (lowercased) runs on a receiver of one of the classes `known`:
+    /// for each, the `m` it resolves to and, when a subclass may be the receiver, the `m` each
+    /// instantiable subclass resolves to. `None` when the import cannot say: a class it does not
+    /// declare, or one that does not resolve `m` itself (it inherits `m` from outside the import,
+    /// or handles it in `__call`).
+    fn dispatch_targets(&self, known: &[KnownClass], m: &str) -> Option<Vec<FunctionIdx>> {
+        let mut out = BTreeSet::new();
+        for k in known {
+            self.classes.get(&k.class)?;
+            if !k.or_subclass {
+                out.insert(self.find_method(&k.class, m)?.fidx);
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut stack = vec![k.class.as_str()];
+            while let Some(c) = stack.pop() {
+                if !seen.insert(c) {
+                    continue;
+                }
+                if self.classes[c].concrete {
+                    out.insert(self.find_method(c, m)?.fidx);
+                }
+                if let Some(subs) = self.subtypes.get(c) {
+                    stack.extend(subs.iter().map(String::as_str));
+                }
+            }
+        }
+        (!out.is_empty()).then(|| out.into_iter().collect())
+    }
+
+    /// The classes the source says the value of expression `node` is: `$this`, a local
+    /// [`Lowerer::local_classes`] knows, `new C`, or a property its declaring class types.
+    fn receiver_classes(&self, node: Node<'a>) -> Option<Vec<KnownClass>> {
+        match node.kind() {
+            "variable_name" => match self.var_name(node) {
+                "this" => {
+                    self.this?;
+                    Some(vec![KnownClass {
+                        class: self.class.clone()?,
+                        or_subclass: true,
+                    }])
+                }
+                name if self.bindings.contains_key(name) => None,
+                name => self.known_locals.get(name).cloned(),
+            },
+            "parenthesized_expression" => self.receiver_classes(named_of(node).into_iter().next()?),
+            "object_creation_expression" => self.created_class(node).map(|k| vec![k]),
+            "member_access_expression" | "nullsafe_member_access_expression" => {
+                let objects = self.receiver_classes(node.child_by_field_name("object")?)?;
+                let name = node.child_by_field_name("name")?;
+                if name.kind() != "name" {
+                    return None;
+                }
+                let name = self.text(name);
+                let mut out = BTreeSet::new();
+                for o in objects {
+                    out.extend(self.property_classes(&o.class, name)?.iter().cloned());
+                }
+                Some(out.into_iter().collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// The classes property `name` of `class` is declared to hold, by `class` or a supertype.
+    fn property_classes(&self, class: &str, name: &str) -> Option<&Vec<KnownClass>> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![class];
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            let Some(info) = self.classes.get(c) else {
+                continue;
+            };
+            if let Some(known) = info.property_classes.get(name) {
+                return Some(known);
+            }
+            stack.extend(info.parents.iter().map(String::as_str));
+        }
+        None
+    }
+
+    /// The classes each local of the function `w` lowers is known to hold, whatever the flow: its
+    /// declared parameter type, and the class of each `$x = new C(...)` (`$x = null` adds none).
+    /// A local written any other way (another assignment, by reference, by `foreach`, `list()`,
+    /// `global`, `static` or `catch`, or as a by-reference argument) is not known, nor is any
+    /// local of a body that names variables at run time (`$$x`, `extract()`). Neither is a
+    /// top-level variable some function reaches as a global, since a call may rebind it.
+    fn local_classes(&self, w: &Work<'a>) -> HashMap<String, Vec<KnownClass>> {
+        let mut known: HashMap<String, Option<BTreeSet<KnownClass>>> = HashMap::new();
+        fn unknown(known: &mut HashMap<String, Option<BTreeSet<KnownClass>>>, name: &str) {
+            known.insert(name.to_string(), None);
+        }
+        fn add(
+            known: &mut HashMap<String, Option<BTreeSet<KnownClass>>>,
+            name: &str,
+            k: KnownClass,
+        ) {
+            if let Some(set) = known
+                .entry(name.to_string())
+                .or_insert_with(|| Some(BTreeSet::new()))
+            {
+                set.insert(k);
+            }
+        }
+        let class = self.class.as_deref();
+        let body = match w.kind {
+            BodyKind::Main => {
+                for name in &self.main_globals {
+                    unknown(&mut known, name);
+                }
+                Some(w.node)
+            }
+            _ => {
+                for p in self.param_nodes(w.node) {
+                    let Some(name) = p.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let name = self.var_name(name);
+                    let classes = p
+                        .child_by_field_name("type")
+                        .filter(|_| p.kind() != "variadic_parameter")
+                        .and_then(|t| self.type_classes(t, &self.namespace, class));
+                    match classes {
+                        Some(classes) => classes.into_iter().for_each(|k| add(&mut known, name, k)),
+                        None => unknown(&mut known, name),
+                    }
+                }
+                w.node.child_by_field_name("body")
+            }
+        };
+        let mut stack: Vec<Node<'a>> = body.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                // Other functions' bodies (an arrow function cannot rebind what it captures).
+                "function_definition"
+                | "method_declaration"
+                | "arrow_function"
+                | "anonymous_class" => continue,
+                k if is_type_declaration(k) => continue,
+                "anonymous_function" => {
+                    stack.extend(
+                        named_of(n)
+                            .into_iter()
+                            .filter(|c| c.kind() == "anonymous_function_use_clause"),
+                    );
+                    continue;
+                }
+                "dynamic_variable_name" => return HashMap::new(),
+                "function_call_expression"
+                    if n.child_by_field_name("function").is_some_and(|f| {
+                        let f = self.text(f).trim_start_matches('\\');
+                        f.eq_ignore_ascii_case("extract") || f.eq_ignore_ascii_case("parse_str")
+                    }) =>
+                {
+                    return HashMap::new();
+                }
+                "assignment_expression" => {
+                    if let (Some(left), Some(right)) = (
+                        n.child_by_field_name("left"),
+                        n.child_by_field_name("right"),
+                    ) && left.kind() == "variable_name"
+                    {
+                        let name = self.var_name(left);
+                        match right.kind() {
+                            "null" => {}
+                            "object_creation_expression" => match self.created_class(right) {
+                                Some(k) => add(&mut known, name, k),
+                                None => unknown(&mut known, name),
+                            },
+                            _ => unknown(&mut known, name),
+                        }
+                        stack.push(right);
+                        continue;
+                    }
+                }
+                "reference_assignment_expression"
+                | "augmented_assignment_expression"
+                | "by_ref"
+                | "list_literal"
+                | "global_declaration"
+                | "function_static_declaration" => {
+                    let mut names = BTreeSet::new();
+                    self.variable_names(n, &mut names);
+                    for name in &names {
+                        unknown(&mut known, name);
+                    }
+                }
+                "catch_clause" => {
+                    if let Some(v) = n.child_by_field_name("name") {
+                        unknown(&mut known, self.var_name(v));
+                    }
+                }
+                "foreach_statement" => {
+                    let body = n.child_by_field_name("body");
+                    for c in named_of(n).into_iter().skip(1) {
+                        if Some(c) != body {
+                            let mut names = BTreeSet::new();
+                            self.variable_names(c, &mut names);
+                            for name in &names {
+                                unknown(&mut known, name);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(sig) = self.callee_signature(n) {
+                for v in self.by_ref_arguments(n, &sig) {
+                    unknown(&mut known, self.var_name(v));
+                }
+            }
+            stack.extend(named_of(n));
+        }
+        known
+            .into_iter()
+            .filter_map(|(name, k)| {
+                Some((name, k.filter(|k| !k.is_empty())?.into_iter().collect()))
+            })
+            .collect()
+    }
+
+    /// The signature the lowering passes `call`'s arguments by, when `call` is a kind of call
+    /// that can pass them by reference.
+    fn callee_signature(&self, call: Node<'a>) -> Option<Signature> {
+        let method = || {
+            let name = call.child_by_field_name("name")?;
+            self.method_signature(&self.text(name).to_lowercase())
+        };
+        match call.kind() {
+            "function_call_expression" => {
+                let f = call.child_by_field_name("function")?;
+                if !matches!(f.kind(), "name" | "qualified_name") {
+                    return None;
+                }
+                self.signatures
+                    .get(&self.resolve_function(self.text(f))?)
+                    .cloned()
+            }
+            "member_call_expression"
+            | "nullsafe_member_call_expression"
+            | "scoped_call_expression" => method(),
+            "object_creation_expression" => {
+                let ctor = self.find_method(&self.created_class(call)?.class, "__construct")?;
+                self.signatures.get(&ctor.fidx).cloned()
+            }
+            _ => None,
+        }
+    }
+
+    /// The variables `call` passes to by-reference parameters of `sig`.
+    fn by_ref_arguments(&self, call: Node<'a>, sig: &Signature) -> Vec<Node<'a>> {
+        let Some(args) = call
+            .child_by_field_name("arguments")
+            .or_else(|| named_of(call).into_iter().find(|c| c.kind() == "arguments"))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut pos = 0;
+        for a in named_of(args)
+            .into_iter()
+            .filter(|a| a.kind() == "argument")
+        {
+            let i = match a.child_by_field_name("name") {
+                Some(n) => sig.names.iter().position(|p| p == self.text(n)),
+                None => {
+                    pos += 1;
+                    Some(pos - 1)
+                }
+            };
+            if let Some(v) = a.named_child((a.named_child_count() as u32).saturating_sub(1))
+                && v.kind() == "variable_name"
+                && i.is_some_and(|i| sig.by_ref.contains(&i))
+            {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// The class `new C(...)` (or `new self`, `new static`, `new parent`) creates, when the source
+    /// names it.
+    fn created_class(&self, node: Node<'a>) -> Option<KnownClass> {
+        let cls = named_of(node)
+            .into_iter()
+            .find(|c| matches!(c.kind(), "name" | "qualified_name" | "relative_scope"))?;
+        let text = self.text(cls).trim();
+        let (class, or_subclass) = match text.to_lowercase().as_str() {
+            "self" => (self.class.clone()?, false),
+            "static" => (self.class.clone()?, true),
+            "parent" => (
+                self.classes.get(self.class.as_ref()?)?.extends.clone()?,
+                false,
+            ),
+            _ => (Self::qualify(&self.namespace, text).to_lowercase(), false),
+        };
+        Some(KnownClass { class, or_subclass })
     }
 
     /// The function a free-function call names: `N\f` in namespace `N` if defined, else `f`.
@@ -2285,10 +2746,9 @@ impl<'a> Lowerer<'a> {
                 Exp::variable(obj.clone())
             }
             "member_call_expression" | "nullsafe_member_call_expression" => {
-                let recv = node
-                    .child_by_field_name("object")
-                    .map(|o| self.eval(o))
-                    .unwrap_or_else(empty_exp);
+                let object = node.child_by_field_name("object");
+                let known = object.and_then(|o| self.receiver_classes(o));
+                let recv = object.map(|o| self.eval(o)).unwrap_or_else(empty_exp);
                 let recv = self.spill(recv, node);
                 let name_node = node.child_by_field_name("name");
                 let method = match name_node {
@@ -2300,7 +2760,9 @@ impl<'a> Lowerer<'a> {
                     None => String::new(),
                 };
                 let lc = method.to_lowercase();
-                if self.method_names.contains(&lc) {
+                if let Some(targets) = known.and_then(|k| self.dispatch_targets(&k, &lc)) {
+                    self.call_targets(&targets, Some(Exp::variable(recv)), &arg_nodes, node)
+                } else if self.method_names.contains(&lc) {
                     let sig = self.method_signature(&lc);
                     let mut args = vec![Exp::variable(recv.clone())];
                     let (rest, writeback) = self.eval_args_sig(&arg_nodes, sig.as_ref());
@@ -2332,6 +2794,25 @@ impl<'a> Lowerer<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 let key = scope.map(|s| self.resolve_class_key(s)).unwrap_or_default();
+                // `static::m()` is late bound: it runs the `m` of the class the call was made
+                // through, which may be a subclass.
+                let late = scope.is_some_and(|s| self.text(s).eq_ignore_ascii_case("static"));
+                let known = [KnownClass {
+                    class: key.clone(),
+                    or_subclass: true,
+                }];
+                let this = self
+                    .this
+                    .map(|t| Exp::variable(VariableRef::new_parameter(t)));
+                if late && let Some(targets) = self.dispatch_targets(&known, &method.to_lowercase())
+                {
+                    return self.call_targets(
+                        &targets,
+                        this.or(Some(empty_exp())),
+                        &arg_nodes,
+                        node,
+                    );
+                }
                 match self.find_method(&key, &method.to_lowercase()) {
                     Some(mi) => {
                         // `parent::m()` and `self::m()` on an instance method keep `$this`.
@@ -2386,18 +2867,11 @@ impl<'a> Lowerer<'a> {
             if let Some(mi) = info.methods.get(m)
                 && let Some(s) = self.signatures.get(&mi.fidx)
             {
-                let merged = sig.get_or_insert_with(|| Signature {
+                sig.get_or_insert_with(|| Signature {
                     has_this: true,
                     ..Default::default()
-                });
-                for &b in &s.by_ref {
-                    if !merged.by_ref.contains(&b) {
-                        merged.by_ref.push(b);
-                    }
-                }
-                if merged.names.len() < s.names.len() {
-                    merged.names = s.names.clone();
-                }
+                })
+                .widen(s);
             }
         }
         sig
@@ -2411,16 +2885,43 @@ impl<'a> Lowerer<'a> {
         arg_nodes: &[Node<'a>],
         node: Node<'a>,
     ) -> Exp {
-        let sig = self.signatures.get(&fidx).cloned();
+        self.call_targets(&[fidx], recv, arg_nodes, node)
+    }
+
+    /// Calls whichever of `targets`, methods defined in this import, the receiver runs. Methods
+    /// overriding one another are all static or all not, so they agree on taking `$this`;
+    /// arguments are passed by reference where any target takes them so.
+    fn call_targets(
+        &mut self,
+        targets: &[FunctionIdx],
+        recv: Option<Exp>,
+        arg_nodes: &[Node<'a>],
+        node: Node<'a>,
+    ) -> Exp {
+        let mut sig: Option<Signature> = None;
+        for s in targets.iter().filter_map(|f| self.signatures.get(f)) {
+            match &mut sig {
+                None => sig = Some(s.clone()),
+                Some(merged) => {
+                    if merged.variadic != s.variadic {
+                        merged.variadic = None;
+                    }
+                    merged.widen(s);
+                }
+            }
+        }
         let mut args = Vec::new();
         if sig.as_ref().is_some_and(|s| s.has_this) {
             args.push(recv.unwrap_or_else(empty_exp));
         }
         let (rest, writeback) = self.eval_args_sig(arg_nodes, sig.as_ref());
         args.extend(rest);
-        let name = self.program[fidx].name.clone();
+        let names: Vec<String> = targets
+            .iter()
+            .map(|f| self.program[*f].name.clone())
+            .collect();
         let style = CallStyle::DirectCall {
-            call_edges: CallEdges::Explicit(ThinVec::from(vec![name])),
+            call_edges: CallEdges::Explicit(ThinVec::from(names)),
         };
         let r = self.emit_call(style, args, node);
         self.write_back(writeback, node);
