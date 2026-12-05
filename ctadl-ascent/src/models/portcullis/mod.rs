@@ -404,6 +404,7 @@ pub struct QuerySpec {
     pub text: String,
     pub source: ast::Side,
     pub sink: ast::Side,
+    pub target: ast::Target,
 }
 
 impl QuerySpec {
@@ -420,6 +421,7 @@ impl QuerySpec {
             text: query.canonical_text(),
             source: query.source.clone(),
             sink: query.sink.clone(),
+            target: query.target,
         }
     }
 }

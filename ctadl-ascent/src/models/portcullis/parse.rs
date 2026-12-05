@@ -554,6 +554,7 @@ impl Builder {
             name,
             source: source?,
             sink: sink?,
+            target: Target::Sink,
             span: raw.span,
         })
     }

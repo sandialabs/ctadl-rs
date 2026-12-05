@@ -88,7 +88,16 @@ pub struct Query {
     pub name: Option<String>,
     pub source: Side,
     pub sink: Side,
+    pub target: Target,
     pub span: Span,
+}
+
+/// What the right side of a [`Query`] names: `sink`, the declared sinks, or `absorbing`, the
+/// calls that absorb a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Sink,
+    Absorbing,
 }
 
 impl Query {

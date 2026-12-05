@@ -171,6 +171,21 @@ fn a_query_has_one_canonical_text() {
     assert_eq!(QuerySpec::default_query().text, "query(source -> sink);");
 }
 
+/// A query on `absorbing` has one spelling too, and its spec names the absorbing target.
+#[test]
+#[ignore = "red: phase 3"]
+fn absorbing_has_one_canonical_text() {
+    let query = parse("query(any source -> each absorbing);")
+        .queries
+        .remove(0);
+    let canonical = query.canonical_text();
+    assert_eq!(canonical, "query(source -> each absorbing);");
+    assert_eq!(parse(&canonical).queries[0].canonical_text(), canonical);
+    let spec = QuerySpec::from_query(&query);
+    assert_eq!(spec.target, Target::Absorbing);
+    assert!(spec.sink.each);
+}
+
 /// Each way a query can be malformed is an error at the part that is wrong, with a message that
 /// names it, rather than a syntax error. One row per error: the text, where the error starts,
 /// and a piece of its message.
@@ -298,6 +313,34 @@ fn a_malformed_query_is_named() {
         ),
         (r#"query(source -> sink, "x");"#, "\"x\"", "nothing else"),
     ];
+    assert_malformed_queries(rows);
+}
+
+/// A query on `absorbing` that is malformed is named the same way.
+#[test]
+#[ignore = "red: phase 3"]
+fn a_malformed_absorbing_query_is_named() {
+    assert_malformed_queries(&[
+        (
+            r#"query(source -> absorbing(kind = "A"));"#,
+            "absorbing",
+            "'absorbing' takes no 'kind' constraint",
+        ),
+        (
+            "query(source -> source);",
+            "source);",
+            "the sink side of a query names 'sink' or 'absorbing', not 'source'",
+        ),
+        (
+            "query(any source -> each);",
+            "each",
+            "the sink side of a query names 'sink' or 'absorbing', not 'each'",
+        ),
+    ]);
+}
+
+/// Each row's text fails to load with its message, at the column where its `at` starts.
+fn assert_malformed_queries(rows: &[(&str, &str, &str)]) {
     for (text, at, message) in rows {
         let err = check_err(text);
         let col = text.find(at).expect("the row's position is in its text") + 1;
