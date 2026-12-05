@@ -44,7 +44,7 @@ use ctadl_ir::graph::sweep::SweepScratch;
 use super::QueryEndpoint;
 use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
 use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
-use crate::facts::{FlowEdge, Path, TaintDirection, TaintLevel};
+use crate::facts::{FlowEdge, FormalIndex, FunctionId, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
 
@@ -58,6 +58,19 @@ pub struct QueryPath {
     pub start: TaintNode,
     pub sink: TaintVertex,
     pub steps: Vec<(FlowEdge, TaintVertex)>,
+    /// The absorption the path ends at, for an absorbing query: `sink` is then the absorbing
+    /// vertex reached, and no sink endpoint is on it. `None` for a path to a sink.
+    pub absorbed: Option<Absorbed>,
+}
+
+/// An absorption a path ends at: argument `argument` of the bodiless callee `callee`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Absorbed {
+    pub callee: FunctionId,
+    pub argument: FormalIndex,
+    /// Under `each absorbing`, the number of calls to `callee` whose argument `argument` the
+    /// path's search reaches; `None` under `any absorbing`.
+    pub call_sites: Option<u32>,
 }
 
 impl QueryPath {
@@ -398,6 +411,7 @@ impl Searches<'_> {
                 start,
                 sink: vertex_of(&graph.taint_node(&search.states[t as usize].node)),
                 steps,
+                absorbed: None,
             });
         }
     }
@@ -944,6 +958,275 @@ mod tests {
         }
     }
 
+    /// Function 1 passes `var` as argument `k` of the call at `insn`, or for a negative `k`
+    /// receives it: the `assign` row of the wiring and the call's `actual_param` row.
+    fn wire(facts: &mut QueryFacts, insn: u64, k: i16, var: FlowVariable) {
+        let (caller, e) = (FunctionId::new(1), Path::empty());
+        let arg = call_arg(insn, k);
+        facts.assign.push(if k >= 0 {
+            (caller, arg, e, var, e)
+        } else {
+            (caller, var, e, arg, e)
+        });
+        facts
+            .actual_param
+            .push((site(insn), FormalIndex::new(k), FlowVertex::new(var, e)));
+    }
+
+    /// The calls `(insn, callee)` of function 1, and the bodiless callees `bodiless`.
+    fn with_calls(mut facts: QueryFacts, calls: &[(u64, u32)], bodiless: &[u32]) -> QueryFacts {
+        facts.call.extend(
+            calls
+                .iter()
+                .map(|&(insn, callee)| (site(insn), FunctionId::new(callee))),
+        );
+        facts.bodiless = bodiless.iter().map(|&b| (FunctionId::new(b),)).collect();
+        facts
+    }
+
+    /// The source name and the absorption of each path of [`run`], checking each starts at a
+    /// selected start node and that an absorbed path ends on argument `k` of a call to its
+    /// callee.
+    fn absorptions(facts: &QueryFacts, text: &str) -> Vec<(String, Option<Absorbed>)> {
+        let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
+        run(facts, text)
+            .iter()
+            .map(|p| {
+                assert!(resolved.sources.iter().any(|s| s.node == p.start));
+                if let Some(a) = p.absorbed {
+                    let arg = CallArgId::try_from(p.sink.1.as_call_arg().expect("a call argument"))
+                        .expect("a call argument unpacks");
+                    let at = PackedInsnSiteId::try_from_parts(p.sink.0, arg.insn_id).unwrap();
+                    assert!(facts.call.contains(&(at, a.callee)), "{p:?}");
+                    assert_eq!(FormalIndex::new(arg.formal), a.argument, "{p:?}");
+                }
+                (name(&p.start.1), p.absorbed)
+            })
+            .collect()
+    }
+
+    fn absorbed(callee: u32, k: i16, call_sites: Option<u32>) -> Option<Absorbed> {
+        Some(Absorbed {
+            callee: FunctionId::new(callee),
+            argument: FormalIndex::new(k),
+            call_sites,
+        })
+    }
+
+    /// Which taint absorbs: one row per case of the definition, each the `(start, callee, k)`
+    /// and the access path reached of every path of `query(each source -> each absorbing)`.
+    /// Function 5 is bodiless; function 6 is modelled, in `call` but not bodiless; function 2,
+    /// of [`call_facts`], has a body.
+    #[test]
+    #[ignore = "red: phase 5"]
+    fn absorption_is_the_definition() {
+        const BODILESS: u32 = 5;
+        const MODELLED: u32 = 6;
+        let caller = FunctionId::new(1);
+        let e = Path::empty();
+        let f = field_path("f");
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let (s, u, x, y, r) = (local("s"), local("u"), local("x"), local("y"), local("r"));
+        // An unreached bodiless call, so that a row with no path has none for its own case, not
+        // for want of any absorption.
+        let unreached = |mut facts: QueryFacts| {
+            wire(&mut facts, 20, 0, u);
+            facts
+        };
+
+        let mut modelled = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+        wire(&mut modelled, 10, 0, s);
+        let modelled = with_calls(
+            unreached(modelled),
+            &[(10, MODELLED), (20, BODILESS)],
+            &[BODILESS],
+        );
+
+        // `call_facts`'s calls at 1 and 2 to function 2, whose shared formal takes the taint.
+        let mut with_body = call_facts(FormalType::Shared, vec![source(1, s, false)]);
+        wire(&mut with_body, 1, 0, s);
+        let with_body = with_calls(unreached(with_body), &[(20, BODILESS)], &[BODILESS]);
+
+        // A bodiless source: the taint is on the call's return.
+        let mut returned = facts_with(
+            vec![],
+            vec![(e,)],
+            vec![source(1, call_arg(10, RETURN_INDEX), false)],
+        );
+        wire(&mut returned, 10, RETURN_INDEX, r);
+        wire(&mut returned, 10, 0, x);
+        let returned = with_calls(returned, &[(10, BODILESS)], &[BODILESS]);
+
+        // `x.f = s`, then `x` passed.
+        let mut field = facts_with(
+            vec![(caller, x, f, s, e)],
+            vec![(e,), (f,)],
+            vec![source(1, s, false)],
+        );
+        wire(&mut field, 10, 0, x);
+        let field = with_calls(field, &[(10, BODILESS)], &[BODILESS]);
+
+        // `s` passed twice, the first argument a sink.
+        let mut sink_arg = facts_with(
+            vec![],
+            vec![(e,)],
+            vec![source(1, s, false), sink(1, call_arg(10, 0))],
+        );
+        wire(&mut sink_arg, 10, 0, s);
+        wire(&mut sink_arg, 10, 1, s);
+        let sink_arg = with_calls(sink_arg, &[(10, BODILESS)], &[BODILESS]);
+
+        // A source on the argument itself, an out-parameter: its step to its own `#value` is no
+        // path.
+        let out_param = |assign: Vec<AssignRow>| {
+            let mut facts = facts_with(
+                assign,
+                vec![(e,), (value,)],
+                vec![source(1, call_arg(10, 0), false)],
+            );
+            wire(&mut facts, 10, 0, x);
+            with_calls(facts, &[(10, BODILESS)], &[BODILESS])
+        };
+        // The same, and a route out of the argument and back across the call at 11, by its
+        // summary.
+        let round_trip = out_param(vec![
+            (caller, y, e, call_arg(10, 0), e),
+            (caller, call_arg(11, 0), e, y, e),
+            (caller, call_arg(11, 1), e, call_arg(11, 0), e),
+            (caller, x, e, call_arg(11, 1), e),
+        ]);
+
+        type Rows = &'static [(&'static str, u32, i16)];
+        let rows: Vec<(&str, QueryFacts, Rows, Path)> = vec![
+            ("a modelled callee", modelled, &[], e),
+            ("a callee with a body", with_body, &[], e),
+            ("the return position", returned, &[], e),
+            (
+                "an argument reached at a field path",
+                field,
+                &[("s", BODILESS, 0)],
+                f,
+            ),
+            (
+                "an argument that holds a sink",
+                sink_arg,
+                &[("s", BODILESS, 1)],
+                e,
+            ),
+            (
+                "a source on an argument, by its #value",
+                out_param(vec![]),
+                &[],
+                e,
+            ),
+            (
+                "a source on an argument, out and back across a call",
+                round_trip,
+                &[("10.0", BODILESS, 0)],
+                e,
+            ),
+        ];
+        let text = "query(each source -> each absorbing);";
+        for (what, facts, expected, at) in rows {
+            let expected: Vec<(String, Option<Absorbed>)> = expected
+                .iter()
+                .map(|&(s, callee, k)| (s.to_string(), absorbed(callee, k, Some(1))))
+                .collect();
+            assert_eq!(absorptions(&facts, text), expected, "{what}");
+            // No widening: the path ends at the access path the taint reaches.
+            for p in run(&facts, text) {
+                assert_eq!(p.sink.2, at, "{what}: {p:?}");
+            }
+        }
+    }
+
+    /// The four absorbing forms on one set of facts, as [`each_form_answers_its_table`] for
+    /// sinks. Function 1 calls bodiless function 5 at 10 and at 11, and at 12 a call with two
+    /// bodiless callees, 7 and 6:
+    ///
+    /// ```text
+    /// s1 -> 10.0      s1 -> m -> 11.0      s2 -> m      s2 -> 12.0
+    /// ```
+    ///
+    /// So `s1` reaches the absorption `(5, 0)` at two calls, and `s2` reaches `(5, 0)` at one
+    /// and `(6, 0)` and `(7, 0)`.
+    #[test]
+    #[ignore = "red: phase 5"]
+    fn each_absorbing_form_answers_its_table() {
+        let caller = FunctionId::new(1);
+        let e = Path::empty();
+        let (s1, s2, m) = (local("s1"), local("s2"), local("m"));
+        let mut facts = facts_with(
+            vec![(caller, m, e, s1, e), (caller, m, e, s2, e)],
+            vec![(e,)],
+            vec![
+                with_kind(source(1, s1, false), "A"),
+                with_kind(source(1, s2, false), "B"),
+            ],
+        );
+        wire(&mut facts, 10, 0, s1);
+        wire(&mut facts, 11, 0, m);
+        wire(&mut facts, 12, 0, s2);
+        let facts = with_calls(facts, &[(10, 5), (11, 5), (12, 7), (12, 6)], &[5, 7, 6]);
+        let reach: BTreeSet<(&str, u32)> = [("s1", 5), ("s2", 5), ("s2", 6), ("s2", 7)].into();
+        let in_reach = |(s, a): &(String, Option<Absorbed>)| {
+            a.is_some_and(|a| {
+                a.argument == FormalIndex::new(0) && reach.contains(&(s.as_str(), a.callee.id))
+            })
+        };
+
+        // One path in all, and it is in the table.
+        let any_any = absorptions(&facts, "query(source -> absorbing);");
+        assert_eq!(any_any.len(), 1, "{any_any:?}");
+        assert!(in_reach(&any_any[0]), "{any_any:?}");
+        assert_eq!(any_any[0].1.and_then(|a| a.call_sites), None);
+
+        // One path from each source that reaches an absorption.
+        let each_any = absorptions(&facts, "query(each source -> absorbing);");
+        let starts: Vec<&str> = each_any.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(starts, ["s1", "s2"], "{each_any:?}");
+        assert!(each_any.iter().all(in_reach), "{each_any:?}");
+        assert!(
+            each_any
+                .iter()
+                .all(|(_, a)| a.is_some_and(|a| a.call_sites.is_none()))
+        );
+        assert_eq!(each_any[0].1, absorbed(5, 0, None));
+
+        // One path to each absorption, with the calls reached from any source: (5, 0) at 10
+        // and 11.
+        let any_each = absorptions(&facts, "query(source -> each absorbing);");
+        let mut got: Vec<Option<Absorbed>> = any_each.iter().map(|(_, a)| *a).collect();
+        got.sort_by_key(|a| a.map(|a| a.callee.id));
+        assert_eq!(
+            got,
+            [
+                absorbed(5, 0, Some(2)),
+                absorbed(6, 0, Some(1)),
+                absorbed(7, 0, Some(1))
+            ],
+            "{any_each:?}"
+        );
+        assert!(any_each.iter().all(in_reach), "{any_each:?}");
+
+        // One path for each connected pair, with the calls reached from its own source. The
+        // two bodiless callees of the call at 12 give two paths from s2 to one vertex, in
+        // content order.
+        let each_each = absorptions(&facts, "query(each source -> each absorbing);");
+        assert_eq!(
+            each_each,
+            [
+                ("s1".to_string(), absorbed(5, 0, Some(2))),
+                ("s2".to_string(), absorbed(5, 0, Some(1))),
+                ("s2".to_string(), absorbed(6, 0, Some(1))),
+                ("s2".to_string(), absorbed(7, 0, Some(1))),
+            ]
+        );
+        let paths = run(&facts, "query(each source -> each absorbing);");
+        assert_eq!(paths[2].sink, paths[3].sink);
+        assert_eq!(paths[2].steps, paths[3].steps);
+    }
+
     #[test]
     fn the_answer_does_not_depend_on_endpoint_order() {
         let facts = table_facts();
@@ -1085,6 +1368,7 @@ mod tests {
                 ),
                 sink: callee_formal,
                 steps: vec![(FlowEdge::Call(site(1)), callee_formal)],
+                absorbed: None,
             }]
         );
     }
@@ -1114,6 +1398,7 @@ mod tests {
                 ),
                 sink: returned_to,
                 steps: vec![(FlowEdge::Return(site(1)), returned_to)],
+                absorbed: None,
             }]
         );
     }

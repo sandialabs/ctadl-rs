@@ -336,6 +336,26 @@ impl SharedVertices {
         shared
     }
 
+    /// The shared variables of the start nodes `starts`, for an absorbing query: those of a
+    /// start whose variable `has_absorptions` holds, numbered by variable in the order of their
+    /// first start. Every start on a shared variable, at any access path, has its number as its
+    /// origin, and a node is home on any vertex of its origin's variable.
+    ///
+    /// # Panics
+    ///
+    /// If there are 2^24 shared variables or more.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a stub until the absorbing search")
+    )]
+    pub(crate) fn by_variable(
+        starts: &[CompactNode],
+        has_absorptions: impl Fn(VarId) -> bool,
+    ) -> Self {
+        let _ = (starts, has_absorptions);
+        todo!("shared vertices by variable")
+    }
+
     /// The number of shared vertices.
     pub(crate) fn len(&self) -> usize {
         self.vertices.len()
@@ -1846,6 +1866,54 @@ mod tests {
         }
 
         let none = SharedVertices::new(&[off_targets], |v| targets.contains(v));
+        assert_eq!(none.len(), 0);
+        assert_eq!(none.start(off_targets), off_targets);
+    }
+
+    /// By variable, for an absorbing query: starts at two access paths of one absorbing variable
+    /// share one number, and a node is home on any vertex of that variable.
+    #[test]
+    #[ignore = "red: phase 5"]
+    fn shared_vertices_by_variable() {
+        let (e, k) = (Path::empty(), field_path("k"));
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let node = |var, path, level, scope| CompactNode::new(var, path, level, scope);
+        let whole = node(3, e, TaintLevel::Plain, ObjectScope::All);
+        let field = node(3, k, TaintLevel::Saturating, ObjectScope::Fixed);
+        let off_targets = node(4, e, TaintLevel::Plain, ObjectScope::All);
+        let other = node(5, k, TaintLevel::Plain, ObjectScope::All);
+        let absorbing: HashSet<VarId> = HashSet::from_iter([3, 5, 6]);
+        let shared = SharedVertices::by_variable(&[off_targets, whole, field, other], |v| {
+            absorbing.contains(&v)
+        });
+        assert_eq!(shared.len(), 2);
+
+        let (whole, field) = (shared.start(whole), shared.start(field));
+        assert!(whole.origin().is_some());
+        assert_eq!(whole.origin(), field.origin());
+        assert_eq!(shared.start(off_targets), off_targets);
+        let other = shared.start(other);
+        assert!(other.origin().is_some());
+        assert_ne!(other.origin(), whole.origin());
+
+        for level in [TaintLevel::Saturating, TaintLevel::Plain] {
+            for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                for path in [e, k, value] {
+                    let at_3 = node(3, path, level, scope);
+                    assert!(shared.is_home(&at_3.with_origin(whole.origin())));
+                    assert!(!shared.is_home(&at_3.with_origin(other.origin())));
+                    assert!(!shared.is_home(&at_3));
+                    assert!(
+                        shared.is_home(&node(5, path, level, scope).with_origin(other.origin()))
+                    );
+                    assert!(
+                        !shared.is_home(&node(5, path, level, scope).with_origin(whole.origin()))
+                    );
+                }
+            }
+        }
+
+        let none = SharedVertices::by_variable(&[off_targets], |v| absorbing.contains(&v));
         assert_eq!(none.len(), 0);
         assert_eq!(none.start(off_targets), off_targets);
     }
