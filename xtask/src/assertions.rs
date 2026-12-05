@@ -144,11 +144,11 @@ fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
-/// Whether some code flow connects a source to a sink: a single thread
-/// flow that carries both a `source ...` step and a `sink ...` step (the step messages
-/// the formatter emits for the two endpoints). This is the code-flow *integrity* check,
-/// distinct from `expected_lines` coverage: a flow collapsed to its lone source step has
-/// no sink step, so no thread connects the two.
+/// Whether some code flow connects a source to a sink, or to an absorbing call: a single
+/// thread flow that carries both a `source ...` step and a `sink ...` or `absorbed ...` step
+/// (the step messages the formatter emits for the ends). This is the code-flow *integrity*
+/// check, distinct from `expected_lines` coverage: a flow collapsed to its lone source step has
+/// no closing step, so no thread connects the two.
 pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
     let value = read_json(sarif)?;
     for run in value
@@ -176,7 +176,7 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
                     .flatten()
                 {
                     let mut saw_source = false;
-                    let mut saw_sink = false;
+                    let mut saw_end = false;
                     for loc in thread
                         .get("locations")
                         .and_then(Value::as_array)
@@ -191,11 +191,11 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
                             .unwrap_or("");
                         if msg.starts_with("source ") {
                             saw_source = true;
-                        } else if msg.starts_with("sink ") {
-                            saw_sink = true;
+                        } else if msg.starts_with("sink ") || msg.starts_with("absorbed ") {
+                            saw_end = true;
                         }
                     }
-                    if saw_source && saw_sink {
+                    if saw_source && saw_end {
                         return Ok(true);
                     }
                 }
@@ -217,8 +217,8 @@ pub fn check_result_properties(sarif: &Path) -> Result<Option<String>> {
 /// or `None` when every step does.
 ///
 /// A step has a string `properties.taintVertex`, and its message is
-/// `<word> <taintVertex> in <function>`. A source or sink step, told by its message's first
-/// word as [`codeflow_connects_source_and_sink`] tells them, has neither `callee` nor
+/// `<word> <taintVertex> in <function>`. A source, sink or absorbed step, told by its message's
+/// first word as [`codeflow_connects_source_and_sink`] tells them, has neither `callee` nor
 /// `summarized`; every other step has exactly one: `callee`, a string, or `summarized`,
 /// `true`.
 fn first_bad_step(doc: &Value) -> Option<String> {
@@ -252,14 +252,16 @@ fn first_bad_step(doc: &Value) -> Option<String> {
     None
 }
 
-/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) and every
-/// `C0003`/`C0004` source or sink result of a SARIF document: what is wrong with the first result
-/// whose labels are not as they should be, naming it, or `None` when every one's are. A path
-/// result has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source
-/// or sink result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
-/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
-/// array of strings, sorted and distinct. The ends of path results, the `saturating` of source
-/// results and the recorded query's form are as [`ends_problem`] says.
+/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`), every `C0007`
+/// absorbing result (`kind: "review"`) and every `C0003`/`C0004` source or sink result of a SARIF
+/// document: what is wrong with the first result whose labels are not as they should be, naming
+/// it, or `None` when every one's are. A path result has `taintLabels`, its source labels, and
+/// `sinkLabels`, its sink labels; an absorbing result has `taintLabels` and no `sinkLabels`; and a
+/// source or sink result has `taintLabels`, its endpoint's labels: each an array of strings,
+/// sorted and distinct, empty when there is no label. A path or absorbing result's
+/// `taintVertices`, when present, is an array of strings, sorted and distinct. The ends of path
+/// and absorbing results, the `saturating` of source results and the recorded query's form are
+/// as [`ends_problem`] says.
 fn first_bad_labels(doc: &Value) -> Option<String> {
     let all = |v: &Value, key: &str| -> Vec<Value> {
         v.get(key)
@@ -270,11 +272,15 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
     for (r, run) in all(doc, "runs").iter().enumerate() {
         for (n, result) in all(run, "results").iter().enumerate() {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
-            // that no path was found, and carries no labels.
-            let is_path =
-                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
-            let keys: &[&str] = if is_path {
+            // A path result is `C0001`'s `fail` and an absorbing result `C0007`'s `review`; a
+            // rule's `open` or `notApplicable` result reports that none was found, and carries no
+            // labels.
+            let kind = result.get("kind").and_then(Value::as_str);
+            let is_absorbing = rule.starts_with("C0007") && kind == Some("review");
+            let is_path = is_absorbing || (rule.starts_with("C0001") && kind == Some("fail"));
+            let keys: &[&str] = if is_absorbing {
+                &["taintLabels"]
+            } else if is_path {
                 &["taintLabels", "sinkLabels"]
             } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
                 &["taintLabels"]
@@ -286,6 +292,9 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
                 {
                     return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
                 }
+            }
+            if is_absorbing && result.pointer("/properties/sinkLabels").is_some() {
+                return Some(format!("run {r}, result {n} ({rule}): has sinkLabels"));
             }
             if is_path
                 && let Some(vertices) = result.pointer("/properties/taintVertices")
@@ -307,15 +316,16 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
 /// a source's saturating flag (`None` for a sink).
 type End = (String, String, Vec<String>, Option<bool>);
 
-/// What is wrong with the ends of `run`'s path results, its source and sink results, or its
-/// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
+/// What is wrong with the ends of `run`'s path and absorbing results, its source and sink
+/// results, or its recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
 /// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source` and
 /// `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end at a call
 /// has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a
 /// boolean, and `sink` has not. Its `source` equals some source result, and its `sink` some sink
 /// result, in `taintVertex`, in its set of physical locations, in `saturating`, and in owner:
-/// `function ` or `global ` followed by the name the result's logical location resolves to. A
-/// recorded query has `eachSource` and `eachSink`, booleans.
+/// `function ` or `global ` followed by the name the result's logical location resolves to. An
+/// absorbing result has `source` as a path result does, and `absorbed` as [`absorbed_problem`]
+/// says. A recorded query has `eachSource` and `eachSink`, booleans.
 fn ends_problem(run: &Value) -> Option<String> {
     let results = run
         .get("results")
@@ -385,10 +395,18 @@ fn ends_problem(run: &Value) -> Option<String> {
     }
     for (n, result) in results.iter().enumerate() {
         let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-        if !(rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"))) {
+        let kind = result.get("kind").and_then(Value::as_str);
+        let ends: &[(&str, bool)] = if rule.starts_with("C0001") && kind == Some("fail") {
+            &[("source", true), ("sink", false)]
+        } else if rule.starts_with("C0007") && kind == Some("review") {
+            if let Some(problem) = absorbed_problem(result.pointer("/properties/absorbed")) {
+                return Some(format!(", result {n} ({rule}): absorbed {problem}"));
+            }
+            &[("source", true)]
+        } else {
             continue;
-        }
-        for (key, is_source) in [("source", true), ("sink", false)] {
+        };
+        for &(key, is_source) in ends {
             let at = |problem: String| Some(format!(", result {n} ({rule}): {key} {problem}"));
             let Some(end) = result
                 .pointer(&format!("/properties/{key}"))
@@ -446,6 +464,50 @@ fn ends_problem(run: &Value) -> Option<String> {
     None
 }
 
+/// What is wrong with an absorbing result's `absorbed` end, or `None`. It is an object of
+/// `taintVertex`, a call argument's vertex, `caller` and `callee`, strings, `owner`, `function `
+/// followed by the callee, `argument`, a non-negative integer, and `physicalLocations`, a
+/// non-empty array, or absent. No source or sink result stands for it, so it is checked alone.
+fn absorbed_problem(end: Option<&Value>) -> Option<String> {
+    let Some(end) = end.and_then(Value::as_object) else {
+        return Some("is absent or not an object".to_string());
+    };
+    if let Some(extra) = end.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "taintVertex" | "owner" | "caller" | "physicalLocations" | "callee" | "argument"
+        )
+    }) {
+        return Some(format!("has {extra}"));
+    }
+    let string = |key: &str| end.get(key).and_then(Value::as_str);
+    let (Some(vertex), Some(owner), Some(_), Some(callee)) = (
+        string("taintVertex"),
+        string("owner"),
+        string("caller"),
+        string("callee"),
+    ) else {
+        return Some("lacks a string taintVertex, owner, caller or callee".to_string());
+    };
+    if !vertex.starts_with("call-arg(") {
+        return Some(format!("{vertex} is not a call argument"));
+    }
+    if owner != format!("function {callee}") {
+        return Some(format!("owner {owner:?} does not name callee {callee:?}"));
+    }
+    if !end.get("argument").is_some_and(Value::is_u64) {
+        let argument = end.get("argument");
+        return Some(format!(
+            "argument {argument:?} is not a non-negative integer"
+        ));
+    }
+    match end.get("physicalLocations") {
+        None => None,
+        Some(Value::Array(p)) if !p.is_empty() => None,
+        Some(p) => Some(format!("physicalLocations {p} is not a non-empty array")),
+    }
+}
+
 /// What is wrong with a property whose value is `labels`, which should be an array of strings,
 /// sorted and distinct, possibly empty; or `None`.
 fn labels_problem(labels: Option<&Value>) -> Option<String> {
@@ -484,7 +546,7 @@ fn step_problem(step: &Value, message: &str) -> Option<String> {
     }
     let callee = prop("callee");
     let summarized = prop("summarized");
-    if matches!(word, "source" | "sink") {
+    if matches!(word, "source" | "sink" | "absorbed") {
         if callee.is_some() || summarized.is_some() {
             return Some(format!("a {word} step has callee or summarized"));
         }
@@ -1029,7 +1091,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "red: phase 9"]
     fn an_absorbed_step_closes_a_flow() {
         let doc = absorbing_flow();
         assert_eq!(first_bad_step(&doc), None);
@@ -1057,7 +1118,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "red: phase 9"]
     fn a_c0007_result_is_checked() {
         let doc = absorbing_flow();
         assert_eq!(first_bad_labels(&doc), None);

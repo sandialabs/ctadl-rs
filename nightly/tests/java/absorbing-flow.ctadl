@@ -1,0 +1,4 @@
+source(F::return, kind = "UserInput") :-
+  fun(F, name = "source", parent = "LAbsorbingFlow;");
+
+query(each source -> each absorbing);
