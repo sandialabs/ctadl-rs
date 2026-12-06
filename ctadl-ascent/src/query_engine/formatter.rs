@@ -1619,7 +1619,7 @@ async fn register_parquet_checked(
     Ok(())
 }
 
-/// Formats the query results as SARIF and writes them to `output`.
+/// Formats the query results as SARIF and writes them to `output`, compact unless `pretty`.
 ///
 /// Returns `invocation.executionSuccessful`: false when an `error`-level notification was
 /// emitted, which per §3.58.6 the caller turns into a non-zero exit code — *after* the file
@@ -1629,12 +1629,13 @@ pub fn format_sarif(
     facts: &FormatFacts,
     output: &path::Path,
     diagnostics: &QueryDiagnostics,
+    pretty: bool,
 ) -> Result<bool, Error> {
     log::trace!("format_sarif entry");
     let rt = tokio::runtime::Runtime::new()?;
     let (final_sarif, execution_successful) =
         rt.block_on(async { async_format_sarif(project, facts, diagnostics).await })?;
-    write_sarif(&final_sarif, output)?;
+    write_sarif(&final_sarif, output, pretty)?;
     Ok(execution_successful)
 }
 
@@ -1649,6 +1650,7 @@ pub fn format_model_check_sarif(
     project: &AnalysisProject,
     output: &path::Path,
     diagnostics: &QueryDiagnostics,
+    pretty: bool,
 ) -> Result<bool, Error> {
     let outcome = PathOutcome::NotApplicable(
         "the project has no index, so only the model files were checked".to_string(),
@@ -1667,12 +1669,13 @@ pub fn format_model_check_sarif(
         diagnostics,
         None,
     );
-    write_sarif(&sarif, output)?;
+    write_sarif(&sarif, output, pretty)?;
     Ok(execution_successful)
 }
 
-/// Writes the assembled document to `output`, or to stdout for `-`.
-fn write_sarif(sarif: &serde_json::Value, output: &path::Path) -> Result<(), Error> {
+/// Writes the assembled document to `output`, or to stdout for `-`: compact, with no whitespace
+/// between tokens, or indented when `pretty`.
+fn write_sarif(sarif: &serde_json::Value, output: &path::Path, pretty: bool) -> Result<(), Error> {
     // serde_json writes token by token, so an unbuffered writer makes a syscall per token.
     let mut writer: std::io::BufWriter<Box<dyn std::io::Write>> =
         std::io::BufWriter::new(if output.to_str() == Some("-") {
@@ -1684,8 +1687,12 @@ fn write_sarif(sarif: &serde_json::Value, output: &path::Path) -> Result<(), Err
             )
         });
 
-    serde_json::to_writer_pretty(&mut writer, sarif)
-        .err_context(|| format!("writing sarif: {}", output.display()))?;
+    if pretty {
+        serde_json::to_writer_pretty(&mut writer, sarif)
+    } else {
+        serde_json::to_writer(&mut writer, sarif)
+    }
+    .err_context(|| format!("writing sarif: {}", output.display()))?;
     std::io::Write::flush(&mut writer)
         .err_context(|| format!("writing sarif: {}", output.display()))?;
     Ok(())
