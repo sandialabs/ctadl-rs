@@ -1151,13 +1151,11 @@ fn sanitizers_without_site(
         })
         .collect()
 }
-
-/// Runs a taint query and formats the results as SARIF, written to `output` compact unless
-/// `pretty`.
+/// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
 /// not persisted. The SARIF reports the source -> sink paths and the matched endpoints (see
-/// [`query_engine::formatter`]).
+/// [`query_engine::formatter`]). It is written to `output`, compact unless `pretty`.
 ///
 /// # Without an index
 ///
