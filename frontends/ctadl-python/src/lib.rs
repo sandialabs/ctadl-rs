@@ -549,6 +549,17 @@ impl Lowering {
         // a pre-loop predecessor seeds a loop header before the back-edge is seen
         // (first-writer-wins keeps that loop-invariant seed).
         let mut entry_stacks: BTreeMap<BasicBlockIdx, Vec<Slot>> = BTreeMap::new();
+        // A forward join (a conditional expression's two arms) takes the stack of
+        // more than one predecessor. Where they disagree on a slot, the join reads
+        // a fresh temp that every predecessor assigns its own value to at its end.
+        // `seeded_by` is the predecessor whose exit stack seeded each block and
+        // the source info of its last instruction; `join_temps` is the temp made
+        // for each slot (by index) of a join's entry stack; `lowered` holds the
+        // blocks already simulated, whose entry stack can no longer change.
+        let mut seeded_by: BTreeMap<BasicBlockIdx, (BasicBlockIdx, SourceInfo)> = BTreeMap::new();
+        let mut join_temps: BTreeMap<BasicBlockIdx, BTreeMap<usize, VariableRef>> =
+            BTreeMap::new();
+        let mut lowered: BTreeSet<BasicBlockIdx> = BTreeSet::new();
 
         // Seed each <=3.11 `SETUP_*` handler with the exception triple, all modeled
         // as the in-flight exception `<exc>` so however the handler shuffles the
@@ -567,14 +578,17 @@ impl Lowering {
         // fallthrough successor start), if any.
         for (bi, insn_indices) in blocks.iter().enumerate() {
             let block_idx = block_ids[bi];
+            lowered.insert(block_idx);
             let mut sim =
                 StackSim::with_entry(entry_stacks.get(&block_idx).cloned().unwrap_or_default());
             let mut stmts: Vec<Statement> = Vec::new();
             let mut terminator: Option<Terminator> = None;
+            let mut last_si = None;
 
             for &ii in insn_indices {
                 let insn = &co.instructions[ii];
                 let si = self.source_info_for(insn);
+                last_si = Some(si);
                 let is_last = ii == *insn_indices.last().unwrap();
                 if let Some(term) = self.lower_instruction(
                     co,
@@ -614,14 +628,17 @@ impl Lowering {
                 });
             }
 
-            // Thread this block's exit stack to each successor that has not yet
-            // been seeded (first-writer-wins, so a loop header keeps its pre-loop
-            // seed rather than the back-edge's).
+            // Thread this block's exit stack to each successor. The first
+            // predecessor seeds it; a later one reaching a successor not yet
+            // lowered is merged in through join temps. One reaching a lowered
+            // successor (a loop back edge) is dropped, so a loop header keeps its
+            // pre-loop seed rather than the back edge's.
             if let Some(Terminator {
                 kind: TerminatorKind::Goto { targets },
                 ..
             }) = &terminator
             {
+                let last_si = last_si.unwrap_or_else(|| self.zero_source_info());
                 let exit = sim.snapshot();
                 for succ in targets {
                     // A per-edge override (e.g. a `FOR_ITER` exhaust edge that popped
@@ -631,7 +648,49 @@ impl Lowering {
                         .get(succ)
                         .cloned()
                         .unwrap_or_else(|| exit.clone());
-                    entry_stacks.entry(*succ).or_insert(seed);
+                    let Some(entry) = entry_stacks.get_mut(succ) else {
+                        entry_stacks.insert(*succ, seed);
+                        seeded_by.insert(*succ, (block_idx, last_si));
+                        continue;
+                    };
+                    // A `SETUP_*` handler's seed comes from no predecessor.
+                    let Some(&(first, first_si)) = seeded_by.get(succ) else {
+                        continue;
+                    };
+                    // Handler entry stacks are modeled, not threaded, and stacks of
+                    // different depths have no slot-by-slot correspondence.
+                    if lowered.contains(succ)
+                        || first == block_idx
+                        || self.handler_blocks.contains(succ)
+                        || entry.len() != seed.len()
+                    {
+                        continue;
+                    }
+                    let temps = join_temps.entry(*succ).or_default();
+                    for (i, (have, new)) in entry.iter_mut().zip(&seed).enumerate() {
+                        if have.is_null || new.is_null || have.exp == new.exp {
+                            continue;
+                        }
+                        let temp = match temps.get(&i) {
+                            Some(t) => t.clone(),
+                            None => {
+                                let t = self.fresh();
+                                self.program[func_idx].blocks.blocks_mut()[first].push_back(
+                                    Statement::new(
+                                        StatementKind::assign(t.clone(), [have.exp.clone()]),
+                                        first_si,
+                                    ),
+                                );
+                                have.exp = Exp::variable(t.clone());
+                                temps.insert(i, t.clone());
+                                t
+                            }
+                        };
+                        stmts.push(Statement::new(
+                            StatementKind::assign(temp, [new.exp.clone()]),
+                            last_si,
+                        ));
+                    }
                 }
             }
 
