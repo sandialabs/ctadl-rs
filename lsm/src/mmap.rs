@@ -24,6 +24,7 @@ use std::marker::PhantomData;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use bytemuck::Pod;
 use hashbrown::HashTable;
@@ -783,6 +784,8 @@ pub struct MmapLsmMultiMap<K, V> {
     prefix_lens: SmallVec<[usize; 2]>,
     /// This map's share of [`memory_in_use`].
     memory: usize,
+    /// The counts [`Self::distinct_prefixes`] made, as `(prefix_len, count)`.
+    distinct_prefixes: Mutex<SmallVec<[(usize, usize); 2]>>,
 }
 
 impl<K, V> Drop for MmapLsmMultiMap<K, V> {
@@ -825,6 +828,7 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
             next_run_id: 0,
             prefix_lens: SmallVec::new(),
             memory: 0,
+            distinct_prefixes: Mutex::default(),
         }
     }
 
@@ -896,10 +900,12 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
             next_run_id,
             prefix_lens: SmallVec::new(),
             memory: 0,
+            distinct_prefixes: Mutex::default(),
         })
     }
 
     pub fn insert(&mut self, key: K, value: V) {
+        self.distinct_prefixes_mut().clear();
         if over_fair_share(self.memory) {
             self.flush().expect("failed to flush mmap LSM memtable");
         }
@@ -1101,10 +1107,45 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         }
     }
 
-    /// The number of distinct first `prefix_len` words among the keys. One pass over the
-    /// sorted runs and the sorted memtable, holding one prefix per source.
+    /// The number of distinct first `prefix_len` words among the keys. The first call after a
+    /// write other than [`Self::absorb`] counts them, which reads every key; the count holds
+    /// until the next such write.
     pub fn distinct_prefixes(&self, prefix_len: usize) -> usize {
-        let prefix = |k: &K| -> SmallVec<[u64; 4]> { words(k)[..prefix_len].into() };
+        let mut counts = self
+            .distinct_prefixes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(_, count)) = counts.iter().find(|(len, _)| *len == prefix_len) {
+            return count;
+        }
+        let count = self.prefixes(prefix_len).count();
+        counts.push((prefix_len, count));
+        count
+    }
+
+    /// Whether some key starts with the words of `prefix`.
+    fn has_prefix(&self, prefix: &[u64]) -> bool {
+        let bytes: &[u8] = bytemuck::cast_slice(prefix);
+        let hash = hash_bytes(bytes);
+        let matches = |k: &K| cmp_prefix(words(k), prefix).is_eq();
+        let in_memtable = match self.memtable.prefix_chain(bytes, hash) {
+            Some((_, head)) => head != NO_ENTRY,
+            None => (0..self.memtable.len as u32).any(|i| matches(&self.memtable.entry(i).0)),
+        };
+        in_memtable
+            || self.levels.iter().flatten().any(|run| {
+                let keys = run.keys();
+                run.may_have_prefix(bytes.len(), hash)
+                    && keys
+                        .get(keys.partition_point(|k| cmp_prefix(words(k), prefix).is_lt()))
+                        .is_some_and(matches)
+            })
+    }
+
+    /// Each distinct first `prefix_len` words among the keys, once, in ascending order. One pass
+    /// over the sorted runs and the sorted memtable, holding one prefix per source.
+    fn prefixes(&self, prefix_len: usize) -> impl Iterator<Item = SmallVec<[u64; 4]>> + '_ {
+        let prefix = move |k: &K| -> SmallVec<[u64; 4]> { words(k)[..prefix_len].into() };
         let mut sources: Vec<Peekable<Box<dyn Iterator<Item = SmallVec<[u64; 4]>> + '_>>> =
             Vec::new();
         let mut mem: Vec<_> = self
@@ -1126,18 +1167,15 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
             });
             sources.push((Box::new(it) as Box<dyn Iterator<Item = _>>).peekable());
         }
-        let mut count = 0;
-        loop {
-            let Some(min) = sources.iter_mut().filter_map(|s| s.peek().cloned()).min() else {
-                return count;
-            };
-            count += 1;
+        std::iter::from_fn(move || {
+            let min = sources.iter_mut().filter_map(|s| s.peek().cloned()).min()?;
             for source in &mut sources {
                 if source.peek() == Some(&min) {
                     source.next();
                 }
             }
-        }
+            Some(min)
+        })
     }
 
     /// The map's keys in pieces of about equal size, to read on many threads:
@@ -1276,6 +1314,13 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
         self.memtable_len = 0;
         self.len = 0;
         self.count_memory();
+        self.distinct_prefixes_mut().clear();
+    }
+
+    fn distinct_prefixes_mut(&mut self) -> &mut SmallVec<[(usize, usize); 2]> {
+        self.distinct_prefixes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Moves every entry of `other` into `self`, leaving `other` empty. A key
@@ -1285,7 +1330,28 @@ impl<K: Pod + Ord, V: Pod> MmapLsmMultiMap<K, V> {
     /// inserted into `self`'s when it is small next to `self`'s write buffer and
     /// the budget has room for a copy of it, and otherwise written out as a run
     /// of its own and moved like the others.
+    ///
+    /// A count of distinct prefixes `self` holds, of a length its memtable chains, stays: it
+    /// grows by those of `other`'s prefixes that `self` lacks, which costs a pass over `other`
+    /// and a prefix read of `self` for each of them.
     pub fn absorb(&mut self, other: &mut Self) {
+        let mut counts = std::mem::take(self.distinct_prefixes_mut());
+        if !other.is_empty() {
+            counts.retain(|(len, count)| {
+                let chained =
+                    (self.memtable.prefixes.iter()).any(|c| c.len == *len * size_of::<u64>());
+                if chained {
+                    *count += other.prefixes(*len).filter(|p| !self.has_prefix(p)).count();
+                }
+                chained
+            });
+        }
+        other.distinct_prefixes_mut().clear();
+        self.absorb_entries(other);
+        *self.distinct_prefixes_mut() = counts;
+    }
+
+    fn absorb_entries(&mut self, other: &mut Self) {
         if other.memtable_len >= self.memtable_limit / 4
             || memory_in_use().saturating_add(other.memory) > MEMORY_BUDGET.load(Ordering::Relaxed)
         {
