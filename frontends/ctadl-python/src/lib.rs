@@ -22,6 +22,20 @@
 //!
 //! Memory reads and writes are assignments through symbolic
 //! [`PathSegment::Field`] paths, as the IR's load/store invariant requires.
+//!
+//! ## Function names
+//!
+//! A code object is named `module.qualname`: the module is its file's path under
+//! the imported directory, dotted (`pkg/views.py` is `pkg.views`, an `__init__.py`
+//! is its package, and the imported directory's own `__init__.py` has none), and
+//! the qualname is CPython's (`C.get`, `f.<locals>.<lambda>`). A qualname a module
+//! defines again (a property setter, a `def` in each branch of an `if`, two
+//! lambdas or generator expressions in one function) gets `#1`, `#2`, ... in
+//! definition order, and stays a function of its own; a call by the bare name
+//! reaches every definition. The number shifts when an earlier duplicate is
+//! added, so a model should select such a function by its simple name, not by its
+//! `#N` name. A called name no file defines becomes an external stub named by the
+//! bare name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -413,7 +427,7 @@ impl Lowering {
     }
 
     /// A program-unique function name derived from `base` (the code object's
-    /// `co_name`). The first use keeps `base`; later collisions get a suffix.
+    /// qualified name). The first use keeps `base`; later collisions get `#N`.
     fn unique_function_name(&self, base: &str) -> String {
         let base = if base.is_empty() { "<anonymous>" } else { base };
         if !self.name_taken(base) {
@@ -2834,7 +2848,9 @@ code_object {
         // A module that defines a module-level `target`, two same-named `handler`
         // methods in classes `A` and `B`, and calls `target()`. The two `handler`
         // methods must get distinct qualified ids, and the module's bare `target`
-        // call edge must be rewritten to the qualified id.
+        // call edge must be rewritten to the qualified id. `target` is defined
+        // twice (as in `if`/`else`) and so is `A.handler` (as a property setter):
+        // each second definition gets `#1` and stays a function of its own.
         let text = r#"
 bytecode_format 1
 code_object {
@@ -2882,6 +2898,34 @@ code_object {
     instruction { offset 2 opname RETURN_CONST opcode 103 arg 0 argval none argrepr "None" starts_line 4 is_jump_target false jump_targets [] position 4:0-4:4 }
   }
   code_object {
+    name "target"
+    qualname "target"
+    filename "t.py"
+    first_line 3
+    flags 0
+    arg_count 0
+    kwonly_count 0
+    names []
+    varnames []
+    consts [none]
+    instruction { offset 0 opname RESUME opcode 149 arg 0 argval int 0 argrepr "" starts_line 3 is_jump_target false jump_targets [] position 3:0-3:0 }
+    instruction { offset 2 opname RETURN_CONST opcode 103 arg 0 argval none argrepr "None" starts_line 3 is_jump_target false jump_targets [] position 3:0-3:4 }
+  }
+  code_object {
+    name "handler"
+    qualname "A.handler"
+    filename "t.py"
+    first_line 5
+    flags 0
+    arg_count 0
+    kwonly_count 0
+    names []
+    varnames []
+    consts [none]
+    instruction { offset 0 opname RESUME opcode 149 arg 0 argval int 0 argrepr "" starts_line 5 is_jump_target false jump_targets [] position 5:0-5:0 }
+    instruction { offset 2 opname RETURN_CONST opcode 103 arg 0 argval none argrepr "None" starts_line 5 is_jump_target false jump_targets [] position 5:0-5:4 }
+  }
+  code_object {
     name "handler"
     qualname "B.handler"
     filename "t.py"
@@ -2909,9 +2953,11 @@ code_object {
         assert!(names.contains("t.A.handler"), "names were {names:?}");
         assert!(names.contains("t.B.handler"), "names were {names:?}");
         assert!(names.contains("t.target"), "names were {names:?}");
+        assert!(names.contains("t.target#1"), "names were {names:?}");
+        assert!(names.contains("t.A.handler#1"), "names were {names:?}");
 
         // The module's `target()` call edge was rewritten from the bare name to the
-        // qualified id.
+        // qualified ids of both definitions.
         let module = info
             .program
             .functions
@@ -2935,8 +2981,8 @@ code_object {
         }
         assert_eq!(
             edges,
-            vec!["t.target".to_string()],
-            "call edge should resolve to the qualified id"
+            vec!["t.target".to_string(), "t.target#1".to_string()],
+            "call edge should resolve to the qualified ids"
         );
 
         // The emitted VMT carries the class column for the classed methods.
@@ -2953,6 +2999,18 @@ code_object {
         assert_eq!(a_handler.simple.to_string(), "handler");
         assert_eq!(
             a_handler.signature.as_ref().unwrap().to_string(),
+            "t.A.handler"
+        );
+        // The duplicate's row keeps the suffix only in its fq name.
+        let setter = info
+            .vmt
+            .names
+            .iter()
+            .find(|names| &*names.fq == "t.A.handler#1")
+            .expect("A.handler#1 row");
+        assert_eq!(setter.simple.to_string(), "handler");
+        assert_eq!(
+            setter.signature.as_ref().unwrap().to_string(),
             "t.A.handler"
         );
     }

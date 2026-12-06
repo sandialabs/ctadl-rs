@@ -25,6 +25,8 @@ All functions exist in a global namespace. A frontend should implement a naming 
 - the column at which the definition occurs;
 - the name of the function, then a slash, then its arity.
 
+The Python frontend uses a shorter scheme; see below.
+
 When the input defines one name twice, such as a class in two jar entries or a `static` helper in two C files, decide deliberately whether the definitions are the same function or different ones. Never let them silently merge into one.
 
 ## Declare every function a program calls
@@ -70,7 +72,7 @@ A frontend may offer a debug switch, such as an environment variable, that turns
 Dex is the most mature frontend, so it is the example wherever it meets a principle.
 
 - **Avoid external dependencies.** Dex, JVM and CIL read their formats with our own `dex-reader`, `jvm-reader` and `cil-reader` crates; C and Lua parse with tree-sitter's Rust bindings. Pcode (Ghidra) and Python (CPython) are the exceptions.
-- **Name every function uniquely.** Dex names each method by its full signature, `Lcls;->name(desc)`. When a jar defines a class twice, JVM keeps the copy every runtime loads and warns about the rest; C lowers definitions with identical text once and renames the others after their file (`g$util.c`).
+- **Name every function uniquely.** Dex names each method by its full signature, `Lcls;->name(desc)`. When a jar defines a class twice, JVM keeps the copy every runtime loads and warns about the rest; C lowers definitions with identical text once and renames the others after their file (`g$util.c`). Python names a function `module.qualname` (`pkg.views.C.get`), and a second definition of the same name in a module, such as a property setter or a second lambda, `#1`, `#2`, ... in definition order; each stays its own function.
 - **Declare every function a program calls.** Dex records each method a body calls and gives each one no class defines a body-less function, with parameters from its descriptor and the two-value return.
 - **Translate deterministically.** Dex lowers method bodies in parallel, then interns their spans and globals in program order, and sorts its callees before giving them functions.
 - **Trace every statement to its source.** Dex tags each statement with its instruction's offset in the dex file, names the dex file inside the APK, and places each class's global at its class definition.
