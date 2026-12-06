@@ -25,7 +25,7 @@ fn ir_does_not_depend_on_string_hash_seed() {
 
     if let Some(out) = std::env::var_os(OUT_ENV) {
         let info = ctadl_python::import_python(&source).unwrap();
-        std::fs::write(out, info.program.to_string()).unwrap();
+        std::fs::write(out, info.program_info.program.to_string()).unwrap();
         return;
     }
 
