@@ -900,8 +900,8 @@ impl Lowering {
             // --- Attributes ---
             "LOAD_ATTR" => {
                 let name = self.name_operand(co, insn);
-                let obj = self.pop_exp(sim);
-                let obj_var = self.as_variable(stmts, obj, si);
+                let obj = self.pop_slot(sim);
+                let obj_var = self.as_variable(stmts, obj.exp, si);
                 let loaded = self.load_attr(stmts, obj_var.clone(), &name, si);
                 // 3.12+ merged `LOAD_METHOD` into `LOAD_ATTR`: a method load pushes
                 // self alongside the method for the following CALL, marked in
@@ -909,9 +909,16 @@ impl Lowering {
                 // `LOAD_ATTR`'s `arg` is a plain name index, so the low bit is
                 // meaningless there — key on the marker instead.
                 if pushes_null_marker(insn) {
-                    sim.push(Slot::val(Exp::variable(obj_var)));
+                    sim.push(Slot::val(Exp::variable(obj_var.clone())));
                 }
-                sim.push(Slot::named(Exp::variable(loaded), Some(name)));
+                // <=3.10 compiles a method call with keywords, `x.f(k=a)`, as this
+                // plain load and `CALL_FUNCTION_KW`, which passes no self. Unless
+                // `x` is a module, the call still binds `x` as self.
+                let receiver = (self.pre_3_11 && !obj.module).then(|| Exp::variable(obj_var));
+                sim.push(Slot {
+                    receiver,
+                    ..Slot::named(Exp::variable(loaded), Some(name))
+                });
             }
             "LOAD_METHOD" => {
                 let name = self.name_operand(co, insn);
@@ -1730,16 +1737,27 @@ impl Lowering {
         }
 
         // A method call carries a non-NULL receiver in the slot just below the
-        // callee (a plain function call has a NULL there instead). For the common
-        // container-mutating methods we model the element flow into the receiver's
-        // `.item` field, which is how the value later comes back out via
-        // subscript/iteration. The call itself is still emitted below so any
+        // callee (a plain function call has a NULL there instead), already among
+        // `args`. A call through a plain attribute load instead carries the object
+        // the load read, which `args` lacks.
+        let method_receiver = callee_pos
+            .filter(|&p| p >= 1 && !popped[p - 1].is_null)
+            .map(|p| popped[p - 1].exp.clone());
+        let attr_receiver = match method_receiver {
+            Some(_) => None,
+            None => callee.as_ref().and_then(|c| c.receiver.clone()),
+        };
+        let has_receiver = method_receiver.is_some() || attr_receiver.is_some();
+
+        // For the common container-mutating methods we model the element flow into
+        // the receiver's `.item` field, which is how the value later comes back out
+        // via subscript/iteration. The call itself is still emitted below so any
         // interprocedural summary (user-defined methods) also applies.
-        if let (Some(cpos), Some(name)) = (callee_pos, callee.as_ref().and_then(|c| c.name.clone()))
-            && cpos >= 1
-            && !popped[cpos - 1].is_null
-        {
-            let receiver = popped[cpos - 1].exp.clone();
+        if let (Some(cpos), Some(name), Some(receiver)) = (
+            callee_pos,
+            callee.as_ref().and_then(|c| c.name.clone()),
+            method_receiver.or_else(|| attr_receiver.clone()),
+        ) {
             // The actual arguments in push order (receiver and callee excluded).
             let call_args: Vec<Exp> = popped[cpos + 1..]
                 .iter()
@@ -1748,7 +1766,6 @@ impl Lowering {
                 .collect();
             self.model_container_method(&name, receiver, &call_args, stmts, si);
         }
-        let has_receiver = callee_pos.is_some_and(|p| p >= 1 && !popped[p - 1].is_null);
 
         // `@staticmethod` lowers to this call on the function it decorates.
         if callee.as_ref().and_then(|c| c.name.as_deref()) == Some("staticmethod")
@@ -1783,6 +1800,9 @@ impl Lowering {
             ));
             sim.push(Slot::val(Exp::variable(instance)));
             return;
+        }
+        if let Some(receiver) = attr_receiver {
+            args.insert(0, receiver);
         }
 
         let style = match callee {
@@ -2553,6 +2573,9 @@ struct Slot {
     is_null: bool,
     /// A load of a name in [`Lowering::module_imports`].
     module: bool,
+    /// For a plain attribute load, the object it was read from: the receiver of
+    /// a call through it (see `LOAD_ATTR`).
+    receiver: Option<Exp>,
 }
 
 impl Slot {
@@ -2562,6 +2585,7 @@ impl Slot {
             name: None,
             is_null: false,
             module: false,
+            receiver: None,
         }
     }
     fn null() -> Self {
@@ -2570,6 +2594,7 @@ impl Slot {
             name: None,
             is_null: true,
             module: false,
+            receiver: None,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2578,6 +2603,7 @@ impl Slot {
             name,
             is_null: false,
             module: false,
+            receiver: None,
         }
     }
 }
@@ -3261,12 +3287,14 @@ code_object {
         );
     }
 
-    /// A `LOAD_METHOD` call on an imported module passes only its arguments; on
-    /// any other object it passes the object as `self` too.
+    /// A method call on an imported module passes only its arguments; on any
+    /// other object it passes the object as `self` too. Before 3.11 that holds
+    /// for `LOAD_METHOD` calls and for `LOAD_ATTR` + `CALL_FUNCTION_KW` (a call
+    /// with keywords).
     #[test]
     fn a_method_call_on_an_imported_module_passes_no_receiver() {
-        // `import helper` / `def main(): helper.identity(1); obj.meth(1)` as
-        // CPython 3.10 compiles it.
+        // `import helper` / `def main(): helper.identity(1); obj.meth(1);
+        // helper.kwid(x=1); obj.kwmeth(x=1)` as CPython 3.10 compiles it.
         let text = r#"
 bytecode_format 1
 code_object {
@@ -3298,9 +3326,9 @@ code_object {
     flags 67
     arg_count 0
     kwonly_count 0
-    names ["helper", "identity", "obj", "meth"]
+    names ["helper", "identity", "obj", "meth", "kwid", "kwmeth"]
     varnames []
-    consts [none, int 1]
+    consts [none, int 1, other "('x',)"]
     instruction { offset 0 opname LOAD_GLOBAL opcode 116 arg 0 argval str "helper" argrepr "helper" starts_line 5 is_jump_target false jump_targets [] position none }
     instruction { offset 2 opname LOAD_METHOD opcode 160 arg 1 argval str "identity" argrepr "identity" starts_line 5 is_jump_target false jump_targets [] position none }
     instruction { offset 4 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 5 is_jump_target false jump_targets [] position none }
@@ -3311,8 +3339,20 @@ code_object {
     instruction { offset 14 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 6 is_jump_target false jump_targets [] position none }
     instruction { offset 16 opname CALL_METHOD opcode 161 arg 1 argval int 1 argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
     instruction { offset 18 opname POP_TOP opcode 1 arg none argval none argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
-    instruction { offset 20 opname LOAD_CONST opcode 100 arg 0 argval none argrepr "None" starts_line 6 is_jump_target false jump_targets [] position none }
-    instruction { offset 22 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 6 is_jump_target false jump_targets [] position none }
+    instruction { offset 20 opname LOAD_GLOBAL opcode 116 arg 0 argval str "helper" argrepr "helper" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 22 opname LOAD_ATTR opcode 106 arg 4 argval str "kwid" argrepr "kwid" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 24 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 26 opname LOAD_CONST opcode 100 arg 2 argval other "('x',)" argrepr "('x',)" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 28 opname CALL_FUNCTION_KW opcode 141 arg 1 argval int 1 argrepr "" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 30 opname POP_TOP opcode 1 arg none argval none argrepr "" starts_line 7 is_jump_target false jump_targets [] position none }
+    instruction { offset 32 opname LOAD_GLOBAL opcode 116 arg 2 argval str "obj" argrepr "obj" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 34 opname LOAD_ATTR opcode 106 arg 5 argval str "kwmeth" argrepr "kwmeth" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 36 opname LOAD_CONST opcode 100 arg 1 argval int 1 argrepr "1" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 38 opname LOAD_CONST opcode 100 arg 2 argval other "('x',)" argrepr "('x',)" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 40 opname CALL_FUNCTION_KW opcode 141 arg 1 argval int 1 argrepr "" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 42 opname POP_TOP opcode 1 arg none argval none argrepr "" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 44 opname LOAD_CONST opcode 100 arg 0 argval none argrepr "None" starts_line 8 is_jump_target false jump_targets [] position none }
+    instruction { offset 46 opname RETURN_VALUE opcode 83 arg none argval none argrepr "" starts_line 8 is_jump_target false jump_targets [] position none }
   }
 }
 "#;
@@ -3345,6 +3385,8 @@ code_object {
         }
         assert_eq!(argc.get("identity"), Some(&1), "calls were {argc:?}");
         assert_eq!(argc.get("meth"), Some(&2), "calls were {argc:?}");
+        assert_eq!(argc.get("kwid"), Some(&1), "calls were {argc:?}");
+        assert_eq!(argc.get("kwmeth"), Some(&2), "calls were {argc:?}");
     }
 
     #[test]
