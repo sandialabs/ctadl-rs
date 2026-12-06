@@ -201,9 +201,7 @@ struct Lowering {
     /// Functions a `staticmethod(f)` call wraps (`@staticmethod`).
     static_methods: BTreeSet<String>,
     /// The calls that pass the object a method was loaded from as argument 0,
-    /// by function and result variable. A static method binds no self, so
-    /// [`Lowering::resolve_call_edges`] drops that argument when every callee
-    /// is one.
+    /// by function and result variable.
     receiver_calls: BTreeSet<(FunctionIdx, VariableRef)>,
     /// Within the function being lowered, local variables currently holding a
     /// function pointer (from `MAKE_FUNCTION` / a `def`), so a later call through
@@ -2381,7 +2379,8 @@ impl Lowering {
     /// `sink`), or an already-qualified id (a funcptr / `__init__` edge) — is kept
     /// verbatim, so it still resolves to its external stub or exact function.
     /// Ambiguous bare names emit *all* candidates (sound over-approximation).
-    /// A method call whose every callee is a static method loses its receiver.
+    /// A method call whose every callee is a static method loses its receiver,
+    /// since a static method binds no self.
     fn resolve_call_edges(&mut self) {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
