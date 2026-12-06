@@ -784,8 +784,7 @@ pub struct MmapLsmMultiMap<K, V> {
     prefix_lens: SmallVec<[usize; 2]>,
     /// This map's share of [`memory_in_use`].
     memory: usize,
-    /// The counts [`Self::distinct_prefixes`] made, as `(prefix_len, count)`. [`Self::absorb`]
-    /// keeps the count of a prefix length the memtable chains; any other write drops them.
+    /// The counts [`Self::distinct_prefixes`] made, as `(prefix_len, count)`.
     distinct_prefixes: Mutex<SmallVec<[(usize, usize); 2]>>,
 }
 
