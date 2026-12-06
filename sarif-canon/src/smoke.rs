@@ -86,6 +86,7 @@ spec fn no_props() -> PropsV<u32> {
         absorbed_callee: None,
         absorbed_argument: None,
         call_sites_reached: None,
+        flow_path_length: None,
     }
 }
 
@@ -1449,8 +1450,9 @@ proof fn smoke_ends_apart()
 
 // ---------------------------------------------------------------------------
 // The absorbed end: an absorbing result's `absorbed`, an end as `source` and `sink` are, with
-// its call's callee and argument position; and the result's `callSitesReached`. Atoms as
-// above, 80 and 81 callees, 82 and 83 argument positions, 84 and 85 counts.
+// its call's callee and argument position; and the result's `callSitesReached` and
+// `flowPathLength`. Atoms as above, 80 and 81 callees, 82 and 83 argument positions, 84 and 85
+// counts, 86 and 87 lengths.
 
 /// `no_props()` with this `absorbed` end, its callee `c` and argument `k`, and
 /// `callSitesReached` `n`.
@@ -1587,8 +1589,17 @@ spec fn absorbed_end() -> EndV<u32> {
     end(71, 21, Seq::empty(), None)
 }
 
-/// Passes: props that differ only in the absorbed end's callee, only in its argument, or only
-/// in `callSitesReached` are ordered, and their canonical forms differ.
+/// `absorbed_props` of an absorbed end with no physical location, at argument 82 of a call to
+/// 80 reaching 84 call sites, with `flowPathLength` `l`.
+spec fn length_props(l: u32) -> PropsV<u32> {
+    PropsV {
+        flow_path_length: Some(l),
+        ..absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84))
+    }
+}
+
+/// Passes: props that differ only in the absorbed end's callee, only in its argument, only in
+/// `callSitesReached` or only in `flowPathLength` are ordered, and their canonical forms differ.
 proof fn smoke_absorbed_fields_ordered()
     ensures
         ord_props(ou())(
@@ -1609,11 +1620,14 @@ proof fn smoke_absorbed_fields_ordered()
             != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(83), Some(84))),
         spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)))
             != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(85))),
+        ord_props(ou())(length_props(86), length_props(87)) == Ordering::Less,
+        spec_canon_props(ou(), length_props(86)) != spec_canon_props(ou(), length_props(87)),
 {
     assert(lex(ord_physical(ou()), Seq::<Physical<u32>>::empty(), Seq::<Physical<u32>>::empty())
         == Ordering::Equal);
     assert(ord_end(ou())(absorbed_end(), absorbed_end()) == Ordering::Equal);
 }
+
 
 /// Passes: an absorbed end is not a sink. Props with the same end as `absorbed` and as `sink`
 /// are not `Equal`, their canonical forms differ, and they are not permutations of each other.

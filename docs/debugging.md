@@ -434,8 +434,9 @@ So the default ignores a path result's labels (`taintLabels`, `sinkLabels`), its
 `sourceFunctions` and `sinkFunctions`, its code flows and primary location, its
 `taintVertices`, and how many path results give one connection: two runs that pick different
 paths between the same ends, or give them other labels, compare equal. It ignores the same of an
-absorbing result, and its `callSitesReached`. This is the equivalence of outputs of
-[query.md](query.md): two correct outputs of one query compare identical, under every form.
+absorbing result, and its `callSitesReached` and `flowPathLength`. This is the equivalence of
+outputs of [query.md](query.md): two correct outputs of one query compare identical, under
+every form.
 Every other result, the `open` or `notApplicable` `C0001.tainted-path` or
 `C0007.absorbing-function` result among them, and the `C0007` results of kind `informational`
 that an older `ctadl query` wrote, is compared whole as under `--strict`, except the
@@ -458,8 +459,9 @@ Error: old.sarif: a path result has no `source` or no `sink` property, as in a f
 run in a file are compared as one multiset, each by its content: its rule, kind and level
 (absent compares equal to SARIF's default), its locations, its code flows, and the properties
 ctadl writes (`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
-`sinkFunctions`, `source`, `sink`, `saturating`, `absorbed`, `callSitesReached`), and the
-`taintedFormals` and `import` that files written by an older `ctadl query` may hold.
+`sinkFunctions`, `source`, `sink`, `saturating`, `absorbed`, `callSitesReached`,
+`flowPathLength`), and the `taintedFormals` and `import` that files written by an older
+`ctadl query` may hold.
 `taintLabels` on a `C0001` result holds the kinds of the path's source, `sinkLabels` those of
 its sink, either empty when that end has no kind, and `taintVertices` the path's vertices at the
 result's location; `taintLabels` on a `C0003` or `C0004` result holds the kinds of that source
@@ -468,11 +470,11 @@ or sink, possibly none, and `saturating` on a `C0003` result whether that source
 an end's physical locations are compared as written, repeats included; absent compares equal
 only to absent, so `--strict` accepts a file an older `ctadl query` wrote. `absorbed` is
 compared by the same fields and by its `callee` and `argument`, so the call an absorbing result
-reached its absorption at counts here, and so does `callSitesReached`. `taintVertices` is read
-as an array or, as a file written by an older `ctadl query` holds it, an object that maps each
-label to the same vertices, and is compared as its set of vertices in either shape. In a file
-written by an older `ctadl query`, `taintLabels` on a `C0002` result and `taintedFormals` hold
-source and sink labels mixed. A logical location is compared by the name it resolves to, not by its index; a
+reached its absorption at counts here, and so do `callSitesReached` and `flowPathLength`.
+`taintVertices` is read as an array or, as a file written by an older `ctadl query` holds it,
+an object that maps each label to the same vertices, and is compared as its set of vertices in
+either shape. In a file written by an older `ctadl query`, `taintLabels` on a `C0002` result
+and `taintedFormals` hold source and sink labels mixed. A logical location is compared by the name it resolves to, not by its index; a
 physical location by its `uriBaseId` name, `uri`, region and address. The order of results, of a
 result's locations and code flows, of a code flow's thread flows, of a location's logical
 locations and of the set- and map-valued properties does not matter. The steps of a thread flow
@@ -493,23 +495,20 @@ are compared in order, each by its `kinds`, its location, and the `taintVertex`,
   carried the taint.
 - A source or sink step has `taintVertex` only. Every callee of its call site is in the
   result's `sourceFunctions` or `sinkFunctions`, sorted by name.
-- An absorbing result's flow closes with an absorbed step in place of a sink step, at the call
-  whose argument absorbs the taint: its message is `absorbed <vertex> in <caller>`, and it has
-  `taintVertex` only. Its callee is the result's `absorbed.callee`.
 
 A flow has one source and one sink, but its first or last step is not always the source or
 sink step. The sink step is not written when the step before it is at the same instruction (a
 return into the sink's own vertex, or a source and sink at one call with nothing between), and
 a source or sink with no call site (a global, or a function with no callers) gets no step. The
-absorbed step is likewise not written when the step before it is at the same instruction. The
-path result's `source` and `sink`, or the absorbing result's `source` and `absorbed`, name its
-ends either way, which is why the default compares those and not the steps. Files written by
-an older `ctadl query` have no step properties, and their steps are compared by `kinds` and
-location.
+path result's `source` and `sink` name its ends either way, which is why the default compares
+those and not the steps. Files written by an older `ctadl query` have no step properties, and
+their steps are compared by `kinds` and location. An absorbing result has no code flow at all:
+its `source` and `absorbed` name its ends, and `flowPathLength` the number of steps between
+them.
 
 A path no step of which resolves to a location is still reported, with no `codeFlows`: its
-location is the logical location of its sink's function, or for an absorbing result of its
-callee, and the `CTADL0103.path-without-code-flow` notification counts such results.
+location is the logical location of its sink's function, and the
+`CTADL0103.path-without-code-flow` notification counts such results.
 
 In both modes, the execution notifications (`toolExecutionNotifications`) of every invocation
 of every run in a file are compared as one multiset, each by everything it holds but

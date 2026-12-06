@@ -241,6 +241,7 @@ impl Json<'_> {
             "callSitesReached",
             p.call_sites_reached.map(|a| self.number(a)),
         );
+        put("flowPathLength", p.flow_path_length.map(|a| self.number(a)));
         m
     }
 

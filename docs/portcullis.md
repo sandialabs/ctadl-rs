@@ -188,7 +188,8 @@ one canonical spelling (`any` left out, set members sorted, no name), `name` whe
 one, and `results`, the number of path results. A result does not name the query, and every path
 result is a `C0001.tainted-path` result. An absorbing run writes `C0007.absorbing-function`
 results of kind `review` instead, and `results` counts them. Each names its source and, in
-`absorbed`, the callee, the argument and the call its flow path reached it at; under
+`absorbed`, the callee, the argument and the call its flow path reached it at, and gives, in
+`flowPathLength`, the number of steps of that flow path, in place of a code flow; under
 `each absorbing` it also counts, in `callSitesReached`, the calls its search reached that
 argument at ([query.md](query.md#reading-the-output)). A model check (below) answers no query
 and records none.

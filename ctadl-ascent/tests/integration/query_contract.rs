@@ -785,7 +785,8 @@ fn rule_ids(doc: &Value) -> BTreeSet<String> {
 
 /// An absorbing result carries its source's labels and no sink's; its `absorbed` end names the
 /// callee, the argument, the caller and the call; under `each absorbing` it counts the calls its
-/// source reaches the argument at; and its code flow closes at the call. An absorbing run lists
+/// source reaches the argument at; it has no code flow but the length of its flow path, and is
+/// located at the call. An absorbing run lists
 /// `C0007`, writes no `C0001` result but still `C0004` results for its sinks, needs no sink, names
 /// `C0007` where a sink run names `C0001`, and names only callees `CTADL0111` names. Which
 /// sources reach which absorptions is [`every_form_follows_from_the_table`]'s.
@@ -795,13 +796,15 @@ fn an_absorbing_result_carries_its_ends() {
     let run = &doc["runs"][0];
     let results = absorbing_results(doc);
     // `log_one` is called twice, at lines 26 and 27, and `src_a` reaches its argument at both;
-    // which of them the witness flow path ends at is the search's choice.
-    for (source, labels, callee, argument, lines, calls) in [
-        ("src_a", "A", "log_one", 0, &[26, 27][..], 2),
-        ("src_a", "A", "log_two", 0, &[28], 1),
-        ("src_b", "B", "log_two", 1, &[28], 1),
-        ("src_b", "B", "sink_out", 1, &[29], 1),
-        ("src_b", "B", "log_field", 0, &[32], 1),
+    // which of them the witness flow path ends at is the search's choice. A source's value
+    // reaches an argument it is passed as in two steps, the copy out of the source call's return
+    // and the one into the argument; through `pass_model` in five, and through `r.val` in three.
+    for (source, labels, callee, argument, lines, calls, length) in [
+        ("src_a", "A", "log_one", 0, &[26, 27][..], 2, 2),
+        ("src_a", "A", "log_two", 0, &[28], 1, 5),
+        ("src_b", "B", "log_two", 1, &[28], 1, 2),
+        ("src_b", "B", "sink_out", 1, &[29], 1, 2),
+        ("src_b", "B", "log_field", 0, &[32], 1, 3),
     ] {
         let found: Vec<&&Value> = results
             .iter()
@@ -861,19 +864,8 @@ fn an_absorbing_result_carries_its_ends() {
             result["locations"][0]["physicalLocation"]["region"]["startLine"], line,
             "the result is not at its absorbed end: {result}"
         );
-        let steps = result["codeFlows"][0]["threadFlows"][0]["locations"]
-            .as_array()
-            .unwrap_or_else(|| panic!("no code flow: {result}"));
-        let last = &steps.last().unwrap()["location"];
-        assert_eq!(
-            last["message"]["text"],
-            format!("absorbed {vertex} in flows"),
-            "the code flow does not close at the absorbed end: {result}"
-        );
-        assert_eq!(
-            last["physicalLocation"]["region"]["startLine"], line,
-            "the code flow does not close at the call: {result}"
-        );
+        assert!(result.get("codeFlows").is_none(), "{result}");
+        assert_eq!(props["flowPathLength"], length, "{result}");
     }
 
     let query = &run["properties"]["query"];

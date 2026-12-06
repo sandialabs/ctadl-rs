@@ -537,6 +537,9 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
         call_sites_reached: get("callSitesReached")
             .map(|v| count(v, "callSitesReached", atoms))
             .transpose()?,
+        flow_path_length: get("flowPathLength")
+            .map(|v| count(v, "flowPathLength", atoms))
+            .transpose()?,
     })
 }
 
@@ -962,7 +965,8 @@ mod tests {
                     "callee": "log_one",
                     "argument": 0
                 },
-                "callSitesReached": 2
+                "callSitesReached": 2,
+                "flowPathLength": 3
             }
         })
     }
@@ -1061,6 +1065,7 @@ mod tests {
             absorbed_callee: None,
             absorbed_argument: None,
             call_sites_reached: None,
+            flow_path_length: None,
         };
         let no_region = Region {
             start_line: None,
@@ -1239,6 +1244,7 @@ mod tests {
                         absorbed_callee: Some(a("log_one")),
                         absorbed_argument: Some(a("0")),
                         call_sites_reached: Some(a("2")),
+                        flow_path_length: Some(a("3")),
                         ..none.clone()
                     },
                 },
@@ -1381,6 +1387,7 @@ mod tests {
             (format!("{ABSORBING}/absorbed/callee"), json!("log_two")),
             (format!("{ABSORBING}/absorbed/argument"), json!(1)),
             (format!("{ABSORBING}/callSitesReached"), json!(1)),
+            (format!("{ABSORBING}/flowPathLength"), json!(4)),
             (format!("{INV}/executionSuccessful"), json!(false)),
             (format!("{INV}/exitCode"), json!(1)),
             (format!("{NOTE}/level"), json!("error")),
@@ -1409,6 +1416,7 @@ mod tests {
             format!("{QUERY}/eachSink"),
             QUERY.into(),
             format!("{ABSORBING}/callSitesReached"),
+            format!("{ABSORBING}/flowPathLength"),
             format!("{ABSORBING}/absorbed"),
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
@@ -1686,6 +1694,12 @@ mod tests {
                 "callSitesReached",
                 json!(1.5),
                 "callSitesReached",
+                "a non-negative integer",
+            ),
+            (
+                "flowPathLength",
+                json!(-2),
+                "flowPathLength",
                 "a non-negative integer",
             ),
         ] {

@@ -243,6 +243,7 @@ mod tests {
                 absorbed_callee: None,
                 absorbed_argument: None,
                 call_sites_reached: None,
+                flow_path_length: None,
             },
         }
     }

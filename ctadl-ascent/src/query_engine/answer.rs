@@ -59,8 +59,9 @@ use crate::models::portcullis::ast::Target;
 type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// One path of an answer: from a start node to a target vertex, through `steps`, each the edge
-/// taken and the vertex it reaches. `steps` is never empty. When the sink is the start's vertex,
-/// some step goes across a call.
+/// taken and the vertex it reaches. When the sink is the start's vertex, some step goes across a
+/// call. A flow path to a sink has at least one step; one to an absorption keeps none, only their
+/// number ([`Absorbed::length`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryPath {
     pub start: TaintNode,
@@ -79,10 +80,15 @@ pub struct Absorbed {
     /// Under `each absorbing`, the number of calls to `callee` whose argument `argument` the
     /// flow path's search reaches; `None` under `any absorbing`.
     pub call_sites: Option<u32>,
+    /// The number of steps of the flow path, the edges it takes from its start to its sink, at
+    /// least one: those of the first walk the search found to this absorption, which need not be
+    /// the shortest. Under `each absorbing` that walk ends at the first of the call sites reached.
+    pub length: u32,
 }
 
 impl QueryPath {
-    /// The vertices the path visits, from its start to its sink: one more than its steps.
+    /// The vertices the flow path keeps, from its start to its sink: one more than its steps. A
+    /// flow path to an absorption keeps only its start.
     pub fn vertices(&self) -> impl Iterator<Item = TaintVertex> + '_ {
         std::iter::once(vertex_of(&self.start)).chain(self.steps.iter().map(|(_, v)| *v))
     }
@@ -521,38 +527,44 @@ impl Searches<'_> {
                 Some(first),
                 "a start node translates back"
             );
-            let steps: Vec<_> = chain[1..]
-                .iter()
-                .map(|&i| {
-                    let st = &search.states[i as usize];
-                    (
-                        st.edge.expect("a state after the first has an edge"),
-                        vertex_of(&graph.taint_node(&st.node)),
-                    )
-                })
-                .collect();
-            let path = QueryPath {
-                start,
-                sink: vertex_of(&graph.taint_node(&search.states[t as usize].node)),
-                steps,
-                absorbed: None,
-            };
+            let sink = vertex_of(&graph.taint_node(&search.states[t as usize].node));
             match targets {
-                Targets::Sinks(_) => self.paths.push(path),
+                Targets::Sinks(_) => {
+                    let steps = chain[1..]
+                        .iter()
+                        .map(|&i| {
+                            let st = &search.states[i as usize];
+                            (
+                                st.edge.expect("a state after the first has an edge"),
+                                vertex_of(&graph.taint_node(&st.node)),
+                            )
+                        })
+                        .collect();
+                    self.paths.push(QueryPath {
+                        start,
+                        sink,
+                        steps,
+                        absorbed: None,
+                    });
+                }
                 // One flow path per absorption the target reached first, the same walk for each;
                 // under `any absorbing`, the first of them only.
                 Targets::Absorptions => {
                     let added = reached.of_target(i);
                     let added = if each_sink { added } else { &added[..1] };
+                    let length = (chain.len() - 1) as u32;
                     for &(callee, argument) in added {
                         let call_sites = each_sink.then(|| reached.call_sites[&(callee, argument)]);
                         self.paths.push(QueryPath {
+                            start,
+                            sink,
+                            steps: Vec::new(),
                             absorbed: Some(Absorbed {
                                 callee,
                                 argument,
                                 call_sites,
+                                length,
                             }),
-                            ..path.clone()
                         });
                     }
                 }
@@ -591,7 +603,8 @@ mod tests {
         ep
     }
 
-    /// The answer to `text`, checking each path is a walk of the graph.
+    /// The answer to `text`, checking each flow path is a walk of the graph, or for an
+    /// absorption has the length of one.
     fn run(facts: &QueryFacts, text: &str) -> Vec<QueryPath> {
         let graph = CompactGraph::new(facts);
         let paths = answer(
@@ -599,9 +612,33 @@ mod tests {
             &resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text)),
         );
         for p in &paths {
-            assert_walk(&graph, p);
+            match p.absorbed {
+                None => assert_walk(&graph, p),
+                Some(a) => assert_walk_of_length(&graph, p, a.length),
+            }
         }
         paths
+    }
+
+    /// Checks that a flow path to an absorption, which keeps no steps, has some walk of the graph
+    /// of `length` steps, at least one, from its start node to its sink.
+    fn assert_walk_of_length(graph: &CompactGraph, path: &QueryPath, length: u32) {
+        assert!(path.steps.is_empty(), "{path:?} keeps its steps");
+        assert!(length > 0, "{path:?} has no step");
+        let mut at: HashSet<CompactNode> =
+            [graph.endpoint_start(&path.start)].into_iter().collect();
+        for _ in 0..length {
+            at = at
+                .iter()
+                .flat_map(|n| graph.labeled_successors(n))
+                .map(|(n, _)| n)
+                .collect();
+        }
+        assert!(
+            at.iter()
+                .any(|n| vertex_of(&graph.taint_node(n)) == path.sink),
+            "{path:?}: no walk of {length} steps to its sink"
+        );
     }
 
     /// Checks that `path` is a walk of the graph from its start node, through its steps, to its
@@ -1149,11 +1186,13 @@ mod tests {
             .collect()
     }
 
-    fn absorbed(callee: u32, k: i16, call_sites: Option<u32>) -> Option<Absorbed> {
+    /// The absorption of argument `k` of `callee`, by a flow path of `length` steps.
+    fn absorbed(callee: u32, k: i16, call_sites: Option<u32>, length: u32) -> Option<Absorbed> {
         Some(Absorbed {
             callee: FunctionId::new(callee),
             argument: FormalIndex::new(k),
             call_sites,
+            length,
         })
     }
 
@@ -1239,7 +1278,7 @@ mod tests {
             (caller, x, e, call_arg(11, 1), e),
         ]);
 
-        type Rows = &'static [(&'static str, u32, i16)];
+        type Rows = &'static [(&'static str, u32, i16, u32)];
         let rows: Vec<(&str, QueryFacts, Rows, Path)> = vec![
             ("a modelled callee", modelled, &[], e),
             ("a callee with a body", with_body, &[], e),
@@ -1247,13 +1286,13 @@ mod tests {
             (
                 "an argument reached at a field path",
                 field,
-                &[("s", BODILESS, 0)],
+                &[("s", BODILESS, 0, 2)],
                 f,
             ),
             (
                 "an argument that holds a sink",
                 sink_arg,
-                &[("s", BODILESS, 1)],
+                &[("s", BODILESS, 1, 1)],
                 e,
             ),
             (
@@ -1265,7 +1304,7 @@ mod tests {
             (
                 "a source on an argument, out and back across a call",
                 round_trip,
-                &[("10.0", BODILESS, 0)],
+                &[("10.0", BODILESS, 0, 5)],
                 e,
             ),
         ];
@@ -1273,7 +1312,9 @@ mod tests {
         for (what, facts, expected, at) in rows {
             let expected: Vec<(String, Option<Absorbed>)> = expected
                 .iter()
-                .map(|&(s, callee, k)| (s.to_string(), absorbed(callee, k, Some(1))))
+                .map(|&(s, callee, k, length)| {
+                    (s.to_string(), absorbed(callee, k, Some(1), length))
+                })
                 .collect();
             assert_eq!(absorptions(&facts, text), expected, "{what}");
             // No widening: the flow path ends at the access path the taint reaches.
@@ -1338,7 +1379,7 @@ mod tests {
                 .iter()
                 .all(|(_, a)| a.is_some_and(|a| a.call_sites.is_none()))
         );
-        assert_eq!(each_any[0].1, absorbed(5, 0, None));
+        assert_eq!(each_any[0].1, absorbed(5, 0, None, 1));
 
         // One flow path to each absorption, with the calls reached from any source: (5, 0) at 10
         // and 11.
@@ -1348,9 +1389,9 @@ mod tests {
         assert_eq!(
             got,
             [
-                absorbed(5, 0, Some(2)),
-                absorbed(6, 0, Some(1)),
-                absorbed(7, 0, Some(1))
+                absorbed(5, 0, Some(2), 1),
+                absorbed(6, 0, Some(1), 1),
+                absorbed(7, 0, Some(1), 1)
             ],
             "{any_each:?}"
         );
@@ -1363,15 +1404,14 @@ mod tests {
         assert_eq!(
             each_each,
             [
-                ("s1".to_string(), absorbed(5, 0, Some(2))),
-                ("s2".to_string(), absorbed(5, 0, Some(1))),
-                ("s2".to_string(), absorbed(6, 0, Some(1))),
-                ("s2".to_string(), absorbed(7, 0, Some(1))),
+                ("s1".to_string(), absorbed(5, 0, Some(2), 1)),
+                ("s2".to_string(), absorbed(5, 0, Some(1), 2)),
+                ("s2".to_string(), absorbed(6, 0, Some(1), 1)),
+                ("s2".to_string(), absorbed(7, 0, Some(1), 1)),
             ]
         );
         let paths = run(&facts, "query(each source -> each absorbing);");
         assert_eq!(paths[2].sink, paths[3].sink);
-        assert_eq!(paths[2].steps, paths[3].steps);
     }
 
     #[test]

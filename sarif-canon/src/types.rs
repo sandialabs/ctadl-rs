@@ -114,6 +114,8 @@ pub struct Props<A> {
     /// `callSitesReached`, how many calls to that callee the result's search reaches at that
     /// argument.
     pub call_sites_reached: Option<A>,
+    /// `flowPathLength`, the number of steps of the absorbing result's flow path.
+    pub flow_path_length: Option<A>,
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +296,7 @@ pub struct PropsV<A> {
     pub absorbed_callee: Option<A>,
     pub absorbed_argument: Option<A>,
     pub call_sites_reached: Option<A>,
+    pub flow_path_length: Option<A>,
 }
 
 pub struct RawRunV<A> {
@@ -419,6 +422,7 @@ impl<A> Props<A> {
             absorbed_callee: self.absorbed_callee,
             absorbed_argument: self.absorbed_argument,
             call_sites_reached: self.call_sites_reached,
+            flow_path_length: self.flow_path_length,
         }
     }
 }

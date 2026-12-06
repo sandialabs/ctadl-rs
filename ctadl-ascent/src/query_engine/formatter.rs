@@ -9,9 +9,9 @@ argument on the path belongs to.
 The main entry point is [`format_sarif`]. It formats the answer in SARIF.
 
 The output is meant both for loading into a visualizer for a human to look at and for reading
-by a program: each path is a `C0001` result with a code flow of the steps that explain it, or a
-`C0007` result when the query names `absorbing`, and each matched source and sink is a `C0003` or
-`C0004` result.
+by a program: each path is a `C0001` result with a code flow of the steps that explain it, or,
+when the query names `absorbing`, a `C0007` result that names its two ends and the length of its
+flow path, and each matched source and sink is a `C0003` or `C0004` result.
 
 */
 use std::fs::File;
@@ -328,8 +328,8 @@ enum PathOutcome {
 struct PathStats {
     /// `C0001` or `C0007` results emitted: one per flow path found.
     reported: usize,
-    /// Of those, the ones with no code flow, because no step of the path resolves to a
-    /// location.
+    /// Of the `C0001` ones, those with no code flow, because no step of the path resolves to a
+    /// location. A `C0007` result has none by design.
     without_code_flow: usize,
 }
 
@@ -835,7 +835,7 @@ fn build_invocation(
         ]),
     ));
 
-    // In an absorbing run the descriptors of these two carry its text (see `ctadl_tool`).
+    // In an absorbing run its descriptor carries the absorbing text (see `ctadl_tool`).
     if *outcome == PathOutcome::NoneFound {
         let sources = diagnostics.sources_matched;
         let sinks = diagnostics.sinks_matched;
@@ -865,23 +865,18 @@ fn build_invocation(
     }
 
     if path_stats.without_code_flow > 0 {
-        let without = path_stats.without_code_flow;
-        let what = if diagnostics.absorbing() {
-            "absorbing result(s)"
-        } else {
-            "source-to-sink path(s)"
-        };
         exec_notifications.push(notification(
             NOTIF_PATH_WITHOUT_CODE_FLOW,
             "warning",
-            vec![without.to_string()],
+            vec![path_stats.without_code_flow.to_string()],
             format!(
-                "{without} {what} were reported without a code flow, because no step of them \
-                 resolves to a source location."
+                "{} source-to-sink path(s) were reported without a code flow, because no step \
+                 of them resolves to a source location.",
+                path_stats.without_code_flow
             ),
             BTreeMap::from([(
                 "pathsWithoutCodeFlow".to_string(),
-                serde_json::json!(without),
+                serde_json::json!(path_stats.without_code_flow),
             )]),
         ));
     }
@@ -1400,13 +1395,8 @@ fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
             NOTIF_PATH_WITHOUT_CODE_FLOW,
             "Path without a code flow",
             "A path was reported without a code flow",
-            if absorbing {
-                "{0} absorbing result(s) were reported without a code flow, because no step of \
-                 them resolves to a source location."
-            } else {
-                "{0} source-to-sink path(s) were reported without a code flow, because no step \
-                 of them resolves to a source location."
-            },
+            "{0} source-to-sink path(s) were reported without a code flow, because no step of \
+             them resolves to a source location.",
         ),
     ]
 }
@@ -2301,6 +2291,12 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 add(site);
             }
         }
+        // The call a flow path to an absorption ends at, where its result is located.
+        if path.absorbed.is_some()
+            && let Some(site) = call_arg_site(&path.sink)
+        {
+            add(site);
+        }
     }
     // Every source and sink result is located at its call, on a path or not.
     for ep in &endpoints {
@@ -2332,9 +2328,14 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     let site_callees = site_callees(&ctx.facts.call, &source_data.id_to_name);
 
     // Each path's own code flow, and the instruction of its last step: the result's primary
-    // location. A path no step of which resolves has neither.
+    // location. A path no step of which resolves has neither, and so has a flow path to an
+    // absorption, whose result names its ends and its length alone.
     let mut code_flows: Vec<Option<(CodeFlow, (u32, u64))>> = Vec::with_capacity(paths.len());
     for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
+        if path.absorbed.is_some() {
+            code_flows.push(None);
+            continue;
+        }
         let nodes: Vec<FlowNode> = path.vertices().collect();
         let mut thread_flow_locations = Vec::new();
         // The previous step's location identity, and its instruction.
@@ -2353,13 +2354,13 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 .unwrap_or_else(|| format!("func#{}", fid.id))
         };
         // Emit a located code-flow step for a call instruction, deduping against the
-        // previous step's location. An `endpoint` step (`source ...`, `sink ...` or
-        // `absorbed ...`) is deduped only against a step at the same instruction: a
-        // source-level location can be a whole statement (a CIL sequence point), so in
-        // `Sink(F(Source()))` every call has the one location, and deduping by it alone would
-        // drop the sink step. The message, `<word> <vertex> in <function>`, and the step's
-        // properties are both rendered from `step`, so they cannot disagree about the vertex;
-        // whether the step is written does not depend on it. `kinds` are the
+        // previous step's location. An `endpoint` step (`source ...`/`sink ...`) is deduped
+        // only against a step at the same instruction: a source-level location can be a
+        // whole statement (a CIL sequence point), so in `Sink(F(Source()))` every call has
+        // the one location, and deduping by it alone would drop the sink step. The message,
+        // `<word> <vertex> in <function>`, and the step's properties are both rendered from
+        // `step`, so they cannot disagree about the vertex; whether the step is written does
+        // not depend on it. `kinds` are the
         // SARIF well-known step categories (`call`/`return`/`taint`); `exec_order` is
         // bumped so every emitted step carries its temporal order.
         let push_site_step = |thread_flow_locations: &mut Vec<ThreadFlowLocation>,
@@ -2478,15 +2479,12 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // vertices at one site: the flow can visit a *non-endpoint* formal of the very
         // call the sink is anchored on (e.g. `call-arg(43, -2)` when the sink is
         // `call-arg(43, 0)`), which shares the sink's location and would otherwise
-        // swallow its step. An absorbing flow path ends at no sink endpoint but at its
-        // absorbing call, which is an end the same way.
-        let absorbed_site = path.absorbed.and_then(|_| call_arg_site(&path.sink));
+        // swallow its step.
         let endpoint_vertices = [nodes[0], path.sink];
         let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = sources
             .iter()
             .chain(sinks)
             .filter_map(|ep| ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()))
-            .chain(absorbed_site)
             .map(|s| (s.func_id, s.insn_id))
             .collect();
 
@@ -2589,26 +2587,6 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     path: s.vertex.1,
                     callee: StepCallee::Endpoint,
                     named: endpoint_callee(s, &site_callees),
-                },
-            );
-        }
-        // An absorbing flow path closes at its call, which names no callee: the function holding
-        // the call is the one named.
-        if let Some(site) = absorbed_site {
-            push_site_step(
-                &mut thread_flow_locations,
-                &mut last_loc_id,
-                &mut last_site,
-                &mut exec_order,
-                &site,
-                true,
-                vec!["taint".to_string()],
-                "absorbed",
-                FlowStep {
-                    var: path.sink.1,
-                    path: path.sink.2,
-                    callee: StepCallee::Endpoint,
-                    named: path.sink.0,
                 },
             );
         }
@@ -2769,6 +2747,10 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     additional_properties
                         .insert("callSitesReached".to_string(), serde_json::json!(calls));
                 }
+                additional_properties.insert(
+                    "flowPathLength".to_string(),
+                    serde_json::json!(absorbed.length),
+                );
                 SarifResult::builder()
                     .rule_id(ABSORBING_FUNCTION_RULE_ID.to_string())
                     // Not a flaw but a place where the analysis lost the data, which a person
@@ -2787,8 +2769,10 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     .build()
             }
         };
-        match code_flow {
-            Some((code_flow, site)) => {
+        match (absorbed, code_flow) {
+            // At the call whose argument absorbs the taint, or where its callee is named.
+            (Some((_, end)), _) => result.locations = Some(vec![end.location.clone()]),
+            (None, Some((code_flow, site))) => {
                 // The primary location is the last step's.
                 let location = source_data.all_locations[&site].clone();
                 // The path's vertices at that location.
@@ -2808,13 +2792,9 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 result.locations = Some(vec![location]);
                 result.code_flows = Some(vec![code_flow]);
             }
-            None => {
-                // No step of the flow path resolves: it is reported where its sink, or the callee
-                // that absorbs it, is named.
-                let logical_location = match absorbed {
-                    None => endpoint_logical_location(sarif_data, sinks[0], &names).1,
-                    Some((_, end)) => end.logical_location.clone(),
-                };
+            (None, None) => {
+                // No step of the path resolves: it is reported where its sink is named.
+                let (_, logical_location) = endpoint_logical_location(sarif_data, sinks[0], &names);
                 result.locations = Some(vec![
                     Location::builder()
                         .logical_locations(vec![logical_location])
@@ -2876,8 +2856,7 @@ struct FlowStep {
 /// What a code-flow step says about the callee of the call it is at.
 enum StepCallee {
     /// A source or sink step says nothing: every callee of its call site is in its result's
-    /// `sourceFunctions` or `sinkFunctions`. Neither does an absorbed step: its result's
-    /// `absorbed` end names the callee.
+    /// `sourceFunctions` or `sinkFunctions`.
     Endpoint,
     /// `callee`: the function the path enters at the call, or, on a return step, the one it
     /// returns from.
@@ -3110,12 +3089,12 @@ fn endpoint_place(
     }
 }
 
-/// An absorbing result's `absorbed` end, the name of its callee, and the logical location naming
-/// that callee.
+/// An absorbing result's `absorbed` end, the name of its callee, and the result's location: the
+/// call's, or when the call has none, the logical location naming the callee.
 struct AbsorbedEnd {
     end: serde_json::Value,
     callee: String,
-    logical_location: LogicalLocation,
+    location: Location,
 }
 
 /// The end of an absorbing flow path at `node`, argument `absorbed.argument` of a call to
@@ -3137,13 +3116,13 @@ fn absorbed_end(
     };
     let callee = name(absorbed.callee);
     let logical_location = named_logical_location(sarif_data, callee.clone(), "member");
-    let mut location = node
+    let call_location = node
         .1
         .as_call_arg()
         .and_then(|packed| CallArgId::try_from(packed).ok())
         .and_then(|CallArgId { insn_id, .. }| all_locations.get(&(node.0.id, insn_id.id)))
-        .cloned()
-        .unwrap_or_default();
+        .cloned();
+    let mut location = call_location.clone().unwrap_or_default();
     location.logical_locations = Some(vec![logical_location.clone()]);
     let place = EndpointPlace {
         vertex: vertex_text(&node.1, &node.2),
@@ -3157,7 +3136,11 @@ fn absorbed_end(
     AbsorbedEnd {
         end,
         callee,
-        logical_location,
+        location: call_location.unwrap_or_else(|| {
+            Location::builder()
+                .logical_locations(vec![logical_location])
+                .build()
+        }),
     }
 }
 

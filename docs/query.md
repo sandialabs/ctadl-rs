@@ -38,7 +38,7 @@ The output says which query it answered. A run on an index records it in
 members sorted, no name); `name`, when the query has one; `eachSource` and `eachSink`, booleans,
 whether that side is `each`, `eachSink` being the right side's whichever relation it names; and
 `results`, the number of path results, or of absorbing results in an absorbing run
-(`ctadl-ascent/src/query_engine/formatter.rs:1815-1835`). A run with no index only checks the
+(`ctadl-ascent/src/query_engine/formatter.rs:1805-1825`). A run with no index only checks the
 models, answers no query and records none. A result does not name the query. A path result's
 rule is always `C0001.tainted-path` and an absorbing result's always `C0007.absorbing-function`;
 a run reports the one or the other, as its query names `sink` or `absorbing`.
@@ -186,6 +186,11 @@ by no source in `S`, and so on. So for `each S -> each absorbing`,
   whose argument `k` its search reaches, from its source under `each source` and from any source
   in `S` otherwise. The count is exact and at least 1. Under `any absorbing` the search may stop
   early, and the count is not written.
+- **`flowPathLength`.** A result gives the length of its flow path `π(r)`, the number of its
+  steps, at least 1: a source's value passed straight to a bodiless callee is reached in a step
+  or two, and one that went through many assignments and calls first in many more. It is the
+  flow path the search found, under `each absorbing` the one to the first call site it reached;
+  like the flow path itself, it is not promised to be the shortest.
 - **A sink is not an absorption.** An argument that holds a matched sink is no absorbing vertex:
   the models say what that argument is, and a flow into it is a `C0001` matter for a sink query.
   The other arguments of a sink's function still absorb.
@@ -206,7 +211,7 @@ by no source in `S`, and so on. So for `each S -> each absorbing`,
 
 `R` is the set of `C0001` results of `kind: "fail"`. When no path is reported, `C0001` has one
 `open` or `notApplicable` result instead
-(`ctadl-ascent/src/query_engine/formatter.rs:952-990`); it has no path and no label
+(`ctadl-ascent/src/query_engine/formatter.rs:947-985`); it has no path and no label
 properties, and is not in `R`. `notApplicable` means no source or no sink was configured or
 matched at all. When both matched but a side of the query selects none of them, the run reports
 `open` and the `CTADL0013.query-side-selects-nothing` notification, which names the side
@@ -214,9 +219,9 @@ matched at all. When both matched but a side of the query selects none of them, 
 
 A path result `r` has the message `Taint flow`, whatever the kinds, and carries two
 properties, each a sorted array of distinct strings, empty when that end has no kind
-(`ctadl-ascent/src/query_engine/formatter.rs:2716-2719`,
-`ctadl-ascent/src/query_engine/formatter.rs:2745-2748`,
-`ctadl-ascent/src/query_engine/formatter.rs:2839-2847`):
+(`ctadl-ascent/src/query_engine/formatter.rs:2694-2697`,
+`ctadl-ascent/src/query_engine/formatter.rs:2723-2726`,
+`ctadl-ascent/src/query_engine/formatter.rs:2819-2827`):
 
 - `taintLabels(r)`: the kinds of every source endpoint on its source, selected or not: the
   endpoints on its first vertex with the same saturating flag. A source that shares only the
@@ -224,7 +229,7 @@ properties, each a sorted array of distinct strings, empty when that end has no 
 - `sinkLabels(r)`: the kinds of every sink endpoint on its last vertex.
 
 It names its ends in two more properties, `source` for `src(r)` and `sink` for `snk(r)`
-(`ctadl-ascent/src/query_engine/formatter.rs:3030-3112`). Each holds the end's `taintVertex`,
+(`ctadl-ascent/src/query_engine/formatter.rs:3009-3091`). Each holds the end's `taintVertex`,
 `owner`, the name of the function or global that owns it as its result's message names it,
 `caller`, for an end at a call the name of the function that holds the call, and
 `physicalLocations`, the end's call site or declaration, when it has any; `source` also holds
@@ -237,7 +242,7 @@ source result, even where a saturating and a plain source share its vertex. The 
 
 A path result with a code flow also has `taintVertices`: the path's vertices at the result's
 location, as a sorted array of distinct strings
-(`ctadl-ascent/src/query_engine/formatter.rs:2793-2808`). A file written by an older
+(`ctadl-ascent/src/query_engine/formatter.rs:2777-2792`). A file written by an older
 `ctadl query` holds it as an object keyed by label, each entry holding the same vertices;
 `ctadl diff-query` reads both shapes as the set of vertices.
 
@@ -246,7 +251,7 @@ Every matched source has one `C0003.taint-source` result and every matched sink 
 data: {vertex} in {owner}` or `Sink of tainted data: {vertex} in {owner}`, its `taintLabels`
 is the endpoint's kinds, possibly empty, and its `taintVertex` the vertex. A source result also
 has `saturating`, whether the source saturates; a sink result has none
-(`ctadl-ascent/src/query_engine/formatter.rs:3165-3230`). Heads that match one port, with
+(`ctadl-ascent/src/query_engine/formatter.rs:3148-3213`). Heads that match one port, with
 kinds or without, give one endpoint carrying all their kinds, so one such result; only a
 saturating and a plain source on one port stay two
 (`ctadl-ascent/src/query_engine/endpoints.rs:228-245`).
@@ -255,8 +260,8 @@ A path is written with a code flow when at least one of its steps resolves to a 
 location. A path no step of which resolves is still reported: it has no `codeFlows`, its
 location is the logical location of its sink's function, and the
 `CTADL0103.path-without-code-flow` notification counts such paths
-(`ctadl-ascent/src/query_engine/formatter.rs:867-887`,
-`ctadl-ascent/src/query_engine/formatter.rs:2812-2825`). A found path is never turned into "no
+(`ctadl-ascent/src/query_engine/formatter.rs:867-882`,
+`ctadl-ascent/src/query_engine/formatter.rs:2795-2805`). A found path is never turned into "no
 flow".
 
 **Absorbing results.** In an absorbing run, `A` is the set of `C0007.absorbing-function`
@@ -264,24 +269,25 @@ results of `kind: "review"`, and the run writes no `C0001` result. `review`, wit
 "none"`, because an absorption is not a flaw but a place where the analysis lost the data, for
 a person to look at: write a model for the callee, or accept it. Its message is `Taint reaches
 argument {k} of {callee}, which has no body and no model`
-(`ctadl-ascent/src/query_engine/formatter.rs:2767-2789`). It carries, as a path result does,
-`source`, `taintLabels`, `sourceFunctions` and, with a code flow, `taintVertices`; it has no
-`sinkLabels`, `sink` or `sinkFunctions`. Its `taintLabels` are the kinds of its flow path's
+(`ctadl-ascent/src/query_engine/formatter.rs:2744-2770`). It carries, as a path result does,
+`source`, `taintLabels` and `sourceFunctions`; it has no `sinkLabels`, `sink` or
+`sinkFunctions`. Its `taintLabels` are the kinds of its flow path's
 source, not every kind that reaches the absorption: a query with a kind constraint on its source
 side asks about one kind. In place of `sink` it names its absorption in `absorbed`
-(`ctadl-ascent/src/query_engine/formatter.rs:3114-3163`): `taintVertex`, the absorbing vertex
+(`ctadl-ascent/src/query_engine/formatter.rs:3092-3145`): `taintVertex`, the absorbing vertex
 reached, `call-arg(i, k)` at some access path; `owner`, `function {callee}`; `caller`, the
 function that holds the call; `physicalLocations`, the call's; `callee`, the callee's name; and
 `argument`, `k`. Under `each absorbing` it also has `callSitesReached`, the count that
 [Absorbing queries](#absorbing-queries) defines. The `absorbed` end of one absorption names one
 of the calls the search reached it at, and which one is not promised.
 
-The code flow of an absorbing result is a path result's but for its last step: where a path
-result's flow closes with a `sink` step, an absorbing result's closes at the absorbing call with
-a step `absorbed {vertex} in {caller}`, which has `taintVertex` and neither `callee` nor
-`summarized` (`ctadl-ascent/src/query_engine/formatter.rs:2596-2615`). The result's location
-is that step's. An absorbing result no step of which resolves is located at the logical location
-of its callee, and `CTADL0103` counts it.
+An absorbing result has no code flow and no `taintVertices`: it is there to show a modeler a
+callee to model, not to explain a finding, so it names its ends and not the steps between them.
+In their place it has `flowPathLength`, the number of steps of its flow path
+([Absorbing queries](#absorbing-queries)): each an edge of the taint graph, an assignment, a
+call or a return, or a crossing of a call by its summary or model. The result is located at the
+absorbing call, or, when the call has no location, at the logical location of its callee
+(`ctadl-ascent/src/query_engine/formatter.rs:2773-2774`).
 
 When an absorbing run reports no absorption, `C0007` has one `open` or `notApplicable` result
 in its place, as `C0001` has in a sink run. Only the source side decides it: `notApplicable`
@@ -294,10 +300,11 @@ the warnings it keeps, `CTADL0004.generator-matched-nothing` and
 `CTADL0002.no-sources-configured` in place of `CTADL0001.no-endpoints-configured`, and when no
 sink was declared either, with the `message.id` `noSinksDeclared` and the text "No taint
 sources were configured. A taint query with no source is vacuous."
-(`ctadl-ascent/src/query_engine/formatter.rs:436-493`). `CTADL0102.no-paths-found` and
-`CTADL0103.path-without-code-flow` speak of absorbing results, and `CTADL0006` and `CTADL0008`
-name `C0007` as their associated rule; a run on a project with no index whose query names
-`absorbing` writes `C0007`'s `notApplicable` status in place of `C0001`'s. The run's
+(`ctadl-ascent/src/query_engine/formatter.rs:436-493`). `CTADL0102.no-paths-found` speaks of
+absorbing results, `CTADL0103.path-without-code-flow` is not written, since no absorbing result
+has a code flow, and `CTADL0006` and `CTADL0008` name `C0007` as their associated rule; a run
+on a project with no index whose query names `absorbing` writes `C0007`'s `notApplicable`
+status in place of `C0001`'s. The run's
 `tool.driver` lists the `C0007` rule, and its notification descriptors carry these texts. A sink
 run's lists no `C0007` rule, and its notifications and descriptors take none of these texts.
 
@@ -383,12 +390,12 @@ depend on it.
 
 - **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
   start nodes of the selected sources, in content order, and `T` as the distinct vertices of
-  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:186-250`). An `any` source side
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:192-256`). An `any` source side
   runs one search from all of `S`; an `each` source side runs one per source, sharing nothing
   between them. Every search has every vertex of `T` as a target, its sources' own vertices
   included. An `any` sink side stops a search at the first sink it reaches; an `each` sink
   side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:472-497`). A search that finds no sink has explored
+  (`ctadl-ascent/src/query_engine/answer.rs:478-503`). A search that finds no sink has explored
   everything its start set reaches. A state of a search has an origin: the vertex of a source
   in `S` that is also a sink in `T`, when the state is reached from that source across no
   call, and otherwise none. A start on such a vertex has it as its origin, and the first step
@@ -405,9 +412,11 @@ depend on it.
   state is a target when it is the first state on its variable that is not home and the
   variable has an absorption the search has not reached; `any absorbing` stops there, and
   `each absorbing` runs to the end, counting call sites
-  (`ctadl-ascent/src/query_engine/answer.rs:392-450`). A start on a variable with an
+  (`ctadl-ascent/src/query_engine/answer.rs:398-456`). A start on a variable with an
   absorption has that variable as its origin, so every access path of it is home until a step
-  across a call (`ctadl-ascent/src/query_engine/compact.rs:355-370`).
+  across a call (`ctadl-ascent/src/query_engine/compact.rs:355-370`). Of a target's parent
+  chain only its length is kept, not its steps
+  (`ctadl-ascent/src/query_engine/answer.rs:550-570`).
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
   search keeps the states it has discovered but not expanded in a queue per block, and makes
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
@@ -427,9 +436,9 @@ depend on it.
   necessarily the one nearest that sink. The search graph is built from every matched endpoint,
   so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:375-379`). Absorbing results are sorted by
+  (`ctadl-ascent/src/query_engine/answer.rs:381-385`). Absorbing results are sorted by
   source, then the absorbing vertex, then callee and argument; the absorptions one target
-  reaches first share its flow path.
+  reaches first share its flow path's length.
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.

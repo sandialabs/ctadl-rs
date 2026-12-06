@@ -102,11 +102,11 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
   `each -> any`, the sink under `any -> each`, and nothing under `any -> any`, so that only
   whether a file has a path is compared. The `C0007` absorbing results of an absorbing query are
   compared the same way, each's `source` and the callee and argument of its `absorbed`, cut down
-  by the form. Labels, interior steps, `callSitesReached` and how many results give one
-  connection are ignored, as are the kinds on source and sink results and the count of paths
-  with no code flow: the equivalence of outputs of [query.md](query.md), under which two correct
-  outputs of one query on one index compare identical. The default refuses a file with a path
-  result that lacks `source` or `sink`, or whose recorded query lacks its form, as an older
+  by the form. Labels, interior steps, `callSitesReached`, `flowPathLength` and how many results
+  give one connection are ignored, as are the kinds on source and sink results and the count of
+  paths with no code flow: the equivalence of outputs of [query.md](query.md), under which two
+  correct outputs of one query on one index compare identical. The default refuses a file with a
+  path result that lacks `source` or `sink`, or whose recorded query lacks its form, as an older
   `ctadl query` wrote, and one with an absorbing result that lacks `source` or `absorbed`;
   `--strict` accepts both, and compares every result whole.
 - F13. Run import, index and query in one command (`ctadl go`).
@@ -276,16 +276,15 @@ A `C0007.absorbing-function` result, `kind: "review"` and `level: "none"`, is a 
 source to argument `k` of a call to a callee with no body and no model, by the test of
 `CTADL0111.call-without-body`: one result per absorption, the callee and `k`, that the query's
 form asks for. Its message is `Taint reaches argument {k} of {callee}, which has no body and no
-model`. It carries `source`, `taintLabels`, `sourceFunctions` and `taintVertices` as a `C0001`
-result does, and no `sinkLabels`, `sink` or `sinkFunctions`. In place of `sink` it has
-`absorbed`: the absorbing vertex reached, its owner `function {callee}`, the function holding
-the call as `caller`, the call's physical locations, `callee` and `argument`. Under
-`each absorbing` it also has `callSitesReached`, the number of calls to the callee whose
-argument `k` its search reaches. Its code flow closes at the call with a step
-`absorbed {vertex} in {caller}`, which has neither `callee` nor `summarized`, and its location
-is that step's. An absorbing run needs no sink: when no absorption is reported its `C0007`
-status result reads the sources alone, and it writes neither `CTADL0003` nor `CTADL0007`, the
-errors that fail a sink run with no sink.
+model`. It carries `source`, `taintLabels` and `sourceFunctions` as a `C0001` result does, and
+no `sinkLabels`, `sink` or `sinkFunctions`. In place of `sink` it has `absorbed`: the absorbing
+vertex reached, its owner `function {callee}`, the function holding the call as `caller`, the
+call's physical locations, `callee` and `argument`. Under `each absorbing` it also has
+`callSitesReached`, the number of calls to the callee whose argument `k` its search reaches. It
+has no code flow and no `taintVertices`, but `flowPathLength`, the number of steps of its flow
+path, and it is located at the call. An absorbing run needs no sink: when no absorption is
+reported its `C0007` status result reads the sources alone, and it writes neither `CTADL0003`
+nor `CTADL0007`, the errors that fail a sink run with no sink.
 
 A file written by an older `ctadl query` may hold the rules `C0002`, `C0005` and `C0006`, a
 `C0007` result of kind `informational` with a `taintedFormals` map in place of a flow path, or

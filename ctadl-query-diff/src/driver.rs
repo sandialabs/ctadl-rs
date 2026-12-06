@@ -47,7 +47,8 @@ pub enum Mode {
     ///
     /// The absorbing results, those of [`ABSORBING_RULE`] and kind `review`, give connections
     /// the same way, with the absorption of their `absorbed` end, its `callee` and `argument`,
-    /// in place of a sink: the rest of that end, and `callSitesReached`, are not compared.
+    /// in place of a sink: the rest of that end, `callSitesReached` and `flowPathLength` are not
+    /// compared.
     ///
     /// Every other result is compared whole, as in [`Mode::Full`], except that the
     /// `taintLabels` of source and sink results are not, and neither is the notification that

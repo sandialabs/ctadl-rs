@@ -95,6 +95,7 @@ pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& x.absorbed_callee == y.absorbed_callee
     &&& x.absorbed_argument == y.absorbed_argument
     &&& x.call_sites_reached == y.call_sites_reached
+    &&& x.flow_path_length == y.flow_path_length
 }
 
 pub open spec fn location_permuted<A>(x: RawLocationV<A>, y: RawLocationV<A>) -> bool {

@@ -62,9 +62,10 @@ fn flow_with(lines: &[i64], props: &[Option<Value>]) -> Value {
     })
 }
 
-/// A `C0007.absorbing-function` result whose flow visits `lines`, all in `main`, from the
-/// source `source` to argument `argument` of a call to `callee` at the last line, with
-/// `callSitesReached` when `call_sites` is given.
+/// A `C0007.absorbing-function` result whose flow path visits `lines`, all in `main`, from the
+/// source `source` to argument `argument` of a call to `callee` at the last line: located there,
+/// with no code flow, a `flowPathLength` of one step per line, and `callSitesReached` when
+/// `call_sites` is given.
 fn absorbed_flow(
     lines: &[i64],
     source: &str,
@@ -74,10 +75,7 @@ fn absorbed_flow(
     let mut r = flow(lines);
     let last = *lines.last().unwrap();
     let vertex = format!("call-arg({last}, {argument})");
-    let steps = r["codeFlows"][0]["threadFlows"][0]["locations"]
-        .as_array_mut()
-        .unwrap();
-    steps.last_mut().unwrap()["properties"] = json!({"taintVertex": vertex});
+    r.as_object_mut().unwrap().remove("codeFlows");
     r["ruleId"] = json!("C0007.absorbing-function");
     r["kind"] = json!("review");
     r["level"] = json!("none");
@@ -106,6 +104,7 @@ fn absorbed_flow(
     if let Some(n) = call_sites {
         p.insert("callSitesReached".into(), json!(n));
     }
+    p.insert("flowPathLength".into(), json!(lines.len()));
     r
 }
 
@@ -1457,7 +1456,8 @@ fn missing_end_is_an_error() {
 
 /// Apart from the path and absorbing results, the `taintLabels` of source and sink results, and
 /// the notification counting results with no code flow, a file is compared as in the full
-/// comparison; so an absorbing result's `callSitesReached` is compared only there.
+/// comparison; so an absorbing result's `callSitesReached` and `flowPathLength` are compared only
+/// there.
 #[test]
 fn connections_rest_in_full() {
     let f = Files::new();
@@ -1519,25 +1519,27 @@ fn connections_rest_in_full() {
         assert_eq!(rest, full, "{name}");
     }
 
-    // Two absorbing runs that differ only in a result's `callSitesReached` give the same
-    // connections and are equal when compared by those, and differ in that result compared
-    // whole.
-    let with = |calls: u32| {
+    // Two absorbing runs that differ only in a result's `callSitesReached`, or only in its
+    // `flowPathLength`, give the same connections and are equal when compared by those, and
+    // differ in that result compared whole.
+    let with = |calls: u32, lines: &[i64]| {
         let d = queried(
             doc(vec![
-                absorbed_flow(&[3, 5, 7], "a", ("log", 0), Some(calls)),
+                absorbed_flow(lines, "a", ("log", 0), Some(calls)),
                 source(3),
             ]),
             absorbing_query_of(true, true),
         );
-        f.write(&format!("calls_{calls}.sarif"), &d)
+        f.write(&format!("calls_{calls}_{}.sarif", lines.len()), &d)
     };
-    let (one, two) = (with(1), with(2));
-    let r = diff_pairs(&one, &two);
-    assert!(r.identical(), "{}", r.to_text());
-    assert_eq!(connection_counts(&r), (1, 1));
-    assert_eq!((r.results_a, r.results_b), (1, 1));
-    assert_eq!(counts(&diff(&one, &two)), (vec![(1, 0)], vec![(0, 1)]));
+    let one = with(1, &[3, 5, 7]);
+    for other in [with(2, &[3, 5, 7]), with(1, &[3, 4, 6, 7])] {
+        let r = diff_pairs(&one, &other);
+        assert!(r.identical(), "{}", r.to_text());
+        assert_eq!(connection_counts(&r), (1, 1));
+        assert_eq!((r.results_a, r.results_b), (1, 1));
+        assert_eq!(counts(&diff(&one, &other)), (vec![(1, 0)], vec![(0, 1)]));
+    }
 }
 
 #[test]

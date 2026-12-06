@@ -171,6 +171,7 @@ pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>
         absorbed_callee: p.absorbed_callee,
         absorbed_argument: p.absorbed_argument,
         call_sites_reached: p.call_sites_reached,
+        flow_path_length: p.flow_path_length,
     }
 }
 
@@ -909,6 +910,7 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
         absorbed_callee: p.absorbed_callee,
         absorbed_argument: p.absorbed_argument,
         call_sites_reached: p.call_sites_reached,
+        flow_path_length: p.flow_path_length,
     }
 }
 
@@ -1066,6 +1068,7 @@ mod tests {
             absorbed_callee: None,
             absorbed_argument: None,
             call_sites_reached: None,
+            flow_path_length: None,
         }
     }
 
@@ -1115,6 +1118,7 @@ mod tests {
                 absorbed_callee: Some(27),
                 absorbed_argument: Some(28),
                 call_sites_reached: Some(29),
+                flow_path_length: Some(31),
                 ..no_props()
             },
         }
@@ -1155,9 +1159,10 @@ mod tests {
             (
                 c[0].props.absorbed_callee,
                 c[0].props.absorbed_argument,
-                c[0].props.call_sites_reached
+                c[0].props.call_sites_reached,
+                c[0].props.flow_path_length
             ),
-            (Some(27), Some(28), Some(29))
+            (Some(27), Some(28), Some(29), Some(31))
         );
     }
 

@@ -214,9 +214,9 @@ pub fn query_file(dir: &Path, form: &str) -> PathBuf {
 
 /// What is wrong with the first code-flow step of `sarif` that does not say what it should,
 /// or `None` when every step does. A step has a string `taintVertex`, and its message is
-/// `<word> <taintVertex> in <function>`. An end step, told by its message's first word, `source`,
-/// `sink` or `absorbed`, has neither `callee` nor `summarized`; every other step has exactly one:
-/// `callee`, a string, or `summarized`, `true`.
+/// `<word> <taintVertex> in <function>`. A source or sink step, told by its message's first
+/// word, has neither `callee` nor `summarized`; every other step has exactly one: `callee`, a
+/// string, or `summarized`, `true`.
 ///
 /// `xtask`'s regression suite has the same check (`check_result_properties`), for the flows it
 /// queries.
@@ -257,13 +257,13 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
 /// be, or `None` when every one is. A path result has `taintLabels`, its source labels, and
 /// `sinkLabels`, its sink labels; an absorbing result has `taintLabels` and no `sinkLabels`; and a
 /// source or sink result has `taintLabels`, its endpoint's labels: each an array of strings,
-/// sorted and distinct, empty when there is no label. A path or absorbing result's
-/// `taintVertices`, when present, is an array of strings, sorted and distinct. A path or
-/// absorbing result with no `codeFlows` has a logical location, and a run's
-/// `CTADL0103.path-without-code-flow` notification counts exactly those results in
-/// `pathsWithoutCodeFlow`, and is absent when there are none. The ends of path and absorbing
-/// results, the `saturating` of source results and the recorded query's form are as
-/// [`ends_problem`] says.
+/// sorted and distinct, empty when there is no label. A path result's `taintVertices`, when
+/// present, is an array of strings, sorted and distinct. A path result with no `codeFlows` has a
+/// logical location, and a run's `CTADL0103.path-without-code-flow` notification counts exactly
+/// those results in `pathsWithoutCodeFlow`, and is absent when there are none. An absorbing
+/// result has a location, `flowPathLength`, a positive integer, and no `codeFlows` or
+/// `taintVertices`. The ends of path and absorbing results, the `saturating` of source results
+/// and the recorded query's form are as [`ends_problem`] says.
 ///
 /// `xtask`'s regression suite has the same check of labels and ends
 /// (`check_result_properties`), for the flows it queries.
@@ -303,8 +303,26 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
             if !is_path {
                 continue;
             }
-            if is_absorbing && result.pointer("/properties/sinkLabels").is_some() {
-                return Some(format!("run {r}, result {n} ({rule}): has sinkLabels"));
+            if is_absorbing {
+                let at = |problem: &str| Some(format!("run {r}, result {n} ({rule}): {problem}"));
+                for key in ["sinkLabels", "taintVertices"] {
+                    if result.pointer(&format!("/properties/{key}")).is_some() {
+                        return at(&format!("has {key}"));
+                    }
+                }
+                if result.get("codeFlows").is_some() {
+                    return at("has codeFlows");
+                }
+                let length = result.pointer("/properties/flowPathLength");
+                if length.and_then(Value::as_u64).is_none_or(|l| l == 0) {
+                    return at(&format!(
+                        "flowPathLength {length:?} is not a positive integer"
+                    ));
+                }
+                if result.pointer("/locations/0").is_none() {
+                    return at("has no location");
+                }
+                continue;
             }
             if let Some(vertices) = result.pointer("/properties/taintVertices")
                 && let Some(problem) = labels_problem(Some(vertices))
@@ -545,7 +563,7 @@ fn step_problem(step: &serde_json::Value, message: &str) -> Option<String> {
     }
     let callee = prop("callee");
     let summarized = prop("summarized");
-    if matches!(word, "source" | "sink" | "absorbed") {
+    if matches!(word, "source" | "sink") {
         if callee.is_some() || summarized.is_some() {
             return Some(format!("a {word} step has callee or summarized"));
         }

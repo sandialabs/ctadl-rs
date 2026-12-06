@@ -202,8 +202,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     super::merge_endpoints(&mut facts.endpoints);
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
-    // sink vertex, in content order. An absorbing flow path has no sink endpoint: its rows carry
-    // the source tag alone.
+    // sink vertex, in content order. A flow path to an absorption keeps no steps, so has no rows.
     let source_tag: HashMap<TaintNode, &QueryEndpoint> = resolved
         .sources
         .iter()
@@ -235,9 +234,8 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         FlowVariable,
         Path,
     )> = BTreeSet::new();
-    for path in &paths {
-        let source = source_tag[&path.start];
-        let sink = path.absorbed.is_none().then(|| sink_tag[&path.sink]);
+    for path in paths.iter().filter(|p| p.absorbed.is_none()) {
+        let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
         let mut state = TaintState::Free;
         let mut prev: Option<TaintVertex> = None;
@@ -247,7 +245,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
                 state = state_after(state, &edge).expect("the search found the path");
                 taint_edge.insert((edge, from.0, from.1, from.2, v.0, v.1, v.2));
             }
-            for tag in std::iter::once(source).chain(sink) {
+            for tag in tags {
                 if tagged.insert((v, state, tag.direction)) {
                     path_rows.push((v.0, state, v.1, v.2, tag.clone()));
                 }
