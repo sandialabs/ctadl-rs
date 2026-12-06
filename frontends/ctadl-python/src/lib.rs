@@ -909,7 +909,7 @@ impl Lowering {
                 // `LOAD_ATTR`'s `arg` is a plain name index, so the low bit is
                 // meaningless there — key on the marker instead.
                 if pushes_null_marker(insn) {
-                    sim.push(Slot::val(Exp::variable(obj_var.clone())));
+                    sim.push(Slot::method_self(Exp::variable(obj_var.clone())));
                 }
                 // <=3.10 compiles a method call with keywords, `x.f(k=a)`, as this
                 // plain load and `CALL_FUNCTION_KW`, which passes no self. Unless
@@ -931,7 +931,7 @@ impl Lowering {
                 sim.push(if obj.module {
                     Slot::null()
                 } else {
-                    Slot::val(Exp::variable(obj_var))
+                    Slot::method_self(Exp::variable(obj_var))
                 });
                 sim.push(Slot::named(Exp::variable(loaded), Some(name)));
             }
@@ -1413,7 +1413,7 @@ impl Lowering {
                 let obj_var = self.as_variable(stmts, obj, si);
                 let loaded = self.load_attr(stmts, obj_var.clone(), &name, si);
                 if insn.arg.unwrap_or(0) & 1 != 0 {
-                    sim.push(Slot::val(Exp::variable(obj_var)));
+                    sim.push(Slot::method_self(Exp::variable(obj_var)));
                 }
                 sim.push(Slot::named(Exp::variable(loaded), Some(name)));
             }
@@ -1723,16 +1723,18 @@ impl Lowering {
         let mut popped = self.pop_n_slots(sim, total);
         popped.reverse();
 
-        // The callee is the first slot carrying a name (a global/method/function
-        // pointer). When none is named — a call through a local holding a function
-        // (`f = ...; f()`) — the callable is the deepest non-NULL slot (its fixed
-        // position in the `[callable, self_or_null, args...]` layout); an indirect
-        // call through that value then resolves via the function pointer it holds.
-        // NULL slots are dropped; the remaining non-null slots are the arguments.
-        let callee_pos = popped
-            .iter()
-            .position(|s| s.name.is_some())
-            .or_else(|| popped.iter().position(|s| !s.is_null));
+        // The callee is the deepest slot unless that is a NULL or a method's
+        // receiver, which this simulation pushes below the method; then it is the
+        // next one. A deepest slot that is neither is the callable of a call whose
+        // first argument sits where self would, as a decorator is called with the
+        // function (`@app.route("/x")` calls the route's result, not the
+        // function). An unnamed callee is called indirectly, through the function
+        // pointer it holds. NULL slots are dropped; the remaining non-null slots
+        // are the arguments.
+        let callee_pos = match popped.first() {
+            Some(s) if !s.is_null && !s.is_self => Some(0),
+            _ => popped.get(1).filter(|s| !s.is_null).map(|_| 1),
+        };
         let callee = callee_pos.map(|p| popped[p].clone());
         let mut args: ctadl_ir::ThinVec<Exp> = ctadl_ir::ThinVec::new();
         for (i, slot) in popped.iter().enumerate() {
@@ -2582,6 +2584,8 @@ struct Slot {
     /// For a plain attribute load, the object it was read from: the receiver of
     /// a call through it (see `LOAD_ATTR`).
     receiver: Option<Exp>,
+    /// The self a method load pushes below the method.
+    is_self: bool,
 }
 
 impl Slot {
@@ -2592,6 +2596,7 @@ impl Slot {
             is_null: false,
             module: false,
             receiver: None,
+            is_self: false,
         }
     }
     fn null() -> Self {
@@ -2601,6 +2606,7 @@ impl Slot {
             is_null: true,
             module: false,
             receiver: None,
+            is_self: false,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2610,6 +2616,13 @@ impl Slot {
             is_null: false,
             module: false,
             receiver: None,
+            is_self: false,
+        }
+    }
+    fn method_self(exp: Exp) -> Self {
+        Slot {
+            is_self: true,
+            ..Slot::val(exp)
         }
     }
 }
