@@ -1592,11 +1592,15 @@ impl Lowering {
         si: SourceInfo,
     ) {
         // Stack shape by version: 3.11+ `CALL` has [callable, self_or_null, args];
-        // `CALL_KW` also has a trailing kwnames tuple; older `CALL_FUNCTION` has
-        // no self/null slot.
+        // older `CALL_FUNCTION` has no self/null slot. `CALL_KW` (3.13+) and
+        // `CALL_FUNCTION_KW` (<=3.10) also have the keyword-names tuple on top,
+        // which `argc` does not count; it names parameters and carries no data.
+        if matches!(op, "CALL_KW" | "CALL_FUNCTION_KW") {
+            self.pop_slot(sim);
+        }
         let extra_below = match op {
-            "CALL" | "CALL_METHOD" | "CALL_KW" | "CALL_FUNCTION_KW" => 2,
-            _ => 1, // CALL_FUNCTION (<=3.10)
+            "CALL" | "CALL_METHOD" | "CALL_KW" => 2,
+            _ => 1, // CALL_FUNCTION, CALL_FUNCTION_KW (<=3.10)
         };
         let total = argc + extra_below;
         // Pop everything the call consumes, deepest-first once reversed.
