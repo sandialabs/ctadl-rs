@@ -1,4 +1,4 @@
 {
-  "expected_lines": [9, 16, 19, 24, 29, 32, 37, 43, 48],
-  "unexpected_lines": [55]
+  "expected_lines": [9, 16, 19, 24, 29, 32, 37, 43, 48, 60],
+  "unexpected_lines": [55, 63]
 }

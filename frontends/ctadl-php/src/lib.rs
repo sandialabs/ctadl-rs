@@ -3199,13 +3199,13 @@ impl<'a> Lowerer<'a> {
 
     /// The strings expression `e` may evaluate to, as patterns of lowercased literal parts and
     /// computed parts ([`NamePart::Any`]): a string literal, `C::class`, a concatenation or
-    /// interpolation, either side of `?:` or `??`, and a local's
+    /// interpolation, either side of `?:` or `??`, and the values of a local's
     /// [`Lowerer::last_assignment`], up to a few assignments back.
     fn name_patterns(&self, e: Node<'a>, depth: usize) -> Vec<Vec<NamePart>> {
         /// More patterns than this make the string any string.
         const MAX_PATTERNS: usize = 16;
         let any = || vec![vec![NamePart::Any]];
-        let union = |sides: &[Option<Node<'a>>]| {
+        let union = |sides: &[Option<Node<'a>>], depth: usize| {
             let mut out = Vec::new();
             for s in sides.iter().flatten() {
                 out.extend(self.name_patterns(*s, depth));
@@ -3265,7 +3265,7 @@ impl<'a> Lowerer<'a> {
                         }
                         out
                     }
-                    Some("??") => union(&[left, right]),
+                    Some("??") => union(&[left, right], depth),
                     _ => any(),
                 }
             }
@@ -3273,8 +3273,8 @@ impl<'a> Lowerer<'a> {
                 let body = e.child_by_field_name("body");
                 let alt = e.child_by_field_name("alternative");
                 match body {
-                    Some(_) => union(&[body, alt]),
-                    None => union(&[e.child_by_field_name("condition"), alt]),
+                    Some(_) => union(&[body, alt], depth),
+                    None => union(&[e.child_by_field_name("condition"), alt], depth),
                 }
             }
             "parenthesized_expression" => match named_of(e).as_slice() {
@@ -3282,20 +3282,22 @@ impl<'a> Lowerer<'a> {
                 _ => any(),
             },
             "variable_name" if depth < 4 => match self.last_assignment(self.var_name(e), e) {
-                Some(v) => self.name_patterns(v, depth + 1),
+                Some(values) => union(&values.into_iter().map(Some).collect::<Vec<_>>(), depth + 1),
                 None => any(),
             },
             _ => any(),
         }
     }
 
-    /// The value the local `var` was last assigned before `at`, when the source says it for
+    /// The values the local `var` was last assigned before `at`, when the source says them for
     /// certain: the right side of a plain `$var = ...;` statement earlier in a statement list
-    /// enclosing `at`, with nothing between them that may write `var` ([`Lowerer::may_write`])
-    /// and no loop around `at` that writes it. `None` when something other than the body may
-    /// change `var` between them: it is a by-reference parameter, a captured variable, a global or
-    /// static, a reference, or a top-level variable some function reaches as a global.
-    fn last_assignment(&self, var: &str, at: Node<'a>) -> Option<Node<'a>> {
+    /// enclosing `at`, or the elements of the array literal a `foreach` around `at` binds `var`
+    /// to ([`Lowerer::foreach_literal_elements`]), with nothing between them that may write `var`
+    /// ([`Lowerer::may_write`]) and no other loop around `at` that writes it. `None` when
+    /// something other than the body may change `var` between them: it is a by-reference
+    /// parameter, a captured variable, a global or static, a reference, or a top-level variable
+    /// some function reaches as a global.
+    fn last_assignment(&self, var: &str, at: Node<'a>) -> Option<Vec<Node<'a>>> {
         if self.is_main && self.main_globals.iter().any(|g| g == var) {
             return None;
         }
@@ -3321,6 +3323,11 @@ impl<'a> Lowerer<'a> {
         let mut cur = at;
         while cur != function {
             let parent = cur.parent()?;
+            if parent.child_by_field_name("body") == Some(cur)
+                && let Some(elements) = self.foreach_literal_elements(parent, var)
+            {
+                return Some(elements);
+            }
             if matches!(
                 parent.kind(),
                 "while_statement" | "do_statement" | "for_statement" | "foreach_statement"
@@ -3349,7 +3356,7 @@ impl<'a> Lowerer<'a> {
                     && left.kind() == "variable_name"
                     && self.var_name(left) == var
                 {
-                    return Some(right);
+                    return Some(vec![right]);
                 }
                 if self.may_write(s, var) {
                     return None;
@@ -3359,6 +3366,45 @@ impl<'a> Lowerer<'a> {
             cur = parent;
         }
         None
+    }
+
+    /// The element values of the array literal `foreach (array(...) as $var)` (or `as $k =>
+    /// $var`) loops over: the values `$var` holds at the start of each pass through the body.
+    /// `None` for any other statement or collection, a spread or by-reference element, or a
+    /// by-reference or destructured `$var`.
+    fn foreach_literal_elements(&self, foreach: Node<'a>, var: &str) -> Option<Vec<Node<'a>>> {
+        if foreach.kind() != "foreach_statement" {
+            return None;
+        }
+        let body = foreach.child_by_field_name("body");
+        let header: Vec<Node<'a>> = named_of(foreach)
+            .into_iter()
+            .filter(|c| Some(*c) != body && c.kind() != "comment")
+            .collect();
+        let [collection, target] = header.as_slice() else {
+            return None;
+        };
+        let (key, value) = match named_of(*target).as_slice() {
+            [key, value] if target.kind() == "pair" => (Some(*key), *value),
+            _ => (None, *target),
+        };
+        if collection.kind() != "array_creation_expression"
+            || value.kind() != "variable_name"
+            || self.var_name(value) != var
+            || key.is_some_and(|k| self.var_name(k) == var)
+        {
+            return None;
+        }
+        named_of(*collection)
+            .into_iter()
+            .filter(|el| el.kind() != "comment")
+            .map(|el| {
+                let value = named_of(el).last().copied()?;
+                (el.kind() == "array_element_initializer"
+                    && !matches!(value.kind(), "variadic_unpacking" | "by_ref"))
+                .then_some(value)
+            })
+            .collect()
     }
 
     /// Whether the body of `function` lets code other than its own statements change its local
