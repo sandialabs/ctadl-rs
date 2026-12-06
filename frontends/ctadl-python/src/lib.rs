@@ -692,6 +692,9 @@ impl Lowering {
             "RESUME" | "NOP" | "PRECALL" | "CACHE" | "MAKE_CELL" | "COPY_FREE_VARS"
             | "KW_NAMES" | "EXTENDED_ARG" | "RETURN_GENERATOR" | "SETUP_ANNOTATIONS"
             | "POP_BLOCK" | "POP_EXCEPT" | "NOT_TAKEN" | "SETUP_FINALLY" => {}
+            // <=3.10 `async with`: sets up the cleanup block under the awaited
+            // `__aenter__` result, leaving the stack as it was.
+            "SETUP_ASYNC_WITH" => {}
             // 3.10 generator entry: pops the `None` a generator is first sent,
             // which the simulated stack never holds.
             "GEN_START" => {}
@@ -1228,13 +1231,14 @@ impl Lowering {
                 sim.push(Slot::named(Exp::new_str(&name), Some(name)));
             }
 
-            // --- With statements (3.11+) ---
-            // `BEFORE_WITH` / `BEFORE_ASYNC_WITH` replace the context manager with
+            // --- With statements ---
+            // `BEFORE_WITH` / `BEFORE_ASYNC_WITH`, and `SETUP_WITH` (<=3.10, which
+            // also sets up the cleanup block), replace the context manager with
             // its `__exit__` (kept below for the exception path) and push the
             // `__enter__` result (which a following `STORE_FAST` binds to the `as`
             // target). Model the entered value as derived from the manager so taint
             // flows through `with mgr as x`.
-            "BEFORE_WITH" | "BEFORE_ASYNC_WITH" => {
+            "BEFORE_WITH" | "BEFORE_ASYNC_WITH" | "SETUP_WITH" => {
                 let mgr = self.pop_exp(sim);
                 let mvar = self.as_variable(stmts, mgr, si);
                 let exit = self.load_attr(stmts, mvar.clone(), "__exit__", si);
@@ -1340,18 +1344,21 @@ impl Lowering {
                 sim.push(Slot::named(Exp::variable(loaded), Some(name)));
             }
 
-            // --- Intrinsics (3.12+) ---
+            // --- Intrinsics ---
             // `CALL_INTRINSIC_1` is a unary intrinsic (import-star, typevar,
             // list-to-tuple, unary +/-, …); `CALL_INTRINSIC_2` a binary one. Model
-            // each as data-flow through a temp so taint passes through. 3.11's
-            // `ASYNC_GEN_WRAP` is one of those unary intrinsics as its own opcode.
-            "CALL_INTRINSIC_1" | "ASYNC_GEN_WRAP" => {
+            // each as data-flow through a temp so taint passes through. Before 3.12
+            // some were opcodes of their own: `ASYNC_GEN_WRAP` (3.11), `LIST_TO_TUPLE`
+            // (<=3.11, the `*args` of `f(*args, x)`) and `PREP_RERAISE_STAR` (3.11,
+            // the exception an `except*` re-raises, from the original group and the
+            // list of exceptions left unhandled or raised by its handlers).
+            "CALL_INTRINSIC_1" | "ASYNC_GEN_WRAP" | "LIST_TO_TUPLE" => {
                 let a = self.pop_exp(sim);
                 let tmp = self.fresh();
                 stmts.push(Statement::new(StatementKind::assign(tmp.clone(), [a]), si));
                 sim.push(Slot::val(Exp::variable(tmp)));
             }
-            "CALL_INTRINSIC_2" => {
+            "CALL_INTRINSIC_2" | "PREP_RERAISE_STAR" => {
                 let b = self.pop_exp(sim);
                 let a = self.pop_exp(sim);
                 let tmp = self.fresh();
@@ -1733,7 +1740,8 @@ impl Lowering {
 
     /// Lower `CALL_FUNCTION_EX` (a call with splatted `*args` / `**kwargs`).
     ///
-    /// The stack, top-down, is `[kwargs?, args_iterable, callable, self_or_NULL]`.
+    /// The stack, top-down, is `[kwargs?, args_iterable, callable, self_or_NULL]`,
+    /// with no `self_or_NULL` before 3.11.
     /// Since a splatted value's binding to a specific positional/keyword parameter
     /// is not recoverable here, we collapse the args iterable, the kwargs mapping,
     /// and each one's element (`.item`) into a single aggregate and route it into
@@ -1763,7 +1771,9 @@ impl Lowering {
         };
         let args_iter = self.pop_exp(sim);
         let callee = self.pop_slot(sim);
-        let _self_or_null = self.pop_slot(sim);
+        if !self.pre_3_11 {
+            self.pop_slot(sim); // self_or_NULL
+        }
 
         let mut contributors: Vec<Exp> = vec![args_iter.clone()];
         let ai = self.as_variable(stmts, args_iter, si);
