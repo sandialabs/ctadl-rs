@@ -198,6 +198,13 @@ struct Lowering {
     /// (whose body function shares the class's name) is lowered as instantiation:
     /// a fresh instance passed to `__init__`.
     class_init: BTreeMap<String, String>,
+    /// Functions a `staticmethod(f)` call wraps (`@staticmethod`).
+    static_methods: BTreeSet<String>,
+    /// The calls that pass the object a method was loaded from as argument 0,
+    /// by function and result variable. A static method binds no self, so
+    /// [`Lowering::resolve_call_edges`] drops that argument when every callee
+    /// is one.
+    receiver_calls: BTreeSet<(FunctionIdx, VariableRef)>,
     /// Within the function being lowered, local variables currently holding a
     /// function pointer (from `MAKE_FUNCTION` / a `def`), so a later call through
     /// the local resolves as a direct call rather than an unresolved funcptr call.
@@ -286,6 +293,8 @@ impl Lowering {
             external_calls: BTreeMap::new(),
             defined_names: BTreeSet::new(),
             class_init: BTreeMap::new(),
+            static_methods: BTreeSet::new(),
+            receiver_calls: BTreeSet::new(),
             func_ptr_locals: BTreeMap::new(),
             in_generator: false,
             for_exhaust_pops_iter: false,
@@ -1680,6 +1689,13 @@ impl Lowering {
                 .collect();
             self.model_container_method(&name, receiver, &call_args, stmts, si);
         }
+        let has_receiver = callee_pos.is_some_and(|p| p >= 1 && !popped[p - 1].is_null);
+
+        if callee.as_ref().and_then(|c| c.name.as_deref()) == Some("staticmethod")
+            && let [Exp::ObjectRef(CallObject::FunctionPtr(f))] = args.as_slice()
+        {
+            self.static_methods.insert(f.to_string());
+        }
 
         // Instantiating a class: a call whose callee names a class (its body
         // function) is lowered as `instance = new; __init__(instance, args...)`,
@@ -1720,6 +1736,10 @@ impl Lowering {
         self.record_external_call(&style, args.len());
 
         let ret = self.fresh();
+        if has_receiver {
+            let func = self.current_function.expect("lowering a function");
+            self.receiver_calls.insert((func, ret.clone()));
+        }
         stmts.push(Statement::new(
             StatementKind::CallAssign {
                 style,
@@ -2360,10 +2380,11 @@ impl Lowering {
     /// `sink`), or an already-qualified id (a funcptr / `__init__` edge) — is kept
     /// verbatim, so it still resolves to its external stub or exact function.
     /// Ambiguous bare names emit *all* candidates (sound over-approximation).
+    /// A call that passes a receiver to static methods only passes it no more.
     fn resolve_call_edges(&mut self) {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
-        for func in self.program.functions.functions.raw.iter_mut() {
+        for (func_idx, func) in self.program.functions.iter_enumerated_mut() {
             for block in func.blocks.blocks_mut().raw.iter_mut() {
                 for stmt in block.statements.iter_mut() {
                     let StatementKind::CallAssign {
@@ -2371,7 +2392,8 @@ impl Lowering {
                             CallStyle::DirectCall {
                                 call_edges: CallEdges::Explicit(edges),
                             },
-                        ..
+                        rets,
+                        args,
                     } = &mut stmt.kind
                     else {
                         continue;
@@ -2396,6 +2418,14 @@ impl Lowering {
                                 }
                             }
                         }
+                    }
+                    if !resolved.is_empty()
+                        && resolved.iter().all(|fq| self.static_methods.contains(fq))
+                        && rets.first().is_some_and(|ret| {
+                            self.receiver_calls.contains(&(func_idx, ret.clone()))
+                        })
+                    {
+                        args.remove(0);
                     }
                     *edges = resolved;
                 }
