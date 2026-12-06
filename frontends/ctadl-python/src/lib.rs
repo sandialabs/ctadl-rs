@@ -228,8 +228,9 @@ struct Lowering {
     /// `RESUME`, added in 3.11). Those versions push the function's qualname above
     /// its code object before `MAKE_FUNCTION`; 3.11+ dropped that stack slot.
     pre_3_11: bool,
-    /// Names the current module binds by an import at module scope (`import m`,
-    /// `from p import m`).
+    /// Names the current module binds to a module by an import at module scope
+    /// (`import m`, `import p.m as m`, and `from p import m` when `p.m` is in
+    /// [`Lowering::internal_modules`]).
     module_imports: BTreeSet<String>,
     /// Within the code object being lowered, the temporaries holding what an
     /// `IMPORT_NAME` or `IMPORT_FROM` read, with the access path it read.
@@ -446,19 +447,7 @@ impl Lowering {
         for co in &file.code_objects {
             non_import_stores(co, &mut self.non_import_globals);
         }
-        self.module_imports = file
-            .code_objects
-            .iter()
-            .flat_map(|co| co.instructions.windows(2))
-            .filter(|w| {
-                matches!(w[0].opname.as_str(), "IMPORT_NAME" | "IMPORT_FROM")
-                    && matches!(w[1].opname.as_str(), "STORE_NAME" | "STORE_GLOBAL")
-            })
-            .filter_map(|w| match &w[1].argval {
-                ConstEntry::Str(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
+        self.module_imports = self.module_bindings(file);
         // Pass 1: create a function for every code object, numbering them in the
         // same pre-order the serializer used (module first, then nested in
         // co_consts order), so `code N` references resolve.
@@ -471,6 +460,58 @@ impl Lowering {
             self.lower_code_object(*id, co)?;
         }
         Ok(())
+    }
+
+    /// The names `file` binds to a module by an import at module scope. A plain
+    /// `import` always binds a module; `from p import x` binds one only when
+    /// `p.x` is a module of the import, since `x` is otherwise any attribute of
+    /// `p` (`from flask import request`).
+    fn module_bindings(&self, file: &BytecodeFile) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for co in &file.code_objects {
+            let ins = &co.instructions;
+            // The module the current `from` import reads from; `None` while a plain
+            // `import` binds the module or a submodule (`import p.m as m`).
+            let mut from_module: Option<String> = None;
+            for (i, w) in ins.windows(2).enumerate() {
+                if w[0].opname == "IMPORT_NAME" {
+                    // `IMPORT_NAME` pops its fromlist and level, pushed just before.
+                    let operand = |back: usize| i.checked_sub(back).map(|j| &ins[j].argval);
+                    let level = match operand(2) {
+                        Some(ConstEntry::Int(level)) => usize::try_from(*level).unwrap_or(0),
+                        _ => 0,
+                    };
+                    from_module = match (operand(1), &w[0].argval) {
+                        (Some(ConstEntry::None) | None, _) => None,
+                        (Some(_), ConstEntry::Str(name)) => Some(absolute_module(
+                            &self.module_prefix,
+                            self.is_package,
+                            level,
+                            name,
+                            &self.crawl_root,
+                        )),
+                        (Some(_), _) => None,
+                    };
+                }
+                let (ConstEntry::Str(bound), "STORE_NAME" | "STORE_GLOBAL") =
+                    (&w[1].argval, w[1].opname.as_str())
+                else {
+                    continue;
+                };
+                let is_module = match (w[0].opname.as_str(), &from_module, &w[0].argval) {
+                    ("IMPORT_NAME", _, _) | ("IMPORT_FROM", None, _) => true,
+                    ("IMPORT_FROM", Some(module), ConstEntry::Str(x)) => self
+                        .internal_modules
+                        .get(&format!("{module}.{x}"))
+                        .is_some(),
+                    _ => false,
+                };
+                if is_module {
+                    names.insert(bound.clone());
+                }
+            }
+        }
+        names
     }
 
     /// Recursively assign function indices in document (pre-order) order.
@@ -1035,13 +1076,16 @@ impl Lowering {
                 // `argrepr` ("NULL|self"). <=3.11 keeps a separate `LOAD_METHOD` and
                 // `LOAD_ATTR`'s `arg` is a plain name index, so the low bit is
                 // meaningless there — key on the marker instead.
-                if pushes_null_marker(insn) {
+                let method_load = pushes_null_marker(insn);
+                if method_load {
                     sim.push(Slot::method_self(Exp::variable(obj_var.clone())));
                 }
-                // <=3.10 compiles a method call with keywords, `x.f(k=a)`, as this
-                // plain load and `CALL_FUNCTION_KW`, which passes no self. Unless
-                // `x` is a module, the call still binds `x` as self.
-                let receiver = (self.pre_3_11 && !obj.module).then(|| Exp::variable(obj_var));
+                // A call through this plain load passes no self: before 3.11 a
+                // method call with keywords (`x.f(k=a)`, `CALL_FUNCTION_KW`), from
+                // 3.11 any method call on a name an import binds at module scope,
+                // compiled as for a module. Unless `x` is a module, the call still
+                // binds `x` as self.
+                let receiver = (!method_load && !obj.module).then(|| Exp::variable(obj_var));
                 sim.push(Slot {
                     receiver,
                     stops,
