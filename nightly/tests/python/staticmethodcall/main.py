@@ -1,8 +1,9 @@
 # A `@staticmethod` called through its class or an instance binds no self:
 # `Repo.pick(a, b)` binds `a` and `b`, not the class and `a`. That holds for a
-# class defined here and for one brought in by `from`-import.
-# Expected flows: line 17 -> line 17, line 18 -> line 18, line 20 -> line 4 of
-# helper.py; none from line 19 or 21.
+# class defined here, for one brought in by `from`-import, and for a call with
+# keywords (a plain attribute load before 3.11).
+# Expected flows: line 18 -> line 18, line 19 -> line 19, line 21 -> line 4 of
+# helper.py, line 23 -> line 23; none from line 20, 22 or 24.
 from .helper import Store
 
 
@@ -19,3 +20,5 @@ def main():
     sink(Repo.pick(source(), "b"))
     Store.save("conn", source())
     Store.save(source(), "name")
+    sink(Repo.pick(a="a", b=source()))
+    sink(Repo.pick(a=source(), b="b"))
