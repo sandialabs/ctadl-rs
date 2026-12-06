@@ -35,8 +35,8 @@ use crate::facts::TaintDirection;
 use crate::facts::{self, FormalIndex};
 use crate::models::FormalIndexTypeTag;
 use crate::models::matches::{
-    DispatchKey, DispatchModel, Disposition, EndpointMatch, ModelPort, ProgramModelMatches,
-    PropagationMatch,
+    DeepPropagationMatch, DispatchKey, DispatchModel, DispatchPair, Disposition, EndpointMatch,
+    ModelPort, ProgramModelMatches, PropagationMatch,
 };
 use crate::models::spec::{BridgePort, Direction, PortPair, ResolvedBridge};
 
@@ -71,6 +71,8 @@ pub struct RuleStats {
     pub sources: usize,
     pub sinks: usize,
     pub propagations: usize,
+    /// Deep reads (`<-*`, `*->`) the rule's `propagation` heads emitted.
+    pub deep_propagations: usize,
     pub bridges: usize,
     pub declared_paths: usize,
     /// `dispatch` heads the rule declares.
@@ -100,6 +102,7 @@ impl RuleStats {
         self.sources
             + self.sinks
             + self.propagations
+            + self.deep_propagations
             + self.bridges
             + self.declared_paths
             + self.dispatch
@@ -117,6 +120,7 @@ impl RuleStats {
         self.sources += other.sources;
         self.sinks += other.sinks;
         self.propagations += other.propagations;
+        self.deep_propagations += other.deep_propagations;
         self.bridges += other.bridges;
         self.declared_paths += other.declared_paths;
         self.dispatch += other.dispatch;
@@ -203,6 +207,7 @@ struct LiveHead {
 pub struct Emitted {
     endpoints: HashSet<(usize, EndpointMatch)>,
     propagations: HashSet<(usize, PropagationMatch)>,
+    deep_propagations: HashSet<(usize, DeepPropagationMatch)>,
 }
 
 /// What emission accumulates besides the rows themselves.
@@ -463,6 +468,16 @@ fn emit_head(
                     out.propagations.push(propagation);
                 }
             };
+            let mut push_deep = |dst: ModelPort, src: ModelPort| {
+                let propagation = DeepPropagationMatch {
+                    function: anchor.function,
+                    dst,
+                    src,
+                };
+                if emitted.deep_propagations.insert((rule_label, propagation)) {
+                    out.deep_propagations.push(propagation);
+                }
+            };
             match flow.op {
                 FlowOp::ToRight => push(right, left),
                 FlowOp::ToLeft => push(left, right),
@@ -470,8 +485,15 @@ fn emit_head(
                     push(left, right);
                     push(right, left);
                 }
+                FlowOp::DeepToRight => push_deep(right, left),
+                FlowOp::DeepToLeft => push_deep(left, right),
+                FlowOp::StarredDestination(_) => unreachable!("rejected by check_head"),
             }
-            tally.stats.propagations += if flow.op == FlowOp::Both { 2 } else { 1 };
+            match flow.op {
+                FlowOp::Both => tally.stats.propagations += 2,
+                FlowOp::DeepToLeft | FlowOp::DeepToRight => tally.stats.deep_propagations += 1,
+                _ => tally.stats.propagations += 1,
+            }
             note_match(tally, anchor.function);
         }
         HeadKind::Bridge { flow } => {
@@ -504,6 +526,9 @@ fn emit_head(
                 FlowOp::ToRight => Direction::In,
                 FlowOp::ToLeft => Direction::Out,
                 FlowOp::Both => Direction::Both,
+                FlowOp::DeepToLeft | FlowOp::DeepToRight | FlowOp::StarredDestination(_) => {
+                    unreachable!("rejected by check_head")
+                }
             };
             // Ports of one (rule, from, to) triple accumulate into one bridge, so a rule with
             // three `bridge` heads is one bridge with three pairs rather than three bridges.
@@ -570,13 +595,19 @@ fn emit_head(
                             ) else {
                                 return;
                             };
-                            // `(destination, source)`, which is what `Disposition::Model`
-                            // holds -- the same order, and the same reading of the arrow, as
-                            // the `propagation` arm above.
+                            // The same reading of the arrow as the `propagation` arm above.
+                            let pair = |dst, src, deep| DispatchPair { dst, src, deep };
                             let ports = match flow.op {
-                                FlowOp::ToRight => vec![(right, left)],
-                                FlowOp::ToLeft => vec![(left, right)],
-                                FlowOp::Both => vec![(left, right), (right, left)],
+                                FlowOp::ToRight => vec![pair(right, left, false)],
+                                FlowOp::ToLeft => vec![pair(left, right, false)],
+                                FlowOp::Both => {
+                                    vec![pair(left, right, false), pair(right, left, false)]
+                                }
+                                FlowOp::DeepToRight => vec![pair(right, left, true)],
+                                FlowOp::DeepToLeft => vec![pair(left, right, true)],
+                                FlowOp::StarredDestination(_) => {
+                                    unreachable!("rejected by check_head")
+                                }
                             };
                             if matches!(disposition, DispatchHead::InlineFlow(_)) {
                                 Disposition::Inline(ports)

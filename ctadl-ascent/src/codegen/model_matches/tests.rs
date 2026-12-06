@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::facts::{FlowVariableKind, Function, InsnSiteId};
-use crate::models::matches::ModelPort;
+use crate::models::matches::{DeepPropagationMatch, ModelPort};
 use crate::models::spec::{BridgePort, Direction, ResolvedBridge};
 use crate::models::{FormalIndexTypeTag, ProgramModelMatches};
 
@@ -523,6 +523,202 @@ fn a_propagation_on_an_absent_function_is_skipped() {
     let report = codegen_model_matches(&matches, &mut facts, &mut source_info);
     assert_eq!(report.summaries, 0);
     assert!(facts.summary.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Deep reads
+// ---------------------------------------------------------------------------
+
+/// A native program of one-parameter functions, one per name, for the DSL to match against.
+fn native_program(names: &[&str]) -> ctadl_ir::cir::ProgramInfo {
+    use ctadl_ir::cir::{
+        BasicBlockData, FunctionData, Functions, ParameterType, Program, ProgramInfo, Statement,
+        StatementKind,
+    };
+
+    let functions = names.iter().map(|name| {
+        let mut f = FunctionData::default();
+        f.set_name(name.to_string());
+        f.params.parameters.push(ParameterType::SharedFields);
+        let blocks = f.blocks.blocks_mut();
+        let body = blocks.push(BasicBlockData::new(None));
+        blocks[body].extend(vec![Statement::new_kind(StatementKind::Nop)]);
+        f
+    });
+    ProgramInfo {
+        vmt: crate::models::test_vmt::native(names.iter().map(|n| (*n, *n, *n, *n))),
+        program: Program::new(Functions::new(functions)),
+        ..Default::default()
+    }
+}
+
+/// A deep rule is matched as a deep read, apart from the ordinary propagations, and emits a
+/// deep summary row and no ordinary one: a deep read is not a copy.
+#[test]
+fn a_deep_rule_yields_one_deep_propagation_match_and_no_propagation_match() {
+    use crate::models::portcullis::{Phase, PortcullisFile, PortcullisMatcher, PortcullisModelSet};
+    use crate::models::{ImportScope, ProgramMatchIndex};
+
+    let program = native_program(&["digest"]);
+    let file = PortcullisFile::from_text(
+        "test.ctadl",
+        r#"propagation(F::return.#value <-* F::arg(0)) :- fun(F, name = "digest");"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let set = PortcullisModelSet { files: vec![file] };
+    let mut matches = ProgramModelMatches::default();
+    let mut matcher = PortcullisMatcher::new(&set, Phase::All);
+    matcher.observe_import(
+        &ProgramMatchIndex::new(&program, ImportScope::unknown()),
+        &mut matches,
+    );
+    matcher
+        .finish(&mut matches)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    assert!(
+        matches.propagations.is_empty(),
+        "{:?}",
+        matches.propagations
+    );
+    assert_eq!(matches.deep_propagations.len(), 1);
+    let deep = matches.deep_propagations[0];
+    assert_eq!(deep.function.as_ref(), "digest");
+    assert_eq!(deep.dst.tag, FormalIndexTypeTag::Return);
+    assert_eq!(deep.dst.path.to_dot_string(), ".#value");
+    assert_eq!(deep.src.tag, FormalIndexTypeTag::Index);
+    assert_eq!(deep.src.index, Some(0));
+    assert!(deep.src.path.is_empty());
+    assert!(!matches.is_empty());
+
+    let (mut facts, mut source_info) = fact_base(&[("digest", 1)]);
+    let report = codegen_model_matches(&matches, &mut facts, &mut source_info);
+    assert_eq!(report.summaries, 0);
+    assert!(facts.summary.is_empty());
+    assert_eq!(report.deep_summaries, 1);
+}
+
+/// A deep read pushes the formals of both ports, as a propagation does, and lands in
+/// `deep_summary` only. `arg(0) <-* arg(0)` is kept: it reads every path under `arg(0)`, so
+/// it is no identity.
+#[test]
+fn a_deep_propagation_pushes_formals_and_a_deep_summary_row() {
+    let (mut facts, mut source_info) = fact_base(&[("f", 0)]);
+    let f = id_of(&source_info, "f");
+    let value = crate::models::spec::parse_declared_path(".#value", 0).unwrap();
+    let mut matches = ProgramModelMatches::default();
+    matches.deep_propagations.push(DeepPropagationMatch {
+        function: facts::Str::from("f"),
+        dst: ModelPort {
+            tag: FormalIndexTypeTag::Return,
+            index: None,
+            path: value,
+        },
+        src: model_port(FormalIndexTypeTag::Index, Some(1)),
+    });
+    matches.deep_propagations.push(DeepPropagationMatch {
+        function: facts::Str::from("f"),
+        dst: model_port(FormalIndexTypeTag::Index, Some(2)),
+        src: model_port(FormalIndexTypeTag::Index, Some(2)),
+    });
+    let report = codegen_model_matches(&matches, &mut facts, &mut source_info);
+
+    assert_eq!(report.summaries, 0);
+    assert!(facts.summary.is_empty());
+    assert_eq!(report.deep_summaries, 2);
+    assert_eq!(
+        facts.deep_summary,
+        vec![
+            (
+                f,
+                FormalIndex::new(RETURN_INDEX).into(),
+                value,
+                FormalIndex::new(1).into(),
+                facts::Path::empty()
+            ),
+            (
+                f,
+                FormalIndex::new(2).into(),
+                facts::Path::empty(),
+                FormalIndex::new(2).into(),
+                facts::Path::empty()
+            ),
+        ]
+    );
+    assert_eq!(formals_of(&facts, f), vec![RETURN_INDEX, 1, 2]);
+    // A deep port's path enters the path set through `deep_summary`, not `facts.paths`.
+    assert!(facts.paths.is_empty());
+}
+
+/// A dispatch model's deep pair is carried with its flag, and becomes a deep summary row of the
+/// synthetic function, never an ordinary one; the ordinary pair beside it still does.
+#[test]
+fn a_deep_dispatch_pair_is_not_an_ordinary_summary() {
+    use crate::models::{DispatchModel, DispatchPair, Disposition};
+
+    let key = (
+        facts::Str::from("Ljava/lang/Object;"),
+        facts::Str::from("toString"),
+        facts::Str::from("()Ljava/lang/String;"),
+    );
+    let synthetic = crate::codegen::synthetic_dispatch_function(&(
+        key.0.as_ref().into(),
+        key.1.as_ref().into(),
+        key.2.as_ref().into(),
+    ));
+    let (mut facts, mut source_info) = fact_base(&[(synthetic.as_str(), 1)]);
+    let receiver = model_port(FormalIndexTypeTag::Index, Some(0));
+    let ret = model_port(FormalIndexTypeTag::Return, None);
+    let mut matches = ProgramModelMatches::default();
+    matches.add_dispatch(
+        key,
+        DispatchModel {
+            disposition: Disposition::Model(vec![
+                DispatchPair {
+                    dst: ret,
+                    src: receiver,
+                    deep: true,
+                },
+                DispatchPair {
+                    dst: receiver,
+                    src: ret,
+                    deep: false,
+                },
+            ]),
+            provenance: vec!["test.ctadl:0".to_string()],
+        },
+    );
+
+    let flagged: Vec<(PropagationMatch, bool)> = dispatch_propagations(&matches).collect();
+    assert_eq!(flagged.len(), 2);
+    assert_eq!(
+        flagged.iter().map(|(_, deep)| *deep).collect::<Vec<_>>(),
+        [true, false]
+    );
+
+    let report = codegen_model_matches(&matches, &mut facts, &mut source_info);
+    assert_eq!(report.summaries, 1);
+    let f = id_of(&source_info, &synthetic);
+    let rows: Vec<(i16, i16)> = facts
+        .summary
+        .iter()
+        .map(|(g, dst, _, src, _)| {
+            assert_eq!(*g, f);
+            (*dst.as_formal().unwrap(), *src.as_formal().unwrap())
+        })
+        .collect();
+    assert_eq!(rows, [(0, RETURN_INDEX)]);
+    assert_eq!(report.deep_summaries, 1);
+    assert_eq!(
+        facts.deep_summary,
+        [(
+            f,
+            FormalIndex::new(RETURN_INDEX).into(),
+            facts::Path::empty(),
+            FormalIndex::new(0).into(),
+            facts::Path::empty()
+        )]
+    );
 }
 
 // ---------------------------------------------------------------------------

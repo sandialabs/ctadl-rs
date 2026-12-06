@@ -22,17 +22,22 @@
 // container -- and taint flow for everything computed: strings, numbers, parsed and encoded
 // results. A method that changes what a receiver holds (`StringBuilder.append`,
 // `OutputStream.write`, `MessageDigest.update`) writes the taint at `arg(0).#value` and at
-// `arg(0)."#contents".#value`, and a method that reads the receiver's state reads both.
+// `arg(0)."#contents".#value`, and a method that reads the receiver's state reads both. A DIGEST
+// of a whole object (`toString`, `hashCode`, `equals`, Gson's `toJson`) is a deep read,
+// `return.#value <-* arg(0)` (docs/portcullis.md, "Deep reads"): it reads every access path under
+// the object, its fields included.
 //
 // ARRAYS carry their taint bare: a model producing a `byte[]` or `char[]` writes `return.#value`,
 // not `return."[]"`. A model reading one reads both `arg(n)` and `arg(n)."[]"`, since a source on
 // an array return labels only the bare array, while `a[i] = x` stores at the element.
 
-// A string computed from the object. Taint held in the object's fields does not reach it.
-propagation(F::return.#value <- F::arg(_)) :-
+// A digest: a string computed from the object, whose value reads the receiver and every access
+// path under it. The string-like classes are not digests; their models follow.
+propagation(F::return.#value <-* F::arg(0)) :-
   fun(F, name = "toString"),
   fun(F, signature = Sig0),
-  regex_match(Sig0, ".*\\(\\)Ljava/lang/String;");
+  regex_match(Sig0, ".*\\(\\)Ljava/lang/String;"),
+  !fun(F, parent in {"Ljava/lang/String;", "Ljava/lang/StringBuffer;", "Ljava/lang/StringBuilder;"});
 
 // `String.toString` returns `this`.
 propagation(F::return <- F::arg(0)) :-
@@ -429,8 +434,15 @@ propagation(F::return.#value <- F::arg(0)),
   propagation(F::return.#value <- F::arg(0)."[]") :-
   fun(F, name = "toString", parent in {"Lorg/json/JSONObject;", "Lorg/json/JSONArray;"});
 
+// A string-returning toJson is a digest of the object it is given.
+propagation(F::return.#value <-* F::arg(1)) :-
+  fun(F, name = "toJson", parent = "Lcom/google/gson/Gson;"),
+  fun(F, signature = Sig0),
+  regex_match(Sig0, "\\)Ljava/lang/String;$");
+
 propagation(F::return.#value <- F::arg(1)) :-
-  fun(F, name = "toJson", parent = "Lcom/google/gson/Gson;");
+  fun(F, name = "toJson", parent = "Lcom/google/gson/Gson;"),
+  !(fun(F, signature = Sig0) && regex_match(Sig0, "\\)Ljava/lang/String;$"));
 
 propagation(F::return.#value <- F::arg(1)) :-
   fun(F, name = "fromJson", parent = "Lcom/google/gson/Gson;");
@@ -494,22 +506,36 @@ propagation(F::return <- F::arg(0)),
 // field, 13 into an object allocated in the body, 10 unattributed, and none into an argument or
 // a static.
 // ---- the Object contract ----
-// toString is object flow, not taint flow. The model stands in for every override, and an
-// override that returns a field (`toString() { return name; }`) hands back what the receiver
-// holds; a summary in `return.#value` would drop that field's taint.
-K::dispatch(return <- arg(_)) :-
+// toString is a digest. The model stands in for every override, and an override that returns a
+// field (`toString() { return name; }`) hands back what the receiver holds: the deep read takes
+// that field's taint, as every other access path under the receiver.
+K::dispatch(return.#value <-* arg(0)) :-
   callsig(K, name = "toString"),
+  callsig(K, signature = Sig0),
+  regex_match(Sig0, "^\\(\\)Ljava/lang/String;$"),
+  !callsig(K, parent in {"Ljava/lang/String;", "Ljava/lang/StringBuffer;", "Ljava/lang/StringBuilder;"});
+
+// The string-like classes' toString, as their direct models say.
+K::dispatch(return <- arg(0)) :-
+  callsig(K, name = "toString", parent = "Ljava/lang/String;"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\(\\)Ljava/lang/String;$");
 
-// hashCode and equals are models, not skips: the primitive is derived from the receiver's
-// CONTENTS, and a configuration that follows an integer is entitled to.
-K::dispatch(return.#value <- arg(_)) :-
+K::dispatch(return.#value <- arg(0)),
+  K::dispatch(return.#value <- arg(0)."#contents") :-
+  callsig(K, name = "toString", parent in {"Ljava/lang/StringBuffer;", "Ljava/lang/StringBuilder;"}),
+  callsig(K, signature = Sig0),
+  regex_match(Sig0, "^\\(\\)Ljava/lang/String;$");
+
+// hashCode and equals are models, not skips: the primitive is a digest of the receiver's
+// CONTENTS, and of equals's operand, and a configuration that follows an integer is entitled to.
+K::dispatch(return.#value <-* arg(0)) :-
   callsig(K, name = "hashCode"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\(\\)I$");
 
-K::dispatch(return.#value <- arg(_)) :-
+K::dispatch(return.#value <-* arg(0)),
+  K::dispatch(return.#value <-* arg(1)) :-
   callsig(K, name = "equals"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\(Ljava/lang/Object;\\)Z$");

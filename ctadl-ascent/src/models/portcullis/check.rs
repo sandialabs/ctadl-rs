@@ -1070,6 +1070,34 @@ fn check_head(
         }
     }
 
+    // A deep read's star marks its source: the destination reads everything under it, and a
+    // destination is one path, not a set of them. A bridge connects two functions' ports and
+    // states no summary, so it has nothing to read deeply.
+    if let Some(flow) = head.kind.flow() {
+        let relation = head.kind.relation_name();
+        match flow.op {
+            FlowOp::StarredDestination(op) => errors.push(PortcullisError::Rule {
+                message: format!(
+                    "'{op}' puts a deep read's star on a destination, in this '{relation}'. The \
+                     star marks the source, whose every path flows to the destination: write \
+                     'dst <-* src' or 'src *-> dst'."
+                ),
+                span: flow.span,
+            }),
+            FlowOp::DeepToLeft | FlowOp::DeepToRight
+                if matches!(head.kind, HeadKind::Bridge { .. }) =>
+            {
+                errors.push(PortcullisError::Rule {
+                    message: "a 'bridge' cannot carry a deep read; state it as a 'propagation' \
+                              of the callee, which the call composes with"
+                        .to_string(),
+                    span: flow.span,
+                })
+            }
+            _ => {}
+        }
+    }
+
     // Whether a flow's two ports resolve to the same anchor term; `None` when either has none,
     // or when one is a global's, which a propagation of the other's function may name (G7).
     let same_anchor = match (

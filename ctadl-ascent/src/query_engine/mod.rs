@@ -40,6 +40,10 @@ pub struct QueryFacts {
     pub assign: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
     #[builder(default)]
     pub paths: Vec<(Path,)>,
+    /// Deep reads `(f, y, d, x, key)`: `y.d` gets the labels of every access path under `x.key`.
+    #[builder(default)]
+    pub deep_assign: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
+
     /// Sources and sinks for query. Data flow is followed forward from sources and backward from
     /// sinks
     #[builder(default)]

@@ -24,8 +24,8 @@ pub mod test_vmt;
 
 pub use match_index::{DispatchKeys, ProgramMatchIndex};
 pub use matches::{
-    DispatchKey, DispatchModel, Disposition, EndpointMatch, ModelPort, ProgramModelMatches,
-    PropagationMatch,
+    DeepPropagationMatch, DispatchKey, DispatchModel, DispatchPair, Disposition, EndpointMatch,
+    ModelPort, ProgramModelMatches, PropagationMatch,
 };
 pub use portcullis::{
     Phase as PortcullisPhase, PortcullisFile, PortcullisMatcher, PortcullisModelSet,
@@ -263,6 +263,7 @@ impl ModelLoadReport {
                         .merge(&PropagationStats {
                             ports_declared: stats.propagation_heads,
                             rows: stats.propagations,
+                            deep_rows: stats.deep_propagations,
                         });
                 }
                 if stats.declared_paths > 0 {

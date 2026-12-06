@@ -382,7 +382,8 @@ impl HeadKind {
     }
 }
 
-/// `left -> right`, `left <- right`, `left <-> right`.
+/// `left -> right`, `left <- right`, `left <-> right`, and the deep reads `left <-* right` and
+/// `left *-> right`.
 ///
 /// The written operands are kept as written, and the arrow with them. Normalizing to src/dst at
 /// parse time would lose which side is which, and a bridge needs it: the left port is side A
@@ -404,24 +405,49 @@ pub enum FlowOp {
     ToLeft,
     /// `<->`
     Both,
+    /// `<-*`: the left port reads everything under the right one. The star sits on the source.
+    DeepToLeft,
+    /// `*->`: the right port reads everything under the left one.
+    DeepToRight,
+    /// A deep arrow with its star on a destination (`*<-`, `->*`, `*<->`, `<->*`, `<-*->`),
+    /// spelled as written. It parses so that the checker can say what is wrong with it, and
+    /// never survives checking.
+    StarredDestination(&'static str),
+}
+
+impl FlowOp {
+    /// Whether this is a deep read: the destination reads its source and every path under it.
+    pub fn is_deep(self) -> bool {
+        matches!(self, FlowOp::DeepToLeft | FlowOp::DeepToRight)
+    }
 }
 
 impl Flow {
     /// Where the data comes from, for a one-directional flow. `<->` reports the right operand
-    /// and the caller is expected to also emit the mirror row.
+    /// and the caller is expected to also emit the mirror row. A deep arrow reads like its
+    /// ordinary one.
     pub fn src(&self) -> &PortExpr {
         match self.op {
-            FlowOp::ToRight => &self.left,
-            FlowOp::ToLeft | FlowOp::Both => &self.right,
+            FlowOp::ToRight | FlowOp::DeepToRight => &self.left,
+            FlowOp::ToLeft | FlowOp::Both | FlowOp::DeepToLeft | FlowOp::StarredDestination(_) => {
+                &self.right
+            }
         }
     }
 
     /// Where the data arrives. See [`Self::src`].
     pub fn dst(&self) -> &PortExpr {
         match self.op {
-            FlowOp::ToRight => &self.right,
-            FlowOp::ToLeft | FlowOp::Both => &self.left,
+            FlowOp::ToRight | FlowOp::DeepToRight => &self.right,
+            FlowOp::ToLeft | FlowOp::Both | FlowOp::DeepToLeft | FlowOp::StarredDestination(_) => {
+                &self.left
+            }
         }
+    }
+
+    /// Whether the flow is a deep read (`<-*` or `*->`).
+    pub fn is_deep(&self) -> bool {
+        self.op.is_deep()
     }
 }
 

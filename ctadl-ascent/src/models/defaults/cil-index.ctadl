@@ -35,8 +35,9 @@
 // `arg(0)."#contents".#value`, and a method reading the receiver's state reads both.
 
 // ---- System.Object ----
-// A string computed from the object. Taint held in the object's fields does not reach it.
-propagation(F::return.#value <- F::arg(0)) :-
+// A digest: a string computed from the object, whose value reads the receiver and every access
+// path under it, the pointee of a struct receiver's address included.
+propagation(F::return.#value <-* F::arg(0)) :-
   fun(F, name = "ToString", parent = "[System.Private.CoreLib]System.Object");
 
 // ---- System.String ----
@@ -599,8 +600,15 @@ propagation(F::return <- F::arg(0)."[]") :-
   fun(F, name in {"SelectMany``2", "SelectMany``3"}, parent = "[System.Linq]System.Linq.Enumerable");
 
 // ---- serialization ----
+// Serializing a value to a string is a digest of the value. A document, element or node is
+// computed from the value too, but holds it as its contents, which its own models read.
+propagation(F::return.#value <-* F::arg(0)) :-
+  fun(F, name in {"Serialize", "Serialize``1"}, parent = "[System.Text.Json]System.Text.Json.JsonSerializer"),
+  fun(F, signature = Sig0),
+  regex_match(Sig0, "->System\\.String$");
+
 propagation(F::return.#value <- F::arg(0)) :-
-  fun(F, name in {"Serialize", "Serialize``1", "SerializeToDocument", "SerializeToDocument``1", "SerializeToElement", "SerializeToElement``1", "SerializeToNode", "SerializeToNode``1"}, parent = "[System.Text.Json]System.Text.Json.JsonSerializer"),
+  fun(F, name in {"SerializeToDocument", "SerializeToDocument``1", "SerializeToElement", "SerializeToElement``1", "SerializeToNode", "SerializeToNode``1"}, parent = "[System.Text.Json]System.Text.Json.JsonSerializer"),
   !(fun(F, signature = Sig0) && regex_match(Sig0, "->System\\.Void$"));
 
 propagation(F::arg(0).#value <- F::arg(1)),
@@ -655,7 +663,7 @@ propagation(F::return.#value <- F::arg(0).deref) :-
   fun(F, name = "get_Name", parent = "[System.Text.Json]System.Text.Json.JsonProperty");
 
 // Newtonsoft.Json is not part of .NET, so `cil:models` cannot load it; these two are unchecked.
-propagation(F::return.#value <- F::arg(0)) :-
+propagation(F::return.#value <-* F::arg(0)) :-
   fun(F, name = "SerializeObject", parent = "[Newtonsoft.Json]Newtonsoft.Json.JsonConvert");
 
 propagation(F::return.#value <- F::arg(0)) :-
@@ -923,33 +931,45 @@ propagation(F::return.#value <- F::arg(0)) :-
 // interface method through the interface. A call that cannot dispatch (not virtual, final, sealed,
 // or constrained to a value type) is a direct call and never reaches these.
 //
-// A constrained call on a type parameter passes the receiver by address, so the Object contract
-// reads `arg(0).deref` as well as `arg(0)`; for a class receiver that port is empty.
+// The Object contract's methods are digests, as in Java: the result's value reads the receiver,
+// and Equals's operand, with every access path under them. A constrained call on a type parameter
+// passes the receiver by address, and its pointee, `arg(0).deref`, is under `arg(0)`.
 // ---- the Object contract ----
-// ToString is object flow, not taint flow, as in Java: an override that returns a field
-// (`ToString() => text`) hands back what the receiver holds.
-K::dispatch(return <- arg(_)),
-  K::dispatch(return <- arg(0).deref) :-
+// An override that returns a field (`ToString() => text`) hands back what the receiver holds:
+// the deep read takes that field's taint.
+K::dispatch(return.#value <-* arg(0)) :-
   callsig(K, name = "ToString"),
+  callsig(K, signature = Sig0),
+  regex_match(Sig0, "^\\(\\)->System\\.String$"),
+  !callsig(K, parent in {"[System.Private.CoreLib]System.String", "[System.Private.CoreLib]System.Text.StringBuilder"});
+
+// The string-like classes' ToString, as their `propagation` rules say.
+K::dispatch(return <- arg(0)) :-
+  callsig(K, name = "ToString", parent = "[System.Private.CoreLib]System.String"),
+  callsig(K, signature = Sig0),
+  regex_match(Sig0, "^\\(\\)->System\\.String$");
+
+K::dispatch(return.#value <- arg(0)),
+  K::dispatch(return.#value <- arg(0)."#contents") :-
+  callsig(K, name = "ToString", parent = "[System.Private.CoreLib]System.Text.StringBuilder"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\(\\)->System\\.String$");
 
 // GetHashCode and Equals are models, not skips, as in Java. Equals is any one-parameter overload:
 // a C# record and an IEquatable<T> implementation declare `Equals(T)` beside `Equals(object)`.
-K::dispatch(return.#value <- arg(_)),
-  K::dispatch(return.#value <- arg(0).deref) :-
+K::dispatch(return.#value <-* arg(0)) :-
   callsig(K, name = "GetHashCode"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\(\\)->System\\.Int32$");
 
-K::dispatch(return.#value <- arg(_)),
-  K::dispatch(return.#value <- arg(0).deref) :-
+K::dispatch(return.#value <-* arg(0)),
+  K::dispatch(return.#value <-* arg(1)) :-
   callsig(K, name = "Equals"),
   callsig(K, signature = Sig0),
   regex_match(Sig0, "^\\([^,]+\\)->System\\.Boolean$");
 
 // An equality comparer is the same contract, with the receiver as an argument.
-K::dispatch(return.#value <- arg(_)) :-
+K::dispatch(return.#value <-* arg(_)) :-
   callsig(K, name in {"Equals", "GetHashCode"}, parent in {"[System.Private.CoreLib]System.Collections.IEqualityComparer", "[System.Private.CoreLib]System.Collections.Generic.IEqualityComparer`1", "[System.Private.CoreLib]System.Collections.Generic.EqualityComparer`1"});
 
 // ---- the container contract, element-level so reads and writes compose ----

@@ -193,6 +193,19 @@ separately.
   globals it reaches becomes a summary, instantiated at each call site by substituting actuals
   for formals. Calls and returns stay matched, and cost grows with the program, not with
   calling contexts.
+- **Deep reads.** A model can say that a result is computed from a whole object: `y.d <-* x.s`
+  gives `y.d` the labels of `x.s` and of every path under it, at any depth, and nothing to
+  `y.d`'s own fields ([ir.md](ir.md#models)). The index instantiates a deep summary at each
+  unconditional call as a deep read between the call's vertices, and treats its result as a
+  fresh root of the caller, which ordinary flows carry like a formal; where that root reaches
+  the caller's return, a formal or a global, the caller gets a deep summary of its own, so
+  `r = o.toString(); return r;` summarizes as reading all of `o`. Only this one join computes
+  "under", over paths the function already reached, so a deep read adds no access path
+  beyond those its ports name. Per function, its rows are bounded by the deep reads at the
+  function's calls times the formal and global paths the function reaches. Without deep
+  models every new relation is empty and the index's results are unchanged. The query steps
+  from a tainted path to the destination of each deep read whose source port is a prefix of
+  it, forward only.
 - **Globals** are shared by every function ([ir.md](ir.md#globals)) and are analyzed
   compositionally too: a flow between two globals holds wherever it occurs, so it is computed
   once for the program, not carried in the summary of every function that reaches it.
@@ -224,11 +237,15 @@ more of these to a port of each match:
 - a **source** or **sink**, optionally annotated with kinds the user chooses. Heads on one
   port give one source or sink carrying all their kinds, possibly none;
 - a **propagation**: how data flows through a function, standing in for code that is absent
-  or too costly to analyze;
+  or too costly to analyze. It is a copy or a store between two ports, or a **deep read**
+  (`return.#value <-* arg(0)`), which reads everything under its source port into one
+  destination: the model for `toString`, `hashCode` or a serializer. Deep reads come only from
+  models; no front end emits one;
 - a **bridge**: a call edge the code does not show (a callback, a framework hook, a call into
   another import). Like a call, it maps formals and returns and nothing for globals, which both
   sides already share;
-- a **dispatch**: the targets a virtual call resolves to, replacing call resolution there.
+- a **dispatch**: the targets a virtual call resolves to, replacing call resolution there. Its
+  summary flows may be deep reads too.
 
 Propagation, bridge and dispatch models are consumed at index time; sources and sinks at query
 time. A model file may also state the run's query, at most one among the files a run loads: one
@@ -354,8 +371,8 @@ inspectable with DuckDB; see [debugging.md](debugging.md)).
 
 See [limitations.md](limitations.md). Also:
 
-- Only context-free summaries cross a `--summary` boundary, with the summary project's
-  program-level flows between globals.
+- Only context-free summaries cross a `--summary` boundary, with the summary project's deep
+  summaries and its program-level flows between globals.
 - A native method that fails to link produces no flow and no error, only a JNI bridge log line.
 - The formatter does not yet check source hashes (a file edited since import gets wrong lines,
   and a missing one fails the query), and SARIF does not yet carry artifact hashes.

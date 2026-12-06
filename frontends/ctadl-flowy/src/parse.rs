@@ -66,11 +66,14 @@ pub struct Param<'s> {
     pub ty: ParameterType,
 }
 
-/// `dest <- source` or `dest </- source`.
+/// `dest <- source` or `dest </- source`, or their deep forms `dest <-* source` and
+/// `dest </-* source`.
 #[derive(Debug)]
 pub struct SummaryEntry<'s> {
     pub dest: AccessPath<'s>,
     pub flow: FlowSpec,
+    /// A deep read (`<-*`, `</-*`), checked against the deep summaries.
+    pub deep: bool,
     pub source: AccessPath<'s>,
 }
 
@@ -202,12 +205,15 @@ peg::parser! {
             { entries }
 
         rule summary_entry() -> SummaryEntry<'input>
-            = dest:access_path() _ flow:summary_op() _ source:access_path()
-            { SummaryEntry { dest, flow, source } }
+            = dest:access_path() _ op:summary_op() _ source:access_path()
+            { let (flow, deep) = op; SummaryEntry { dest, flow, deep, source } }
 
-        rule summary_op() -> FlowSpec
-            = "<-" { FlowSpec::FlowPresent }
-            / "</-" { FlowSpec::FlowAbsent }
+        // The deep forms first: `<-` is a prefix of `<-*`.
+        rule summary_op() -> (FlowSpec, bool)
+            = "<-*" { (FlowSpec::FlowPresent, true) }
+            / "</-*" { (FlowSpec::FlowAbsent, true) }
+            / "<-" { (FlowSpec::FlowPresent, false) }
+            / "</-" { (FlowSpec::FlowAbsent, false) }
 
         rule block() -> Block<'input>
             = label:ident() _ ":" _ stmts:(stmt() ** _) _ terminator:terminator()

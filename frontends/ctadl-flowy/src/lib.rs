@@ -130,6 +130,9 @@ impl Display for SummaryRequires {
 pub struct SummarySpec {
     pub dest: Port,
     pub flow: FlowSpec,
+    /// A deep read (`dest <-* source`): checked against the deep summaries, not the ordinary
+    /// ones.
+    pub deep: bool,
     pub source: Port,
 }
 
@@ -138,13 +141,15 @@ impl Display for SummarySpec {
         let SummarySpec {
             dest: dst,
             flow: spec,
+            deep,
             source: src,
         } = self;
         let spec = match spec {
             FlowSpec::FlowPresent => "",
             FlowSpec::FlowAbsent => "! ",
         };
-        write!(f, "  {spec}{dst} <- {src}")
+        let arrow = if *deep { "<-*" } else { "<-" };
+        write!(f, "  {spec}{dst} {arrow} {src}")
     }
 }
 
@@ -854,6 +859,7 @@ impl FlowyCtx {
             let spec = SummarySpec {
                 dest: parse_summary_ap(locals, &entry.dest)?,
                 flow: entry.flow.clone(),
+                deep: entry.deep,
                 source: parse_summary_ap(locals, &entry.source)?,
             };
             self.summary_requires
@@ -1441,6 +1447,30 @@ s:
             }
             other => panic!("expected a Compile error, got: {other:?}"),
         }
+    }
+
+    /// `<-*` and `</-*` state deep summaries, and `<-`/`</-` beside them stay ordinary.
+    #[test]
+    fn deep_summary_spec_parses() {
+        let src = "def F(o): 1\nwhere summaries [return.#value <-* o, return </-* o, return </- o]\n\
+                   {\ns:\n    return o;\n}\n";
+        let prog = compile(src).expect("deep summary specs parse");
+        let specs: Vec<(String, bool)> = prog
+            .requirements
+            .summary_requires
+            .requires
+            .values()
+            .flatten()
+            .map(|spec| (spec.to_string(), spec.deep))
+            .collect();
+        assert_eq!(
+            specs,
+            [
+                ("  return.#value <-* @p0".to_string(), true),
+                ("  ! return <-* @p0".to_string(), true),
+                ("  ! return <- @p0".to_string(), false),
+            ]
+        );
     }
 
     /// The same on the store side, which reaches a different walker.

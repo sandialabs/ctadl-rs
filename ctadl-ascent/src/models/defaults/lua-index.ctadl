@@ -72,11 +72,19 @@ propagation(F::arg(0)."[_elem_]" <- F::arg(2)),
   fun(F),
   F = "rawset";
 
+// `tostring` is a digest: its result's value reads the argument and every access path under it,
+// as a table's `__tostring` may.
+propagation(F::return.#value <-* F::arg(0)) :-
+  fun(F, name = "tostring");
+propagation(F::return.#value <-* F::arg(0)) :-
+  fun(F),
+  F = "tostring";
+
 propagation(F::return.#value <- F::arg(_)) :-
-  fun(F, name in {"tostring", "tonumber"});
+  fun(F, name = "tonumber");
 propagation(F::return.#value <- F::arg(_)) :-
   fun(F),
-  F in {"tostring", "tonumber"};
+  F = "tonumber";
 
 // `assert(v, ...)` returns its arguments themselves.
 propagation(F::return <- F::arg(_)) :-

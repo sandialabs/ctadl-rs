@@ -756,17 +756,15 @@ fn normalize(m: &ProgramModelMatches, sites: &BTreeSet<(String, String)>) -> Mat
 /// orders, and the list is a set to codegen.
 fn disposition_text(d: &ctadl_ascent::models::matches::Disposition) -> String {
     use ctadl_ascent::models::matches::Disposition;
-    let ports = |ps: &[(
-        ctadl_ascent::models::matches::ModelPort,
-        ctadl_ascent::models::matches::ModelPort,
-    )]| {
+    let ports = |ps: &[ctadl_ascent::models::matches::DispatchPair]| {
         let mut v: Vec<String> = ps
             .iter()
-            .map(|(dst, src)| {
+            .map(|p| {
                 format!(
-                    "{} <- {}",
-                    port_text(dst.tag, dst.index, &dst.path),
-                    port_text(src.tag, src.index, &src.path)
+                    "{} {} {}",
+                    port_text(p.dst.tag, p.dst.index, &p.dst.path),
+                    if p.deep { "<-*" } else { "<-" },
+                    port_text(p.src.tag, p.src.index, &p.src.path)
                 )
             })
             .collect();

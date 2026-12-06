@@ -1294,11 +1294,12 @@ fn a_dispatch_flow_becomes_a_model_with_its_ports() {
     };
     assert_eq!(ports.len(), 1);
     // `(destination, source)`: the return is written, the receiver's element read.
-    assert_eq!(ports[0].0.tag, FormalIndexTypeTag::Return);
-    assert_eq!(ports[0].1.tag, FormalIndexTypeTag::Index);
-    assert_eq!(ports[0].1.index, Some(0));
+    assert_eq!(ports[0].dst.tag, FormalIndexTypeTag::Return);
+    assert_eq!(ports[0].src.tag, FormalIndexTypeTag::Index);
+    assert_eq!(ports[0].src.index, Some(0));
+    assert!(!ports[0].deep);
     // The canonical spelling escapes the bracket, as `models/portcullis/tests.rs` pins elsewhere.
-    assert_eq!(ports[0].1.path.to_dot_string(), r".\[]");
+    assert_eq!(ports[0].src.path.to_dot_string(), r".\[]");
 }
 
 #[test]

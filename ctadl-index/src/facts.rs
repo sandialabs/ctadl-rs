@@ -412,6 +412,43 @@ impl Path {
         true
     }
 
+    /// The segment policy of a deep read: true when `x.key·self` is under `x.key`, so that a
+    /// deep read of `x.key` carries its labels.
+    pub fn under(&self) -> bool {
+        self.iter().all(|s| match s {
+            cir::PathSegment::Field(_)
+            | cir::PathSegment::Offset(_)
+            | cir::PathSegment::Deref
+            | cir::PathSegment::Value => true,
+        })
+    }
+
+    /// The rest of this path after `key`, if `key` is a prefix of it segment by segment, with no
+    /// offset arithmetic (unlike [`match_prefix_split`]): `.[8]` does not strip `.[4]`. Interns
+    /// and allocates nothing.
+    pub fn strip_exact_prefix(&self, key: &Path) -> Option<Path> {
+        let (mut p, mut k) = (*self, *key);
+        while let Some((kh, kt)) = k.uncons() {
+            let (ph, pt) = p.uncons()?;
+            if ph != kh {
+                return None;
+            }
+            (p, k) = (pt, kt);
+        }
+        Some(p)
+    }
+
+    /// This path without a trailing `#value`: `p.#value` gives `p`, anything else is itself.
+    pub fn without_trailing_value(&self) -> Path {
+        let segments: Vec<&cir::PathSegment> = self.iter().collect();
+        match segments.split_last() {
+            Some((last, init)) if last.is_value() => {
+                Path::from_accesses(init.iter().map(|s| (*s).clone()))
+            }
+            _ => *self,
+        }
+    }
+
     /// Every component-wise split of this path, as `(key, rest)` with `self == key · rest`, so
     /// that `match_prefix(self, key) == Some(rest)`. Together with [`Path::prefix_keys_wild`]
     /// this spells out every prefix [`match_prefix`] accepts, as join keys.
@@ -787,19 +824,41 @@ impl Display for GlobalId {
 }
 
 /// The root of a reachability or summary row: a formal (the return is
-/// `Formal(RETURN_INDEX)`), or a global. Packed in four bytes, since it is a column of
-/// `locals`: a formal's `i16`, or the top bit and the global's name id.
+/// `Formal(RETURN_INDEX)`), a global, or a site. Packed in four bytes, since it is a column of
+/// `locals`: a formal's `i16` in the low 16 bits, the top bit and the global's name id, or
+/// `ROOT_SITE_BASE + s` for site `s`, which lies between the two.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Default)]
 #[repr(transparent)]
 pub struct Root(u32);
 
 const ROOT_GLOBAL: u32 = 1 << 31;
 
+/// The largest raw formal root; a raw value above it, without [`ROOT_GLOBAL`], is a site.
+const ROOT_SITE_BASE: u32 = 0xFFFF;
+
+/// What a [`DeepResultId`] stands for: the destination `y.d` of a deep read in function `f`.
+pub type SiteKey = (FunctionId, FlowVariable, Path);
+
+immortal::id_handle! {
+    /// One deep result: the root a deep read's result flows from inside its function.
+    /// Only `locals` sources carry it, so it is never saved. Its ids stay below `2^30`, so
+    /// `ROOT_SITE_BASE + id` fits under [`ROOT_GLOBAL`].
+    pub struct DeepResultId(SiteKey) in 256 shards, 30 bits;
+}
+
+/// `site#N`.
+impl Display for DeepResultId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "site#{}", self.raw())
+    }
+}
+
 /// What a [`Root`] is.
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 pub enum RootKind {
     Formal(FormalIndex),
     Global(GlobalId),
+    Site(DeepResultId),
 }
 
 impl Root {
@@ -819,13 +878,31 @@ impl Root {
     }
 
     #[inline]
+    pub fn site(s: DeepResultId) -> Self {
+        Root(ROOT_SITE_BASE + s.raw())
+    }
+
+    #[inline]
     pub fn is_global(&self) -> bool {
         self.0 & ROOT_GLOBAL != 0
     }
 
     #[inline]
+    pub fn is_site(&self) -> bool {
+        !self.is_global() && self.0 > ROOT_SITE_BASE
+    }
+
+    #[inline]
     pub fn as_formal(&self) -> Option<FormalIndex> {
-        (!self.is_global()).then(|| FormalIndex::new(self.0 as u16 as i16))
+        (self.0 <= ROOT_SITE_BASE).then(|| FormalIndex::new(self.0 as u16 as i16))
+    }
+
+    #[inline]
+    pub fn as_site(&self) -> Option<DeepResultId> {
+        self.is_site().then(|| {
+            // SAFETY: the bits are `raw()` of a `DeepResultId` `Root::site` was handed.
+            unsafe { DeepResultId::from_raw_unchecked(self.0 - ROOT_SITE_BASE) }
+        })
     }
 
     #[inline]
@@ -837,9 +914,12 @@ impl Root {
     }
 
     pub fn kind(&self) -> RootKind {
-        match self.as_global() {
-            Some(g) => RootKind::Global(g),
-            None => RootKind::Formal(self.as_formal().unwrap()),
+        if let Some(g) = self.as_global() {
+            RootKind::Global(g)
+        } else if let Some(s) = self.as_site() {
+            RootKind::Site(s)
+        } else {
+            RootKind::Formal(FormalIndex::new(self.0 as u16 as i16))
         }
     }
 
@@ -848,29 +928,44 @@ impl Root {
         self.0
     }
 
-    /// Whether a global root's name was handed out, for roots read back from storage that
-    /// bypassed the interner.
+    /// Whether a global root's name or a site root's id was handed out, for roots read back
+    /// from storage that bypassed the interners.
     pub fn is_valid(&self) -> bool {
-        !self.is_global() || Str::from_raw(self.0 & !ROOT_GLOBAL).is_some()
-    }
-
-    /// Whether a flow into `path` of this root reaches the caller: [`isout`] for a formal, and
-    /// always for a global, which every instance shares (G2).
-    #[inline]
-    pub fn isout(&self, formal_type: FormalType, path: &Path) -> bool {
-        match self.as_formal() {
-            Some(i) => isout(&i, formal_type, path),
-            None => true,
+        if self.is_global() {
+            Str::from_raw(self.0 & !ROOT_GLOBAL).is_some()
+        } else if self.is_site() {
+            DeepResultId::from_raw(self.0 - ROOT_SITE_BASE).is_some()
+        } else {
+            true
         }
     }
 
-    /// Orders by what the root denotes, not by its bits.
+    /// Whether a flow into `path` of this root reaches the caller: [`isout`] for a formal,
+    /// always for a global, which every instance shares (G2), and never for a site, which is
+    /// local to its caller.
+    #[inline]
+    pub fn isout(&self, formal_type: FormalType, path: &Path) -> bool {
+        match self.kind() {
+            RootKind::Formal(i) => isout(&i, formal_type, path),
+            RootKind::Global(_) => true,
+            RootKind::Site(_) => false,
+        }
+    }
+
+    /// Orders by what the root denotes, not by its bits: formals, then sites, then globals.
     pub fn content_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        fn rank(k: &RootKind) -> u8 {
+            match k {
+                RootKind::Formal(_) => 0,
+                RootKind::Site(_) => 1,
+                RootKind::Global(_) => 2,
+            }
+        }
         match (self.kind(), other.kind()) {
             (RootKind::Formal(a), RootKind::Formal(b)) => a.cmp(&b),
+            (RootKind::Site(a), RootKind::Site(b)) => a.cmp(&b),
             (RootKind::Global(a), RootKind::Global(b)) => a.content_cmp(&b),
-            (RootKind::Formal(_), RootKind::Global(_)) => std::cmp::Ordering::Less,
-            (RootKind::Global(_), RootKind::Formal(_)) => std::cmp::Ordering::Greater,
+            (a, b) => rank(&a).cmp(&rank(&b)),
         }
     }
 }
@@ -899,7 +994,14 @@ impl From<RootKind> for Root {
         match k {
             RootKind::Formal(i) => Root::formal(i),
             RootKind::Global(g) => Root::global(g),
+            RootKind::Site(s) => Root::site(s),
         }
+    }
+}
+
+impl From<DeepResultId> for Root {
+    fn from(s: DeepResultId) -> Self {
+        Root::site(s)
     }
 }
 
@@ -908,16 +1010,19 @@ impl Debug for Root {
         match self.kind() {
             RootKind::Formal(i) => write!(f, "Formal({i})"),
             RootKind::Global(g) => write!(f, "{g:?}"),
+            RootKind::Site(s) => write!(f, "{s}"),
         }
     }
 }
 
-/// A formal prints as its index, as [`FormalIndex`] does; a global as `$name`.
+/// A formal prints as its index, as [`FormalIndex`] does; a global as `$name`; a site as
+/// `site#N`.
 impl Display for Root {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind() {
             RootKind::Formal(i) => write!(f, "{i}"),
             RootKind::Global(g) => write!(f, "{g}"),
+            RootKind::Site(s) => write!(f, "{s}"),
         }
     }
 }
@@ -934,6 +1039,7 @@ impl<'de> Deserialize<'de> for Root {
     }
 }
 
+/// Panics on a site, which is numbered per run and never saved.
 impl Serialize for RootKind {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -944,6 +1050,7 @@ impl Serialize for RootKind {
         match self {
             RootKind::Formal(i) => R::Formal(**i),
             RootKind::Global(g) => R::Global(g.0.as_str()),
+            RootKind::Site(s) => panic!("{s} serialized: a site root is never saved"),
         }
         .serialize(serializer)
     }
@@ -1276,6 +1383,7 @@ impl FlowVariable {
         match r.kind() {
             RootKind::Formal(n) => FlowVariable::call_actual(insn, n),
             RootKind::Global(g) => FlowVariable::global(g),
+            RootKind::Site(s) => unreachable!("{s} has no vertex at a call"),
         }
     }
 
@@ -2188,6 +2296,63 @@ mod tests {
         assert_eq!(schema::summary::try_load(dir.path()).unwrap(), rows);
     }
 
+    /// A deep result in function 1, at the return's vertex at the call at `insn`.
+    fn deep_result(insn: u64) -> DeepResultId {
+        DeepResultId::intern(&(
+            FunctionId::new(1),
+            FlowVariable::call_root(InsnId::new(insn), Root::formal(RETURN_INDEX.into())),
+            Path::empty(),
+        ))
+    }
+
+    #[test]
+    fn site_root_round_trips() {
+        for s in [1, 2, 3].map(deep_result) {
+            let r = Root::site(s);
+            assert!(r.is_site() && !r.is_global());
+            assert_eq!(r.as_site(), Some(s));
+            assert_eq!(r.as_formal(), None);
+            assert_eq!(r.as_global(), None);
+            assert_eq!(r.kind(), RootKind::Site(s));
+            assert_eq!(Root::from(r.kind()), r);
+            assert!(r.is_valid());
+            assert!(!r.isout(FormalType::Copied, &Path::empty()));
+            assert!(!r.isout(FormalType::Shared, &Path::parse(".f").unwrap()));
+            assert_eq!(format!("{r}"), format!("site#{}", s.raw()));
+        }
+        for i in [0i16, RETURN_INDEX, i16::MIN, i16::MAX] {
+            let r = Root::formal(i.into());
+            assert!(!r.is_site() && r.as_site().is_none());
+            assert_eq!(r.as_formal(), Some(i.into()));
+        }
+        let g = Root::global(GlobalId::new("Lcom/C;"));
+        assert!(!g.is_site() && g.as_site().is_none() && g.as_formal().is_none());
+    }
+
+    #[test]
+    fn site_roots_do_not_collide() {
+        use std::cmp::Ordering::*;
+        let formal = Root::formal((-1i16).into());
+        let site = Root::site(deep_result(1));
+        let global = Root::global(GlobalId::new("Lcom/C;"));
+        assert_eq!(formal.raw(), ROOT_SITE_BASE);
+        assert!(site.raw() > ROOT_SITE_BASE && site.raw() < ROOT_GLOBAL);
+        assert_ne!(formal, site);
+        assert_eq!(formal.as_formal(), Some(RETURN_INDEX.into()));
+        assert_eq!(site.as_site(), Some(deep_result(1)));
+        assert_eq!(formal.content_cmp(&site), Less);
+        assert_eq!(site.content_cmp(&global), Less);
+        assert_eq!(formal.content_cmp(&global), Less);
+        assert_eq!(global.content_cmp(&site), Greater);
+        assert_eq!(site.content_cmp(&site), Equal);
+    }
+
+    #[test]
+    #[should_panic(expected = "never saved")]
+    fn site_root_is_never_serialized() {
+        let _ = serde_json::to_string(&Root::site(deep_result(1)));
+    }
+
     /// A global is a flow variable of its own kind, distinct from a local of its name, and
     /// survives the parquet encoding of a vertex.
     #[test]
@@ -2206,6 +2371,63 @@ mod tests {
         let rows = vec![(FunctionId::new(1), g, Path::empty(), l, Path::empty())];
         schema::assign::try_save(dir.path(), rows.clone()).unwrap();
         assert_eq!(schema::assign::try_load(dir.path()).unwrap(), rows);
+    }
+
+    /// The deep tables read back what was written, a global root and a `#value` path
+    /// included; an empty table is written and reads back empty.
+    #[test]
+    fn deep_tables_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = FunctionId::new(4);
+        let value = Path::parse(".#value").unwrap();
+        let summaries = vec![
+            (
+                f,
+                Root::formal(RETURN_INDEX.into()),
+                value,
+                Root::formal(0i16.into()),
+                Path::empty(),
+            ),
+            (
+                f,
+                Root::global(GlobalId::new("G")),
+                Path::parse(".f").unwrap(),
+                Root::formal(1i16.into()),
+                Path::empty(),
+            ),
+        ];
+        schema::deep_summary::try_save(dir.path(), summaries.clone()).unwrap();
+        assert_eq!(
+            schema::deep_summary::try_load(dir.path()).unwrap(),
+            summaries
+        );
+
+        let sites = vec![
+            (
+                f,
+                FlowVariable::local(Str::from("r")),
+                value,
+                FlowVariable::global(GlobalId::new("G")),
+                Path::parse(".f").unwrap(),
+            ),
+            (
+                f,
+                FlowVariable::formal_index(0i16.into()),
+                Path::empty(),
+                FlowVariable::local(Str::from("o")),
+                Path::empty(),
+            ),
+        ];
+        schema::deep_assign::try_save(dir.path(), sites.clone()).unwrap();
+        assert_eq!(schema::deep_assign::try_load(dir.path()).unwrap(), sites);
+
+        schema::deep_assign::try_save(dir.path(), Vec::new()).unwrap();
+        assert!(dir.path().join(schema::deep_assign::FILENAME).exists());
+        assert!(
+            schema::deep_assign::try_load(dir.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The global frame is a function every `IdMap` names, and none hands out.
@@ -2646,6 +2868,47 @@ mod tests {
         let off4 = parse_path(".[4]");
         let off8 = parse_path(".[8]");
         assert!(!off8.is_extension_of(&off4));
+    }
+
+    #[test]
+    fn under_admits_every_segment_kind() {
+        for p in [
+            "",
+            ".f",
+            ".[4]",
+            ".deref",
+            ".#value",
+            ".f.[8].deref.g.#value",
+        ] {
+            let path = if p.is_empty() {
+                Path::EMPTY
+            } else {
+                parse_path(p)
+            };
+            assert!(path.under(), "{p}");
+        }
+    }
+
+    #[test]
+    fn strip_exact_prefix_is_exact() {
+        let p = parse_path;
+        assert_eq!(p(".x.[8]").strip_exact_prefix(&p(".x.[4]")), None);
+        assert_eq!(p(".x.f.g").strip_exact_prefix(&p(".x.f")), Some(p(".g")));
+        assert_eq!(p(".x.f").strip_exact_prefix(&p(".x.f")), Some(Path::EMPTY));
+        assert_eq!(p(".x.f").strip_exact_prefix(&Path::EMPTY), Some(p(".x.f")));
+        assert_eq!(Path::EMPTY.strip_exact_prefix(&p(".x")), None);
+        assert_eq!(p(".x").strip_exact_prefix(&p(".x.f")), None);
+        assert_eq!(p(".y.f").strip_exact_prefix(&p(".x")), None);
+    }
+
+    #[test]
+    fn without_trailing_value_drops_one() {
+        let p = parse_path;
+        assert_eq!(p(".f.#value").without_trailing_value(), p(".f"));
+        assert_eq!(p(".#value").without_trailing_value(), Path::EMPTY);
+        assert_eq!(p(".f").without_trailing_value(), p(".f"));
+        assert_eq!(Path::EMPTY.without_trailing_value(), Path::EMPTY);
+        assert_eq!(p(".f.[8]").without_trailing_value(), p(".f.[8]"));
     }
 
     #[test]

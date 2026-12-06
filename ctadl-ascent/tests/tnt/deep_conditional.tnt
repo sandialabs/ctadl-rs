@@ -1,0 +1,44 @@
+// DEEP READS 4/4 -- a call resolved only by hybrid inlining makes no deep read.
+//
+// The shape of `hybrid_inlining.tnt`: `foo` calls through a function pointer that only its
+// caller's context resolves, so `foo`'s call of `digest` is conditional. A deep read is made
+// only at an unconditional call, so neither `foo` nor `viaPointer` gets a deep summary. The
+// direct call in `direct` is the control.
+def digest(v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def id(x): 1
+where summaries [return <- x]
+{
+start:
+  return x;
+}
+
+def foo(poly, obj): 1
+where summaries [return.#value </-* obj]
+{
+start:
+  tpoly = id(poly);
+  tmp = tpoly(obj);
+  return tmp;
+}
+
+def viaPointer(obj): 1
+where summaries [return.#value </-* obj]
+{
+start:
+  tmp = foo(ptr<digest>, obj);
+  return tmp;
+}
+
+def direct(obj): 1
+where summaries [return.#value <-* obj]
+{
+start:
+  tmp = digest(obj);
+  return tmp;
+}

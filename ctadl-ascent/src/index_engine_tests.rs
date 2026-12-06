@@ -68,6 +68,19 @@ const SRC: &str = r"
         return s + apply(id, a) + o.tag;
     }";
 
+/// Adds a deep summary to [`SRC`]'s facts, `apply: ret.#value <-* arg1`, so that the deep
+/// relations have rows wherever `apply` is called.
+fn with_deep_fact(facts: &mut IndexFacts, id_map: &IdMap) {
+    let value = Path::parse(".#value").unwrap();
+    facts.deep_summary.push((
+        func_id(id_map, "apply"),
+        crate::facts::Root::formal((-1i16).into()),
+        value,
+        crate::facts::Root::formal(1i16.into()),
+        Path::EMPTY,
+    ));
+}
+
 /// The two engines are one rule text under two macros, so they must agree on every
 /// relation they return, and on the sizes of the internal ones they do not. Run the parallel
 /// engine on more threads than the program has functions so the rules actually interleave.
@@ -76,7 +89,8 @@ const SRC: &str = r"
 #[test_log::test]
 fn parallel_engine_matches_serial() {
     let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
+    let (mut facts, source_info) = index_program(program);
+    with_deep_fact(&mut facts, &source_info.sites);
     let id_map = Some(&source_info.sites);
 
     let config = stopped_config();
@@ -102,6 +116,14 @@ fn parallel_engine_matches_serial() {
     assert!(
         !serial.stats.heavy_functions.is_empty(),
         "fixture has no heavy function"
+    );
+    assert!(
+        !serial.deep_assign.is_empty(),
+        "fixture derived no deep site"
+    );
+    assert_eq!(
+        serial.stats.profile.site_source_locals_always,
+        parallel.stats.profile.site_source_locals_always
     );
     assert_same_index(serial, parallel);
 }
@@ -309,6 +331,8 @@ fn assert_same_rows(context: &str, a: IndexResult, b: IndexResult) {
         paths,
         external_function,
         global_flow,
+        deep_summary,
+        deep_assign,
         stats: _,
     } = a;
     assert_same_relation(context, "summary", summary, b.summary);
@@ -330,6 +354,8 @@ fn assert_same_rows(context: &str, a: IndexResult, b: IndexResult) {
         b.external_function,
     );
     assert_same_relation(context, "global_flow", global_flow, b.global_flow);
+    assert_same_relation(context, "deep_summary", deep_summary, b.deep_summary);
+    assert_same_relation(context, "deep_assign", deep_assign, b.deep_assign);
 }
 
 /// How many differing rows a failure of [`assert_same_relation`] prints.
@@ -554,7 +580,10 @@ fn fixpoint_interns_nothing() {
     }
     for src in [SRC, SRC_OFFSETS, SRC_NESTED_TARGET] {
         let (program, _) = program_from_string(src);
-        let (facts, source_info) = index_program(program);
+        let (mut facts, source_info) = index_program(program);
+        if src == SRC {
+            with_deep_fact(&mut facts, &source_info.sites);
+        }
         for config in every_engine() {
             let what = format!("{:?} {:?}", config.parallelism, config.storage);
             let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
@@ -644,6 +673,83 @@ fn a_memory_limit_stops_every_engine() {
         assert_eq!(profile.stop_reason, None, "{what}");
         assert_eq!(profile.stop_footprint_bytes, None, "{what}");
         assert_same_index(run(&config, None), unreached);
+    }
+}
+
+/// A program with a deep fact, dumped by the serial and the parallel engines, gives the same
+/// sorted dump of every relation: sites print by their key, not by the ids each engine
+/// numbered them with. A dump goes to the directory an environment variable names, so the test
+/// re-runs itself once per engine as a child process that runs nothing else.
+#[test]
+fn dumps_agree_across_engines() {
+    const CHILD_ENV: &str = "CTADL_TEST_DUMPS_AGREE_ENGINE";
+    if let Some(engine) = std::env::var_os(CHILD_ENV) {
+        let (program, _) = program_from_string(SRC);
+        let (mut facts, source_info) = index_program(program);
+        with_deep_fact(&mut facts, &source_info.sites);
+        let config = if engine == "parallel" {
+            IndexConfig {
+                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
+                ..IndexConfig::default()
+            }
+        } else {
+            IndexConfig::default()
+        };
+        let result = taint_index_with_config(facts, config, Some(&source_info.sites));
+        assert!(
+            !result.deep_assign.is_empty(),
+            "fixture derived no deep site"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dump = |engine: &str| {
+        let out = dir.path().join(engine);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "index_engine_tests::dumps_agree_across_engines",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD_ENV, engine)
+            .env(crate::index_engine::dump::DUMP_ENV, &out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the {engine} child failed");
+        let mut files: Vec<(String, Vec<String>)> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                let mut lines: Vec<String> = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                lines.sort();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    lines,
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let (serial, parallel) = (dump("serial"), dump("parallel"));
+    let names = |d: &[(String, Vec<String>)]| d.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&serial), names(&parallel));
+    let site_rows = serial
+        .iter()
+        .find(|(n, _)| n == "site_out.tsv")
+        .map(|(_, rows)| rows.clone())
+        .unwrap_or_default();
+    assert!(
+        !site_rows.is_empty() && site_rows.iter().all(|r| r.contains("site<")),
+        "site_out prints its sites by key: {site_rows:?}"
+    );
+    for ((name, a), (_, b)) in serial.iter().zip(&parallel) {
+        assert_eq!(a, b, "{name}");
     }
 }
 
@@ -1295,6 +1401,7 @@ mod globals {
             call: facts.call,
             bodiless: Vec::new(),
             assign: result.assign_like,
+            deep_assign: result.deep_assign,
             paths: result.paths,
             query: Default::default(),
             wildcard_sinks: Vec::new(),
@@ -1325,4 +1432,1025 @@ mod globals {
             "the return of `main1` is reached from its parameter"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Deep reads: deep sites, made at calls from hand-pushed deep summaries, and their site roots.
+// ---------------------------------------------------------------------------------------------
+
+mod deep {
+    use super::*;
+    use crate::facts::{InsnId, Root};
+
+    fn ret() -> Root {
+        Root::formal((-1i16).into())
+    }
+
+    fn arg(i: i16) -> Root {
+        Root::formal(i.into())
+    }
+
+    fn path(s: &str) -> Path {
+        if s.is_empty() {
+            Path::EMPTY
+        } else {
+            Path::parse(s).unwrap()
+        }
+    }
+
+    /// A deep summary of the function named first: `dst.p1 <-* src.p2`.
+    type Deep<'a> = (&'a str, Root, &'a str, Root, &'a str);
+
+    /// Lowers `src` and adds the deep summaries `deep`.
+    fn lower(src: &str, deep: &[Deep<'_>]) -> (IndexFacts, IndexSourceInfo) {
+        let (mut facts, si) = index_program(program_from_string(src).0);
+        for (f, dst, p1, s, p2) in deep {
+            facts
+                .deep_summary
+                .push((func_id(&si.sites, f), *dst, path(p1), *s, path(p2)));
+        }
+        (facts, si)
+    }
+
+    /// The serial, parallel and LSM engines.
+    fn engines() -> [IndexConfig; 3] {
+        [
+            IndexConfig::default(),
+            IndexConfig {
+                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
+                ..IndexConfig::default()
+            },
+            IndexConfig {
+                storage: Storage::Lsm,
+                ..IndexConfig::default()
+            },
+        ]
+    }
+
+    /// The profile's counts of rows with a site source.
+    fn site_counts(r: &IndexResult) -> (Option<usize>, Option<usize>, Option<usize>) {
+        let p = &r.stats.profile;
+        (
+            p.site_source_locals_always,
+            p.site_source_locals_conditional,
+            p.max_sites_per_function,
+        )
+    }
+
+    /// The profile's counts read after the fixpoint.
+    fn deep_counts(
+        r: &IndexResult,
+    ) -> (
+        Option<usize>,
+        Option<usize>,
+        Option<usize>,
+        Option<usize>,
+        Option<crate::index_engine::profile::DeepBounds>,
+    ) {
+        let p = &r.stats.profile;
+        (
+            p.deep_skip_calls,
+            p.deep_skip_matches,
+            p.deep_out_subsumed,
+            p.deep_summary_subsumed,
+            p.deep_bounds.clone(),
+        )
+    }
+
+    /// Runs every engine on `facts`, checks that they agree, and returns the serial run.
+    fn index_all(facts: &IndexFacts, si: &IndexSourceInfo) -> IndexResult {
+        let [serial, others @ ..] = engines();
+        let a = taint_index_with_config(facts.clone(), serial, Some(&si.sites));
+        assert!(a.stats.profile.reached_fixpoint);
+        for config in others {
+            let what = format!("{:?} {:?}: ", config.parallelism, config.storage);
+            let b = taint_index_with_config(facts.clone(), config, Some(&si.sites));
+            assert_eq!(a.stats.final_locals, b.stats.final_locals, "{what}locals");
+            assert_eq!(site_counts(&a), site_counts(&b), "{what}site counts");
+            assert_eq!(deep_counts(&a), deep_counts(&b), "{what}deep counts");
+            assert_same_rows(&what, a.clone(), b);
+        }
+        a
+    }
+
+    /// The call sites in `caller` that call `callee`.
+    fn calls(facts: &IndexFacts, caller: FunctionId, callee: FunctionId) -> Vec<InsnId> {
+        let mut insns: Vec<_> = facts
+            .call
+            .iter()
+            .filter(|(_, t)| *t == callee)
+            .map(|(site, _)| crate::index_engine::unpack_site(site))
+            .filter(|s| s.func_id == caller)
+            .map(|s| s.insn_id)
+            .collect();
+        insns.sort();
+        insns
+    }
+
+    /// The `deep_assign` row a deep summary `n1.p1 <-* n2.p2` makes at call `insn` of `f`.
+    fn deep_row(
+        f: FunctionId,
+        insn: InsnId,
+        (n1, p1, n2, p2): (Root, &str, Root, &str),
+    ) -> (FunctionId, FlowVariable, Path, FlowVariable, Path) {
+        (
+            f,
+            FlowVariable::call_root(insn, n1),
+            path(p1),
+            FlowVariable::call_root(insn, n2),
+            path(p2),
+        )
+    }
+
+    fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
+        v.sort();
+        v
+    }
+
+    /// A deep summary is instantiated at each unconditional call of its function, as a
+    /// `deep_assign` edge between the call's vertices. It is not an `assign_like` edge.
+    #[test_log::test]
+    fn a_deep_summary_makes_a_deep_assign_at_each_unconditional_call() {
+        let (facts, si) = lower(
+            r"
+            int g(int a);
+            int f(int o) { int r1 = g(o); int r2 = g(r1); return r2; }",
+            &[("g", ret(), ".#value", arg(0), "")],
+        );
+        let (f, g) = (func_id(&si.sites, "f"), func_id(&si.sites, "g"));
+        let insns = calls(&facts, f, g);
+        assert_eq!(insns.len(), 2);
+        let result = index_all(&facts, &si);
+        let expected: Vec<_> = insns
+            .iter()
+            .map(|i| deep_row(f, *i, (ret(), ".#value", arg(0), "")))
+            .collect();
+        assert_eq!(sorted(result.deep_assign.clone()), sorted(expected.clone()));
+        for (f, y, _, x, _) in &expected {
+            assert!(
+                !result
+                    .assign_like
+                    .iter()
+                    .any(|(g, v1, _, v2, _)| g == f && ((v1, v2) == (y, x) || (v1, v2) == (x, y))),
+                "an assign_like edge between {y} and {x}: {:#?}",
+                result.assign_like
+            );
+        }
+        // `r2` reads `r1`, which holds the first site's result: `f` reads all of `o`.
+        let mut deep = facts.deep_summary.clone();
+        deep.push((f, ret(), path(".#value"), arg(0), Path::EMPTY));
+        assert_eq!(sorted(result.deep_summary.clone()), sorted(deep));
+        assert_eq!(site_counts(&result).2, Some(2));
+    }
+
+    /// A call resolved only through hybrid inlining holds under a decision, so a deep summary
+    /// of its target makes no `deep_assign` there. A direct call of the same target does.
+    #[test_log::test]
+    fn a_conditional_call_makes_no_deep_assign() {
+        let (facts, si) = lower(
+            r"
+            int twice(int p) { return p + p; }
+            int apply(int (*f)(int), int x) { return f(x); }
+            int wrap(int b) { return apply(twice, b); }
+            int direct(int b) { return twice(b); }",
+            &[("twice", ret(), "", arg(0), "")],
+        );
+        let (twice, apply, direct) = (
+            func_id(&si.sites, "twice"),
+            func_id(&si.sites, "apply"),
+            func_id(&si.sites, "direct"),
+        );
+        let result = index_all(&facts, &si);
+        assert!(
+            result
+                .resolved_call
+                .iter()
+                .any(|r| (r.0, r.2) == (apply, twice)),
+            "the indirect call did not resolve: {:#?}",
+            result.resolved_call
+        );
+        assert!(
+            result.stats.hybrid_context_assign > 0,
+            "the call is not conditional"
+        );
+        let expected: Vec<_> = calls(&facts, direct, twice)
+            .iter()
+            .map(|i| deep_row(direct, *i, (ret(), "", arg(0), "")))
+            .collect();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(result.deep_assign, expected);
+        assert_eq!(site_counts(&result).1, Some(0));
+    }
+
+    /// Two deep summaries of one callee with one destination are one site, with an edge
+    /// for each.
+    #[test_log::test]
+    fn two_deep_summaries_with_one_destination_share_a_site() {
+        let (facts, si) = lower(
+            r"
+            int g(int a, int b);
+            int f(int x, int y) { return g(x, y); }",
+            &[("g", ret(), "", arg(0), ""), ("g", ret(), "", arg(1), "")],
+        );
+        let (f, g) = (func_id(&si.sites, "f"), func_id(&si.sites, "g"));
+        let insn = calls(&facts, f, g)[0];
+        let result = index_all(&facts, &si);
+        assert_eq!(
+            sorted(result.deep_assign.clone()),
+            sorted(vec![
+                deep_row(f, insn, (ret(), "", arg(0), "")),
+                deep_row(f, insn, (ret(), "", arg(1), "")),
+            ])
+        );
+        let profile = &result.stats.profile;
+        assert_eq!(profile.max_sites_per_function, Some(1));
+    }
+
+    /// A site root flows like a formal inside its function, and never reaches a summary, the
+    /// global frame or an edge: the output is the run's without the deep summary.
+    #[test_log::test]
+    fn site_roots_never_reach_the_output() {
+        let src = r"
+            int k;
+            int g(int a);
+            int f(int o) { int r = g(o); k = r; return r; }";
+        let (plain, _) = lower(src, &[]);
+        let (facts, si) = lower(src, &[("g", ret(), "", arg(0), "")]);
+        let without = taint_index(plain);
+        let result = index_all(&facts, &si);
+        assert_eq!(result.deep_assign.len(), 1);
+        assert!(
+            result.stats.profile.site_source_locals_always.unwrap() > 1,
+            "the site root did not flow"
+        );
+        assert!(
+            result
+                .summary
+                .iter()
+                .all(|(_, n1, _, n2, _)| !n1.is_site() && !n2.is_site())
+        );
+        let IndexResult {
+            summary,
+            assign_like,
+            global_flow,
+            paths,
+            ..
+        } = result;
+        assert_eq!(sorted(summary), sorted(without.summary));
+        assert_eq!(sorted(assign_like), sorted(without.assign_like));
+        assert_eq!(sorted(global_flow), sorted(without.global_flow));
+        assert_eq!(sorted(paths), sorted(without.paths));
+    }
+
+    /// A deep summary's ports are model paths: `#value` enters the path set of a program that
+    /// never mentions it.
+    #[test_log::test]
+    fn deep_summary_ports_enter_the_path_set() {
+        let src = r"
+            int g(int a);
+            int f(int o) { return g(o); }";
+        let has_value = |r: &IndexResult| r.paths.iter().any(|(p,)| p.is_value());
+        let (plain, _) = lower(src, &[]);
+        assert!(!has_value(&taint_index(plain)));
+        let (facts, si) = lower(src, &[("g", ret(), ".#value", arg(0), "")]);
+        let result = index_all(&facts, &si);
+        assert!(has_value(&result), "{:?}", result.paths);
+    }
+
+    /// `sb = append(sb, o)`, `n` times, with `append: this.#value <-* arg1` returning `this`.
+    /// Returns the `locals` rows with a site source. Every engine indexes a chain of up to 100
+    /// calls; a longer one, only the serial in-memory engine: the LSM engine scans `locals` to
+    /// estimate its size at each of the chain's rounds, which takes minutes at a thousand.
+    fn chained_appends(n: usize) -> usize {
+        let body: String = (0..n).map(|_| "sb = append(sb, o);\n").collect();
+        let src = format!(
+            "void *append(void *sb, int o);
+             void *f(void *sb, int o) {{ {body} return sb; }}"
+        );
+        let (mut facts, si) = lower(&src, &[("append", arg(0), ".#value", arg(1), "")]);
+        let append = func_id(&si.sites, "append");
+        facts
+            .summary
+            .push((append, ret(), Path::EMPTY, arg(0), Path::EMPTY));
+        let result = if n <= 100 {
+            index_all(&facts, &si)
+        } else {
+            taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites))
+        };
+        assert_eq!(result.deep_assign.len(), n);
+        let p = &result.stats.profile;
+        assert_eq!(p.max_sites_per_function, Some(n));
+        assert_eq!(p.site_source_locals_conditional, Some(0));
+        p.site_source_locals_always.unwrap()
+    }
+
+    /// Each site reaches every later version of `sb`, so the rows with a site source grow as
+    /// the square of the chain (`2n² + 5n + 1` when written). The ceiling, fit to the two short
+    /// chains, pins that growth.
+    #[test_log::test]
+    fn site_rows_grow_with_chained_deep_calls() {
+        let counts: Vec<(usize, usize)> = [10, 100, 1000]
+            .into_iter()
+            .map(|n| (n, chained_appends(n)))
+            .collect();
+        log::info!("rows with a site source, by chain length: {counts:?}");
+        // The larger of the two short chains' rows per n², compared as fractions.
+        let [a, b] = [counts[0], counts[1]];
+        let (n0, rows0) = if a.1 * b.0 * b.0 >= b.1 * a.0 * a.0 {
+            a
+        } else {
+            b
+        };
+        for (n, rows) in counts {
+            assert!(
+                rows * n0 * n0 <= rows0 * n * n,
+                "{rows} rows for {n} calls, above {rows0}/{n0}² per n²"
+            );
+        }
+    }
+
+    /// The deep summaries of `f`, as `(n1, p1, n2, p2)`, sorted by content.
+    fn deep_of(r: &IndexResult, f: FunctionId) -> Vec<(Root, String, Root, String)> {
+        let mut rows: Vec<_> = r
+            .deep_summary
+            .iter()
+            .filter(|row| row.0 == f)
+            .map(|&(_, n1, p1, n2, p2)| (n1, p1.to_dot_string(), n2, p2.to_dot_string()))
+            .collect();
+        rows.sort_by(|a, b| {
+            (a.0.content_cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.content_cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        rows
+    }
+
+    /// The rows of an Ascent relation, from the profile.
+    fn rows(r: &IndexResult, relation: &str) -> usize {
+        r.stats.profile.relations[relation]
+    }
+
+    /// The relations that compute what a deep read reads.
+    const DEEP_RELATIONS: [&str; 7] = [
+        "deep_on",
+        "deep_under",
+        "deep_above",
+        "deep_out",
+        "site_out",
+        "site_nest",
+        "site_dst",
+    ];
+
+    /// A deep read composes up a chain of calls: `f(o) { r = g(o); return r; }` with
+    /// `g: ret <-* arg0` reads all of `o`, and so does `h(o) { return f(o); }`.
+    #[test_log::test]
+    fn to_string_composes() {
+        let (facts, si) = lower(
+            r"
+            int g(int a);
+            int f(int o) { int r = g(o); return r; }
+            int h(int o) { return f(o); }",
+            &[("g", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let whole = vec![(ret(), String::new(), arg(0), String::new())];
+        for name in ["g", "f", "h"] {
+            assert_eq!(deep_of(&result, func_id(&si.sites, name)), whole, "{name}");
+        }
+        assert_eq!(result.deep_assign.len(), 2);
+        assert!(result.stats.profile.site_out_scans > 0);
+        // A deep read is no copy: `f` and `h` have no ordinary summary from `o`.
+        assert!(result.summary.is_empty(), "{:?}", result.summary);
+    }
+
+    /// "Under" has any depth: a location one or two fields under the key is read.
+    #[test_log::test]
+    fn depth_is_any() {
+        let (facts, si) = lower(
+            r"
+            struct in { int g; };
+            struct s { int f; struct in t; };
+            struct s *mk(void);
+            int digest(struct s *x);
+            int one(int a) { struct s *x = mk(); x->f = a; return digest(x); }
+            int two(int a) { struct s *x = mk(); x->t.g = a; return digest(x); }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let whole = vec![(ret(), String::new(), arg(0), String::new())];
+        for name in ["one", "two"] {
+            assert_eq!(deep_of(&result, func_id(&si.sites, name)), whole, "{name}");
+        }
+        let has = |p: &str| result.paths.contains(&(path(p),));
+        assert!(has(".deref.f") && has(".deref.t.g"), "{:?}", result.paths);
+    }
+
+    /// A key below the reached prefix: `x` holds `a`, so a deep read of `x.f` reads `a.f`.
+    #[test_log::test]
+    fn key_below_a_reached_prefix() {
+        let (facts, si) = lower(
+            r"
+            struct s { int f; };
+            int g(struct s *x);
+            int f(struct s *a) { struct s *x = a; return g(x); }",
+            &[("g", ret(), "", arg(0), ".deref.f")],
+        );
+        let result = index_all(&facts, &si);
+        assert_eq!(
+            deep_of(&result, func_id(&si.sites, "f")),
+            vec![(ret(), String::new(), arg(0), ".deref.f".to_string())]
+        );
+        assert_eq!(rows(&result, "deep_above"), 2);
+    }
+
+    /// A deep summary covers a path the path set never enumerates: `x.f` holds `arg`, so
+    /// `digest(x)` reads all of `arg`, `.g` included, though `.f.g` is not admissible.
+    #[test_log::test]
+    fn implicit_paths() {
+        let (facts, si) = lower(
+            r"
+            struct item { int g; };
+            struct box { struct item *f; };
+            struct box *mk(void);
+            struct item *mki(void);
+            int digest(struct box *b);
+            int source(void);
+            void sink(int v);
+            int wrapper(struct item *arg) { struct box *x = mk(); x->f = arg; return digest(x); }
+            void top(void) { struct item *a = mki(); a->g = source(); sink(wrapper(a)); }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let has = |p: &str| result.paths.contains(&(path(p),));
+        assert!(has(".deref.f") && has(".deref.g"), "{:?}", result.paths);
+        assert!(!has(".deref.f.deref.g"), "{:?}", result.paths);
+        let (wrapper, top) = (func_id(&si.sites, "wrapper"), func_id(&si.sites, "top"));
+        assert_eq!(
+            deep_of(&result, wrapper),
+            vec![(ret(), String::new(), arg(0), String::new())]
+        );
+        let insn = calls(&facts, top, wrapper)[0];
+        assert!(
+            result
+                .deep_assign
+                .contains(&deep_row(top, insn, (ret(), "", arg(0), ""))),
+            "{:?}",
+            result.deep_assign
+        );
+    }
+
+    /// `first = digest(x); return digest(first);` with three fields of `x` holding `a`, `b` and
+    /// `c`: the second site reads what the first read, through `site_nest`.
+    #[test_log::test]
+    fn nested_deep_reads() {
+        let (facts, si) = lower(
+            r"
+            struct s { void *a; void *b; void *c; };
+            struct s *mk(void);
+            void *digest(void *x);
+            void *f(void *a, void *b, void *c) {
+                struct s *x = mk();
+                x->a = a; x->b = b; x->c = c;
+                void *first = digest(x);
+                return digest(first);
+            }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        assert_eq!(
+            deep_of(&result, func_id(&si.sites, "f")),
+            (0..3)
+                .map(|i| (ret(), String::new(), arg(i), String::new()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(rows(&result, "deep_assign"), 2);
+        assert_eq!(rows(&result, "site_nest"), 1);
+        // Three rows per site.
+        assert_eq!(rows(&result, "deep_out"), 6);
+    }
+
+    /// `x = self` and a deep read of `x`: `deep_out` holds `(self, q)` for each `self.q` that a
+    /// location under `x` holds, not only `(self, [])`, though `(self, [])` implies the others.
+    /// The count pins that redundancy.
+    #[test_log::test]
+    fn deep_out_redundancy_is_measured() {
+        let (facts, si) = lower(
+            r"
+            struct s { int a; int b; int c; };
+            int digest(struct s *x);
+            int f(struct s *self) {
+                struct s *x = self;
+                x->a = self->b;
+                x->b = self->c;
+                return digest(x);
+            }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        assert_eq!(
+            deep_of(&result, func_id(&si.sites, "f")),
+            ["", ".deref.b", ".deref.c"]
+                .map(|q| (ret(), String::new(), arg(0), q.to_string()))
+                .to_vec()
+        );
+        assert_eq!(rows(&result, "deep_out"), 3);
+    }
+
+    /// A call resolved only through hybrid inlining gets no deep site. It counts once as a
+    /// skipped call, though its callee has two deep summaries.
+    #[test_log::test]
+    fn skipped_conditional_call_is_counted_once() {
+        let (facts, si) = lower(
+            r"
+            int twice(int p) { return p + p; }
+            int apply(int (*f)(int), int x) { return f(x); }
+            int wrap(int b) { return apply(twice, b); }",
+            &[
+                ("twice", ret(), "", arg(0), ""),
+                ("twice", ret(), ".#value", arg(0), ""),
+            ],
+        );
+        let result = index_all(&facts, &si);
+        assert!(result.deep_assign.is_empty(), "{:?}", result.deep_assign);
+        assert_eq!(result.stats.profile.deep_skip_calls, Some(1));
+    }
+
+    /// `y = f(x)` through hybrid inlining, then a deep read of `y`: `y` holds `x` only under
+    /// the decision, so the read misses `x`, one skipped match. With `y = x` on another route
+    /// the row is `Always`: the read has `x`, and nothing is skipped.
+    fn conditional_row(also_direct: bool) -> IndexResult {
+        let assign = if also_direct { "if (c) y = x;" } else { "" };
+        let (facts, si) = lower(
+            &format!(
+                "int id(int p) {{ return p; }}
+                 int digest(int x);
+                 int apply(int (*f)(int), int x, int c) {{ int y = f(x); {assign} return digest(y); }}
+                 int wrap(int b, int c) {{ return apply(id, b, c); }}"
+            ),
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let apply = deep_of(&result, func_id(&si.sites, "apply"));
+        let read_x = apply.contains(&(ret(), String::new(), arg(1), String::new()));
+        assert_eq!(read_x, also_direct, "{apply:?}");
+        result
+    }
+
+    #[test_log::test]
+    fn skipped_conditional_row_is_counted() {
+        let result = conditional_row(false);
+        assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+        assert_eq!(result.stats.profile.deep_skip_matches, Some(1));
+    }
+
+    #[test_log::test]
+    fn a_row_that_becomes_always_is_not_counted() {
+        let result = conditional_row(true);
+        assert_eq!(result.stats.profile.deep_skip_matches, Some(0));
+    }
+
+    /// The program of `deep_out_redundancy_is_measured`: `(self, [])` covers `(self, .deref.b)`
+    /// and `(self, .deref.c)`, in `deep_out` and in `f`'s deep summaries.
+    #[test_log::test]
+    fn subsumed_rows_are_counted() {
+        let (facts, si) = lower(
+            r"
+            struct s { int a; int b; int c; };
+            int digest(struct s *x);
+            int f(struct s *self) {
+                struct s *x = self;
+                x->a = self->b;
+                x->b = self->c;
+                return digest(x);
+            }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        assert_eq!(rows(&result, "deep_out"), 3);
+        let p = &result.stats.profile;
+        assert_eq!(p.deep_out_subsumed, Some(2));
+        assert_eq!(p.deep_summary_subsumed, Some(2));
+        assert_eq!(p.deep_skip_calls, Some(0));
+        assert_eq!(p.deep_skip_matches, Some(0));
+    }
+
+    /// A deep read of `x.deref.f` where `x` holds `a.q` under a decision would read
+    /// `a.q.deref.f`. With `q = .#value` that concatenation fails, since no path goes on after
+    /// `#value`, and nothing is skipped; with `q` empty one match is.
+    #[test_log::test]
+    fn a_failed_concatenation_is_not_counted() {
+        let skipped = |q: &str| {
+            let (mut facts, si) = lower(
+                r"
+                struct t { int f; };
+                struct t *id(struct t *p);
+                int g(struct t *x);
+                int apply(struct t *(*h)(struct t *), struct t *a) {
+                    struct t *x = h(a);
+                    return g(x);
+                }
+                int wrap(struct t *a) { return apply(id, a); }",
+                &[("g", ret(), "", arg(0), ".deref.f")],
+            );
+            facts.summary.push((
+                func_id(&si.sites, "id"),
+                ret(),
+                Path::EMPTY,
+                arg(0),
+                path(q),
+            ));
+            let result = index_all(&facts, &si);
+            assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+            assert_eq!(rows(&result, "deep_above"), 2);
+            result.stats.profile.deep_skip_matches
+        };
+        assert_eq!(skipped(".#value"), Some(0));
+        assert_eq!(skipped(""), Some(1));
+    }
+
+    /// `r = digest(o); y = h(r); return digest(y)` with `h` resolved by hybrid inlining: `y`
+    /// holds the first site's whole result under a decision, so the second read misses what
+    /// the first read. With `h(r->f)`, `y` holds a field of that result, which a deep read
+    /// gives nothing, and nothing is skipped.
+    #[test_log::test]
+    fn a_field_of_an_inner_site_is_not_counted() {
+        let skipped = |passed: &str| {
+            let (facts, si) = lower(
+                &format!(
+                    "struct t {{ void *f; }};
+                     struct t *digest(void *x);
+                     void *id(void *p) {{ return p; }}
+                     struct t *apply(void *(*h)(void *), void *o) {{
+                         struct t *r = digest(o);
+                         void *y = h({passed});
+                         return digest(y);
+                     }}
+                     struct t *wrap(void *o) {{ return apply(id, o); }}"
+                ),
+                &[("digest", ret(), "", arg(0), "")],
+            );
+            let result = index_all(&facts, &si);
+            assert_eq!(rows(&result, "site_nest"), 0);
+            result.stats.profile.deep_skip_matches
+        };
+        assert_eq!(skipped("r->f"), Some(0));
+        assert_eq!(skipped("r"), Some(1));
+    }
+
+    /// `r = digest(src); G = h(r)` with `h` resolved by hybrid inlining: the global `G` holds
+    /// the site's result under a decision. From the global `K` that would be a deep read
+    /// between globals, which is no summary, so nothing is skipped; from the formal `o` it is
+    /// one skipped match.
+    #[test_log::test]
+    fn an_excluded_global_destination_is_not_counted() {
+        let skipped = |src: &str| {
+            let (facts, si) = lower(
+                &format!(
+                    "void *G;
+                     void *K;
+                     void *digest(void *x);
+                     void *id(void *p) {{ return p; }}
+                     void apply(void *(*h)(void *), void *o) {{ void *r = digest({src}); G = h(r); }}
+                     void wrap(void *o) {{ apply(id, o); }}"
+                ),
+                &[("digest", ret(), "", arg(0), "")],
+            );
+            let result = index_all(&facts, &si);
+            assert_eq!(deep_of(&result, func_id(&si.sites, "apply")), vec![]);
+            result.stats.profile.deep_skip_matches
+        };
+        assert_eq!(skipped("K"), Some(0));
+        assert_eq!(skipped("o"), Some(1));
+    }
+
+    /// Each function's deep-read rows against their bounds, on the program of
+    /// `nested_deep_reads`. They are in `profile.json` under `deep_bounds`.
+    #[test_log::test]
+    fn deep_bounds_are_checked() {
+        let (facts, si) = lower(
+            r"
+            struct s { void *a; void *b; void *c; };
+            struct s *mk(void);
+            void *digest(void *x);
+            void *f(void *a, void *b, void *c) {
+                struct s *x = mk();
+                x->a = a; x->b = b; x->c = c;
+                void *first = digest(x);
+                return digest(first);
+            }",
+            &[("digest", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let p = &result.stats.profile;
+        let bounds = p.deep_bounds.as_ref().expect("no bound checks");
+        log::info!("{bounds:#?}");
+        for (name, check) in [
+            ("deep_assign", &bounds.deep_assign),
+            ("site_out", &bounds.site_out),
+            ("deep_out", &bounds.deep_out),
+        ] {
+            assert_eq!(check.functions, 1, "{name}");
+            assert_eq!(check.violations, 0, "{name}");
+            let worst = check.worst.as_ref().unwrap();
+            assert_eq!(worst.function, "f", "{name}");
+            assert!(worst.rows <= worst.bound, "{name}: {worst:?}");
+        }
+        // Two calls of `digest`, one deep summary each.
+        let site = bounds.deep_assign.worst.as_ref().unwrap();
+        assert_eq!((site.rows, site.bound), (2, 2));
+        // Each site reads `a`, `b` and `c`.
+        let out = bounds.deep_out.worst.as_ref().unwrap();
+        assert_eq!(out.rows, 6);
+        assert_eq!(out.sites, Some(2));
+        assert_eq!(out.bound, 2 * out.pairs.unwrap());
+        assert!(out.pairs.unwrap() >= 3, "{out:?}");
+
+        let json = serde_json::to_value(p).unwrap();
+        for key in [
+            "deep_skip_calls",
+            "deep_skip_matches",
+            "deep_out_subsumed",
+            "deep_summary_subsumed",
+        ] {
+            assert!(json[key].is_u64(), "{key}: {}", json[key]);
+        }
+        let worst = &json["deep_bounds"]["deep_out"]["worst"];
+        for key in ["function", "function_id", "rows", "bound", "sites", "pairs"] {
+            assert!(!worst[key].is_null(), "{key}: {worst}");
+        }
+        let worst = &json["deep_bounds"]["deep_assign"]["worst"];
+        assert!(
+            worst["sites"].is_null() && worst["pairs"].is_null(),
+            "{worst}"
+        );
+    }
+
+    /// Without a deep model, the profile has none of the counts read after the fixpoint.
+    #[test_log::test]
+    fn no_deep_models_no_counts() {
+        let (facts, si) = lower(SRC, &[]);
+        let result = index_all(&facts, &si);
+        assert_eq!(deep_counts(&result), (None, None, None, None, None));
+        let json = serde_json::to_value(&result.stats.profile).unwrap();
+        for key in [
+            "deep_skip_calls",
+            "deep_skip_matches",
+            "deep_out_subsumed",
+            "deep_summary_subsumed",
+            "deep_bounds",
+        ] {
+            assert!(json.get(key).is_none(), "{key}");
+        }
+    }
+
+    /// Without a deep summary, every relation that computes "under" is empty, and the one rule
+    /// that scans `locals` deltas never started a scan: the gate's count is 0.
+    #[test_log::test]
+    fn no_deep_facts_no_new_rows() {
+        let (facts, si) = lower(SRC, &[]);
+        let result = index_all(&facts, &si);
+        for relation in DEEP_RELATIONS
+            .iter()
+            .chain(&["deep_summary", "deep_assign"])
+        {
+            assert_eq!(rows(&result, relation), 0, "{relation}");
+        }
+        assert_eq!(result.stats.profile.site_out_scans, 0);
+        assert!(result.deep_summary.is_empty() && result.deep_assign.is_empty());
+
+        // The control: one deep summary opens the gate.
+        let (mut facts, si) = lower(SRC, &[]);
+        with_deep_fact(&mut facts, &si.sites);
+        let result = index_all(&facts, &si);
+        assert_eq!(rows(&result, "deep_on"), 1);
+        assert!(result.stats.profile.site_out_scans > 0);
+    }
+
+    /// A deep read gives a field of its result nothing, so `return r->f` of a deep result is no
+    /// deep summary. The result itself is one, at whatever destination path holds it.
+    #[test_log::test]
+    fn a_field_of_the_result_is_not_deep() {
+        let (facts, si) = lower(
+            r"
+            struct s { int f; };
+            struct s *g(int o);
+            int v(int o);
+            int field(int o) { struct s *r = g(o); return r->f; }
+            int whole(int o) { int r = v(o); return r; }",
+            &[
+                ("g", ret(), "", arg(0), ""),
+                ("v", ret(), ".#value", arg(0), ""),
+            ],
+        );
+        let result = index_all(&facts, &si);
+        assert_eq!(deep_of(&result, func_id(&si.sites, "field")), vec![]);
+        assert_eq!(
+            deep_of(&result, func_id(&si.sites, "whole")),
+            vec![(ret(), ".#value".to_string(), arg(0), String::new())]
+        );
+    }
+
+    /// A deep read into a global path is a deep summary rooted at the global. One from a global
+    /// into a global is none.
+    #[test_log::test]
+    fn deep_read_into_a_global() {
+        let (facts, si) = lower(
+            r"
+            struct s { int f; };
+            struct s G;
+            int K;
+            int g(int a);
+            void from_formal(int o) { G.f = g(o); }
+            void from_global(void) { G.f = g(K); }",
+            &[("g", ret(), "", arg(0), "")],
+        );
+        let result = index_all(&facts, &si);
+        let from_formal = deep_of(&result, func_id(&si.sites, "from_formal"));
+        assert_eq!(from_formal.len(), 1, "{from_formal:?}");
+        let (n1, p1, n2, p2) = &from_formal[0];
+        assert_eq!(
+            n1.as_global().map(|g| g.name().to_string()),
+            Some("G".into())
+        );
+        assert_eq!((p1.as_str(), *n2, p2.as_str()), (".deref.f", arg(0), ""));
+        assert_eq!(deep_of(&result, func_id(&si.sites, "from_global")), vec![]);
+        // The global site did reach `G.f`: the summary is withheld, not missed.
+        assert_eq!(rows(&result, "site_dst"), 2);
+    }
+
+    /// Exact prefixes only: a key ending in the offset `[4]` reads nothing stored under `[8]`,
+    /// though `[4]·[4]` is `[8]`. The same key at `[8]` does.
+    #[test_log::test]
+    fn exact_prefix_only() {
+        let src = r"
+            int g(int *p);
+            int f(int *p, int a) { p[8] = a; return g(p); }";
+        let read = |key: &str| {
+            let (facts, si) = lower(src, &[("g", ret(), "", arg(0), key)]);
+            let result = index_all(&facts, &si);
+            deep_of(&result, func_id(&si.sites, "f"))
+        };
+        let stored = (ret(), String::new(), arg(1), String::new());
+        assert!(read(".[8]").contains(&stored), "{:?}", read(".[8]"));
+        assert!(!read(".[4]").contains(&stored), "{:?}", read(".[4]"));
+    }
+
+    /// A digest port `ret.#value` or `ret.f.#value` writes a string at `[]` or `.f`: both are
+    /// in the path set, which closes every `p.#value` with `p`.
+    #[test_log::test]
+    fn digest_ports_without_value_are_members() {
+        let (facts, si) = lower(
+            r"
+            int g(int a);
+            int f(int o) { return g(o); }",
+            &[
+                ("g", ret(), ".#value", arg(0), ""),
+                ("g", ret(), ".f.#value", arg(0), ""),
+            ],
+        );
+        let result = index_all(&facts, &si);
+        for p in ["", ".f"] {
+            assert!(
+                result.paths.contains(&(path(p),)),
+                "{p}: {:?}",
+                result.paths
+            );
+        }
+    }
+
+    /// The facts of an implicit intent sent from `send_from`: `set_action: arg0.<action> <-
+    /// arg1`, the send `send(i)`, `to_string: ret.#value <-* arg0`, and a filter for the action
+    /// `7` with the receiver `recv`.
+    fn intent_facts(src: &str, send_from: &str) -> (IndexFacts, IndexSourceInfo) {
+        use crate::facts::{FormalIndex, IntentKind, Str};
+        let (mut facts, si) = lower(src, &[("to_string", ret(), ".#value", arg(0), "")]);
+        let id = |name: &str| func_id(&si.sites, name);
+        let f = id(send_from);
+        facts
+            .summary
+            .push((id("set_action"), arg(0), *ACTION_PATH, arg(1), Path::EMPTY));
+        facts.intent_frame.push((f,));
+        let send = calls(&facts, f, id("send"))[0];
+        facts
+            .intent_send
+            .push((f, send, send, FormalIndex::new(0), IntentKind::Activity));
+        facts.intent_filter.push((
+            Str::from("7"),
+            Str::from(""),
+            IntentKind::Activity,
+            id("recv"),
+        ));
+        (facts, si)
+    }
+
+    const INTENT_DECLS: &str = r"
+        struct o { int action; };
+        int to_string(void *o);
+        void set_action(void *i, int a);
+        void send(void *i);
+        void recv(void) {}";
+
+    /// `sb` holds the constant itself, so `to_string(sb)` is that string: it crosses the deep
+    /// read, onto `ret` rather than `ret.#value`, and resolves the intent.
+    #[test_log::test]
+    fn a_constant_object_crosses_a_deep_read() {
+        let src = format!(
+            "{INTENT_DECLS}
+            void f(void *i) {{ int sb = 7; int s = to_string(sb); set_action(i, s); send(i); }}"
+        );
+        let (facts, si) = intent_facts(&src, "f");
+        let result = index_all(&facts, &si);
+        let (f, recv) = (func_id(&si.sites, "f"), func_id(&si.sites, "recv"));
+        let insn = calls(&facts, f, func_id(&si.sites, "to_string"))[0];
+        assert!(
+            result.const_reaches.iter().any(|(g, v, p, s)| *g == f
+                && *v == FlowVariable::call_root(insn, ret())
+                && p.is_empty()
+                && s.as_ref() == "7"),
+            "{:?}",
+            result.const_reaches
+        );
+        assert!(
+            result.intent_pair.iter().any(|r| (r.0, r.2) == (f, recv)),
+            "{:?}",
+            result.intent_pair
+        );
+    }
+
+    /// A constant in a field of the object read does not cross: `to_string(o)` is not
+    /// `o->action`.
+    #[test_log::test]
+    fn a_constant_field_does_not_cross() {
+        let src = format!(
+            "{INTENT_DECLS}
+            void f(void *i, struct o *o) {{ o->action = 7; int s = to_string(o); set_action(i, s); send(i); }}"
+        );
+        let (facts, si) = intent_facts(&src, "f");
+        let result = index_all(&facts, &si);
+        assert_eq!(result.deep_assign.len(), 1);
+        assert!(
+            result
+                .const_reaches
+                .iter()
+                .any(|(_, _, _, s)| s.as_ref() == "7"),
+            "the constant reached nothing"
+        );
+        assert_eq!(result.intent_pair, vec![]);
+    }
+}
+
+/// A library indexed alone saves its deep summaries, and a consumer that imports them by
+/// function name gets a deep site at its call of the library function. The library's deep
+/// summary is its input one, passed through the index into the saved table.
+#[test]
+fn a_summary_projects_deep_summaries_cross_into_its_consumer() {
+    use crate::facts::{Root, schema};
+    let ret = Root::formal((-1i16).into());
+    let arg0 = Root::formal(0i16.into());
+    let value = Path::parse(".#value").unwrap();
+
+    let (mut lib_facts, lib_si) = index_program(
+        program_from_string("int other(int a) { return 0; } int g(int a) { return a; }").0,
+    );
+    let lib_g = func_id(&lib_si.sites, "g");
+    lib_facts
+        .deep_summary
+        .push((lib_g, ret, value, arg0, Path::EMPTY));
+    let dir = tempfile::tempdir().unwrap();
+    crate::index_engine::taint_index(lib_facts)
+        .try_save(dir.path())
+        .unwrap();
+    let saved = schema::deep_summary::try_load_or_empty(dir.path()).unwrap();
+    assert_eq!(saved, vec![(lib_g, ret, value, arg0, Path::EMPTY)]);
+
+    let (mut facts, si) = index_program(
+        program_from_string("int g(int a); int main1(int o) { int r = g(o); return r; }").0,
+    );
+    for (f, d, dp, s, sp) in saved {
+        let name = lib_si.sites.get_function(f).unwrap().clone();
+        if let Some(f) = si.sites.get_function_id(name) {
+            facts.deep_summary.push((f, d, dp, s, sp));
+        }
+    }
+    let (main1, g) = (func_id(&si.sites, "main1"), func_id(&si.sites, "g"));
+    assert_eq!(facts.deep_summary.len(), 1);
+    assert_eq!(facts.deep_summary[0].0, g);
+    let insn = facts
+        .call
+        .iter()
+        .find(|(_, t)| *t == g)
+        .map(|(site, _)| crate::index_engine::unpack_site(site).insn_id)
+        .unwrap();
+    let result = crate::index_engine::taint_index(facts);
+    assert_eq!(
+        result.deep_assign,
+        vec![(
+            main1,
+            FlowVariable::call_root(insn, ret),
+            value,
+            FlowVariable::call_root(insn, arg0),
+            Path::EMPTY,
+        )]
+    );
 }

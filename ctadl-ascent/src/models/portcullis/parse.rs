@@ -263,9 +263,18 @@ peg::parser! {
             = s:position!() left:port_expr() _ op:flow_op() _ right:port_expr() e:position!()
             { RawFlow { left, op, right, span: span(s, e) } }
 
+        // Longest first, so that no arrow is taken for a prefix of a longer one. The deep forms
+        // with a star on a destination lex too, as a marker the checker rejects by name.
         rule flow_op() -> FlowOp
-            = "<->" { FlowOp::Both }
+            = "<-*->" { FlowOp::StarredDestination("<-*->") }
+            / "*<->" { FlowOp::StarredDestination("*<->") }
+            / "<->*" { FlowOp::StarredDestination("<->*") }
+            / "<->" { FlowOp::Both }
+            / "<-*" { FlowOp::DeepToLeft }
+            / "*<-" { FlowOp::StarredDestination("*<-") }
             / "<-" { FlowOp::ToLeft }
+            / "*->" { FlowOp::DeepToRight }
+            / "->*" { FlowOp::StarredDestination("->*") }
             / "->" { FlowOp::ToRight }
 
         // -------------------------------------------------------------------

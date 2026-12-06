@@ -52,3 +52,6 @@ multiset-diff.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # `Facts:*` cases read the gzipped fact tables a pcode import writes. Already built for zip.
 flate2 = "1"
+# `deep-eval` checks each input APK against the hash its suite list names. Already built for
+# source-info.
+sha2 = "0.10"
