@@ -1520,10 +1520,20 @@ mod deep {
 
     /// Runs every engine on `facts`, checks that they agree, and returns the serial run.
     fn index_all(facts: &IndexFacts, si: &IndexSourceInfo) -> IndexResult {
-        let [serial, others @ ..] = engines();
+        index_on(engines(), facts, si)
+    }
+
+    /// [`index_all`] on just `configs`, the first of which is the serial engine.
+    fn index_on(
+        configs: impl IntoIterator<Item = IndexConfig>,
+        facts: &IndexFacts,
+        si: &IndexSourceInfo,
+    ) -> IndexResult {
+        let mut configs = configs.into_iter();
+        let serial = configs.next().unwrap();
         let a = taint_index_with_config(facts.clone(), serial, Some(&si.sites));
         assert!(a.stats.profile.reached_fixpoint);
-        for config in others {
+        for config in configs {
             let what = format!("{:?} {:?}: ", config.parallelism, config.storage);
             let b = taint_index_with_config(facts.clone(), config, Some(&si.sites));
             assert_eq!(a.stats.final_locals, b.stats.final_locals, "{what}locals");
@@ -1720,8 +1730,8 @@ mod deep {
 
     /// `sb = append(sb, o)`, `n` times, with `append: this.#value <-* arg1` returning `this`.
     /// Returns the `locals` rows with a site source. Every engine indexes a chain of up to 100
-    /// calls; a longer one, only the serial in-memory engine: the LSM engine scans `locals` to
-    /// estimate its size at each of the chain's rounds, which takes minutes at a thousand.
+    /// calls; a longer one, all but the parallel in-memory engine, which takes minutes at a
+    /// thousand in a debug build.
     fn chained_appends(n: usize) -> usize {
         let body: String = (0..n).map(|_| "sb = append(sb, o);\n").collect();
         let src = format!(
@@ -1733,11 +1743,10 @@ mod deep {
         facts
             .summary
             .push((append, ret(), Path::EMPTY, arg(0), Path::EMPTY));
-        let result = if n <= 100 {
-            index_all(&facts, &si)
-        } else {
-            taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites))
-        };
+        let configs = engines()
+            .into_iter()
+            .filter(|c| n <= 100 || c.parallelism == Parallelism::Serial);
+        let result = index_on(configs, &facts, &si);
         assert_eq!(result.deep_assign.len(), n);
         let p = &result.stats.profile;
         assert_eq!(p.max_sites_per_function, Some(n));
