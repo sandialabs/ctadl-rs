@@ -1790,7 +1790,11 @@ fn connections_rest_as_full() {
 
 /// The connections follow the form of the query. Changing the owner of one end of one path
 /// result is reported, compared whole, as that result changed; compared by connections, it is
-/// the new connection when the form keeps that end, and nothing when it does not.
+/// the new connection when the form keeps that end, and nothing when it does not. So for
+/// `ties.c`'s absorbing runs: changing the owner of the source of one absorbing result is a new
+/// connection when the form keeps the source; changing the callee of its absorbed end is one
+/// when the form keeps the absorption; changing the owner of its absorbed end is none, since a
+/// connection reads only the absorption of that end.
 #[test]
 fn connections_follow_the_form() {
     for (path, name, expected) in [
@@ -1836,17 +1840,8 @@ fn connections_follow_the_form() {
             assert_conns_reported(&diff_pairs(&base.path, &b), form, &conns, &after, &what);
         }
     }
-}
 
-/// What `connections_follow_the_form` will also check, of `ties.c`'s absorbing runs under the
-/// four forms. Changing the owner of the source of one absorbing result is a new connection
-/// when the form keeps the source; changing the callee of its absorbed end is one when the form
-/// keeps the absorption; changing the owner of its absorbed end is none, since a connection
-/// reads only the absorption of that end. Compared whole, each is that result changed.
-/// Separate only while red.
-#[test]
-#[ignore = "red: phase 13"]
-fn absorbing_connections_follow_the_form() {
+    // The absorbing runs, under the four forms.
     for (query, out, expected) in [
         (
             "each source -> each absorbing",

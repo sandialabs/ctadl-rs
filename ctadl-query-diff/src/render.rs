@@ -19,11 +19,19 @@ pub(crate) fn result(r: &CanonResult<u32>, atoms: &Atoms) -> String {
     Value::Object(Json { atoms }.result(r)).to_string()
 }
 
-/// A connection as one line of JSON: `source` and `sink`, each when given, as a path result's
-/// properties print them; `{}` when neither is.
+/// The right side of a connection: a sink end, or an absorption, the callee and argument of an
+/// `absorbed` end.
+pub(crate) enum Right<'a> {
+    Sink(&'a End<u32>),
+    Absorbed { callee: u32, argument: u32 },
+}
+
+/// A connection as one line of JSON: `source`, then `sink` or `absorbed`, each when given, as
+/// a path result's properties print an end, and an absorption as `{"callee", "argument"}`;
+/// `{}` when neither is.
 pub(crate) fn connection(
     source: Option<&End<u32>>,
-    sink: Option<&End<u32>>,
+    right: Option<Right<'_>>,
     atoms: &Atoms,
 ) -> String {
     let json = Json { atoms };
@@ -31,8 +39,17 @@ pub(crate) fn connection(
     if let Some(e) = source {
         m.insert("source".into(), json.end(e));
     }
-    if let Some(e) = sink {
-        m.insert("sink".into(), json.end(e));
+    match right {
+        Some(Right::Sink(e)) => {
+            m.insert("sink".into(), json.end(e));
+        }
+        Some(Right::Absorbed { callee, argument }) => {
+            let mut a = Map::new();
+            a.insert("callee".into(), json.atom(callee));
+            a.insert("argument".into(), json.number(argument));
+            m.insert("absorbed".into(), Value::Object(a));
+        }
+        None => {}
     }
     Value::Object(m).to_string()
 }
@@ -44,6 +61,12 @@ struct Json<'a> {
 impl Json<'_> {
     fn atom(&self, a: u32) -> Value {
         Value::String(self.atoms.get(a).to_string())
+    }
+
+    /// An atom the parser made of a count, as the number it is.
+    fn number(&self, a: u32) -> Value {
+        let s = self.atoms.get(a);
+        s.parse::<u64>().map_or_else(|_| self.atom(a), Value::from)
     }
 
     fn atoms(&self, xs: &[u32]) -> Value {
@@ -199,6 +222,25 @@ impl Json<'_> {
         put("saturating", p.saturating.map(Value::Bool));
         put("source", p.source.as_ref().map(|e| self.end(e)));
         put("sink", p.sink.as_ref().map(|e| self.end(e)));
+        put(
+            "absorbed",
+            p.absorbed.as_ref().map(|e| {
+                let mut end = self.end(e);
+                if let Value::Object(m) = &mut end {
+                    if let Some(c) = p.absorbed_callee {
+                        m.insert("callee".into(), self.atom(c));
+                    }
+                    if let Some(k) = p.absorbed_argument {
+                        m.insert("argument".into(), self.number(k));
+                    }
+                }
+                end
+            }),
+        );
+        put(
+            "callSitesReached",
+            p.call_sites_reached.map(|a| self.number(a)),
+        );
         m
     }
 

@@ -20,7 +20,7 @@ pub struct Report {
     /// [`Options::limit`](crate::Options::limit) of the comparison.
     pub limit: usize,
     /// The results of every run of each file; when connections are compared, all but the path
-    /// results.
+    /// and absorbing results.
     pub results_a: usize,
     pub results_b: usize,
     /// Results A has more of than B, the first by their printed form.
@@ -28,7 +28,7 @@ pub struct Report {
     /// Results B has more of than A, the first by their printed form.
     pub more_in_b: Samples,
     /// The execution notifications of every invocation of each file; when connections are
-    /// compared, all but those that count path results with no code flow.
+    /// compared, all but those that count results with no code flow.
     pub notifications_a: usize,
     pub notifications_b: usize,
     /// Notifications A has more of than B, the first by their printed form.
@@ -49,15 +49,16 @@ pub struct Report {
     pub queries_more_in_a: Samples,
     /// Queries B has more of than A, the first by their printed form.
     pub queries_more_in_b: Samples,
-    /// The connections the path results give, when they are compared by those; absent
-    /// otherwise.
+    /// The connections the path and absorbing results give, when they are compared by those;
+    /// absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connections: Option<Connections>,
 }
 
-/// The connections each file's path results give, compared as sets. A connection is printed
-/// as one line of JSON with the ends the form keeps, `source` and `sink`, each as a path
-/// result's properties print it, and as `{}` when the form keeps neither.
+/// The connections each file's path and absorbing results give, compared as sets. A connection
+/// is printed as one line of JSON with the ends the form keeps, `source`, then `sink` or the
+/// absorption as `"absorbed":{"callee":…,"argument":…}`, an end as a path result's properties
+/// print it, and as `{}` when the form keeps neither.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Connections {
     /// How many distinct connections each file gives.

@@ -105,11 +105,14 @@ pub struct Parsed {
     pub queries: Vec<String>,
 }
 
-/// The form of a query: whether each side is `each`.
+/// The form of a query: whether each side is `each`, and whether its right side names
+/// `absorbing` rather than `sink`. `each_sink` says whether the right side is `each`, whichever
+/// relation it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Form {
     pub each_source: bool,
     pub each_sink: bool,
+    pub absorbing: bool,
 }
 
 impl Form {
@@ -117,11 +120,13 @@ impl Form {
     pub const ANY: Form = Form {
         each_source: false,
         each_sink: false,
+        absorbing: false,
     };
     /// `each -> each`.
     pub const EACH: Form = Form {
         each_source: true,
         each_sink: true,
+        absorbing: false,
     };
 }
 
@@ -222,7 +227,7 @@ fn status_row(i: &sarif::Invocation) -> String {
 /// The run's `query` property as compact JSON: its `text`, and its `name` when present. The
 /// number of `results` it records and its form are left out, since the results themselves are
 /// compared and the text names the form. `None` when the run records no query. Beside it, the
-/// form its `eachSource` and `eachSink` give.
+/// form its `eachSource` and `eachSink` give, with the relation its text names on the right.
 fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
     let Some(q) = run
         .properties
@@ -245,6 +250,7 @@ fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
         Some(_) => Err(err(key, "a string")),
     };
     let text = string("query.text", "text")?.ok_or(err("query.text", "a string"))?;
+    let absorbing = right_relation(&text) == "absorbing";
     let mut m = serde_json::Map::new();
     if let Some(name) = string("query.name", "name")? {
         m.insert("name".into(), Value::String(name));
@@ -262,10 +268,46 @@ fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
         (Some(each_source), Some(each_sink)) => RunForm::Recorded(Form {
             each_source,
             each_sink,
+            absorbing,
         }),
         _ => RunForm::Missing,
     };
     Ok((Some(sorted_keys(Value::Object(m)).to_string()), form))
+}
+
+/// The relation a query's text names on its right side: the name after the first `->` outside
+/// a string, past an `each` or `any`; empty when there is no `->`.
+fn right_relation(text: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut arrow = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '>' if !in_string && text[..i].ends_with('-') => {
+                arrow = Some(i + 1);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(start) = arrow else {
+        return "";
+    };
+    /// The leading name of `s`, and what follows it.
+    fn name(s: &str) -> (&str, &str) {
+        let s = s.trim_start();
+        let end = s
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(s.len());
+        s.split_at(end)
+    }
+    match name(&text[start..]) {
+        ("each" | "any", rest) => name(rest).0,
+        (word, _) => word,
+    }
 }
 
 fn raw_run(run: &sarif::Run, atoms: &mut Atoms) -> Result<RawRun<u32>, Error> {
@@ -477,10 +519,41 @@ fn props(bag: Option<&sarif::PropertyBag>, atoms: &mut Atoms) -> Result<Props<u3
             .transpose()?,
         source: get("source").map(|v| end(v, &SOURCE, atoms)).transpose()?,
         sink: get("sink").map(|v| end(v, &SINK, atoms)).transpose()?,
-        absorbed: None,
-        absorbed_callee: None,
-        absorbed_argument: None,
-        call_sites_reached: None,
+        absorbed: get("absorbed")
+            .map(|v| end(v, &ABSORBED, atoms))
+            .transpose()?,
+        absorbed_callee: get("absorbed")
+            .map(|v| {
+                let key = "absorbed.callee";
+                string(absorbed_field(v, key, "a string")?, key, atoms)
+            })
+            .transpose()?,
+        absorbed_argument: get("absorbed")
+            .map(|v| {
+                let key = "absorbed.argument";
+                count(absorbed_field(v, key, NON_NEGATIVE)?, key, atoms)
+            })
+            .transpose()?,
+        call_sites_reached: get("callSitesReached")
+            .map(|v| count(v, "callSitesReached", atoms))
+            .transpose()?,
+    })
+}
+
+/// The field of `absorbed`, an object, that `key` names after `absorbed.`, which must be there;
+/// its absence is the error that it is not `expected`.
+fn absorbed_field<'v>(
+    absorbed: &'v Value,
+    key: &'static str,
+    expected: &'static str,
+) -> Result<&'v Value, Error> {
+    let field = key
+        .strip_prefix("absorbed.")
+        .expect("a field of `absorbed`");
+    absorbed.get(field).ok_or(Error::Property {
+        key,
+        expected,
+        owner: Owner::Result,
     })
 }
 
@@ -512,8 +585,18 @@ const SINK: EndKeys = EndKeys {
     saturating: "sink.saturating",
 };
 
-/// A path result's `source` or `sink`: an object with a `taintVertex`, an `owner`, and
-/// optionally `caller`, `physicalLocations` (absent is empty) and `saturating`.
+const ABSORBED: EndKeys = EndKeys {
+    end: "absorbed",
+    vertex: "absorbed.taintVertex",
+    owner: "absorbed.owner",
+    caller: "absorbed.caller",
+    physical: "absorbed.physicalLocations",
+    saturating: "absorbed.saturating",
+};
+
+/// A path result's `source` or `sink`, or an absorbing result's `absorbed`: an object with a
+/// `taintVertex`, an `owner`, and optionally `caller`, `physicalLocations` (absent is empty)
+/// and `saturating`. The `callee` and `argument` of `absorbed` are read beside it.
 fn end(v: &Value, keys: &EndKeys, atoms: &mut Atoms) -> Result<End<u32>, Error> {
     let Value::Object(m) = v else {
         return Err(Error::Property {
@@ -578,6 +661,19 @@ fn flag(v: &Value, key: &'static str) -> Result<bool, Error> {
         expected: "a boolean",
         owner: Owner::Result,
     })
+}
+
+const NON_NEGATIVE: &str = "a non-negative integer";
+
+/// A non-negative integer, interned as its decimal text.
+fn count(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<u32, Error> {
+    v.as_u64()
+        .map(|n| atoms.intern(&n.to_string()))
+        .ok_or(Error::Property {
+            key,
+            expected: NON_NEGATIVE,
+            owner: Owner::Result,
+        })
 }
 
 fn string(v: &Value, key: &'static str, atoms: &mut Atoms) -> Result<u32, Error> {
@@ -833,7 +929,42 @@ mod tests {
         });
         d["runs"][0]["results"][0]["properties"]["sink"] =
             json!({"taintVertex": "local(x)", "owner": "global g"});
+        d["runs"][0]["results"]
+            .as_array_mut()
+            .unwrap()
+            .insert(3, absorbing_result());
         d
+    }
+
+    /// A `C0007.absorbing-function` result as `ctadl query` writes one, which `doc()` holds
+    /// beside the older `C0007` result.
+    fn absorbing_result() -> Value {
+        json!({
+            "ruleId": "C0007.absorbing-function",
+            "kind": "review",
+            "level": "none",
+            "message": {
+                "text": "Taint reaches argument 0 of log_one, which has no body and no model"
+            },
+            "locations": [{"logicalLocations": [{"index": 0}]}],
+            "properties": {
+                "taintLabels": ["L"],
+                "sourceFunctions": ["src"],
+                "source": {"taintVertex": "call-arg(20, -1)", "owner": "function src"},
+                "absorbed": {
+                    "taintVertex": "call-arg(21, 0)",
+                    "owner": "function log_one",
+                    "caller": "main",
+                    "physicalLocations": [{
+                        "artifactLocation": {"uri": "a.c", "index": 0},
+                        "region": {"startLine": 21}
+                    }],
+                    "callee": "log_one",
+                    "argument": 0
+                },
+                "callSitesReached": 2
+            }
+        })
     }
 
     fn parse(v: &Value, atoms: &mut Atoms) -> Result<Parsed, Error> {
@@ -871,6 +1002,8 @@ mod tests {
     const INV: &str = "/runs/0/invocations/0";
     /// The execution notification `doc()` writes first.
     const NOTE: &str = "/runs/0/invocations/0/toolExecutionNotifications/0";
+    /// The properties of `doc()`'s absorbing result.
+    const ABSORBING: &str = "/runs/0/results/3/properties";
 
     /// `doc()`'s notification and status rows, sorted.
     const NOTIFICATION_ROWS: [&str; 2] = [
@@ -886,6 +1019,7 @@ mod tests {
     const FORM: RunForm = RunForm::Recorded(Form {
         each_source: false,
         each_sink: true,
+        absorbing: false,
     });
 
     /// Every kept field of `doc()` lands where the raw types say.
@@ -1072,6 +1206,43 @@ mod tests {
                     },
                 },
                 RawResult {
+                    rule: Some(a("C0007.absorbing-function")),
+                    kind: a("review"),
+                    level: a("none"),
+                    locations: vec![logical_only(0)],
+                    code_flows: vec![],
+                    props: Props {
+                        labels: Some(vec![a("L")]),
+                        source_fns: Some(vec![a("src")]),
+                        source: Some(End {
+                            vertex: a("call-arg(20, -1)"),
+                            owner: a("function src"),
+                            caller: None,
+                            physical: vec![],
+                            saturating: None,
+                        }),
+                        absorbed: Some(End {
+                            vertex: a("call-arg(21, 0)"),
+                            owner: a("function log_one"),
+                            caller: Some(a("main")),
+                            physical: vec![Physical {
+                                base: None,
+                                uri: Some(a("a.c")),
+                                region: Region {
+                                    start_line: Some(21),
+                                    ..no_region.clone()
+                                },
+                                address: None,
+                            }],
+                            saturating: None,
+                        }),
+                        absorbed_callee: Some(a("log_one")),
+                        absorbed_argument: Some(a("0")),
+                        call_sites_reached: Some(a("2")),
+                        ..none.clone()
+                    },
+                },
+                RawResult {
                     rule: None,
                     kind: a("fail"),
                     level: a("warning"),
@@ -1110,87 +1281,10 @@ mod tests {
             "CFG1",
             "q",
             "source(kind = \"L\") -> each sink",
+            "Taint reaches argument 0 of log_one, which has no body and no model",
         ] {
             assert_eq!(atoms.get_id(s), None, "{s}");
         }
-    }
-
-    /// A `C0007.absorbing-function` result as `ctadl query` writes one, kept apart from `doc()`
-    /// only while red, after which it sits beside the older `C0007` result there.
-    fn absorbing_result() -> Value {
-        json!({
-            "ruleId": "C0007.absorbing-function",
-            "kind": "review",
-            "level": "none",
-            "message": {
-                "text": "Taint reaches argument 0 of log_one, which has no body and no model"
-            },
-            "locations": [{"logicalLocations": [{"index": 0}]}],
-            "properties": {
-                "taintLabels": ["L"],
-                "sourceFunctions": ["src"],
-                "source": {"taintVertex": "call-arg(20, -1)", "owner": "function src"},
-                "absorbed": {
-                    "taintVertex": "call-arg(21, 0)",
-                    "owner": "function log_one",
-                    "caller": "main",
-                    "physicalLocations": [{
-                        "artifactLocation": {"uri": "a.c", "index": 0},
-                        "region": {"startLine": 21}
-                    }],
-                    "callee": "log_one",
-                    "argument": 0
-                },
-                "callSitesReached": 2
-            }
-        })
-    }
-
-    /// What `reads_kept_fields` will also assert of [`absorbing_result`]: its `absorbed` end,
-    /// that end's callee and argument, and `callSitesReached`; the other results read as
-    /// without it. Separate only while red.
-    #[test]
-    #[ignore = "red: phase 13"]
-    fn reads_absorbed_fields() {
-        let mut atoms = Atoms::new();
-        let base = parse(&doc(), &mut atoms).unwrap();
-        let mut d = doc();
-        d["runs"][0]["results"]
-            .as_array_mut()
-            .unwrap()
-            .insert(3, absorbing_result());
-        let mut parsed = parse(&d, &mut atoms).unwrap();
-        let r = parsed.runs[0].results.remove(3);
-        assert_eq!(parsed, base);
-        let s = |x: Option<u32>| x.map(|a| atoms.get(a));
-        assert_eq!(s(r.rule), Some("C0007.absorbing-function"));
-        assert_eq!((atoms.get(r.kind), atoms.get(r.level)), ("review", "none"));
-        let p = &r.props;
-        assert_eq!(p.labels.as_deref().map(|xs| xs.len()), Some(1));
-        assert_eq!(p.sink_labels, None);
-        assert_eq!(p.sink, None);
-        assert_eq!(
-            s(p.source.as_ref().map(|e| e.vertex)),
-            Some("call-arg(20, -1)")
-        );
-        let absorbed = p.absorbed.as_ref().expect("an `absorbed` end");
-        assert_eq!(atoms.get(absorbed.vertex), "call-arg(21, 0)");
-        assert_eq!(atoms.get(absorbed.owner), "function log_one");
-        assert_eq!(s(absorbed.caller), Some("main"));
-        let lines: Vec<Option<i64>> = absorbed
-            .physical
-            .iter()
-            .map(|ph| ph.region.start_line)
-            .collect();
-        assert_eq!(lines, [Some(21)]);
-        assert_eq!(absorbed.saturating, None);
-        assert_eq!(s(p.absorbed_callee), Some("log_one"));
-        assert_eq!(s(p.absorbed_argument), Some("0"));
-        assert_eq!(s(p.call_sites_reached), Some("2"));
-        assert_eq!(
-            atoms.get_id("Taint reaches argument 0 of log_one, which has no body and no model"),
-            None
-        );
     }
 
     /// A change to any kept field changes the parse.
@@ -1276,6 +1370,17 @@ mod tests {
                 "/runs/0/results/2/properties/taintedFormals".into(),
                 json!({"1": ["L", "M"]}),
             ),
+            (
+                format!("{ABSORBING}/absorbed/taintVertex"),
+                json!("call-arg(22, 0)"),
+            ),
+            (
+                format!("{ABSORBING}/absorbed/physicalLocations/0/region/startLine"),
+                json!(22),
+            ),
+            (format!("{ABSORBING}/absorbed/callee"), json!("log_two")),
+            (format!("{ABSORBING}/absorbed/argument"), json!(1)),
+            (format!("{ABSORBING}/callSitesReached"), json!(1)),
             (format!("{INV}/executionSuccessful"), json!(false)),
             (format!("{INV}/exitCode"), json!(1)),
             (format!("{NOTE}/level"), json!("error")),
@@ -1303,6 +1408,8 @@ mod tests {
             format!("{QUERY}/eachSource"),
             format!("{QUERY}/eachSink"),
             QUERY.into(),
+            format!("{ABSORBING}/callSitesReached"),
+            format!("{ABSORBING}/absorbed"),
         ] {
             let removed = remove(std::slice::from_ref(&ptr));
             assert_ne!(parse(&removed, &mut atoms).unwrap(), base, "{ptr}");
@@ -1554,14 +1661,58 @@ mod tests {
                 other => panic!("{ptr}: {other:?}"),
             }
         }
-        for (path, key) in [
-            ("source/taintVertex", "source.taintVertex"),
-            ("sink/owner", "sink.owner"),
+        for (ptr, value, key, expected) in [
+            ("absorbed", json!(["x"]), "absorbed", "an object"),
+            ("absorbed/owner", json!(1), "absorbed.owner", "a string"),
+            (
+                "absorbed/callee",
+                json!(null),
+                "absorbed.callee",
+                "a string",
+            ),
+            (
+                "absorbed/argument",
+                json!(-1),
+                "absorbed.argument",
+                "a non-negative integer",
+            ),
+            (
+                "absorbed/argument",
+                json!("0"),
+                "absorbed.argument",
+                "a non-negative integer",
+            ),
+            (
+                "callSitesReached",
+                json!(1.5),
+                "callSitesReached",
+                "a non-negative integer",
+            ),
         ] {
-            match parse(
-                &remove(&[&format!("{FIRST}/properties/{path}")]),
-                &mut atoms,
-            ) {
+            match parse(&edit(&[(format!("{ABSORBING}/{ptr}"), value)]), &mut atoms) {
+                Err(e @ Error::Property { key: k, owner, .. }) => {
+                    assert_eq!((k, owner), (key, Owner::Result), "{ptr}");
+                    assert_eq!(
+                        e.to_string(),
+                        format!("result property `{key}` is not {expected}")
+                    );
+                }
+                other => panic!("{ptr}: {other:?}"),
+            }
+        }
+        for (path, key) in [
+            (
+                format!("{FIRST}/properties/source/taintVertex"),
+                "source.taintVertex",
+            ),
+            (format!("{FIRST}/properties/sink/owner"), "sink.owner"),
+            (format!("{ABSORBING}/absorbed/callee"), "absorbed.callee"),
+            (
+                format!("{ABSORBING}/absorbed/argument"),
+                "absorbed.argument",
+            ),
+        ] {
+            match parse(&remove(&[&path]), &mut atoms) {
                 Err(Error::Property { key: k, .. }) => assert_eq!(k, key),
                 other => panic!("{path}: {other:?}"),
             }
@@ -1745,6 +1896,35 @@ mod tests {
             let parsed = parse(&lacking, &mut atoms).unwrap();
             assert_eq!(parsed.queries, [QUERY_ROW, QUERY_ROW], "{flag}");
             assert_eq!(parsed.forms, [FORM, RunForm::Missing], "{flag}");
+        }
+    }
+
+    /// A form's right side is `absorbing` when the text names that relation after the arrow,
+    /// whatever a string on either side holds.
+    #[test]
+    fn the_text_names_the_right_side() {
+        let mut atoms = Atoms::new();
+        for (text, absorbing) in [
+            ("query(each source -> each absorbing);", true),
+            ("source -> absorbing", true),
+            ("query(any source -> any absorbing);", true),
+            ("query(source(kind = \"a\") ->absorbing);", true),
+            ("source -> each sink", false),
+            ("query(source(kind = \"a -> absorbing\") -> sink);", false),
+            (
+                "query(source(kind = \"\\\" -> absorbing\") -> sink);",
+                false,
+            ),
+            ("source -> absorbing_too", false),
+            ("absorbing", false),
+        ] {
+            let parsed = parse(&edit(&[(format!("{QUERY}/text"), json!(text))]), &mut atoms);
+            let want = RunForm::Recorded(Form {
+                each_source: false,
+                each_sink: true,
+                absorbing,
+            });
+            assert_eq!(parsed.unwrap().forms, [want], "{text}");
         }
     }
 

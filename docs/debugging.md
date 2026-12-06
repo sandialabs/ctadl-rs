@@ -451,7 +451,7 @@ It exits 2, naming the file and `--strict`; here `old.sarif` is the `a.sarif` of
 below with `source` removed from its path result:
 
 ```
-Error: old.sarif: a path result has no `source` or no `sink` property, as in a file an older `ctadl query` wrote; `--strict` compares it
+Error: old.sarif: a path result has no `source` or no `sink` property, as in a file an older `ctadl query` wrote, or an absorbing result no `source` or no `absorbed`; `--strict` compares it
 ```
 
 `--strict` compares each result whole, path and absorbing results included. The results of every

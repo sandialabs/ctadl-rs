@@ -94,16 +94,21 @@ pub enum Command {
     /// `each -> any`, the sink under `any -> each`, and under `any -> any`, or when no query is
     /// recorded, nothing, so that only whether a file has a path is compared. The two files'
     /// sets of these connections are compared. Two ends are equal when their vertex, owner,
-    /// caller, physical locations and, for a source, saturating flag are. The default ignores a
-    /// path result's labels and interior steps, how many path results give one connection, the
-    /// kinds (`taintLabels`) on source and sink results, and the notification that counts paths
-    /// without a code flow. It refuses a file with a path result that lacks
-    /// `source` or `sink`, or whose recorded query lacks its form (`eachSource`, `eachSink`),
-    /// as a file an older `ctadl query` wrote may; `--strict` accepts it.
+    /// caller, physical locations and, for a source, saturating flag are. The `C0007` absorbing
+    /// results of a query whose right side is `absorbing` are compared the same way, each by its
+    /// `source` and the absorption of its `absorbed`, the callee and argument, in place of a
+    /// sink; two absorptions are equal when their callee and argument are. The default ignores
+    /// a path or absorbing result's labels and interior steps, an absorbing result's
+    /// `callSitesReached` and the rest of its `absorbed`, how many results give one connection,
+    /// the kinds (`taintLabels`) on source and sink results, and the notification that counts
+    /// results without a code flow. It refuses a file with a path result that lacks `source` or
+    /// `sink`, or whose recorded query lacks its form (`eachSource`, `eachSink`), as a file an
+    /// older `ctadl query` wrote may, or with an absorbing result that lacks `source` or
+    /// `absorbed`; `--strict` accepts it.
     ///
-    /// `--strict` compares each result whole, path results included. The steps of a thread
-    /// flow are compared in order, each by its kinds, its location, and its `taintVertex`,
-    /// `callee` and `summarized` properties.
+    /// `--strict` compares each result whole, path and absorbing results included. The steps of
+    /// a thread flow are compared in order, each by its kinds, its location, and its
+    /// `taintVertex`, `callee` and `summarized` properties.
     ///
     /// In both, the results of every run in a file are compared as one multiset. The execution
     /// notifications of every invocation are compared as one multiset, each by all it holds but
@@ -120,11 +125,11 @@ pub enum Command {
     ///
     /// The first line of output is `IDENTICAL` or `DIFFERENT`. Then the two files, the line
     /// `flag: --strict` under `--strict`, how many results each file holds (by default, not
-    /// counting path results), and at most `--limit` results per side that occur more often
-    /// there, ordered by content, each with how many times A and B hold it, and how many were
-    /// not shown. By default, then how many connections each file has and at most `--limit`
-    /// per side that only it has, each as one line of JSON. Then the same as for results, for
-    /// notifications, for invocations and for queries.
+    /// counting path or absorbing results), and at most `--limit` results per side that occur
+    /// more often there, ordered by content, each with how many times A and B hold it, and how
+    /// many were not shown. By default, then how many connections each file has and at most
+    /// `--limit` per side that only it has, each as one line of JSON. Then the same as for
+    /// results, for notifications, for invocations and for queries.
     ///
     /// Exits 0 when everything compared is the same, 1 when anything differs, and 2 on an
     /// error: an unreadable file, malformed SARIF, a step `taintVertex` or `callee` that is not
@@ -189,9 +194,10 @@ pub struct DiffQueryArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Compare each result whole, path results included, rather than which sources reach which
-    /// sinks. Accepts a file whose path result lacks `source` or `sink`, or whose recorded
-    /// query lacks its form.
+    /// Compare each result whole, path and absorbing results included, rather than which
+    /// sources reach which sinks or absorptions. Accepts a file whose path result lacks `source`
+    /// or `sink`, whose absorbing result lacks `source` or `absorbed`, or whose recorded query
+    /// lacks its form.
     #[arg(long)]
     pub strict: bool,
 }
