@@ -1993,8 +1993,9 @@ impl Lowering {
         }
     }
 
-    /// The call style for a resolved callee slot: a direct call to a named target,
-    /// else an indirect call through the callee value.
+    /// The call style for a resolved callee slot: an indirect call through the
+    /// value of a global in [`Lowering::func_ptr_globals`], else a direct call to a
+    /// named target, else an indirect call through the callee value.
     fn call_style_for(&mut self, callee: Slot) -> CallStyle {
         if callee.call_by_value
             && let Exp::Path(v) = callee.exp
