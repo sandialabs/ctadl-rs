@@ -1691,6 +1691,7 @@ impl Lowering {
         }
         let has_receiver = callee_pos.is_some_and(|p| p >= 1 && !popped[p - 1].is_null);
 
+        // `@staticmethod` lowers to this call on the function it decorates.
         if callee.as_ref().and_then(|c| c.name.as_deref()) == Some("staticmethod")
             && let [Exp::ObjectRef(CallObject::FunctionPtr(f))] = args.as_slice()
         {
@@ -2380,7 +2381,7 @@ impl Lowering {
     /// `sink`), or an already-qualified id (a funcptr / `__init__` edge) — is kept
     /// verbatim, so it still resolves to its external stub or exact function.
     /// Ambiguous bare names emit *all* candidates (sound over-approximation).
-    /// A call that passes a receiver to static methods only passes it no more.
+    /// A method call whose every callee is a static method loses its receiver.
     fn resolve_call_edges(&mut self) {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
