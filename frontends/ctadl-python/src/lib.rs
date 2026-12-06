@@ -12,9 +12,9 @@
 //! `jump_targets`, then simulate the operand stack **per basic block** to emit
 //! `Assign` / `Load` / `Store` / `CallAssign` statements.
 //!
-//! The stack is simulated starting empty at each block entry; a pop from an empty
-//! stack synthesizes a fresh temporary (a value that, in the real interpreter,
-//! arrived on the stack from a predecessor block). Flows through *named locals*
+//! Each block is simulated from the stack its predecessors leave; a pop from an
+//! empty stack synthesizes a fresh temporary (a value that, in the real
+//! interpreter, arrived by a path not threaded through). Flows through *named locals*
 //! (`STORE_FAST`/`LOAD_FAST`) and *globals/attributes* (`STORE_GLOBAL`,
 //! `STORE_ATTR`, …) — which is how ordinary Python data flow travels — are
 //! therefore captured across blocks; only values left on the operand stack across
@@ -543,22 +543,21 @@ impl Lowering {
             .collect();
 
         // Operand-stack values that live across a block boundary (loop
-        // accumulators, the `FOR_ITER` iterator, exception values) are threaded
-        // through: each block is simulated starting from an entry stack seeded by
-        // its first-processed predecessor. Blocks run in ascending-offset order, so
-        // a pre-loop predecessor seeds a loop header before the back-edge is seen
-        // (first-writer-wins keeps that loop-invariant seed).
+        // accumulators, the `FOR_ITER` iterator, exception values, a conditional
+        // expression's value) are threaded through: each block is simulated
+        // starting from an entry stack seeded by its first-processed predecessor.
+        // A later predecessor of a block not yet lowered (a forward join) is merged
+        // in: where it disagrees with the seed on a slot, the block reads a fresh
+        // temp that each predecessor assigns its own value to at its end. Blocks
+        // run in ascending-offset order, so a pre-loop predecessor seeds a loop
+        // header before the back edge is seen, and the header keeps that seed.
         let mut entry_stacks: BTreeMap<BasicBlockIdx, Vec<Slot>> = BTreeMap::new();
-        // A forward join (a conditional expression's two arms) takes the stack of
-        // more than one predecessor. Where they disagree on a slot, the join reads
-        // a fresh temp that every predecessor assigns its own value to at its end.
-        // `seeded_by` is the predecessor whose exit stack seeded each block and
-        // the source info of its last instruction; `join_temps` is the temp made
-        // for each slot (by index) of a join's entry stack; `lowered` holds the
-        // blocks already simulated, whose entry stack can no longer change.
+        // The predecessor that seeded each block, and its last instruction's
+        // source info.
         let mut seeded_by: BTreeMap<BasicBlockIdx, (BasicBlockIdx, SourceInfo)> = BTreeMap::new();
-        let mut join_temps: BTreeMap<BasicBlockIdx, BTreeMap<usize, VariableRef>> =
-            BTreeMap::new();
+        // Each join's temps, by slot index into its entry stack.
+        let mut join_temps: BTreeMap<BasicBlockIdx, BTreeMap<usize, VariableRef>> = BTreeMap::new();
+        // Blocks already simulated, whose entry stack can no longer change.
         let mut lowered: BTreeSet<BasicBlockIdx> = BTreeSet::new();
 
         // Seed each <=3.11 `SETUP_*` handler with the exception triple, all modeled
@@ -628,11 +627,7 @@ impl Lowering {
                 });
             }
 
-            // Thread this block's exit stack to each successor. The first
-            // predecessor seeds it; a later one reaching a successor not yet
-            // lowered is merged in through join temps. One reaching a lowered
-            // successor (a loop back edge) is dropped, so a loop header keeps its
-            // pre-loop seed rather than the back edge's.
+            // Thread this block's exit stack to each successor.
             if let Some(Terminator {
                 kind: TerminatorKind::Goto { targets },
                 ..
