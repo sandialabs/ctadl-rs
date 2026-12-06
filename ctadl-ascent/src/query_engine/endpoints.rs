@@ -316,6 +316,9 @@ pub struct BuiltSanitizers {
     /// Each match that applies at a site, with every resolved target of its sites, sorted and
     /// deduplicated.
     pub site_callees: Vec<(SanitizerMatch, Vec<facts::FunctionId>)>,
+    /// The functions a function-anchored match resolved to, on any port, whether or not it has
+    /// a site: a bodiless one absorbs nothing.
+    pub sanitized_functions: BTreeSet<facts::FunctionId>,
     /// Names matched that the index does not contain, deduplicated.
     pub unresolved_functions: BTreeSet<String>,
 }
@@ -389,6 +392,7 @@ pub fn build_sanitizer_sites(
             sites: Vec::new(),
             skipped: Vec::new(),
             site_callees: Vec::new(),
+            sanitized_functions: BTreeSet::new(),
             unresolved_functions,
         };
     }
@@ -498,6 +502,7 @@ pub fn build_sanitizer_sites(
         sites,
         skipped,
         site_callees,
+        sanitized_functions: BTreeSet::new(),
         unresolved_functions,
     }
 }
@@ -741,6 +746,55 @@ mod tests {
         }
     }
 
+    /// The functions a sanitizer makes absorb nothing: each a function anchor resolved to, with
+    /// a site or not, and none of a call-site anchor's.
+    #[test]
+    #[ignore = "red: phase 11"]
+    fn function_anchors_name_their_functions() {
+        use super::build_sanitizer_sites;
+        use crate::facts::{Function, IdMap};
+        use crate::models::FormalIndexTypeTag;
+        use crate::models::matches::SanitizerMatch;
+        use std::collections::{BTreeSet, HashMap};
+
+        let mut idmap = IdMap::new();
+        let mut add = |name: &str| idmap.get_or_add_function(Function(name.into()));
+        let (f, esc, other, lonely) = (add("f"), add("esc"), add("other"), add("lonely"));
+        let at = |insn: u64| PackedInsnSiteId::try_from_parts(f, InsnId::new(insn)).unwrap();
+        let call = vec![(at(10), esc), (at(12), esc), (at(12), other)];
+        let on_arg = |function: &str, callsite_scoped| SanitizerMatch {
+            function: function.into(),
+            selector_ty: FormalIndexTypeTag::Index,
+            index: Some(0),
+            path: Path::empty(),
+            in_function: None,
+            callsite_scoped,
+        };
+        let rows: Vec<(&str, Vec<SanitizerMatch>, Vec<FunctionId>)> = vec![
+            ("a function anchor", vec![on_arg("esc", false)], vec![esc]),
+            (
+                "two function anchors",
+                vec![on_arg("esc", false), on_arg("other", false)],
+                vec![esc, other],
+            ),
+            (
+                "a function with no call",
+                vec![on_arg("lonely", false)],
+                vec![lonely],
+            ),
+            ("a call-site anchor", vec![on_arg("esc", true)], vec![]),
+            (
+                "a name not in the index",
+                vec![on_arg("missing", false)],
+                vec![],
+            ),
+        ];
+        for (what, matches, want) in rows {
+            let built = build_sanitizer_sites(&matches, &idmap, &HashMap::new(), &call, &[]);
+            let want: BTreeSet<FunctionId> = want.into_iter().collect();
+            assert_eq!(built.sanitized_functions, want, "{what}");
+        }
+    }
     /// A sanitizer rule is named by the first reason that holds: with no site, whether any of
     /// its matches had a call site; with sites, a call whose model writes past its arguments
     /// before a callee with no body, and none when a step can cross one of its calls.

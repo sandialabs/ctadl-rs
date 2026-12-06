@@ -1269,6 +1269,23 @@ mod tests {
             wire(&mut facts, 10, 0, x);
             with_calls(facts, &[(10, BODILESS)], &[BODILESS])
         };
+        // `r = m(s)` with `m` modelled, its summary from argument 0 to the return, the return
+        // sanitized; then `r` passed to a bodiless call.
+        let mut through = facts_with(
+            vec![(caller, call_arg(12, RETURN_INDEX), e, call_arg(12, 0), e)],
+            vec![(e,)],
+            vec![source(1, s, false)],
+        );
+        wire(&mut through, 12, 0, s);
+        wire(&mut through, 12, RETURN_INDEX, r);
+        wire(&mut through, 10, 0, r);
+        let mut through = with_calls(
+            unreached(through),
+            &[(12, MODELLED), (10, BODILESS), (20, BODILESS)],
+            &[BODILESS],
+        );
+        through.sanitizers = vec![sanitizer(12, RETURN_INDEX, e, Some(r))];
+
         // The same, and a route out of the argument and back across the call at 11, by its
         // summary.
         let round_trip = out_param(vec![
@@ -1307,6 +1324,12 @@ mod tests {
                 &[("10.0", BODILESS, 0, 5)],
                 e,
             ),
+            (
+                "a flow path cut by a sanitizer before a bodiless call",
+                through,
+                &[],
+                e,
+            ),
         ];
         let text = "query(each source -> each absorbing);";
         for (what, facts, expected, at) in rows {
@@ -1324,6 +1347,73 @@ mod tests {
         }
     }
 
+    /// Rows for [`absorption_is_the_definition`], with sanitizers: a bodiless call that is a
+    /// sanitizer site, on its return or on an argument, absorbs on no argument, and another call
+    /// of the same callee still absorbs.
+    #[test]
+    #[ignore = "red: phase 11"]
+    fn a_sanitized_call_does_not_absorb() {
+        const BODILESS: u32 = 5;
+        let e = Path::empty();
+        let (s, u, x, r) = (local("s"), local("u"), local("x"), local("r"));
+
+        // `s` and `x` passed to a bodiless call that is a sanitizer site on `port`, and an
+        // unreached bodiless call.
+        let sanitized_at = |port: i16| {
+            let mut facts = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+            wire(&mut facts, 10, 0, s);
+            wire(&mut facts, 10, 1, x);
+            wire(&mut facts, 10, RETURN_INDEX, r);
+            wire(&mut facts, 20, 0, u);
+            let mut facts = with_calls(facts, &[(10, BODILESS), (20, BODILESS)], &[BODILESS]);
+            let actual = if port == RETURN_INDEX { r } else { x };
+            facts.sanitizers = vec![sanitizer(10, port, e, Some(actual))];
+            facts
+        };
+
+        // `s` passed to two calls of one bodiless callee, the first a sanitizer site.
+        let mut other_call = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+        wire(&mut other_call, 10, 0, s);
+        wire(&mut other_call, 10, RETURN_INDEX, r);
+        wire(&mut other_call, 11, 0, s);
+        let mut other_call = with_calls(other_call, &[(10, BODILESS), (11, BODILESS)], &[BODILESS]);
+        other_call.sanitizers = vec![sanitizer(10, RETURN_INDEX, e, Some(r))];
+
+        type Rows = &'static [(&'static str, u32, i16, u32)];
+        let rows: Vec<(&str, QueryFacts, Rows, Path)> = vec![
+            (
+                "a bodiless call sanitized on its return",
+                sanitized_at(RETURN_INDEX),
+                &[],
+                e,
+            ),
+            (
+                "a bodiless call sanitized on an argument",
+                sanitized_at(1),
+                &[],
+                e,
+            ),
+            (
+                "another call of a callee sanitized at one call",
+                other_call,
+                &[("s", BODILESS, 0, 1)],
+                e,
+            ),
+        ];
+        let text = "query(each source -> each absorbing);";
+        for (what, facts, expected, at) in rows {
+            let expected: Vec<(String, Option<Absorbed>)> = expected
+                .iter()
+                .map(|&(s, callee, k, length)| {
+                    (s.to_string(), absorbed(callee, k, Some(1), length))
+                })
+                .collect();
+            assert_eq!(absorptions(&facts, text), expected, "{what}");
+            for p in run(&facts, text) {
+                assert_eq!(p.sink.2, at, "{what}: {p:?}");
+            }
+        }
+    }
     /// Two sources of kinds A and B in function 1, which calls bodiless function 5 at 10 and at
     /// 11, and at 12 a call with two bodiless callees, 7 and 6:
     ///

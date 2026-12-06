@@ -1356,6 +1356,69 @@ fn a_sanitizer_without_a_site_is_named() {
     );
 }
 
+/// `sanitize.c` under an absorbing query, with its sources and no sink, so that a sink's argument
+/// absorbs: a sanitizer on `esc` leaves no absorption past its calls, and a sanitizer on
+/// `ext_escape`, which has no body, takes its argument out of the absorptions.
+#[test]
+#[ignore = "red: phase 11"]
+fn a_sanitized_callee_does_not_absorb() {
+    static SOURCES: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = SOURCES.get_or_init(|| tempfile::tempdir().unwrap()).path();
+    let sources = dir.join("sanitize-sources.ctadl");
+    if !sources.exists() {
+        let text: String = std::fs::read_to_string(c_fixture("sanitize.ctadl"))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("sink("))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+        std::fs::write(tmp.path(), text).unwrap();
+        tmp.persist(&sources).unwrap();
+    }
+    // Each absorption, `callee#k`, with the calls its argument is reached at.
+    let absorptions = |model: Option<SanitizeModel>| -> BTreeMap<String, u64> {
+        let mut models = vec![sources.clone()];
+        models.extend(model.map(SanitizeModel::path));
+        let doc: Value = serde_json::from_str(&run_sarif(
+            SanitizeModel::project(),
+            &models,
+            Some("source -> each absorbing"),
+        ))
+        .unwrap();
+        let named = absorbing_paths(&doc);
+        absorbing_results(&doc)
+            .into_iter()
+            .zip(named)
+            .map(|(result, (_, absorption))| {
+                let calls = result["properties"]["callSitesReached"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("no callSitesReached: {result}"));
+                (absorption, calls)
+            })
+            .collect()
+    };
+    let expected = |rows: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        rows.iter().map(|&(a, n)| (a.to_string(), n)).collect()
+    };
+    // Without sanitizers, `sink_sql`'s argument is reached at its calls in `sql_escaped`,
+    // `sql_raw` and `wrapped`.
+    assert_eq!(
+        absorptions(None),
+        expected(&[("ext_escape#0", 1), ("sink_html#0", 1), ("sink_sql#0", 3)])
+    );
+    // With `esc` sanitized, the flow paths through its calls reach no absorption.
+    assert_eq!(
+        absorptions(Some(SanitizeModel::Esc)),
+        expected(&[("ext_escape#0", 1), ("sink_sql#0", 2)])
+    );
+    // With `ext_escape`'s return sanitized too, its argument is no absorption.
+    assert_eq!(
+        absorptions(Some(SanitizeModel::Unsited)),
+        expected(&[("sink_sql#0", 2)])
+    );
+}
+
 // The Flowy fixtures, on the engine.
 
 /// The Flowy fixtures, each with the selections it is checked under.
