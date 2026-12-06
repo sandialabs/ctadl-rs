@@ -1172,6 +1172,7 @@ pub fn query(
         diagnostics.target = query.target;
         // Nothing after this reads them.
         drop(std::mem::take(&mut index_result.summary));
+        drop(std::mem::take(&mut index_result.deep_summary));
         drop(std::mem::take(&mut index_result.external_function));
         let mut portcullis_matcher = crate::models::PortcullisMatcher::new(
             &portcullis_models,

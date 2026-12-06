@@ -1177,7 +1177,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 17] {
+    fn sizes(&self) -> [(&'static str, usize); 18] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }

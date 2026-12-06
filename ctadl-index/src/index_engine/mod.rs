@@ -868,6 +868,7 @@ impl IndexResult {
         let resolved_call = resolved_call::try_load(&dir)?;
         let intent_pair = intent_pair::try_load(&dir)?;
         let global_flow = global_flow::try_load(&dir)?;
+        let deep_summary = deep_summary::try_load_or_empty(&dir)?;
         let deep_assign = deep_assign::try_load_or_empty(&dir)?;
         Ok(IndexResult {
             summary,
@@ -879,7 +880,7 @@ impl IndexResult {
             paths,
             external_function,
             global_flow,
-            deep_summary: Vec::new(),
+            deep_summary,
             deep_assign,
             stats: IndexStats::default(),
         })

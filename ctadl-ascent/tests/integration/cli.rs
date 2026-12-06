@@ -1935,6 +1935,78 @@ fn query_reads_deep_assign_from_disk() {
     });
 }
 
+/// A deep read is a model: under an absorbing query, `digest` in `tests/c/deep.c` absorbs the
+/// source's taint only when the index has no deep read for it. With one, the taint goes on
+/// through it to `sink_hit`, which the query's model leaves with neither a body nor a model.
+#[test]
+fn a_deep_read_is_not_absorbing() {
+    use ctadl_ascent::codegen::CallResolutionStrategy;
+    use std::collections::BTreeSet;
+
+    run_store_test(|| {
+        let import = ArtifactImport::try_create(
+            "test_deep_absorbing_c",
+            ArtifactLanguage::C,
+            &c_fixture("deep.c"),
+        )
+        .unwrap();
+        cli::import(&import, cli::ImportOptions::default()).unwrap();
+        let out_dir = tempdir().unwrap();
+        let query_model = out_dir.path().join("absorbing.ctadl");
+        std::fs::write(
+            &query_model,
+            "source(F::return, kind = \"UserInput\") :- fun(F, name = \"source\");\n\
+             query(each source -> each absorbing);\n",
+        )
+        .unwrap();
+        let absorbed = |project_name: &str, index_models: &[PathBuf]| {
+            let project = AnalysisProject::try_create(
+                project_name,
+                &["test_deep_absorbing_c"],
+                SubImports::All,
+            )
+            .unwrap();
+            cli::index(
+                &project,
+                &[],
+                index_models,
+                false,
+                cli::IndexOptions {
+                    strategy: CallResolutionStrategy::default(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let sarif = out_dir.path().join(format!("{project_name}.sarif"));
+            cli::query(&project, std::slice::from_ref(&query_model), &sarif, None).unwrap();
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
+            let callees: BTreeSet<String> = doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["ruleId"] == "C0007.absorbing-function" && r["kind"] == "review")
+                .map(|r| {
+                    r["properties"]["absorbed"]["callee"]
+                        .as_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            callees
+        };
+
+        assert_eq!(
+            absorbed("test_deep_absorbing_proj", &[c_fixture("deep.ctadl")]),
+            BTreeSet::from(["sink_hit".to_string()])
+        );
+        assert_eq!(
+            absorbed("test_deep_absorbing_no_model_proj", &[]),
+            BTreeSet::from(["digest".to_string()])
+        );
+    });
+}
+
 // ---------------------------------------------------------------------------
 // `ctadl diff-query`: run as a process, since what it answers with is its exit code (0 the
 // same, 1 different, 2 an error).
