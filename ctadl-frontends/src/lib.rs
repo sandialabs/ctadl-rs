@@ -152,7 +152,7 @@ fn import_artifact_in(
         import.artifact_path.display()
     );
     #[cfg_attr(
-        not(any(feature = "dex", feature = "jvm", feature = "php")),
+        not(any(feature = "dex", feature = "jvm", feature = "php", feature = "python")),
         allow(unused_mut)
     )]
     let mut notifications = Notifications::new();
@@ -226,7 +226,11 @@ fn import_artifact_in(
         Php => return Err(unsupported(Php, "php")),
 
         #[cfg(feature = "python")]
-        Python => ctadl_python::import_python(&import.artifact_path)?,
+        Python => {
+            let python = ctadl_python::import_python(&import.artifact_path)?;
+            notifications.extend(python.notifications, None);
+            python.program_info
+        }
         #[cfg(not(feature = "python"))]
         Python => return Err(unsupported(Python, "python")),
 
