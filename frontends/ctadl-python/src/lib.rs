@@ -761,6 +761,7 @@ impl Lowering {
                 } else {
                     let dest = self.local_ref(co, nparams, idx);
                     self.track_func_ptr_local(co, idx, &slot);
+                    self.snapshot_stacked_local(sim, stmts, &dest, si);
                     stmts.push(Statement::new(StatementKind::assign(dest, [slot.exp]), si));
                 }
             }
@@ -769,8 +770,11 @@ impl Lowering {
                 let d1 = self.local_ref(co, nparams, arg >> 4);
                 let d2 = self.local_ref(co, nparams, arg & 0xF);
                 let v1 = self.pop_exp(sim);
-                let v2 = self.pop_exp(sim);
+                // `v2` stays on the stack until `d1` is stored, so the snapshot sees it.
+                self.snapshot_stacked_local(sim, stmts, &d1, si);
                 stmts.push(Statement::new(StatementKind::assign(d1, [v1]), si));
+                let v2 = self.pop_exp(sim);
+                self.snapshot_stacked_local(sim, stmts, &d2, si);
                 stmts.push(Statement::new(StatementKind::assign(d2, [v2]), si));
             }
             "STORE_FAST_LOAD_FAST" => {
@@ -778,6 +782,7 @@ impl Lowering {
                 let d = self.local_ref(co, nparams, arg >> 4);
                 let l = self.local_ref(co, nparams, arg & 0xF);
                 let v = self.pop_exp(sim);
+                self.snapshot_stacked_local(sim, stmts, &d, si);
                 stmts.push(Statement::new(StatementKind::assign(d, [v]), si));
                 sim.push(Slot::val(Exp::variable(l)));
             }
@@ -1101,6 +1106,15 @@ impl Lowering {
                     .cloned()
                     .unwrap_or_else(|| Slot::val(Exp::variable(self.fresh())));
                 sim.push(slot);
+            }
+            "DUP_TOP_TWO" => {
+                let [second, top] = [2, 1].map(|i| {
+                    sim.peek_at(i)
+                        .cloned()
+                        .unwrap_or_else(|| Slot::val(Exp::variable(self.fresh())))
+                });
+                sim.push(second);
+                sim.push(top);
             }
             "SWAP" => {
                 let i = insn.arg.unwrap_or(1) as usize;
@@ -2070,6 +2084,37 @@ impl Lowering {
         tmp
     }
 
+    /// `LOAD_FAST` pushes the local itself, not its value, so before a store to
+    /// `local` copy it into a fresh temp and point every stack slot that reads it
+    /// there. Otherwise `a, b = b, a` reads `a` after the first store overwrote it.
+    fn snapshot_stacked_local(
+        &mut self,
+        sim: &mut StackSim,
+        stmts: &mut Vec<Statement>,
+        local: &VariableRef,
+        si: SourceInfo,
+    ) {
+        let readers: Vec<&mut AccessPath> = sim
+            .stack
+            .iter_mut()
+            .filter_map(|slot| match &mut slot.exp {
+                Exp::Path(p) | Exp::Value(p) if p.base == *local => Some(p),
+                _ => None,
+            })
+            .collect();
+        if readers.is_empty() {
+            return;
+        }
+        let tmp = self.fresh();
+        stmts.push(Statement::new(
+            StatementKind::assign(tmp.clone(), [Exp::variable(local.clone())]),
+            si,
+        ));
+        for p in readers {
+            p.base = tmp.clone();
+        }
+    }
+
     /// Ensure `exp` is a bare variable, materializing a copy if it is a
     /// constant/access-path (so it can be used as a load/store base).
     fn as_variable(&mut self, stmts: &mut Vec<Statement>, exp: Exp, si: SourceInfo) -> VariableRef {
@@ -2742,6 +2787,20 @@ fn is_binary_op(op: &str) -> bool {
             | "BINARY_LSHIFT"
             | "BINARY_RSHIFT"
             | "BINARY_MATRIX_MULTIPLY"
+            // <=3.10 augmented assignment (`x += v`); 3.11+ uses `BINARY_OP`.
+            | "INPLACE_ADD"
+            | "INPLACE_SUBTRACT"
+            | "INPLACE_MULTIPLY"
+            | "INPLACE_TRUE_DIVIDE"
+            | "INPLACE_FLOOR_DIVIDE"
+            | "INPLACE_MODULO"
+            | "INPLACE_POWER"
+            | "INPLACE_AND"
+            | "INPLACE_OR"
+            | "INPLACE_XOR"
+            | "INPLACE_LSHIFT"
+            | "INPLACE_RSHIFT"
+            | "INPLACE_MATRIX_MULTIPLY"
     )
 }
 
