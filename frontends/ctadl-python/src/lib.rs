@@ -1723,11 +1723,10 @@ impl Lowering {
         let mut popped = self.pop_n_slots(sim, total);
         popped.reverse();
 
-        // The callee is the deepest slot unless that is a NULL or a method's
-        // receiver, which this simulation pushes below the method; then it is the
-        // next one. A deepest slot that is neither is the callable of a call whose
-        // first argument sits where self would, as a decorator is called with the
-        // function (`@app.route("/x")` calls the route's result, not the
+        // The callee is the deepest slot unless that is a NULL or a method's self;
+        // then it is the next one. A deepest slot that is neither is the callable, and
+        // the slot above it is its first argument: a decorator is called with the
+        // function this way (`@app.route("/x")` calls the route's result, not the
         // function). An unnamed callee is called indirectly, through the function
         // pointer it holds. NULL slots are dropped; the remaining non-null slots
         // are the arguments.
@@ -2584,7 +2583,7 @@ struct Slot {
     /// For a plain attribute load, the object it was read from: the receiver of
     /// a call through it (see `LOAD_ATTR`).
     receiver: Option<Exp>,
-    /// The self a method load pushes below the method.
+    /// The self a method load pushes, which this simulation keeps below the method.
     is_self: bool,
 }
 
