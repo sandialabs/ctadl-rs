@@ -2357,10 +2357,9 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // `absorbed ...`) is deduped only against a step at the same instruction: a
         // source-level location can be a whole statement (a CIL sequence point), so in
         // `Sink(F(Source()))` every call has the one location, and deduping by it alone would
-        // drop the sink step. The message,
-        // `<word> <vertex> in <function>`, and the step's properties are both rendered from
-        // `step`, so they cannot disagree about the vertex; whether the step is written does
-        // not depend on it. `kinds` are the
+        // drop the sink step. The message, `<word> <vertex> in <function>`, and the step's
+        // properties are both rendered from `step`, so they cannot disagree about the vertex;
+        // whether the step is written does not depend on it. `kinds` are the
         // SARIF well-known step categories (`call`/`return`/`taint`); `exec_order` is
         // bumped so every emitted step carries its temporal order.
         let push_site_step = |thread_flow_locations: &mut Vec<ThreadFlowLocation>,
@@ -2810,7 +2809,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 result.code_flows = Some(vec![code_flow]);
             }
             None => {
-                // No step of the path resolves: it is reported where its sink, or the callee
+                // No step of the flow path resolves: it is reported where its sink, or the callee
                 // that absorbs it, is named.
                 let logical_location = match absorbed {
                     None => endpoint_logical_location(sarif_data, sinks[0], &names).1,

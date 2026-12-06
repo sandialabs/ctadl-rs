@@ -795,7 +795,7 @@ fn an_absorbing_result_carries_its_ends() {
     let run = &doc["runs"][0];
     let results = absorbing_results(doc);
     // `log_one` is called twice, at lines 26 and 27, and `src_a` reaches its argument at both;
-    // which of them the witness path ends at is the search's choice.
+    // which of them the witness flow path ends at is the search's choice.
     for (source, labels, callee, argument, lines, calls) in [
         ("src_a", "A", "log_one", 0, &[26, 27][..], 2),
         ("src_a", "A", "log_two", 0, &[28], 1),

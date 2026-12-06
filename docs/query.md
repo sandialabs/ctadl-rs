@@ -383,31 +383,41 @@ depend on it.
 
 - **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
   start nodes of the selected sources, in content order, and `T` as the distinct vertices of
-  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:151-201`). An `any` source side
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:186-250`). An `any` source side
   runs one search from all of `S`; an `each` source side runs one per source, sharing nothing
   between them. Every search has every vertex of `T` as a target, its sources' own vertices
   included. An `any` sink side stops a search at the first sink it reaches; an `each` sink
   side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:219-345`). A search that finds no sink has explored
+  (`ctadl-ascent/src/query_engine/answer.rs:472-497`). A search that finds no sink has explored
   everything its start set reaches. A state of a search has an origin: the vertex of a source
   in `S` that is also a sink in `T`, when the state is reached from that source across no
   call, and otherwise none. A start on such a vertex has it as its origin, and the first step
   across a call clears it, a step between two arguments of one call included
-  (`ctadl-ascent/src/query_engine/compact.rs:1089-1129`). A state on its origin's vertex is no
+  (`ctadl-ascent/src/query_engine/compact.rs:398-403`,
+  `ctadl-ascent/src/query_engine/compact.rs:1323-1520`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
-  (`ctadl-ascent/src/query_engine/compact.rs:276-331`). The origin is part of the state, so a
+  (`ctadl-ascent/src/query_engine/compact.rs:405-411`). The origin is part of the state, so a
   route back to a source's vertex across no call and a route to it from elsewhere are two
   states, each explored once.
+- **The absorbing searches.** An absorbing query runs the same searches, with a variable's
+  absorptions as the targets in place of `T`. They are a table built with the search graph,
+  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1054-1087`). A
+  state is a target when it is the first state on its variable that is not home and the
+  variable has an absorption the search has not reached; `any absorbing` stops there, and
+  `each absorbing` runs to the end, counting call sites
+  (`ctadl-ascent/src/query_engine/answer.rs:392-450`). A start on a variable with an
+  absorption has that variable as its origin, so every access path of it is home until a step
+  across a call (`ctadl-ascent/src/query_engine/compact.rs:355-370`).
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
   search keeps the states it has discovered but not expanded in a queue per block, and makes
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order. The assignment, address, load and copy lists are in content order, some
-  by function id first (`ctadl-ascent/src/query_engine/compact.rs:413-464`,
-  `ctadl-ascent/src/query_engine/compact.rs:713-819`), as are the sinks an endpoint adds
-  (`ctadl-ascent/src/query_engine/compact.rs:881-883`). Return steps are in call-site order and
-  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:822-843`), and a call
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:562-609`,
+  `ctadl-ascent/src/query_engine/compact.rs:866-972`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:1033-1035`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:974-996`), and a call
   site is a function id and an instruction id. So discovery order depends only on the start set,
   function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
@@ -417,7 +427,9 @@ depend on it.
   necessarily the one nearest that sink. The search graph is built from every matched endpoint,
   so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:261-263`).
+  (`ctadl-ascent/src/query_engine/answer.rs:375-379`). Absorbing results are sorted by
+  source, then the absorbing vertex, then callee and argument; the absorptions one target
+  reaches first share its flow path.
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.

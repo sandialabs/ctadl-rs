@@ -66,18 +66,18 @@ pub struct QueryPath {
     pub start: TaintNode,
     pub sink: TaintVertex,
     pub steps: Vec<(FlowEdge, TaintVertex)>,
-    /// The absorption the path ends at, for an absorbing query: `sink` is then the absorbing
-    /// vertex reached, and no sink endpoint is on it. `None` for a path to a sink.
+    /// The absorption the flow path ends at, for an absorbing query: `sink` is then the absorbing
+    /// vertex reached, and no sink endpoint is on it. `None` for a flow path to a sink.
     pub absorbed: Option<Absorbed>,
 }
 
-/// An absorption a path ends at: argument `argument` of the bodiless callee `callee`.
+/// An absorption a flow path ends at: argument `argument` of the bodiless callee `callee`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Absorbed {
     pub callee: FunctionId,
     pub argument: FormalIndex,
     /// Under `each absorbing`, the number of calls to `callee` whose argument `argument` the
-    /// path's search reaches; `None` under `any absorbing`.
+    /// flow path's search reaches; `None` under `any absorbing`.
     pub call_sites: Option<u32>,
 }
 
@@ -133,7 +133,7 @@ pub(crate) struct ResolvedQuery {
     /// `each source`: one search per source, so each source gets its own path. Otherwise one
     /// search from all of them.
     pub each_source: bool,
-    /// `each sink`, or `each absorbing`: a search keeps a path to each sink, or absorption, it
+    /// `each sink`, or `each absorbing`: a search keeps a flow path to each sink, or absorption, it
     /// reaches. Otherwise it stops at the first.
     pub each_sink: bool,
     /// The query names `absorbing`: its targets are absorptions, and it selects no sink.
@@ -450,7 +450,7 @@ impl Reached {
 }
 
 impl Searches<'_> {
-    /// One search from `starts`, appending its paths: one per target vertex, or absorption,
+    /// One search from `starts`, appending its flow paths: one per target vertex, or absorption,
     /// when `each_sink`, otherwise the first one found. A state on a target vertex, or on a
     /// variable with absorptions, is a target unless it is home ([`SharedVertices::is_home`]).
     fn search(
@@ -539,7 +539,7 @@ impl Searches<'_> {
             };
             match targets {
                 Targets::Sinks(_) => self.paths.push(path),
-                // One path per absorption the target reached first, the same walk for each;
+                // One flow path per absorption the target reached first, the same walk for each;
                 // under `any absorbing`, the first of them only.
                 Targets::Absorptions => {
                     let added = reached.of_target(i);
@@ -1128,8 +1128,8 @@ mod tests {
         facts
     }
 
-    /// The source name and the absorption of each path of [`run`], checking each starts at a
-    /// selected start node and that an absorbed path ends on argument `k` of a call to its
+    /// The source name and the absorption of each flow path of [`run`], checking each starts at a
+    /// selected start node and that an absorbed flow path ends on argument `k` of a call to its
     /// callee.
     fn absorptions(facts: &QueryFacts, text: &str) -> Vec<(String, Option<Absorbed>)> {
         let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
@@ -1170,8 +1170,8 @@ mod tests {
         let f = field_path("f");
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let (s, u, x, y, r) = (local("s"), local("u"), local("x"), local("y"), local("r"));
-        // An unreached bodiless call, so that a row with no path has none for its own case, not
-        // for want of any absorption.
+        // An unreached bodiless call, so that a row with no flow path has none for its own case,
+        // not for want of any absorption.
         let unreached = |mut facts: QueryFacts| {
             wire(&mut facts, 20, 0, u);
             facts
@@ -1220,7 +1220,7 @@ mod tests {
         let sink_arg = with_calls(sink_arg, &[(10, BODILESS)], &[BODILESS]);
 
         // A source on the argument itself, an out-parameter: its step to its own `#value` is no
-        // path.
+        // flow path.
         let out_param = |assign: Vec<AssignRow>| {
             let mut facts = facts_with(
                 assign,
@@ -1276,7 +1276,7 @@ mod tests {
                 .map(|&(s, callee, k)| (s.to_string(), absorbed(callee, k, Some(1))))
                 .collect();
             assert_eq!(absorptions(&facts, text), expected, "{what}");
-            // No widening: the path ends at the access path the taint reaches.
+            // No widening: the flow path ends at the access path the taint reaches.
             for p in run(&facts, text) {
                 assert_eq!(p.sink.2, at, "{what}: {p:?}");
             }
@@ -1322,13 +1322,13 @@ mod tests {
             })
         };
 
-        // One path in all, and it is in the table.
+        // One flow path in all, and it is in the table.
         let any_any = absorptions(&facts, "query(source -> absorbing);");
         assert_eq!(any_any.len(), 1, "{any_any:?}");
         assert!(in_reach(&any_any[0]), "{any_any:?}");
         assert_eq!(any_any[0].1.and_then(|a| a.call_sites), None);
 
-        // One path from each source that reaches an absorption.
+        // One flow path from each source that reaches an absorption.
         let each_any = absorptions(&facts, "query(each source -> absorbing);");
         let starts: Vec<&str> = each_any.iter().map(|(s, _)| s.as_str()).collect();
         assert_eq!(starts, ["s1", "s2"], "{each_any:?}");
@@ -1340,7 +1340,7 @@ mod tests {
         );
         assert_eq!(each_any[0].1, absorbed(5, 0, None));
 
-        // One path to each absorption, with the calls reached from any source: (5, 0) at 10
+        // One flow path to each absorption, with the calls reached from any source: (5, 0) at 10
         // and 11.
         let any_each = absorptions(&facts, "query(source -> each absorbing);");
         let mut got: Vec<Option<Absorbed>> = any_each.iter().map(|(_, a)| *a).collect();
@@ -1356,8 +1356,8 @@ mod tests {
         );
         assert!(any_each.iter().all(in_reach), "{any_each:?}");
 
-        // One path for each connected pair, with the calls reached from its own source. The
-        // two bodiless callees of the call at 12 give two paths from s2 to one vertex, in
+        // One flow path for each connected pair, with the calls reached from its own source. The
+        // two bodiless callees of the call at 12 give two flow paths from s2 to one vertex, in
         // content order.
         let each_each = absorptions(&facts, "query(each source -> each absorbing);");
         assert_eq!(

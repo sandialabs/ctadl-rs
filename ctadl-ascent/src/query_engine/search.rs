@@ -202,8 +202,8 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     super::merge_endpoints(&mut facts.endpoints);
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
-    // sink vertex, in content order. An absorbing path has no sink endpoint: its rows carry the
-    // source tag alone.
+    // sink vertex, in content order. An absorbing flow path has no sink endpoint: its rows carry
+    // the source tag alone.
     let source_tag: HashMap<TaintNode, &QueryEndpoint> = resolved
         .sources
         .iter()
@@ -295,7 +295,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 
 /// The wildcard sinks moved to the extensions of their ports that `paths` end at: for each
 /// path to a sink whose sink vertex strictly extends a wildcard sink's port, that sink on the
-/// vertex. An absorbing path ends at no sink.
+/// vertex. An absorbing flow path ends at no sink.
 fn wildcard_hits(
     wildcard_sinks: &[(QueryEndpoint,)],
     paths: &[QueryPath],
