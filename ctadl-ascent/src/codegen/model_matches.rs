@@ -68,6 +68,8 @@ pub struct ModelCodegenReport {
     /// Propagation rows left out because their destination is no output of the formal they
     /// write.
     pub not_out: usize,
+    /// Rows pushed to `deep_summary`, from deep reads in propagations and dispatch models.
+    pub deep_summaries: usize,
     pub declared_paths: usize,
     pub bridges: Vec<BridgeStats>,
 }
@@ -90,22 +92,39 @@ pub fn codegen_model_matches(
     let arg_arity = facts.compute_arg_arity();
     let num_params = facts.compute_num_params();
 
-    let propagations: Vec<PropagationMatch> = matches
-        .propagations
+    // A deep read is not a copy, so it goes to `deep_summary`, never to `summary`.
+    let mut propagations: Vec<PropagationMatch> = matches.propagations.clone();
+    let mut deep: Vec<PropagationMatch> = matches
+        .deep_propagations
         .iter()
-        .copied()
-        .chain(dispatch_propagations(matches))
+        .map(|d| PropagationMatch {
+            function: d.function,
+            dst: d.dst,
+            src: d.src,
+        })
         .collect();
-    let (summaries, not_out) = codegen_propagations(&propagations, &arg_arity, facts, source_info);
+    for (propagation, is_deep) in dispatch_propagations(matches) {
+        if is_deep {
+            deep.push(propagation);
+        } else {
+            propagations.push(propagation);
+        }
+    }
+    let (summaries, copy_not_out) =
+        codegen_propagations(&propagations, Read::Copy, &arg_arity, facts, source_info);
+    let (deep_summaries, deep_not_out) =
+        codegen_propagations(&deep, Read::Deep, &arg_arity, facts, source_info);
     ModelCodegenReport {
         summaries,
-        not_out,
+        deep_summaries,
+        not_out: copy_not_out + deep_not_out,
         declared_paths: codegen_declared_paths(matches, facts),
         bridges: codegen_bridges(matches, &num_params, facts, source_info),
     }
 }
 
-/// A matched dispatch model's propagations, against the synthetic function phase 1 named.
+/// A matched dispatch model's propagations, against the synthetic function phase 1 named, each
+/// with whether it is a deep read.
 ///
 /// Phase 1 and phase 2 agree on that function by *name*, and `get_or_add_function` interns one
 /// name to one id from either side. A signature phase 1 did not model -- because the strategy
@@ -114,7 +133,7 @@ pub fn codegen_model_matches(
 /// it cannot find, so nothing else has to know which keys were used.
 fn dispatch_propagations(
     matches: &ProgramModelMatches,
-) -> impl Iterator<Item = PropagationMatch> + '_ {
+) -> impl Iterator<Item = (PropagationMatch, bool)> + '_ {
     matches.dispatch.iter().flat_map(|(key, model)| {
         let (Disposition::Model(ports) | Disposition::Inline(ports)) = &model.disposition else {
             return Vec::new();
@@ -129,10 +148,13 @@ fn dispatch_propagations(
         );
         ports
             .iter()
-            .map(|(dst, src)| PropagationMatch {
-                function,
-                dst: *dst,
-                src: *src,
+            .map(|pair| {
+                let propagation = PropagationMatch {
+                    function,
+                    dst: pair.dst,
+                    src: pair.src,
+                };
+                (propagation, pair.deep)
             })
             .collect()
     })
@@ -142,8 +164,17 @@ fn dispatch_propagations(
 // Propagations
 // ---------------------------------------------------------------------------
 
-/// Turns matched propagation models into `facts.summary` rows, and returns how many it emitted
-/// and how many it left out.
+/// Which summary table a propagation lands in.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Read {
+    /// An ordinary copy, to `facts.summary`.
+    Copy,
+    /// A deep read, to `facts.deep_summary`.
+    Deep,
+}
+
+/// Turns matched propagation models into `facts.summary` rows, or `facts.deep_summary` rows
+/// for deep reads, and returns how many it emitted and how many it left out.
 ///
 /// This is where a propagation's port paths enter `model_paths` -- the bucket that
 /// concatenates with every program path -- so the port semantics documented for `propagation`
@@ -155,6 +186,7 @@ fn dispatch_propagations(
 /// front end did not declare, such as a synthetic dispatch function's, is `Shared`.
 fn codegen_propagations(
     propagations: &[PropagationMatch],
+    read: Read,
     arg_arity: &HashMap<FunctionId, i16>,
     facts: &mut IndexFacts,
     source_info: &mut IndexSourceInfo,
@@ -177,7 +209,7 @@ fn codegen_propagations(
     let mut emitted = 0usize;
     let mut not_out = 0usize;
     for prop in propagations {
-        log::trace!("{:?}", prop);
+        log::trace!("{read:?} {prop:?}");
         let Some(func_id) = source_info
             .sites
             .get_function_id(facts::Function(prop.function))
@@ -203,8 +235,9 @@ fn codegen_propagations(
             let out =
                 formal_type(func_id, dst_root).is_none_or(|ty| dst_root.isout(ty, &prop.dst.path));
             for src_root in &src_roots {
-                // Only the identity row is a no-op; `arg(0).f <- arg(0).g` is a real flow.
-                if dst_root == src_root && prop.dst.path == prop.src.path {
+                // Only the identity copy is a no-op; `arg(0).f <- arg(0).g` is a real flow, and
+                // so is `arg(0) <-* arg(0)`, which reads every path under `arg(0)`.
+                if read == Read::Copy && dst_root == src_root && prop.dst.path == prop.src.path {
                     continue;
                 }
                 if !out {
@@ -219,9 +252,11 @@ fn codegen_propagations(
                     not_out += 1;
                     continue;
                 }
-                facts
-                    .summary
-                    .push((func_id, *dst_root, prop.dst.path, *src_root, prop.src.path));
+                let row = (func_id, *dst_root, prop.dst.path, *src_root, prop.src.path);
+                match read {
+                    Read::Copy => facts.summary.push(row),
+                    Read::Deep => facts.deep_summary.push(row),
+                }
                 emitted += 1;
             }
         }

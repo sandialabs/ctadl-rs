@@ -44,6 +44,7 @@ fn index_check_summaries(
             let SummarySpec {
                 dest: dst_port,
                 flow,
+                deep,
                 source: src_port,
             } = flow_spec;
             let dst_binding = port_to_index(dst_port);
@@ -63,9 +64,14 @@ fn index_check_summaries(
                 continue;
             };
             let record = (func_id, dst, dst_path, src, src_path);
+            let summaries = if *deep {
+                &index_result.deep_summary
+            } else {
+                &index_result.summary
+            };
             match flow {
                 FlowSpec::FlowPresent => {
-                    if !index_result.summary.contains(&record) {
+                    if !summaries.contains(&record) {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} required summary flow is absent: {flow_spec}"
@@ -75,7 +81,7 @@ fn index_check_summaries(
                     }
                 }
                 FlowSpec::FlowAbsent => {
-                    if index_result.summary.contains(&record) {
+                    if summaries.contains(&record) {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} forbidden summary flow is present: {flow_spec}"
@@ -398,6 +404,7 @@ pub fn check_with_config<P: AsRef<Path>>(
         call: final_call.clone(),
         bodiless: Vec::new(),
         assign: index_result.assign_like,
+        deep_assign: index_result.deep_assign,
         paths: index_result.paths,
         endpoints,
         wildcard_sinks: Vec::new(),
@@ -534,6 +541,7 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         actual_param: index_facts.actual_param,
         call: final_call.clone(),
         assign: index_result.assign_like,
+        deep_assign: index_result.deep_assign,
         paths: index_result.paths,
         endpoints,
         ..Default::default()

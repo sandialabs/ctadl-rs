@@ -405,6 +405,98 @@ fn flow_arrows_keep_their_operands() {
     assert_eq!(flow(1).op, FlowOp::Both);
 }
 
+/// The star marks the source, whichever way the arrow points.
+#[test]
+fn deep_arrows_keep_their_operands() {
+    let program = parse(
+        r#"propagation(F::return.#value <-* F::arg(0)), propagation(F::arg(0) *-> F::return.#value)
+             :- fun(F);"#,
+    );
+    for (i, op) in [(0, FlowOp::DeepToLeft), (1, FlowOp::DeepToRight)] {
+        let flow = match &program.rules[0].heads[i].kind {
+            HeadKind::Propagation { flow } => flow.clone(),
+            other => panic!("expected a propagation, got {other:?}"),
+        };
+        assert_eq!(flow.op, op);
+        assert!(flow.is_deep());
+        assert!(matches!(flow.dst().port.base, PortBase::Return));
+        assert_eq!(
+            flow.dst().port.path,
+            vec![ctadl_ir::cir::PathSegment::Value]
+        );
+        assert!(matches!(flow.src().port.base, PortBase::Arg(0)));
+        assert!(flow.src().port.path.is_empty());
+    }
+    // The ordinary arrows are not deep.
+    let program = parse(r#"propagation(F::return <- F::arg(0)) :- fun(F);"#);
+    match &program.rules[0].heads[0].kind {
+        HeadKind::Propagation { flow } => assert!(!flow.is_deep()),
+        other => panic!("expected a propagation, got {other:?}"),
+    }
+}
+
+/// A deep read's star marks its source. On a destination, or on both sides, it is a check
+/// error that names the arrow and the head, not a syntax error.
+#[test]
+fn deep_star_on_destination_is_a_check_error() {
+    for op in ["*<-", "->*", "*<->", "<->*", "<-*->"] {
+        let text = format!("propagation(F::return {op} F::arg(0)) :- fun(F);");
+        let err = check_err(&text);
+        assert!(
+            err.contains(&format!("'{op}' puts a deep read's star on a destination")),
+            "{op}: {err}"
+        );
+        assert!(err.contains("'propagation'"), "{op}: {err}");
+        assert!(err.contains("test.ctadl"), "{op}: {err}");
+    }
+    let err = check_err(r#"K::dispatch(return ->* arg(0)) :- callsig(K, name = "next");"#);
+    assert!(err.contains("'dispatch'"), "{err}");
+}
+
+#[test]
+fn deep_bridge_is_a_check_error() {
+    for flow in ["F::arg(1) *-> G::arg(0)", "F::return <-* G::return"] {
+        let err = check_err(&format!(
+            r#"bridge({flow}) :- fun(F, name = "a"), fun(G, name = "b");"#
+        ));
+        assert!(err.contains("a 'bridge' cannot carry a deep read"), "{err}");
+    }
+}
+
+/// A deep read between two globals is no function's summary, as an ordinary one is not.
+#[test]
+fn deep_read_between_two_globals_is_a_check_error() {
+    let err = check_err(r#"propagation(G::self.a <-* H::self) :- global(G), global(H);"#);
+    assert!(err.contains("a flow between two globals"), "{err}");
+}
+
+#[test]
+fn deep_dispatch_parses() {
+    let file = check_ok(r#"K::dispatch(return.#value <-* arg(0)) :- callsig(K, name = "next");"#);
+    let head = &file.program.rules[0].heads[0];
+    let HeadKind::Dispatch { disposition } = &head.kind else {
+        panic!("expected a dispatch head, got {:?}", head.kind);
+    };
+    let DispatchHead::Flow(flow) = disposition else {
+        panic!("expected a flow, got {disposition:?}");
+    };
+    assert_eq!(flow.op, FlowOp::DeepToLeft);
+    assert!(matches!(flow.dst().port.base, PortBase::Return));
+    assert!(matches!(flow.src().port.base, PortBase::Arg(0)));
+}
+
+/// A segment may contain `<`, `-` and `*`, so a deep arrow written flush against one is read as
+/// part of the segment's name, which then leaves a dangling port. Write a space before it.
+#[test]
+fn deep_arrow_needs_a_space_after_a_segment() {
+    let text = r#"propagation(F::return.#value<-*F::arg(0)) :- fun(F);"#;
+    assert!(
+        parse::parse_program(text).is_err(),
+        "expected a syntax error"
+    );
+    check_ok(r#"propagation(F::return.#value <-*F::arg(0)) :- fun(F);"#);
+}
+
 #[test]
 fn comments_are_skipped() {
     let program = parse(

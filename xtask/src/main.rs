@@ -1,9 +1,11 @@
 //! `cargo xtask` — developer task runner.
 //!
-//! Four tasks. `regression` runs the source-sink taint regression tests, and is what CI
+//! Five tasks. `regression` runs the source-sink taint regression tests, and is what CI
 //! runs. `report-eval` sweeps `ctadl report` across a directory of real apps and keeps the
 //! per-app JSON; it is a measurement tool rather than a check, and nothing depends on it
-//! passing. `cil` regenerates the CIL goldens and opcode table, and runs single CIL checks.
+//! passing. `deep-eval` measures deep models against a control on real apps, under the
+//! memory guard, the same way. `cil` regenerates the CIL goldens and opcode table, and runs
+//! single CIL checks.
 //! `dex-opcodes` checks dex-reader's opcode semantics against ART on a device.
 //!
 //! Usage:
@@ -14,6 +16,7 @@
 //!     cargo xtask regression --frontend pcode,jni --mem2reg full:0
 //!     cargo xtask regression --compare-paths $TMPDIR/ctadl_xtask_PID   # an earlier run's root
 //!     cargo xtask report-eval --apks <dir>
+//!     cargo xtask deep-eval --apk <file> --query-model <file> --out <dir>
 //!     cargo xtask dex-opcodes [--avd <name>] [--save]
 //!     cargo xtask cil bless|bless-flow|bless-cir|codegen|exec|models|taint
 
@@ -24,6 +27,7 @@ mod assertions;
 mod baksmali;
 mod cil;
 mod cil_codegen;
+mod deep_eval;
 mod dex;
 mod dex_opcodes;
 mod dexlib2;
@@ -73,6 +77,10 @@ fn run() -> Result<bool> {
         Some("report-eval") => {
             let opts = parse_report_eval_args(args)?;
             report_eval::run(&opts)
+        }
+        Some("deep-eval") => {
+            let opts = parse_deep_eval_args(args)?;
+            deep_eval::run(&opts)
         }
         Some("cil") => run_cil(args),
         Some("-h" | "--help") | None => {
@@ -363,6 +371,61 @@ fn parse_report_eval_args(mut args: impl Iterator<Item = String>) -> Result<repo
     Ok(opts)
 }
 
+fn parse_deep_eval_args(mut args: impl Iterator<Item = String>) -> Result<deep_eval::Options> {
+    let mut opts = deep_eval::Options::default();
+    let mut out: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        let mut path = |flag: &str| -> Result<PathBuf> {
+            Ok(PathBuf::from(
+                args.next()
+                    .with_context(|| format!("{flag} requires a value"))?,
+            ))
+        };
+        match arg.as_str() {
+            "--suite" => opts.suites.push(path("--suite")?),
+            "--suite-model" => opts.suite_model = Some(path("--suite-model")?),
+            "--taintbench" => opts.taintbench = Some(path("--taintbench")?),
+            "--taintbench-apks" => opts.taintbench_apks = Some(path("--taintbench-apks")?),
+            "--apk" => opts.apks.push(path("--apk")?),
+            "--query-model" => opts.query_model = Some(path("--query-model")?),
+            "--only" => opts
+                .only
+                .push(path("--only")?.to_string_lossy().into_owned()),
+            "--ctadl" => opts.ctadl = Some(path("--ctadl")?),
+            "--control-ctadl" => opts.control_ctadl = Some(path("--control-ctadl")?),
+            "--deep-models" => opts.deep_models.push(path("--deep-models")?),
+            "--memguard" => opts.memguard = Some(path("--memguard")?),
+            "--mem-cap" => {
+                let value = args.next().context("--mem-cap requires a value")?;
+                opts.mem_cap_gib = value.parse().ok().filter(|n| *n > 0).with_context(|| {
+                    format!("--mem-cap expects a positive number of GiB, got `{value}`")
+                })?;
+            }
+            "--ghidra-home" => opts.ghidra_home = Some(path("--ghidra-home")?),
+            "--no-native-libs" => opts.no_native_libs = true,
+            "--index-jobs" => {
+                let value = args.next().context("--index-jobs requires a value")?;
+                opts.index_jobs = Some(value.parse().with_context(|| {
+                    format!("--index-jobs expects a number of threads, got `{value}`")
+                })?);
+            }
+            "--out" => out = Some(path("--out")?),
+            "--compare-to" => opts.compare_to = Some(path("--compare-to")?),
+            "--resume" => opts.resume = true,
+            "-h" | "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            other => bail!("unknown argument `{other}` (try `xtask --help`)"),
+        }
+    }
+    opts.out = out.context("deep-eval requires --out <dir>, outside the repository")?;
+    if opts.ghidra_home.is_none() {
+        opts.ghidra_home = std::env::var_os("GHIDRA_HOME").map(PathBuf::from);
+    }
+    Ok(opts)
+}
+
 fn print_help() {
     println!(
         "\
@@ -498,6 +561,64 @@ Tasks:
                              larger measurement than the Dex call graph.
     --keep-stores            Keep each app's scratch store. A 200 MB app imports
                              to a couple of gigabytes, so a corpus adds up.
+
+  deep-eval --out <dir> <apps...>
+                             Import each app once, index it twice into two
+                             projects of that store -- `control` with
+                             --control-ctadl, `deep` with --ctadl and
+                             --deep-models -- query both with the app's model, and
+                             tabulate per run the index's relation and deep
+                             counts (`n/a` when the profile lacks one), its
+                             per-function bound checks, index and query wall time
+                             and peak footprint, and findings by rule; per app,
+                             the import's bytes, the growth of `paths`, deep over
+                             control, each limit of the cost budget (naming the
+                             relations that grew on a miss), and `ctadl
+                             diff-index` of the two indexes; and totals. Each ctadl
+                             step runs as ct-bench runs it: a clean environment,
+                             RAYON_NUM_THREADS=4, ct-bench's timeouts, `import
+                             -j 1`. An out-of-memory
+                             kill, a timeout, an error and an index that stopped
+                             before its fixpoint are each reported as such.
+                             Writes deep-eval.md, deep-eval.json and per-app
+                             stores, logs and record.json under --out.
+    --suite <file>           A ct-bench suite list (bench/suites/fdroid.json,
+                             apps.json; repeatable), named by its stem. Each
+                             input's sha256 is checked; a missing or mismatched
+                             input is skipped with a note.
+    --suite-model <file>     The query model for every --suite list.
+    --taintbench <dir>       ct-bench's taintbench/apps: every app with an
+                             app.json not marked `excluded`, each queried with
+                             its own model.json.
+    --taintbench-apks <dir>  The directory of the TaintBench APKs (<app>.apk).
+    --apk <file>             A single app (repeatable), named by its file stem.
+    --query-model <file>     The query model for every --apk.
+    --only <name>            Only the app with this name, or <suite>/<name>
+                             (repeatable).
+    --ctadl <binary>         The deep run's ctadl (default: $CTADL_BIN, else the
+                             current release build). Copied under --out first.
+    --control-ctadl <binary> The control run's ctadl (default: --ctadl).
+    --deep-models <file>     Another model for the deep run's index (repeatable).
+    --memguard <script>      Run every ctadl step under this script, invoked as
+                             ct-bench invokes bench/memguard.sh. Without it, runs
+                             are unguarded.
+    --mem-cap <GiB>          The guard's cap (default: 16).
+    --ghidra-home <dir>      GHIDRA_HOME for the runs (default: $GHIDRA_HOME);
+                             without one, import skips native libraries.
+    --no-native-libs         Import only each APK's Dex, not its native libraries.
+    --index-jobs <N>         Pass `-j N` to both runs' `ctadl index` (the parallel
+                             engine on N threads). Without it, the serial engine.
+    --out <dir>              Required, outside the repository.
+    --compare-to <dir>       An earlier output directory: deep-eval's own, or one
+                             laid out as apps/<suite>/<app>/{{store, results.sarif,
+                             index.err}} with the project named `app`. Diffs each
+                             app's control index against it with `ctadl
+                             diff-index`, and compares the findings as multisets,
+                             by rule, locations and flows, with store paths and
+                             result order normalized away. The deep run's findings
+                             are compared too, as counts gained and lost.
+    --resume                 Keep an app's record.json from an earlier run into
+                             the same --out instead of measuring it again.
 "
     );
 }

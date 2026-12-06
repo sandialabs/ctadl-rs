@@ -329,6 +329,8 @@ index_tables! {
     callee_resolvents: |r, (o, k, t)| (r.target(o), k, r.f(t));
     resolved_call: |r, (f, insn, t)| (r.f(f), r.i(insn), r.f(t));
     summary: |r, (f, d, dp, s, sp)| (r.f(f), d, dp, s, sp);
+    deep_summary: |r, (f, d, dp, s, sp)| (r.f(f), d, dp, s, sp);
+    deep_assign: |r, (f, dv, dp, sv, sp)| (r.f(f), r.var(dv), dp, r.var(sv), sp);
     globals: |r, (g, import, span)| (g, r.import(import), span.map(|s| r.span(s)));
     global_flow: |_r, row| row;
     paths: |_r, row| row;

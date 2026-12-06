@@ -345,7 +345,8 @@ relation name.
 
 - **Anchored ports** hang a port off a function, a call site or a global: `F::return` is "the
   return port in `F`". The anchor may be a variable or a literal name.
-- **Flows** connect two anchored ports: `A -> B`, `A <- B`, `A <-> B`.
+- **Flows** connect two anchored ports: `A -> B`, `A <- B`, `A <-> B`, and the deep reads
+  `A <-* B` and `B *-> A` (see [Deep reads](#deep-reads)).
 
 ### Paths
 
@@ -583,6 +584,7 @@ The point of a model file is to derive these.
   | written | means |
   | --- | --- |
   | `K::dispatch(return <- arg(0))` | a summary flow; the receiver is `arg(0)`, as on a `propagation` |
+  | `K::dispatch(return.#value <-* arg(0))` | a summary deep read ([Deep reads](#deep-reads)) |
   | `K::dispatch(resolve = "inline")` | defer to hybrid inlining regardless of the threshold |
   | `K::dispatch(resolve = "inline", return <- arg(0))` | inline, and apply this summary flow too |
   | `K::dispatch(resolve = "skip")` | this call moves nothing; the target set is discarded |
@@ -748,6 +750,42 @@ receiver's taint twice, at `arg(0).#value` and at `arg(0)."#contents".#value`, a
 program can name, and read both back. A sink is wildcard by default, so it sees `."#contents"`
 too.
 
+#### Deep reads
+
+An ordinary flow cannot say "the result is computed from the whole object". `F::return <-
+F::arg(0)` gives the result the receiver's own labels and moves each field to the same field of
+the result, but a label stored in `o.name` never reaches `o.toString()` itself. A **deep read**
+says it:
+
+```
+F::return.#value <-* F::arg(0)    // the result's value reads arg(0) and everything under it
+F::arg(0) *-> F::return.#value    // the same thing, written the other way
+```
+
+The star sits next to the **source**: `<-*` reads the right port, `*->` the left one. The
+destination gets the labels of the source port and of every path under it, at any depth, through
+fields, offsets, `.deref` and `#value` ([ir.md](ir.md#models)). It is not also an ordinary flow:
+
+- the destination's fields get nothing, so a load of `r.name` from `r = o.toString()` stays
+  clean, and a sink on `return.f` does not fire;
+- nothing moves back from the destination to the source;
+- a `saturating` source's saturation does not cross: the destination gets the label, not its
+  descendants.
+
+`F::return.#value <-* F::arg(0)` and `F::return <-* F::arg(0)` both put the labels where a sink on
+`return` observes them ([ir.md](ir.md#ports-and-the-observable)). Prefer `#value` for a digest:
+it says what the result's value was computed from, and leaves the result itself, the reference,
+as it was. The destination may be any path the model names, including an argument
+(`F::arg(0).#value <-* F::arg(1)`: the first argument absorbs the second).
+
+A deep read is a `propagation` or a `K::dispatch` flow. It composes like any other: a function
+that returns `digest(o)` gets the summary `return.#value <-* o` itself, and so does its caller.
+A call that only hybrid inlining resolves gets no deep read (see the
+[approximations register](limitations.md#approximations-register)), and a string constant
+crosses one only when it is the object read itself, not a field of it. A Flowy test program
+states the deep summaries it expects with `where summaries [return.#value <-* o]`, and forbids
+one with `</-*`, as in `ctadl-ascent/tests/tnt/deep_to_string.tnt`.
+
 ### Bridges
 
 A bridge connects a callee matched in one program to its implementation in another. The **left**
@@ -851,6 +889,11 @@ because it is the part you can see.
 The two positions are disjoint (arrows only in output arguments, comparisons only in attribute
 position), so the parser says "arrow not allowed here" rather than pointing one token past the
 mistake. Write the space.
+
+The same goes for an arrow right after a path segment. An unquoted segment name may contain
+`<`, `>`, `-` and `*`, so `F::return.#value<-*F::arg(0)` reads `#value<-*F` as one segment and
+then fails with a syntax error. Write a space before the arrow: `F::return.#value <-* F::arg(0)`.
+A port that ends in `)` or `]` needs none.
 
 ---
 
@@ -985,6 +1028,16 @@ Every diagnostic names a file, line and column, and says what to do:
   atom to its left has already bound; move the atom that binds 'F' earlier in the body.
 ```
 
+Deep reads have three errors of their own:
+
+- a star on the destination side (`*<-`, `->*`, `*<->`, `<->*`, `<-*->`): "puts a deep read's
+  star on a destination". The star marks the source; write `dst <-* src` or `src *-> dst`. A
+  deep read has one direction, so there is no two-way form;
+- a deep read in a `bridge`: "a 'bridge' cannot carry a deep read". State it as a
+  `propagation` of the callee, which the call composes with;
+- a deep read between two globals is no function's summary, like an ordinary flow between
+  them.
+
 Rule errors accumulate: a file with three bad rules reports three. A *syntax* error is the
 exception — there is no resynchronization point, so it is reported alone.
 
@@ -1002,6 +1055,7 @@ looks exactly like a clean program.
 | Mark a whole value, every offset and field, as untrusted (`argv`) | `source(…, saturating = true)` |
 | Flag a dangerous API | `sink(F::arg(N))` |
 | Summarize a library function CTADL cannot see | `propagation(…)`, often with a `sink` |
+| A result computed from a whole object (`toString`, `hashCode`, a serializer) | `propagation(F::return.#value <-* F::arg(0))`; see below |
 | A source or sink only in some calling contexts | a port anchored at a `callsite` site |
 | A source or sink on a named local | `F::local(L)` with `local(F, L, name = "…")` |
 | Join a callee in one artifact to its implementation in another | `bridge(…)` |
@@ -1013,6 +1067,38 @@ looks exactly like a clean program.
 | Take a contract method's implementations out of the call graph | `K::dispatch(<flow>)` |
 | Discard a call that moves nothing | `K::dispatch(resolve = "skip")` |
 | Keep a signature's bodies reachable but off CHA | `K::dispatch(resolve = "inline")` |
+
+### A digest: `toString`, `hashCode`, serializers
+
+A source stored in a field, `o.name = readInput()`, should reach a sink through
+`log(o.toString())`. An ordinary `F::return <- F::arg(0)` gives the string the receiver's own
+labels only. Model the digest as a deep read of the receiver into the result's value:
+
+```
+// Order.toString(): the string is computed from the receiver and everything under it.
+propagation(F::return.#value <-* F::arg(0)) :-
+  fun(F, name = "toString", parent = "Lcom/example/Order;");
+
+// Every toString() call written against Shape, whatever it dispatches to.
+K::dispatch(return.#value <-* arg(0)) :-
+  callsig(K, name = "toString", parent = "Lcom/example/Shape;");
+```
+
+The `propagation` is the model of one method, which every call that reaches it uses. The
+`dispatch` replaces the targets of every call written against `Shape`, so it covers every
+subclass, modeled or not, at the price of their bodies. Read every operand: an `equals` reads both
+`arg(0)` and `arg(1)`, and a serializer reads the object it is given, which is not always
+`arg(0)`. Keep an ordinary copy, not a deep read, where the result is the object itself or a
+copy of it, as `String.toString()` is: the copy keeps the object's fields on the result, and a
+deep read would leave them empty.
+
+Check the model with a small program before you rely on it: the index's `deep_summary` table
+([debugging.md](debugging.md#deep-reads-in-an-index)) lists the deep summaries each function
+got, and a function that wraps the call should have one too.
+
+The built-in defaults model Java's and .NET's `toString`, `hashCode`, `equals` and serializers,
+and Lua's `tostring`, this way, and keep exact copies for `String`, `StringBuffer` and
+`StringBuilder`.
 
 ## 12. Tips
 

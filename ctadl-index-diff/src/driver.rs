@@ -38,11 +38,14 @@ impl Default for Options {
 /// this build reads.
 ///
 /// Every table either side holds is compared, one at a time; a table on one side only is a
-/// difference. A `.parquet` file no table is stored in is listed in the report and not
-/// compared. An error names the table and the side it is about.
+/// difference, unless an index without the table holds it empty ([`Table::absent_is_empty`]),
+/// when the side without it is compared as empty. A `.parquet` file no table is stored in is
+/// listed in the report and not compared. An error names the table and the side it is about.
 pub fn diff_index(a: &FsPath, b: &FsPath, opts: &Options) -> Result<Report, Error> {
     let files = [parquet_files(a, Side::A)?, parquet_files(b, Side::B)?];
     let present = |side: usize, t: Table| files[side].contains(t.filename());
+    let compared =
+        |side: usize, t: Table| present(side, t) || (t.absent_is_empty() && present(1 - side, t));
 
     let mut unknown: BTreeMap<&str, UnknownFile> = BTreeMap::new();
     for (side, names) in files.iter().enumerate() {
@@ -94,7 +97,7 @@ pub fn diff_index(a: &FsPath, b: &FsPath, opts: &Options) -> Result<Report, Erro
     for t in selected {
         let pair = TablePair {
             dirs: [a, b],
-            present: [present(0, t), present(1, t)],
+            present: [compared(0, t), compared(1, t)],
             load: [Side::A, Side::B].map(|side| {
                 let i = side as usize;
                 LoadCx {

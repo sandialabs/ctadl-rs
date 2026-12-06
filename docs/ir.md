@@ -238,18 +238,30 @@ dispatch model, class hierarchy analysis for a small candidate set) only adds ta
 
 ### Models
 
-**S15.** Models desugar to the constructs above: a propagation model is a store or copy between ports, a
-bridge is a call, a dispatch model adds targets, and a source or sink is an initial label or an
-observation. There is no third construct. A global path is a port, and a bridge maps nothing for
-globals (G7).
+**S15.** An ordinary propagation model is a store or copy between ports. A bridge is a call,
+a dispatch model adds targets, and a source or sink is an initial label or an observation.
+A global path is a port, and a bridge maps nothing for globals (G7).
+
+**Deep read.** A model may specify `y.d <-* x.s` or equivalently `x.s *-> y.d`. For every
+suffix `t`, including the empty suffix, whose segments are fields, array elements, `#value`,
+dereferences, or offsets, the taint labels at `x.s.t` reach exactly `y.d` with scope `All`
+if `x.s.t` is an admissible location. The deep read adds no flow to a proper descendant of
+`y.d` and no flow from `y.d` back to the source. Only models introduce deep reads.
+
+A string label (S12) at `x.s.t` reaches `y.d` the same way. A target label (S11) does not
+cross a deep read: it resolves no call. A deep read composes like any other flow: a function
+whose body deep-reads a path rooted at a formal or a global into one rooted at its return, a
+formal or a global has that deep read in its summary (S14), except between two global paths
+(G6).
 
 ### Ports and the observable
 
 **S17.** A source or sink on a path `p` labels or observes exactly `p` and `p.#value`, nothing under
-them: a label at `p` says nothing about `p.f`. A model that means depth names more ports. A
-wildcard, where a model language offers one, is a convenience for the finite set of the port's
-extensions that the program text names, in any function, not only in the sink's own; a finding
-names the extension it reached. It is never a path in the IR.
+them: a label at `p` says nothing about `p.f`. A model that means depth names more ports, or a
+deep read (S15), which selects the admissible suffixes of one source port and sends their labels
+to one destination. A wildcard, where a model language offers one, is a convenience for the
+finite set of the port's extensions that the program text names, in any function, not only in
+the sink's own; a finding names the extension it reached. It is never a path in the IR.
 
 The observable is the labeling at ports: which sources' labels reach which sinks, per program
 point, as the union over instances of the unfolding. A reported path is a witness from the

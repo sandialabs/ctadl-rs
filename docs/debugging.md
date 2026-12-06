@@ -137,11 +137,12 @@ What is stable and what is not:
   even across two imports of one artifact, so do not compare instruction ids, or
   the vertex numbers in SARIF that carry them, across indexes. `ctadl diff-index`
   (next section) names instructions by content instead.
-- **Nondeterministic:** the row *order* of `summary` and `paths` (written
-  post-fixpoint by `IndexResult::try_save`), of `index_source_map`, and of
-  `assign` within one function: `assign` is saved in ascending function order,
-  and its rows for one function are in no particular order. The *contents* are
-  identical --- these tables are stable as sets and unstable as sequences.
+- **Nondeterministic:** the row *order* of `summary`, `deep_summary`,
+  `deep_assign` and `paths` (written post-fixpoint by `IndexResult::try_save`),
+  of `index_source_map`, and of `assign` within one function: `assign` is saved
+  in ascending function order, and its rows for one function are in no
+  particular order. The *contents* are identical --- these tables are stable as
+  sets and unstable as sequences.
 
 Three causes, in ascending depth. The first two are cheap to fix if the seed
 order ever matters; the third is not.
@@ -344,6 +345,12 @@ numbering and the order values were interned in do not matter, span ids are not 
 import ids are compared by the import's name. A `.parquet` file that holds no known table is
 listed as not compared. `profile.json`, the index configuration and relation dumps are not
 compared.
+
+`deep_summary` and `deep_assign` ([Deep reads in an index](#deep-reads-in-an-index)) are newer
+than the index format, so an index written before them has no such files. For these two tables
+only, a missing file counts as an empty table when the other side has the file, so an older
+index and a new one without deep models compare `IDENTICAL`. A file that is present but cannot be
+read is still an error.
 
 The first line is `IDENTICAL`, or `DIFFERENT: N of M tables differ:` and their names. Then each
 table gets a line: its row counts, and how many distinct rows are only in A, only in B, or on
@@ -709,6 +716,91 @@ The dump and the sort scale with the index: `locals` alone is tens of millions o
 target. Raw dumps and sort's temporary files go under `$TMPDIR`, so point it at a disk with room
 for a few times the dump. A reference is only as good as the build that wrote it: record it with
 a build that has `CTADL_DUMP_RELATIONS`, and pass the same index flags on both sides.
+
+# Deep reads in an index
+
+A deep read (`return.#value <-* arg(0)`, see [portcullis.md](portcullis.md#deep-reads)) leaves
+two tables of its own in the index, written on every run and empty without deep models:
+
+- `deep_summary.parquet`: each function's deep summaries, with the columns of `summary`:
+  `dst.dst_path` gets the labels of every location under `src.src_path`. It holds the models'
+  rows and the derived ones, each once. `--summary` imports this table too, remapped by function name, so a
+  consuming project gets deep reads at its own calls.
+- `deep_assign.parquet`: each deep read inside a function, between two vertices, with the
+  columns of `assign`. These are the rows the query steps over. A call gets one where its
+  callee has a deep summary and the call holds unconditionally.
+
+```sql
+select f.name, d.* from deep_summary.parquet d join function_id.parquet f on d.func_id = f.id;
+```
+
+`ctadl index` logs how many deep summary rows the models gave (`models: … deep summary row(s)`)
+and how many deep reads the Portcullis rules stated. To check that a deep model composes,
+look for the summary of a function that wraps the modeled call: `r = digest(o); return r;`
+should have the deep summary `return.#value <-* o`.
+
+`CTADL_DUMP_RELATIONS` dumps the relations behind these tables: `deep_assign` (a deep read at
+one call), `deep_under` and `deep_above` (the paths under or above a site's source port that
+the function reached), `site_out` and `site_dst` (where a site's result goes), `site_nest`
+(a site reading another's result) and `deep_out` (the formal and global paths a site reads).
+The index engine treats a site's result as a root of its own, which a dump prints by its key,
+`site<f y.d>`: the function and the deep read's destination, the callee's deep-summary
+destination at the call.
+
+`profile.json` has these keys only in a run with deep reads:
+
+| key | what it counts |
+| --- | --- |
+| `site_source_locals_always`, `site_source_locals_conditional` | `locals` rows whose source is a site's result, unconditional and conditional |
+| `max_sites_per_function` | the most deep sites in one function |
+| `site_out_scans` | scans of `locals` by the rule that finds a site's result; absent when the rule never ran |
+| `deep_skip_calls` | distinct `(caller, insn, callee)` whose call holds only under a hybrid-inlining decision, with a callee that has a deep summary: calls that got no deep read |
+| `deep_skip_matches` | distinct `(function, site, locals row)` for which a deep-read rule would derive a row if that conditional `locals` row held unconditionally |
+| `deep_out_subsumed` | `deep_out` rows `(f, s, n, q·r)` whose `(f, s, n, q)` is also a row |
+| `deep_summary_subsumed` | the same for `deep_summary`, keyed by `(f, dst, dst_path, src)` |
+| `deep_bounds` | per-function checks of `deep_assign`, `site_out` and `deep_out` against their bounds: `{functions, violations, worst}` each, `worst` naming the function with the largest rows-to-bound ratio. `violations` is 0 unless the index engine has a bug |
+
+The two skip counts measure what the [approximations register](limitations.md#approximations-register)'s
+`deep reads unconditional` row loses; the two subsumed counts measure rows a pruning pass could
+drop.
+
+## Measuring deep models on real apps: `cargo xtask deep-eval`
+
+`deep-eval` imports each app once, indexes it twice into two projects of one store (`control`
+and `deep`), queries both with the app's query model, and tabulates per run the relation and
+deep-read counts above, index wall time, peak footprint and findings by rule; per app, the
+import's size on disk, deep over control, a cost budget, and `ctadl diff-index` of the two
+indexes.
+
+```
+cargo xtask deep-eval --apk app.apk --query-model android-privacy.json \
+  --deep-models my-deep.ctadl --no-native-libs \
+  --memguard <ct-bench>/bench/memguard.sh --mem-cap 16 --out /big/disk/deep-eval
+```
+
+- Inputs: `--apk <file>` with `--query-model <file>` (repeatable), ct-bench suite lists with
+  `--suite <file>` and `--suite-model <file>` (each input's sha256 is checked, and a missing or mismatched input is skipped with a note), and TaintBench
+  with `--taintbench <dir>` and `--taintbench-apks <dir>` (each app with its own
+  `model.json`). `--only <name>` or `--only <suite>/<name>` narrows the set.
+- Runs: `--ctadl <binary>` for the deep run (default `$CTADL_BIN`, else the current release
+  build), `--control-ctadl <binary>` for the control (default `--ctadl`), and `--deep-models
+  <file>` for models only the deep run's index gets. Both binaries are copied to `<out>/bin`
+  first, so a rebuild during a sweep cannot replace a running one.
+- Environment: every `ctadl` step runs as ct-bench runs it, in a clean environment with
+  `RAYON_NUM_THREADS=4` and ct-bench's timeouts. `--memguard <script>` and `--mem-cap <GiB>`
+  (default 16) cap each step's memory. `--ghidra-home <dir>` (default `$GHIDRA_HOME`) is needed
+  for native libraries, and `--no-native-libs` imports only each APK's Dex, which is much
+  faster and is all a measurement of the index needs.
+- Each step is recorded as `ok`, `partial` (the index stopped before its fixpoint), `oom`,
+  `timeout` or `failed`, and none of them stops the sweep. `--resume` keeps an app's
+  `record.json` from an earlier run into the same `--out`.
+- `--compare-to <dir>` checks each control run against an earlier output directory: its index
+  by `ctadl diff-index`, its findings as multisets of SARIF results with store paths and
+  result order normalized away (`compare-findings-diff.txt`).
+
+`--out` is required and belongs outside the repository: it holds each app's store, logs, SARIF
+and `record.json`, and at the top `deep-eval.md` and `deep-eval.json`. A counter that a binary
+does not write reads `n/a`.
 
 # Pcode
 

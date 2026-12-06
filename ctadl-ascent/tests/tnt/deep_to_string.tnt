@@ -1,0 +1,46 @@
+// DEEP READS 1/4 -- the model and its first caller.
+//
+// `digest` is modelled `F::return.#value <-* F::arg(0)`: its result's value reads its argument
+// and every path under it. Its body moves nothing, so every summary below comes from the model.
+// Drop `deep_to_string.models.ctadl` and the `<-*` checks fail.
+def digest(v): 1
+where summaries [return.#value <-* v, return </- v]
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+// A call composes: `r`'s value is a deep read of `o`, so `f` has the same deep summary. It is a
+// deep read at `return.#value` only. The bare return is no deep read, and no ordinary copy of
+// `o`, since the model is not a copy.
+def f(o): 1
+where summaries [return.#value <-* o, return </-* o, return </- o]
+{
+start:
+  r = digest(o);
+  return r;
+}
+
+// One more level: an ordinary return preserves the terminal value segment.
+def h(o): 1
+where summaries [return.#value <-* o, return </-* o, return </- o]
+{
+start:
+  r = f(o);
+  return r;
+}
+
+// The query steps over the deep read: a source stored at `o.name` is under `o`, so it reaches
+// `r`, whose value `f` computes from `o`. The read gives `r`'s fields nothing, so a load of
+// `r.name` stays clean.
+def main() {
+start:
+  o = "obj";
+  o.name = source(S);
+  r = f(o);
+  sink(r, S);
+  n = r.name;
+  errsink(n, S);
+  return;
+}

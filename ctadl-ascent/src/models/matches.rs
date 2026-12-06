@@ -9,6 +9,8 @@ This is one structure spanning two phases, and each field is consumed by exactly
 
 - [`ProgramModelMatches::propagations`] -- index time. Phase 2 of codegen
   ([`crate::codegen::model_matches`]) turns them into `facts.summary` rows.
+- [`ProgramModelMatches::deep_propagations`] -- index time. Phase 2 of codegen turns them into
+  `facts.deep_summary` rows.
 - [`ProgramModelMatches::declared_paths`] -- index time. Phase 2 seeds them into the initial
   indexer paths.
 - [`ProgramModelMatches::skip_analysis`] -- index time, and read by phase *1*:
@@ -84,11 +86,10 @@ pub enum Disposition {
     /// non-empty list is `resolve: inline` with a `propagation` too: the site is inlined *and*
     /// gets the synthetic summary, for a contract whose receivers are sometimes the program's
     /// objects, whose bodies inlining reaches, and sometimes a library's, which have none.
-    Inline(Vec<(ModelPort, ModelPort)>),
-    /// One synthetic summary at the site, carrying these `(destination, source)` propagations.
-    /// Two generators matching one key union their lists, as two generators matching one
-    /// function do.
-    Model(Vec<(ModelPort, ModelPort)>),
+    Inline(Vec<DispatchPair>),
+    /// One synthetic summary at the site, carrying these propagations. Two generators matching
+    /// one key union their lists, as two generators matching one function do.
+    Model(Vec<DispatchPair>),
     /// Empty propagation list: the target set is discarded and nothing flows.
     Skip,
 }
@@ -102,6 +103,15 @@ impl Disposition {
             Disposition::Skip => 0,
         }
     }
+}
+
+/// One propagation of a dispatch model's synthetic summary: taint arriving at `src` appears at
+/// `dst`. A deep pair (`dst <-* src`) reads `src` and every path under it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct DispatchPair {
+    pub dst: ModelPort,
+    pub src: ModelPort,
+    pub deep: bool,
 }
 
 /// One signature a `find: "dispatch"` generator matched.
@@ -148,6 +158,16 @@ impl DispatchModel {
 /// map that would resolve it does not hold every import's functions until the loop is over.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PropagationMatch {
+    pub function: facts::Str,
+    pub dst: ModelPort,
+    pub src: ModelPort,
+}
+
+/// One matched deep read in a `propagation` (`dst <-* src`): `dst` in `function` gets the labels
+/// of `src` and of every path under it. Kept apart from [`PropagationMatch`] because it is not
+/// a copy of `src`, and must never become an ordinary summary row.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct DeepPropagationMatch {
     pub function: facts::Str,
     pub dst: ModelPort,
     pub src: ModelPort,
@@ -211,6 +231,8 @@ pub struct ProgramModelMatches {
     /// seeds `model_paths` -- so a propagation's paths keep the model-path bucket discipline
     /// that lets them concatenate with every program path.
     pub propagations: Vec<PropagationMatch>,
+    /// Matched deep reads in propagation models.
+    pub deep_propagations: Vec<DeepPropagationMatch>,
     /// Matched source/sink models. `ctadl query` runs Stage 2 over these; `ctadl index` ignores
     /// them and says so once (see `cli::index`'s "declare source/sink models" warning).
     ///
@@ -267,6 +289,14 @@ impl ProgramModelMatches {
         propagations: impl IntoIterator<Item = PropagationMatch>,
     ) {
         self.propagations.extend(propagations);
+    }
+
+    /// Folds one load's matched deep reads in.
+    pub fn extend_deep_propagations(
+        &mut self,
+        deep_propagations: impl IntoIterator<Item = DeepPropagationMatch>,
+    ) {
+        self.deep_propagations.extend(deep_propagations);
     }
 
     /// Folds in the paths one model file declared.
@@ -367,6 +397,7 @@ impl ProgramModelMatches {
     /// Whether anything was matched at all.
     pub fn is_empty(&self) -> bool {
         self.propagations.is_empty()
+            && self.deep_propagations.is_empty()
             && self.endpoints.is_empty()
             && self.declared_paths.is_empty()
             && self.skip_analysis.is_empty()

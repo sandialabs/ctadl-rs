@@ -16,10 +16,12 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use crate::facts::{
-    CallDispatchKey, CallTargetObject, CallTargetObjectKind, FlowVariable, FlowVertex, FormalIndex,
-    FormalType, FunctionId, IdMap, InsnId, IntentKind, IntentPairKind, PackedInsnSiteId, Path, Str,
+    CallDispatchKey, CallTargetObject, CallTargetObjectKind, DeepResultId, FlowVariable,
+    FlowVertex, FormalIndex, FormalType, FunctionId, IdMap, InsnId, IntentKind, IntentPairKind,
+    PackedInsnSiteId, Path, Root, Str,
 };
 use crate::index_engine::path_set::PathSetRef;
+use crate::index_engine::site::DeepOn;
 use crate::index_engine::{
     Cond, Decision, DecisionId, DecisionSet, IndexConfig, Rows, unpack_site,
 };
@@ -72,7 +74,6 @@ dump_display!(
     u32,
     String,
     FormalIndex,
-    crate::facts::Root,
     crate::facts::GlobalId,
     FlowVariable,
     FlowVertex,
@@ -100,6 +101,34 @@ dump_debug!(
 impl DumpCol for FunctionId {
     fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
         cx.function(*self, out)
+    }
+}
+
+/// A site by its key, `site<f y.d>`, since ids are numbered in the order an index engine finds the
+/// sites.
+impl DumpCol for DeepResultId {
+    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
+        let (f, y, d) = *self.get();
+        out.push_str("site<");
+        cx.function(f, out);
+        write!(out, " {y}{}>", d.to_dot_string()).unwrap()
+    }
+}
+
+/// A formal or a global as its `Display`, a site as [`DeepResultId`]'s column.
+impl DumpCol for Root {
+    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
+        match self.as_site() {
+            Some(s) => s.dump_col(cx, out),
+            None => write!(out, "{self}").unwrap(),
+        }
+    }
+}
+
+/// The gate's presence is the row; its count of scans differs between engines.
+impl DumpCol for DeepOn {
+    fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
+        out.push_str("on")
     }
 }
 
@@ -415,7 +444,8 @@ macro_rules! dump_relations {
             ext_fml, critical_arg, critical_reach, context_summary_set, set_member,
             context_summary_top, set_establishes_direct, set_establishes_via, context_summary_d,
             top_summary_func, tag_closure_func, global_mention, alias_flow, global_read,
-            global_label_key, global_label_read
+            global_label_key, global_label_read, deep_summary, deep_assign, deep_on,
+            deep_under, deep_above, deep_out, site_out, site_nest, site_dst
         ])
     };
     (@each $dump:expr, $prog:expr, [$($rel:ident),* $(,)?]) => {

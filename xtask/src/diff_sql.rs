@@ -43,6 +43,18 @@ const TABLES: &[(&str, &[Col])] = &[
             Function("target_id"),
         ],
     ),
+    (
+        "deep_summary",
+        &[
+            Function("func_id"),
+            Plain("dst_index"),
+            Plain("dst_global"),
+            Plain("dst_path"),
+            Plain("src_index"),
+            Plain("src_global"),
+            Plain("src_path"),
+        ],
+    ),
     ("external_function", &[Function("func_id")]),
     (
         "formal_param",
@@ -373,6 +385,15 @@ mod tests {
             };
             (GLOBAL_FRAME, Root::global(g), p(".x"), src, p(""))
         };
+        let deep = |f: FunctionId, src: i16| {
+            (
+                f,
+                Root::formal(FormalIndex::new(-1)),
+                p(".#value"),
+                Root::formal(FormalIndex::new(src)),
+                p(""),
+            )
+        };
         write_side(&a, &[(0, "f"), (1, "g")], &[(0, "x")], |fun, imp| {
             schema::paths::try_save(&a, [(p(".a"),), (p(".a"),), (p(".b"),)]).unwrap();
             schema::formal_param::try_save(
@@ -384,6 +405,7 @@ mod tests {
             )
             .unwrap();
             schema::summary::try_save(&a, [summary(false), summary(false), summary(true)]).unwrap();
+            schema::deep_summary::try_save(&a, [deep(fun("f"), 0)]).unwrap();
             schema::callee_resolvents::try_save(&a, [(ptr(fun("f")), c_key(), fun("g"))]).unwrap();
             schema::globals::try_save(&a, [(g, imp("x"), Some(FileSpanId(1)))]).unwrap();
             schema::external_function::try_save(&a, [(fun("g"),)]).unwrap();
@@ -404,6 +426,7 @@ mod tests {
                 )
                 .unwrap();
                 schema::summary::try_save(&b, [summary(false), summary(true)]).unwrap();
+                schema::deep_summary::try_save(&b, [deep(fun("f"), 0), deep(fun("g"), 1)]).unwrap();
                 schema::callee_resolvents::try_save(&b, [(ptr(fun("f")), c_key(), fun("g"))])
                     .unwrap();
                 schema::globals::try_save(&b, [(g, imp("x"), Some(FileSpanId(9)))]).unwrap();
@@ -421,6 +444,7 @@ mod tests {
         };
         let expected: BTreeMap<String, Counts> = [
             ("callee_resolvents", c(1, 1, 0, 0, 0)),
+            ("deep_summary", c(1, 2, 0, 1, 0)),
             ("external_function", c(1, 2, 0, 0, 1)),
             ("formal_param", c(2, 2, 1, 1, 0)),
             ("function_id", c(2, 3, 0, 1, 0)),

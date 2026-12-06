@@ -26,6 +26,7 @@ mod port_semantics;
 mod query_contract;
 mod reference_parity;
 mod sarif_uris;
+mod shipped_deep_defaults;
 mod step_props;
 mod store_relocation;
 mod xapk_bundle;

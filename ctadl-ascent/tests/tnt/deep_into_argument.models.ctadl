@@ -1,0 +1,3 @@
+// Loaded by `flowy_tests.rs` for the sibling `deep_into_argument.tnt`, as `ctadl index --models`
+// would.
+propagation(F::arg(0).#value <-* F::arg(1)) :- fun(F, name = "fill");
