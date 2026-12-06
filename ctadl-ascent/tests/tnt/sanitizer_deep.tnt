@@ -1,0 +1,28 @@
+// A SANITIZER CUTS A DEEP READ ONTO ITS PORT. `esc` and `digest` are both modelled
+// `F::return.#value <-* F::arg(0)` in `sanitizer_deep.models.ctadl`, and `esc`'s return is a
+// sanitizer: a flow path that crosses a call of `esc` onto its return by the deep read is not
+// reported, while the same read through `digest` is.
+def esc(v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def digest(v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def main() {
+start:
+  o = "obj";
+  o.name = source(S);
+  r = esc(o);
+  errsink(r, S);
+  d = digest(o);
+  sink(d, S);
+  return;
+}

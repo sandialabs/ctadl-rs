@@ -505,10 +505,10 @@ depend on it.
   edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:480-491`).
   The search graph gives each site's call-argument variable a barrier: the port's access path
   and the variable of the wired actual, in a table with one bit per graph variable and the
-  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1114-1136`). A step onto a
+  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1157-1179`). A step onto a
   variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
   crossing, is not generated; every other step pays the one bit test
-  (`ctadl-ascent/src/query_engine/compact.rs:1397-1411`). The barriers are the graph's and do not
+  (`ctadl-ascent/src/query_engine/compact.rs:1442-1456`). The barriers are the graph's and do not
   depend on the sink, so every search of a run sees the same ones, and a run makes the searches
   it would make without sanitizers. With no site the table allocates nothing, and the successors
   are those without sanitizers, in the same order. The `QUERY_STATS` line ends with

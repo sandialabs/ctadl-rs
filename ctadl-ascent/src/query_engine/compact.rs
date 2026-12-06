@@ -1434,10 +1434,10 @@ impl CompactGraph {
 
     /// Whether a step from `from` onto `to` at `p` is a sanitized step: `to` has a barrier at an
     /// access path `p` is an extension of, and the step is a crossing of the barrier's call. A
-    /// `Return` step is one (`returning`); a step along an `assign` row, an address step or a
-    /// saturating read is one when it comes from another call-argument variable of the call,
-    /// or from a global other than the barrier's wired actual. The bit test comes first, inline,
-    /// so a step onto a variable without a barrier pays only that.
+    /// `Return` step is one (`returning`); a step along an `assign` row, an address step, a
+    /// deep read or a saturating read is one when it comes from another call-argument variable
+    /// of the call, or from a global other than the barrier's wired actual. The bit test comes
+    /// first, inline, so a step onto a variable without a barrier pays only that.
     #[inline(always)]
     fn cuts(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
         self.barriers.has(to) && self.cuts_barred(from, to, p, returning)
@@ -1577,6 +1577,7 @@ impl CompactGraph {
             if let Some(rest) = p.strip_exact_prefix(&e.key)
                 && rest.under()
                 && self.paths.contains(&e.d)
+                && !cut(e.dst.var(), &e.d, false)
             {
                 let value = is_value_path(&e.d);
                 let across = (origin != 0 || value) && summary(e.dst);
