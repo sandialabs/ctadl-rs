@@ -43,8 +43,14 @@ fn ir_does_not_depend_on_string_hash_seed() {
         })
         .collect();
     let (_, first) = &programs[0];
-    assert!(first.contains("alpha"), "the set constant is missing:\n{first}");
+    assert!(
+        first.contains("alpha"),
+        "the set constant is missing:\n{first}"
+    );
     for (seed, program) in &programs[1..] {
-        assert_eq!(program, first, "PYTHONHASHSEED={seed} gave a different program");
+        assert_eq!(
+            program, first,
+            "PYTHONHASHSEED={seed} gave a different program"
+        );
     }
 }
