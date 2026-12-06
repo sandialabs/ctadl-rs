@@ -68,7 +68,9 @@ code_object {
 - **Values** (`consts` entries and `argval`) are tagged:
   `none`, `bool true|false`, `int <i64>`, `float "<repr>"`, `str "<s>"`,
   `bytes "<latin-1>"`, `code <id>`, `other "<repr>"`. Integers outside `i64`,
-  and any other object, normalize to `other`.
+  and any other object, normalize to `other`. A `frozenset`'s `repr` (here and
+  in `argrepr`) lists its elements sorted by their own `repr`, so the text does
+  not depend on the interpreter's string-hash seed.
 - **Strings** use JSON escaping (`\" \\ \/ \b \f \n \r \t \uXXXX`, surrogate
   pairs for astral code points). The serializer emits them via `json.dumps`
   (`ensure_ascii`), so the text is ASCII.

@@ -1,10 +1,7 @@
-//! The IR does not depend on CPython's string-hash seed.
-//!
-//! CPython iterates a `frozenset` of strings in an order that depends on the
-//! per-process hash seed, so a reader that kept that order would give different
-//! IR on every run. The test imports the same program in child processes of this
-//! test binary, each under its own `PYTHONHASHSEED`, and asserts that they all
-//! print the same program.
+//! The IR does not depend on CPython's string-hash seed, which orders a
+//! `frozenset` of strings. The test imports the same program in child processes
+//! of this test binary, each under its own `PYTHONHASHSEED`, and asserts that
+//! they all print the same program.
 
 use std::path::PathBuf;
 use std::process::Command;
