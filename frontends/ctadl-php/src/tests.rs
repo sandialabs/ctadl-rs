@@ -497,7 +497,7 @@ fn unhandled_syntax_is_counted_in_notifications() {
         Some(2)
     );
 
-    // A comment is not counted, even where the lowering meets it as an expression.
+    // A comment is not counted, even one first inside a condition's parentheses.
     let clean = tempfile::tempdir().unwrap();
     let path = clean.path().join("t.php");
     std::fs::write(&path, "<?php if (/* c */ $_GET['a']) { echo $_GET['a']; }").unwrap();
