@@ -1152,7 +1152,8 @@ fn sanitizers_without_site(
         .collect()
 }
 
-/// Runs a taint query and formats the results as SARIF.
+/// Runs a taint query and formats the results as SARIF, written to `output` compact unless
+/// `pretty`.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
 /// not persisted. The SARIF reports the source -> sink paths and the matched endpoints (see
@@ -1171,6 +1172,7 @@ pub fn query(
     models: &[std::path::PathBuf],
     output: &Path,
     dump_taint_graph: Option<&Path>,
+    pretty: bool,
 ) -> Result<QueryStatus, Error> {
     let start_time_utc = query_engine::formatter::utc_timestamp();
     log::info!("querying project '{}'", project.name);
@@ -1180,7 +1182,7 @@ pub fn query(
                 project: project.name.clone(),
             }));
         }
-        return query_model_check(project, models, output, start_time_utc);
+        return query_model_check(project, models, output, pretty, start_time_utc);
     }
     // Before touching a table: the parquet decoders panic on an encoding they cannot read, and
     // this is what turns that into an actionable "re-run `ctadl index`".
@@ -1439,7 +1441,7 @@ pub fn query(
     let facts = b.build().unwrap();
 
     let execution_successful =
-        query_engine::formatter::format_sarif(project, &facts, output, &diagnostics)
+        query_engine::formatter::format_sarif(project, &facts, output, &diagnostics, pretty)
             .err_context(|| "formatting sarif")?;
 
     if let Some(dot_path) = dump_taint_graph {
@@ -1466,6 +1468,7 @@ fn query_model_check(
     project: &AnalysisProject,
     models: &[std::path::PathBuf],
     output: &Path,
+    pretty: bool,
     start_time_utc: String,
 ) -> Result<QueryStatus, Error> {
     log::warn!(
@@ -1494,7 +1497,7 @@ fn query_model_check(
     diagnostics.start_time_utc = start_time_utc;
 
     let execution_successful =
-        query_engine::formatter::format_model_check_sarif(project, output, &diagnostics)
+        query_engine::formatter::format_model_check_sarif(project, output, &diagnostics, pretty)
             .err_context(|| "formatting sarif")?;
     if output.to_str() != Some("-") {
         log::info!("wrote {}", output.display());

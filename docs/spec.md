@@ -323,6 +323,10 @@ A file written by an older `ctadl query` may hold the rules `C0002`, `C0005` and
 come from one of the SARIF profiles that build had; this one writes none of these.
 [query.md](query.md) states what the `C0001` and `C0007` results guarantee.
 
+The file is compact JSON, with no whitespace between tokens; `ctadl query --pretty` (or
+`ctadl go --pretty`) indents it, and `jq . FILE` pretty-prints a compact one. The
+`notifications.sarif` that import and index write is always compact.
+
 ### 4.6 Storage
 
 The store, `--store`, else `$CTADL_STORE`, else `$XDG_STATE_HOME/ctadl`, holds `imports/` and `projects/`. An import is

@@ -1839,7 +1839,7 @@ fn an_index_without_deep_tables_still_loads() {
         let out_dir = tempdir().unwrap();
         let flows = |name: &str| {
             let sarif = out_dir.path().join(name);
-            cli::query(&project, &models, &sarif, None).unwrap();
+            cli::query(&project, &models, &sarif, None, false).unwrap();
             let doc: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
             doc["runs"][0]["results"]
@@ -1906,7 +1906,7 @@ fn query_reads_deep_assign_from_disk() {
             let deep_assign = schema::deep_assign::try_load(project.dir().join("index")).unwrap();
             let out_dir = tempdir().unwrap();
             let sarif = out_dir.path().join("out.sarif");
-            cli::query(&project, &models, &sarif, None).unwrap();
+            cli::query(&project, &models, &sarif, None, false).unwrap();
             let doc: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
             let reached: Vec<String> = doc["runs"][0]["results"]
@@ -1978,7 +1978,14 @@ fn a_deep_read_is_not_absorbing() {
             )
             .unwrap();
             let sarif = out_dir.path().join(format!("{project_name}.sarif"));
-            cli::query(&project, std::slice::from_ref(&query_model), &sarif, None).unwrap();
+            cli::query(
+                &project,
+                std::slice::from_ref(&query_model),
+                &sarif,
+                None,
+                false,
+            )
+            .unwrap();
             let doc: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&sarif).unwrap()).unwrap();
             let callees: BTreeSet<String> = doc["runs"][0]["results"]
@@ -2252,6 +2259,46 @@ fn diff_query_default_exit_codes() {
             "the usage error names the unknown flag: {err}"
         );
     }
+}
+
+/// `ctadl query` writes compact SARIF, with no newline or indentation, and pretty-prints it
+/// under `--pretty`; the two files hold the same findings.
+#[test]
+fn query_sarif_is_compact_unless_pretty() {
+    diff_query_file(); // indexes `diff_query_xfer_proj`
+    let tmp = tempdir().unwrap();
+    let query = |name: &str, pretty: bool| {
+        let sarif = tmp.path().join(name);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ctadl"));
+        cmd.arg("--store")
+            .arg(crate::common::store_dir())
+            .args(["query", "diff_query_xfer_proj", "-m"])
+            .arg(c_fixture("xfer.json"))
+            .arg("-o")
+            .arg(&sarif);
+        if pretty {
+            cmd.arg("--pretty");
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = std::fs::read_to_string(&sarif).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        (sarif, text, doc)
+    };
+    let (compact, text, doc) = query("compact.sarif", false);
+    assert!(!text.contains('\n'), "{text}");
+    assert_eq!(text, serde_json::to_string(&doc).unwrap());
+    let (pretty, text, doc) = query("pretty.sarif", true);
+    assert_eq!(text, serde_json::to_string_pretty(&doc).unwrap());
+
+    let (code, out, err) =
+        run_diff_query([compact.as_os_str(), pretty.as_os_str(), "--strict".as_ref()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(out.lines().next(), Some("IDENTICAL"), "{out}");
 }
 
 // ---------------------------------------------------------------------------

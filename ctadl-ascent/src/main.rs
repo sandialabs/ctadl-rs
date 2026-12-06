@@ -744,6 +744,11 @@ pub struct QueryArgs {
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
 
+    /// Indent the SARIF. It is written compact by default, with no whitespace between tokens;
+    /// `jq .` pretty-prints a compact file too
+    #[arg(long)]
+    pub pretty: bool,
+
     /// Dump the taint graph to a dot file
     #[arg(long)]
     pub dump_taint_graph: Option<PathBuf>,
@@ -784,6 +789,10 @@ pub struct GoArgs {
     /// Output file path (defaults to results.sarif)
     #[arg(long, short, default_value = "results.sarif")]
     pub output: PathBuf,
+
+    /// Indent the SARIF. See `ctadl query --help`.
+    #[arg(long)]
+    pub pretty: bool,
 
     /// Dump the taint graph to a dot file
     #[arg(long)]
@@ -967,6 +976,7 @@ fn main() -> anyhow::Result<()> {
                 name: name.clone(),
                 models: args.models.clone(),
                 output: args.output.clone(),
+                pretty: args.pretty,
                 dump_taint_graph: args.dump_taint_graph.clone(),
             })
             .with_context(|| format!("running 'query' project: {:?}", name))?;
@@ -1291,6 +1301,7 @@ fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
         &args.models,
         &args.output,
         args.dump_taint_graph.as_deref(),
+        args.pretty,
     )?;
     // SARIF §3.58.6: a run carrying an error-level notification SHOULD exit non-zero. This
     // is deliberately after `cli::query` has written (and announced) the output file, since

@@ -548,8 +548,9 @@ impl Notifications {
             .filter(move |n| descriptor_id(n) == Some(descriptor.id))
     }
 
-    /// Writes these to `dir`'s `notifications.sarif`, replacing what was there. The invocation
-    /// records this process's command line, which says which step wrote them, and ends now.
+    /// Writes these to `dir`'s `notifications.sarif`, compact, replacing what was there. The
+    /// invocation records this process's command line, which says which step wrote them, and
+    /// ends now.
     pub fn save(&self, dir: impl AsRef<Path>) -> std::io::Result<()> {
         let mut driver = sarif::driver();
         driver.notifications = Some(self.descriptors.values().cloned().collect());
@@ -565,9 +566,9 @@ impl Notifications {
             .tool(Tool::builder().driver(driver).build())
             .invocations(vec![invocation])
             .build();
-        let text = serde_json::to_string_pretty(&sarif::document(None, &run))
-            .map_err(std::io::Error::other)?;
-        std::fs::write(dir.as_ref().join(NOTIFICATIONS_FILE), text + "\n")
+        let text =
+            serde_json::to_string(&sarif::document(None, &run)).map_err(std::io::Error::other)?;
+        std::fs::write(dir.as_ref().join(NOTIFICATIONS_FILE), text)
     }
 
     /// The notifications in `dir`'s `notifications.sarif`. A step that wrote no file has none.
@@ -682,6 +683,7 @@ mod tests {
         );
 
         let file = std::fs::read_to_string(dir.path().join(NOTIFICATIONS_FILE)).unwrap();
+        assert!(!file.contains('\n'), "written compact: {file}");
         let doc: serde_json::Value = serde_json::from_str(&file).unwrap();
         let keys: Vec<_> = doc.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["version", "$schema", "runs"]);

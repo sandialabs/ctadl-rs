@@ -388,7 +388,7 @@ fn the_check_is_reported_as_sarif() {
     let project_name = "test_project";
     let project = AnalysisProject::ephemeral(project_name, &[] as &[&str], SubImports::All);
 
-    let successful = format_model_check_sarif(&project, out.path(), &diagnostics).unwrap();
+    let successful = format_model_check_sarif(&project, out.path(), &diagnostics, false).unwrap();
     assert!(
         !successful,
         "a run that could not answer the query is not a success"
@@ -489,7 +489,7 @@ fn a_mode_tie_between_two_files_is_reported() {
     }
     let out = NamedTempFile::with_suffix(".sarif").unwrap();
     let project = AnalysisProject::ephemeral("query_tie", &[] as &[&str], SubImports::All);
-    format_model_check_sarif(&project, out.path(), &outcome.into_diagnostics()).unwrap();
+    format_model_check_sarif(&project, out.path(), &outcome.into_diagnostics(), false).unwrap();
     let sarif: serde_json::Value =
         serde_json::from_reader(std::fs::File::open(out.path()).unwrap()).unwrap();
     let ctadl0012: Vec<&serde_json::Value> =
