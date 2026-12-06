@@ -1315,9 +1315,9 @@ fn a_sanitizer_without_a_site_is_named() {
     for n in &named {
         assert_eq!(n["level"], "warning", "{n:#}");
         assert_eq!(n["properties"]["file"], file.as_str(), "{n:#}");
-        let generator = n["properties"]["generator"]
+        let generator = n["properties"]["generatorIndex"]
             .as_u64()
-            .unwrap_or_else(|| panic!("no generator: {n:#}"));
+            .unwrap_or_else(|| panic!("no generatorIndex: {n:#}"));
         let reason = n["properties"]["reason"]
             .as_str()
             .unwrap_or_else(|| panic!("no reason: {n:#}"));

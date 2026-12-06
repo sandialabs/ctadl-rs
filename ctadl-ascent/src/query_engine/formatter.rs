@@ -723,7 +723,7 @@ fn build_invocation(
                 ),
                 BTreeMap::from([
                     ("file".to_string(), serde_json::json!(file)),
-                    ("generator".to_string(), serde_json::json!(index)),
+                    ("generatorIndex".to_string(), serde_json::json!(index)),
                     ("reason".to_string(), serde_json::json!(reason)),
                 ]),
             ),
