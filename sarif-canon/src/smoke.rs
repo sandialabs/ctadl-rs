@@ -82,6 +82,11 @@ spec fn no_props() -> PropsV<u32> {
         saturating: None,
         source: None,
         sink: None,
+        absorbed: None,
+        absorbed_callee: None,
+        absorbed_argument: None,
+        call_sites_reached: None,
+        flow_path_length: None,
     }
 }
 
@@ -1439,6 +1444,256 @@ proof fn smoke_ends_apart()
         ) != spec_canon_props(
             ou(),
             end_props(Some(end(71, 21, Seq::empty(), None)), Some(end(70, 20, Seq::empty(), None))),
+        ),
+{
+}
+
+// ---------------------------------------------------------------------------
+// The absorbed end: an absorbing result's `absorbed`, an end as `source` and `sink` are, with
+// its call's callee and argument position; and the result's `callSitesReached` and
+// `flowPathLength`. Atoms as above, 80 and 81 callees, 82 and 83 argument positions, 84 and 85
+// counts, 86 and 87 lengths.
+
+/// `no_props()` with this `absorbed` end, its callee `c` and argument `k`, and
+/// `callSitesReached` `n`.
+spec fn absorbed_props(
+    absorbed: Option<EndV<u32>>,
+    c: Option<u32>,
+    k: Option<u32>,
+    n: Option<u32>,
+) -> PropsV<u32> {
+    PropsV {
+        absorbed,
+        absorbed_callee: c,
+        absorbed_argument: k,
+        call_sites_reached: n,
+        ..no_props()
+    }
+}
+
+/// The props of an absorbing result: a `source` at line 3, and an `absorbed` end in function
+/// 21 at line 9, at argument 82 of a call to 80, reaching 84 call sites.
+spec fn absorbing_props() -> PropsV<u32> {
+    PropsV {
+        source: Some(end(70, 20, seq![3i64], Some(false))),
+        ..absorbed_props(Some(end(71, 21, seq![9i64], None)), Some(80), Some(82), Some(84))
+    }
+}
+
+/// `result(i, steps_of(30, 31, 33))` with `absorbing_props()`.
+spec fn absorbing_result(i: usize) -> RawResultV<u32> {
+    RawResultV { props: absorbing_props(), ..result(i, steps_of(30, 31, 33)) }
+}
+
+/// Not vacuous: `lemma_props_permuted`'s requirement holds of props whose `absorbed` end
+/// differs only by the order of its physical locations.
+proof fn smoke_absorbed_permuted_holds()
+    ensures
+        props_permuted(
+            absorbed_props(Some(end(71, 21, seq![1i64, 2], None)), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(end(71, 21, seq![2i64, 1], None)), Some(80), Some(82), Some(84)),
+        ),
+{
+    assert(end(71, 21, seq![1i64, 2], None).physical =~= seq![physical(1), physical(2)]);
+    assert(end(71, 21, seq![2i64, 1], None).physical =~= seq![physical(2), physical(1)]);
+    calc_bag_rel_swap(physical(1), physical(2), same());
+}
+
+/// An absorbing result is a permutation of itself.
+proof fn calc_absorbing_permuted_self()
+    ensures
+        result_permuted(absorbing_result(0), absorbing_result(0)),
+{
+    let base = result(0, steps_of(30, 31, 33));
+    calc_result_permuted_self(base);
+    let p = absorbing_props();
+    assert(p.source->Some_0.physical =~= seq![physical(3)]);
+    assert(p.absorbed->Some_0.physical =~= seq![physical(9)]);
+    calc_bag_rel_one(physical(3), physical(3), same());
+    calc_bag_rel_one(physical(9), physical(9), same());
+    assert(props_permuted(p, p));
+}
+
+/// Not vacuous: `smoke_permuted_bags_holds` with an absorbing result.
+proof fn smoke_permuted_bags_holds_absorbed()
+    ensures
+        permuted_bags(
+            seq![run(seq![absorbing_result(0), result(0, steps_of(30, 32, 33))])],
+            seq![run(seq![result(0, steps_of(30, 32, 33)), absorbing_result(0)])],
+        ),
+{
+    let (r1, r2) = (absorbing_result(0), result(0, steps_of(30, 32, 33)));
+    calc_absorbing_permuted_self();
+    calc_result_permuted_self(r2);
+    let x = run(seq![r1, r2]);
+    let y = run(seq![r2, r1]);
+    calc_bag_rel_swap(r1, r2, |a: RawResultV<u32>, b: RawResultV<u32>| result_permuted(a, b));
+    calc_bag_rel_one(x, y, |a: RawRunV<u32>, b: RawRunV<u32>| run_permuted(a, b));
+}
+
+/// Not vacuous: `smoke_renumbered_holds` with an absorbing result.
+proof fn smoke_renumbered_holds_absorbed()
+    ensures
+        renumbered(
+            run(seq![absorbing_result(0)]),
+            RawRunV { logical: table_swapped(), results: seq![absorbing_result(1)] },
+        ),
+{
+    let pi = seq![1int, 0];
+    let x = run(seq![absorbing_result(0)]);
+    let y = RawRunV { logical: table_swapped(), results: seq![absorbing_result(1)] };
+    let (rx, ry) = (x.results[0], y.results[0]);
+    let f = rx.code_flows[0].thread_flows[0];
+    assert forall|k: int| 0 <= k < f.steps.len() implies step_renumbered(
+        pi,
+        2,
+        #[trigger] f.steps[k],
+        ry.code_flows[0].thread_flows[0].steps[k],
+    ) by {}
+    assert(thread_flow_renumbered(pi, 2, f, ry.code_flows[0].thread_flows[0]));
+    assert(code_flow_renumbered(pi, 2, rx.code_flows[0], ry.code_flows[0]));
+    assert(location_renumbered(pi, 2, rx.locations[0], ry.locations[0]));
+    assert(result_renumbered(pi, 2, rx, ry));
+    assert(run_renumbered(pi, x, y));
+}
+
+/// Not vacuous: `theorem_canon_invariant`'s requirement holds of runs with an absorbing result.
+proof fn smoke_rewritten_holds_absorbed()
+    ensures
+        rewritten(
+            seq![run(seq![absorbing_result(0), result(0, steps_of(30, 32, 33))])],
+            seq![run(seq![result(0, steps_of(30, 32, 33)), absorbing_result(0)])],
+        ),
+        rewritten(
+            seq![run(seq![absorbing_result(0)])],
+            seq![RawRunV { logical: table_swapped(), results: seq![absorbing_result(1)] }],
+        ),
+{
+    let xs = seq![run(seq![absorbing_result(0), result(0, steps_of(30, 32, 33))])];
+    let ys = seq![run(seq![result(0, steps_of(30, 32, 33)), absorbing_result(0)])];
+    smoke_permuted_bags_holds_absorbed();
+    let chain = seq![xs, ys];
+    assert(one_step(chain[0], chain[1]));
+    assert(is_chain(chain));
+    let us = seq![run(seq![absorbing_result(0)])];
+    let vs = seq![RawRunV { logical: table_swapped(), results: seq![absorbing_result(1)] }];
+    smoke_renumbered_holds_absorbed();
+    assert(renumbered_runs(us, vs));
+    let chain2 = seq![us, vs];
+    assert(one_step(chain2[0], chain2[1]));
+    assert(is_chain(chain2));
+}
+
+/// An absorbed end with no physical location, at function 21.
+spec fn absorbed_end() -> EndV<u32> {
+    end(71, 21, Seq::empty(), None)
+}
+
+/// `absorbed_props` of an absorbed end with no physical location, at argument 82 of a call to
+/// 80 reaching 84 call sites, with `flowPathLength` `l`.
+spec fn length_props(l: u32) -> PropsV<u32> {
+    PropsV {
+        flow_path_length: Some(l),
+        ..absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84))
+    }
+}
+
+/// Passes: props that differ only in the absorbed end's callee, only in its argument, only in
+/// `callSitesReached` or only in `flowPathLength` are ordered, and their canonical forms differ.
+proof fn smoke_absorbed_fields_ordered()
+    ensures
+        ord_props(ou())(
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(absorbed_end()), Some(81), Some(82), Some(84)),
+        ) == Ordering::Less,
+        ord_props(ou())(
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(absorbed_end()), Some(80), Some(83), Some(84)),
+        ) == Ordering::Less,
+        ord_props(ou())(
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(85)),
+        ) == Ordering::Less,
+        spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)))
+            != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(81), Some(82), Some(84))),
+        spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)))
+            != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(83), Some(84))),
+        spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)))
+            != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(85))),
+        ord_props(ou())(length_props(86), length_props(87)) == Ordering::Less,
+        spec_canon_props(ou(), length_props(86)) != spec_canon_props(ou(), length_props(87)),
+{
+    assert(lex(ord_physical(ou()), Seq::<Physical<u32>>::empty(), Seq::<Physical<u32>>::empty())
+        == Ordering::Equal);
+    assert(ord_end(ou())(absorbed_end(), absorbed_end()) == Ordering::Equal);
+}
+
+
+/// Passes: an absorbed end is not a sink. Props with the same end as `absorbed` and as `sink`
+/// are not `Equal`, their canonical forms differ, and they are not permutations of each other.
+proof fn smoke_absorbed_not_sink()
+    ensures
+        ord_props(ou())(
+            absorbed_props(Some(absorbed_end()), None, None, None),
+            end_props(None, Some(absorbed_end())),
+        ) != Ordering::Equal,
+        spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), None, None, None))
+            != spec_canon_props(ou(), end_props(None, Some(absorbed_end()))),
+        !props_permuted(
+            absorbed_props(Some(absorbed_end()), None, None, None),
+            end_props(None, Some(absorbed_end())),
+        ),
+{
+}
+
+/// Passes: the canonical form keeps the absorbed end, its physical locations sorted, with its
+/// callee, argument and `callSitesReached`.
+proof fn smoke_absorbed_kept()
+    ensures
+        spec_canon_props(
+            ou(),
+            absorbed_props(Some(end(71, 21, seq![2i64, 1], None)), Some(80), Some(82), Some(84)),
+        ) == absorbed_props(Some(end(71, 21, seq![1i64, 2], None)), Some(80), Some(82), Some(84)),
+{
+    let (p1, p2) = (physical(1), physical(2));
+    assert(end(71, 21, seq![2i64, 1], None).physical =~= seq![p2, p1]);
+    assert(end(71, 21, seq![1i64, 2], None).physical =~= seq![p1, p2]);
+    assert(ord_region()(region(1), region(2)) == Ordering::Less);
+    assert(ord_physical(ou())(p1, p2) == Ordering::Less);
+    reveal_with_fuel(insert_sorted, 2);
+    calc_bag_one(ord_physical(ou()), p1);
+    assert(seq![p2, p1].drop_first() =~= seq![p1]);
+    assert(seq![p1].drop_first() =~= Seq::<Physical<u32>>::empty());
+    assert(seq![p1] + seq![p2] =~= seq![p1, p2]);
+}
+
+/// Fails: "props equal in everything but `absorbed` are equal" is false. Props whose absorbed
+/// ends differ in their vertex, or of which only one has an absorbed end, are not `Equal`,
+/// have different canonical forms, and are not permutations of each other.
+proof fn smoke_absorbed_compared()
+    ensures
+        ord_props(ou())(
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(end(70, 21, Seq::empty(), None)), Some(80), Some(82), Some(84)),
+        ) != Ordering::Equal,
+        spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)))
+            != spec_canon_props(
+            ou(),
+            absorbed_props(Some(end(70, 21, Seq::empty(), None)), Some(80), Some(82), Some(84)),
+        ),
+        !props_permuted(
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+            absorbed_props(Some(end(70, 21, Seq::empty(), None)), Some(80), Some(82), Some(84)),
+        ),
+        ord_props(ou())(
+            absorbed_props(None, Some(80), Some(82), Some(84)),
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
+        ) == Ordering::Less,
+        spec_canon_props(ou(), absorbed_props(None, Some(80), Some(82), Some(84)))
+            != spec_canon_props(ou(), absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84))),
+        !props_permuted(
+            absorbed_props(None, Some(80), Some(82), Some(84)),
+            absorbed_props(Some(absorbed_end()), Some(80), Some(82), Some(84)),
         ),
 {
 }

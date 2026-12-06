@@ -1,0 +1,7 @@
+source(F::return, kind = "UserInput") :-
+  fun(F, name = "produce");
+source(F::return, kind = "UserInput") :-
+  fun(F),
+  F = "produce";
+
+query(each source -> each absorbing);

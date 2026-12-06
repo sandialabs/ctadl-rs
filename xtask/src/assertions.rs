@@ -144,11 +144,25 @@ fn collect_non_endpoint_ints(sarif: &Path, key: &str) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
-/// Whether some code flow connects a source to a sink: a single thread
-/// flow that carries both a `source ...` step and a `sink ...` step (the step messages
-/// the formatter emits for the two endpoints). This is the code-flow *integrity* check,
-/// distinct from `expected_lines` coverage: a flow collapsed to its lone source step has
-/// no sink step, so no thread connects the two.
+/// The two ends, `source` and `absorbed`, of `result` when it is an absorbing result (`C0007`'s
+/// `review`) that has both. Such a result has no code flow: its ends are what connects its source
+/// to the absorbing call, and where its flow is located.
+fn absorbing_ends(result: &Value) -> Option<[&Value; 2]> {
+    let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
+    if !rule.starts_with("C0007") || result.get("kind").and_then(Value::as_str) != Some("review") {
+        return None;
+    }
+    Some([
+        result.pointer("/properties/source")?,
+        result.pointer("/properties/absorbed")?,
+    ])
+}
+
+/// Whether some code flow connects a source to a sink: a single thread flow that carries both a
+/// `source ...` step and a `sink ...` step (the step messages the formatter emits for the two
+/// endpoints), or an absorbing result that has both its ends ([`absorbing_ends`]). This is the
+/// code-flow *integrity* check, distinct from `expected_lines` coverage: a flow collapsed to its
+/// lone source step has no sink step, so no thread connects the two.
 pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
     let value = read_json(sarif)?;
     for run in value
@@ -163,6 +177,9 @@ pub fn codeflow_connects_source_and_sink(sarif: &Path) -> Result<bool> {
             .into_iter()
             .flatten()
         {
+            if absorbing_ends(result).is_some() {
+                return Ok(true);
+            }
             for flow in result
                 .get("codeFlows")
                 .and_then(Value::as_array)
@@ -252,14 +269,17 @@ fn first_bad_step(doc: &Value) -> Option<String> {
     None
 }
 
-/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`) and every
-/// `C0003`/`C0004` source or sink result of a SARIF document: what is wrong with the first result
-/// whose labels are not as they should be, naming it, or `None` when every one's are. A path
-/// result has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source
-/// or sink result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
-/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
-/// array of strings, sorted and distinct. The ends of path results, the `saturating` of source
-/// results and the recorded query's form are as [`ends_problem`] says.
+/// Known-answer check of the labels of every `C0001` path result (`kind: "fail"`), every `C0007`
+/// absorbing result (`kind: "review"`) and every `C0003`/`C0004` source or sink result of a SARIF
+/// document: what is wrong with the first result whose labels are not as they should be, naming
+/// it, or `None` when every one's are. A path result has `taintLabels`, its source labels, and
+/// `sinkLabels`, its sink labels; an absorbing result has `taintLabels` and no `sinkLabels`; and a
+/// source or sink result has `taintLabels`, its endpoint's labels: each an array of strings,
+/// sorted and distinct, empty when there is no label. A path result's `taintVertices`, when
+/// present, is an array of strings, sorted and distinct. An absorbing result has a location,
+/// `flowPathLength`, a positive integer, and no `codeFlows` or `taintVertices`. The ends of path
+/// and absorbing results, the `saturating` of source results and the recorded query's form are
+/// as [`ends_problem`] says.
 fn first_bad_labels(doc: &Value) -> Option<String> {
     let all = |v: &Value, key: &str| -> Vec<Value> {
         v.get(key)
@@ -270,11 +290,15 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
     for (r, run) in all(doc, "runs").iter().enumerate() {
         for (n, result) in all(run, "results").iter().enumerate() {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
-            // that no path was found, and carries no labels.
-            let is_path =
-                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
-            let keys: &[&str] = if is_path {
+            // A path result is `C0001`'s `fail` and an absorbing result `C0007`'s `review`; a
+            // rule's `open` or `notApplicable` result reports that none was found, and carries no
+            // labels.
+            let kind = result.get("kind").and_then(Value::as_str);
+            let is_absorbing = rule.starts_with("C0007") && kind == Some("review");
+            let is_path = is_absorbing || (rule.starts_with("C0001") && kind == Some("fail"));
+            let keys: &[&str] = if is_absorbing {
+                &["taintLabels"]
+            } else if is_path {
                 &["taintLabels", "sinkLabels"]
             } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
                 &["taintLabels"]
@@ -285,6 +309,26 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
                 if let Some(problem) = labels_problem(result.pointer(&format!("/properties/{key}")))
                 {
                     return Some(format!("run {r}, result {n} ({rule}): {key} {problem}"));
+                }
+            }
+            if is_absorbing {
+                let at = |problem: &str| Some(format!("run {r}, result {n} ({rule}): {problem}"));
+                for key in ["sinkLabels", "taintVertices"] {
+                    if result.pointer(&format!("/properties/{key}")).is_some() {
+                        return at(&format!("has {key}"));
+                    }
+                }
+                if result.get("codeFlows").is_some() {
+                    return at("has codeFlows");
+                }
+                let length = result.pointer("/properties/flowPathLength");
+                if length.and_then(Value::as_u64).is_none_or(|l| l == 0) {
+                    return at(&format!(
+                        "flowPathLength {length:?} is not a positive integer"
+                    ));
+                }
+                if result.pointer("/locations/0").is_none() {
+                    return at("has no location");
                 }
             }
             if is_path
@@ -307,15 +351,16 @@ fn first_bad_labels(doc: &Value) -> Option<String> {
 /// a source's saturating flag (`None` for a sink).
 type End = (String, String, Vec<String>, Option<bool>);
 
-/// What is wrong with the ends of `run`'s path results, its source and sink results, or its
-/// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
+/// What is wrong with the ends of `run`'s path and absorbing results, its source and sink
+/// results, or its recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
 /// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source` and
 /// `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end at a call
 /// has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a
 /// boolean, and `sink` has not. Its `source` equals some source result, and its `sink` some sink
 /// result, in `taintVertex`, in its set of physical locations, in `saturating`, and in owner:
-/// `function ` or `global ` followed by the name the result's logical location resolves to. A
-/// recorded query has `eachSource` and `eachSink`, booleans.
+/// `function ` or `global ` followed by the name the result's logical location resolves to. An
+/// absorbing result has `source` as a path result does, and `absorbed` as [`absorbed_problem`]
+/// says. A recorded query has `eachSource` and `eachSink`, booleans.
 fn ends_problem(run: &Value) -> Option<String> {
     let results = run
         .get("results")
@@ -385,10 +430,18 @@ fn ends_problem(run: &Value) -> Option<String> {
     }
     for (n, result) in results.iter().enumerate() {
         let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-        if !(rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"))) {
+        let kind = result.get("kind").and_then(Value::as_str);
+        let ends: &[(&str, bool)] = if rule.starts_with("C0001") && kind == Some("fail") {
+            &[("source", true), ("sink", false)]
+        } else if rule.starts_with("C0007") && kind == Some("review") {
+            if let Some(problem) = absorbed_problem(result.pointer("/properties/absorbed")) {
+                return Some(format!(", result {n} ({rule}): absorbed {problem}"));
+            }
+            &[("source", true)]
+        } else {
             continue;
-        }
-        for (key, is_source) in [("source", true), ("sink", false)] {
+        };
+        for &(key, is_source) in ends {
             let at = |problem: String| Some(format!(", result {n} ({rule}): {key} {problem}"));
             let Some(end) = result
                 .pointer(&format!("/properties/{key}"))
@@ -444,6 +497,50 @@ fn ends_problem(run: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// What is wrong with an absorbing result's `absorbed` end, or `None`. It is an object of
+/// `taintVertex`, a call argument's vertex, `caller` and `callee`, strings, `owner`, `function `
+/// followed by the callee, `argument`, a non-negative integer, and `physicalLocations`, a
+/// non-empty array, or absent. No source or sink result stands for it, so it is checked alone.
+fn absorbed_problem(end: Option<&Value>) -> Option<String> {
+    let Some(end) = end.and_then(Value::as_object) else {
+        return Some("is absent or not an object".to_string());
+    };
+    if let Some(extra) = end.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "taintVertex" | "owner" | "caller" | "physicalLocations" | "callee" | "argument"
+        )
+    }) {
+        return Some(format!("has {extra}"));
+    }
+    let string = |key: &str| end.get(key).and_then(Value::as_str);
+    let (Some(vertex), Some(owner), Some(_), Some(callee)) = (
+        string("taintVertex"),
+        string("owner"),
+        string("caller"),
+        string("callee"),
+    ) else {
+        return Some("lacks a string taintVertex, owner, caller or callee".to_string());
+    };
+    if !vertex.starts_with("call-arg(") {
+        return Some(format!("{vertex} is not a call argument"));
+    }
+    if owner != format!("function {callee}") {
+        return Some(format!("owner {owner:?} does not name callee {callee:?}"));
+    }
+    if !end.get("argument").is_some_and(Value::is_u64) {
+        let argument = end.get("argument");
+        return Some(format!(
+            "argument {argument:?} is not a non-negative integer"
+        ));
+    }
+    match end.get("physicalLocations") {
+        None => None,
+        Some(Value::Array(p)) if !p.is_empty() => None,
+        Some(p) => Some(format!("physicalLocations {p} is not a non-empty array")),
+    }
 }
 
 /// What is wrong with a property whose value is `labels`, which should be an array of strings,
@@ -546,7 +643,8 @@ pub fn collect_codeflow_sink_functions(sarif: &Path) -> Result<BTreeSet<String>>
 /// the flow actually being traced: a collapsed flow that kept only its source step
 /// drops the intermediate and sink offsets here, whereas endpoint/result-level
 /// locations (which are emitted regardless of whether the flow was traced) would
-/// still carry them.
+/// still carry them. An absorbing result has no code flow; its ends stand for it
+/// ([`absorbing_ends`]).
 pub fn collect_codeflow_byte_offsets(sarif: &Path) -> Result<BTreeSet<i64>> {
     let value = read_json(sarif)?;
     let mut out = BTreeSet::new();
@@ -562,6 +660,9 @@ pub fn collect_codeflow_byte_offsets(sarif: &Path) -> Result<BTreeSet<i64>> {
             .into_iter()
             .flatten()
         {
+            for end in absorbing_ends(result).into_iter().flatten() {
+                collect_int_values(end, "byteOffset", &mut out);
+            }
             for flow in result
                 .get("codeFlows")
                 .and_then(Value::as_array)
@@ -585,7 +686,8 @@ pub fn collect_codeflow_byte_offsets(sarif: &Path) -> Result<BTreeSet<i64>> {
 /// source case's `expected_lines` are checked directly against these rather than
 /// through a linemap -- no compiler or `addr2line` in the loop. Scoped to code
 /// flows for the same reason as [`collect_codeflow_byte_offsets`]: it stays
-/// sensitive to the flow actually being traced.
+/// sensitive to the flow actually being traced. An absorbing result's ends stand for its flow, as
+/// there.
 pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
     let value = read_json(sarif)?;
     let mut out = BTreeSet::new();
@@ -601,6 +703,9 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
             .into_iter()
             .flatten()
         {
+            for end in absorbing_ends(result).into_iter().flatten() {
+                collect_int_values(end, "startLine", &mut out);
+            }
             for flow in result
                 .get("codeFlows")
                 .and_then(Value::as_array)
@@ -614,8 +719,9 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
-/// The `startLine` of each path result's own location: for a taint flow, its sink. Unlike
-/// [`collect_codeflow_start_lines`], this does not depend on which steps the code flow lists.
+/// The `startLine` of each path result's own location: for a taint flow, its sink, and for an
+/// absorbing result, its absorbing call. Unlike [`collect_codeflow_start_lines`], this does not
+/// depend on which steps the code flow lists.
 pub fn collect_flow_result_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
     let value = read_json(sarif)?;
     let mut out = BTreeSet::new();
@@ -631,7 +737,7 @@ pub fn collect_flow_result_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
             .into_iter()
             .flatten()
         {
-            if result.get("codeFlows").is_none() {
+            if result.get("codeFlows").is_none() && absorbing_ends(result).is_none() {
                 continue;
             }
             for loc in result
@@ -723,8 +829,12 @@ fn read_config(path: &Path) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_bad_labels, first_bad_step};
+    use super::{
+        codeflow_connects_source_and_sink, collect_codeflow_start_lines, collect_flow_result_lines,
+        ends_problem, first_bad_labels, first_bad_step, read_expected_lines,
+    };
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
 
     /// One path result, with its labels, its ends and one flow: a call step, a summarized step
     /// and a sink step; its source and sink results; and the query recorded: each as
@@ -968,5 +1078,101 @@ mod tests {
             { "ruleId": "C0001.tainted-path", "kind": "open", "level": "none" },
         ]}]});
         assert_eq!(first_bad_labels(&none_found), None);
+    }
+
+    /// One absorbing result, as `ctadl query` writes it for `query(source -> each absorbing);`:
+    /// its labels, its `source` end at line 3 and its `absorbed` end at the call at line 9 that
+    /// takes the taint, where it is located, and the length of its flow path, with no code flow;
+    /// its source result; and the query recorded.
+    fn absorbing_flow() -> Value {
+        let at = |line: i64| json!({ "artifactLocation": { "uri": "a.c" }, "region": { "startLine": line } });
+        json!({ "runs": [{ "results": [{
+            "ruleId": "C0007.absorbing-function",
+            "kind": "review",
+            "level": "none",
+            "message": { "text": "Taint reaches argument 0 of log_one, which has no body and no model" },
+            "locations": [{ "physicalLocation": at(9) }],
+            "properties": {
+                "taintLabels": ["File"],
+                "callSitesReached": 1,
+                "flowPathLength": 4,
+                "source": {
+                    "taintVertex": "call-arg(3, 1)", "owner": "function get_a", "caller": "main",
+                    "physicalLocations": [at(3)], "saturating": false,
+                },
+                "absorbed": {
+                    "taintVertex": "call-arg(9, 0)", "owner": "function log_one", "caller": "main",
+                    "physicalLocations": [at(9)], "callee": "log_one", "argument": 0,
+                },
+            },
+        }, {
+            "ruleId": "C0003.taint-source",
+            "kind": "informational",
+            "locations": [{ "physicalLocation": at(3), "logicalLocations": [{ "index": 0 }] }],
+            "properties": {
+                "taintLabels": ["File"], "taintVertex": "call-arg(3, 1)", "saturating": false,
+            },
+        }],
+        "logicalLocations": [
+            { "kind": "member", "name": "get_a", "fullyQualifiedName": "get_a" },
+        ],
+        "properties": { "query": {
+            "text": "query(source -> each absorbing);", "eachSource": false, "eachSink": true,
+            "results": 1,
+        }},
+        }]})
+    }
+
+    #[test]
+    fn an_absorbing_result_connects_its_ends() {
+        let doc = absorbing_flow();
+        let dir = std::env::temp_dir().join(format!("xtask-absorbing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sarif = dir.join("out.sarif");
+        std::fs::write(&sarif, doc.to_string()).unwrap();
+        let config = dir.join("case.json");
+        std::fs::write(&config, r#"{ "expected_lines": [3, 9] }"#).unwrap();
+        let connects = codeflow_connects_source_and_sink(&sarif).unwrap();
+        let expected = read_expected_lines(&config).unwrap();
+        let reached = collect_codeflow_start_lines(&sarif).unwrap();
+        let result_lines = collect_flow_result_lines(&sarif).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(connects, "the absorbing result does not connect its ends");
+        assert_eq!(expected, [3, 9]);
+        assert_eq!(reached, BTreeSet::from([3, 9]));
+        assert_eq!(result_lines, BTreeSet::from([9]));
+    }
+
+    #[test]
+    fn a_c0007_result_is_checked() {
+        let doc = absorbing_flow();
+        assert_eq!(first_bad_labels(&doc), None);
+        assert_eq!(ends_problem(&doc["runs"][0]), None);
+        let edits: [(&str, fn(&mut Value)); 6] = [
+            ("an absorbing result with sinkLabels", |d| {
+                result_props(d).insert("sinkLabels".into(), json!(["Exec"]));
+            }),
+            ("an absorbing result with no absorbed", |d| {
+                result_props(d).remove("absorbed");
+            }),
+            ("an absorbing result with no flowPathLength", |d| {
+                result_props(d).remove("flowPathLength");
+            }),
+            ("an absorbing result with a flowPathLength of 0", |d| {
+                result_props(d).insert("flowPathLength".into(), json!(0));
+            }),
+            ("an absorbing result with taintVertices", |d| {
+                result_props(d).insert("taintVertices".into(), json!(["call-arg(9, 0)"]));
+            }),
+            ("an absorbing result with a code flow", |d| {
+                d["runs"][0]["results"][0]["codeFlows"] = json!([{ "threadFlows": [] }]);
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut doc = absorbing_flow();
+            edit(&mut doc);
+            assert_ne!(doc, absorbing_flow(), "{what}: the edit changed nothing");
+            assert!(first_bad_labels(&doc).is_some(), "{what}: not reported");
+        }
     }
 }

@@ -91,6 +91,11 @@ pub open spec fn props_permuted<A>(x: PropsV<A>, y: PropsV<A>) -> bool {
     &&& x.saturating == y.saturating
     &&& opt_rel(x.source, y.source, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
     &&& opt_rel(x.sink, y.sink, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
+    &&& opt_rel(x.absorbed, y.absorbed, |a: EndV<A>, b: EndV<A>| end_permuted(a, b))
+    &&& x.absorbed_callee == y.absorbed_callee
+    &&& x.absorbed_argument == y.absorbed_argument
+    &&& x.call_sites_reached == y.call_sites_reached
+    &&& x.flow_path_length == y.flow_path_length
 }
 
 pub open spec fn location_permuted<A>(x: RawLocationV<A>, y: RawLocationV<A>) -> bool {
@@ -724,6 +729,7 @@ proof fn lemma_props_permuted<A>(oa: spec_fn(A, A) -> Ordering, x: PropsV<A>, y:
     lemma_keyeds_permuted(oa, x.tainted_formals, y.tainted_formals);
     lemma_opt_end_permuted(oa, x.source, y.source);
     lemma_opt_end_permuted(oa, x.sink, y.sink);
+    lemma_opt_end_permuted(oa, x.absorbed, y.absorbed);
 }
 
 proof fn lemma_result_permuted<A>(

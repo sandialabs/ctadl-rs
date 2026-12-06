@@ -169,6 +169,18 @@ fn a_query_has_one_canonical_text() {
         "query(source -> sink);"
     );
     assert_eq!(QuerySpec::default_query().text, "query(source -> sink);");
+    assert_eq!(QuerySpec::default_query().target, Target::Sink);
+
+    // A query on `absorbing` has one spelling too, and its spec names the absorbing target.
+    let query = parse("query(any source -> each absorbing);")
+        .queries
+        .remove(0);
+    let canonical = query.canonical_text();
+    assert_eq!(canonical, "query(source -> each absorbing);");
+    assert_eq!(parse(&canonical).queries[0].canonical_text(), canonical);
+    let spec = QuerySpec::from_query(&query);
+    assert_eq!(spec.target, Target::Absorbing);
+    assert!(spec.sink.each);
 }
 
 /// Each way a query can be malformed is an error at the part that is wrong, with a message that
@@ -186,7 +198,7 @@ fn a_malformed_query_is_named() {
         (
             "query(source -> source);",
             "source);",
-            "the sink side of a query names 'sink', not 'source'",
+            "the sink side of a query names 'sink' or 'absorbing', not 'source'",
         ),
         (
             "query(each -> sink);",
@@ -196,10 +208,15 @@ fn a_malformed_query_is_named() {
         (
             "query(any source -> each);",
             "each",
-            "the sink side of a query names 'sink', not 'each'",
+            "the sink side of a query names 'sink' or 'absorbing', not 'each'",
         ),
         ("query(sink <- source);", "<-", "joins its sides with '->'"),
         // What a side selects by.
+        (
+            r#"query(source -> absorbing(kind = "A"));"#,
+            "absorbing",
+            "'absorbing' takes no 'kind' constraint",
+        ),
         (
             r#"query(source(label = "A") -> sink);"#,
             "label",

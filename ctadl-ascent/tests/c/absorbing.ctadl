@@ -1,0 +1,5 @@
+// The model of `absorbing.c`: two sources of different kinds, one sink, and a propagation.
+source(F::return, kind = "A") :- fun(F, name = "src_a");
+source(F::return, kind = "B") :- fun(F, name = "src_b");
+sink(F::arg(0), kind = "Out") :- fun(F, name = "sink_out");
+propagation(F::return <- F::arg(0)) :- fun(F, name = "pass_model");

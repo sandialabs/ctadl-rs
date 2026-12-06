@@ -202,7 +202,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
     super::merge_endpoints(&mut facts.endpoints);
 
     // A path's rows are tagged with the first source on its start node and the first sink on its
-    // sink vertex, in content order.
+    // sink vertex, in content order. A flow path to an absorption keeps no steps, so has no rows.
     let source_tag: HashMap<TaintNode, &QueryEndpoint> = resolved
         .sources
         .iter()
@@ -234,7 +234,7 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
         FlowVariable,
         Path,
     )> = BTreeSet::new();
-    for path in &paths {
+    for path in paths.iter().filter(|p| p.absorbed.is_none()) {
         let tags = [source_tag[&path.start], sink_tag[&path.sink]];
         // The call/return state of each vertex of the path, as the search carried it.
         let mut state = TaintState::Free;
@@ -292,7 +292,8 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
 }
 
 /// The wildcard sinks moved to the extensions of their ports that `paths` end at: for each
-/// path whose sink vertex strictly extends a wildcard sink's port, that sink on the vertex.
+/// path to a sink whose sink vertex strictly extends a wildcard sink's port, that sink on the
+/// vertex. An absorbing flow path ends at no sink.
 fn wildcard_hits(
     wildcard_sinks: &[(QueryEndpoint,)],
     paths: &[QueryPath],
@@ -302,7 +303,11 @@ fn wildcard_hits(
         by_var.entry((ep.infunc, ep.vertex.0)).or_default().push(ep);
     }
     let mut hits = Vec::new();
-    let ends: HashSet<TaintVertex> = paths.iter().map(|p| p.sink).collect();
+    let ends: HashSet<TaintVertex> = paths
+        .iter()
+        .filter(|p| p.absorbed.is_none())
+        .map(|p| p.sink)
+        .collect();
     for (f, v, p) in ends {
         for ep in by_var.get(&(f, v)).into_iter().flatten() {
             if p != ep.vertex.1 && p.is_extension_of(&ep.vertex.1) {
@@ -338,7 +343,7 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     );
     // Sinks key on the level-agnostic vertex: the taint magnitude is invisible to
     // sink matching (a saturating flow arriving at a sink is just a flow arriving).
-    let sink_nodes = answer::Targets::new(&graph, &resolved);
+    let sink_nodes = answer::Sinks::new(&graph, &resolved);
 
     let starts: Vec<CompactNode> = resolved
         .sources

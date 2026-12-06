@@ -164,6 +164,14 @@ pub open spec fn spec_canon_props<A>(oa: spec_fn(A, A) -> Ordering, p: PropsV<A>
             Some(e) => Some(spec_canon_end(oa, e)),
             None => None,
         },
+        absorbed: match p.absorbed {
+            Some(e) => Some(spec_canon_end(oa, e)),
+            None => None,
+        },
+        absorbed_callee: p.absorbed_callee,
+        absorbed_argument: p.absorbed_argument,
+        call_sites_reached: p.call_sites_reached,
+        flow_path_length: p.flow_path_length,
     }
 }
 
@@ -898,6 +906,11 @@ fn canon_props<A: Copy, F: Fn(&A, &A) -> Ordering>(
         saturating: p.saturating,
         source: canon_opt_end(&p.source, cmp, Ghost(oa)),
         sink: canon_opt_end(&p.sink, cmp, Ghost(oa)),
+        absorbed: canon_opt_end(&p.absorbed, cmp, Ghost(oa)),
+        absorbed_callee: p.absorbed_callee,
+        absorbed_argument: p.absorbed_argument,
+        call_sites_reached: p.call_sites_reached,
+        flow_path_length: p.flow_path_length,
     }
 }
 
@@ -1051,6 +1064,11 @@ mod tests {
             saturating: None,
             source: None,
             sink: None,
+            absorbed: None,
+            absorbed_callee: None,
+            absorbed_argument: None,
+            call_sites_reached: None,
+            flow_path_length: None,
         }
     }
 
@@ -1096,6 +1114,11 @@ mod tests {
                 sink_fns: Some(vec![20]),
                 source: Some(end(23, &[2, 1], Some(false))),
                 sink: Some(end(24, &[3], None)),
+                absorbed: Some(end(26, &[5, 4], None)),
+                absorbed_callee: Some(27),
+                absorbed_argument: Some(28),
+                call_sites_reached: Some(29),
+                flow_path_length: Some(31),
                 ..no_props()
             },
         }
@@ -1131,6 +1154,16 @@ mod tests {
         assert_eq!(c[0].props.sink_labels, Some(vec![21, 22]));
         assert_eq!(c[0].props.source, Some(end(23, &[1, 2], Some(false))));
         assert_eq!(c[0].props.sink, Some(end(24, &[3], None)));
+        assert_eq!(c[0].props.absorbed, Some(end(26, &[4, 5], None)));
+        assert_eq!(
+            (
+                c[0].props.absorbed_callee,
+                c[0].props.absorbed_argument,
+                c[0].props.call_sites_reached,
+                c[0].props.flow_path_length
+            ),
+            (Some(27), Some(28), Some(29), Some(31))
+        );
     }
 
     #[test]

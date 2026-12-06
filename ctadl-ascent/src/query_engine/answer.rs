@@ -13,9 +13,15 @@ calls for:
 | `each -> any` | one per start node | at the first target |
 | `each -> each` | one per start node | when every target vertex is reached, or nothing is left |
 
-A selected wildcard sink makes every strict extension of its port a target vertex too ([`Targets`],
+A selected wildcard sink makes every strict extension of its port a target vertex too ([`Sinks`],
 "Wildcard sinks" in [`super::compact`]); those are not known up front, so an `each sink` search
 with one runs until nothing is left.
+
+A query that names `absorbing` has absorptions for targets instead of sinks ([`Targets`]): a
+state on a variable with absorptions, at any access path, is a target when it reaches an
+absorption the search has not, and its path is reported once per absorption it reaches. An
+`each absorbing` search runs until nothing is left, and counts, per absorption, the call sites
+whose argument it reaches.
 
 Each search runs in sweep order, the blocks being functions, from its start nodes to every
 target vertex. A path is the parent chain of the first state the search discovers on a target
@@ -30,7 +36,8 @@ to it across a call. A search recognizes such a route by the origin of its state
 [`SharedVertices`]): a start on a shared vertex, one with a selected source and a selected sink
 on it, begins with that vertex as its origin, and the first step across a call clears it. A
 state on its origin's vertex is home, no target, and the search goes on from it as from any
-state.
+state. For absorptions a start is shared when its variable has absorptions, and a state is home
+on any vertex of its origin's variable.
 */
 
 use std::cmp::Ordering;
@@ -42,26 +49,46 @@ use ctadl_ir::graph::Visit;
 use ctadl_ir::graph::sweep::SweepScratch;
 
 use super::QueryEndpoint;
-use super::compact::{CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
+use super::compact::{Absorption, CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
 use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
-use crate::facts::{FlowEdge, Path, TaintDirection, TaintLevel};
+use crate::facts::{FlowEdge, FormalIndex, FunctionId, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
+use crate::models::portcullis::ast::Target;
 
 type HashSet<T> = hashbrown::HashSet<T, BuildHasherDefault<FxHasher>>;
 
 /// One path of an answer: from a start node to a target vertex, through `steps`, each the edge
-/// taken and the vertex it reaches. `steps` is never empty. When the sink is the start's vertex,
-/// some step goes across a call.
+/// taken and the vertex it reaches. When the sink is the start's vertex, some step goes across a
+/// call. A flow path to a sink has at least one step; one to an absorption keeps none, only their
+/// number ([`Absorbed::length`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueryPath {
     pub start: TaintNode,
     pub sink: TaintVertex,
     pub steps: Vec<(FlowEdge, TaintVertex)>,
+    /// The absorption the flow path ends at, for an absorbing query: `sink` is then the absorbing
+    /// vertex reached, and no sink endpoint is on it. `None` for a flow path to a sink.
+    pub absorbed: Option<Absorbed>,
+}
+
+/// An absorption a flow path ends at: argument `argument` of the bodiless callee `callee`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Absorbed {
+    pub callee: FunctionId,
+    pub argument: FormalIndex,
+    /// Under `each absorbing`, the number of calls to `callee` whose argument `argument` the
+    /// flow path's search reaches; `None` under `any absorbing`.
+    pub call_sites: Option<u32>,
+    /// The number of steps of the flow path, the edges it takes from its start to its sink, at
+    /// least one: those of the first walk the search found to this absorption, which need not be
+    /// the shortest. Under `each absorbing` that walk ends at the first of the call sites reached.
+    pub length: u32,
 }
 
 impl QueryPath {
-    /// The vertices the path visits, from its start to its sink: one more than its steps.
+    /// The vertices the flow path keeps, from its start to its sink: one more than its steps. A
+    /// flow path to an absorption keeps only its start.
     pub fn vertices(&self) -> impl Iterator<Item = TaintVertex> + '_ {
         std::iter::once(vertex_of(&self.start)).chain(self.steps.iter().map(|(_, v)| *v))
     }
@@ -91,7 +118,8 @@ pub(crate) struct AnswerStats {
     pub states: usize,
     /// The sweeps of every search.
     pub sweeps: u64,
-    /// The shared vertices of the query: those with a selected source and a selected sink.
+    /// The shared vertices of the query: those with a selected source and a selected sink, or
+    /// for an absorbing query the variables with a selected source and absorptions.
     pub shared_vertices: usize,
 }
 
@@ -111,15 +139,18 @@ pub(crate) struct ResolvedQuery {
     /// `each source`: one search per source, so each source gets its own path. Otherwise one
     /// search from all of them.
     pub each_source: bool,
-    /// `each sink`: a search keeps a path to each sink it reaches. Otherwise it stops at the
-    /// first.
+    /// `each sink`, or `each absorbing`: a search keeps a flow path to each sink, or absorption, it
+    /// reaches. Otherwise it stops at the first.
     pub each_sink: bool,
+    /// The query names `absorbing`: its targets are absorptions, and it selects no sink.
+    pub absorbing: bool,
     /// The distinct start nodes of the selected source endpoints, in content order.
     pub sources: Vec<QuerySource>,
-    /// The distinct vertices of the selected sink endpoints, in content order.
+    /// The distinct vertices of the selected sink endpoints, in content order; none when
+    /// `absorbing`.
     pub sinks: Vec<TaintVertex>,
     /// The distinct ports of the selected wildcard sinks, in content order: each also in
-    /// `sinks`.
+    /// `sinks`, and so none when `absorbing`.
     pub wildcard_ports: Vec<TaintVertex>,
 }
 
@@ -156,12 +187,14 @@ pub(crate) fn debug_assert_merged(endpoints: &[(QueryEndpoint,)]) {
 }
 
 /// Resolves `spec` against the matched `endpoints`, from model files and imports alike, and
-/// `wildcard_sinks`, those of them that are wildcard sinks.
+/// `wildcard_sinks`, those of them that are wildcard sinks. A query that names `absorbing`
+/// selects no sink.
 pub(crate) fn resolve(
     endpoints: &[(QueryEndpoint,)],
     wildcard_sinks: &[(QueryEndpoint,)],
     spec: &QuerySpec,
 ) -> ResolvedQuery {
+    let absorbing = spec.target == Target::Absorbing;
     let mut selected: Vec<TaintNode> = Vec::new();
     let mut all_sources: Vec<(TaintNode, &QueryEndpoint)> = Vec::new();
     let mut sinks: Vec<TaintVertex> = Vec::new();
@@ -175,7 +208,7 @@ pub(crate) fn resolve(
                 }
             }
             TaintDirection::Backward => {
-                if spec.sink.selects(&ep.labels) {
+                if !absorbing && spec.sink.selects(&ep.labels) {
                     sinks.push((ep.infunc, ep.vertex.0, ep.vertex.1));
                 }
             }
@@ -206,7 +239,7 @@ pub(crate) fn resolve(
 
     let mut wildcard_ports: Vec<TaintVertex> = wildcard_sinks
         .iter()
-        .filter(|(ep,)| spec.sink.selects(&ep.labels))
+        .filter(|(ep,)| !absorbing && spec.sink.selects(&ep.labels))
         .map(|(ep,)| (ep.infunc, ep.vertex.0, ep.vertex.1))
         .collect();
     wildcard_ports.sort_unstable_by(index_vertex_cmp);
@@ -215,28 +248,46 @@ pub(crate) fn resolve(
     ResolvedQuery {
         each_source: spec.source.each,
         each_sink: spec.sink.each,
+        absorbing,
         sources,
         sinks,
         wildcard_ports,
     }
 }
 
-/// The targets of a query's searches: its sink vertices, and every extension of a selected
+/// The targets of a query's searches: sinks, or for a query that names `absorbing`, the
+/// absorptions of the graph's variables ([`CompactGraph::absorptions`]).
+pub(crate) enum Targets {
+    Sinks(Sinks),
+    Absorptions,
+}
+
+impl Targets {
+    pub(crate) fn new(graph: &CompactGraph, query: &ResolvedQuery) -> Self {
+        if query.absorbing {
+            Targets::Absorptions
+        } else {
+            Targets::Sinks(Sinks::new(graph, query))
+        }
+    }
+}
+
+/// The sink targets of a query's searches: its sink vertices, and every extension of a selected
 /// wildcard sink's port (see "Wildcard sinks" in [`super::compact`]).
-pub(crate) struct Targets {
+pub(crate) struct Sinks {
     vertices: HashSet<CompactVertex>,
     /// The selected wildcard sinks' port access paths, by variable.
     ports: HashMap<VarId, Vec<Path>>,
 }
 
-impl Targets {
+impl Sinks {
     pub(crate) fn new(graph: &CompactGraph, query: &ResolvedQuery) -> Self {
         let mut ports: HashMap<VarId, Vec<Path>> = HashMap::default();
         for port in &query.wildcard_ports {
             let (var, path) = graph.endpoint_vertex(port);
             ports.entry(var).or_default().push(path);
         }
-        Targets {
+        Sinks {
             vertices: query
                 .sinks
                 .iter()
@@ -263,7 +314,8 @@ impl Targets {
     }
 }
 
-/// The answer to `query` over `graph`, sorted by content: by start node, then sink vertex.
+/// The answer to `query` over `graph`, sorted by content: by start node, then sink vertex, then
+/// absorption.
 ///
 /// No search is cut short by a limit: one that finds no path has explored everything its start
 /// set reaches.
@@ -291,7 +343,12 @@ pub(crate) fn answer_counted(
         paths: Vec::new(),
         stats,
     };
-    if query.sources.is_empty() || query.sinks.is_empty() {
+    let no_target = if query.absorbing {
+        !graph.has_any_absorption()
+    } else {
+        query.sinks.is_empty()
+    };
+    if query.sources.is_empty() || no_target {
         return searches.paths;
     }
     // The start nodes and targets in the graph's terms, translated once.
@@ -301,7 +358,10 @@ pub(crate) fn answer_counted(
         .iter()
         .map(|s| graph.endpoint_start(&s.node))
         .collect();
-    let shared = SharedVertices::new(&starts, |v| targets.contains(v));
+    let shared = match &targets {
+        Targets::Sinks(sinks) => SharedVertices::new(&starts, |v| sinks.contains(v)),
+        Targets::Absorptions => SharedVertices::by_variable(&starts, |v| graph.has_absorptions(v)),
+    };
     searches.stats.shared_vertices += shared.len();
     let starts: Vec<CompactNode> = starts.into_iter().map(|n| shared.start(n)).collect();
     if query.each_source {
@@ -317,8 +377,11 @@ pub(crate) fn answer_counted(
         searches.search(&starts, &targets, &shared, query.each_sink);
     }
     let mut paths = searches.paths;
+    let absorption = |p: &QueryPath| p.absorbed.map(|a| (a.callee, a.argument));
     paths.sort_by(|a, b| {
-        node_cmp(&a.start, &b.start).then_with(|| index_vertex_cmp(&a.sink, &b.sink))
+        node_cmp(&a.start, &b.start)
+            .then_with(|| index_vertex_cmp(&a.sink, &b.sink))
+            .then_with(|| absorption(a).cmp(&absorption(b)))
     });
     paths
 }
@@ -331,10 +394,71 @@ struct Searches<'a> {
     stats: &'a mut AnswerStats,
 }
 
+/// What one absorbing search has reached, dropped with it.
+struct Reached {
+    /// The variables with absorptions a state that is not home is on.
+    vars: HashSet<VarId>,
+    /// Each absorption reached, with, under `each absorbing`, the number of its call sites
+    /// reached: of the variables in `vars` that have it, each one call site's argument.
+    call_sites: HashMap<Absorption, u32>,
+    /// The absorptions each target reached first, in the order of the search's targets: the
+    /// `i`th target's are `added[offsets[i]..offsets[i + 1]]`.
+    added: Vec<Absorption>,
+    offsets: Vec<u32>,
+}
+
+impl Reached {
+    fn new() -> Self {
+        Reached {
+            vars: HashSet::default(),
+            call_sites: HashMap::default(),
+            added: Vec::new(),
+            offsets: vec![0],
+        }
+    }
+
+    /// Visits `n`, and returns whether it is a target: a state that is not home, the first such
+    /// on its variable, and on a variable with an absorption the search has not reached. Each
+    /// variable's absorptions are walked once.
+    fn visit(
+        &mut self,
+        graph: &CompactGraph,
+        shared: &SharedVertices,
+        n: &CompactNode,
+        each: bool,
+    ) -> bool {
+        let var = n.var();
+        if !graph.has_absorptions(var) || shared.is_home(n) || !self.vars.insert(var) {
+            return false;
+        }
+        let before = self.added.len();
+        for &a in graph.absorptions(var) {
+            if let Some(count) = self.call_sites.get_mut(&a) {
+                if each {
+                    *count += 1;
+                }
+            } else {
+                self.call_sites.insert(a, 1);
+                self.added.push(a);
+            }
+        }
+        let target = self.added.len() > before;
+        if target {
+            self.offsets.push(self.added.len() as u32);
+        }
+        target
+    }
+
+    /// The absorptions the `i`th target reached first.
+    fn of_target(&self, i: usize) -> &[Absorption] {
+        &self.added[self.offsets[i] as usize..self.offsets[i + 1] as usize]
+    }
+}
+
 impl Searches<'_> {
-    /// One search from `starts`, appending its paths: one per target vertex when `each_sink`,
-    /// otherwise the first one found. A state on a target vertex is a target unless it is home
-    /// ([`SharedVertices::is_home`]).
+    /// One search from `starts`, appending its flow paths: one per target vertex, or absorption,
+    /// when `each_sink`, otherwise the first one found. A state on a target vertex, or on a
+    /// variable with absorptions, is a target unless it is home ([`SharedVertices::is_home`]).
     fn search(
         &mut self,
         starts: &[CompactNode],
@@ -343,21 +467,40 @@ impl Searches<'_> {
         each_sink: bool,
     ) {
         let graph = self.graph;
-        // A state is a target only on the first visit of its vertex that is not home, whatever
-        // its level, scope or call/return state, so the targets come back one per vertex. A
-        // home state does not count as a visit.
         let any_origin = starts.iter().any(|n| n.origin().is_some());
-        let mut seen: HashSet<CompactVertex> = HashSet::default();
-        let found = graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+        let check_origin = |n: &CompactNode| {
             debug_assert!(
                 any_origin || n.origin().is_none(),
                 "a search whose starts have no origin reaches a state with one"
             );
-            let vertex = compact_vertex(n);
-            let target = targets.contains(&vertex) && !shared.is_home(n) && seen.insert(vertex);
-            let stop = target && (!each_sink || targets.all_reached(seen.len()));
-            Visit { target, stop }
-        });
+        };
+        let mut reached = Reached::new();
+        let found = match targets {
+            Targets::Sinks(sinks) => {
+                // A state is a target only on the first visit of its vertex that is not home,
+                // whatever its level, scope or call/return state, so the targets come back one
+                // per vertex. A home state does not count as a visit.
+                let mut seen: HashSet<CompactVertex> = HashSet::default();
+                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                    check_origin(n);
+                    let vertex = compact_vertex(n);
+                    let target =
+                        sinks.contains(&vertex) && !shared.is_home(n) && seen.insert(vertex);
+                    let stop = target && (!each_sink || sinks.all_reached(seen.len()));
+                    Visit { target, stop }
+                })
+            }
+            Targets::Absorptions => {
+                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                    check_origin(n);
+                    let target = reached.visit(graph, shared, n, each_sink);
+                    Visit {
+                        target,
+                        stop: target && !each_sink,
+                    }
+                })
+            }
+        };
         let search = &found.search;
         log::debug!(
             "search: {} start(s), {} states, {} sweeps, {} targets",
@@ -374,7 +517,7 @@ impl Searches<'_> {
             stats.searches_without_sink += 1;
             stats.states_without_sink += search.states.len();
         }
-        for &t in &search.targets {
+        for (i, &t) in search.targets.iter().enumerate() {
             let chain = search.path_to(t);
             let first = search.states[chain[0] as usize].node;
             let start = graph.taint_node(&first);
@@ -384,21 +527,48 @@ impl Searches<'_> {
                 Some(first),
                 "a start node translates back"
             );
-            let steps = chain[1..]
-                .iter()
-                .map(|&i| {
-                    let st = &search.states[i as usize];
-                    (
-                        st.edge.expect("a state after the first has an edge"),
-                        vertex_of(&graph.taint_node(&st.node)),
-                    )
-                })
-                .collect();
-            self.paths.push(QueryPath {
-                start,
-                sink: vertex_of(&graph.taint_node(&search.states[t as usize].node)),
-                steps,
-            });
+            let sink = vertex_of(&graph.taint_node(&search.states[t as usize].node));
+            match targets {
+                Targets::Sinks(_) => {
+                    let steps = chain[1..]
+                        .iter()
+                        .map(|&i| {
+                            let st = &search.states[i as usize];
+                            (
+                                st.edge.expect("a state after the first has an edge"),
+                                vertex_of(&graph.taint_node(&st.node)),
+                            )
+                        })
+                        .collect();
+                    self.paths.push(QueryPath {
+                        start,
+                        sink,
+                        steps,
+                        absorbed: None,
+                    });
+                }
+                // One flow path per absorption the target reached first, the same walk for each;
+                // under `any absorbing`, the first of them only.
+                Targets::Absorptions => {
+                    let added = reached.of_target(i);
+                    let added = if each_sink { added } else { &added[..1] };
+                    let length = (chain.len() - 1) as u32;
+                    for &(callee, argument) in added {
+                        let call_sites = each_sink.then(|| reached.call_sites[&(callee, argument)]);
+                        self.paths.push(QueryPath {
+                            start,
+                            sink,
+                            steps: Vec::new(),
+                            absorbed: Some(Absorbed {
+                                callee,
+                                argument,
+                                call_sites,
+                                length,
+                            }),
+                        });
+                    }
+                }
+            }
         }
     }
 }
@@ -433,7 +603,8 @@ mod tests {
         ep
     }
 
-    /// The answer to `text`, checking each path is a walk of the graph.
+    /// The answer to `text`, checking each flow path is a walk of the graph, or for an
+    /// absorption has the length of one.
     fn run(facts: &QueryFacts, text: &str) -> Vec<QueryPath> {
         let graph = CompactGraph::new(facts);
         let paths = answer(
@@ -441,9 +612,33 @@ mod tests {
             &resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text)),
         );
         for p in &paths {
-            assert_walk(&graph, p);
+            match p.absorbed {
+                None => assert_walk(&graph, p),
+                Some(a) => assert_walk_of_length(&graph, p, a.length),
+            }
         }
         paths
+    }
+
+    /// Checks that a flow path to an absorption, which keeps no steps, has some walk of the graph
+    /// of `length` steps, at least one, from its start node to its sink.
+    fn assert_walk_of_length(graph: &CompactGraph, path: &QueryPath, length: u32) {
+        assert!(path.steps.is_empty(), "{path:?} keeps its steps");
+        assert!(length > 0, "{path:?} has no step");
+        let mut at: HashSet<CompactNode> =
+            [graph.endpoint_start(&path.start)].into_iter().collect();
+        for _ in 0..length {
+            at = at
+                .iter()
+                .flat_map(|n| graph.labeled_successors(n))
+                .map(|(n, _)| n)
+                .collect();
+        }
+        assert!(
+            at.iter()
+                .any(|n| vertex_of(&graph.taint_node(n)) == path.sink),
+            "{path:?}: no walk of {length} steps to its sink"
+        );
     }
 
     /// Checks that `path` is a walk of the graph from its start node, through its steps, to its
@@ -944,6 +1139,281 @@ mod tests {
         }
     }
 
+    /// Function 1 passes `var` as argument `k` of the call at `insn`, or for a negative `k`
+    /// receives it: the `assign` row of the wiring and the call's `actual_param` row.
+    fn wire(facts: &mut QueryFacts, insn: u64, k: i16, var: FlowVariable) {
+        let (caller, e) = (FunctionId::new(1), Path::empty());
+        let arg = call_arg(insn, k);
+        facts.assign.push(if k >= 0 {
+            (caller, arg, e, var, e)
+        } else {
+            (caller, var, e, arg, e)
+        });
+        facts
+            .actual_param
+            .push((site(insn), FormalIndex::new(k), FlowVertex::new(var, e)));
+    }
+
+    /// The calls `(insn, callee)` of function 1, and the bodiless callees `bodiless`.
+    fn with_calls(mut facts: QueryFacts, calls: &[(u64, u32)], bodiless: &[u32]) -> QueryFacts {
+        facts.call.extend(
+            calls
+                .iter()
+                .map(|&(insn, callee)| (site(insn), FunctionId::new(callee))),
+        );
+        facts.bodiless = bodiless.iter().map(|&b| (FunctionId::new(b),)).collect();
+        facts
+    }
+
+    /// The source name and the absorption of each flow path of [`run`], checking each starts at a
+    /// selected start node and that an absorbed flow path ends on argument `k` of a call to its
+    /// callee.
+    fn absorptions(facts: &QueryFacts, text: &str) -> Vec<(String, Option<Absorbed>)> {
+        let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
+        run(facts, text)
+            .iter()
+            .map(|p| {
+                assert!(resolved.sources.iter().any(|s| s.node == p.start));
+                if let Some(a) = p.absorbed {
+                    let arg = CallArgId::try_from(p.sink.1.as_call_arg().expect("a call argument"))
+                        .expect("a call argument unpacks");
+                    let at = PackedInsnSiteId::try_from_parts(p.sink.0, arg.insn_id).unwrap();
+                    assert!(facts.call.contains(&(at, a.callee)), "{p:?}");
+                    assert_eq!(FormalIndex::new(arg.formal), a.argument, "{p:?}");
+                }
+                (name(&p.start.1), p.absorbed)
+            })
+            .collect()
+    }
+
+    /// The absorption of argument `k` of `callee`, by a flow path of `length` steps.
+    fn absorbed(callee: u32, k: i16, call_sites: Option<u32>, length: u32) -> Option<Absorbed> {
+        Some(Absorbed {
+            callee: FunctionId::new(callee),
+            argument: FormalIndex::new(k),
+            call_sites,
+            length,
+        })
+    }
+
+    /// Which taint absorbs: one row per case of the definition, each the `(start, callee, k)`
+    /// and the access path reached of every path of `query(each source -> each absorbing)`.
+    /// Function 5 is bodiless; function 6 is modelled, in `call` but not bodiless; function 2,
+    /// of [`call_facts`], has a body.
+    #[test]
+    fn absorption_is_the_definition() {
+        const BODILESS: u32 = 5;
+        const MODELLED: u32 = 6;
+        let caller = FunctionId::new(1);
+        let e = Path::empty();
+        let f = field_path("f");
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let (s, u, x, y, r) = (local("s"), local("u"), local("x"), local("y"), local("r"));
+        // An unreached bodiless call, so that a row with no flow path has none for its own case,
+        // not for want of any absorption.
+        let unreached = |mut facts: QueryFacts| {
+            wire(&mut facts, 20, 0, u);
+            facts
+        };
+
+        let mut modelled = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+        wire(&mut modelled, 10, 0, s);
+        let modelled = with_calls(
+            unreached(modelled),
+            &[(10, MODELLED), (20, BODILESS)],
+            &[BODILESS],
+        );
+
+        // `call_facts`'s calls at 1 and 2 to function 2, whose shared formal takes the taint.
+        let mut with_body = call_facts(FormalType::Shared, vec![source(1, s, false)]);
+        wire(&mut with_body, 1, 0, s);
+        let with_body = with_calls(unreached(with_body), &[(20, BODILESS)], &[BODILESS]);
+
+        // A bodiless source: the taint is on the call's return.
+        let mut returned = facts_with(
+            vec![],
+            vec![(e,)],
+            vec![source(1, call_arg(10, RETURN_INDEX), false)],
+        );
+        wire(&mut returned, 10, RETURN_INDEX, r);
+        wire(&mut returned, 10, 0, x);
+        let returned = with_calls(returned, &[(10, BODILESS)], &[BODILESS]);
+
+        // `x.f = s`, then `x` passed.
+        let mut field = facts_with(
+            vec![(caller, x, f, s, e)],
+            vec![(e,), (f,)],
+            vec![source(1, s, false)],
+        );
+        wire(&mut field, 10, 0, x);
+        let field = with_calls(field, &[(10, BODILESS)], &[BODILESS]);
+
+        // `s` passed twice, the first argument a sink.
+        let mut sink_arg = facts_with(
+            vec![],
+            vec![(e,)],
+            vec![source(1, s, false), sink(1, call_arg(10, 0))],
+        );
+        wire(&mut sink_arg, 10, 0, s);
+        wire(&mut sink_arg, 10, 1, s);
+        let sink_arg = with_calls(sink_arg, &[(10, BODILESS)], &[BODILESS]);
+
+        // A source on the argument itself, an out-parameter: its step to its own `#value` is no
+        // flow path.
+        let out_param = |assign: Vec<AssignRow>| {
+            let mut facts = facts_with(
+                assign,
+                vec![(e,), (value,)],
+                vec![source(1, call_arg(10, 0), false)],
+            );
+            wire(&mut facts, 10, 0, x);
+            with_calls(facts, &[(10, BODILESS)], &[BODILESS])
+        };
+        // The same, and a route out of the argument and back across the call at 11, by its
+        // summary.
+        let round_trip = out_param(vec![
+            (caller, y, e, call_arg(10, 0), e),
+            (caller, call_arg(11, 0), e, y, e),
+            (caller, call_arg(11, 1), e, call_arg(11, 0), e),
+            (caller, x, e, call_arg(11, 1), e),
+        ]);
+
+        type Rows = &'static [(&'static str, u32, i16, u32)];
+        let rows: Vec<(&str, QueryFacts, Rows, Path)> = vec![
+            ("a modelled callee", modelled, &[], e),
+            ("a callee with a body", with_body, &[], e),
+            ("the return position", returned, &[], e),
+            (
+                "an argument reached at a field path",
+                field,
+                &[("s", BODILESS, 0, 2)],
+                f,
+            ),
+            (
+                "an argument that holds a sink",
+                sink_arg,
+                &[("s", BODILESS, 1, 1)],
+                e,
+            ),
+            (
+                "a source on an argument, by its #value",
+                out_param(vec![]),
+                &[],
+                e,
+            ),
+            (
+                "a source on an argument, out and back across a call",
+                round_trip,
+                &[("10.0", BODILESS, 0, 5)],
+                e,
+            ),
+        ];
+        let text = "query(each source -> each absorbing);";
+        for (what, facts, expected, at) in rows {
+            let expected: Vec<(String, Option<Absorbed>)> = expected
+                .iter()
+                .map(|&(s, callee, k, length)| {
+                    (s.to_string(), absorbed(callee, k, Some(1), length))
+                })
+                .collect();
+            assert_eq!(absorptions(&facts, text), expected, "{what}");
+            // No widening: the flow path ends at the access path the taint reaches.
+            for p in run(&facts, text) {
+                assert_eq!(p.sink.2, at, "{what}: {p:?}");
+            }
+        }
+    }
+
+    /// Two sources of kinds A and B in function 1, which calls bodiless function 5 at 10 and at
+    /// 11, and at 12 a call with two bodiless callees, 7 and 6:
+    ///
+    /// ```text
+    /// s1 -> 10.0      s1 -> m -> 11.0      s2 -> m      s2 -> 12.0
+    /// ```
+    ///
+    /// So `s1` reaches the absorption `(5, 0)` at two calls, and `s2` reaches `(5, 0)` at one
+    /// and `(6, 0)` and `(7, 0)`.
+    fn absorbing_table_facts() -> QueryFacts {
+        let caller = FunctionId::new(1);
+        let e = Path::empty();
+        let (s1, s2, m) = (local("s1"), local("s2"), local("m"));
+        let mut facts = facts_with(
+            vec![(caller, m, e, s1, e), (caller, m, e, s2, e)],
+            vec![(e,)],
+            vec![
+                with_kind(source(1, s1, false), "A"),
+                with_kind(source(1, s2, false), "B"),
+            ],
+        );
+        wire(&mut facts, 10, 0, s1);
+        wire(&mut facts, 11, 0, m);
+        wire(&mut facts, 12, 0, s2);
+        with_calls(facts, &[(10, 5), (11, 5), (12, 7), (12, 6)], &[5, 7, 6])
+    }
+
+    /// The four absorbing forms on [`absorbing_table_facts`], as
+    /// [`each_form_answers_its_table`] for sinks.
+    #[test]
+    fn each_absorbing_form_answers_its_table() {
+        let facts = absorbing_table_facts();
+        let reach: BTreeSet<(&str, u32)> = [("s1", 5), ("s2", 5), ("s2", 6), ("s2", 7)].into();
+        let in_reach = |(s, a): &(String, Option<Absorbed>)| {
+            a.is_some_and(|a| {
+                a.argument == FormalIndex::new(0) && reach.contains(&(s.as_str(), a.callee.id))
+            })
+        };
+
+        // One flow path in all, and it is in the table.
+        let any_any = absorptions(&facts, "query(source -> absorbing);");
+        assert_eq!(any_any.len(), 1, "{any_any:?}");
+        assert!(in_reach(&any_any[0]), "{any_any:?}");
+        assert_eq!(any_any[0].1.and_then(|a| a.call_sites), None);
+
+        // One flow path from each source that reaches an absorption.
+        let each_any = absorptions(&facts, "query(each source -> absorbing);");
+        let starts: Vec<&str> = each_any.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(starts, ["s1", "s2"], "{each_any:?}");
+        assert!(each_any.iter().all(in_reach), "{each_any:?}");
+        assert!(
+            each_any
+                .iter()
+                .all(|(_, a)| a.is_some_and(|a| a.call_sites.is_none()))
+        );
+        assert_eq!(each_any[0].1, absorbed(5, 0, None, 1));
+
+        // One flow path to each absorption, with the calls reached from any source: (5, 0) at 10
+        // and 11.
+        let any_each = absorptions(&facts, "query(source -> each absorbing);");
+        let mut got: Vec<Option<Absorbed>> = any_each.iter().map(|(_, a)| *a).collect();
+        got.sort_by_key(|a| a.map(|a| a.callee.id));
+        assert_eq!(
+            got,
+            [
+                absorbed(5, 0, Some(2), 1),
+                absorbed(6, 0, Some(1), 1),
+                absorbed(7, 0, Some(1), 1)
+            ],
+            "{any_each:?}"
+        );
+        assert!(any_each.iter().all(in_reach), "{any_each:?}");
+
+        // One flow path for each connected pair, with the calls reached from its own source. The
+        // two bodiless callees of the call at 12 give two flow paths from s2 to one vertex, in
+        // content order.
+        let each_each = absorptions(&facts, "query(each source -> each absorbing);");
+        assert_eq!(
+            each_each,
+            [
+                ("s1".to_string(), absorbed(5, 0, Some(2), 1)),
+                ("s2".to_string(), absorbed(5, 0, Some(1), 2)),
+                ("s2".to_string(), absorbed(6, 0, Some(1), 1)),
+                ("s2".to_string(), absorbed(7, 0, Some(1), 1)),
+            ]
+        );
+        let paths = run(&facts, "query(each source -> each absorbing);");
+        assert_eq!(paths[2].sink, paths[3].sink);
+    }
+
     #[test]
     fn the_answer_does_not_depend_on_endpoint_order() {
         let facts = table_facts();
@@ -961,6 +1431,22 @@ mod tests {
         let one = run(&reversed, "query(source -> sink);");
         assert_eq!(one[0].start.1, local("s1"));
         assert_eq!(one[0].sink.1, local("t1"));
+        // The same for an absorbing query, with the calls and the bodiless callees reversed
+        // too, since they order the absorptions of a call.
+        let facts = absorbing_table_facts();
+        let mut reversed = facts.clone();
+        reversed.endpoints.reverse();
+        reversed.call.reverse();
+        reversed.actual_param.reverse();
+        reversed.bodiless.reverse();
+        for text in [
+            "query(source -> absorbing);",
+            "query(each source -> absorbing);",
+            "query(source -> each absorbing);",
+            "query(each source -> each absorbing);",
+        ] {
+            assert_eq!(run(&facts, text), run(&reversed, text), "{text}");
+        }
     }
 
     /// Function 1 calls function 2 at sites 1 and 2, passing `formal(0)` of function 2, of type
@@ -1085,6 +1571,7 @@ mod tests {
                 ),
                 sink: callee_formal,
                 steps: vec![(FlowEdge::Call(site(1)), callee_formal)],
+                absorbed: None,
             }]
         );
     }
@@ -1114,6 +1601,7 @@ mod tests {
                 ),
                 sink: returned_to,
                 steps: vec![(FlowEdge::Return(site(1)), returned_to)],
+                absorbed: None,
             }]
         );
     }

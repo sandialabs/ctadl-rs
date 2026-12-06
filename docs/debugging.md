@@ -392,15 +392,24 @@ ctadl diff-query A.sarif B.sarif --strict
 ctadl diff-query A.sarif B.sarif --json
 ```
 
-By default `diff-query` compares which sources reach which sinks. A path result, a
-`C0001.tainted-path` result of kind `fail` (an absent kind is `fail`), names its source and its
-sink in its `source` and `sink` properties. Each holds the end's `taintVertex`, the name of the
-function or global that owns it as `owner`, for an end at a call the name of the function that
-holds the call as `caller`, and its `physicalLocations` when it has any; `source` also holds
-`saturating`. Each matches the `C0003.taint-source` or `C0004.taint-sink`
-result of that source or sink ([query.md](query.md), *Reading the output*). A path result's
+By default `diff-query` compares which sources reach which sinks, or which absorptions. A path
+result, a `C0001.tainted-path` result of kind `fail` (an absent kind is `fail`), names its
+source and its sink in its `source` and `sink` properties. Each holds the end's `taintVertex`,
+the name of the function or global that owns it as `owner`, for an end at a call the name of the
+function that holds the call as `caller`, and its `physicalLocations` when it has any; `source`
+also holds `saturating`. Each matches the `C0003.taint-source` or `C0004.taint-sink` result of
+that source or sink ([query.md](query.md), *Reading the output*). A path result's
 connection is its ends, cut down by the form of the query the run records: `eachSource` and
 `eachSink` in the run's `query` property say whether each side is `each`.
+
+The run of a query whose right side names `absorbing`, which its recorded `text` says, has
+absorbing results in place of path results: `C0007.absorbing-function` results of kind
+`review`. One names its source in `source`, as a path result does, and its absorption in
+`absorbed`, whose `callee` and `argument` are the callee whose argument the taint reached and
+the argument's position. An absorbing result's connection is its source and its absorption, the
+pair `(callee, argument)`, cut down by the form in the same way. The rest of `absorbed`, the
+vertex, the call and its location, is not part of it: the same absorption reached at another
+call is the same connection.
 
 | Form | Connection |
 |---|---|
@@ -408,52 +417,64 @@ connection is its ends, cut down by the form of the query the run records: `each
 | `each source -> sink` | the source |
 | `source -> each sink` | the sink |
 | `source -> sink` | nothing: only whether the file has a path result |
+| `each source -> each absorbing` | the source and the absorption |
+| `each source -> absorbing` | the source |
+| `source -> each absorbing` | the absorption |
+| `source -> absorbing` | nothing: only whether the file has an absorbing result |
 
 A run that records no query is read as `source -> sink`, the default query. When the runs of
-the two files record more than one form, a connection is the source and the sink; the files
-then differ anyway, since their queries do. The two files' connections, pooled over every run,
-are compared as sets. Two ends are equal when their vertex, the instruction id of a `call-arg`
-vertex included, owner, caller, set of physical locations and, for a source, saturating flag
-are equal. So two calls of one function are two ends, with or without a physical location.
+the two files record more than one form, a connection is both its ends; the files then differ
+anyway, since their queries do. The two files' connections, pooled over every run, are compared
+as sets. Two ends are equal when their vertex, the instruction id of a `call-arg` vertex
+included, owner, caller, set of physical locations and, for a source, saturating flag are equal.
+So two calls of one function are two ends, with or without a physical location. Two
+absorptions are equal when their callee and argument are.
 
 So the default ignores a path result's labels (`taintLabels`, `sinkLabels`), its
 `sourceFunctions` and `sinkFunctions`, its code flows and primary location, its
 `taintVertices`, and how many path results give one connection: two runs that pick different
-paths between the same ends, or give them other labels, compare equal. This is the equivalence
-of outputs of [query.md](query.md): two correct outputs of one query compare identical, under
-every form. Every other result, the `open` or `notApplicable` `C0001.tainted-path` result among
-them, is compared whole as under `--strict`, except the `taintLabels` of `C0003.taint-source`
-and `C0004.taint-sink` results: their vertex, owner and locations are compared, so a source or
-sink that appears or disappears is reported, but a changed kind is not. The
-`CTADL0103.path-without-code-flow` notification, which counts the paths with no code flow, is
-not compared either.
+paths between the same ends, or give them other labels, compare equal. It ignores the same of an
+absorbing result, and its `callSitesReached` and `flowPathLength`. This is the equivalence of
+outputs of [query.md](query.md): two correct outputs of one query compare identical, under
+every form.
+Every other result, the `open` or `notApplicable` `C0001.tainted-path` or
+`C0007.absorbing-function` result among them, and the `C0007` results of kind `informational`
+that an older `ctadl query` wrote, is compared whole as under `--strict`, except the
+`taintLabels` of `C0003.taint-source` and `C0004.taint-sink` results: their vertex, owner and
+locations are compared, so a source or sink that appears or disappears is reported, but a
+changed kind is not. The `CTADL0103.path-without-code-flow` notification, which counts the
+results with no code flow, is not compared either.
 
 The default refuses a file with a path result that lacks `source` or `sink`, or a run whose
 recorded query lacks `eachSource` or `eachSink`, whatever its query, as a file an older
-`ctadl query` wrote may. It exits 2, naming the file and `--strict`; here `old.sarif` is the
-`a.sarif` of the example below with `source` removed from its path result:
+`ctadl query` wrote may, and a file with an absorbing result that lacks `source` or `absorbed`.
+It exits 2, naming the file and `--strict`; here `old.sarif` is the `a.sarif` of the example
+below with `source` removed from its path result:
 
 ```
-Error: old.sarif: a path result has no `source` or no `sink` property, as in a file an older `ctadl query` wrote; `--strict` compares it
+Error: old.sarif: a path result has no `source` or no `sink` property, as in a file an older `ctadl query` wrote, or an absorbing result no `source` or no `absorbed`; `--strict` compares it
 ```
 
-`--strict` compares each result whole, path results included. The results of every run in a file
-are compared as one multiset, each by its content: its rule, kind and level (absent compares
-equal to SARIF's default), its locations, its code flows, and the properties ctadl writes
-(`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
-`sinkFunctions`, `source`, `sink`, `saturating`), and the `taintedFormals` and `import` that
-files written by an older `ctadl query` may hold. `taintLabels` on a `C0001` result holds the
-kinds of the path's source, `sinkLabels` those of its sink, either empty when that end has no
-kind, and `taintVertices` the path's vertices at the result's location; `taintLabels` on a
-`C0003` or `C0004` result holds the kinds of that source or sink, possibly none, and
-`saturating` on a `C0003` result whether that source saturates. `source` and `sink` are compared
-by the same fields as the default compares ends, except that an end's physical locations are
-compared as written, repeats included; absent compares equal only to absent, so `--strict`
-accepts a file an older `ctadl query` wrote. `taintVertices` is read as an array or, as a file
-written by an older `ctadl query` holds it, an object that maps each label to the same vertices,
-and is compared as its set of vertices in either shape. In a file written by an older
-`ctadl query`, `taintLabels` on a `C0002` result and `taintedFormals` hold source and sink
-labels mixed. A logical location is compared by the name it resolves to, not by its index; a
+`--strict` compares each result whole, path and absorbing results included. The results of every
+run in a file are compared as one multiset, each by its content: its rule, kind and level
+(absent compares equal to SARIF's default), its locations, its code flows, and the properties
+ctadl writes (`taintLabels`, `sinkLabels`, `taintVertex`, `taintVertices`, `sourceFunctions`,
+`sinkFunctions`, `source`, `sink`, `saturating`, `absorbed`, `callSitesReached`,
+`flowPathLength`), and the `taintedFormals` and `import` that files written by an older
+`ctadl query` may hold.
+`taintLabels` on a `C0001` result holds the kinds of the path's source, `sinkLabels` those of
+its sink, either empty when that end has no kind, and `taintVertices` the path's vertices at the
+result's location; `taintLabels` on a `C0003` or `C0004` result holds the kinds of that source
+or sink, possibly none, and `saturating` on a `C0003` result whether that source saturates.
+`source` and `sink` are compared by the same fields as the default compares ends, except that
+an end's physical locations are compared as written, repeats included; absent compares equal
+only to absent, so `--strict` accepts a file an older `ctadl query` wrote. `absorbed` is
+compared by the same fields and by its `callee` and `argument`, so the call an absorbing result
+reached its absorption at counts here, and so do `callSitesReached` and `flowPathLength`.
+`taintVertices` is read as an array or, as a file written by an older `ctadl query` holds it,
+an object that maps each label to the same vertices, and is compared as its set of vertices in
+either shape. In a file written by an older `ctadl query`, `taintLabels` on a `C0002` result
+and `taintedFormals` hold source and sink labels mixed. A logical location is compared by the name it resolves to, not by its index; a
 physical location by its `uriBaseId` name, `uri`, region and address. The order of results, of a
 result's locations and code flows, of a code flow's thread flows, of a location's logical
 locations and of the set- and map-valued properties does not matter. The steps of a thread flow
@@ -481,7 +502,9 @@ return into the sink's own vertex, or a source and sink at one call with nothing
 a source or sink with no call site (a global, or a function with no callers) gets no step. The
 path result's `source` and `sink` name its ends either way, which is why the default compares
 those and not the steps. Files written by an older `ctadl query` have no step properties, and
-their steps are compared by `kinds` and location.
+their steps are compared by `kinds` and location. An absorbing result has no code flow at all:
+its `source` and `absorbed` name its ends, and `flowPathLength` the number of steps between
+them.
 
 A path no step of which resolves to a location is still reported, with no `codeFlows`: its
 location is the logical location of its sink's function, and the
@@ -513,8 +536,8 @@ file, and the code that cuts ends down by the form and numbers them, are not pro
 tested, on real `ctadl query` output among others.
 
 The first line is `IDENTICAL` or `DIFFERENT`. Then the two files, `flag: --strict` under
-`--strict`, and how many results each file holds (by default, not counting path results). Then,
-for each side that holds some results more often than the other,
+`--strict`, and how many results each file holds (by default, not counting path or absorbing
+results). Then, for each side that holds some results more often than the other,
 `more in A: N results, K not shown` (N distinct results) and at most `--limit` of them (20 by
 default), first by their printed form, each as `[A n, B m]` followed by the result as one line
 of JSON: SARIF's key names, logical locations as their names, absent fields and empty
@@ -523,7 +546,9 @@ By default a source or sink result is printed without its `taintLabels`. By defa
 `connections: A n, B m`, the number of distinct connections each file gives, and for each side
 that gives connections the other does not, `only in A: k connections, j not shown` and at most
 `--limit` of them, each as one line of JSON with the `source` and `sink` the form keeps, `{}`
-under `source -> sink`. Then `notifications: A n, B m`, `invocations: A n, B m` and
+under `source -> sink`. An absorbing connection prints its absorption as
+`"absorbed":{"callee":…,"argument":…}` after its `source`, and is `{}` under
+`source -> absorbing`. Then `notifications: A n, B m`, `invocations: A n, B m` and
 `queries: A n, B m`, each with its own `more in A` and `more in B` rows in the same form and the
 same `--limit`: a notification as its JSON without `message.text` and `message.arguments`, keys
 sorted, an invocation as `{"executionSuccessful":…,"exitCode":…}`, and a query as

@@ -252,15 +252,18 @@ pub fn step_properties_problem(sarif: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// What is wrong with the first `C0001` path result (`kind: "fail"`) or `C0003`/`C0004` source or
-/// sink result of `sarif` that is not as it should be, or `None` when every one is. A path result
-/// has `taintLabels`, its source labels, and `sinkLabels`, its sink labels, and a source or sink
-/// result has `taintLabels`, its endpoint's labels: each an array of strings, sorted and
-/// distinct, empty when there is no label. A path result's `taintVertices`, when present, is an
-/// array of strings, sorted and distinct. A path result with no `codeFlows` has a logical
-/// location, and a run's `CTADL0103.path-without-code-flow` notification counts exactly those
-/// results in `pathsWithoutCodeFlow`, and is absent when there are none. The ends of path results, the
-/// `saturating` of source results and the recorded query's form are as [`ends_problem`] says.
+/// What is wrong with the first `C0001` path result (`kind: "fail"`), `C0007` absorbing result
+/// (`kind: "review"`) or `C0003`/`C0004` source or sink result of `sarif` that is not as it should
+/// be, or `None` when every one is. A path result has `taintLabels`, its source labels, and
+/// `sinkLabels`, its sink labels; an absorbing result has `taintLabels` and no `sinkLabels`; and a
+/// source or sink result has `taintLabels`, its endpoint's labels: each an array of strings,
+/// sorted and distinct, empty when there is no label. A path result's `taintVertices`, when
+/// present, is an array of strings, sorted and distinct. A path result with no `codeFlows` has a
+/// logical location, and a run's `CTADL0103.path-without-code-flow` notification counts exactly
+/// those results in `pathsWithoutCodeFlow`, and is absent when there are none. An absorbing
+/// result has a location, `flowPathLength`, a positive integer, and no `codeFlows` or
+/// `taintVertices`. The ends of path and absorbing results, the `saturating` of source results
+/// and the recorded query's form are as [`ends_problem`] says.
 ///
 /// `xtask`'s regression suite has the same check of labels and ends
 /// (`check_result_properties`), for the flows it queries.
@@ -276,11 +279,15 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
         let mut without_code_flow = 0u64;
         for (n, result) in items(run, "results").iter().enumerate() {
             let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-            // A path result is the rule's `fail`; its `open` or `notApplicable` result reports
-            // that no path was found, and carries no labels.
-            let is_path =
-                rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"));
-            let keys: &[&str] = if is_path {
+            // A path result is `C0001`'s `fail` and an absorbing result `C0007`'s `review`; a
+            // rule's `open` or `notApplicable` result reports that none was found, and carries no
+            // labels.
+            let kind = result.get("kind").and_then(Value::as_str);
+            let is_absorbing = rule.starts_with("C0007") && kind == Some("review");
+            let is_path = is_absorbing || (rule.starts_with("C0001") && kind == Some("fail"));
+            let keys: &[&str] = if is_absorbing {
+                &["taintLabels"]
+            } else if is_path {
                 &["taintLabels", "sinkLabels"]
             } else if rule.starts_with("C0003") || rule.starts_with("C0004") {
                 &["taintLabels"]
@@ -294,6 +301,27 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
                 }
             }
             if !is_path {
+                continue;
+            }
+            if is_absorbing {
+                let at = |problem: &str| Some(format!("run {r}, result {n} ({rule}): {problem}"));
+                for key in ["sinkLabels", "taintVertices"] {
+                    if result.pointer(&format!("/properties/{key}")).is_some() {
+                        return at(&format!("has {key}"));
+                    }
+                }
+                if result.get("codeFlows").is_some() {
+                    return at("has codeFlows");
+                }
+                let length = result.pointer("/properties/flowPathLength");
+                if length.and_then(Value::as_u64).is_none_or(|l| l == 0) {
+                    return at(&format!(
+                        "flowPathLength {length:?} is not a positive integer"
+                    ));
+                }
+                if result.pointer("/locations/0").is_none() {
+                    return at("has no location");
+                }
                 continue;
             }
             if let Some(vertices) = result.pointer("/properties/taintVertices")
@@ -350,15 +378,16 @@ pub fn label_properties_problem(sarif: &serde_json::Value) -> Option<String> {
 /// a source's saturating flag (`None` for a sink).
 type End = (String, String, Vec<String>, Option<bool>);
 
-/// What is wrong with the ends of `run`'s path results, its source and sink results, or its
-/// recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
+/// What is wrong with the ends of `run`'s path and absorbing results, its source and sink results,
+/// or its recorded query's form, prefixed by where, or `None`. Every `C0003` source result has
 /// `saturating`, a boolean, and no `C0004` sink result has it. Every path result has `source` and
 /// `sink`, objects of `taintVertex` and `owner`, strings, `caller`, a string that an end at a call
 /// has, and `physicalLocations`, a non-empty array, or absent; `source` also has `saturating`, a
 /// boolean, and `sink` has not. Its `source` equals some source result, and its `sink` some sink
 /// result, in `taintVertex`, in its set of physical locations, in `saturating`, and in owner:
-/// `function ` or `global ` followed by the name the result's logical location resolves to. A
-/// recorded query has `eachSource` and `eachSink`, booleans.
+/// `function ` or `global ` followed by the name the result's logical location resolves to. An
+/// absorbing result's `source` is as a path result's. A recorded query has `eachSource` and
+/// `eachSink`, booleans.
 fn ends_problem(run: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     let results = run
@@ -429,10 +458,15 @@ fn ends_problem(run: &serde_json::Value) -> Option<String> {
     }
     for (n, result) in results.iter().enumerate() {
         let rule = result.get("ruleId").and_then(Value::as_str).unwrap_or("");
-        if !(rule.starts_with("C0001") && result.get("kind") == Some(&Value::from("fail"))) {
+        let kind = result.get("kind").and_then(Value::as_str);
+        let ends: &[(&str, bool)] = if rule.starts_with("C0001") && kind == Some("fail") {
+            &[("source", true), ("sink", false)]
+        } else if rule.starts_with("C0007") && kind == Some("review") {
+            &[("source", true)]
+        } else {
             continue;
-        }
-        for (key, is_source) in [("source", true), ("sink", false)] {
+        };
+        for &(key, is_source) in ends {
             let at = |problem: String| Some(format!(", result {n} ({rule}): {key} {problem}"));
             let Some(end) = result
                 .pointer(&format!("/properties/{key}"))

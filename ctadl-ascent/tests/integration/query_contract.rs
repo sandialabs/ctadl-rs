@@ -10,7 +10,9 @@
 //! `labels.c` goes through `ctadl query` and is read from its SARIF, under two models: its own,
 //! with kinds, and one with no `kind` at all, under which a bare side reports the same flows and a
 //! side with constraints selects nothing. Its tables are written by hand: two of its sources share
-//! the kind `Net`, so a kind would not name a source. The Flowy fixtures,
+//! the kind `Net`, so a kind would not name a source. `absorbing.c` is checked the same way under
+//! the absorbing forms, whose sinks are the absorptions its sources reach, under its model and the
+//! same with no sink. The Flowy fixtures,
 //! in each of which every source has one kind of its own, name each source by its kind, take their
 //! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
@@ -81,22 +83,36 @@ impl Kinds {
     }
 }
 
-/// A query: a quantifier and a selection on each side.
+/// What the right side of a query names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Right {
+    Sink,
+    /// The absorptions: an argument of a call to a function with no body and no model. It takes
+    /// no kind, so its side's selection is always [`Kinds::All`].
+    Absorbing,
+}
+
+/// A query: a quantifier and a selection on each side, and what the right side names.
 #[derive(Clone, Copy, Debug)]
 struct Form {
     each_source: bool,
     source: Kinds,
     each_sink: bool,
     sink: Kinds,
+    right: Right,
 }
 
 impl Form {
     /// The argument of `query(...)`.
     fn text(&self) -> String {
+        let relation = match self.right {
+            Right::Sink => "sink",
+            Right::Absorbing => "absorbing",
+        };
         format!(
             "{} -> {}",
             self.source.side(self.each_source, "source"),
-            self.sink.side(self.each_sink, "sink")
+            self.sink.side(self.each_sink, relation)
         )
     }
 
@@ -106,6 +122,7 @@ impl Form {
             source: Kinds::All,
             each_sink: true,
             sink: Kinds::All,
+            right: Right::Sink,
         }
     }
 }
@@ -125,6 +142,7 @@ fn forms(sources: [Kinds; 3], sinks: [Kinds; 3]) -> Vec<Form> {
                     source,
                     each_sink,
                     sink,
+                    right: Right::Sink,
                 });
             }
         }
@@ -132,7 +150,28 @@ fn forms(sources: [Kinds; 3], sinks: [Kinds; 3]) -> Vec<Form> {
     out
 }
 
-/// Which sources reach which sinks in a fixture, by name, with the kinds on each.
+/// The table of absorbing queries a fixture is checked under: the four forms, each bare and with
+/// each selection of `sources` on the source side.
+fn absorbing_forms(sources: [Kinds; 3]) -> Vec<Form> {
+    let mut out = Vec::new();
+    for each_source in [false, true] {
+        for each_sink in [false, true] {
+            for source in std::iter::once(Kinds::All).chain(sources) {
+                out.push(Form {
+                    each_source,
+                    source,
+                    each_sink,
+                    sink: Kinds::All,
+                    right: Right::Absorbing,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Which sources reach which sinks in a fixture, by name, with the kinds on each. For absorbing
+/// queries the sinks are the absorptions, which have no kind.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Table {
     sources: BTreeMap<String, BTreeSet<String>>,
@@ -150,13 +189,15 @@ fn selected(units: &BTreeMap<String, BTreeSet<String>>, kinds: Kinds) -> BTreeSe
 }
 
 impl Table {
-    /// The sides of `form`, `source` and `sink`, that select none of the table's units.
+    /// The sides of `form`, `source` and `sink`, that select none of the table's units. The
+    /// right side of an absorbing form is never one: a run is not warned of it.
     fn sides_selecting_nothing(&self, form: &Form) -> BTreeSet<String> {
         [
             ("source", &self.sources, form.source),
             ("sink", &self.sinks, form.sink),
         ]
         .into_iter()
+        .filter(|(side, _, _)| *side == "source" || form.right == Right::Sink)
         .filter(|(_, units, kinds)| selected(units, *kinds).is_empty())
         .map(|(side, _, _)| side.to_string())
         .collect()
@@ -334,11 +375,17 @@ fn strings(result: &Value, key: &str) -> Vec<String> {
 /// text `ctadl query` wrote, but for the invocation's times, which are left out, and the run's
 /// own directory, which reads `<out>`, so that two runs of one query give the same text.
 fn labels_sarif(model: LabelsModel, query: Option<&str>) -> String {
+    run_sarif(model.project(), &[model.path()], query)
+}
+
+/// The SARIF of `project` with the model files `models` under `query`, as [`labels_sarif`] gives
+/// it.
+fn run_sarif(project: &AnalysisProject, models: &[PathBuf], query: Option<&str>) -> String {
     let out = tempfile::tempdir().unwrap();
     let sarif = out.path().join("out.sarif");
-    let mut models = vec![model.path()];
+    let mut models = models.to_vec();
     models.extend(query.map(|query| common::query_file(out.path(), query)));
-    common::query(model.project(), &models, &sarif, None).unwrap();
+    common::query(project, &models, &sarif, None).unwrap();
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&sarif).unwrap()).unwrap();
     for invocation in doc["runs"][0]["invocations"]
         .as_array_mut()
@@ -484,14 +531,30 @@ fn a_path_result_carries_its_labels() {
 
 /// A query whose source side selects no matched source: the run warns, naming the side and the
 /// query, records the query with no result, and reports no flow found, with the exit status of
-/// a run whose query selects every endpoint.
+/// a run whose query selects every endpoint. An absorbing query does the same, with `C0007`'s
+/// status.
 #[test]
 fn a_side_that_selects_nothing_is_named() {
     let form = r#"source(kind = "Nope") -> sink"#;
     let doc: Value = serde_json::from_str(&labels_sarif(LabelsModel::Kinds, Some(form))).unwrap();
+    check_side_selects_nothing(form, &doc, TAINTED_PATH, labels_each_source());
+
+    let form = r#"source(kind = "Nope") -> absorbing"#;
+    let doc = absorbing_doc(AbsorbingModel::Sink.path(), form);
+    check_side_selects_nothing(form, &doc, ABSORBING_FUNCTION, absorbing_each_each());
+}
+
+const TAINTED_PATH: &str = "C0001.tainted-path";
+const ABSORBING_FUNCTION: &str = "C0007.absorbing-function";
+
+/// Checks `doc`, the SARIF of a run of `query(<form>);` whose source side selects no matched
+/// source, against `selecting`, that of a run of the same kind whose query selects every source.
+/// `rule` is the run's rule, [`TAINTED_PATH`] or [`ABSORBING_FUNCTION`]: it reports its `open`
+/// status, and the other rule reports nothing.
+fn check_side_selects_nothing(form: &str, doc: &Value, rule: &str, selecting: &Value) {
     let text = format!("query({form});");
     let run = &doc["runs"][0];
-    let warnings: Vec<&Value> = selects_nothing_warnings(&doc).collect();
+    let warnings: Vec<&Value> = selects_nothing_warnings(doc).collect();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let warning = warnings[0];
     assert_eq!(warning["level"], "warning", "{warning}");
@@ -500,21 +563,462 @@ fn a_side_that_selects_nothing_is_named() {
 
     assert_eq!(run["properties"]["query"]["text"], text, "{run}");
     assert_eq!(run["properties"]["query"]["results"], 0, "{run}");
-    let path_rule: Vec<&Value> = run["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["ruleId"] == "C0001.tainted-path")
-        .collect();
-    assert_eq!(path_rule.len(), 1, "{path_rule:?}");
-    assert_eq!(path_rule[0]["kind"], "open", "{}", path_rule[0]);
+    let of_rule = |rule: &str| -> Vec<&Value> {
+        run["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["ruleId"] == rule)
+            .collect()
+    };
+    let status = of_rule(rule);
+    assert_eq!(status.len(), 1, "{text}: the results of {rule}: {status:?}");
+    assert_eq!(status[0]["kind"], "open", "{}", status[0]);
+    let other = if rule == TAINTED_PATH {
+        ABSORBING_FUNCTION
+    } else {
+        TAINTED_PATH
+    };
+    assert_eq!(
+        of_rule(other),
+        Vec::<&Value>::new(),
+        "{text}: results of {other}"
+    );
 
     let invocation = &run["invocations"][0];
-    let selecting = &labels_each_source()["runs"][0]["invocations"][0];
+    let selecting = &selecting["runs"][0]["invocations"][0];
     assert_eq!(invocation["executionSuccessful"], true, "{invocation}");
     for key in ["executionSuccessful", "exitCode"] {
         assert_eq!(invocation[key], selecting[key], "{key}");
     }
+}
+
+// `absorbing.c`, through `ctadl query`.
+
+/// A model of `absorbing.c`.
+#[derive(Clone, Copy, Debug)]
+enum AbsorbingModel {
+    /// `absorbing.ctadl`, under which `sink_out`'s argument 0 is a sink.
+    Sink,
+    /// The same with no sink, under which `sink_out`'s argument 0 absorbs too.
+    NoSink,
+}
+
+impl AbsorbingModel {
+    const ALL: [AbsorbingModel; 2] = [AbsorbingModel::Sink, AbsorbingModel::NoSink];
+
+    fn path(self) -> PathBuf {
+        match self {
+            AbsorbingModel::Sink => c_fixture("absorbing.ctadl"),
+            AbsorbingModel::NoSink => absorbing_variant("no-sink", |rule| {
+                (!rule.starts_with("sink(")).then(|| rule.to_string())
+            }),
+        }
+    }
+
+    /// The known table of `absorbing.c` with this model. Each source is named by its function,
+    /// each called once, and each absorption by its callee and argument, `callee#k`.
+    fn table(self) -> Table {
+        let mut table = Table::default();
+        for (name, kind) in [("src_a", "A"), ("src_b", "B")] {
+            table
+                .sources
+                .insert(name.to_string(), BTreeSet::from([kind.to_string()]));
+        }
+        let mut reach = vec![
+            ("src_a", "log_one#0"),
+            ("src_a", "log_two#0"),
+            ("src_b", "log_two#1"),
+            ("src_b", "sink_out#1"),
+            ("src_b", "log_field#0"),
+        ];
+        if let AbsorbingModel::NoSink = self {
+            reach.push(("src_a", "sink_out#0"));
+        }
+        for (source, absorption) in reach {
+            table.sinks.insert(absorption.to_string(), BTreeSet::new());
+            table
+                .reach
+                .insert((source.to_string(), absorption.to_string()));
+        }
+        table
+    }
+}
+
+/// `absorbing.c` indexed with `absorbing.ctadl`. Every model of it is a query-time change of
+/// sources and sinks, so every query of it runs on this index.
+fn absorbing_project() -> &'static AnalysisProject {
+    static PROJECT: OnceLock<AnalysisProject> = OnceLock::new();
+    PROJECT.get_or_init(|| {
+        common::indexed_project(
+            "query_contract_absorbing",
+            ArtifactLanguage::C,
+            &c_fixture("absorbing.c"),
+            &[c_fixture("absorbing.ctadl")],
+        )
+    })
+}
+
+/// A model file `<name>.ctadl` of its own: `absorbing.ctadl` with each rule, one per line, as
+/// `edit` gives it, or left out when it gives `None`. It is written whole by a rename, so that
+/// tests that write the same variant at once read it whole.
+fn absorbing_variant(name: &str, edit: impl Fn(&str) -> Option<String>) -> PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap()).path();
+    let text: String = std::fs::read_to_string(c_fixture("absorbing.ctadl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| edit(line).map(|line| line + "\n"))
+        .collect();
+    let path = dir.join(format!("{name}.ctadl"));
+    let tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+    std::fs::write(tmp.path(), text).unwrap();
+    tmp.persist(&path).unwrap();
+    path
+}
+
+/// The SARIF of `absorbing.c` with the model file `model` under `query(<form>);`.
+fn absorbing_doc(model: PathBuf, form: &str) -> Value {
+    serde_json::from_str(&run_sarif(absorbing_project(), &[model], Some(form))).unwrap()
+}
+
+/// The `(source, absorption)` of each absorbing result of `absorbing.c` with `model` under `form`,
+/// named as [`AbsorbingModel::table`] names them. Checks that the run warns of exactly the sides
+/// that the table says select nothing.
+fn absorbing_answer(model: AbsorbingModel, form: &Form) -> Vec<(String, String)> {
+    let doc = absorbing_doc(model.path(), &form.text());
+    let warned: BTreeSet<String> = selects_nothing_warnings(&doc)
+        .map(|n| n["properties"]["side"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        warned,
+        model.table().sides_selecting_nothing(form),
+        "absorbing.c with {model:?}, query({}): the sides warned of selecting nothing",
+        form.text()
+    );
+    absorbing_paths(&doc)
+}
+
+/// The `C0007` absorbing results (`kind: "review"`) of `doc`'s run.
+fn absorbing_results(doc: &Value) -> Vec<&Value> {
+    doc["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"] == ABSORBING_FUNCTION && r["kind"] == "review")
+        .collect()
+}
+
+/// The `(source, absorption)` of each absorbing result of `doc`, a SARIF of `absorbing.c`, named as
+/// [`AbsorbingModel::table`] names them. Checks that the run, which answers an absorbing query,
+/// reports no `C0001` result.
+fn absorbing_paths(doc: &Value) -> Vec<(String, String)> {
+    let run = &doc["runs"][0];
+    let path_results: Vec<&Value> = run["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"] == TAINTED_PATH)
+        .collect();
+    assert!(
+        path_results.is_empty(),
+        "{}: an absorbing run reports C0007 results, not C0001 results: {path_results:?}",
+        run["properties"]["query"]["text"]
+    );
+    absorbing_results(doc)
+        .into_iter()
+        .map(|result| {
+            let [source] = strings(result, "sourceFunctions")
+                .try_into()
+                .unwrap_or_else(|f| {
+                    panic!("a result not from one source function, {f:?}: {result}")
+                });
+            let absorbed = &result["properties"]["absorbed"];
+            let (Some(callee), Some(k)) =
+                (absorbed["callee"].as_str(), absorbed["argument"].as_i64())
+            else {
+                panic!("a result with no callee and argument: {result}");
+            };
+            (source, format!("{callee}#{k}"))
+        })
+        .collect()
+}
+
+/// The source selections the absorbing forms of `absorbing.c` are checked under: one source by
+/// its kind, the other by not having it, and neither.
+fn absorbing_selections() -> [Kinds; 3] {
+    [Kinds::Eq("A"), Kinds::Ne("A"), Kinds::In(&["Nope"])]
+}
+
+/// The SARIF of `absorbing.c` with `absorbing.ctadl` under `each source -> each absorbing`.
+fn absorbing_each_each() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| absorbing_doc(AbsorbingModel::Sink.path(), "each source -> each absorbing"))
+}
+
+/// The notifications of `doc`'s run, configuration and execution, whose descriptor's id starts
+/// with `id`.
+fn notifications<'a>(doc: &'a Value, id: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+    let invocation = &doc["runs"][0]["invocations"][0];
+    [
+        "toolConfigurationNotifications",
+        "toolExecutionNotifications",
+    ]
+    .into_iter()
+    .flat_map(move |key| invocation[key].as_array().into_iter().flatten())
+    .filter(move |n| {
+        n["descriptor"]["id"]
+            .as_str()
+            .is_some_and(|d| d.starts_with(id))
+    })
+}
+
+/// The ids of the rules `doc`'s tool lists.
+fn rule_ids(doc: &Value) -> BTreeSet<String> {
+    doc["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// An absorbing result carries its source's labels and no sink's; its `absorbed` end names the
+/// callee, the argument, the caller and the call; under `each absorbing` it counts the calls its
+/// source reaches the argument at; it has no code flow but the length of its flow path, and is
+/// located at the call. An absorbing run lists
+/// `C0007`, writes no `C0001` result but still `C0004` results for its sinks, needs no sink, names
+/// `C0007` where a sink run names `C0001`, and names only callees `CTADL0111` names. Which
+/// sources reach which absorptions is [`every_form_follows_from_the_table`]'s.
+#[test]
+fn an_absorbing_result_carries_its_ends() {
+    let doc = absorbing_each_each();
+    let run = &doc["runs"][0];
+    let results = absorbing_results(doc);
+    // `log_one` is called twice, at lines 26 and 27, and `src_a` reaches its argument at both;
+    // which of them the witness flow path ends at is the search's choice. A source's value
+    // reaches an argument it is passed as in two steps, the copy out of the source call's return
+    // and the one into the argument; through `pass_model` in five, and through `r.val` in three.
+    for (source, labels, callee, argument, lines, calls, length) in [
+        ("src_a", "A", "log_one", 0, &[26, 27][..], 2, 2),
+        ("src_a", "A", "log_two", 0, &[28], 1, 5),
+        ("src_b", "B", "log_two", 1, &[28], 1, 2),
+        ("src_b", "B", "sink_out", 1, &[29], 1, 2),
+        ("src_b", "B", "log_field", 0, &[32], 1, 3),
+    ] {
+        let found: Vec<&&Value> = results
+            .iter()
+            .filter(|r| {
+                strings(r, "sourceFunctions") == [source]
+                    && r["properties"]["absorbed"]["callee"] == callee
+                    && r["properties"]["absorbed"]["argument"] == argument
+            })
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "expected one absorbing result from {source} to {callee}#{argument}: {doc}"
+        );
+        let result = found[0];
+        assert_eq!(result["kind"], "review", "{result}");
+        assert_eq!(result["level"], "none", "{result}");
+        assert_eq!(
+            result["message"]["text"],
+            format!(
+                "Taint reaches argument {argument} of {callee}, which has no body and no model"
+            ),
+            "{result}"
+        );
+        let props = &result["properties"];
+        assert_eq!(strings(result, "taintLabels"), [labels], "{result}");
+        for key in ["sinkLabels", "sink", "sinkFunctions"] {
+            assert!(
+                props.get(key).is_none(),
+                "an absorbing result has {key}: {result}"
+            );
+        }
+        assert_eq!(props["callSitesReached"], calls, "{result}");
+
+        let absorbed = &props["absorbed"];
+        assert_eq!(absorbed["caller"], "flows", "{result}");
+        assert_eq!(absorbed["owner"], format!("function {callee}"), "{result}");
+        let vertex = absorbed["taintVertex"].as_str().unwrap_or_default();
+        assert!(
+            vertex.starts_with("call-arg(") && vertex.contains(&format!(", {argument})")),
+            "the absorbed end is not at argument {argument} of a call: {result}"
+        );
+        let at: BTreeSet<u64> = absorbed["physicalLocations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["region"]["startLine"].as_u64())
+            .collect();
+        let [line] = at.into_iter().collect::<Vec<_>>()[..] else {
+            panic!("the absorbed end is not at one line: {result}");
+        };
+        assert!(
+            lines.contains(&line),
+            "the absorbed end is not at a call of {callee}: {result}"
+        );
+        assert_eq!(
+            result["locations"][0]["physicalLocation"]["region"]["startLine"], line,
+            "the result is not at its absorbed end: {result}"
+        );
+        assert!(result.get("codeFlows").is_none(), "{result}");
+        assert_eq!(props["flowPathLength"], length, "{result}");
+    }
+
+    let query = &run["properties"]["query"];
+    assert_eq!(
+        query["text"], "query(each source -> each absorbing);",
+        "{query}"
+    );
+    assert_eq!(query["eachSource"], true, "{query}");
+    assert_eq!(query["eachSink"], true, "{query}");
+    assert_eq!(query["results"], results.len(), "{query}");
+
+    // One question per run: no path result, but the sinks still match.
+    let sink_run = absorbing_doc(AbsorbingModel::Sink.path(), "each source -> each sink");
+    assert!(
+        rule_ids(doc).contains(ABSORBING_FUNCTION),
+        "{}",
+        run["tool"]
+    );
+    assert!(
+        !rule_ids(&sink_run).contains(ABSORBING_FUNCTION),
+        "{}",
+        sink_run["runs"][0]["tool"]
+    );
+    let rules: Vec<&str> = run["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["ruleId"].as_str())
+        .collect();
+    assert!(!rules.iter().any(|r| r.starts_with("C0001")), "{rules:?}");
+    assert!(
+        run["results"].as_array().unwrap().iter().any(|r| {
+            r["ruleId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("C0004"))
+                && strings(r, "taintLabels") == ["Out"]
+        }),
+        "no C0004 result for sink_out's sink: {rules:?}"
+    );
+
+    // Every callee an absorbing result names is one `CTADL0111` names.
+    let named: BTreeSet<&str> = results
+        .iter()
+        .filter_map(|r| r["properties"]["absorbed"]["callee"].as_str())
+        .collect();
+    let bodiless: BTreeSet<&str> = notifications(doc, "CTADL0111")
+        .filter_map(|n| n["message"]["arguments"][0].as_str())
+        .collect();
+    assert!(
+        !named.is_empty() && named.is_subset(&bodiless),
+        "{named:?} not in {bodiless:?}"
+    );
+
+    // With no sink the run answers all the same, and says nothing of the sink side.
+    let no_sink = absorbing_doc(
+        AbsorbingModel::NoSink.path(),
+        "each source -> each absorbing",
+    );
+    assert!(
+        absorbing_paths(&no_sink).contains(&("src_a".to_string(), "sink_out#0".to_string())),
+        "with no sink, sink_out#0 absorbs: {no_sink}"
+    );
+    assert_eq!(notifications(&no_sink, "CTADL0003").count(), 0, "{no_sink}");
+    assert!(
+        selects_nothing_warnings(&no_sink).all(|n| n["properties"]["side"] != "sink"),
+        "{no_sink}"
+    );
+    assert_eq!(
+        no_sink["runs"][0]["invocations"][0]["executionSuccessful"], true,
+        "{no_sink}"
+    );
+
+    // With neither a source nor a sink, `CTADL0002` in place of `CTADL0001`, with no word of
+    // sinks.
+    let neither = absorbing_doc(
+        absorbing_variant("propagation-only", |rule| {
+            rule.starts_with("propagation(").then(|| rule.to_string())
+        }),
+        "each source -> each absorbing",
+    );
+    assert_eq!(notifications(&neither, "CTADL0001").count(), 0, "{neither}");
+    let no_sources: Vec<&Value> = notifications(&neither, "CTADL0002").collect();
+    let [no_sources] = no_sources[..] else {
+        panic!("not one CTADL0002: {neither}");
+    };
+    assert_eq!(
+        no_sources["message"]["text"],
+        "No taint sources were configured. A taint query with no source is vacuous.",
+        "{no_sources}"
+    );
+    let id = no_sources["message"]["id"].as_str().unwrap_or("default");
+    assert_ne!(
+        id, "default",
+        "CTADL0002 selects its text with no sink: {no_sources}"
+    );
+    let descriptor = neither["runs"][0]["tool"]["driver"]["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == no_sources["descriptor"]["id"])
+        .unwrap_or_else(|| panic!("no descriptor for {no_sources}"));
+    let selected = descriptor["messageStrings"][id]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        !selected.is_empty() && !selected.contains("sink"),
+        "the descriptor's {id} message: {descriptor}"
+    );
+
+    // A notification that names the rule it is about names `C0007`.
+    let unmatched = absorbing_doc(
+        absorbing_variant("sources-unmatched", |rule| {
+            Some(rule.replace(r#"name = "src_"#, r#"name = "no_such_src_"#))
+        }),
+        "each source -> each absorbing",
+    );
+    let unmatched: Vec<&Value> = notifications(&unmatched, "CTADL0006").collect();
+    assert_eq!(unmatched.len(), 1, "{unmatched:?}");
+    assert_eq!(
+        unmatched[0]["associatedRule"]["id"], ABSORBING_FUNCTION,
+        "{}",
+        unmatched[0]
+    );
+
+    // Declared sinks that match nothing do not fail an absorbing run, as they do a sink run: the
+    // rule is named, and the argument the sink would have been on absorbs.
+    let lost_sink = absorbing_variant("sink-unmatched", |rule| {
+        Some(rule.replace(r#"name = "sink_out""#, r#"name = "no_such_sink""#))
+    });
+    let absorbing = absorbing_doc(lost_sink.clone(), "each source -> each absorbing");
+    assert_eq!(
+        notifications(&absorbing, "CTADL0007").count(),
+        0,
+        "{absorbing}"
+    );
+    assert!(
+        notifications(&absorbing, "CTADL0004").any(|n| n["properties"]["direction"] == "sink"),
+        "no CTADL0004 for the sink rule: {absorbing}"
+    );
+    assert_eq!(
+        absorbing["runs"][0]["invocations"][0]["executionSuccessful"], true,
+        "{absorbing}"
+    );
+    assert!(
+        absorbing_paths(&absorbing).contains(&("src_a".to_string(), "sink_out#0".to_string())),
+        "with its sink unmatched, sink_out#0 absorbs: {absorbing}"
+    );
+    let sink_run = absorbing_doc(lost_sink, "each source -> each sink");
+    assert_eq!(
+        notifications(&sink_run, "CTADL0007").count(),
+        1,
+        "{sink_run}"
+    );
 }
 
 // The Flowy fixtures, on the engine.
@@ -857,7 +1361,8 @@ fn each_each_is_the_reach_table() {
 /// Each of the four forms, bare and selecting by `kind =`, `!=` and `in` on either side, reports
 /// paths from its sources to its sinks only, with a flow, each unit of the form once, and exactly
 /// the units the table gives. With no kind on any endpoint, the bare forms report the same flows
-/// and every form that selects by kind reports none.
+/// and every form that selects by kind reports none. The four absorbing forms report flow paths to
+/// the absorptions their sources reach the same way.
 #[test]
 fn every_form_follows_from_the_table() {
     for model in LabelsModel::ALL {
@@ -866,6 +1371,15 @@ fn every_form_follows_from_the_table() {
             &model.table(),
             &labels_forms(),
             |form| labels_answer(model, form),
+        );
+    }
+    // The absorbing forms, under a model with a sink and one without.
+    for model in AbsorbingModel::ALL {
+        check_forms(
+            &format!("absorbing.c with {model:?}"),
+            &model.table(),
+            &absorbing_forms(absorbing_selections()),
+            |form| absorbing_answer(model, form),
         );
     }
 
@@ -894,6 +1408,7 @@ fn every_form_follows_from_the_table() {
         source: Kinds::All,
         each_sink: false,
         sink: Kinds::All,
+        right: Right::Sink,
     };
     assert_eq!(
         LabelsModel::Kinds

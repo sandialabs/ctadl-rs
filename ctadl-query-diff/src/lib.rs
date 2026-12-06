@@ -9,11 +9,14 @@
 //! gives each notification, each status and each run's query as one canonical JSON string,
 //! and those are compared as sorted multisets of strings, under every mode.
 //!
-//! Under [`Mode::Pairs`] the path results, those of [`PATH_RULE`] and kind `fail`, are taken
-//! out of the parsed runs before the rest is made canonical. Each gives up its `source` and
-//! `sink` and is dropped at once. The ends the form of the files' query keeps are made
-//! canonical, sorted by `sarif_canon`'s verified order on ends and numbered, equal ends alike;
-//! a path result's connection is then a pair of numbers, a side `None` where the form drops it.
+//! Under [`Mode::Pairs`] the path results, those of [`PATH_RULE`] and kind `fail`, and the
+//! absorbing results, those of [`ABSORBING_RULE`] and kind `review`, are taken out of the
+//! parsed runs before the rest is made canonical. Each gives up its `source` and its `sink`, or
+//! the callee and argument of its `absorbed`, and is dropped at once. The ends the form of the
+//! files' query keeps are made canonical, sorted by `sarif_canon`'s verified order on ends and
+//! numbered, equal ends alike, and the absorptions are numbered after them, equal absorptions
+//! alike; a result's connection is then a pair of numbers, a side `None` where the form drops
+//! it.
 //! From the distinct connections `sarif_canon` forms the sorted sequence without repeats that it
 //! forms for label pairs, and the two files' connections are compared as sets under that order.
 //! The rest of each file is compared as [`Mode::Pairs`] says.
@@ -31,7 +34,7 @@ use std::path::PathBuf;
 
 pub use atoms::Atoms;
 pub use diff_report::{Sample, Samples};
-pub use driver::{Mode, Options, PATH_RULE, diff_query};
+pub use driver::{ABSORBING_RULE, Mode, Options, PATH_RULE, diff_query};
 pub use parse::{Error as ParseError, Form, Owner as PropertyOwner, Parsed, RunForm, read_runs};
 pub use report::{Connections, Report};
 pub use sarif_canon::types::Error as CanonError;
@@ -51,7 +54,8 @@ pub enum ErrorKind {
     Parse(ParseError),
     /// A result cannot be made canonical.
     Canon(CanonError),
-    /// Compared by connections, a path result has no `source` or no `sink`.
+    /// Compared by connections, a path result has no `source` or no `sink`, or an absorbing
+    /// result no `source` or no `absorbed`.
     MissingEnd,
     /// Compared by connections, a run records a query without `eachSource` or `eachSink`.
     MissingForm,
@@ -71,7 +75,8 @@ impl fmt::Display for Error {
             ErrorKind::Canon(CanonError::EmptyFlow) => f.write_str("a thread flow has no steps"),
             ErrorKind::MissingEnd => f.write_str(
                 "a path result has no `source` or no `sink` property, as in a file an older \
-                 `ctadl query` wrote; `--strict` compares it",
+                 `ctadl query` wrote, or an absorbing result no `source` or no `absorbed`; \
+                 `--strict` compares it",
             ),
             ErrorKind::MissingForm => f.write_str(
                 "a run's `query` property has no `eachSource` or no `eachSink`, as in a file an \

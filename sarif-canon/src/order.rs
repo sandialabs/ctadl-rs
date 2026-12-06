@@ -187,7 +187,34 @@ pub open spec fn ord_props<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsV<A
                                             ord_opt_bool(x.saturating, y.saturating),
                                             then(
                                                 ord_option(ord_end(oa), x.source, y.source),
-                                                ord_option(ord_end(oa), x.sink, y.sink),
+                                                then(
+                                                    ord_option(ord_end(oa), x.sink, y.sink),
+                                                    then(
+                                                        ord_option(ord_end(oa), x.absorbed, y.absorbed),
+                                                        then(
+                                                            ord_opt_atom(oa, x.absorbed_callee, y.absorbed_callee),
+                                                            then(
+                                                                ord_opt_atom(
+                                                                    oa,
+                                                                    x.absorbed_argument,
+                                                                    y.absorbed_argument,
+                                                                ),
+                                                                then(
+                                                                    ord_opt_atom(
+                                                                        oa,
+                                                                        x.call_sites_reached,
+                                                                        y.call_sites_reached,
+                                                                    ),
+                                                                    ord_opt_atom(
+                                                                        oa,
+                                                                        x.flow_path_length,
+                                                                        y.flow_path_length,
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
                                             ),
                                         ),
                                     ),
@@ -561,7 +588,22 @@ pub type PropsKey<A> = (
                         Option<Seq<A>>,
                         (
                             Option<Seq<KeyedV<A>>>,
-                            (Option<A>, (Option<bool>, (Option<EndV<A>>, Option<EndV<A>>))),
+                            (
+                                Option<A>,
+                                (
+                                    Option<bool>,
+                                    (
+                                        Option<EndV<A>>,
+                                        (
+                                            Option<EndV<A>>,
+                                            (
+                                                Option<EndV<A>>,
+                                                (Option<A>, (Option<A>, (Option<A>, Option<A>))),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
                         ),
                     ),
                 ),
@@ -584,7 +626,31 @@ spec fn props_key<A>() -> spec_fn(PropsV<A>) -> PropsKey<A> {
                             x.source_fns,
                             (
                                 x.sink_fns,
-                                (x.tainted_formals, (x.import, (x.saturating, (x.source, x.sink)))),
+                                (
+                                    x.tainted_formals,
+                                    (
+                                        x.import,
+                                        (
+                                            x.saturating,
+                                            (
+                                                x.source,
+                                                (
+                                                    x.sink,
+                                                    (
+                                                        x.absorbed,
+                                                        (
+                                                            x.absorbed_callee,
+                                                            (
+                                                                x.absorbed_argument,
+                                                                (x.call_sites_reached, x.flow_path_length),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
                             ),
                         ),
                     ),
@@ -597,7 +663,9 @@ spec fn props_key<A>() -> spec_fn(PropsV<A>) -> PropsKey<A> {
 spec fn ord_props_key<A>(oa: spec_fn(A, A) -> Ordering) -> spec_fn(PropsKey<A>, PropsKey<A>) -> Ordering {
     let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
     let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
-    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    let atoms = ord_pair(o1, ord_pair(o1, ord_pair(o1, o1)));
+    let ends = ord_pair(oe, ord_pair(oe, ord_pair(oe, atoms)));
+    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ends)));
     ord_pair(os, ord_pair(os, ord_pair(o1, ord_pair(os, ord_pair(os, ord_pair(os, tail))))))
 }
 
@@ -620,11 +688,18 @@ proof fn lemma_strict_props_key<A>(oa: spec_fn(A, A) -> Ordering)
     lemma_strict_opt(ord_end(oa));
     let (o1, os, ok) = (ord_opt(oa), ord_opt(lex_ord(oa)), ord_opt(lex_ord(ord_keyed(oa))));
     let (ob, oe) = (ord_opt(ord_bool_fn()), ord_opt(ord_end(oa)));
-    lemma_strict_pair(oe, oe);
-    lemma_strict_pair(ob, ord_pair(oe, oe));
-    lemma_strict_pair(o1, ord_pair(ob, ord_pair(oe, oe)));
-    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
-    lemma_strict_pair(ok, ord_pair(o1, ord_pair(ob, ord_pair(oe, oe))));
+    lemma_strict_pair(o1, o1);
+    lemma_strict_pair(o1, ord_pair(o1, o1));
+    let atoms = ord_pair(o1, ord_pair(o1, ord_pair(o1, o1)));
+    lemma_strict_pair(o1, ord_pair(o1, ord_pair(o1, o1)));
+    lemma_strict_pair(oe, atoms);
+    lemma_strict_pair(oe, ord_pair(oe, atoms));
+    let ends = ord_pair(oe, ord_pair(oe, ord_pair(oe, atoms)));
+    lemma_strict_pair(oe, ord_pair(oe, ord_pair(oe, atoms)));
+    lemma_strict_pair(ob, ends);
+    lemma_strict_pair(o1, ord_pair(ob, ends));
+    let tail = ord_pair(ok, ord_pair(o1, ord_pair(ob, ends)));
+    lemma_strict_pair(ok, ord_pair(o1, ord_pair(ob, ends)));
     lemma_strict_pair(os, tail);
     lemma_strict_pair(os, ord_pair(os, tail));
     lemma_strict_pair(os, ord_pair(os, ord_pair(os, tail)));
@@ -1507,7 +1582,27 @@ pub fn cmp_props<A, F: Fn(&A, &A) -> Ordering>(
     if !is_equal(c) {
         return c;
     }
-    cmp_opt_end(&x.sink, &y.sink, cmp, Ghost(oa))
+    let c = cmp_opt_end(&x.sink, &y.sink, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_end(&x.absorbed, &y.absorbed, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_atom(&x.absorbed_callee, &y.absorbed_callee, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_atom(&x.absorbed_argument, &y.absorbed_argument, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    let c = cmp_opt_atom(&x.call_sites_reached, &y.call_sites_reached, cmp, Ghost(oa));
+    if !is_equal(c) {
+        return c;
+    }
+    cmp_opt_atom(&x.flow_path_length, &y.flow_path_length, cmp, Ghost(oa))
 }
 
 pub fn cmp_location<A, F: Fn(&A, &A) -> Ordering>(
@@ -1684,8 +1779,17 @@ mod tests {
         Option<Vec<MKeyed>>,
         Option<u32>,
         Option<bool>,
+        MEnds,
+    );
+    // The ends and the absorbed end's fields, nested: a derived `Ord` takes at most 12 fields.
+    type MEnds = (
         Option<MEnd>,
         Option<MEnd>,
+        Option<MEnd>,
+        Option<u32>,
+        Option<u32>,
+        Option<u32>,
+        Option<u32>,
     );
     type MLocation = (Option<MPhysical>, Vec<u32>);
     type MStep = (
@@ -1792,8 +1896,15 @@ mod tests {
                 m_keyeds(&p.tainted_formals),
                 p.import,
                 p.saturating,
-                m_end(&p.source),
-                m_end(&p.sink),
+                (
+                    m_end(&p.source),
+                    m_end(&p.sink),
+                    m_end(&p.absorbed),
+                    p.absorbed_callee,
+                    p.absorbed_argument,
+                    p.call_sites_reached,
+                    p.flow_path_length,
+                ),
             ),
         )
     }
@@ -1925,6 +2036,11 @@ mod tests {
                     saturating: self.bool(),
                     source: self.end(),
                     sink: self.end(),
+                    absorbed: self.end(),
+                    absorbed_callee: self.opt(Self::atom),
+                    absorbed_argument: self.opt(Self::atom),
+                    call_sites_reached: self.opt(Self::atom),
+                    flow_path_length: self.opt(Self::atom),
                 },
             }
         }
@@ -1956,7 +2072,7 @@ mod tests {
                 _ => {
                     // Change one top-level field, or a step's property, of a copy.
                     let mut y = x.clone();
-                    match g.next(13) {
+                    match g.next(18) {
                         0 => y.rule = g.opt(Gen::atom),
                         1 => y.kind = g.atom(),
                         2 => y.level = g.atom(),
@@ -1977,6 +2093,11 @@ mod tests {
                         9 => y.props.saturating = g.bool(),
                         10 => y.props.source = g.end(),
                         11 => y.props.sink = g.end(),
+                        12 => y.props.absorbed = g.end(),
+                        13 => y.props.absorbed_callee = g.opt(Gen::atom),
+                        14 => y.props.absorbed_argument = g.opt(Gen::atom),
+                        15 => y.props.call_sites_reached = g.opt(Gen::atom),
+                        16 => y.props.flow_path_length = g.opt(Gen::atom),
                         _ => {
                             if let Some(s) = last_step(&mut y) {
                                 s.summarized = g.opt(|g| g.next(2) == 0);

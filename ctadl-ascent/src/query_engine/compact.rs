@@ -45,10 +45,18 @@ and matches a taint at any extension `a.q.r`, at whichever access path the taint
 one the sink's own function names, one a callee wrote (`a.<extras>.k` after a helper's
 `putExtra`), or one a caller passed in. Every such access path the search reaches is already in
 the program's path set, the gate of every step, so nothing is expanded up front: a state on a
-strict extension of a selected port is a target there (`answer::Targets`), and the finding
+strict extension of a selected port is a target there (`answer::Sinks`), and the finding
 names the access path it reached. A sink matches `a.q.r.#value` at `a.q.r`, as an exact sink
 matches its `#value` (`sink_of_value`): the graph takes a *hit* step from the one to the other,
 whose node has no successors, so the value taint does not flow on from its container.
+
+# Absorptions
+
+With bodiless callees ([`QueryFacts::bodiless`]), each call-argument variable `call_arg(insn, k)`,
+`k >= 0`, of a call to one has an absorption `(callee, k)` per bodiless callee of the call, in a
+side table built once with the graph. A variable that holds a sink endpoint, wildcard or not, has
+none: the sink says what that argument is. The table changes no edge; an absorbing search reads
+it to tell its targets (`answer::Targets`).
 */
 
 use std::cmp::Ordering;
@@ -304,12 +312,14 @@ impl CompactState {
 /// The shared vertices of a set of start nodes and target vertices, those with a start and a
 /// target on them, numbered in the order of their first start. A start on a shared vertex
 /// begins with its number as its origin; a plain and a saturating start on one vertex have the
-/// same.
+/// same. For an absorbing query they are numbered by variable instead (see
+/// [`by_variable`](Self::by_variable)).
 pub(crate) struct SharedVertices {
-    /// The vertex of each number.
+    /// The vertex of each number; by variable, the variable at the empty access path.
     vertices: Vec<(VarId, Path)>,
     /// The number of each vertex.
     numbers: HashMap<(VarId, Path), u32>,
+    by_variable: bool,
 }
 
 impl SharedVertices {
@@ -323,17 +333,59 @@ impl SharedVertices {
         let mut shared = SharedVertices {
             vertices: Vec::new(),
             numbers: HashMap::default(),
+            by_variable: false,
         };
         for start in starts {
             let vertex = (start.var, start.path);
-            if is_target(&vertex) && !shared.numbers.contains_key(&vertex) {
-                let number = shared.vertices.len() as u32;
-                assert!(number < ORIGINS, "fewer than 2^24 shared vertices");
-                shared.numbers.insert(vertex, number);
-                shared.vertices.push(vertex);
+            if is_target(&vertex) {
+                shared.number(vertex);
             }
         }
         shared
+    }
+
+    /// The shared variables of the start nodes `starts`, for an absorbing query: those of a
+    /// start whose variable `has_absorptions` holds, numbered by variable in the order of their
+    /// first start. Every start on a shared variable, at any access path, has its number as its
+    /// origin, and a node is home on any vertex of its origin's variable.
+    ///
+    /// # Panics
+    ///
+    /// If there are 2^24 shared variables or more.
+    pub(crate) fn by_variable(
+        starts: &[CompactNode],
+        has_absorptions: impl Fn(VarId) -> bool,
+    ) -> Self {
+        let mut shared = SharedVertices {
+            vertices: Vec::new(),
+            numbers: HashMap::default(),
+            by_variable: true,
+        };
+        for start in starts {
+            if has_absorptions(start.var) {
+                shared.number((start.var, Path::empty()));
+            }
+        }
+        shared
+    }
+
+    /// Gives `vertex` the next number, unless it has one.
+    fn number(&mut self, vertex: (VarId, Path)) {
+        if !self.numbers.contains_key(&vertex) {
+            let number = self.vertices.len() as u32;
+            assert!(number < ORIGINS, "fewer than 2^24 shared vertices");
+            self.numbers.insert(vertex, number);
+            self.vertices.push(vertex);
+        }
+    }
+
+    /// The vertex `node` is numbered by: its own, or by variable its variable's.
+    fn vertex(&self, node: &CompactNode) -> (VarId, Path) {
+        if self.by_variable {
+            (node.var, Path::empty())
+        } else {
+            (node.var, node.path)
+        }
     }
 
     /// The number of shared vertices.
@@ -344,17 +396,17 @@ impl SharedVertices {
     /// `node` with its vertex's number as its origin when its vertex is shared, otherwise
     /// `node` unchanged.
     pub(crate) fn start(&self, node: CompactNode) -> CompactNode {
-        match self.numbers.get(&(node.var, node.path)) {
+        match self.numbers.get(&self.vertex(&node)) {
             Some(number) => node.with_origin(Some(*number)),
             None => node,
         }
     }
 
-    /// Whether `node` has an origin and is on that origin's vertex: the start, or a home route
-    /// come back to it.
+    /// Whether `node` has an origin and is on that origin's vertex, or by variable on any vertex
+    /// of its variable: the start, or a home route come back to it.
     pub(crate) fn is_home(&self, node: &CompactNode) -> bool {
         node.origin()
-            .is_some_and(|o| self.vertices[o as usize] == (node.var, node.path))
+            .is_some_and(|o| self.vertices[o as usize] == self.vertex(node))
     }
 }
 
@@ -419,6 +471,71 @@ struct Pair {
 }
 
 const NO_VAR: VarId = VarId::MAX;
+
+/// Entries on a few of the graph's variables, looked up by a step's destination. A bit per
+/// variable says whether it has any, so a step onto a variable without costs one bit test; the
+/// entries are one flat list, and a hash map gives each variable's `(start, len)` in it. With no
+/// entry it allocates nothing, so it costs O(variables / 8 + entries) bytes only when it has one.
+struct SideTable<E> {
+    /// A bit per variable, set when it has an entry; empty when no variable has one.
+    has: Vec<u64>,
+    /// Each variable's entries, as `(start, len)` in `entries`.
+    ranges: HashMap<VarId, (u32, u32)>,
+    entries: Vec<E>,
+}
+
+impl<E> SideTable<E> {
+    /// The table over `n` variables of `rows`, each a variable and an entry on it. A variable's
+    /// entries keep their order in `rows`.
+    fn new(n: usize, mut rows: Vec<(VarId, E)>) -> Self {
+        let mut table = SideTable {
+            has: Vec::new(),
+            ranges: HashMap::default(),
+            entries: Vec::with_capacity(rows.len()),
+        };
+        if rows.is_empty() {
+            return table;
+        }
+        rows.sort_by_key(|(v, _)| *v);
+        table.has = vec![0; n.div_ceil(64)];
+        for (v, entry) in rows {
+            table.has[v as usize / 64] |= 1 << (v % 64);
+            let start = table.entries.len() as u32;
+            table.ranges.entry(v).or_insert((start, 0)).1 += 1;
+            table.entries.push(entry);
+        }
+        table
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether `v` has an entry.
+    #[inline]
+    fn has(&self, v: VarId) -> bool {
+        self.has
+            .get(v as usize / 64)
+            .is_some_and(|w| w >> (v % 64) & 1 != 0)
+    }
+
+    /// The entries on `v`.
+    fn of(&self, v: VarId) -> &[E] {
+        self.ranges.get(&v).map_or(&[], |&(start, len)| {
+            &self.entries[start as usize..(start + len) as usize]
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        self.has.capacity() * size_of::<u64>()
+            + self.ranges.capacity() * (size_of::<(VarId, (u32, u32))>() + 1)
+            + self.entries.capacity() * size_of::<E>()
+    }
+}
+
+/// An absorption: a bodiless callee and an argument position `k`. The tuple order is content
+/// order.
+pub(crate) type Absorption = (FunctionId, FormalIndex);
 
 /// Lists of edges per variable: `edges[offsets[v]..offsets[v + 1]]` is `v`'s.
 struct Adjacency<E> {
@@ -570,6 +687,10 @@ pub(crate) struct CompactGraph {
     value_of_source: HashMap<(VarId, Path), (Target, Path)>,
     /// Each `#value` vertex `v.p.#value` of a sink vertex `v.p`, keyed to the step to `v.p`.
     sink_of_value: HashMap<(VarId, Path), (Target, Path)>,
+    /// The absorptions of each call-argument variable `call_arg(insn, k)`, `k >= 0`, of a call
+    /// with a bodiless callee ([`QueryFacts::bodiless`]), one per such callee, sorted. A
+    /// variable that holds a sink endpoint has none.
+    absorptions: SideTable<Absorption>,
 }
 
 /// The sorted `(key, value)` rows whose key is `k`.
@@ -930,6 +1051,40 @@ impl CompactGraph {
             ports.sort_unstable_by(|a, b| a.content_cmp(b));
             ports.dedup();
         }
+        // The calls to bodiless callees, by site, then one pass over `actual_param` for their
+        // arguments. An argument with no id has no step onto it, and one with a sink endpoint
+        // is the sink's.
+        let mut rows: Vec<(VarId, Absorption)> = Vec::new();
+        if !facts.bodiless.is_empty() {
+            let mut bodiless: Vec<FunctionId> = facts.bodiless.iter().map(|(f,)| *f).collect();
+            bodiless.sort_unstable();
+            let mut absorbing_calls: Vec<(PackedInsnSiteId, FunctionId)> = facts
+                .call
+                .iter()
+                .filter(|(_, callee)| bodiless.binary_search(callee).is_ok())
+                .copied()
+                .collect();
+            absorbing_calls.sort_unstable();
+            for (site, k, _) in &facts.actual_param {
+                if **k < 0 {
+                    continue;
+                }
+                let calls = rows_of(&absorbing_calls, *site);
+                if calls.is_empty() {
+                    continue;
+                }
+                let InsnSiteId { func_id, insn_id } = InsnSiteId::try_from(site).unwrap();
+                let Some(var) = id(&(func_id, FlowVariable::call_actual(insn_id, *k))) else {
+                    continue;
+                };
+                if !sink_ext_by_var.contains_key(&var) {
+                    rows.extend(calls.iter().map(|(_, callee)| (var, (*callee, *k))));
+                }
+            }
+            rows.sort_unstable();
+            rows.dedup();
+        }
+        let absorptions = SideTable::new(n, rows);
         drop(num);
 
         let graph = CompactGraph {
@@ -951,6 +1106,7 @@ impl CompactGraph {
             wildcard_ports,
             value_of_source,
             sink_of_value,
+            absorptions,
         };
         graph.log_sizes(facts.call.len());
         graph
@@ -977,7 +1133,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 16] {
+    fn sizes(&self) -> [(&'static str, usize); 17] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -1013,6 +1169,7 @@ impl CompactGraph {
             ),
             ("value_of_source", table(&self.value_of_source)),
             ("sink_of_value", table(&self.sink_of_value)),
+            ("absorptions", self.absorptions.bytes()),
         ]
     }
 
@@ -1055,6 +1212,22 @@ impl CompactGraph {
     /// The `(function, variable)` key of `var`.
     pub(crate) fn key_of(&self, var: VarId) -> (FunctionId, FlowVariable) {
         self.keys[var as usize]
+    }
+
+    /// Whether any variable has absorptions.
+    pub(crate) fn has_any_absorption(&self) -> bool {
+        !self.absorptions.is_empty()
+    }
+
+    /// Whether `var` has absorptions.
+    #[inline]
+    pub(crate) fn has_absorptions(&self, var: VarId) -> bool {
+        self.absorptions.has(var)
+    }
+
+    /// The absorptions of `var`, sorted.
+    pub(crate) fn absorptions(&self, var: VarId) -> &[Absorption] {
+        self.absorptions.of(var)
     }
 
     /// The id of an endpoint's own key `(function, variable)`, the key its start node or sink
@@ -1846,6 +2019,47 @@ mod tests {
         }
 
         let none = SharedVertices::new(&[off_targets], |v| targets.contains(v));
+        assert_eq!(none.len(), 0);
+        assert_eq!(none.start(off_targets), off_targets);
+
+        // By variable, for an absorbing query: starts at two access paths of one absorbing
+        // variable share one number, and a node is home on any vertex of that variable.
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let whole = node(3, e, TaintLevel::Plain, ObjectScope::All);
+        let field = node(3, k, TaintLevel::Saturating, ObjectScope::Fixed);
+        let other = node(5, k, TaintLevel::Plain, ObjectScope::All);
+        let absorbing: HashSet<VarId> = HashSet::from_iter([3, 5, 6]);
+        let shared = SharedVertices::by_variable(&[off_targets, whole, field, other], |v| {
+            absorbing.contains(&v)
+        });
+        assert_eq!(shared.len(), 2);
+
+        let (whole, field) = (shared.start(whole), shared.start(field));
+        assert!(whole.origin().is_some());
+        assert_eq!(whole.origin(), field.origin());
+        assert_eq!(shared.start(off_targets), off_targets);
+        let other = shared.start(other);
+        assert!(other.origin().is_some());
+        assert_ne!(other.origin(), whole.origin());
+
+        for level in [TaintLevel::Saturating, TaintLevel::Plain] {
+            for scope in [ObjectScope::All, ObjectScope::Fixed] {
+                for path in [e, k, value] {
+                    let at_3 = node(3, path, level, scope);
+                    assert!(shared.is_home(&at_3.with_origin(whole.origin())));
+                    assert!(!shared.is_home(&at_3.with_origin(other.origin())));
+                    assert!(!shared.is_home(&at_3));
+                    assert!(
+                        shared.is_home(&node(5, path, level, scope).with_origin(other.origin()))
+                    );
+                    assert!(
+                        !shared.is_home(&node(5, path, level, scope).with_origin(whole.origin()))
+                    );
+                }
+            }
+        }
+
+        let none = SharedVertices::by_variable(&[off_targets], |v| absorbing.contains(&v));
         assert_eq!(none.len(), 0);
         assert_eq!(none.start(off_targets), off_targets);
     }

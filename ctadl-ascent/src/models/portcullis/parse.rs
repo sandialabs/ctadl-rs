@@ -509,8 +509,13 @@ impl Builder {
                 "a query joins its sides with '->', the source side on the left",
             );
         }
-        let source = self.side(raw.source, "source");
-        let sink = self.side(raw.sink, "sink");
+        let target = if raw.sink.relation == "absorbing" {
+            Target::Absorbing
+        } else {
+            Target::Sink
+        };
+        let source = self.side(raw.source, &["source"]);
+        let sink = self.side(raw.sink, &["sink", "absorbing"]);
         let mut name = None;
         for arg in raw.args {
             match arg {
@@ -554,15 +559,21 @@ impl Builder {
             name,
             source: source?,
             sink: sink?,
+            target,
             span: raw.span,
         })
     }
 
-    /// One side of a query. `relation` is the one it must name: `source` on the left, `sink`
-    /// on the right.
-    fn side(&mut self, raw: RawSide<'_>, relation: &str) -> Option<Side> {
+    /// One side of a query. `relations` are the ones it may name, the first naming the side:
+    /// `source` on the left, `sink` or `absorbing` on the right.
+    fn side(&mut self, raw: RawSide<'_>, relations: &[&str]) -> Option<Side> {
         let before = self.errors.len();
-        if raw.relation != relation {
+        if !relations.contains(&raw.relation) {
+            let allowed = relations
+                .iter()
+                .map(|r| format!("'{r}'"))
+                .collect::<Vec<_>>()
+                .join(" or ");
             let hint = if matches!(raw.relation, "each" | "any") {
                 format!("; '{}' is a quantifier, written before it", raw.relation)
             } else {
@@ -571,8 +582,8 @@ impl Builder {
             self.error(
                 raw.span,
                 format!(
-                    "the {relation} side of a query names '{relation}', not '{}'{hint}",
-                    raw.relation
+                    "the {} side of a query names {allowed}, not '{}'{hint}",
+                    relations[0], raw.relation
                 ),
             );
         }
@@ -638,6 +649,9 @@ impl Builder {
                      positional term",
                 ),
             }
+        }
+        if raw.relation == "absorbing" && !kinds.is_empty() {
+            self.error(raw.span, "'absorbing' takes no 'kind' constraint");
         }
         if self.errors.len() != before {
             return None;

@@ -177,6 +177,7 @@ fn test_basic2_source_sink() {
         formal_param: facts.formal_param,
         actual_param: facts.actual_param,
         call: facts.call,
+        bodiless: Vec::new(),
         assign: index_result.assign_like,
         paths: facts.paths,
         query: Default::default(),

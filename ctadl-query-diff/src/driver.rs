@@ -20,6 +20,9 @@ use crate::{Atoms, Error, ErrorKind, read_runs, render};
 /// The rule of path results.
 pub const PATH_RULE: &str = "C0001.tainted-path";
 
+/// The rule of absorbing results.
+pub const ABSORBING_RULE: &str = "C0007.absorbing-function";
+
 /// The rules of source and sink results.
 const ENDPOINT_RULES: [&str; 2] = ["C0003.taint-source", "C0004.taint-sink"];
 
@@ -37,14 +40,21 @@ pub enum Mode {
     /// record. Under `each -> each` a connection is the pair of both ends, under `each -> any` the
     /// source, under `any -> each` the sink, and under `any -> any` nothing, so that only whether a
     /// file has a path result is compared. A run that records no query is `any -> any`; files whose
-    /// runs record different forms are compared by both ends. Two ends are equal when their vertex,
-    /// owner, caller, set of physical locations and saturating flag are. Nothing else of a path
-    /// result is compared, nor how many give one connection.
+    /// runs record different forms, a right side of `sink` and one of `absorbing` among them, are
+    /// compared by both ends. Two ends are equal when their vertex, owner, caller, set of
+    /// physical locations and saturating flag are. Nothing else of a path result is compared,
+    /// nor how many give one connection.
+    ///
+    /// The absorbing results, those of [`ABSORBING_RULE`] and kind `review`, give connections
+    /// the same way, with the absorption of their `absorbed` end, its `callee` and `argument`,
+    /// in place of a sink: the rest of that end, `callSitesReached` and `flowPathLength` are not
+    /// compared.
     ///
     /// Every other result is compared whole, as in [`Mode::Full`], except that the
     /// `taintLabels` of source and sink results are not, and neither is the notification that
-    /// counts path results with no code flow. A path result without `source` or `sink`, or a
-    /// recorded query without its form, is an error.
+    /// counts results with no code flow. A path result without `source` or `sink`, an absorbing
+    /// result without `source` or `absorbed`, or a recorded query without its form, is an
+    /// error.
     #[default]
     Pairs,
 }
@@ -99,13 +109,17 @@ pub(crate) fn diff_with(
         Mode::Pairs => {
             let form = common_form(a, &pa.forms, b, &pb.forms)?;
             // Interned even when absent, so a file without them gets atoms no result holds.
-            let rule = atoms.intern(PATH_RULE);
-            let fail = atoms.intern("fail");
+            let rules = Rules {
+                path: atoms.intern(PATH_RULE),
+                fail: atoms.intern("fail"),
+                absorbing: atoms.intern(ABSORBING_RULE),
+                review: atoms.intern("review"),
+            };
             let endpoint_rules = ENDPOINT_RULES.map(|r| atoms.intern(r));
-            let mut ends = Vec::new();
-            let paths_a = take_paths(&mut pa.runs, rule, fail, form, Side::A, &mut ends)
+            let mut kept = Kept::default();
+            let paths_a = take_paths(&mut pa.runs, &rules, form, Side::A, &mut kept)
                 .map_err(|k| error(a, k))?;
-            let paths_b = take_paths(&mut pb.runs, rule, fail, form, Side::B, &mut ends)
+            let paths_b = take_paths(&mut pb.runs, &rules, form, Side::B, &mut kept)
                 .map_err(|k| error(b, k))?;
             for runs in [&mut pa.runs, &mut pb.runs] {
                 for r in runs.iter_mut().flat_map(|run| run.results.iter_mut()) {
@@ -118,7 +132,7 @@ pub(crate) fn diff_with(
                 p.notifications
                     .retain(|(_, id)| id.as_deref() != Some(PATH_WITHOUT_CODE_FLOW));
             }
-            let taken = connections(paths_a, paths_b, ends, rule, fail);
+            let taken = connections(paths_a, paths_b, kept, rules.path, rules.fail);
             (canon(a, pa.runs)?, canon(b, pb.runs)?, Some(taken))
         }
     };
@@ -142,8 +156,10 @@ pub(crate) fn diff_with(
     let (invocations_more_in_a, invocations_more_in_b) = rows(&pa.statuses, &pb.statuses);
     let (queries_more_in_a, queries_more_in_b) = rows(&pa.queries, &pb.queries);
     let connections = taken.map(|t| {
-        let end = |n: Option<u32>| n.map(|n| &t.ends[n as usize]);
-        let render = |c: &Connection| render::connection(end(c.0), end(c.1), &atoms);
+        let render = |c: &Connection| {
+            let source = c.0.map(|n| &t.ends[n as usize]);
+            render::connection(source, c.1.map(|n| t.right(n)), &atoms)
+        };
         let by_text = |x: &Connection, y: &Connection| render(x).cmp(&render(y));
         let (only_in_a, only_in_b) =
             differing(&t.a, &t.b, cmp_pair_u32, by_text, render, opts.limit);
@@ -179,10 +195,10 @@ pub(crate) fn diff_with(
     })
 }
 
-/// The form the path results of `a`, whose runs record `forms_a`, and of `b` are compared by:
-/// the one form every run of both records, a run that records no query being `any -> any`, and
-/// `each -> each` when they record several. A run that records a query without its form is an
-/// error.
+/// The form the path and absorbing results of `a`, whose runs record `forms_a`, and of `b` are
+/// compared by: the one form every run of both records, a run that records no query being
+/// `any -> any`, and `each -> each` when they record several. A run that records a query
+/// without its form is an error.
 fn common_form(
     a: &Path,
     forms_a: &[RunForm],
@@ -209,9 +225,17 @@ fn common_form(
     })
 }
 
-/// A connection: the numbers of its source and sink in [`Taken::ends`], each `None` where the
-/// form drops it.
+/// A connection: the number of its source, then that of its sink or absorption, as
+/// [`Taken::right`] reads it, each `None` where the form drops it.
 type Connection = (Option<u32>, Option<u32>);
+
+/// The atoms of the rules and kinds of the results that give connections.
+struct Rules {
+    path: u32,
+    fail: u32,
+    absorbing: u32,
+    review: u32,
+}
 
 /// Which file an end comes from.
 #[derive(Clone, Copy)]
@@ -220,50 +244,63 @@ enum Side {
     B,
 }
 
-/// Where a kept end goes: the file, the path result's index among that file's, and whether it
-/// is the source.
+/// Where a kept end goes: the file, the result's index among the results of that file that
+/// give connections, and whether it is the source.
 struct Slot {
     side: Side,
     path: usize,
     source: bool,
 }
 
-/// Takes the path results, those of `rule` and kind `fail`, out of `runs`, leaving the other
-/// results in order, and returns how many there were. Each gives up its two ends by move; the
-/// ends `form` keeps are pushed onto `ends`, made canonical with their physical locations as a
-/// set, beside where they go, and the rest of the result is dropped at once. A path result
-/// without `source` or `sink` is an error.
+/// The kept ends of both files, each beside where it goes: the sources and sinks, made
+/// canonical with their physical locations as a set, and the absorptions, each the callee and
+/// argument of an `absorbed` end.
+#[derive(Default)]
+struct Kept {
+    ends: Vec<(End<u32>, Slot)>,
+    absorptions: Vec<((u32, u32), Slot)>,
+}
+
+/// Takes the path results, those of `rules.path` and kind `fail`, and the absorbing results,
+/// those of `rules.absorbing` and kind `review`, out of `runs`, leaving the other results in
+/// order, and returns how many there were. Each gives up its ends by move; the ends `form`
+/// keeps are pushed onto `kept`, and the rest of the result is dropped at once. A path result
+/// without `source` or `sink`, or an absorbing result without `source` or `absorbed`, is an
+/// error.
 fn take_paths(
     runs: &mut [RawRun<u32>],
-    rule: u32,
-    fail: u32,
+    rules: &Rules,
     form: Form,
     side: Side,
-    ends: &mut Vec<(End<u32>, Slot)>,
+    kept: &mut Kept,
 ) -> Result<usize, ErrorKind> {
     let mut path = 0;
     for run in runs {
-        for r in run
-            .results
-            .extract_if(.., |r| r.rule == Some(rule) && r.kind == fail)
-        {
-            let (Some(source), Some(sink)) = (r.props.source, r.props.sink) else {
-                return Err(ErrorKind::MissingEnd);
-            };
-            for (end, keep, is_source) in [
-                (source, form.each_source, true),
-                (sink, form.each_sink, false),
-            ] {
-                if keep {
-                    let mut end = canon_end_u32(end);
-                    end.physical.dedup();
-                    let slot = Slot {
-                        side,
-                        path,
-                        source: is_source,
-                    };
-                    ends.push((end, slot));
+        for r in run.results.extract_if(.., |r| {
+            (r.rule == Some(rules.path) && r.kind == rules.fail)
+                || (r.rule == Some(rules.absorbing) && r.kind == rules.review)
+        }) {
+            let slot = |source| Slot { side, path, source };
+            let p = r.props;
+            let source = p.source.ok_or(ErrorKind::MissingEnd)?;
+            if r.rule == Some(rules.path) {
+                let sink = p.sink.ok_or(ErrorKind::MissingEnd)?;
+                if form.each_sink {
+                    kept.ends.push((canon_end(sink), slot(false)));
                 }
+            } else {
+                // The parser reads `callee` and `argument` whenever it reads `absorbed`.
+                let (Some(_), Some(callee), Some(argument)) =
+                    (p.absorbed, p.absorbed_callee, p.absorbed_argument)
+                else {
+                    return Err(ErrorKind::MissingEnd);
+                };
+                if form.each_sink {
+                    kept.absorptions.push(((callee, argument), slot(false)));
+                }
+            }
+            if form.each_source {
+                kept.ends.push((canon_end(source), slot(true)));
             }
             path += 1;
         }
@@ -271,36 +308,48 @@ fn take_paths(
     Ok(path)
 }
 
-/// The connections of each file, each once and sorted by [`cmp_pair_u32`], and one end per
-/// number.
+/// `end` made canonical, with its physical locations as a set.
+fn canon_end(end: End<u32>) -> End<u32> {
+    let mut end = canon_end_u32(end);
+    end.physical.dedup();
+    end
+}
+
+/// The connections of each file, each once and sorted by [`cmp_pair_u32`], and what each
+/// number stands for: the ends are numbered first, then the absorptions.
 struct Taken {
     a: Vec<Connection>,
     b: Vec<Connection>,
     ends: Vec<End<u32>>,
+    absorptions: Vec<(u32, u32)>,
 }
 
-/// Numbers the kept `ends` of both files, equal ends alike, and forms each file's connections
-/// from those numbers: `paths_a` and `paths_b` path results, each with the ends `ends` holds
-/// for it.
-fn connections(
-    paths_a: usize,
-    paths_b: usize,
-    mut ends: Vec<(End<u32>, Slot)>,
-    rule: u32,
-    fail: u32,
-) -> Taken {
-    ends.sort_unstable_by(|x, y| cmp_end_u32(&x.0, &y.0));
+impl Taken {
+    /// What the number `n` of a connection's right side stands for.
+    fn right(&self, n: u32) -> render::Right<'_> {
+        let n = n as usize;
+        match self.ends.get(n) {
+            Some(end) => render::Right::Sink(end),
+            None => {
+                let (callee, argument) = self.absorptions[n - self.ends.len()];
+                render::Right::Absorbed { callee, argument }
+            }
+        }
+    }
+}
+
+/// Numbers the `kept` ends of both files, equal ends alike, then their absorptions, equal
+/// absorptions alike, and forms each file's connections from those numbers: `paths_a` and
+/// `paths_b` results, each with the ends `kept` holds for it.
+fn connections(paths_a: usize, paths_b: usize, kept: Kept, rule: u32, fail: u32) -> Taken {
+    let Kept {
+        mut ends,
+        mut absorptions,
+    } = kept;
     let mut conns_a: Vec<Connection> = vec![(None, None); paths_a];
     let mut conns_b: Vec<Connection> = vec![(None, None); paths_b];
-    let mut kept: Vec<End<u32>> = Vec::new();
-    for (end, slot) in ends {
-        let same = kept
-            .last()
-            .is_some_and(|k| cmp_end_u32(k, &end) == Ordering::Equal);
-        if !same {
-            kept.push(end);
-        }
-        let n = u32::try_from(kept.len() - 1).expect("fewer than 2^32 distinct ends");
+    let mut place = |n: usize, slot: Slot| {
+        let n = u32::try_from(n).expect("fewer than 2^32 distinct ends");
         let c = match slot.side {
             Side::A => &mut conns_a[slot.path],
             Side::B => &mut conns_b[slot.path],
@@ -310,6 +359,25 @@ fn connections(
         } else {
             c.1 = Some(n);
         }
+    };
+    ends.sort_unstable_by(|x, y| cmp_end_u32(&x.0, &y.0));
+    let mut distinct_ends: Vec<End<u32>> = Vec::new();
+    for (end, slot) in ends {
+        let same = distinct_ends
+            .last()
+            .is_some_and(|k| cmp_end_u32(k, &end) == Ordering::Equal);
+        if !same {
+            distinct_ends.push(end);
+        }
+        place(distinct_ends.len() - 1, slot);
+    }
+    absorptions.sort_unstable_by_key(|x| x.0);
+    let mut distinct_absorptions: Vec<(u32, u32)> = Vec::new();
+    for (absorption, slot) in absorptions {
+        if distinct_absorptions.last() != Some(&absorption) {
+            distinct_absorptions.push(absorption);
+        }
+        place(distinct_ends.len() + distinct_absorptions.len() - 1, slot);
     }
     // Each distinct connection is one row, whose two sides are its two numbers.
     let set = |conns: Vec<Connection>| {
@@ -328,7 +396,8 @@ fn connections(
     Taken {
         a: set(conns_a),
         b: set(conns_b),
-        ends: kept,
+        ends: distinct_ends,
+        absorptions: distinct_absorptions,
     }
 }
 

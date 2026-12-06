@@ -396,6 +396,7 @@ pub fn check_with_config<P: AsRef<Path>>(
         // Cloned: the call graph is also needed below to resolve declared
         // endpoints to their call-site-anchored forms during the query check.
         call: final_call.clone(),
+        bodiless: Vec::new(),
         assign: index_result.assign_like,
         paths: index_result.paths,
         endpoints,

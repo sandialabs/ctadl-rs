@@ -1293,6 +1293,7 @@ mod globals {
             formal_param: facts.formal_param,
             actual_param: facts.actual_param,
             call: facts.call,
+            bodiless: Vec::new(),
             assign: result.assign_like,
             paths: result.paths,
             query: Default::default(),

@@ -290,10 +290,9 @@ fn push_escape_note(notes: &mut Notifications, note: &ssa::EscapeNote) {
 /// The calls that are zero assignments (S10 of `docs/ir.md`), collected after the fixpoint: one
 /// [`notifications::UNRESOLVED_INDIRECT_CALL`] per function with an indirect call no target
 /// reached, and one [`notifications::CALL_WITHOUT_BODY`] per function called with neither a body
-/// nor a model. A function has no body when it is declared without one, or not declared at all
-/// (`declared` holds the functions with formals); it has no model when it has no summary. Each
-/// names the smallest of its examples by the printed name, so neither the order codegen emits the
-/// calls in nor the order the fixpoint resolves them in can change it.
+/// nor a model ([`crate::index_engine::IndexResult::bodiless_callees`]). Each names the smallest
+/// of its examples by the printed name, so neither the order codegen emits the calls in nor the
+/// order the fixpoint resolves them in can change it.
 fn push_zero_assignment_notes(
     notes: &mut Notifications,
     result: &crate::index_engine::IndexResult,
@@ -333,26 +332,24 @@ fn push_zero_assignment_notes(
                 .collect(),
         );
     }
-    let external: BTreeSet<crate::facts::FunctionId> =
-        result.external_function.iter().map(|(f,)| *f).collect();
-    let summarized: BTreeSet<crate::facts::FunctionId> =
-        result.summary.iter().map(|(f, ..)| *f).collect();
-    let mut bodyless: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let bodiless = result.bodiless_callees(&final_call, declared);
+    let mut bodyless_calls: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (site, callee) in &final_call {
-        let no_body = external.contains(callee) || !declared.contains(callee);
-        if !no_body || summarized.contains(callee) {
+        if !bodiless.contains(callee) {
             continue;
         }
         let caller = crate::facts::InsnSiteId::try_from(*site)
             .map(|s| name(s.func_id))
             .unwrap_or_default();
-        let (count, example) = bodyless.entry(name(*callee)).or_insert((0, caller.clone()));
+        let (count, example) = bodyless_calls
+            .entry(name(*callee))
+            .or_insert((0, caller.clone()));
         *count += 1;
         if caller < *example {
             *example = caller;
         }
     }
-    for (callee, (count, example)) in bodyless {
+    for (callee, (count, example)) in bodyless_calls {
         notes.push(
             &notifications::CALL_WITHOUT_BODY,
             notifications::DEFAULT_MESSAGE,
@@ -1130,7 +1127,7 @@ pub fn query(
     // Load the index tables once; they seed the query and are reused to format the results.
     let index_facts = IndexFacts::try_load(&index_path)
         .err_context(|| format!("loading index facts from: {}", index_path.display()))?;
-    let index_result = IndexResult::try_load(&index_path)
+    let mut index_result = IndexResult::try_load(&index_path)
         .err_context(|| format!("loading index result from: {}", index_path.display()))?;
     let final_call = index_result.final_call(&index_facts.call);
 
@@ -1151,6 +1148,28 @@ pub fn query(
         let mut model_matches = crate::models::ProgramModelMatches::default();
         let portcullis_models = crate::models::PortcullisModelSet::scan(models)?;
         let query = portcullis_models.query_spec()?;
+        // The callees an absorbing query's taint can end at, by the test `CTADL0111` uses. The
+        // declared functions are the index's, not the formals query-time endpoints add below.
+        let bodiless: Vec<(facts::FunctionId,)> =
+            if query.target == crate::models::portcullis::ast::Target::Absorbing {
+                let declared: BTreeSet<facts::FunctionId> = index_facts
+                    .formal_param
+                    .iter()
+                    .map(|(f, _, _)| *f)
+                    .collect();
+                let bodiless = index_result.bodiless_callees(&final_call, &declared);
+                diagnostics.bodiless_calls = final_call
+                    .iter()
+                    .filter(|(_, callee)| bodiless.contains(callee))
+                    .count();
+                bodiless.into_iter().map(|f| (f,)).collect()
+            } else {
+                Vec::new()
+            };
+        diagnostics.target = query.target;
+        // Nothing after this reads them.
+        drop(std::mem::take(&mut index_result.summary));
+        drop(std::mem::take(&mut index_result.external_function));
         let mut portcullis_matcher = crate::models::PortcullisMatcher::new(
             &portcullis_models,
             crate::models::PortcullisPhase::Query,
@@ -1289,6 +1308,7 @@ pub fn query(
             .formal_param(formal_params)
             .actual_param(index_facts.actual_param.clone())
             .call(final_call.clone())
+            .bodiless(bodiless)
             .assign(index_result.assign_like)
             .paths(index_result.paths);
         builder.build().unwrap()

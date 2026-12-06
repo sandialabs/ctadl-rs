@@ -940,6 +940,28 @@ impl IndexResult {
             .collect()
     }
 
+    /// The callees in `final_call` with neither a body nor a model. A function has no body when
+    /// it is declared without one (`external_function`) or not declared at all (`declared` holds
+    /// the functions with a `formal_param` row); it has no model when it has no `summary` row.
+    pub fn bodiless_callees(
+        &self,
+        final_call: &[(PackedInsnSiteId, FunctionId)],
+        declared: &std::collections::BTreeSet<FunctionId>,
+    ) -> std::collections::BTreeSet<FunctionId> {
+        let external: std::collections::BTreeSet<FunctionId> =
+            self.external_function.iter().map(|(f,)| *f).collect();
+        let summarized: std::collections::BTreeSet<FunctionId> =
+            self.summary.iter().map(|(f, ..)| *f).collect();
+        final_call
+            .iter()
+            .map(|(_, callee)| *callee)
+            .filter(|callee| {
+                (external.contains(callee) || !declared.contains(callee))
+                    && !summarized.contains(callee)
+            })
+            .collect()
+    }
+
     pub fn display<'a>(&'a self, id_map: Option<&'a IdMap>) -> IndexResultDisplay<'a> {
         IndexResultDisplay {
             result: self,

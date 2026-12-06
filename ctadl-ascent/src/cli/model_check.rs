@@ -41,6 +41,7 @@ use std::path::PathBuf;
 
 use crate::error::{Error, ErrorContext};
 use crate::facts::TaintDirection;
+use crate::models::portcullis::ast::Target;
 use crate::models::spec::{self, ProgramScope};
 use crate::models::{
     self, EndpointStats, ImportScope, MatchedFunctions, ProgramMatchIndex, ProgramModelMatches,
@@ -68,6 +69,8 @@ pub struct ModelCheckOutcome {
     /// [`crate::query_engine::formatter::QueryDiagnostics::generator_stats`] wants them, so an
     /// endpoint that matched nothing raises the same `CTADL0004` it would after an index.
     pub endpoint_stats: BTreeMap<(PathBuf, usize, TaintDirection), EndpointStats>,
+    /// What the right side of the files' query names: `sink` when they hold none.
+    pub target: Target,
 }
 
 impl ModelCheckOutcome {
@@ -134,6 +137,7 @@ impl ModelCheckOutcome {
             // one: `CTADL0005` belongs to Stage 2.
             unresolved_functions: Default::default(),
             model_check: Some(self.check),
+            target: self.target,
             ..Default::default()
         }
     }
@@ -274,11 +278,12 @@ pub fn check_programs(
         });
     }
     // A second query belongs to neither file either: the error names both.
-    if let Err(e) = portcullis.query_spec() {
-        outcome.check.file_errors.push(ModelFileError {
+    match portcullis.query_spec() {
+        Ok(query) => outcome.target = query.target,
+        Err(e) => outcome.check.file_errors.push(ModelFileError {
             file: None,
             message: render_chain(&e),
-        });
+        }),
     }
     if imports_checked > 0 {
         for (owner, result) in portcullis_owners.into_iter().zip(portcullis_results) {

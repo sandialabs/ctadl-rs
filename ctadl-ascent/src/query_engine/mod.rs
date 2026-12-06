@@ -31,6 +31,11 @@ pub struct QueryFacts {
     pub actual_param: Vec<(PackedInsnSiteId, FormalIndex, FlowVertex)>,
     #[builder(default)]
     pub call: Vec<(PackedInsnSiteId, FunctionId)>,
+    /// The bodiless callees of `call`, those with no body and no model
+    /// ([`IndexResult::bodiless_callees`](crate::index_engine::IndexResult::bodiless_callees)).
+    /// Empty unless the query names `absorbing`.
+    #[builder(default)]
+    pub bodiless: Vec<(FunctionId,)>,
     #[builder(default)]
     pub assign: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
     #[builder(default)]
@@ -129,7 +134,7 @@ mod endpoints;
 pub mod formatter;
 pub mod search;
 
-pub use answer::QueryPath;
+pub use answer::{Absorbed, QueryPath};
 pub use endpoints::{BuiltEndpoints, build_query_endpoints, merge_endpoints};
 pub use search::reach_projection;
 

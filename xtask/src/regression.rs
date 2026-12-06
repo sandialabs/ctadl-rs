@@ -83,6 +83,16 @@ const C_KNOWN_FAILURES: &[&str] = &[
     "C:example",
 ];
 
+/// Pcode cases known to fail today, quarantined as XFAIL. Every other pcode case is enforced, as
+/// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
+const PCODE_KNOWN_FAILURES: &[&str] = &[
+    // `record` is declared and defined nowhere, so the taint passed to it should absorb. On
+    // Mach-O, Ghidra routes calls to an undefined function through a thunk that the pcode
+    // frontend gives a one-block body, so the index engine sees a body and nothing absorbs.
+    // Delete this entry once pcode lowers such thunks as bodiless.
+    "absorbing",
+];
+
 pub struct Options {
     pub filter: Option<String>,
     /// Frontends to exercise. Defaults to all of them.
@@ -818,7 +828,7 @@ fn preflight_java() -> Result<()> {
 
 /// Convert a failure to XFAIL when the case is in a frontend's known-failure list
 /// ([`LUA_XFAIL`], [`PHP_KNOWN_FAILURES`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`],
-/// [`CIL_KNOWN_FAILURES`]), leaving passes,
+/// [`PCODE_KNOWN_FAILURES`], [`CIL_KNOWN_FAILURES`]), leaving passes,
 /// skips, and enforced failures untouched. Applied to every case so a maturing
 /// frontend's known gaps keep the suite green without hiding regressions in the
 /// cases that are enforced.
@@ -830,6 +840,7 @@ fn apply_xfail_allowlists(name: &str, outcome: Outcome) -> Outcome {
                 PHP_KNOWN_FAILURES,
                 JVM_KNOWN_FAILURES,
                 C_KNOWN_FAILURES,
+                PCODE_KNOWN_FAILURES,
                 CIL_KNOWN_FAILURES,
             ]
             .iter()
