@@ -245,7 +245,7 @@ pub fn merge_endpoints(endpoints: &mut Vec<(crate::query_engine::QueryEndpoint,)
     });
 }
 
-/// Why a sanitizer match left out a call site, or why a sanitizer rule cuts nothing. The first
+/// Why a sanitizer match left out a call site, or why a sanitizer rule may cut nothing. The first
 /// two are what [`build_sanitizer_sites`] records; [`sanitizer_rule_reason`] picks among all four.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SkipReason {
@@ -254,7 +254,8 @@ pub enum SkipReason {
     /// The site has a resolved target that carries no sanitizer on the port.
     TargetNotSanitized,
     /// A site's callee is a call whose model writes its rows past the call's arguments, between
-    /// the caller's own variables, so no step crosses onto the port.
+    /// the caller's own variables, so none of those rows crosses onto the port. The call can
+    /// still have another crossing onto it, such as a summary row, which the sanitizer cuts.
     WritesPastArguments,
     /// Every site's callee has no body and no `summary` row, so no step crosses the call.
     NoBodyOrSummary,
@@ -281,7 +282,7 @@ pub struct SiteCallee {
     pub bodiless: bool,
 }
 
-/// Why one sanitizer rule cuts nothing, if it does not. `callees` are the callees at the rule's
+/// Why one sanitizer rule may cut nothing, if it may. `callees` are the callees at the rule's
 /// sites, and `skipped` what its matches left out.
 ///
 /// A rule with no site gets [`SkipReason::NoCallSite`] when none of its matches has a call site,

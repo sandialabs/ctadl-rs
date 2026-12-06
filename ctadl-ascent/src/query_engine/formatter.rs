@@ -232,7 +232,7 @@ impl QueryDiagnostics {
     }
 }
 
-/// A sanitizer rule that matched a function but cuts nothing, as `CTADL0014` names it.
+/// A sanitizer rule that matched a function but may cut nothing, as `CTADL0014` names it.
 #[derive(Debug, Clone)]
 pub struct SanitizerWithoutSite {
     pub file: path::PathBuf,
@@ -706,7 +706,7 @@ fn build_invocation(
         ));
     }
 
-    // CTADL0014: a sanitizer rule that matched a function but cuts nothing.
+    // CTADL0014: a sanitizer rule that matched a function but may cut nothing.
     for unsited in &diagnostics.sanitizers_without_site {
         let file = unsited.file.display().to_string();
         let index = unsited.generator;
@@ -1286,9 +1286,10 @@ fn sanitizer_without_site_clause(reason: SkipReason) -> &'static str {
              port, so it cuts nothing."
         }
         SkipReason::WritesPastArguments => {
-            "at a call whose model writes its rows past the call's arguments, between the \
-             caller's own variables, so no step crosses onto the port and it cuts nothing at \
-             that call."
+            "at a call whose model writes rows past the call's arguments, between the caller's \
+             own variables, so none of those rows crosses onto the port. It cuts only a step \
+             that crosses the call another way, such as a summary row onto the port, and may \
+             cut nothing at that call."
         }
         SkipReason::NoBodyOrSummary => {
             "on calls whose callees have no body and no summary, so no step crosses them and it \
@@ -1467,7 +1468,7 @@ fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
         notification_descriptor_multi(
             NOTIF_SANITIZER_WITHOUT_SITE,
             "Sanitizer without a site",
-            "A sanitizer rule matched a function but cuts nothing",
+            "A sanitizer rule matched a function but may cut nothing",
             &without_site,
         ),
         notification_descriptor_multi(
