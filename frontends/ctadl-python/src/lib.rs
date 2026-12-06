@@ -18,7 +18,10 @@
 //! (`STORE_FAST`/`LOAD_FAST`) and *globals/attributes* (`STORE_GLOBAL`,
 //! `STORE_ATTR`, …) — which is how ordinary Python data flow travels — are
 //! therefore captured across blocks; only values left on the operand stack across
-//! a block boundary are approximated. Unknown opcodes are skipped with a warning.
+//! a block boundary are approximated. Unknown opcodes are skipped, and counted by
+//! opcode in one `CTADL0118.syntax-not-lowered` import notification. A file
+//! CPython cannot compile is left out of a directory import and listed in one
+//! `CTADL0112.code-dropped` notification.
 //!
 //! Memory reads and writes are assignments through symbolic
 //! [`PathSegment::Field`] paths, as the IR's load/store invariant requires.
@@ -44,17 +47,24 @@ use smallvec::{SmallVec, smallvec};
 use source_info::{ArtifactEncoding, ArtifactKey, SourceInfoBuilder};
 
 use ctadl_import::error::Error;
+use ctadl_import::notifications::Notifications;
 use ctadl_ir::cir::call::{CallEdges, CallStyle, FunctionNames, VirtualMethodTable};
 use ctadl_ir::*;
 
 use python_bytecode_reader::model::{BytecodeFile, CodeObject, ConstEntry, Instruction};
 use python_bytecode_reader::{Format, SerializeError, run_serializer};
 
+/// A Python import: the IR, and what the import has to say about it.
+pub struct PythonImport {
+    pub program_info: ProgramInfo,
+    pub notifications: Notifications,
+}
+
 /// Import a Python artifact: either a single `.py`/`.pyc` file, or a directory
 /// that is crawled recursively for every `.py`/`.pyc` file. Each file's bytecode
 /// is serialized, parsed, and lowered into a single [`ProgramInfo`]; a directory
 /// yields one whole-program IR whose modules resolve calls to one another by name.
-pub fn import_python(path: &Path) -> Result<ProgramInfo, Error> {
+pub fn import_python(path: &Path) -> Result<PythonImport, Error> {
     if path.is_dir() {
         import_python_dir(path)
     } else {
@@ -72,7 +82,7 @@ pub fn import_python(path: &Path) -> Result<ProgramInfo, Error> {
 /// result is deterministic, and external stubs are synthesized only once, after
 /// every module is registered, so a call in one file resolves to a definition in
 /// a sibling file rather than being stubbed out.
-fn import_python_dir(dir: &Path) -> Result<ProgramInfo, Error> {
+fn import_python_dir(dir: &Path) -> Result<PythonImport, Error> {
     let files = collect_python_files(dir)?;
     if files.is_empty() {
         return Err(Error::PythonConversion(format!(
@@ -88,7 +98,11 @@ fn import_python_dir(dir: &Path) -> Result<ProgramInfo, Error> {
         // file does not lose the rest of the directory.
         let text = match run_serializer(path, Format::Stable) {
             Err(SerializeError::Compile { stderr }) => {
-                log::warn!("skipping {}: {}", path.display(), stderr.trim_end());
+                let error = stderr.trim_end().to_string();
+                log::debug!("skipping {}: {error}", path.display());
+                lowering
+                    .skipped_files
+                    .push((path.display().to_string(), error));
                 continue;
             }
             text => text?,
@@ -139,13 +153,13 @@ fn collect_python_files_into(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> R
     Ok(())
 }
 
-/// Parse stable bytecode text and lower it to a [`ProgramInfo`]. Factored out of
+/// Parse stable bytecode text and lower it to a [`PythonImport`]. Factored out of
 /// [`import_python`] so it can be exercised without spawning Python.
 fn lower_stable_text(
     path: &Path,
     text: &str,
     source: Option<String>,
-) -> Result<ProgramInfo, Error> {
+) -> Result<PythonImport, Error> {
     let file = python_bytecode_reader::parse(text)?;
     let mut lowering = Lowering::new();
     // No crawl root for a single-file import: anchor module derivation at the
@@ -238,6 +252,10 @@ struct Lowering {
     /// Count of call edges whose bare name resolved to more than one qualified id
     /// (a real cross-module / cross-class collision), for measurement.
     ambiguous_edges: usize,
+    /// Opcode name → how many instructions of it were skipped as unknown.
+    unhandled_opcodes: BTreeMap<String, usize>,
+    /// Files of a directory import CPython could not compile, each with its error.
+    skipped_files: Vec<(String, String)>,
     counter: u32,
     current_function: Option<FunctionIdx>,
     globals: GlobalIdx,
@@ -282,6 +300,8 @@ impl Lowering {
             vmt_rows: Vec::new(),
             simple_index: BTreeMap::new(),
             ambiguous_edges: 0,
+            unhandled_opcodes: BTreeMap::new(),
+            skipped_files: Vec::new(),
             counter: 0,
             current_function: None,
             globals: GlobalIdx::new(0),
@@ -1550,7 +1570,7 @@ impl Lowering {
     /// A generic fallback for arithmetic / comparison / unary ops and unknowns.
     /// Recognized binary/unary shapes pop the right number of operands and push a
     /// derived temporary (so taint flows through); truly unknown opcodes are left
-    /// as no-ops with a warning.
+    /// as no-ops and counted for the import's notifications.
     fn lower_generic(
         &mut self,
         op: &str,
@@ -1574,10 +1594,11 @@ impl Lowering {
             stmts.push(Statement::new(StatementKind::assign(tmp.clone(), [a]), si));
             sim.push(Slot::val(Exp::variable(tmp)));
         } else {
-            log::warn!(
+            log::debug!(
                 "python frontend: unhandled opcode {op} (arg {:?}); treating as no-op",
                 insn.arg
             );
+            *self.unhandled_opcodes.entry(op.to_string()).or_default() += 1;
         }
     }
 
@@ -2248,7 +2269,7 @@ impl Lowering {
         ))
     }
 
-    fn finish(mut self) -> Result<ProgramInfo, Error> {
+    fn finish(mut self) -> Result<PythonImport, Error> {
         // Now every module is registered: rewrite the bare callee names stamped
         // onto call edges into the qualified ids the IR functions now carry.
         self.resolve_call_edges();
@@ -2268,13 +2289,23 @@ impl Lowering {
         self.program
             .verify()
             .map_err(|e| Error::PythonConversion(format!("IR verification failed: {e}")))?;
-        Ok(ProgramInfo {
-            program: self.program,
-            vmt: VirtualMethodTable {
-                names,
-                ..VirtualMethodTable::default()
+        let mut notifications = Notifications::new();
+        notifications.push_syntax_not_lowered(
+            self.unhandled_opcodes
+                .iter()
+                .map(|(op, n)| (op.as_str(), *n)),
+        );
+        notifications.push_code_dropped("files", std::mem::take(&mut self.skipped_files));
+        Ok(PythonImport {
+            program_info: ProgramInfo {
+                program: self.program,
+                vmt: VirtualMethodTable {
+                    names,
+                    ..VirtualMethodTable::default()
+                },
+                source_info: self.source_info_builder.finish(),
             },
-            source_info: self.source_info_builder.finish(),
+            notifications,
         })
     }
 
@@ -2759,8 +2790,10 @@ code_object {
 
     /// A file CPython cannot compile is skipped only within a directory that has
     /// another file to lower: alone, or as the only file, it fails the import.
+    /// A skipped file is listed in the import's notifications.
     #[test]
     fn a_file_that_does_not_compile_fails_unless_another_lowers() {
+        use ctadl_import::notifications::{CODE_DROPPED, property, property_u64};
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("old.py");
         std::fs::write(&old, "print \"python 2\"\n").unwrap();
@@ -2768,13 +2801,64 @@ code_object {
         assert!(import_python(dir.path()).is_err());
 
         std::fs::write(dir.path().join("new.py"), "def f():\n    pass\n").unwrap();
-        let info = import_python(dir.path()).unwrap();
+        let import = import_python(dir.path()).unwrap();
         assert!(
-            info.program
+            import
+                .program_info
+                .program
                 .functions
                 .iter()
                 .any(|f| f.name.contains("new"))
         );
+        let dropped: Vec<_> = import.notifications.of(&CODE_DROPPED).collect();
+        assert_eq!(dropped.len(), 1, "{:#?}", import.notifications);
+        assert_eq!(dropped[0].message.id.as_deref(), Some("files"));
+        assert_eq!(property_u64(dropped[0], "count"), Some(1));
+        assert_eq!(
+            property(dropped[0], "dropped").unwrap()[0]["name"],
+            old.display().to_string()
+        );
+    }
+
+    /// Unknown opcodes are skipped and counted by opcode in one notification; a
+    /// file with none gets no notification.
+    #[test]
+    fn unhandled_opcodes_are_counted_in_notifications() {
+        use ctadl_import::notifications::{SYNTAX_NOT_LOWERED, property, property_u64};
+        let unknown = |op: &str| {
+            format!(
+                "  instruction {{ offset 1 opname {op} opcode 250 arg none argval none \
+                 argrepr \"\" starts_line 2 is_jump_target false jump_targets [] position 2:4-2:5 }}\n"
+            )
+        };
+        let text = STABLE.replacen(
+            "  instruction { offset 2 ",
+            &format!(
+                "{}{}{}  instruction {{ offset 2 ",
+                unknown("FUTURE_OP"),
+                unknown("FUTURE_OP"),
+                unknown("OTHER_OP")
+            ),
+            1,
+        );
+        let notes = lower_stable_text(Path::new("t.py"), &text, None)
+            .unwrap()
+            .notifications;
+        let found: Vec<_> = notes.of(&SYNTAX_NOT_LOWERED).collect();
+        assert_eq!(found.len(), 1, "{notes:#?}");
+        assert_eq!(found[0].message.id.as_deref(), Some("kinds"));
+        let kinds = property(found[0], "kinds").unwrap().as_object().unwrap();
+        let kinds: Vec<_> = kinds
+            .iter()
+            .map(|(k, n)| (k.as_str(), n.as_u64()))
+            .collect();
+        assert_eq!(kinds, [("FUTURE_OP", Some(2)), ("OTHER_OP", Some(1))]);
+        assert_eq!(property_u64(found[0], "count"), Some(3));
+
+        let notes = lower_stable_text(Path::new("t.py"), STABLE, None)
+            .unwrap()
+            .notifications;
+        assert!(notes.is_empty(), "{notes:#?}");
     }
 
     #[test]
@@ -2803,8 +2887,9 @@ code_object {
 
     #[test]
     fn lowers_and_verifies() {
-        let info =
-            lower_stable_text(Path::new("t.py"), STABLE, Some("x\ny\nz\n".to_string())).unwrap();
+        let info = lower_stable_text(Path::new("t.py"), STABLE, Some("x\ny\nz\n".to_string()))
+            .unwrap()
+            .program_info;
         // One function, qualified by its (bare-filename) module prefix `t`, with
         // one by-ref parameter.
         assert_eq!(info.program.functions.len(), 1);
@@ -2840,7 +2925,9 @@ code_object {
   instruction { offset 22 opname RETURN_CONST opcode 103 arg 0 argval none argrepr "None" starts_line 1 is_jump_target false jump_targets [] position 1:0-1:6 }
 }
 "#;
-        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let info = lower_stable_text(Path::new("t.py"), text, None)
+            .unwrap()
+            .program_info;
         assert!(
             info.program.functions.iter().any(|f| f.name == "sink"),
             "expected a `sink` external stub function"
@@ -2945,7 +3032,9 @@ code_object {
   }
 }
 "#;
-        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let info = lower_stable_text(Path::new("t.py"), text, None)
+            .unwrap()
+            .program_info;
         let names: BTreeSet<&str> = info
             .program
             .functions
@@ -3074,7 +3163,9 @@ code_object {
   }
 }
 "#;
-        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let info = lower_stable_text(Path::new("t.py"), text, None)
+            .unwrap()
+            .program_info;
         let main = info
             .program
             .functions
@@ -3144,7 +3235,9 @@ code_object {
   }
 }
 "#;
-        let info = lower_stable_text(Path::new("t.py"), text, None).unwrap();
+        let info = lower_stable_text(Path::new("t.py"), text, None)
+            .unwrap()
+            .program_info;
         let leak = info
             .program
             .functions

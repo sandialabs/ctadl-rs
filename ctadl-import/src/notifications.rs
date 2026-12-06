@@ -194,13 +194,13 @@ pub const CALL_WITHOUT_BODY: Descriptor = Descriptor {
 /// Code a frontend could not read and left out, so flows through it are missing. One per import
 /// and kind, which its `message.id` names: `methods` imported without a body, or left out when
 /// their definition could not be read, `classes` left out whole, `externs` (called methods) given
-/// no function. The `count` property counts them and the `dropped` property lists each, with its
-/// error.
+/// no function, `files` (source files that do not compile) left out whole. The `count` property
+/// counts them and the `dropped` property lists each, with its error.
 pub const CODE_DROPPED: Descriptor = Descriptor {
     id: "CTADL0112.code-dropped",
     name: "Code dropped",
-    description: "The frontend could not read some methods or classes and left them out, so \
-                  flows through them are missing.",
+    description: "The frontend could not read some methods, classes or files and left them out, \
+                  so flows through them are missing.",
     messages: &[
         (
             "methods",
@@ -213,6 +213,10 @@ pub const CODE_DROPPED: Descriptor = Descriptor {
         (
             "externs",
             "{0} called method(s) could not be read and have no function, such as {1}",
+        ),
+        (
+            "files",
+            "{0} file(s) could not be compiled and were left out, such as {1}",
         ),
     ],
 };
