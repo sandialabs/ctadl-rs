@@ -228,9 +228,7 @@ struct Lowering {
     /// `RESUME`, added in 3.11). Those versions push the function's qualname above
     /// its code object before `MAKE_FUNCTION`; 3.11+ dropped that stack slot.
     pre_3_11: bool,
-    /// Names the current module binds to a module by an import at module scope
-    /// (`import m`, `import p.m as m`, and `from p import m` when `p.m` is in
-    /// [`Lowering::internal_modules`]).
+    /// Names the current module binds to a module ([`Lowering::module_bindings`]).
     module_imports: BTreeSet<String>,
     /// Within the code object being lowered, the temporaries holding what an
     /// `IMPORT_NAME` or `IMPORT_FROM` read, with the access path it read.
