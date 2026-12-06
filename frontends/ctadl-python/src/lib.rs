@@ -153,7 +153,7 @@ fn collect_python_files_into(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> R
     Ok(())
 }
 
-/// Parse stable bytecode text and lower it to a [`ProgramInfo`]. Factored out of
+/// Parse stable bytecode text and lower it to a [`PythonImport`]. Factored out of
 /// [`import_python`] so it can be exercised without spawning Python.
 fn lower_stable_text(
     path: &Path,
@@ -2821,9 +2821,9 @@ code_object {
     #[test]
     fn unhandled_opcodes_are_counted_in_notifications() {
         use ctadl_import::notifications::{SYNTAX_NOT_LOWERED, property, property_u64};
-        let unknown = |offset: u32, op: &str| {
+        let unknown = |op: &str| {
             format!(
-                "  instruction {{ offset {offset} opname {op} opcode 250 arg none argval none \
+                "  instruction {{ offset 1 opname {op} opcode 250 arg none argval none \
                  argrepr \"\" starts_line 2 is_jump_target false jump_targets [] position 2:4-2:5 }}\n"
             )
         };
@@ -2831,9 +2831,9 @@ code_object {
             "  instruction { offset 2 ",
             &format!(
                 "{}{}{}  instruction {{ offset 2 ",
-                unknown(1, "FUTURE_OP"),
-                unknown(1, "FUTURE_OP"),
-                unknown(1, "OTHER_OP")
+                unknown("FUTURE_OP"),
+                unknown("FUTURE_OP"),
+                unknown("OTHER_OP")
             ),
             1,
         );
