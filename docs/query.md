@@ -39,7 +39,7 @@ members sorted, no name); `name`, when the query has one; `eachSource` and `each
 whether that side is `each`, `eachSink` being the right side's whichever relation it names;
 `results`, the number of path results, or of absorbing results in an absorbing run; and
 `sanitizerSites`, the number of sanitizer sites the run applied ([Sanitizers](#sanitizers)), only
-when it is not zero (`ctadl-ascent/src/query_engine/formatter.rs:1805-1825`). A run with no index
+when it is not zero (`ctadl-ascent/src/query_engine/formatter.rs:1920-1946`). A run with no index
 only checks the models, answers no query and records none. A result does not name the query. A
 path result's rule is always `C0001.tainted-path` and an absorbing result's always
 `C0007.absorbing-function`; a run reports the one or the other, as its query names `sink` or
@@ -205,6 +205,10 @@ by no source in `S`, and so on. So for `each S -> each absorbing`,
   argument at. Nothing adds an access path.
 - **Needs no sink.** An absorbing query is answered with no sink declared or matched. Sinks
   still match, still get their `C0004` results, and still keep their arguments from absorbing.
+- **Sanitizers.** `APaths` holds only unsanitized flow paths ([Sanitizers](#sanitizers)). A
+  callee in `B` that a function-anchored sanitizer names, on any port, has no absorption, and an
+  argument of a call that is a sanitizer site is no absorbing vertex: the sanitizer says what the
+  call hands back is safe. `CTADL0014` still counts such a callee as one with no body or model.
 - **What `B` sees.** `B` is what the index sees. Through the `pcode` frontend on a Mach-O
   binary, a call to a function the binary does not define goes through a thunk that the
   frontend gives a one-block body, so the index sees a body: no such call absorbs, and
@@ -498,17 +502,17 @@ depend on it.
   [debugging.md](debugging.md), *Comparing two query outputs*, describes the steps of a code
   flow.
 - **Sanitizers.** The run resolves its sanitizers to sanitizer sites once, over the resolved call
-  edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:331-337`).
+  edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:480-491`).
   The search graph gives each site's call-argument variable a barrier: the port's access path
   and the variable of the wired actual, in a table with one bit per graph variable and the
-  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1014-1036`). A step onto a
+  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1114-1136`). A step onto a
   variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
   crossing, is not generated; every other step pays the one bit test
-  (`ctadl-ascent/src/query_engine/compact.rs:1279-1293`). The barriers are the graph's and do not
+  (`ctadl-ascent/src/query_engine/compact.rs:1397-1411`). The barriers are the graph's and do not
   depend on the sink, so every search of a run sees the same ones, and a run makes the searches
   it would make without sanitizers. With no site the table allocates nothing, and the successors
   are those without sanitizers, in the same order. The `QUERY_STATS` line ends with
-  `sanitizer_sites` when there is a site (`ctadl-ascent/src/query_engine/search.rs:176-192`).
+  `sanitizer_sites` when there is a site (`ctadl-ascent/src/query_engine/search.rs:176-193`).
 
 ## Deviations
 

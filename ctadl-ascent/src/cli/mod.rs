@@ -1218,7 +1218,7 @@ pub fn query(
         // nothing. The declared functions are the index's, not the formals query-time endpoints
         // add below.
         let absorbing = query.target == crate::models::portcullis::ast::Target::Absorbing;
-        let bodiless: BTreeSet<facts::FunctionId> =
+        let mut bodiless: BTreeSet<facts::FunctionId> =
             if absorbing || portcullis_models.declares_sanitizer() {
                 let declared: BTreeSet<facts::FunctionId> = index_facts
                     .formal_param
@@ -1351,6 +1351,9 @@ pub fn query(
                 .extend(built.unresolved_functions.iter().cloned());
             diagnostics.sanitizers_without_site =
                 sanitizers_without_site(&built, &sanitizer_rules, &bodiless, &ids);
+            // A bodiless callee a sanitizer names, on any port, absorbs nothing. The reasons above
+            // read the whole set.
+            bodiless.retain(|f| !built.sanitized_functions.contains(f));
             diagnostics.sanitizer_sites = built.sites.len();
             sanitizers = built.sites;
         }

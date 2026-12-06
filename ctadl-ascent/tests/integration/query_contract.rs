@@ -1360,7 +1360,6 @@ fn a_sanitizer_without_a_site_is_named() {
 /// absorbs: a sanitizer on `esc` leaves no absorption past its calls, and a sanitizer on
 /// `ext_escape`, which has no body, takes its argument out of the absorptions.
 #[test]
-#[ignore = "red: phase 11"]
 fn a_sanitized_callee_does_not_absorb() {
     static SOURCES: OnceLock<tempfile::TempDir> = OnceLock::new();
     let dir = SOURCES.get_or_init(|| tempfile::tempdir().unwrap()).path();

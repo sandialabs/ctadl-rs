@@ -56,8 +56,9 @@ whose node has no successors, so the value taint does not flow on from its conta
 With bodiless callees ([`QueryFacts::bodiless`]), each call-argument variable `call_arg(insn, k)`,
 `k >= 0`, of a call to one has an absorption `(callee, k)` per bodiless callee of the call, in a
 side table built once with the graph. A variable that holds a sink endpoint, wildcard or not, has
-none: the sink says what that argument is. The table changes no edge; an absorbing search reads
-it to tell its targets (`answer::Targets`).
+none: the sink says what that argument is. Nor does an argument of a call that is a sanitizer
+site ([`QueryFacts::sanitizers`]): what the call hands back is safe. The table changes no edge;
+an absorbing search reads it to tell its targets (`answer::Targets`).
 
 # Sanitizers
 
@@ -1116,15 +1117,20 @@ impl CompactGraph {
         }
         // The calls to bodiless callees, by site, then one pass over `actual_param` for their
         // arguments. An argument with no id has no step onto it, and one with a sink endpoint
-        // is the sink's.
+        // is the sink's. A call that is a sanitizer site absorbs nothing.
         let mut rows: Vec<(VarId, Absorption)> = Vec::new();
         if !facts.bodiless.is_empty() {
             let mut bodiless: Vec<FunctionId> = facts.bodiless.iter().map(|(f,)| *f).collect();
             bodiless.sort_unstable();
+            let mut sanitized: Vec<PackedInsnSiteId> =
+                facts.sanitizers.iter().map(|s| s.site).collect();
+            sanitized.sort_unstable();
             let mut absorbing_calls: Vec<(PackedInsnSiteId, FunctionId)> = facts
                 .call
                 .iter()
-                .filter(|(_, callee)| bodiless.binary_search(callee).is_ok())
+                .filter(|(site, callee)| {
+                    bodiless.binary_search(callee).is_ok() && sanitized.binary_search(site).is_err()
+                })
                 .copied()
                 .collect();
             absorbing_calls.sort_unstable();

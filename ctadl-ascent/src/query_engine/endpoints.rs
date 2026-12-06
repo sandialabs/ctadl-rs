@@ -397,6 +397,12 @@ pub fn build_sanitizer_sites(
         };
     }
 
+    let sanitized_functions: BTreeSet<FunctionId> = resolved
+        .iter()
+        .filter(|r| r.caller_filter.is_none())
+        .map(|r| r.callee)
+        .collect();
+
     // The first pass collects the sites of each matched function, the second every target of
     // those sites.
     let mut sites_of: HashMap<FunctionId, Vec<PackedInsnSiteId>> =
@@ -502,7 +508,7 @@ pub fn build_sanitizer_sites(
         sites,
         skipped,
         site_callees,
-        sanitized_functions: BTreeSet::new(),
+        sanitized_functions,
         unresolved_functions,
     }
 }
@@ -749,7 +755,6 @@ mod tests {
     /// The functions a sanitizer makes absorb nothing: each a function anchor resolved to, with
     /// a site or not, and none of a call-site anchor's.
     #[test]
-    #[ignore = "red: phase 11"]
     fn function_anchors_name_their_functions() {
         use super::build_sanitizer_sites;
         use crate::facts::{Function, IdMap};

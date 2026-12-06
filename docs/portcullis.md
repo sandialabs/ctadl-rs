@@ -136,8 +136,11 @@ A callee has no body and no model by the test the index's `CTADL0111.call-withou
 notification uses, so every callee an absorbing query names, that notification names too. A
 callee the index has a summary for, from a `propagation` or another index-time model, has a
 model: taint into an argument its model says nothing of is not reported. A function named only
-by `source` or `sink` heads has none. One absorption is one callee argument, however many calls
-reach it. An argument that holds a sink, selected or not, does not absorb: a flow into it is
+by `source` or `sink` heads has none. A sanitizer ([Sanitizers](#sanitizers)) cuts an absorbing
+query's flow paths as it cuts a sink query's, and a callee that a function-anchored sanitizer
+names, on any port, does not absorb, nor does an argument of a call that is a sanitizer site. One
+absorption is one callee argument, however many calls reach it. An argument that holds a sink,
+selected or not, does not absorb: a flow into it is
 what a sink query reports, and the sink function's other arguments still absorb. A source on an
 argument of such a call reaches its absorption only across a call, as a source on a sink's
 vertex reaches that sink. An absorbing query needs no sink: one is answered with sources alone,
