@@ -334,6 +334,44 @@ fn a_callable_string_calls_each_function_it_can_name() {
     assert_eq!(calls(&info, "N\\packed"), [s(&["call_user_func_array"])]);
 }
 
+/// Inside a `foreach` over an array literal, the loop variable is one of the elements, so a
+/// callable string or class name built from it names only what the elements spell out.
+#[test]
+fn a_foreach_over_an_array_literal_names_only_its_elements() {
+    let info = import_str(
+        "<?php
+         function is_a1() {} function is_b1() {} function is_c1() {}
+         class Fe_A {} class Fe_B {} class Fe_C {}
+         function each() {
+             foreach (array('a1', 'b1') as $t) { $f = 'is_' . $t; if (call_user_func($f)) { break; } }
+         }
+         function keyed() { foreach (['x' => 'A1'] as $k => $t) { $f = 'is_' . $t; $f(); } }
+         function colon() { foreach (['a1'] as $t): $f = 'is_' . $t; $f(); endforeach; }
+         function classes() { foreach (['Fe_A', 'Fe_B'] as $c) { new $c(); } }
+         function key() { foreach (['a1'] as $t => $v) { $f = 'is_' . $t; $f(); } }
+         function written() { foreach (['a1'] as $t) { $t = g(); $f = 'is_' . $t; $f(); } }
+         function inner() { foreach (['a1'] as $t) { while (g()) { $f = 'is_' . $t; $f(); $t = h(); } } }
+         function by_ref() { foreach (['a1'] as &$t) { $f = 'is_' . $t; $f(); } }
+         function spread($a) { foreach (['a1', ...$a] as $t) { $f = 'is_' . $t; $f(); } }
+         function param($a) { foreach ($a as $t) { $f = 'is_' . $t; $f(); } }",
+    );
+    info.program.verify().unwrap();
+    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(calls(&info, "each"), [s(&["is_a1", "is_b1"])]);
+    assert_eq!(calls(&info, "keyed"), [s(&["is_a1"])]);
+    assert_eq!(calls(&info, "colon"), [s(&["is_a1"])]);
+    assert!(ir(&info, "classes").contains("lua<Fe_A>"));
+    assert!(ir(&info, "classes").contains("lua<Fe_B>"));
+    assert!(!ir(&info, "classes").contains("lua<Fe_C>"));
+    // Otherwise the loop variable is any string, and the name matches every function.
+    let all = s(&["is_a1", "is_b1", "is_c1"]);
+    assert_eq!(calls(&info, "written"), [s(&["g"]), all.clone()]);
+    assert_eq!(calls(&info, "inner"), [s(&["g"]), all.clone(), s(&["h"])]);
+    for f in ["key", "by_ref", "spread", "param"] {
+        assert_eq!(calls(&info, f), vec![all.clone()], "{f}");
+    }
+}
+
 /// A property every write of which in the import is `new` (or `null`) holds those classes, so a
 /// call on it is direct; any other write leaves it to name dispatch.
 #[test]

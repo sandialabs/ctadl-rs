@@ -53,4 +53,17 @@ function keep($v) {
     return 'clean';
 }
 echo call_user_func('keep', $tainted);
+
+// A string callable built from the variable of a `foreach` over an array literal names only the
+// functions the elements spell out: `cb_echo`, not `cb_exec`.
+function cb_echo($v) {
+    echo $v; // Sink
+}
+function cb_exec($v) {
+    exec($v);
+}
+foreach (array('echo') as $kind) {
+    $cb = 'cb_' . $kind;
+    $cb($tainted);
+}
 ?>
