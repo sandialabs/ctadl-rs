@@ -1085,9 +1085,9 @@ impl Lowering {
                     self.store_attr(stmts, cvar, ITEM_FIELD, value, si);
                 }
             }
-            // The added elements are the iterable's `.item`, so `[*args, x]` holds
-            // args' elements, not args nested one level down. The iterable itself is
-            // stored too, for one tainted as a whole (a string, an opaque result).
+            // An extend adds the iterable's elements (its `.item`), so `[*args, x]`
+            // holds args' elements. The iterable itself is stored too, for one
+            // tainted as a whole (a string, an opaque result).
             "LIST_EXTEND" | "SET_UPDATE" | "DICT_UPDATE" | "DICT_MERGE" => {
                 let value = self.pop_exp(sim);
                 let i = insn.arg.unwrap_or(1) as usize;
