@@ -1151,6 +1151,7 @@ fn sanitizers_without_site(
         })
         .collect()
 }
+
 /// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are

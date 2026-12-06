@@ -150,7 +150,7 @@ fn matched_and_unmatched_sanitizers_are_distinct() {
     let diagnostics = outcome.into_diagnostics();
     let out = NamedTempFile::with_suffix(".sarif").unwrap();
     let project = AnalysisProject::ephemeral("test_project", &[] as &[&str], SubImports::All);
-    format_model_check_sarif(&project, out.path(), &diagnostics).unwrap();
+    format_model_check_sarif(&project, out.path(), &diagnostics, false).unwrap();
     let sarif: serde_json::Value =
         serde_json::from_reader(std::fs::File::open(out.path()).unwrap()).unwrap();
     let notifications = sarif["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
