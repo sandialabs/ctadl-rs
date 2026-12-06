@@ -266,6 +266,18 @@ fn check<V: Value>(
             grouped.extend(group);
         }
         check_keys(grouped, keys.clone(), &format!("prefix_groups({len})"))?;
+        // The count holds past this check, so the next check reads what `absorb` kept of it.
+        let distinct = keys
+            .iter()
+            .map(|k| &k[..len])
+            .collect::<BTreeSet<_>>()
+            .len();
+        prop_assert_eq!(
+            map.distinct_prefixes(len),
+            distinct,
+            "distinct_prefixes({})",
+            len
+        );
     }
     Ok(())
 }
