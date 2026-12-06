@@ -1449,9 +1449,23 @@ impl<'a> Lowerer<'a> {
                 self.references = saved;
             }
             "expression_statement" => {
-                for e in named_of(node) {
+                let exprs = named_of(node);
+                for &e in &exprs {
                     self.eval(e);
                 }
+                if let [e] = exprs[..]
+                    && self.is_die(e)
+                {
+                    self.ret(None, node);
+                }
+            }
+            "exit_statement" => {
+                let v = node
+                    .named_child(0)
+                    .map(|n| self.eval(n))
+                    .unwrap_or_else(empty_exp);
+                self.call_named("exit", vec![v], node);
+                self.ret(None, node);
             }
             "echo_statement" => {
                 for e in named_of(node) {
@@ -1603,6 +1617,16 @@ impl<'a> Lowerer<'a> {
                 });
             }
         }
+    }
+
+    /// Whether `node` is `die` or a call to it, which stops the script as `exit` does. The
+    /// grammar has no `die` keyword: it parses `die;` as a constant and `die(...)` as a call.
+    fn is_die(&self, node: Node<'a>) -> bool {
+        let name = match node.kind() {
+            "function_call_expression" => node.child_by_field_name("function"),
+            _ => Some(node),
+        };
+        name.is_some_and(|n| n.kind() == "name" && self.text(n).eq_ignore_ascii_case("die"))
     }
 
     /// Lowers a node of `kind` the lowering does not handle through `lower`, counting it unless
@@ -2310,15 +2334,6 @@ impl<'a> Lowerer<'a> {
                     .unwrap_or_else(empty_exp);
                 let name = node.kind().trim_end_matches("_expression").to_string();
                 self.call_named(&name, vec![v], node)
-            }
-            "exit_statement" => {
-                let v = node
-                    .named_child(0)
-                    .map(|n| self.eval(n))
-                    .unwrap_or_else(empty_exp);
-                self.call_named("exit", vec![v], node);
-                self.ret(None, node);
-                empty_exp()
             }
             "throw_expression" => self.lower_throw(node),
             "match_expression" => {
