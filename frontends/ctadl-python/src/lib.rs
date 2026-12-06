@@ -750,6 +750,7 @@ impl Lowering {
                 let d1 = self.local_ref(co, nparams, arg >> 4);
                 let d2 = self.local_ref(co, nparams, arg & 0xF);
                 let v1 = self.pop_exp(sim);
+                // `v2` stays on the stack until `d1` is stored, so the snapshot sees it.
                 self.snapshot_stacked_local(sim, stmts, &d1, si);
                 stmts.push(Statement::new(StatementKind::assign(d1, [v1]), si));
                 let v2 = self.pop_exp(sim);
@@ -2068,9 +2069,15 @@ impl Lowering {
         local: &VariableRef,
         si: SourceInfo,
     ) {
-        let reads =
-            |slot: &Slot| matches!(&slot.exp, Exp::Path(p) | Exp::Value(p) if p.base == *local);
-        if !sim.stack.iter().any(reads) {
+        let readers: Vec<&mut AccessPath> = sim
+            .stack
+            .iter_mut()
+            .filter_map(|slot| match &mut slot.exp {
+                Exp::Path(p) | Exp::Value(p) if p.base == *local => Some(p),
+                _ => None,
+            })
+            .collect();
+        if readers.is_empty() {
             return;
         }
         let tmp = self.fresh();
@@ -2078,12 +2085,8 @@ impl Lowering {
             StatementKind::assign(tmp.clone(), [Exp::variable(local.clone())]),
             si,
         ));
-        for slot in &mut sim.stack {
-            if let Exp::Path(p) | Exp::Value(p) = &mut slot.exp
-                && p.base == *local
-            {
-                p.base = tmp.clone();
-            }
+        for p in readers {
+            p.base = tmp.clone();
         }
     }
 
