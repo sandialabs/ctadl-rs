@@ -504,7 +504,7 @@ depend on it.
   barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1014-1036`). A step onto a
   variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
   crossing, is not generated; every other step pays the one bit test
-  (`ctadl-ascent/src/query_engine/compact.rs:1279-1287`). The barriers are the graph's and do not
+  (`ctadl-ascent/src/query_engine/compact.rs:1279-1293`). The barriers are the graph's and do not
   depend on the sink, so every search of a run sees the same ones, and a run makes the searches
   it would make without sanitizers. With no site the table allocates nothing, and the successors
   are those without sanitizers, in the same order. The `QUERY_STATS` line ends with

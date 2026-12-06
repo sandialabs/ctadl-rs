@@ -529,7 +529,7 @@ impl<E> SideTable<E> {
     }
 
     /// Whether `v` has an entry.
-    #[inline]
+    #[inline(always)]
     fn has(&self, v: VarId) -> bool {
         self.has
             .get(v as usize / 64)
@@ -1430,21 +1430,31 @@ impl CompactGraph {
     /// access path `p` is an extension of, and the step is a crossing of the barrier's call. A
     /// `Return` step is one (`returning`); a step along an `assign` row, an address step or a
     /// saturating read is one when it comes from another call-argument variable of the call,
-    /// or from a global other than the barrier's wired actual. The bit test comes first, so a
-    /// step onto a variable without a barrier pays only that.
-    #[inline]
+    /// or from a global other than the barrier's wired actual. The bit test comes first, inline,
+    /// so a step onto a variable without a barrier pays only that.
+    #[inline(always)]
     fn cuts(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
-        self.barriers.has(to)
-            && self.barriers.of(to).iter().any(|b| {
-                p.is_extension_of(&b.path)
-                    && (returning
-                        || self.same_call(from, to)
-                        || (self.keys[from as usize].1.is_global() && from != b.actual))
-            })
+        self.barriers.has(to) && self.cuts_barred(from, to, p, returning)
+    }
+
+    /// [`cuts`](Self::cuts) for a `to` with a barrier.
+    #[cold]
+    #[inline(never)]
+    fn cuts_barred(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
+        self.barriers.of(to).iter().any(|b| {
+            p.is_extension_of(&b.path)
+                && (returning
+                    || self.same_call(from, to)
+                    || (self.keys[from as usize].1.is_global() && from != b.actual))
+        })
     }
 
     /// [`successors_into`](Self::successors_into), testing each step that may cross a call
     /// against the barriers when `BARRED`.
+    ///
+    /// Not inlined, so that `successors_into` stays a small dispatch and each copy is compiled
+    /// on its own.
+    #[inline(never)]
     fn successors_cut<const BARRED: bool>(
         &self,
         node: &CompactNode,
