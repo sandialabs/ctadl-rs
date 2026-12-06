@@ -333,6 +333,7 @@ impl Context {
             .map_err(|e| Error::PcodeFactRead(format!("Failed to read pcode facts: {}", e)))
             .err_context(|| format!("reading pcode facts in: {}", facts_dir.display()))?;
         timer.done("read facts");
+        drop_external_bodies(&mut pcode_facts);
         self.vnode_names = std::mem::take(&mut pcode_facts.vnode_names);
 
         // Synthesize stack top varnode and add it to facts
@@ -2222,6 +2223,33 @@ fn block_order_key<'f>(
     )
 }
 
+/// Removes the blocks and instructions of every external function, so it is lowered with no
+/// body. Ghidra marks external both the external function and each thunk that only jumps to
+/// one (a PLT stub, or the stub it makes for an undefined symbol in a relocatable object), and
+/// decompiles the thunk to an unresolved indirect call or a bare `return` that never reads its
+/// parameters. Kept, that body hides the external: a call to the thunk would be a call to a
+/// function with a body, so nothing absorbs there and `CTADL0111` misses it. The thunk keeps
+/// the external's names, so a model of the external still matches it.
+fn drop_external_bodies(facts: &mut pcode_reader::PcodeFacts) {
+    let pcode_reader::PcodeFacts {
+        hfunc_facts,
+        bb_facts,
+        pcode_facts,
+        ..
+    } = facts;
+    let mut dropped = BTreeSet::new();
+    bb_facts.retain(|bb_id, bb| {
+        let external = hfunc_facts.get(&bb.hfunc).is_some_and(|f| f.is_external);
+        if external {
+            dropped.insert(bb_id.clone());
+        }
+        !external
+    });
+    if !dropped.is_empty() {
+        pcode_facts.retain(|_, op| op.bb_id.as_ref().is_none_or(|bb| !dropped.contains(bb)));
+    }
+}
+
 /// The blocks, in the order their instructions are lowered (see [`block_order_key`]).
 fn blocks_in_order(
     facts: &pcode_reader::PcodeFacts,
@@ -3081,11 +3109,10 @@ mod tests {
         assert_eq!(image_offset(i64::MIN, 1), None);
     }
 
-    /// An image's memory global is declared at the image, offset 0 from its base.
-    #[test]
-    fn the_memory_global_is_declared_at_the_image() {
+    /// A facts directory holding every table the reader reads, each empty unless `tables`
+    /// gives its rows, and the image base 0x100000.
+    fn facts_dir(tables: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Every table the reader reads, empty, and the image base.
         for name in [
             ".facts",
             "FACTS_VERSION.facts",
@@ -3140,7 +3167,16 @@ mod tests {
             format!("{}\n", pcode_reader::FACTS_VERSION),
         )
         .unwrap();
+        for (name, rows) in tables {
+            std::fs::write(dir.path().join(name), rows).unwrap();
+        }
+        dir
+    }
 
+    /// An image's memory global is declared at the image, offset 0 from its base.
+    #[test]
+    fn the_memory_global_is_declared_at_the_image() {
+        let dir = facts_dir(&[]);
         let mut ctx = Context::new();
         ctx.import_name = "lib.so".to_string();
         let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_native());
@@ -3170,6 +3206,58 @@ mod tests {
         assert_eq!(artifact.canonical_path, "lib.so");
         assert_eq!(span.start, 0);
         assert_eq!(span.len, source_info::SpanLen::Empty);
+    }
+
+    /// A thunk of an external function is lowered with no body, as Ghidra exports it for a
+    /// call to `record`, defined nowhere, in a relocatable object: one block that only returns.
+    /// A function that is not external keeps its block.
+    #[test]
+    fn a_thunk_of_an_external_function_has_no_body() {
+        let dir = facts_dir(&[
+            (
+                "HFUNC_FUNC.facts",
+                "0\tf@00100000\n1\t<EXTERNAL>::record@00101000\n",
+            ),
+            ("HFUNC_NAME.facts", "0\tf\n1\trecord\n"),
+            ("HFUNC_EP.facts", "0\t1048576\n1\t1052672\n"),
+            ("HFUNC_ISEXT.facts", "1\n"),
+            ("BB_HFUNC.facts", "0:1048576\t0\n1:1052672\t1\n"),
+            ("BB_START.facts", "0:1048576\t1048576\n1:1052672\t1052672\n"),
+            ("BB_FIRST.facts", "0:1048576\t0:0\n1:1052672\t1:0\n"),
+            ("BB_LAST.facts", "0:1048576\t0:0\n1:1052672\t1:0\n"),
+            (
+                "BB_PCODE_INDEX.facts",
+                "0:1048576\t0\t0:0\n1:1052672\t0\t1:0\n",
+            ),
+            ("PCODE_MNEMONIC.facts", "0:0\tRETURN\n1:0\tRETURN\n"),
+            ("PCODE_PARENT.facts", "0:0\t0:1048576\n1:0\t1:1052672\n"),
+            ("PCODE_TARGET.facts", "0:0\t1048576\n1:0\t1052672\n"),
+        ]);
+        let mut ctx = Context::new();
+        let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_native());
+        let key = ArtifactKey {
+            path: "a.o".to_string(),
+            sub_artifact_id: 0,
+            hash: Vec::new(),
+            encoding: source_info::ArtifactEncoding::Binary,
+        };
+        ctx.process(dir.path(), key, &mut builders, &PhaseTimer::start())
+            .expect("the facts lower");
+        let info = ctx.finish(builders).expect("the program finishes");
+        info.program.verify().expect("the program verifies");
+        let blocks: BTreeMap<String, usize> = info
+            .program
+            .functions
+            .iter()
+            .map(|f| (f.name.to_string(), f.blocks.len()))
+            .collect();
+        assert_eq!(
+            blocks,
+            BTreeMap::from([
+                ("f".to_string(), 1),
+                ("<EXTERNAL>::record@00101000".to_string(), 0),
+            ])
+        );
     }
 
     /// An image's memory is one global named by the import and the address space, so a

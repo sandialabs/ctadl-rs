@@ -85,13 +85,7 @@ const C_KNOWN_FAILURES: &[&str] = &[
 
 /// Pcode cases known to fail today, quarantined as XFAIL. Every other pcode case is enforced, as
 /// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
-const PCODE_KNOWN_FAILURES: &[&str] = &[
-    // `record` is declared and defined nowhere, so the taint passed to it should absorb. On
-    // Mach-O, Ghidra routes calls to an undefined function through a thunk that the pcode
-    // frontend gives a one-block body, so the index engine sees a body and nothing absorbs.
-    // Delete this entry once pcode lowers such thunks as bodiless.
-    "absorbing",
-];
+const PCODE_KNOWN_FAILURES: &[&str] = &[];
 
 pub struct Options {
     pub filter: Option<String>,

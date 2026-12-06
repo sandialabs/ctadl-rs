@@ -209,10 +209,6 @@ by no source in `S`, and so on. So for `each S -> each absorbing`,
   callee in `B` that a function-anchored sanitizer names, on any port, has no absorption, and an
   argument of a call that is a sanitizer site is no absorbing vertex: the sanitizer says what the
   call hands back is safe. `CTADL0014` still counts such a callee as one with no body or model.
-- **What `B` sees.** `B` is what the index sees. Through the `pcode` frontend on a Mach-O
-  binary, a call to a function the binary does not define goes through a thunk that the
-  frontend gives a one-block body, so the index sees a body: no such call absorbs, and
-  `CTADL0111` does not name it either.
 
 ### Sanitizers
 
