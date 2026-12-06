@@ -47,7 +47,20 @@ def normalize_value(value, code_ids):
         # A code const we somehow didn't pre-number: fall back to its repr so the
         # output stays well-formed rather than crashing.
         return ("other", repr(value))
+    if isinstance(value, frozenset):
+        return ("other", _frozenset_repr(value))
     return ("other", repr(value))
+
+
+def _frozenset_repr(value):
+    """``repr(value)`` with the elements sorted by their own ``repr``.
+
+    A ``frozenset`` constant (``x in {'a', 'b'}``, or a set display of constants)
+    iterates in an order that depends on CPython's per-process string-hash seed.
+    """
+    if not value:
+        return "frozenset()"
+    return "frozenset({%s})" % ", ".join(sorted(repr(v) for v in value))
 
 
 _MISSING = object()
@@ -98,6 +111,9 @@ def normalize_instruction(instr, code_ids):
     # e.g. `<code object f at 0x1234, ...>`. Drop it: the resolved `code #N`
     # reference in `argval` is the stable, dataflow-relevant operand.
     argrepr = None if argval[0] == "code" else instr.argrepr
+    # `dis` renders a `frozenset` operand with its unsorted `repr`.
+    if isinstance(instr.argval, frozenset):
+        argrepr = argval[1]
 
     return Instruction(
         offset=instr.offset,
