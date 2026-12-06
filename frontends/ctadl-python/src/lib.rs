@@ -207,6 +207,10 @@ struct Lowering {
     /// function pointer (from `MAKE_FUNCTION` / a `def`), so a later call through
     /// the local resolves as a direct call rather than an unresolved funcptr call.
     func_ptr_locals: BTreeMap<String, String>,
+    /// Module globals the current module binds to a function a call by the
+    /// global's name would not reach (`FETCH = lambda url: ...`). A call through
+    /// one is lowered as an indirect call through the global's value.
+    func_ptr_globals: BTreeSet<String>,
     /// True while lowering a generator body, so `YIELD_VALUE` feeds the
     /// generator-result object and every `RETURN` yields that object.
     in_generator: bool,
@@ -294,6 +298,7 @@ impl Lowering {
             static_methods: BTreeSet::new(),
             receiver_calls: BTreeSet::new(),
             func_ptr_locals: BTreeMap::new(),
+            func_ptr_globals: BTreeSet::new(),
             in_generator: false,
             for_exhaust_pops_iter: false,
             pre_3_11: false,
@@ -364,6 +369,7 @@ impl Lowering {
         // keep growing, so already-lowered modules are untouched.
         self.functions.clear();
         self.func_names.clear();
+        self.func_ptr_globals.clear();
         self.module_imports = file
             .code_objects
             .iter()
@@ -876,9 +882,11 @@ impl Lowering {
                     sim.push(Slot::null());
                 }
                 let module = self.module_imports.contains(&name);
+                let call_by_value = self.func_ptr_globals.contains(&name);
                 let v = self.load_global(stmts, &name, si);
                 sim.push(Slot {
                     module,
+                    call_by_value,
                     ..Slot::named(Exp::variable(v), Some(name))
                 });
             }
@@ -893,6 +901,16 @@ impl Lowering {
             "STORE_GLOBAL" | "STORE_NAME" => {
                 let name = self.name_operand(co, insn);
                 let v = self.pop_exp(sim);
+                // A class body's `STORE_NAME` binds a class attribute, not a global.
+                if (op == "STORE_GLOBAL" || co.name == "<module>")
+                    && let Exp::ObjectRef(ctadl_ir::CallObject::FunctionPtr(f)) = &v
+                    && !self
+                        .simple_index
+                        .get(&name)
+                        .is_some_and(|fqs| fqs.iter().any(|fq| fq.as_str() == &**f))
+                {
+                    self.func_ptr_globals.insert(name.clone());
+                }
                 self.store_global(stmts, &name, v, si);
             }
             "DELETE_GLOBAL" | "DELETE_NAME" | "DELETE_FAST" | "DELETE_DEREF" => {}
@@ -1028,12 +1046,16 @@ impl Lowering {
             // (which all read `.item`) sees the element's taint.
             "BUILD_TUPLE" | "BUILD_LIST" | "BUILD_SET" => {
                 let n = insn.arg.unwrap_or(0) as usize;
-                let elts = self.pop_n(sim, n);
+                let mut elts = self.pop_n_slots(sim, n);
+                elts.reverse();
                 let tmp = self.new_container(stmts, si);
-                for e in elts {
-                    self.store_attr(stmts, tmp.clone(), ITEM_FIELD, e, si);
+                for e in &elts {
+                    self.store_attr(stmts, tmp.clone(), ITEM_FIELD, e.exp.clone(), si);
                 }
-                sim.push(Slot::val(Exp::variable(tmp)));
+                sim.push(Slot {
+                    elements: (op == "BUILD_TUPLE").then_some(elts),
+                    ..Slot::val(Exp::variable(tmp))
+                });
             }
             // A string join (f-strings, `str.join`-style concatenation) taints the
             // whole result, not an element field: keep it a direct assignment so the
@@ -1103,8 +1125,16 @@ impl Lowering {
             // --- Unpacking ---
             "UNPACK_SEQUENCE" => {
                 let n = insn.arg.unwrap_or(0) as usize;
-                let seq = self.pop_exp(sim);
-                let svar = self.as_variable(stmts, seq, si);
+                let seq = self.pop_slot(sim);
+                // Unpacking a tuple literal of the same length yields its elements,
+                // as CPython's own rewrite to `SWAP` does for up to three of them.
+                if let Some(elts) = seq.elements.filter(|e| e.len() == n) {
+                    for e in elts.into_iter().rev() {
+                        sim.push(e);
+                    }
+                    return Ok(None);
+                }
+                let svar = self.as_variable(stmts, seq.exp, si);
                 // Each unpacked element is item(seq). Push n of them.
                 for _ in 0..n {
                     let elt = self.load_attr(stmts, svar.clone(), ITEM_FIELD, si);
@@ -1966,7 +1996,14 @@ impl Lowering {
     /// The call style for a resolved callee slot: a direct call to a named target,
     /// else an indirect call through the callee value.
     fn call_style_for(&mut self, callee: Slot) -> CallStyle {
-        if let Some(name) = &callee.name {
+        if callee.call_by_value
+            && let Exp::Path(v) = callee.exp
+        {
+            CallStyle::FuncPtrCall {
+                callee: v,
+                signature: None,
+            }
+        } else if let Some(name) = &callee.name {
             CallStyle::DirectCall {
                 call_edges: CallEdges::Explicit(ctadl_ir::thin_vec![name.clone()]),
             }
@@ -2585,6 +2622,10 @@ struct Slot {
     receiver: Option<Exp>,
     /// The self a method load pushes, which this simulation keeps below the method.
     is_self: bool,
+    /// A load of a name in [`Lowering::func_ptr_globals`].
+    call_by_value: bool,
+    /// The elements of a `BUILD_TUPLE`, bottom first.
+    elements: Option<Vec<Slot>>,
 }
 
 impl Slot {
@@ -2596,6 +2637,8 @@ impl Slot {
             module: false,
             receiver: None,
             is_self: false,
+            call_by_value: false,
+            elements: None,
         }
     }
     fn null() -> Self {
@@ -2606,6 +2649,8 @@ impl Slot {
             module: false,
             receiver: None,
             is_self: false,
+            call_by_value: false,
+            elements: None,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2616,6 +2661,8 @@ impl Slot {
             module: false,
             receiver: None,
             is_self: false,
+            call_by_value: false,
+            elements: None,
         }
     }
     fn method_self(exp: Exp) -> Self {
