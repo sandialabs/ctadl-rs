@@ -80,7 +80,9 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
 - F9. Find flows from sources to sinks given by model generators, and report as SARIF the
   paths a query asks for: one path, one per source, one per sink, or one per connected pair,
   each over all the sources and sinks or those selected by kind, each step located in the
-  artifact. A source or sink needs no kind.
+  artifact. A source or sink needs no kind. Report, by the same forms, where the taint of the
+  sources is absorbed: the arguments of calls to functions with no body and no model that it
+  reaches (`query(source -> each absorbing);`), as `C0007` results, with no sink needed.
 - F10. Check model files against imported programs before indexing, reporting generators and
   ports that match nothing.
 - F11. Make a vacuous run visible: a query that could not be answered, or whose endpoints
@@ -98,12 +100,15 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
   compared as the set of connections they give: each path result's `source` and `sink`, cut down
   by the form of the recorded query to the pair under `each -> each`, the source under
   `each -> any`, the sink under `any -> each`, and nothing under `any -> any`, so that only
-  whether a file has a path is compared. Labels, interior steps and how many paths give one
+  whether a file has a path is compared. The `C0007` absorbing results of an absorbing query are
+  compared the same way, each's `source` and the callee and argument of its `absorbed`, cut down
+  by the form. Labels, interior steps, `callSitesReached` and how many results give one
   connection are ignored, as are the kinds on source and sink results and the count of paths
   with no code flow: the equivalence of outputs of [query.md](query.md), under which two correct
   outputs of one query on one index compare identical. The default refuses a file with a path
   result that lacks `source` or `sink`, or whose recorded query lacks its form, as an older
-  `ctadl query` wrote; `--strict` accepts it, and compares every result whole.
+  `ctadl query` wrote, and one with an absorbing result that lacks `source` or `absorbed`;
+  `--strict` accepts both, and compares every result whole.
 - F13. Run import, index and query in one command (`ctadl go`).
 
 ### 3.2 Non-functional
@@ -250,10 +255,12 @@ front of them is the one that was analyzed.
 
 One SARIF output, one run, and three rules: `C0001` source-to-sink paths, one result per path
 the query asks for, and `C0003`/`C0004`, one result per matched source and sink with its kinds
-as `taintLabels`. A path result has a code flow with a step at each call the path passes
-through; each step carries its tainted vertex as `taintVertex`, and each step but the source's
-and the sink's carries either `callee`, the function entered or returned from, or `summarized`,
-where the path crosses the call by a summary or a model. A call crossed by a summary shows
+as `taintLabels`. A query whose right side names `absorbing` has `C0007` absorbing results in
+place of `C0001`, and lists the `C0007` rule beside the other three. A path result has a code
+flow with a step at each call the path passes through; each step carries its tainted vertex as
+`taintVertex`, and each step but the source's and the sink's carries either `callee`, the
+function entered or returned from, or `summarized`, where the path crosses the call by a summary
+or a model. A call crossed by a summary shows
 nothing of the callee's body, whatever language the body is in. A path no step of which has a
 location is still reported, without a code flow. The result carries the kinds of the path's
 source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`, each a sorted
@@ -263,9 +270,27 @@ array `taintVertices`. No message names a kind. It names its source and sink as 
 for the source whether it saturates, as that source's or sink's own result does; a source result
 carries `saturating` too. The run records the query it answered in its `query` property, with
 `eachSource` and `eachSink`, whether each side of it is `each`. `CTADL0xxx` notifications report
-on the run itself. A file written by an older `ctadl query` may hold the rules `C0002`, `C0005`,
-`C0006` and `C0007`, or come from one of the SARIF profiles that build had; this one writes
-neither. [query.md](query.md) states what the `C0001` results guarantee.
+on the run itself.
+
+A `C0007.absorbing-function` result, `kind: "review"` and `level: "none"`, is a flow path from a
+source to argument `k` of a call to a callee with no body and no model, by the test of
+`CTADL0111.call-without-body`: one result per absorption, the callee and `k`, that the query's
+form asks for. Its message is `Taint reaches argument {k} of {callee}, which has no body and no
+model`. It carries `source`, `taintLabels`, `sourceFunctions` and `taintVertices` as a `C0001`
+result does, and no `sinkLabels`, `sink` or `sinkFunctions`. In place of `sink` it has
+`absorbed`: the absorbing vertex reached, its owner `function {callee}`, the function holding
+the call as `caller`, the call's physical locations, `callee` and `argument`. Under
+`each absorbing` it also has `callSitesReached`, the number of calls to the callee whose
+argument `k` its search reaches. Its code flow closes at the call with a step
+`absorbed {vertex} in {caller}`, which has neither `callee` nor `summarized`, and its location
+is that step's. An absorbing run needs no sink: when no absorption is reported its `C0007`
+status result reads the sources alone, and it writes neither `CTADL0003` nor `CTADL0007`, the
+errors that fail a sink run with no sink.
+
+A file written by an older `ctadl query` may hold the rules `C0002`, `C0005` and `C0006`, a
+`C0007` result of kind `informational` with a `taintedFormals` map in place of a flow path, or
+come from one of the SARIF profiles that build had; this one writes none of these.
+[query.md](query.md) states what the `C0001` and `C0007` results guarantee.
 
 ### 4.6 Storage
 

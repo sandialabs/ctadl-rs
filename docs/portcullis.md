@@ -73,7 +73,8 @@ ctadl go /path/to/app.apk --name my-app --models my-models.ctadl   # all three s
 ### Queries
 
 A run of `ctadl query` answers one query: which of the flows from the sources to the sinks it
-reports a path for. A model file states it with a `query` statement:
+reports a path for, or, when its right side names `absorbing`, where the taint of the sources is
+absorbed. A model file states it with a `query` statement:
 
 ```
 // One path from some source to some sink. Also what runs when no query is written.
@@ -87,14 +88,19 @@ query(source -> each sink);
 
 // One path for each connected pair.
 query(each source -> each sink);
+
+// One flow path for each source and each argument of a function with no body and no model
+// that it reaches.
+query(each source -> each absorbing);
 ```
 
 A query is a statement with no body, ended by `;` like a fact. Its argument is two sides joined
 by `->`, the source side on the left. Each side has a quantifier, `each` or `any`, and leaving it
-off means `any`. Each side names a relation, `source` on the left and `sink` on the right. Bare,
-a side is every source or every sink the run matched, from any model file and from the import (a
-Flowy program declares its own). A side may also select by kind (see [Kinds](#kinds)). `name` is
-an optional attribute of the query, a string.
+off means `any`. Each side names a relation, `source` on the left and `sink` or `absorbing` on
+the right. Bare, a side is every source or every sink the run matched, from any model file and
+from the import (a Flowy program declares its own). A `source` or `sink` side may also select by
+kind (see [Kinds](#kinds)); `absorbing` takes no `kind` constraint. `name` is an optional
+attribute of the query, a string.
 
 Write `S` and `T` for the sources and sinks the two sides select:
 
@@ -113,6 +119,32 @@ a call. Every reported path is a real path of the index from a source in `S` to 
 which path is reported is not promised, and the output is the same every time.
 [query.md](query.md) states this contract.
 
+A call to a function with no body and no model does nothing with its arguments, so taint that
+reaches one stops there: the function absorbs it. `absorbing` on the right side asks where that
+happens. An absorption is such a callee and an argument position `k` (0 or more; the return
+value is none), and the query reports flow paths from the sources to the arguments of calls to
+it:
+
+| query | reports | nothing reported means |
+| --- | --- | --- |
+| `any S -> any absorbing` | one flow path, if any source in `S` reaches an absorption | no source in `S` reaches one |
+| `each S -> any absorbing` | for each source in `S` that reaches an absorption, one flow path from it | that source reaches none |
+| `any S -> each absorbing` | for each absorption a source in `S` reaches, one flow path to it | no source in `S` reaches that absorption |
+| `each S -> each absorbing` | for each source in `S` and absorption with a flow, one flow path between them | that pair has no flow |
+
+A callee has no body and no model by the test the index's `CTADL0111.call-without-body`
+notification uses, so every callee an absorbing query names, that notification names too. A
+callee the index has a summary for, from a `propagation` or another index-time model, has a
+model: taint into an argument its model says nothing of is not reported. A function named only
+by `source` or `sink` heads has none. One absorption is one callee argument, however many calls
+reach it. An argument that holds a sink, selected or not, does not absorb: a flow into it is
+what a sink query reports, and the sink function's other arguments still absorb. A source on an
+argument of such a call reaches its absorption only across a call, as a source on a sink's
+vertex reaches that sink. An absorbing query needs no sink: one is answered with sources alone,
+and sinks declared beside them still match and get their results. A run answers one question,
+so an absorbing run reports no `C0001` result and a sink run no absorption; for both, run
+`ctadl query` twice.
+
 - **The default is one path.** When no loaded model file holds a `query`, `query(source ->
   sink);` runs. A written query replaces it. The built-in defaults hold no query.
 - **One query per run.** A second `query` among the files one `ctadl query` loads, in the same
@@ -122,7 +154,8 @@ which path is reported is not promised, and the output is the same every time.
   `query(source -> each sink);`.
 - **Cost.** An `each source` form runs one search per source, so its time grows with the number
   of sources, and a source on a function counts once per call site. `each source -> each sink`
-  reports up to one path per pair. No form has a limit.
+  reports up to one path per pair. An `each absorbing` search runs until nothing is left, since
+  it counts the calls it reaches each absorption at. No form has a limit.
 - **Keep the query in a file of its own.** `ctadl index` records a digest of the model files that
   declare a source or a sink, hashed whole, and `ctadl query` warns that the index should be
   rebuilt when its own such files differ: the index's dispatch models were checked against those
@@ -139,10 +172,11 @@ which path is reported is not promised, and the output is the same every time.
   ignores them, as it ignores a rule with only `source` and `sink` heads, and counts them in its
   message (see [Phases](#phases)).
 - **Errors.** A `query` with a body (`:-`), with an anchor (`F::query(…)`), sharing a statement
-  with another head, with a side that names another relation, with a side attribute other than
-  `kind` or an operator other than `=`, `!=` and `in`, with a variable or `_`, or with an
-  attribute other than `name` is a load-time error. The model check reports them, and a second
-  query, as `CTADL0012`.
+  with another head, with a side that names another relation (the left side names `source`,
+  the right side `sink` or `absorbing`), with a side attribute other than `kind` or an operator
+  other than `=`, `!=` and `in`, with a `kind` constraint on `absorbing`, with a variable or
+  `_`, or with an attribute other than `name` is a load-time error. The model check reports
+  them, and a second query, as `CTADL0012`.
 - **Not in JSON.** The JSON model format cannot state a query. A query in a `.ctadl` file applies
   to the endpoints of JSON files loaded beside it.
 
@@ -152,7 +186,12 @@ meant before, such as a function named `query` or a `name = …` attribute.
 The SARIF says which query the run answered, in `runs[0].properties.query`: `text`, the query in
 one canonical spelling (`any` left out, set members sorted, no name), `name` when the query has
 one, and `results`, the number of path results. A result does not name the query, and every path
-result is a `C0001.tainted-path` result. A model check (below) answers no query and records none.
+result is a `C0001.tainted-path` result. An absorbing run writes `C0007.absorbing-function`
+results of kind `review` instead, and `results` counts them. Each names its source and, in
+`absorbed`, the callee, the argument and the call its flow path reached it at; under
+`each absorbing` it also counts, in `callSitesReached`, the calls its search reached that
+argument at ([query.md](query.md#reading-the-output)). A model check (below) answers no query
+and records none.
 
 ### Kinds
 
