@@ -690,7 +690,7 @@ impl<'a> Lowerer<'a> {
                 continue;
             }
             let kind = kind_of(clause).or(decl_kind.clone());
-            let Some(target) = clause.named_child(0) else {
+            let Some(target) = nth_named(clause, 0) else {
                 continue;
             };
             let target = self.text(target).trim_start_matches('\\');
@@ -919,7 +919,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 _ => {
-                    if child.named_child_count() > 0 {
+                    if !named_of(child).is_empty() {
                         self.collect(child, namespace.clone(), class.clone());
                     }
                 }
@@ -940,7 +940,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 "subscript_expression" => {
-                    if let (Some(obj), Some(idx)) = (n.named_child(0), n.named_child(1))
+                    if let (Some(obj), Some(idx)) = (nth_named(n, 0), nth_named(n, 1))
                         && obj.kind() == "variable_name"
                         && self.var_name(obj) == GLOBALS
                         && let Some(key) = self.string_literal(idx)
@@ -1460,8 +1460,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
             "exit_statement" => {
-                let v = node
-                    .named_child(0)
+                let v = nth_named(node, 0)
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
                 self.call_named("exit", vec![v], node);
@@ -1482,7 +1481,7 @@ impl<'a> Lowerer<'a> {
             }
             "unset_statement" => {}
             "return_statement" => {
-                let v = node.named_child(0).map(|e| self.eval(e));
+                let v = nth_named(node, 0).map(|e| self.eval(e));
                 self.ret(v, node);
             }
             "if_statement" => self.lower_if(node),
@@ -1555,8 +1554,7 @@ impl<'a> Lowerer<'a> {
             "foreach_statement" => self.lower_foreach(node),
             "switch_statement" => self.lower_switch(node),
             "break_statement" | "continue_statement" => {
-                let depth = node
-                    .named_child(0)
+                let depth = nth_named(node, 0)
                     .and_then(|n| self.text(n).trim().parse::<usize>().ok())
                     .unwrap_or(1)
                     .max(1);
@@ -1778,8 +1776,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_throw(&mut self, node: Node<'a>) -> Exp {
-        let v = node
-            .named_child(0)
+        let v = nth_named(node, 0)
             .map(|e| self.eval(e))
             .unwrap_or_else(empty_exp);
         let exc = self.local_ref(EXC_LOCAL);
@@ -1801,7 +1798,7 @@ impl<'a> Lowerer<'a> {
         let body = node.child_by_field_name("body");
         let header: Vec<Node<'a>> = named_of(node)
             .into_iter()
-            .filter(|c| Some(*c) != body && c.kind() != "comment")
+            .filter(|c| Some(*c) != body)
             .collect();
         let (Some(&coll_node), Some(&target)) = (header.first(), header.get(1)) else {
             return;
@@ -1816,7 +1813,7 @@ impl<'a> Lowerer<'a> {
         self.cur = Some(body_blk);
 
         let (key, value) = if target.kind() == "pair" {
-            (target.named_child(0), target.named_child(1))
+            (nth_named(target, 0), nth_named(target, 1))
         } else {
             (None, Some(target))
         };
@@ -1842,7 +1839,7 @@ impl<'a> Lowerer<'a> {
         let mut by_ref = None;
         if let Some(v) = value {
             let v = if v.kind() == "by_ref" {
-                let inner = v.named_child(0).unwrap_or(v);
+                let inner = nth_named(v, 0).unwrap_or(v);
                 by_ref = Some(inner);
                 inner
             } else {
@@ -1872,10 +1869,10 @@ impl<'a> Lowerer<'a> {
                 let src = self.spill(value, target);
                 for el in named_of(target) {
                     let (key, t) = match el.kind() {
-                        "array_element_initializer" | "pair" if el.named_child_count() == 2 => {
-                            (el.named_child(0), el.named_child(1))
+                        "array_element_initializer" | "pair" if named_of(el).len() == 2 => {
+                            (nth_named(el, 0), nth_named(el, 1))
                         }
-                        "array_element_initializer" | "by_ref" => (None, el.named_child(0)),
+                        "array_element_initializer" | "by_ref" => (None, nth_named(el, 0)),
                         _ => (None, Some(el)),
                     };
                     let Some(t) = t else { continue };
@@ -1890,11 +1887,10 @@ impl<'a> Lowerer<'a> {
             }
             // `$a[$k] = v` also keeps `$k`, for a `foreach` over `$a` to bind its key to.
             "subscript_expression"
-                if target
-                    .named_child(1)
+                if nth_named(target, 1)
                     .is_some_and(|i| i.kind() != "integer" && self.string_literal(i).is_none()) =>
             {
-                let (Some(obj), Some(idx)) = (target.named_child(0), target.named_child(1)) else {
+                let (Some(obj), Some(idx)) = (nth_named(target, 0), nth_named(target, 1)) else {
                     return;
                 };
                 let base = self.place_or_temp(obj);
@@ -1955,8 +1951,8 @@ impl<'a> Lowerer<'a> {
                 AccessPath::new(g.clone(), [PathSegment::field(&name)])
             }
             "subscript_expression" => {
-                let obj = node.named_child(0);
-                let idx = node.named_child(1);
+                let obj = nth_named(node, 0);
+                let idx = nth_named(node, 1);
                 // `$GLOBALS['g']` is the global `g`.
                 if let Some(o) = obj
                     && o.kind() == "variable_name"
@@ -1979,7 +1975,7 @@ impl<'a> Lowerer<'a> {
                 ap.push(seg);
                 ap
             }
-            "parenthesized_expression" => match node.named_child(0) {
+            "parenthesized_expression" => match nth_named(node, 0) {
                 Some(inner) => self.place_or_temp(inner),
                 None => AccessPath::from(self.fresh_temp()),
             },
@@ -2124,7 +2120,7 @@ impl<'a> Lowerer<'a> {
         }
         let mut root = target;
         while let Some(obj) = match root.kind() {
-            "subscript_expression" => root.named_child(0),
+            "subscript_expression" => nth_named(root, 0),
             "member_access_expression" | "nullsafe_member_access_expression" => {
                 root.child_by_field_name("object")
             }
@@ -2172,7 +2168,7 @@ impl<'a> Lowerer<'a> {
                 let ap = self.place(node);
                 self.read(ap, node)
             }
-            "parenthesized_expression" => match node.named_child(0) {
+            "parenthesized_expression" => match nth_named(node, 0) {
                 Some(inner) => self.eval(inner),
                 None => empty_exp(),
             },
@@ -2241,7 +2237,7 @@ impl<'a> Lowerer<'a> {
                 v
             }
             "update_expression" => {
-                if let Some(arg) = node.child_by_field_name("argument").or(node.named_child(0)) {
+                if let Some(arg) = node.child_by_field_name("argument").or(nth_named(node, 0)) {
                     let old = self.eval(arg);
                     let t = self.fresh_temp();
                     self.emit(StatementKind::assign(t.clone(), [value_of(old)]), node);
@@ -2301,7 +2297,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(StatementKind::assign(t.clone(), [src]), node);
                 Exp::variable(t.clone())
             }
-            "clone_expression" => match node.named_child(0) {
+            "clone_expression" => match nth_named(node, 0) {
                 Some(n) => {
                     let v = self.eval(n);
                     let t = self.fresh_temp();
@@ -2318,8 +2314,7 @@ impl<'a> Lowerer<'a> {
             | "scoped_call_expression"
             | "object_creation_expression" => self.eval_call(node),
             "print_intrinsic" => {
-                let v = node
-                    .named_child(0)
+                let v = nth_named(node, 0)
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
                 self.call_named("print", vec![v], node)
@@ -2328,8 +2323,7 @@ impl<'a> Lowerer<'a> {
             | "include_once_expression"
             | "require_expression"
             | "require_once_expression" => {
-                let v = node
-                    .named_child(0)
+                let v = nth_named(node, 0)
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
                 let name = node.kind().trim_end_matches("_expression").to_string();
@@ -2434,7 +2428,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 [v] if v.kind() == "variadic_unpacking" => {
-                    if let Some(inner) = v.named_child(0) {
+                    if let Some(inner) = nth_named(*v, 0) {
                         let src = self.place_or_temp(inner);
                         let mut elems = src;
                         elems.push(PathSegment::field(ELEMENT_FIELD));
@@ -2507,7 +2501,7 @@ impl<'a> Lowerer<'a> {
                     match v.kind() {
                         "variable_name" => captures.push((self.var_name(v).to_string(), false)),
                         "by_ref" => {
-                            if let Some(inner) = v.named_child(0) {
+                            if let Some(inner) = nth_named(v, 0) {
                                 captures.push((self.var_name(inner).to_string(), true));
                             }
                         }
@@ -3117,7 +3111,7 @@ impl<'a> Lowerer<'a> {
                     Some(pos - 1)
                 }
             };
-            if let Some(v) = a.named_child((a.named_child_count() as u32).saturating_sub(1))
+            if let Some(v) = named_of(a).last().copied()
                 && i.is_some_and(|i| sig.by_ref.contains(&i))
             {
                 out.push(v);
@@ -3131,7 +3125,7 @@ impl<'a> Lowerer<'a> {
     fn created_classes(&self, node: Node<'a>) -> Option<Vec<KnownClass>> {
         let cls = named_of(node)
             .into_iter()
-            .find(|c| c.kind() != "arguments" && c.kind() != "comment")?;
+            .find(|c| c.kind() != "arguments")?;
         match cls.kind() {
             "name" | "qualified_name" | "relative_scope" => Some(vec![self.class_ref(cls)?]),
             "anonymous_class" => None,
@@ -3346,7 +3340,7 @@ impl<'a> Lowerer<'a> {
             while let Some(s) = prev {
                 if sequence
                     && s.kind() == "expression_statement"
-                    && let Some(a) = s.named_child(0)
+                    && let Some(a) = nth_named(s, 0)
                     && a.kind() == "assignment_expression"
                     && let (Some(left), Some(right)) = (
                         a.child_by_field_name("left"),
@@ -3569,7 +3563,7 @@ impl<'a> Lowerer<'a> {
     ) -> Option<(Node<'a>, Vec<Node<'a>>)> {
         let value = |a: &Node<'a>| {
             (a.kind() == "argument" && a.child_by_field_name("name").is_none())
-                .then(|| a.named_child(0))
+                .then(|| nth_named(*a, 0))
                 .flatten()
                 .filter(|v| v.kind() != "variadic_unpacking")
         };
@@ -3594,10 +3588,8 @@ impl<'a> Lowerer<'a> {
             .collect::<Vec<_>>();
         // A keyed element passes a named argument, and a spread one any number.
         if elements.iter().any(|el| {
-            el.named_child_count() != 1
-                || el
-                    .named_child(0)
-                    .is_some_and(|v| v.kind() == "variadic_unpacking")
+            named_of(*el).len() != 1
+                || nth_named(*el, 0).is_some_and(|v| v.kind() == "variadic_unpacking")
         }) {
             return None;
         }
@@ -3944,16 +3936,14 @@ impl<'a> Lowerer<'a> {
     fn eval_args(&mut self, arg_nodes: &[Node<'a>], _sig: Option<&Signature>) -> Vec<Exp> {
         arg_nodes
             .iter()
-            .map(
-                |a| match a.named_child((a.named_child_count() as u32).saturating_sub(1)) {
-                    Some(v) if v.kind() == "variadic_unpacking" => {
-                        let inner = v.named_child(0).unwrap_or(v);
-                        self.eval(inner)
-                    }
-                    Some(v) => self.eval(v),
-                    None => empty_exp(),
-                },
-            )
+            .map(|a| match named_of(*a).last().copied() {
+                Some(v) if v.kind() == "variadic_unpacking" => {
+                    let inner = nth_named(v, 0).unwrap_or(v);
+                    self.eval(inner)
+                }
+                Some(v) => self.eval(v),
+                None => empty_exp(),
+            })
             .collect()
     }
 
@@ -3978,12 +3968,12 @@ impl<'a> Lowerer<'a> {
             let name = a
                 .child_by_field_name("name")
                 .map(|n| self.text(n).to_string());
-            let Some(v) = a.named_child((a.named_child_count() as u32).saturating_sub(1)) else {
+            let Some(v) = named_of(*a).last().copied() else {
                 continue;
             };
             let spread = v.kind() == "variadic_unpacking";
             let v = if spread {
-                v.named_child(0).unwrap_or(v)
+                nth_named(v, 0).unwrap_or(v)
             } else {
                 v
             };
@@ -4266,9 +4256,18 @@ fn names_a_constant(e: Node<'_>) -> bool {
     ) || named_of(e).into_iter().any(names_a_constant)
 }
 
+/// `node`'s named children but its comments: a comment can sit between any two tokens, and is
+/// never an operand.
 fn named_of<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     let mut cursor = node.walk();
-    node.named_children(&mut cursor).collect()
+    node.named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect()
+}
+
+/// `node`'s `i`th named child, not counting comments.
+fn nth_named(node: Node<'_>, i: usize) -> Option<Node<'_>> {
+    named_of(node).get(i).copied()
 }
 
 fn children_by_field<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
