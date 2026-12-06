@@ -12,7 +12,8 @@
 //! side with constraints selects nothing. Its tables are written by hand: two of its sources share
 //! the kind `Net`, so a kind would not name a source. `absorbing.c` is checked the same way under
 //! the absorbing forms, whose sinks are the absorptions its sources reach, under its model and the
-//! same with no sink. The Flowy fixtures,
+//! same with no sink. `sanitize.c` goes the same way, with and without sanitizers passed to the
+//! query; its table holds the flow paths no sanitizer cuts. The Flowy fixtures,
 //! in each of which every source has one kind of its own, name each source by its kind, take their
 //! table from the reach projection, which is per source, and are answered by the engine on the
 //! index the reach projection and the reference evaluator are computed on. That is the Flowy
@@ -420,52 +421,57 @@ fn labels_answer(model: LabelsModel, form: &Form) -> Vec<(String, String)> {
 
 /// The CTADL0013 warnings of `doc`'s run, each of a side of its query that selects nothing.
 fn selects_nothing_warnings(doc: &Value) -> impl Iterator<Item = &Value> {
-    doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|n| {
-            n["descriptor"]["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("CTADL0013"))
-        })
+    configuration_notifications(doc, "CTADL0013")
 }
 
 /// The `(source, sink)` of each path result of `doc`, a SARIF of `labels.c`, named as
 /// [`LabelsModel::table`] names them. A source is told by its function and its labels; a sink by
 /// the line of the call its sink step is at.
 fn labels_paths(doc: &Value) -> Vec<(String, String)> {
-    let mut answer = Vec::new();
-    for result in doc["runs"][0]["results"].as_array().unwrap() {
-        if result["ruleId"].as_str() != Some("C0001.tainted-path") || result["kind"] != "fail" {
-            continue;
-        }
-        let functions = strings(result, "sourceFunctions");
-        let labels = strings(result, "taintLabels");
-        let source = match (functions.as_slice(), labels.as_slice()) {
-            ([f], []) => f.clone(),
-            ([f], _) if f != "src_msg" => f.clone(),
-            ([f], [label]) => format!("{f} {label}"),
-            _ => panic!("a result from an unknown source: {result}"),
-        };
-        let steps = result["codeFlows"][0]["threadFlows"][0]["locations"]
-            .as_array()
-            .unwrap_or_else(|| panic!("no code flow: {result}"));
-        let last = steps.last().unwrap();
-        let message = last["location"]["message"]["text"].as_str().unwrap();
-        assert!(
-            message.starts_with("sink "),
-            "the last step is not a sink: {result}"
-        );
-        let sink = match last["location"]["physicalLocation"]["region"]["startLine"].as_u64() {
-            Some(15) => "cross_label",
-            Some(18) => "two_source_labels",
-            Some(24) => "by_vertex",
-            _ => panic!("a result to an unknown sink: {result}"),
-        };
-        answer.push((source, sink.to_string()));
-    }
-    answer
+    path_results(doc)
+        .map(|result| {
+            let functions = strings(result, "sourceFunctions");
+            let labels = strings(result, "taintLabels");
+            let source = match (functions.as_slice(), labels.as_slice()) {
+                ([f], []) => f.clone(),
+                ([f], _) if f != "src_msg" => f.clone(),
+                ([f], [label]) => format!("{f} {label}"),
+                _ => panic!("a result from an unknown source: {result}"),
+            };
+            let sink = match sink_line(result) {
+                15 => "cross_label",
+                18 => "two_source_labels",
+                24 => "by_vertex",
+                _ => panic!("a result to an unknown sink: {result}"),
+            };
+            (source, sink.to_string())
+        })
+        .collect()
+}
+
+/// The path results of `doc`'s run: those of `C0001` that report a flow.
+fn path_results(doc: &Value) -> impl Iterator<Item = &Value> {
+    doc["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["ruleId"].as_str() == Some("C0001.tainted-path") && r["kind"] == "fail")
+}
+
+/// The line of the sink step a path result ends at.
+fn sink_line(result: &Value) -> u64 {
+    let steps = result["codeFlows"][0]["threadFlows"][0]["locations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no code flow: {result}"));
+    let last = steps.last().unwrap();
+    let message = last["location"]["message"]["text"].as_str().unwrap();
+    assert!(
+        message.starts_with("sink "),
+        "the last step is not a sink: {result}"
+    );
+    last["location"]["physicalLocation"]["region"]["startLine"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("a sink step with no line: {result}"))
 }
 
 fn labels_forms() -> Vec<Form> {
@@ -1021,6 +1027,397 @@ fn an_absorbing_result_carries_its_ends() {
     );
 }
 
+// `sanitize.c`, through `ctadl query`.
+
+/// A file of sanitizers for `sanitize.c`, passed to `ctadl query` beside `sanitize.ctadl`. The
+/// index is built from `sanitize.ctadl` alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SanitizeModel {
+    /// `esc`'s return.
+    Esc,
+    /// A rule that names no function of the fixture.
+    Unmatched,
+    /// Rules 0, 1 and 2: `esc`'s return, which has call sites; `esc_unused`'s, which is called
+    /// nowhere; and `ext_escape`'s, whose one call no step of the index crosses.
+    Unsited,
+}
+
+impl SanitizeModel {
+    /// The sanitizer file, written once, which stays for every query to read.
+    fn path(self) -> PathBuf {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = DIR.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let rule = |name: &str| format!("sanitizer(F::return) :- fun(F, name = {name:?});\n");
+            for (model, functions) in [
+                (SanitizeModel::Esc, &["esc"][..]),
+                (SanitizeModel::Unmatched, &["nosuchfunction"]),
+                (SanitizeModel::Unsited, &["esc", "esc_unused", "ext_escape"]),
+            ] {
+                let text: String = functions.iter().map(|f| rule(f)).collect();
+                std::fs::write(dir.path().join(model.file_name()), text).unwrap();
+            }
+            dir
+        });
+        dir.path().join(self.file_name())
+    }
+
+    fn file_name(self) -> String {
+        format!("sanitizers-{self:?}.ctadl")
+    }
+
+    /// `sanitize.c` indexed with `sanitize.ctadl`, which every model shares.
+    fn project() -> &'static AnalysisProject {
+        static PROJECT: OnceLock<AnalysisProject> = OnceLock::new();
+        PROJECT.get_or_init(|| {
+            common::indexed_project(
+                "query_contract_sanitize",
+                ArtifactLanguage::C,
+                &c_fixture("sanitize.c"),
+                &[c_fixture("sanitize.ctadl")],
+            )
+        })
+    }
+
+    /// The known table of `sanitize.c` with the sanitizers of `model`, or none. Each caller has
+    /// a source and a sink of its own, and both are named by the caller. The flow paths through
+    /// `esc` (`sql_escaped`, `html_escaped`) are there only when `esc` is not sanitized; the one
+    /// through `wrap`, which calls `esc` in its body, always; the one through `ext_escape`,
+    /// which has no body, never.
+    fn table(model: Option<SanitizeModel>) -> Table {
+        let kinds = |k: &str| BTreeSet::from([k.to_string()]);
+        let mut table = Table::default();
+        for (caller, source, sink) in [
+            ("sql_escaped", "Cut", "Sql"),
+            ("sql_raw", "Kept", "Sql"),
+            ("html_escaped", "Cut", "Html"),
+            ("wrapped", "Kept", "Sql"),
+            ("ext_escaped", "Ext", "Sql"),
+        ] {
+            table.sources.insert(caller.to_string(), kinds(source));
+            table.sinks.insert(caller.to_string(), kinds(sink));
+        }
+        let esc_sanitized = matches!(model, Some(SanitizeModel::Esc | SanitizeModel::Unsited));
+        let mut reach = vec!["sql_raw", "wrapped"];
+        if !esc_sanitized {
+            reach.extend(["sql_escaped", "html_escaped"]);
+        }
+        table.reach = reach
+            .into_iter()
+            .map(|c| (c.to_string(), c.to_string()))
+            .collect();
+        table
+    }
+}
+
+/// The SARIF of `sanitize.c` with the sanitizers of `model`, or none, under `query`, as
+/// [`run_sarif`] gives it, parsed.
+fn sanitize_sarif(model: Option<SanitizeModel>, query: Option<&str>) -> Value {
+    let mut models = vec![c_fixture("sanitize.ctadl")];
+    models.extend(model.map(SanitizeModel::path));
+    serde_json::from_str(&run_sarif(SanitizeModel::project(), &models, query)).unwrap()
+}
+
+/// The `(source, sink)` of each path result of `sanitize.c` with `model` under `form`, named as
+/// [`SanitizeModel::table`] names them: a source by its function, less `src_`, and a sink by the
+/// caller on whose line it is. Checks that the run warns of exactly the sides that the table
+/// says select nothing.
+fn sanitize_answer(model: Option<SanitizeModel>, form: &Form) -> Vec<(String, String)> {
+    let doc = sanitize_sarif(model, Some(&form.text()));
+    let warned: BTreeSet<String> = selects_nothing_warnings(&doc)
+        .map(|n| n["properties"]["side"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        warned,
+        SanitizeModel::table(model).sides_selecting_nothing(form),
+        "sanitize.c with {model:?}, query({}): the sides warned of selecting nothing",
+        form.text()
+    );
+    let callers = sanitize_callers();
+    path_results(&doc)
+        .map(|result| {
+            let source = match strings(result, "sourceFunctions").as_slice() {
+                [f] => f
+                    .strip_prefix("src_")
+                    .unwrap_or_else(|| panic!("a result from an unknown source: {result}"))
+                    .to_string(),
+                _ => panic!("a result from more than one source: {result}"),
+            };
+            let sink = callers
+                .get(&sink_line(result))
+                .unwrap_or_else(|| panic!("a result to an unknown sink: {result}"));
+            (source, sink.clone())
+        })
+        .collect()
+}
+
+/// The callers of `sanitize.c` by the line each is on: the functions defined on one line that
+/// call a sink.
+fn sanitize_callers() -> BTreeMap<u64, String> {
+    let text = std::fs::read_to_string(c_fixture("sanitize.c")).unwrap();
+    text.lines()
+        .zip(1..)
+        .filter(|(line, _)| line.contains("{ sink_"))
+        .map(|(line, n)| {
+            let name = line
+                .strip_prefix("void ")
+                .and_then(|l| l.split_once('('))
+                .unwrap_or_else(|| panic!("sanitize.c:{n}: not a caller: {line}"))
+                .0;
+            (n, name.to_string())
+        })
+        .collect()
+}
+
+fn sanitize_forms() -> Vec<Form> {
+    forms(
+        [
+            Kinds::Eq("Kept"),
+            Kinds::Ne("Kept"),
+            Kinds::In(&["Cut", "Nope"]),
+        ],
+        [
+            Kinds::Eq("Sql"),
+            Kinds::Ne("Sql"),
+            Kinds::In(&["Html", "Nope"]),
+        ],
+    )
+}
+
+/// The notifications of `doc`'s run in `list`, `toolConfigurationNotifications` or
+/// `toolExecutionNotifications`, whose id starts with `prefix`.
+fn notifications_in<'a>(
+    doc: &'a Value,
+    list: &'a str,
+    prefix: &'a str,
+) -> impl Iterator<Item = &'a Value> {
+    doc["runs"][0]["invocations"][0][list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |n| {
+            n["descriptor"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(prefix))
+        })
+}
+
+fn configuration_notifications<'a>(
+    doc: &'a Value,
+    prefix: &'a str,
+) -> impl Iterator<Item = &'a Value> {
+    notifications_in(doc, "toolConfigurationNotifications", prefix)
+}
+
+/// The one `CTADL0100` notification of `doc`'s run.
+fn match_summary(doc: &Value) -> &Value {
+    let found: Vec<&Value> =
+        notifications_in(doc, "toolExecutionNotifications", "CTADL0100").collect();
+    assert_eq!(found.len(), 1, "one CTADL0100: {found:?}");
+    found[0]
+}
+
+/// A sanitizer rule that matches no function changes no flow path result, no run property and
+/// no notification but its own `CTADL0004`, which `CTADL0100` counts among the unmatched
+/// declarations.
+#[test]
+fn sanitizers_do_not_change_a_run_without_sites() {
+    let query = Some("each source -> each sink");
+    let without = sanitize_sarif(None, query);
+    let with = sanitize_sarif(Some(SanitizeModel::Unmatched), query);
+    let (run_without, run_with) = (&without["runs"][0], &with["runs"][0]);
+    assert_eq!(run_with["results"], run_without["results"], "results");
+    assert_eq!(
+        run_with["properties"], run_without["properties"],
+        "run properties"
+    );
+
+    let configuration =
+        |doc: &Value| -> Vec<Value> { configuration_notifications(doc, "").cloned().collect() };
+    let (before, after) = (configuration(&without), configuration(&with));
+    let added: Vec<&Value> = after.iter().filter(|n| !before.contains(n)).collect();
+    assert!(
+        before.iter().all(|n| after.contains(n)),
+        "a configuration notification of the run without sanitizers is gone: {before:#?}\n\
+         with: {after:#?}"
+    );
+    assert_eq!(added.len(), 1, "one notification added: {added:#?}");
+    let id = added[0]["descriptor"]["id"].as_str().unwrap();
+    assert!(id.starts_with("CTADL0004"), "{:#}", added[0]);
+    assert_eq!(
+        added[0]["properties"]["generatorIndex"], 0,
+        "{:#}",
+        added[0]
+    );
+
+    let executions = |doc: &Value| -> Vec<Value> {
+        notifications_in(doc, "toolExecutionNotifications", "")
+            .filter(|n| {
+                !n["descriptor"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("CTADL0100")
+            })
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        executions(&with),
+        executions(&without),
+        "execution notifications"
+    );
+    let unmatched = |doc: &Value| {
+        match_summary(doc)["properties"]["unmatchedDeclarations"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(unmatched(&with), unmatched(&without) + 1, "CTADL0100");
+}
+
+/// A run with sanitizer sites records how many in the `query` run property and in `CTADL0100`;
+/// a run with none records neither, whether or not its models hold a sanitizer. `esc` is called
+/// in `sql_escaped`, `html_escaped` and `wrap`: three sites.
+#[test]
+fn a_sanitized_run_is_recorded() {
+    for (model, sites) in [
+        (Some(SanitizeModel::Esc), Some(3)),
+        (Some(SanitizeModel::Unmatched), None),
+        (None, None),
+    ] {
+        let doc = sanitize_sarif(model, Some("each source -> each sink"));
+        let sites = sites.map(Value::from).unwrap_or(Value::Null);
+        assert_eq!(
+            doc["runs"][0]["properties"]["query"]["sanitizerSites"], sites,
+            "{model:?}: the query run property"
+        );
+        assert_eq!(
+            match_summary(&doc)["properties"]["sanitizerSites"],
+            sites,
+            "{model:?}: CTADL0100"
+        );
+    }
+}
+
+/// A sanitizer rule that matched a function but applies at no site is named, with why: rule 1's
+/// `esc_unused` has no call site, and rule 2's `ext_escape` has one, but no body and no summary,
+/// so no step crosses it. Rule 0, on `esc`, has sites and is not named. The descriptor is in the
+/// driver's, as every notification's is.
+#[test]
+fn a_sanitizer_without_a_site_is_named() {
+    let doc = sanitize_sarif(
+        Some(SanitizeModel::Unsited),
+        Some("each source -> each sink"),
+    );
+    let file = SanitizeModel::Unsited.path().display().to_string();
+    let named: Vec<&Value> =
+        configuration_notifications(&doc, "CTADL0014.sanitizer-without-site").collect();
+    let mut reasons = BTreeMap::new();
+    for n in &named {
+        assert_eq!(n["level"], "warning", "{n:#}");
+        assert_eq!(n["properties"]["file"], file.as_str(), "{n:#}");
+        let generator = n["properties"]["generatorIndex"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no generatorIndex: {n:#}"));
+        let reason = n["properties"]["reason"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no reason: {n:#}"));
+        // Compared without case, spaces or punctuation, so that an id (`noCallSite`) and a
+        // phrase (`no call site`) read the same.
+        let reason: String = reason
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        assert!(
+            reasons.insert(generator, reason).is_none(),
+            "rule {generator} named twice: {named:#?}"
+        );
+    }
+    assert_eq!(
+        reasons.keys().copied().collect::<Vec<_>>(),
+        [1, 2],
+        "the rules named: {named:#?}"
+    );
+    assert!(reasons[&1].contains("nocallsite"), "{named:#?}");
+    assert!(
+        reasons[&2].contains("body") && !reasons[&2].contains("nocallsite"),
+        "{named:#?}"
+    );
+
+    let declared: Vec<&str> = doc["runs"][0]["tool"]["driver"]["notifications"]
+        .as_array()
+        .expect("driver notifications")
+        .iter()
+        .filter_map(|d| d["id"].as_str())
+        .collect();
+    assert!(
+        declared.contains(&"CTADL0014.sanitizer-without-site"),
+        "{declared:?}"
+    );
+}
+
+/// `sanitize.c` under an absorbing query, with its sources and no sink, so that a sink's argument
+/// absorbs: a sanitizer on `esc` leaves no absorption past its calls, and a sanitizer on
+/// `ext_escape`, which has no body, takes its argument out of the absorptions.
+#[test]
+fn a_sanitized_callee_does_not_absorb() {
+    static SOURCES: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = SOURCES.get_or_init(|| tempfile::tempdir().unwrap()).path();
+    let sources = dir.join("sanitize-sources.ctadl");
+    if !sources.exists() {
+        let text: String = std::fs::read_to_string(c_fixture("sanitize.ctadl"))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("sink("))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+        std::fs::write(tmp.path(), text).unwrap();
+        tmp.persist(&sources).unwrap();
+    }
+    // Each absorption, `callee#k`, with the calls its argument is reached at.
+    let absorptions = |model: Option<SanitizeModel>| -> BTreeMap<String, u64> {
+        let mut models = vec![sources.clone()];
+        models.extend(model.map(SanitizeModel::path));
+        let doc: Value = serde_json::from_str(&run_sarif(
+            SanitizeModel::project(),
+            &models,
+            Some("source -> each absorbing"),
+        ))
+        .unwrap();
+        let named = absorbing_paths(&doc);
+        absorbing_results(&doc)
+            .into_iter()
+            .zip(named)
+            .map(|(result, (_, absorption))| {
+                let calls = result["properties"]["callSitesReached"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("no callSitesReached: {result}"));
+                (absorption, calls)
+            })
+            .collect()
+    };
+    let expected = |rows: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        rows.iter().map(|&(a, n)| (a.to_string(), n)).collect()
+    };
+    // Without sanitizers, `sink_sql`'s argument is reached at its calls in `sql_escaped`,
+    // `sql_raw` and `wrapped`.
+    assert_eq!(
+        absorptions(None),
+        expected(&[("ext_escape#0", 1), ("sink_html#0", 1), ("sink_sql#0", 3)])
+    );
+    // With `esc` sanitized, the flow paths through its calls reach no absorption.
+    assert_eq!(
+        absorptions(Some(SanitizeModel::Esc)),
+        expected(&[("ext_escape#0", 1), ("sink_sql#0", 2)])
+    );
+    // With `ext_escape`'s return sanitized too, its argument is no absorption.
+    assert_eq!(
+        absorptions(Some(SanitizeModel::Unsited)),
+        expected(&[("sink_sql#0", 2)])
+    );
+}
+
 // The Flowy fixtures, on the engine.
 
 /// The Flowy fixtures, each with the selections it is checked under.
@@ -1380,6 +1777,17 @@ fn every_form_follows_from_the_table() {
             &model.table(),
             &absorbing_forms(absorbing_selections()),
             |form| absorbing_answer(model, form),
+        );
+    }
+    // sanitize.c, without sanitizers and with one on `esc`'s return: every form reports exactly
+    // the unsanitized flow paths, none through a call of `esc`, to a sink of either kind, and the
+    // one through `wrap`, whose own summary crosses the call.
+    for model in [None, Some(SanitizeModel::Esc)] {
+        check_forms(
+            &format!("sanitize.c with {model:?}"),
+            &SanitizeModel::table(model),
+            &sanitize_forms(),
+            |form| sanitize_answer(model, form),
         );
     }
 

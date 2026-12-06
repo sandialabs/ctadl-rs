@@ -677,6 +677,13 @@ enum ExtrasKind {
     Get,
 }
 
+/// Whether calls of the function named `name` are ones whose extras get and put the model
+/// rewrites as reads and writes of the receiver's access paths, straight between the caller's
+/// variables, by the test [`emit_extras_assigns`] applies.
+pub(crate) fn is_rewritten_extras_call(name: &str) -> bool {
+    JavaSig::parse(name).is_some_and(|sig| extras_op(sig).is_some())
+}
+
 fn extras_op(sig: JavaSig<'_>) -> Option<ExtrasOp> {
     if sig.class == INTENT {
         if sig.name == "putExtra" {
@@ -723,6 +730,33 @@ fn path(name: &str) -> Path {
 mod tests {
     use super::*;
     use crate::facts::{Function, PackedInsnSiteId, Str};
+
+    #[test]
+    fn extras_get_and_put_are_rewritten_calls() {
+        for (name, rewritten) in [
+            (
+                "Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            (
+                "Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                true,
+            ),
+            (
+                "Landroid/os/Bundle;->getString(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            ("Landroid/os/Bundle;->putInt(Ljava/lang/String;I)V", true),
+            (
+                "Landroid/content/Intent;->getAction()Ljava/lang/String;",
+                false,
+            ),
+            ("Ljava/lang/String;->trim()Ljava/lang/String;", false),
+            ("getStringExtra", false),
+        ] {
+            assert_eq!(is_rewritten_extras_call(name), rewritten, "{name}");
+        }
+    }
 
     #[test]
     fn emits_static_intent_api_summary_rows() {

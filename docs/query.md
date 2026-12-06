@@ -36,12 +36,14 @@ query(each source -> each absorbing);  // one flow path per connected source and
 The output says which query it answered. A run on an index records it in
 `runs[0].properties.query`: `text`, the query in one canonical spelling (`any` left out, set
 members sorted, no name); `name`, when the query has one; `eachSource` and `eachSink`, booleans,
-whether that side is `each`, `eachSink` being the right side's whichever relation it names; and
-`results`, the number of path results, or of absorbing results in an absorbing run
-(`ctadl-ascent/src/query_engine/formatter.rs:1805-1825`). A run with no index only checks the
-models, answers no query and records none. A result does not name the query. A path result's
-rule is always `C0001.tainted-path` and an absorbing result's always `C0007.absorbing-function`;
-a run reports the one or the other, as its query names `sink` or `absorbing`.
+whether that side is `each`, `eachSink` being the right side's whichever relation it names;
+`results`, the number of path results, or of absorbing results in an absorbing run; and
+`sanitizerSites`, the number of sanitizer sites the run applied ([Sanitizers](#sanitizers)), only
+when it is not zero (`ctadl-ascent/src/query_engine/formatter.rs:1920-1946`). A run with no index
+only checks the models, answers no query and records none. A result does not name the query. A
+path result's rule is always `C0001.tainted-path` and an absorbing result's always
+`C0007.absorbing-function`; a run reports the one or the other, as its query names `sink` or
+`absorbing`.
 
 ## The contract
 
@@ -60,9 +62,10 @@ model with no `kind` anywhere is as fully served as one with kinds.
 - `S ⊆ Src`, `T ⊆ Snk`: the sources and sinks the query's two sides select. A bare side
   selects all of `Src` or all of `Snk`; a side that selects by kind selects fewer
   ([Kinds and label pairs](#kinds-and-label-pairs)).
-- `Paths`: the valid taint paths of the index that have a step. A path `π` starts at a source
-  `src(π)`, with that source's saturating flag, and ends at a sink `snk(π)`. A step is a move
-  of the data to a call site, not an edge of the index: across a call, by a call edge, a return
+- `Paths`: the valid taint paths of the index that have a step and no sanitized step
+  ([Sanitizers](#sanitizers)). A path `π` starts at a source `src(π)`, with that source's
+  saturating flag, and ends at a sink `snk(π)`. A step is a move of the data to a call site,
+  not an edge of the index: across a call, by a call edge, a return
   edge or the call's effect by a summary or a model, or onto a sink on another vertex than the
   source's. So a path to a sink on another vertex has a step already, and a source whose vertex
   is also a sink reaches that sink exactly by a route that leaves the vertex and comes back to
@@ -202,10 +205,54 @@ by no source in `S`, and so on. So for `each S -> each absorbing`,
   argument at. Nothing adds an access path.
 - **Needs no sink.** An absorbing query is answered with no sink declared or matched. Sinks
   still match, still get their `C0004` results, and still keep their arguments from absorbing.
+- **Sanitizers.** `APaths` holds only unsanitized flow paths ([Sanitizers](#sanitizers)). A
+  callee in `B` that a function-anchored sanitizer names, on any port, has no absorption, and an
+  argument of a call that is a sanitizer site is no absorbing vertex: the sanitizer says what the
+  call hands back is safe. `CTADL0014` still counts such a callee as one with no body or model.
 - **What `B` sees.** `B` is what the index sees. Through the `pcode` frontend on a Mach-O
   binary, a call to a function the binary does not define goes through a thunk that the
   frontend gives a one-block body, so the index sees a body: no such call absorbs, and
   `CTADL0111` does not name it either.
+
+### Sanitizers
+
+A sanitizer ([portcullis.md](portcullis.md#sanitizers)) takes flow paths out of `Paths`; the
+contract is otherwise the same.
+
+- A **sanitizer site** is a call `c` and a port of it, at an access path `p`, where a sanitizer
+  applies: a call of a function whose every resolved target carries a function-anchored
+  sanitizer on the port, or a call a call-site-anchored sanitizer matches. Its vertex is `c`'s
+  call-argument variable for the port.
+- A **crossing** of `c` is a step that carries an output of `c` to the caller, onto one of `c`'s
+  call-argument variables: the call's effect by a summary or a model, from another of `c`'s
+  call-argument variables or from a global other than the actual `c` wires to that variable (a
+  callee that hands back a global it read); or a return edge out of a callee at `c`. The caller's
+  copy of an actual into its call-argument variable carries an input, and is no crossing.
+- A **sanitized step** is a crossing of a sanitizer site's call that lands on the site's vertex
+  at `p` or an access path extending `p`. A flow path with one is sanitized.
+
+So `Reach` holds the pairs that some unsanitized flow path connects, and every form, "one path
+per", absence and determinism hold over the unsanitized flow paths: a pair whose every flow path
+is sanitized is not reported, and its absence is exact. A sanitizer has no kind and does not
+depend on the sink: a sanitized flow path is out of `Paths` whatever its sink. With no
+sanitizer site, `Paths` and every result are what they are without sanitizers.
+
+The definition follows the rows the index writes, which leaves some flows uncut. Each reports
+more, never less:
+
+- **A sanitizer hidden in a summary.** A call into a function whose body calls a sanitizer is
+  crossed by that function's summary, not by the sanitizer's call, so it is not sanitized.
+- **A global handed back to itself.** When a call stores its result to the global the callee
+  returns (`g = f();`, with `f` returning `g`), the summary's row and the caller's copy are one
+  row from `g`, the wired actual, so it is no crossing.
+- **A saturating taint above the port.** A saturating taint that crosses the call at a strict
+  prefix of `p` stands for every access path under it, `p` included, but lands on no access path
+  that is `p` or extends it, so it is not cut; a later read of `p` in the caller is not a
+  crossing either.
+- **Effects that join the caller's variables.** The Android model of intent extras joins the
+  call's actuals, not its call-argument variables, so no step lands on a site there.
+  `CTADL0014` names a sanitizer rule that cuts nothing there, as it names one that cuts
+  nothing for another reason ([portcullis.md](portcullis.md#sanitizers)).
 
 ### Reading the output
 
@@ -454,6 +501,18 @@ depend on it.
   into a JNI library and back names the Java calls only.
   [debugging.md](debugging.md), *Comparing two query outputs*, describes the steps of a code
   flow.
+- **Sanitizers.** The run resolves its sanitizers to sanitizer sites once, over the resolved call
+  edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:480-491`).
+  The search graph gives each site's call-argument variable a barrier: the port's access path
+  and the variable of the wired actual, in a table with one bit per graph variable and the
+  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1157-1179`). A step onto a
+  variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
+  crossing, is not generated; every other step pays the one bit test
+  (`ctadl-ascent/src/query_engine/compact.rs:1442-1456`). The barriers are the graph's and do not
+  depend on the sink, so every search of a run sees the same ones, and a run makes the searches
+  it would make without sanitizers. With no site the table allocates nothing, and the successors
+  are those without sanitizers, in the same order. The `QUERY_STATS` line ends with
+  `sanitizer_sites` when there is a site (`ctadl-ascent/src/query_engine/search.rs:176-193`).
 
 ## Deviations
 

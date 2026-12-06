@@ -1,0 +1,9 @@
+source(F::return, kind = "UserInput") :-
+  fun(F, name = "source", parent = "LSanitizerFlow;");
+
+sink(F::arg(0), kind = "Sql") :-
+  fun(F, name = "sqlSink", parent = "LSanitizerFlow;");
+
+sanitizer(F::return) :- fun(F, name = "escape");
+
+query(each source -> each sink);

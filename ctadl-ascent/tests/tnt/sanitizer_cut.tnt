@@ -1,0 +1,30 @@
+// A SANITIZER CUTS THE CROSSING ONTO ITS PORT. `esc` returns its argument, and
+// `sanitizer_cut.models.ctadl` declares its return a sanitizer: a flow path that crosses a call
+// of `esc` onto its return is not reported, whatever the sink's taint label, while one around the
+// call is. `wrap` calls `esc` in its body, so its summary carries its argument to its return: a
+// call of `wrap` is not sanitized.
+def esc(x): 1
+{
+start:
+  return x;
+}
+
+def wrap(x): 1
+{
+start:
+  r = esc(x);
+  return r;
+}
+
+def main() {
+start:
+  s = source(S);
+  errsource(s, T);
+  r = esc(s);
+  errsink(r, S);
+  errsink(r, T);
+  sink(s, S);
+  w = wrap(s);
+  sink(w, S);
+  return;
+}

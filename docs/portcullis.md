@@ -56,7 +56,7 @@ commands, so a model given only to the wrong one does nothing:
 
 | heads | consumed by | why |
 | --- | --- | --- |
-| `source`, `sink` | `ctadl query` | they define the search, which runs over a finished index |
+| `source`, `sink`, `sanitizer` | `ctadl query` | they define the search, which runs over a finished index |
 | `query` | `ctadl query` | it says which paths of that search to report |
 | `propagation`, `bridge`, `access_paths`, `dispatch`, the mode heads | `ctadl index` | they become facts the index fixpoint consumes, and it is fixed by the time a query runs |
 
@@ -136,8 +136,11 @@ A callee has no body and no model by the test the index's `CTADL0111.call-withou
 notification uses, so every callee an absorbing query names, that notification names too. A
 callee the index has a summary for, from a `propagation` or another index-time model, has a
 model: taint into an argument its model says nothing of is not reported. A function named only
-by `source` or `sink` heads has none. One absorption is one callee argument, however many calls
-reach it. An argument that holds a sink, selected or not, does not absorb: a flow into it is
+by `source` or `sink` heads has none. A sanitizer ([Sanitizers](#sanitizers)) cuts an absorbing
+query's flow paths as it cuts a sink query's, and a callee that a function-anchored sanitizer
+names, on any port, does not absorb, nor does an argument of a call that is a sanitizer site. One
+absorption is one callee argument, however many calls reach it. An argument that holds a sink,
+selected or not, does not absorb: a flow into it is
 what a sink query reports, and the sink function's other arguments still absorb. A source on an
 argument of such a call reaches its absorption only across a call, as a source on a sink's
 vertex reaches that sink. An absorbing query needs no sink: one is answered with sources alone,
@@ -160,8 +163,9 @@ so an absorbing run reports no `C0001` result and a sink run no absorption; for 
   declare a source or a sink, hashed whole, and `ctadl query` warns that the index should be
   rebuilt when its own such files differ: the index's dispatch models were checked against those
   endpoints. A query edited in a file that also declares a source or a sink raises that warning,
-  though the index does not depend on the query. A file that holds only a query is never hashed,
-  so one set of sources and sinks can be asked several questions:
+  though the index does not depend on the query. A file that declares no source or sink is never
+  hashed, such as one that holds only a query or only sanitizers, so one set of sources and sinks
+  can be asked several questions, with or without sanitizers:
 
   ```bash
   echo 'query(source -> each sink);' > per-sink.ctadl
@@ -216,10 +220,11 @@ over strings, several constraints all holding. `kind` is the only attribute a si
 with constraints selects a source or a sink when one of its kinds satisfies every constraint, so
 it never selects one with no kind: neither `sink(kind = "Log")` nor `sink(kind != "Log")`
 selects a sink with no kind. A bare side selects every source or every sink, with kinds or
-without. A path result lists the kinds of its source in `taintLabels` and those of its sink in
-`sinkLabels`, each empty when that end has none; [query.md](query.md#reading-the-output) says
-more. [Output relations](#6-output-relations) says how the kinds of several heads on one port
-combine.
+without. A sanitizer has no kind: it cuts flow paths to every sink, whatever the sink's kinds
+(see [Sanitizers](#sanitizers)). A path result lists the kinds of its source in `taintLabels`
+and those of its sink in `sinkLabels`, each empty when that end has none;
+[query.md](query.md#reading-the-output) says more. [Output relations](#6-output-relations)
+says how the kinds of several heads on one port combine.
 
 ### The built-in defaults
 
@@ -236,8 +241,8 @@ import, chosen by the frontend:
 
 Your `--models` files are added on top, and a mode head of yours outranks a default's (see
 [Mode priority](#mode-priority)). `--no-default-models` on `ctadl index` or `ctadl go`
-leaves `--models` as the complete set. There are no default sources or sinks: what to search for
-is yours to say.
+leaves `--models` as the complete set. There are no default sources, sinks or sanitizers: what
+to search for is yours to say.
 
 ### Checking a model file before you index
 
@@ -260,11 +265,12 @@ The output is ordinary SARIF, and its notifications say what the rules selected:
 | notification | what it says |
 | --- | --- |
 | `CTADL0008` | There was no index, so this is a model check, and what a model check cannot decide (below). |
-| `CTADL0004` | A rule declared a source, sink or propagation and matched nothing, and why: its body matched no function, or its `local` atom matched no local of the functions it did. |
+| `CTADL0004` | A rule declared a source, sink, sanitizer or propagation and matched nothing, and why: its body matched no function, or its `local` atom matched no local of the functions it did. |
 | `CTADL0010` | A bridge rule paired no functions in the programs checked. |
 | `CTADL0011` | What each live rule matched: the count, and a few of the names. |
 | `CTADL0012` | A model file that could not be read, a malformed rule or `query`, or a second `query`. The rest of the file is still checked. |
 | `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. A side that selects by kind selects nothing when no endpoint it faces has a kind that satisfies it, as when none has a kind at all. Only a run on an index writes it: a model check answers no query. |
+| `CTADL0014` | A sanitizer rule matched a function but cuts nothing, and why (see [Sanitizers](#sanitizers)). Only a run on an index writes it: the reasons need the index's calls. |
 | `CTADL0100` | The totals. |
 
 Rules are numbered from 0 in file order. The run exits non-zero, because the query asked for
@@ -272,6 +278,8 @@ could not be answered, and the built-in defaults are not loaded, as they never a
 query`. What a model check cannot tell you:
 
 - **Call-site anchors** count the callees the matched call sites name, not the sites.
+- **Sanitizer sites.** Which calls a sanitizer applies at depends on the index's call targets,
+  so a sanitizer rule is counted by what it matched, as a source or a sink rule is.
 - **`arg(_)`** expands over an arity only the index knows; it is counted as one port.
 - **A matched function can still be missing from the index.** The query then raises `CTADL0005`.
 - **Bridge pair counts.** Whether a bridge paired anything is known; how many calls it covers is
@@ -540,6 +548,7 @@ The point of a model file is to derive these.
 | --- | --- | --- |
 | `source(<port>)` | an anchored port | `kind`, `saturating` (default `false`) |
 | `sink(<port>)` | an anchored port | `kind`, `wildcard` (default `true`) |
+| `sanitizer(<port>)` | an anchored port | — |
 | `propagation(<flow>)` | a flow within **one** function | — |
 | `bridge(<flow>)` | a flow between **two** functions | — |
 | `access_paths("…")` | a literal path | — |
@@ -857,8 +866,84 @@ sink(S::arg(0), kind = "TaintedData") :-
 ```
 
 A call site matches by the callee it **names**: a call written against `Base.run` matches a rule
-selecting `Base.run`, not an override `Mid.run` it may dispatch to. Only sources and sinks take
-a call-site anchor; a propagation and a bridge are whole-function summaries.
+selecting `Base.run`, not an override `Mid.run` it may dispatch to. Only sources, sinks and
+sanitizers take a call-site anchor; a propagation and a bridge are whole-function summaries.
+
+### Sanitizers
+
+A `sanitizer` head says that what a call hands back on a port is safe: a flow path that takes
+the call's output on that port is not reported, whatever its sink.
+
+```
+// What escape returns is safe: sqlSink(escape(data)) is not reported, sqlSink(data) is.
+sanitizer(F::return) :- fun(F, name = "escape");
+
+// Only escape's calls inside handleRequest.
+sanitizer(S::return) :-
+  callsite(C, S, callee_string = G), fun(G, name = "escape"), fun(C, name = "handleRequest");
+```
+
+- **The port** is `return`, `arg(N)`, `arg(_)` or `arg(I)`, extended or not by a
+  [path](#paths), anchored at a function or a call site. A `local(L)` or `self` port, a global
+  anchor, and any attribute, `kind` included, are load-time errors, which a model check reports
+  as `CTADL0012`. Heads that match one port give one sanitizer. The access path a port names
+  covers the access paths that equal or extend it; a sanitizer adds no access path, and there
+  is no `.*`.
+- **Where it applies.** A sanitizer on a function applies at each call site of it whose every
+  resolved target carries a function-anchored sanitizer on that port. At a virtual call that may
+  also reach an override without one it applies nowhere, because the call's summary does not say
+  which target a flow went through. A sanitizer anchored at a call site applies at that site,
+  whatever its targets. Each call and port where one applies is a *sanitizer site*.
+- **What it cuts** is the call's output on the port: a step that carries what the call writes
+  back to the caller onto the port, at the access path it names or an extension of it. That is
+  the call's summary or a `propagation`, from another argument of the call or from a global the
+  callee read, and a return out of the callee's body. What goes into the call is not cut: the flow from an argument
+  into the body, the steps and sinks inside the body, and a source on the port itself all stay.
+  An argument port cuts what the call writes to that argument, and nothing already there:
+  taint in a buffer before `escape_in_place(buf)` stays in it. A flow path that takes a
+  sanitized output is not reported, and the query looks for another between the same ends
+  ([query.md](query.md#sanitizers)).
+- **Every sink.** A sanitizer has no kind and cuts flow paths to every sink, of every kind. A
+  function that is safe for some sinks and not others (an HTML escape before a SQL sink) is left
+  a plain `propagation`, at the cost of reporting its safe uses too.
+- **It needs a crossing to cut.** A call to a function with no body and no `propagation` has no
+  summary, so no flow path crosses it: it already cuts every flow, for every sink, by accident.
+  A sanitizer on it cuts nothing more until the index has a `propagation` for it; the two
+  together say "data flows through `htmlspecialchars`, and what comes out is safe". The
+  propagation is read by `ctadl index`, the sanitizer by `ctadl query`. The built-in defaults
+  declare no sanitizer; some have propagations for escaping functions, and PHP's have none for
+  `htmlspecialchars` or `mysqli_real_escape_string`.
+- **Only the calls the flow path crosses itself.** A call to a wrapper whose body calls the
+  sanitizer is crossed by the wrapper's summary, which hides the inner call, so it is not
+  sanitized: declare the wrapper a sanitizer too.
+- **Phase.** `ctadl query` and the query step of `ctadl go` read sanitizers. `ctadl index`
+  ignores them and counts them in its message ([Phases](#phases)), and its index is the same
+  with or without them. A sanitizer cannot be written in the JSON format.
+- **Output.** A sanitizer adds no result, and no property to a flow path result: it is never a
+  `source` or a `sink` and gives no `taintLabels` or `sinkLabels`. When the run applied a
+  sanitizer site, `runs[0].properties.query` and `CTADL0100` record how many as
+  `sanitizerSites`. `CTADL0004` and `CTADL0011` count sanitizer rules as they count source and
+  sink rules, and a function the index lacks gets `CTADL0005`.
+- **`CTADL0014`** names each sanitizer rule that matched a function and cuts nothing, with the
+  first of these reasons that holds:
+
+  | reason | the rule |
+  | --- | --- |
+  | `noCallSite` | has no sanitizer site, and the index has no call of a function it matched. A function behind a `dispatch` model, whose calls the model replaced, is one. |
+  | `targetNotSanitized` | has no sanitizer site, and a call of a function it matched can also reach a target with no function-anchored sanitizer on the port. |
+  | `writesPastArguments` | has a site at a call whose built-in model writes past the call's arguments, between the caller's own variables, so no step lands on the port. Android's `Intent` and `Bundle` extras getters and setters are such calls: a sanitizer on `getStringExtra`'s return cuts nothing, and a `propagation` does not help. |
+  | `noBodyOrSummary` | has sites, and none of their callees has a body or a summary, so no step crosses those calls. Add a `propagation` for them. |
+
+  A rule is judged by what it matched alone. A function-anchored sanitizer whose calls all reach
+  an unsanitized target is named `targetNotSanitized` even where another rule's call-site anchor
+  makes the same call a sanitizer site.
+- **What it cannot say.** A guard or a validator (`is_numeric`, a whitelist) works through a
+  branch condition, which the analysis ignores. A sanitizer holds for every source and every
+  sink, and none hangs off a global. One below the port's root, such as `F::return.body`, does
+  not cut a saturating taint that crosses the call above that access path, at `return`: that
+  taint stands for every access path under `return`, `.body` included, and a later read of
+  `.body` in the caller is reported. A plain source's taint at `return.body` is cut, and its
+  taint at `return.hdr` is not.
 
 ### `access_paths`
 
@@ -913,9 +998,9 @@ dropped with it, which is what keeps a multi-artifact index streaming rather tha
 ### Phases
 
 The engine is phased. `ctadl index` keeps the `propagation` / `bridge` / `access_paths` /
-`dispatch` / mode heads; `ctadl query` keeps the `source` / `sink` ones and the `query`
-statement. Each says how many rules contributed nothing to it, and a rule contributing at least
-one head to the running phase is never counted:
+`dispatch` / mode heads; `ctadl query` keeps the `source` / `sink` / `sanitizer` ones and the
+`query` statement. Each says how many rules contributed nothing to it, and a rule contributing at
+least one head to the running phase is never counted:
 
 ```
 source(F::return), propagation(F::return <- F::arg(0)) :- fun(F, name = "openConnection");
@@ -926,7 +1011,8 @@ statements it ignores, in the same message.
 
 `ctadl index` does match the `source` / `sink` heads too, without reporting on them: a matched
 endpoint in a call signature's targets refuses that signature's `dispatch` model, so a file with
-both kinds of rule belongs on both commands.
+both kinds of rule belongs on both commands. It does not match `sanitizer` heads: a sanitizer
+refuses no `dispatch` model, and the index is the same with or without them.
 
 ---
 
@@ -1054,6 +1140,7 @@ looks exactly like a clean program.
 | Mark a function's output as untrusted | `source(F::return)` |
 | Mark a whole value, every offset and field, as untrusted (`argv`) | `source(…, saturating = true)` |
 | Flag a dangerous API | `sink(F::arg(N))` |
+| Declare what a function hands back safe, for every sink | `sanitizer(F::return)`, and a `propagation` for `ctadl index` when the function has no body |
 | Summarize a library function CTADL cannot see | `propagation(…)`, often with a `sink` |
 | A result computed from a whole object (`toString`, `hashCode`, a serializer) | `propagation(F::return.#value <-* F::arg(0))`; see below |
 | A source or sink only in some calling contexts | a port anchored at a `callsite` site |
@@ -1117,5 +1204,5 @@ and Lua's `tostring`, this way, and keep exact copies for `String`, `StringBuffe
 - **Do not name lua functions by `%anonN`.** A function with no name of its own is numbered by a
   counter that runs across the whole import, so adding a file renumbers the rest. Pin it by its
   module and a `uses_field` or `arity` test, or give it a name in the source.
-- **Propagations at index time, sources and sinks at query time.** Pass the same file to both;
-  each command takes its half.
+- **Propagations at index time; sources, sinks and sanitizers at query time.** Pass the same
+  file to both; each command takes its half.

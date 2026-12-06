@@ -234,8 +234,8 @@ peg::parser! {
         // `!name_char()` keeps `sourcefoo` from lexing as `source` followed by junk.
         rule out_rel() -> &'input str
             = quiet!{
-                $(("source" / "sink" / "propagation" / "bridge" / "access_paths" / "dispatch"
-                   / "skip_analysis" / "analyze" / "mem2reg_full" / "mem2reg_window")
+                $(("source" / "sink" / "sanitizer" / "propagation" / "bridge" / "access_paths"
+                   / "dispatch" / "skip_analysis" / "analyze" / "mem2reg_full" / "mem2reg_window")
                   !name_char())
             }
             / expected!("output relation")
@@ -815,7 +815,7 @@ impl Builder {
             return None;
         }
         match relation {
-            "source" | "sink" => {
+            "source" | "sink" | "sanitizer" => {
                 if !flows.is_empty() {
                     self.error(
                         span,
@@ -833,6 +833,17 @@ impl Builder {
                     );
                     return None;
                 };
+                if relation == "sanitizer" {
+                    for (name, _, aspan) in attrs {
+                        self.error(
+                            aspan,
+                            format!(
+                                "'{name}' is not an attribute of 'sanitizer', which takes none"
+                            ),
+                        );
+                    }
+                    return Some(HeadKind::Sanitizer { port });
+                }
                 let mut saturating = false;
                 let mut wildcard = true;
                 let mut label = None;

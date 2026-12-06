@@ -364,6 +364,15 @@ pub fn check_with_config<P: AsRef<Path>>(
         })
         .collect();
     crate::query_engine::merge_endpoints(&mut endpoints);
+    // The sanitizers come from the sibling models, as `ctadl query` builds them.
+    let sanitizers = crate::query_engine::build_sanitizer_sites(
+        &model_matches.sanitizers,
+        &source_info.sites,
+        &index_facts.compute_arg_arity().into_iter().collect(),
+        &final_call,
+        &index_facts.actual_param,
+    )
+    .sites;
 
     if let Some(dot_path) = dump_index_graph {
         let mut file = std::fs::File::create(dot_path)
@@ -409,6 +418,7 @@ pub fn check_with_config<P: AsRef<Path>>(
         endpoints,
         wildcard_sinks: Vec::new(),
         query: check_query(),
+        sanitizers,
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 

@@ -579,14 +579,14 @@ mod tests {
 
     use super::*;
     use crate::facts::{
-        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, InsnId, Label,
-        PackedInsnSiteId, Path, RETURN_INDEX,
+        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GlobalId, InsnId,
+        Label, PackedInsnSiteId, Path, RETURN_INDEX,
     };
     use crate::models::portcullis::parse::parse_program;
     use crate::query_engine::search::tests::{
         call_arg, field_path, formal, sink, sink_at, source, source_at,
     };
-    use crate::query_engine::{QueryFacts, merge_endpoints};
+    use crate::query_engine::{QueryFacts, SanitizerSite, merge_endpoints};
     use ctadl_ir::graph::LazySuccessors;
 
     fn spec(text: &str) -> QuerySpec {
@@ -1269,6 +1269,23 @@ mod tests {
             wire(&mut facts, 10, 0, x);
             with_calls(facts, &[(10, BODILESS)], &[BODILESS])
         };
+        // `r = m(s)` with `m` modelled, its summary from argument 0 to the return, the return
+        // sanitized; then `r` passed to a bodiless call.
+        let mut through = facts_with(
+            vec![(caller, call_arg(12, RETURN_INDEX), e, call_arg(12, 0), e)],
+            vec![(e,)],
+            vec![source(1, s, false)],
+        );
+        wire(&mut through, 12, 0, s);
+        wire(&mut through, 12, RETURN_INDEX, r);
+        wire(&mut through, 10, 0, r);
+        let mut through = with_calls(
+            unreached(through),
+            &[(12, MODELLED), (10, BODILESS), (20, BODILESS)],
+            &[BODILESS],
+        );
+        through.sanitizers = vec![sanitizer(12, RETURN_INDEX, e, Some(r))];
+
         // The same, and a route out of the argument and back across the call at 11, by its
         // summary.
         let round_trip = out_param(vec![
@@ -1277,6 +1294,30 @@ mod tests {
             (caller, call_arg(11, 1), e, call_arg(11, 0), e),
             (caller, x, e, call_arg(11, 1), e),
         ]);
+
+        // `s` and `x` passed to a bodiless call that is a sanitizer site on `port`.
+        let sanitized_at = |port: i16| {
+            let mut facts = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+            wire(&mut facts, 10, 0, s);
+            wire(&mut facts, 10, 1, x);
+            wire(&mut facts, 10, RETURN_INDEX, r);
+            let mut facts = with_calls(
+                unreached(facts),
+                &[(10, BODILESS), (20, BODILESS)],
+                &[BODILESS],
+            );
+            let actual = if port == RETURN_INDEX { r } else { x };
+            facts.sanitizers = vec![sanitizer(10, port, e, Some(actual))];
+            facts
+        };
+
+        // `s` passed to two calls of one bodiless callee, the first a sanitizer site.
+        let mut other_call = facts_with(vec![], vec![(e,)], vec![source(1, s, false)]);
+        wire(&mut other_call, 10, 0, s);
+        wire(&mut other_call, 10, RETURN_INDEX, r);
+        wire(&mut other_call, 11, 0, s);
+        let mut other_call = with_calls(other_call, &[(10, BODILESS), (11, BODILESS)], &[BODILESS]);
+        other_call.sanitizers = vec![sanitizer(10, RETURN_INDEX, e, Some(r))];
 
         type Rows = &'static [(&'static str, u32, i16, u32)];
         let rows: Vec<(&str, QueryFacts, Rows, Path)> = vec![
@@ -1305,6 +1346,30 @@ mod tests {
                 "a source on an argument, out and back across a call",
                 round_trip,
                 &[("10.0", BODILESS, 0, 5)],
+                e,
+            ),
+            (
+                "a flow path cut by a sanitizer before a bodiless call",
+                through,
+                &[],
+                e,
+            ),
+            (
+                "a bodiless call sanitized on its return",
+                sanitized_at(RETURN_INDEX),
+                &[],
+                e,
+            ),
+            (
+                "a bodiless call sanitized on an argument",
+                sanitized_at(1),
+                &[],
+                e,
+            ),
+            (
+                "another call of a callee sanitized at one call",
+                other_call,
+                &[("s", BODILESS, 0, 1)],
                 e,
             ),
         ];
@@ -1446,6 +1511,361 @@ mod tests {
             "query(each source -> each absorbing);",
         ] {
             assert_eq!(run(&facts, text), run(&reversed, text), "{text}");
+        }
+
+        // Nor on the order of the sanitizers: `s1` reaches `t1` only through the return of the
+        // call at 10, sanitized at `.f` and at the empty access path, and `s2` around it.
+        let f = FunctionId::new(1);
+        let e = Path::empty();
+        let copy = |dst, src| (f, dst, e, src, e);
+        let (arg, ret) = (call_arg(10, 0), call_arg(10, RETURN_INDEX));
+        let mut sanitized = facts_with(
+            vec![
+                copy(arg, local("s1")),
+                copy(ret, arg),
+                copy(local("t1"), ret),
+                copy(local("t1"), local("s2")),
+            ],
+            vec![(e,)],
+            vec![
+                source(1, local("s1"), false),
+                source(1, local("s2"), false),
+                sink(1, local("t1")),
+            ],
+        );
+        sanitized.call = vec![(site(10), FunctionId::new(2))];
+        sanitized.sanitizers = vec![
+            sanitizer(10, RETURN_INDEX, field_path("f"), Some(local("t1"))),
+            sanitizer(10, RETURN_INDEX, e, Some(local("t1"))),
+            sanitizer(10, 0, e, Some(local("s1"))),
+        ];
+        let mut reversed = sanitized.clone();
+        reversed.endpoints.reverse();
+        reversed.sanitizers.reverse();
+        let text = "query(each source -> each sink);";
+        assert_eq!(pairs(&sanitized, text), [pair("s2", "t1")]);
+        assert_eq!(run(&sanitized, text), run(&reversed, text));
+    }
+
+    /// The sanitizer on `formal` of function 1's call at `insn`, at `path`, with its wired actual.
+    fn sanitizer(
+        insn: u64,
+        formal: i16,
+        path: Path,
+        actual: Option<FlowVariable>,
+    ) -> SanitizerSite {
+        SanitizerSite {
+            caller: FunctionId::new(1),
+            site: site(insn),
+            formal: FormalIndex::new(formal),
+            path,
+            actual,
+        }
+    }
+
+    /// A sanitizer cuts a flow path where it crosses the sanitized call onto the port: by a
+    /// summary step from another argument or from a global, or by a `Return`, whatever the sink.
+    /// It cuts nothing else: not what enters the call, not the callee's body, not a source on
+    /// the port, not a landing off the port's access path or above it, not a row from another
+    /// call, and not a call whose summary holds the call to the sanitizer. Each row is answered
+    /// with its sanitizers and without them.
+    #[test]
+    fn a_sanitizer_cuts_the_crossing() {
+        let (caller, esc, w) = (FunctionId::new(1), FunctionId::new(2), FunctionId::new(3));
+        let e = Path::empty();
+        let (f, g, h) = (field_path("f"), field_path("g"), field_path("h"));
+        let f_g = f.concat(&g);
+        let (a, r, s, x, y) = (local("a"), local("r"), local("s"), local("x"), local("y"));
+        let (r1, r2) = (local("r1"), local("r2"));
+        let global = FlowVariable::global(GlobalId::new("held"));
+        let (arg, ret) = (call_arg(10, 0), call_arg(10, RETURN_INDEX));
+        let on_return = |path, actual| sanitizer(10, RETURN_INDEX, path, actual);
+        let with = |mut facts: QueryFacts, sanitizers: Vec<SanitizerSite>| {
+            facts.call.push((site(10), esc));
+            facts.sanitizers = sanitizers;
+            facts
+        };
+        // `r = esc(a)`: `a` is wired into the argument, which the summary copies into the
+        // return, which the caller copies into `r`.
+        let summarized = |sinks: Vec<QueryEndpoint>| {
+            let mut assign = vec![
+                (caller, arg, e, a, e),
+                (caller, ret, e, arg, e),
+                (caller, r, e, ret, e),
+            ];
+            assign.extend(sinks.iter().map(|ep| (caller, ep.vertex.0, e, ret, e)));
+            let mut endpoints = vec![source(1, a, false), sink(1, r)];
+            endpoints.extend(sinks);
+            facts_with(assign, vec![(e,)], endpoints)
+        };
+        let kinds = |var, kinds: &[&str]| {
+            let mut ep = sink(1, var);
+            ep.labels = kinds.iter().map(|k| Label((*k).into())).collect();
+            ep
+        };
+        let (t1, t2, t3, t4) = (local("t1"), local("t2"), local("t3"), local("t4"));
+        // A `Return` from function 2's `Shared` formal 0, written from `s`, into the argument
+        // at call site 1, copied from `x`, itself a copy of `y`.
+        let returned = {
+            let mut facts = call_facts(FormalType::Shared, vec![source(2, s, false), sink(1, y)]);
+            facts.assign = vec![
+                (caller, x, e, y, e),
+                (caller, actual(1), e, x, e),
+                (esc, formal(0), e, s, e),
+            ];
+            merge_endpoints(&mut facts.endpoints);
+            facts.sanitizers = vec![sanitizer(1, 0, e, Some(x))];
+            facts
+        };
+        let ret_name = name(&ret);
+        let w_site = PackedInsnSiteId::try_from_parts(w, InsnId::new(30)).unwrap();
+
+        let rows: Vec<(&str, QueryFacts, Vec<(&str, &str)>, Vec<(&str, &str)>)> = vec![
+            (
+                "a summary step from the argument to the sanitized return",
+                with(summarized(vec![]), vec![on_return(e, Some(r))]),
+                vec![],
+                vec![("a", "r")],
+            ),
+            (
+                "the same with no sanitizer",
+                with(summarized(vec![]), vec![]),
+                vec![("a", "r")],
+                vec![("a", "r")],
+            ),
+            (
+                "sinks of kinds Sql, Html, both and none behind the sanitized return",
+                with(
+                    summarized(vec![
+                        kinds(t1, &["Sql"]),
+                        kinds(t2, &["Html"]),
+                        kinds(t3, &["Html", "Sql"]),
+                        kinds(t4, &[]),
+                    ]),
+                    vec![on_return(e, Some(r))],
+                ),
+                vec![],
+                vec![
+                    ("a", "r"),
+                    ("a", "t1"),
+                    ("a", "t2"),
+                    ("a", "t3"),
+                    ("a", "t4"),
+                ],
+            ),
+            (
+                "a Return from a Shared formal onto a sanitized argument",
+                returned,
+                vec![],
+                vec![("s", "y")],
+            ),
+            (
+                "taint entering the sanitizer's argument, to a sink in its body",
+                with(
+                    {
+                        let mut facts = facts_with(
+                            vec![(caller, arg, e, a, e), (esc, x, e, formal(0), e)],
+                            vec![(e,)],
+                            vec![source(1, a, false), sink(2, x)],
+                        );
+                        facts.formal_param = vec![(esc, formal(0), FormalType::Shared)];
+                        facts
+                    },
+                    vec![sanitizer(10, 0, e, Some(a)), on_return(e, None)],
+                ),
+                vec![("a", "x")],
+                vec![("a", "x")],
+            ),
+            (
+                "a source on the sanitized port itself",
+                with(
+                    facts_with(
+                        vec![(caller, ret, e, arg, e), (caller, r, e, ret, e)],
+                        vec![(e,)],
+                        vec![source(1, ret, false), sink(1, r)],
+                    ),
+                    vec![on_return(e, Some(r))],
+                ),
+                vec![(&ret_name, "r")],
+                vec![(&ret_name, "r")],
+            ),
+            (
+                "a port at .f: a landing at .f.g is cut, one at .h is not",
+                with(
+                    facts_with(
+                        vec![
+                            (caller, arg, e, a, e),
+                            (caller, ret, f_g, arg, e),
+                            (caller, ret, h, arg, e),
+                            (caller, r1, e, ret, e),
+                            (caller, r2, e, ret, e),
+                        ],
+                        vec![(e,), (f,), (f_g,), (h,)],
+                        vec![source(1, a, false), sink_at(1, r1, f_g), sink_at(1, r2, h)],
+                    ),
+                    vec![on_return(f, Some(r))],
+                ),
+                vec![("a", "r2")],
+                vec![("a", "r1"), ("a", "r2")],
+            ),
+            (
+                "a saturating landing at the empty access path under a port at .f",
+                with(
+                    facts_with(
+                        vec![
+                            (caller, arg, e, a, e),
+                            (caller, ret, e, arg, e),
+                            (caller, r, e, ret, e),
+                            (caller, x, e, r, f),
+                        ],
+                        vec![(e,), (f,)],
+                        vec![source(1, a, true), sink(1, x)],
+                    ),
+                    vec![on_return(f, Some(r))],
+                ),
+                vec![("a", "x")],
+                vec![("a", "x")],
+            ),
+            (
+                "a summary row from a global into the sanitized return",
+                with(
+                    facts_with(
+                        vec![
+                            (caller, global, e, a, e),
+                            (caller, ret, e, global, e),
+                            (caller, r, e, ret, e),
+                        ],
+                        vec![(e,)],
+                        vec![source(1, a, false), sink(1, r)],
+                    ),
+                    vec![on_return(e, Some(r))],
+                ),
+                vec![],
+                vec![("a", "r")],
+            ),
+            (
+                "a row onto the sanitized argument from another call's argument",
+                with(
+                    facts_with(
+                        vec![
+                            (caller, call_arg(11, 0), e, a, e),
+                            (caller, arg, e, call_arg(11, 0), e),
+                        ],
+                        vec![(e,)],
+                        vec![source(1, a, false), sink(1, arg)],
+                    ),
+                    vec![sanitizer(10, 0, e, None)],
+                ),
+                vec![("a", "10.0")],
+                vec![("a", "10.0")],
+            ),
+            (
+                "a call to w, whose summary holds its call to the sanitizer",
+                {
+                    let mut facts = summarized(vec![]);
+                    facts.assign.extend([
+                        (w, call_arg(30, 0), e, formal(0), e),
+                        (w, call_arg(30, RETURN_INDEX), e, call_arg(30, 0), e),
+                        (w, formal(RETURN_INDEX), e, call_arg(30, RETURN_INDEX), e),
+                    ]);
+                    facts.call = vec![(site(10), w), (w_site, esc)];
+                    facts.sanitizers = vec![SanitizerSite {
+                        caller: w,
+                        site: w_site,
+                        formal: FormalIndex::new(RETURN_INDEX),
+                        path: e,
+                        actual: None,
+                    }];
+                    facts
+                },
+                vec![("a", "r")],
+                vec![("a", "r")],
+            ),
+        ];
+        let text = "query(each source -> each sink);";
+        for (what, facts, cut, uncut) in rows {
+            let owned = |pairs: Vec<(&str, &str)>| -> Vec<(String, String)> {
+                pairs.into_iter().map(|(s, t)| pair(s, t)).collect()
+            };
+            let bare = QueryFacts {
+                sanitizers: Vec::new(),
+                ..facts.clone()
+            };
+            assert_eq!(
+                pairs(&bare, text),
+                owned(uncut),
+                "{what}, with no sanitizer"
+            );
+            assert_eq!(pairs(&facts, text), owned(cut), "{what}");
+        }
+    }
+
+    /// [`table_facts`]'s shape, in function 1, with `s1` and `s2` also wired into the argument
+    /// of a call at 10 whose summary copies it into the return, sanitized, which flows to `t1`:
+    ///
+    /// ```text
+    /// s1, s2 -> 10.0 -> 10.return -> t1      s1 -> m -> t2      s2 -> t2      s3      t3
+    /// ```
+    ///
+    /// `t1` is reached only through the sanitized return, so no form answers it, and each
+    /// answers one flow path per unit of its form over the rest.
+    #[test]
+    fn each_form_answers_its_table_with_a_sanitizer() {
+        let f = FunctionId::new(1);
+        let e = Path::empty();
+        let copy = |dst, src| (f, dst, e, src, e);
+        let (s1, s2, s3) = (local("s1"), local("s2"), local("s3"));
+        let (t1, t2, t3, m) = (local("t1"), local("t2"), local("t3"), local("m"));
+        let (arg, ret) = (call_arg(10, 0), call_arg(10, RETURN_INDEX));
+        let mut facts = facts_with(
+            vec![
+                copy(arg, s1),
+                copy(arg, s2),
+                copy(ret, arg),
+                copy(t1, ret),
+                copy(m, s1),
+                copy(t2, m),
+                copy(t2, s2),
+            ],
+            vec![(e,)],
+            vec![
+                with_kind(source(1, s1, false), "A"),
+                with_kind(source(1, s2, false), "B"),
+                with_kind(source(1, s3, false), "C"),
+                with_kind(sink(1, t1), "X"),
+                with_kind(sink(1, t2), "Y"),
+                with_kind(sink(1, t3), "Z"),
+            ],
+        );
+        facts.call = vec![(site(10), FunctionId::new(2))];
+        facts.sanitizers = vec![sanitizer(10, RETURN_INDEX, e, Some(t1))];
+        let reach: BTreeSet<_> = [pair("s1", "t2"), pair("s2", "t2")].into();
+        let none_to_t1 = |answer: &[(String, String)]| answer.iter().all(|(_, t)| t != "t1");
+
+        // One flow path in all, and it is in the table.
+        let any_any = pairs(&facts, "query(source -> sink);");
+        assert_eq!(any_any.len(), 1, "{any_any:?}");
+        assert!(reach.contains(&any_any[0]), "{any_any:?}");
+
+        // One flow path from each source that reaches a sink: s1 and s2, not s3.
+        let each_any = pairs(&facts, "query(each source -> sink);");
+        let starts: Vec<&str> = each_any.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(starts, ["s1", "s2"], "{each_any:?}");
+        assert!(each_any.iter().all(|p| reach.contains(p)), "{each_any:?}");
+
+        // One flow path to each sink a source reaches: t2 alone, not t1 behind the sanitizer.
+        let any_each = pairs(&facts, "query(source -> each sink);");
+        let sinks: BTreeSet<&str> = any_each.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(sinks, ["t2"].into(), "{any_each:?}");
+        assert_eq!(any_each.len(), 1, "{any_each:?}");
+
+        // One flow path for each pair with one: the table itself.
+        let each_each = pairs(&facts, "query(each source -> each sink);");
+        assert_eq!(each_each.len(), reach.len(), "{each_each:?}");
+        assert_eq!(each_each.iter().cloned().collect::<BTreeSet<_>>(), reach);
+
+        for answer in [&any_any, &each_any, &any_each, &each_each] {
+            assert!(none_to_t1(answer), "{answer:?}");
         }
     }
 

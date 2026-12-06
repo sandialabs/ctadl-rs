@@ -1,0 +1,3 @@
+// Loaded by `flowy_tests.rs` for the sibling `sanitizer_cut.tnt`: the return of `esc` is a
+// sanitizer.
+sanitizer(F::return) :- fun(F, name = "esc");

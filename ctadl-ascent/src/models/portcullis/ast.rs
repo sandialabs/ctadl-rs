@@ -65,7 +65,9 @@ impl Rule {
         let mut query_time = false;
         for head in &self.heads {
             match head.kind {
-                HeadKind::Source { .. } | HeadKind::Sink { .. } => query_time = true,
+                HeadKind::Source { .. } | HeadKind::Sink { .. } | HeadKind::Sanitizer { .. } => {
+                    query_time = true
+                }
                 // A dispatch model is read by codegen as it lowers each call site, so it is
                 // index-time like a propagation, never query-time.
                 HeadKind::Propagation { .. }
@@ -227,6 +229,11 @@ pub enum HeadKind {
         /// As for a source.
         label: Option<String>,
     },
+    /// A port whose output, as the caller sees it, is safe: the query cuts a flow path that
+    /// crosses the call onto it. It takes no attribute.
+    Sanitizer {
+        port: PortExpr,
+    },
     Propagation {
         flow: Flow,
     },
@@ -364,6 +371,7 @@ impl HeadKind {
             HeadKind::Dispatch { disposition } => disposition.flow(),
             HeadKind::Source { .. }
             | HeadKind::Sink { .. }
+            | HeadKind::Sanitizer { .. }
             | HeadKind::DeclaredPath { .. }
             | HeadKind::Mode(_) => None,
         }
@@ -373,6 +381,7 @@ impl HeadKind {
         match self {
             HeadKind::Source { .. } => "source",
             HeadKind::Sink { .. } => "sink",
+            HeadKind::Sanitizer { .. } => "sanitizer",
             HeadKind::Propagation { .. } => "propagation",
             HeadKind::Bridge { .. } => "bridge",
             HeadKind::DeclaredPath { .. } => "access_paths",
@@ -640,6 +649,7 @@ pub const BUILTIN_OPERATORS: &[&str] = &["regex_match"];
 pub const OUTPUT_RELATIONS: &[&str] = &[
     "source",
     "sink",
+    "sanitizer",
     "propagation",
     "bridge",
     "access_paths",

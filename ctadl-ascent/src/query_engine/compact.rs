@@ -56,8 +56,17 @@ whose node has no successors, so the value taint does not flow on from its conta
 With bodiless callees ([`QueryFacts::bodiless`]), each call-argument variable `call_arg(insn, k)`,
 `k >= 0`, of a call to one has an absorption `(callee, k)` per bodiless callee of the call, in a
 side table built once with the graph. A variable that holds a sink endpoint, wildcard or not, has
-none: the sink says what that argument is. The table changes no edge; an absorbing search reads
-it to tell its targets (`answer::Targets`).
+none: the sink says what that argument is. Nor does an argument of a call that is a sanitizer
+site ([`QueryFacts::sanitizers`]): what the call hands back is safe. The table changes no edge;
+an absorbing search reads it to tell its targets (`answer::Targets`).
+
+# Sanitizers
+
+A sanitizer site ([`QueryFacts::sanitizers`]) is a barrier on its call-argument variable, at the
+port's access path. A crossing of the call onto that variable, at the access path or an
+extension of it, is not a successor: what the call writes there is safe. Every other step onto
+the variable is kept, the caller's copy of an actual into it among them, so data still enters
+the call. The barriers are the graph's, the same for every search.
 */
 
 use std::cmp::Ordering;
@@ -521,7 +530,7 @@ impl<E> SideTable<E> {
     }
 
     /// Whether `v` has an entry.
-    #[inline]
+    #[inline(always)]
     fn has(&self, v: VarId) -> bool {
         self.has
             .get(v as usize / 64)
@@ -545,6 +554,16 @@ impl<E> SideTable<E> {
 /// An absorption: a bodiless callee and an argument position `k`. The tuple order is content
 /// order.
 pub(crate) type Absorption = (FunctionId, FormalIndex);
+
+/// A sanitizer site's port on its call-argument variable: a crossing of the call onto the
+/// variable at `path` or an extension of it is not taken. `actual` is the variable the call
+/// wires to the port, under [`home`], or [`NO_VAR`]: a step from any other global onto the
+/// port is a summary of a callee that hands back a global it read, and so a crossing.
+#[derive(Clone, Copy, Debug)]
+struct Barrier {
+    path: Path,
+    actual: VarId,
+}
 
 /// Lists of edges per variable: `edges[offsets[v]..offsets[v + 1]]` is `v`'s.
 struct Adjacency<E> {
@@ -703,6 +722,8 @@ pub(crate) struct CompactGraph {
     /// with a bodiless callee ([`QueryFacts::bodiless`]), one per such callee, sorted. A
     /// variable that holds a sink endpoint has none.
     absorptions: SideTable<Absorption>,
+    /// The sanitizer sites' barriers, by their call-argument variable.
+    barriers: SideTable<Barrier>,
 }
 
 /// The sorted `(key, value)` rows whose key is `k`.
@@ -1096,15 +1117,20 @@ impl CompactGraph {
         }
         // The calls to bodiless callees, by site, then one pass over `actual_param` for their
         // arguments. An argument with no id has no step onto it, and one with a sink endpoint
-        // is the sink's.
+        // is the sink's. A call that is a sanitizer site absorbs nothing.
         let mut rows: Vec<(VarId, Absorption)> = Vec::new();
         if !facts.bodiless.is_empty() {
             let mut bodiless: Vec<FunctionId> = facts.bodiless.iter().map(|(f,)| *f).collect();
             bodiless.sort_unstable();
+            let mut sanitized: Vec<PackedInsnSiteId> =
+                facts.sanitizers.iter().map(|s| s.site).collect();
+            sanitized.sort_unstable();
             let mut absorbing_calls: Vec<(PackedInsnSiteId, FunctionId)> = facts
                 .call
                 .iter()
-                .filter(|(_, callee)| bodiless.binary_search(callee).is_ok())
+                .filter(|(site, callee)| {
+                    bodiless.binary_search(callee).is_ok() && sanitized.binary_search(site).is_err()
+                })
                 .copied()
                 .collect();
             absorbing_calls.sort_unstable();
@@ -1128,6 +1154,29 @@ impl CompactGraph {
             rows.dedup();
         }
         let absorptions = SideTable::new(n, rows);
+        // A site whose variable has no id has no step onto it, and so no barrier.
+        let barriers = SideTable::new(
+            n,
+            facts
+                .sanitizers
+                .iter()
+                .filter_map(|s| {
+                    let InsnSiteId { insn_id, .. } = InsnSiteId::try_from(&s.site).unwrap();
+                    let var = id(&(s.caller, FlowVariable::call_actual(insn_id, s.formal)))?;
+                    let actual = s
+                        .actual
+                        .and_then(|a| id(&(home(s.caller, &a), a)))
+                        .unwrap_or(NO_VAR);
+                    Some((
+                        var,
+                        Barrier {
+                            path: s.path,
+                            actual,
+                        },
+                    ))
+                })
+                .collect(),
+        );
         drop(num);
 
         let graph = CompactGraph {
@@ -1151,6 +1200,7 @@ impl CompactGraph {
             value_of_source,
             sink_of_value,
             absorptions,
+            barriers,
         };
         graph.log_sizes(facts.call.len());
         graph
@@ -1177,7 +1227,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 18] {
+    fn sizes(&self) -> [(&'static str, usize); 19] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -1215,6 +1265,7 @@ impl CompactGraph {
             ("value_of_source", table(&self.value_of_source)),
             ("sink_of_value", table(&self.sink_of_value)),
             ("absorptions", self.absorptions.bytes()),
+            ("barriers", self.barriers.bytes()),
         ]
     }
 
@@ -1365,11 +1416,58 @@ impl CompactGraph {
     /// hop or the field-alias back-flow from a `Whole` node at a value path, or a step that
     /// keeps a `Whole` node's scope. Both steps that make one go across a call, so a `Whole`
     /// node has no origin.
+    ///
+    /// A sanitized step is left out (see [`cuts`](Self::cuts)). A graph with no barrier
+    /// branches on that once per call and gives the successors it would without sanitizers, in
+    /// the same order.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
         out: &mut Vec<(CompactNode, FlowEdge)>,
     ) {
+        if self.barriers.is_empty() {
+            self.successors_cut::<false>(node, out);
+        } else {
+            self.successors_cut::<true>(node, out);
+        }
+    }
+
+    /// Whether a step from `from` onto `to` at `p` is a sanitized step: `to` has a barrier at an
+    /// access path `p` is an extension of, and the step is a crossing of the barrier's call. A
+    /// `Return` step is one (`returning`); a step along an `assign` row, an address step, a
+    /// deep read or a saturating read is one when it comes from another call-argument variable
+    /// of the call, or from a global other than the barrier's wired actual. The bit test comes
+    /// first, inline, so a step onto a variable without a barrier pays only that.
+    #[inline(always)]
+    fn cuts(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
+        self.barriers.has(to) && self.cuts_barred(from, to, p, returning)
+    }
+
+    /// [`cuts`](Self::cuts) for a `to` with a barrier.
+    #[cold]
+    #[inline(never)]
+    fn cuts_barred(&self, from: VarId, to: VarId, p: &Path, returning: bool) -> bool {
+        self.barriers.of(to).iter().any(|b| {
+            p.is_extension_of(&b.path)
+                && (returning
+                    || self.same_call(from, to)
+                    || (self.keys[from as usize].1.is_global() && from != b.actual))
+        })
+    }
+
+    /// [`successors_into`](Self::successors_into), testing each step that may cross a call
+    /// against the barriers when `BARRED`.
+    ///
+    /// Not inlined, so that `successors_into` stays a small dispatch and each copy is compiled
+    /// on its own.
+    #[inline(never)]
+    fn successors_cut<const BARRED: bool>(
+        &self,
+        node: &CompactNode,
+        out: &mut Vec<(CompactNode, FlowEdge)>,
+    ) {
+        let cut =
+            |to: VarId, p: &Path, returning: bool| BARRED && self.cuts(node.var, to, p, returning);
         if node.bits & HIT_BIT != 0 {
             return;
         }
@@ -1438,6 +1536,7 @@ impl CompactGraph {
         for e in self.assign_by_src.of(v) {
             if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
                 && self.paths.contains(&p2)
+                && !cut(e.dst.var(), &p2, false)
             {
                 let value = is_value_path(&p2);
                 let across = (origin != 0 || value) && summary(e.dst);
@@ -1457,7 +1556,7 @@ impl CompactGraph {
         // at `src.k`, so a taint on that value reaches it, where the direct assign step above
         // only carries taint that lies under the offset. A fresh derivation, so `All`.
         for e in self.addrs_by_src.of(v) {
-            if e.key == p && self.paths.contains(&e.dp) {
+            if e.key == p && self.paths.contains(&e.dp) && !cut(e.dst.var(), &e.dp, false) {
                 push(
                     e.dst.var(),
                     e.dp,
@@ -1478,6 +1577,7 @@ impl CompactGraph {
             if let Some(rest) = p.strip_exact_prefix(&e.key)
                 && rest.under()
                 && self.paths.contains(&e.d)
+                && !cut(e.dst.var(), &e.d, false)
             {
                 let value = is_value_path(&e.d);
                 let across = (origin != 0 || value) && summary(e.dst);
@@ -1537,7 +1637,7 @@ impl CompactGraph {
         // such edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior.
         if level == TaintLevel::Saturating {
             for e in self.loads_by_src.of(v) {
-                if saturating_read(&e.q, &p) {
+                if saturating_read(&e.q, &p) && !cut(e.other.var(), &Path::empty(), false) {
                     push(
                         e.other.var(),
                         Path::empty(),
@@ -1582,6 +1682,9 @@ impl CompactGraph {
                 ObjectScope::All
             };
             for (site, to) in returns {
+                if cut(*to, &p, true) {
+                    continue;
+                }
                 push(*to, p, level, scope2, FlowEdge::Return(*site), true);
             }
         }
@@ -1644,6 +1747,7 @@ impl LazyAnnotation<CompactGraph> for TaintState {
 mod tests {
     use super::*;
     use crate::facts::{GlobalId, InsnId, RETURN_INDEX};
+    use crate::query_engine::SanitizerSite;
     use crate::query_engine::search::tests::{
         call_arg, field_path, formal, sink, source, source_at,
     };
@@ -1808,22 +1912,14 @@ mod tests {
         assert_eq!(g.block_function(g.num_blocks() as u32 - 1), GLOBAL_FRAME);
     }
 
-    /// Every successor of every node of [`numbering_facts`], with a few more rows, checked
-    /// against an oracle written apart from `successors_into`: its origin is cleared exactly
-    /// across a call, its scope is `Whole` exactly when it is a call's write to an argument's
-    /// whole value or carries one on, and the back-flow along a load is taken exactly by a taint
-    /// that may go back.
-    #[test]
-    fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
+    /// [`numbering_facts`] with a load `z = w.fld`, three summary rows of the call at 10 (one
+    /// onto an argument's `#value`) and a row between call-argument variables of two calls.
+    fn summary_facts() -> QueryFacts {
         let caller = FunctionId::new(1);
-        let x = FlowVariable::local("x".into());
-        let y = FlowVariable::local("y".into());
         let (z, w) = (
             FlowVariable::local("z".into()),
             FlowVariable::local("w".into()),
         );
-        let stored = FlowVariable::global(GlobalId::new("stored"));
-        let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
         let e = Path::empty();
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let fld = field_path("fld");
@@ -1840,6 +1936,27 @@ mod tests {
             (caller, call_arg(11, 0), e, call_arg(10, 0), e),
         ]);
         facts.paths.extend([(value,), (fld.concat(&value),)]);
+        facts
+    }
+
+    /// Every successor of every node of [`summary_facts`], checked against an oracle written
+    /// apart from `successors_into`: its origin is cleared exactly across a call, its scope is
+    /// `Whole` exactly when it is a call's write to an argument's whole value or carries one on,
+    /// and the back-flow along a load is taken exactly by a taint that may go back.
+    #[test]
+    fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
+        let caller = FunctionId::new(1);
+        let x = FlowVariable::local("x".into());
+        let y = FlowVariable::local("y".into());
+        let (z, w) = (
+            FlowVariable::local("z".into()),
+            FlowVariable::local("w".into()),
+        );
+        let stored = FlowVariable::global(GlobalId::new("stored"));
+        let loaded_into = FlowVariable::global(GlobalId::new("loaded_into"));
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let ret = call_arg(10, RETURN_INDEX);
+        let facts = summary_facts();
         let g = CompactGraph::new(&facts);
         let insn = |v: FlowVariable| {
             v.as_call_arg()
@@ -2057,6 +2174,108 @@ mod tests {
         assert!(load_steps > 0);
         assert!(whole(at(z), at(w), whole_scope));
         assert!(!whole(at(z), at(w), all));
+    }
+
+    /// Every successor of every node of [`summary_facts`], with a row from a global into
+    /// argument 1 of the call at 10, in a graph with one barrier on that argument: the
+    /// successors without the barrier, in the same order, less exactly the crossings onto it at
+    /// or below the barrier's access path. A crossing is a `Return` into it, or a step along an
+    /// `assign` row onto it from another call-argument variable of the call or from a global
+    /// other than the barrier's wired actual. The wiring `call_arg(10, 1) = x` is kept.
+    #[test]
+    fn a_barrier_removes_only_the_crossings() {
+        let caller = FunctionId::new(1);
+        let x = FlowVariable::local("x".into());
+        let stored = FlowVariable::global(GlobalId::new("stored"));
+        let e = Path::empty();
+        let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
+        let port = call_arg(10, 1);
+        let mut facts = summary_facts();
+        facts.assign.push((caller, port, e, stored, e));
+        let plain = CompactGraph::new(&facts);
+        let insn = |v: FlowVariable| {
+            v.as_call_arg()
+                .map(|c| CallArgId::try_from(c).unwrap().insn_id)
+        };
+        // Whether an `assign` row is taken forward from `from` onto `to`.
+        let forward_row = |from: VarId, to: VarId| {
+            let (from, to) = (plain.key_of(from), plain.key_of(to));
+            facts.assign.iter().any(|(rf, rd, _, rs, _)| {
+                to == (home(*rf, rd), *rd) && from == (home(*rf, rs), *rs)
+            })
+        };
+        let site = PackedInsnSiteId::try_from_parts(caller, InsnId::new(10)).unwrap();
+
+        // At the empty access path, the summary rows and the global are cut; at `#value`, only
+        // the landings at `#value`; with the global as the wired actual, the global is kept.
+        for (path, actual) in [(e, x), (value, x), (e, stored)] {
+            let crossing = |from: VarId, to: VarId, edge: FlowEdge| match edge {
+                FlowEdge::Return(_) => true,
+                FlowEdge::Call(_) => false,
+                _ => {
+                    let ((f, src), (f2, dst)) = (plain.key_of(from), plain.key_of(to));
+                    forward_row(from, to)
+                        && ((f == f2 && insn(src).is_some() && insn(src) == insn(dst))
+                            || (src.is_global() && src != actual))
+                }
+            };
+            let cut = |from: VarId, to: &CompactNode, edge: FlowEdge| {
+                plain.key_of(to.var()) == (caller, port)
+                    && to.path().is_extension_of(&path)
+                    && crossing(from, to.var(), edge)
+            };
+            let mut barred = facts.clone();
+            barred.sanitizers = vec![SanitizerSite {
+                caller,
+                site,
+                formal: FormalIndex::new(1),
+                path,
+                actual: Some(actual),
+            }];
+            let g = CompactGraph::new(&barred);
+            assert_eq!(g.num_vars(), plain.num_vars());
+            for var in 0..g.num_vars() as VarId {
+                assert_eq!(g.key_of(var), plain.key_of(var));
+            }
+
+            let (mut removed, mut from_global, mut kept_onto) = (0, 0, 0);
+            let (mut out, mut expected) = (Vec::new(), Vec::new());
+            for var in 0..g.num_vars() as VarId {
+                for (p,) in &facts.paths {
+                    for level in [TaintLevel::Plain, TaintLevel::Saturating] {
+                        for scope in [ObjectScope::All, ObjectScope::Fixed, ObjectScope::Whole] {
+                            let bare = CompactNode::new(var, *p, level, scope);
+                            let origins: &[Option<u32>] = if scope == ObjectScope::Whole {
+                                &[None]
+                            } else {
+                                &[None, Some(0)]
+                            };
+                            for &origin in origins {
+                                let node = bare.with_origin(origin);
+                                expected.clear();
+                                plain.successors_into(&node, &mut expected);
+                                let before = expected.len();
+                                expected.retain(|(to, edge)| !cut(var, to, *edge));
+                                removed += before - expected.len();
+                                if before > expected.len() && plain.key_of(var).1.is_global() {
+                                    from_global += 1;
+                                }
+                                kept_onto += expected
+                                    .iter()
+                                    .filter(|(to, _)| plain.key_of(to.var()) == (caller, port))
+                                    .count();
+                                out.clear();
+                                g.successors_into(&node, &mut out);
+                                assert_eq!(out, expected, "{node:?} under a barrier at {path:?}");
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(removed > 0, "{path:?}: nothing to cut");
+            assert!(kept_onto > 0, "{path:?}: nothing kept onto the port");
+            assert_eq!(from_global > 0, actual == x, "{path:?}, wired {actual:?}");
+        }
     }
 
     #[test]

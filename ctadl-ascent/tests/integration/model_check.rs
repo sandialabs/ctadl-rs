@@ -128,6 +128,49 @@ fn matched_unmatched_and_scoped_out_are_distinct() {
     );
 }
 
+/// A sanitizer rule is counted like a source or sink rule: one that matched is live
+/// (`CTADL0011`), one that matched nothing is dead (`CTADL0004`).
+#[test]
+fn matched_and_unmatched_sanitizers_are_distinct() {
+    let file = model_file(
+        ".ctadl",
+        r#"
+        sanitizer(F::return) :- fun(F, name = "esc");
+        sanitizer(F::return) :- fun(F, name = "nosuchfunction");
+        "#,
+    );
+    let outcome = check(&["esc"], &[&file]);
+
+    let matched = &outcome.check.matched;
+    assert_eq!(matched.len(), 1, "{matched:?}");
+    assert_eq!(matched[0].index, 0);
+    assert_eq!(matched[0].sample, vec!["esc".to_string()]);
+    assert_eq!(outcome.dead_declarations(), 1);
+
+    let diagnostics = outcome.into_diagnostics();
+    let out = NamedTempFile::with_suffix(".sarif").unwrap();
+    let project = AnalysisProject::ephemeral("test_project", &[] as &[&str], SubImports::All);
+    format_model_check_sarif(&project, out.path(), &diagnostics).unwrap();
+    let sarif: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(out.path()).unwrap()).unwrap();
+    let notifications = sarif["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+        .as_array()
+        .expect("configuration notifications");
+    let rules_with = |prefix: &str| -> Vec<u64> {
+        notifications
+            .iter()
+            .filter(|n| {
+                n["descriptor"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(prefix))
+            })
+            .map(|n| n["properties"]["generatorIndex"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(rules_with("CTADL0011"), vec![0], "{notifications:#?}");
+    assert_eq!(rules_with("CTADL0004"), vec![1], "{notifications:#?}");
+}
+
 /// A shape error in one file must not suppress the other file's report -- nor the rest of its
 /// own file's, however far past the bad generator the rest goes: the model check leaves a
 /// generator that does not migrate out and checks every other one.
