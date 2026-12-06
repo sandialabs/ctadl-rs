@@ -3196,7 +3196,7 @@ impl<'a> Lowerer<'a> {
         /// More patterns than this make the string any string.
         const MAX_PATTERNS: usize = 16;
         let any = || vec![vec![NamePart::Any]];
-        let union = |sides: &[Option<Node<'a>>]| {
+        let union = |sides: &[Option<Node<'a>>], depth: usize| {
             let mut out = Vec::new();
             for s in sides.iter().flatten() {
                 out.extend(self.name_patterns(*s, depth));
@@ -3256,7 +3256,7 @@ impl<'a> Lowerer<'a> {
                         }
                         out
                     }
-                    Some("??") => union(&[left, right]),
+                    Some("??") => union(&[left, right], depth),
                     _ => any(),
                 }
             }
@@ -3264,8 +3264,8 @@ impl<'a> Lowerer<'a> {
                 let body = e.child_by_field_name("body");
                 let alt = e.child_by_field_name("alternative");
                 match body {
-                    Some(_) => union(&[body, alt]),
-                    None => union(&[e.child_by_field_name("condition"), alt]),
+                    Some(_) => union(&[body, alt], depth),
+                    None => union(&[e.child_by_field_name("condition"), alt], depth),
                 }
             }
             "parenthesized_expression" => match named_of(e).as_slice() {
@@ -3273,13 +3273,7 @@ impl<'a> Lowerer<'a> {
                 _ => any(),
             },
             "variable_name" if depth < 4 => match self.last_assignment(self.var_name(e), e) {
-                Some(values) => {
-                    let mut out = Vec::new();
-                    for v in values {
-                        out.extend(self.name_patterns(v, depth + 1));
-                    }
-                    if out.len() > MAX_PATTERNS { any() } else { out }
-                }
+                Some(values) => union(&values.into_iter().map(Some).collect::<Vec<_>>(), depth + 1),
                 None => any(),
             },
             _ => any(),
