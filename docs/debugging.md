@@ -404,10 +404,13 @@ result, a `C0001.tainted-path` result of kind `fail` (an absent kind is `fail`),
 source and its sink in its `source` and `sink` properties. Each holds the end's `taintVertex`,
 the name of the function or global that owns it as `owner`, for an end at a call the name of the
 function that holds the call as `caller`, and its `physicalLocations` when it has any; `source`
-also holds `saturating`. Each matches the `C0003.taint-source` or `C0004.taint-sink` result of
-that source or sink ([query.md](query.md), *Reading the output*). A path result's
-connection is its ends, cut down by the form of the query the run records: `eachSource` and
-`eachSink` in the run's `query` property say whether each side is `each`.
+also holds `saturating`. An end on a global is located at the global's declaration. A PHP
+superglobal (`$_GET`, `$GLOBALS` and the like) has none, so an end on one has no
+`physicalLocations`, and its `C0003` or `C0004` result only a logical location. Each end
+matches the `C0003.taint-source` or `C0004.taint-sink` result of that source or sink
+([query.md](query.md), *Reading the output*). A path result's connection is its ends, cut down by
+the form of the query the run records: `eachSource` and `eachSink` in the run's `query`
+property say whether each side is `each`.
 
 The run of a query whose right side names `absorbing`, which its recorded `text` says, has
 absorbing results in place of path results: `C0007.absorbing-function` results of kind
@@ -503,18 +506,31 @@ are compared in order, each by its `kinds`, its location, and the `taintVertex`,
 - A source or sink step has `taintVertex` only. Every callee of its call site is in the
   result's `sourceFunctions` or `sinkFunctions`, sorted by name.
 
+A source or sink on a global has no call site. A global source's code flow opens with a
+`source` step where a function first takes the taint out of the global, and a global sink's
+closes with a `sink` step where a function last puts it in, as `source $g.deref in take`: the
+vertex on the global, and the function. When that happens at a call (the call's effect on the
+global by a summary or a model, a global passed as an argument, or a call's return written to
+the global), the step is at the call's line, names the call's callee, and takes the place of
+the `call` step there. Otherwise it is a read or a write in the function's body, of which the
+index keeps no instruction, and the step has the function's logical location and no physical
+location (`ctadl-ascent/src/query_engine/formatter.rs:2760-2783`,
+`ctadl-ascent/src/query_engine/formatter.rs:2788-2831`). Every other move through a global, one
+in the middle of a flow or between two globals, writes no step.
+
 A flow has one source and one sink, but its first or last step is not always the source or
 sink step. The sink step is not written when the step before it is at the same instruction (a
-return into the sink's own vertex, or a source and sink at one call with nothing between), and
-a source or sink with no call site (a global, or a function with no callers) gets no step. The
-path result's `source` and `sink` name its ends either way, which is why the default compares
-those and not the steps. Files written by an older `ctadl query` have no step properties, and
-their steps are compared by `kinds` and location. An absorbing result has no code flow at all:
-its `source` and `absorbed` name its ends, and `flowPathLength` the number of steps between
-them.
+return into the sink's own vertex, or a source and sink at one call with nothing between),
+unless it is a global sink's. A source or sink at a function with no callers gets no step, nor
+does a global one whose flow never leaves the globals. The path result's `source` and `sink`
+name its ends either way, which is why the default compares those and not the steps. Files
+written by an older `ctadl query` have no step properties, and their steps are compared by
+`kinds` and location. An absorbing result has no code flow at all: its `source` and `absorbed`
+name its ends, and `flowPathLength` the number of steps between them.
 
-A path no step of which resolves to a location is still reported, with no `codeFlows`: its
-location is the logical location of its sink's function, and the
+A path with any step has a code flow, even when no step of it has a line. Its location is its
+last step with a line, or with none the logical location of its sink's function. A path with no
+step is still reported, with no `codeFlows`, at that logical location, and the
 `CTADL0103.path-without-code-flow` notification counts such results.
 
 In both modes, the execution notifications (`toolExecutionNotifications`) of every invocation

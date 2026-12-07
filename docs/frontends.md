@@ -39,7 +39,7 @@ The same input should produce the same IR, regardless of thread count or hash or
 
 ## Trace every statement to its source
 
-Every statement and global should carry its location in the input, as a byte range in the file it came from. This is the express purpose of the `source-info` crate; *all* frontends must use it. Inside an archive, the location names the entry, such as a dex file in an APK. A finding is useful only if it can be traced back to the code.
+Every statement and global should carry its location in the input, as a byte range in the file it came from. This is the express purpose of the `source-info` crate; *all* frontends must use it. Inside an archive, the location names the entry, such as a dex file in an APK. A finding is useful only if it can be traced back to the code. The exception is a global the input never declares: PHP's superglobals, such as `$_GET` and `$GLOBALS`, carry no location rather than their first use, so a source or sink on one has only a logical location.
 
 ## Emit simple IR and keep language analysis in its own passes
 
