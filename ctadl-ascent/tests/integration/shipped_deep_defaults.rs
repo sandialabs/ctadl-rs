@@ -5,6 +5,9 @@
 //! digest. The caller reads `x` through the digest only if the default reads every path under
 //! the object, which an ordinary copy does not: it moves the object's own labels, not its
 //! fields'.
+//!
+//! One caller, `wrappedRead`, has no deep read: it reads through two input-stream wrappers, the
+//! shipped defaults' ordinary copies, into a buffer.
 
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts as fx;
@@ -17,7 +20,7 @@ use ctadl_ascent::models::{
 use ctadl_ir::Idx;
 use ctadl_ir::cir::builder::FunctionBuilder;
 use ctadl_ir::cir::call::{
-    CallStyle, Dispatch, JavaClass, JavaDispatch, JavaMethod, JavaSignature, JavaSimpleName,
+    CallEdges, CallStyle, Dispatch, JavaClass, JavaDispatch, JavaMethod, JavaSignature, JavaSimpleName,
     VirtualMethodTable,
 };
 use ctadl_ir::cir::{
@@ -27,6 +30,10 @@ use ctadl_ir::cir::{
 const GSON: &str = "Lcom/google/gson/Gson;";
 const TO_JSON: &str = "(Ljava/lang/Object;)Ljava/lang/String;";
 const TO_STRING: &str = "()Ljava/lang/String;";
+const BUFFERED_IN: &str = "Ljava/io/BufferedInputStream;";
+const DATA_IN: &str = "Ljava/io/DataInputStream;";
+const INIT: &str = "(Ljava/io/InputStream;)V";
+const READ: &str = "([B)I";
 
 /// `run(a, x)`: stores `x` at `o.f` and returns `a.<method>(o)`, the call declared on `cls`.
 /// Without an `operand`, it returns `o.<method>()`.
@@ -107,6 +114,57 @@ fn to_string_caller(name: &str, cls: &str) -> FunctionData {
     f
 }
 
+/// `run(this, in)`: wraps `in` in a `BufferedInputStream`, that in a `DataInputStream`, reads
+/// into a fresh `buf` and returns it.
+fn wrapped_read_caller(name: &str) -> FunctionData {
+    let mut f = FunctionData {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        f.params.parameters.push(ParameterType::Shared);
+    }
+    let mut fb = FunctionBuilder::new(&mut f);
+    fb.set_return_arity(1);
+    let body = fb.add_block();
+    let mut b = fb.at_block(body);
+    let input = b.new_param_var(ParameterIdx::new(1));
+    let buffered = b.new_local_var("buffered");
+    let data = b.new_local_var("data");
+    for (cls, this, inner) in [
+        (BUFFERED_IN, buffered.clone(), input),
+        (DATA_IN, data.clone(), buffered),
+    ] {
+        b.create_call(
+            CallStyle::DirectCall {
+                call_edges: CallEdges::Explicit(vec![format!("{cls}-><init>{INIT}")].into()),
+            },
+            Vec::new(),
+            vec![Exp::variable(this), Exp::variable(inner)],
+        );
+    }
+    let buf = b.new_local_var("buf");
+    b.create_assign(buf.clone(), Vec::<Exp>::new());
+    let count = b.new_local_var("count");
+    b.create_call(
+        CallStyle::JavaCall {
+            receiver: data,
+            method: ctadl_ir::cir::JavaMethodRef {
+                cls: DATA_IN.into(),
+                simple_name: "read".into(),
+                descriptor: READ.into(),
+                dispatch: JavaDispatch::Virtual,
+                super_start: None,
+            }
+            .into(),
+        },
+        vec![count],
+        vec![Exp::variable(buf.clone())],
+    );
+    b.create_ret(vec![Exp::variable(buf)]);
+    f
+}
+
 /// A library method with no flow of its own: whatever reaches its caller came from a model.
 fn library(name: &str, arity: usize) -> FunctionData {
     let mut f = FunctionData {
@@ -131,6 +189,8 @@ const TO_JSON_FIELD: &str =
     "Lcom/example/T;->toJsonField(Lcom/google/gson/Gson;Ljava/lang/Object;)Ljava/lang/String;";
 const DIGEST: &str = "Lcom/example/T;->digest(Ljava/lang/Object;)Ljava/lang/String;";
 const COPY: &str = "Lcom/example/T;->copy(Ljava/lang/StringBuilder;)Ljava/lang/String;";
+const WRAPPED_READ: &str =
+    "Lcom/example/T;->wrappedRead(Ljava/io/InputStream;)[B";
 
 /// What the index derived for the fixture's callers.
 struct Indexed {
@@ -179,8 +239,15 @@ impl Indexed {
 
 /// Indexes the fixture's callers with the shipped Java defaults and nothing else.
 fn index() -> Indexed {
-    let to_json = format!("{GSON}->toJson{TO_JSON}");
-    let functions = vec![
+    // Library methods with no body of their own: (class, simple name, descriptor).
+    let library_methods = [
+        (GSON, "toJson", TO_JSON),
+        (BUFFERED_IN, "<init>", INIT),
+        (DATA_IN, "<init>", INIT),
+        (DATA_IN, "read", READ),
+    ];
+    let library_names = library_methods.map(|(cls, name, desc)| format!("{cls}->{name}{desc}"));
+    let mut functions = vec![
         caller(
             EQUALS,
             "Ljava/lang/Object;",
@@ -191,8 +258,9 @@ fn index() -> Indexed {
         caller(TO_JSON_FIELD, GSON, "toJson", TO_JSON, true),
         caller(DIGEST, "Ljava/lang/Object;", "toString", TO_STRING, false),
         to_string_caller(COPY, "Ljava/lang/StringBuilder;"),
-        library(&to_json, 2),
+        wrapped_read_caller(WRAPPED_READ),
     ];
+    functions.extend(library_names.iter().map(|fid| library(fid, 2)));
     let mut program = Program::default();
     for f in functions {
         let idx = program.new_function();
@@ -201,12 +269,18 @@ fn index() -> Indexed {
     let mut info = ProgramInfo {
         program,
         vmt: test_vmt::with_method_names(VirtualMethodTable::new(Dispatch::Java {
-            methods: vec![(
-                JavaClass(GSON.into()),
-                JavaSimpleName("toJson".into()),
-                JavaSignature(TO_JSON.into()),
-                JavaMethod(to_json.as_str().into()),
-            )],
+            methods: library_methods
+                .iter()
+                .zip(&library_names)
+                .map(|((cls, name, desc), fid)| {
+                    (
+                        JavaClass((*cls).into()),
+                        JavaSimpleName((*name).into()),
+                        JavaSignature((*desc).into()),
+                        JavaMethod(fid.as_str().into()),
+                    )
+                })
+                .collect(),
             hierarchy: Default::default(),
             interfaces: Default::default(),
             abstract_methods: Default::default(),
@@ -294,4 +368,16 @@ fn a_string_like_to_string_is_an_exact_copy_under_modeled_dispatch() {
         indexed.deep_summary
     );
     assert!(!indexed.copies(DIGEST, 2));
+}
+
+/// What a stream reads comes from the stream it wraps, through `BufferedInputStream` and
+/// `DataInputStream`, into the buffer `read` fills.
+#[test]
+fn a_read_through_input_stream_wrappers_fills_the_buffer() {
+    let indexed = index();
+    assert!(
+        indexed.copies(WRAPPED_READ, 1),
+        "the wrapped stream reaches the buffer: {:?}",
+        indexed.summary
+    );
 }
