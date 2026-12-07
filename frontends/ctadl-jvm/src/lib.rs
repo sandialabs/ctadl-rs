@@ -287,8 +287,7 @@ struct Context {
     globals: cir::Globals,
     /// The methods the method being lowered calls; see [`Importer::ext`].
     ext: HashMap<String, Extern>,
-    /// The classes of the program and the methods each declares, to name a called method by the
-    /// class that declares it.
+    /// The program's classes; see [`JavaMethodResolution`].
     resolution: Arc<JavaMethodResolution>,
     /// The offset and length of each instruction lowered so far, in order. The statements of an
     /// instruction carry `1 +` its position here as their span id until [`resolve`] rewrites it

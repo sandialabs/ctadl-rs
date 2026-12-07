@@ -536,8 +536,7 @@ const OBJECT_METHODS: [(&str, &str); 3] = [
 /// The classes a Java program defines and the methods each declares, for finding the class that
 /// declares a method a call names (JVMS 5.4.3.3). A call names a method by the class it was
 /// compiled against, which may only inherit it: `new Sub().m()` names `Sub.m` though `Base`
-/// declares `m`. A front end names the callee by its declaring class instead, so the call reaches
-/// that class's body rather than a bodiless stub of its own.
+/// declares `m`.
 #[derive(Debug, Default)]
 pub struct JavaMethodResolution {
     classes: HashMap<String, ResolutionClass>,

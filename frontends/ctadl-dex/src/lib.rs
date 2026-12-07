@@ -390,8 +390,7 @@ struct Context {
     retag: HashMap<usize, String>,
     /// The program's key functions and constant-key calls; see [`keyed`].
     keyed: Arc<keyed::KeyedCalls>,
-    /// The classes of the program and the methods each declares, to name a called method by the
-    /// class that declares it.
+    /// The program's classes; see [`JavaMethodResolution`].
     resolution: Arc<JavaMethodResolution>,
     /// The specialization each redirected static call in the method being lowered calls instead
     /// of the method it names, by pc.
@@ -677,7 +676,7 @@ impl Importer {
                 *receivers.entry(id).or_default() |= receiver;
             }
             for (extern_id, receiver) in receivers {
-                let java_sig = match parser.method_signature(&extern_id) {
+                let mut java_sig = match parser.method_signature(&extern_id) {
                     Ok(sig) => sig,
                     Err(e) => {
                         self.dropped.externs.push((
@@ -701,7 +700,6 @@ impl Importer {
                 };
                 // A method the named class inherits from a class of the program is that
                 // class's: its stub, if it needs one, is the declaring class's.
-                let mut java_sig = java_sig;
                 if let Some(declaring) =
                     self.resolution
                         .declaring_class(&class_name, &method_name, &descr)
