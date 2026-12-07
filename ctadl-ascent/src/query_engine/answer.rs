@@ -579,8 +579,8 @@ mod tests {
 
     use super::*;
     use crate::facts::{
-        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GlobalId, InsnId,
-        Label, PackedInsnSiteId, Path, RETURN_INDEX,
+        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME,
+        GlobalId, InsnId, Label, PackedInsnSiteId, Path, RETURN_INDEX,
     };
     use crate::models::portcullis::parse::parse_program;
     use crate::query_engine::search::tests::{
@@ -721,8 +721,11 @@ mod tests {
         Some((v.0, arg.insn_id))
     }
 
-    /// A local's name, or `insn.formal` for a call-argument variable.
+    /// A local's name, a global's `$name`, or `insn.formal` for a call-argument variable.
     fn name(v: &FlowVariable) -> String {
+        if let Some(g) = v.as_global() {
+            return g.to_string();
+        }
         match v.as_local() {
             Some(local) => local.to_string(),
             None => {
@@ -981,6 +984,110 @@ mod tests {
                 assert_eq!(stats.searches, searches, "{what}: {text}");
                 assert_eq!(stats.shared_vertices, 1, "{what}: {text}");
                 // One path per pair: two paths with the same names start at the two levels.
+                for (i, p) in paths.iter().enumerate() {
+                    assert!(
+                        paths[..i]
+                            .iter()
+                            .all(|q| (q.start, q.sink) != (p.start, p.sink)),
+                        "{what}: {text}: {paths:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A source on a global's vertex reaches a sink on it through a read and a write of the
+    /// global, with or without a call between them, and through a flow between two globals. The
+    /// step from an endpoint's own key to its homed key and back is no route, nor is a field
+    /// taint's hop back along a read of a global. Checked as
+    /// [`a_source_on_a_sink_vertex_reaches_it_only_across_a_call`] checks its rows.
+    #[test]
+    #[ignore = "red: phase 2"]
+    fn a_source_on_a_global_reaches_it_through_the_global() {
+        /// The four forms, in the order a row lists its answers.
+        const FORMS: [&str; 4] = [
+            "query(source -> sink);",
+            "query(each source -> sink);",
+            "query(source -> each sink);",
+            "query(each source -> each sink);",
+        ];
+        let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
+        let e = Path::empty();
+        let q = field_path("q");
+        let (x, y) = (local("x"), local("y"));
+        let g = FlowVariable::global(GlobalId::new("g"));
+        let h = FlowVariable::global(GlobalId::new("h"));
+        let facts = facts_with;
+        let frame = GLOBAL_FRAME.id;
+        let on_g = || vec![source(frame, g, false), sink(frame, g)];
+        // `x = $g` in function 1, which passes `x` to function 2 at call 10, which writes it
+        // back with `$g = y`.
+        let mut read_call_write = facts(
+            vec![
+                (caller, x, e, g, e),
+                (caller, call_arg(10, 0), e, x, e),
+                (callee, y, e, formal(0), e),
+                (callee, g, e, y, e),
+            ],
+            vec![(e,)],
+            on_g(),
+        );
+        read_call_write.call = vec![(site(10), callee)];
+        read_call_write.formal_param = vec![(callee, formal(0), FormalType::Copied)];
+
+        type Pairs = &'static [(&'static str, &'static str)];
+        let gg: Pairs = &[("$g", "$g")];
+        let rows: Vec<(&str, QueryFacts, [Pairs; 4])> = vec![
+            (
+                "a read in one function and a write in another, joined by a call",
+                read_call_write,
+                [gg; 4],
+            ),
+            (
+                "a read and a write in one function, with no call",
+                facts(vec![(f, x, e, g, e), (f, g, e, x, e)], vec![(e,)], on_g()),
+                [gg; 4],
+            ),
+            (
+                "a flow from the global to another and back",
+                facts(
+                    vec![(GLOBAL_FRAME, h, e, g, e), (GLOBAL_FRAME, g, e, h, e)],
+                    vec![(e,)],
+                    on_g(),
+                ),
+                [gg; 4],
+            ),
+            (
+                "an endpoint on the global in a function: its own key to its homed key and back",
+                facts(vec![], vec![(e,)], vec![source(0, g, false), sink(0, g)]),
+                [&[]; 4],
+            ),
+            (
+                "a field source and sink on a local read from a field of the global",
+                facts(
+                    vec![(f, x, e, g, q)],
+                    vec![(e,), (q,)],
+                    vec![source_at(0, x, q), sink_at(0, x, q)],
+                ),
+                [&[]; 4],
+            ),
+        ];
+        for (what, facts, expected) in rows {
+            for (text, expected) in FORMS.into_iter().zip(expected) {
+                let expected: Vec<(String, String)> =
+                    expected.iter().map(|(s, t)| pair(s, t)).collect();
+                assert_eq!(pairs(&facts, text), expected, "{what}: {text}");
+
+                let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
+                let mut stats = AnswerStats::default();
+                let paths = answer_counted(&CompactGraph::new(&facts), &resolved, &mut stats);
+                let searches = if resolved.each_source {
+                    resolved.sources.len()
+                } else {
+                    1
+                };
+                assert_eq!(stats.searches, searches, "{what}: {text}");
+                assert_eq!(stats.shared_vertices, 1, "{what}: {text}");
                 for (i, p) in paths.iter().enumerate() {
                     assert!(
                         paths[..i]
