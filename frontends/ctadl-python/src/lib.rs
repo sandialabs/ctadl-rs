@@ -1085,12 +1085,18 @@ impl Lowering {
                     self.store_attr(stmts, cvar, ITEM_FIELD, value, si);
                 }
             }
+            // An extend adds the iterable's elements (its `.item`), so `[*args, x]`
+            // holds args' elements. The iterable itself is stored too, for one
+            // tainted as a whole (a string, an opaque result).
             "LIST_EXTEND" | "SET_UPDATE" | "DICT_UPDATE" | "DICT_MERGE" => {
                 let value = self.pop_exp(sim);
                 let i = insn.arg.unwrap_or(1) as usize;
                 if let Some(container) = sim.peek_at(i) {
                     let cvar = self.as_variable(stmts, container.exp.clone(), si);
-                    self.store_attr(stmts, cvar, ITEM_FIELD, value, si);
+                    let vvar = self.as_variable(stmts, value, si);
+                    let elt = self.load_attr(stmts, vvar.clone(), ITEM_FIELD, si);
+                    self.store_attr(stmts, cvar.clone(), ITEM_FIELD, Exp::variable(vvar), si);
+                    self.store_attr(stmts, cvar, ITEM_FIELD, Exp::variable(elt), si);
                 }
             }
 
