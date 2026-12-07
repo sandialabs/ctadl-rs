@@ -1,7 +1,5 @@
 //! A directory import recovers its classes, their bases and their methods, and emits them as a
-//! `Dispatch::Lua` table, the same on Python 3.10 and 3.12. Before 3.11 a code object has no
-//! qualname, so a method is found as a function nested in the class body, and its function is
-//! named by the module and its simple name alone.
+//! `Dispatch::Lua` table, the same on Python 3.10 and 3.12.
 //!
 //! Each version's interpreter is picked by `PYTHON`, which only a child process can set: the
 //! test runs this binary again per version, and a version whose interpreter is not on `PATH`

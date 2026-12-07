@@ -866,7 +866,7 @@ impl Lowering {
             // <=3.10 `async with`: sets up the cleanup block under the awaited
             // `__aenter__` result, leaving the stack as it was.
             "SETUP_ASYNC_WITH" => {}
-            // 3.12: the keyword names of the following `CALL`, which carry no data.
+            // 3.12: the keyword names of the following `CALL`.
             "KW_NAMES" => {
                 self.kw_names = parse_str_tuple(&self.const_slot(co, insn).0).len();
             }
@@ -1897,7 +1897,8 @@ impl Lowering {
         // Stack shape by version: 3.11+ `CALL` has [callable, self_or_null, args];
         // older `CALL_FUNCTION` has no self/null slot. `CALL_KW` (3.13+) and
         // `CALL_FUNCTION_KW` (<=3.10) also have the keyword-names tuple on top,
-        // which `argc` does not count; it names parameters and carries no data.
+        // which `argc` does not count; it carries no data, but says how many of the
+        // arguments, the last ones, are keyword arguments (3.12 says it in `KW_NAMES`).
         let kw_names = std::mem::take(&mut self.kw_names);
         let kw_names = if matches!(op, "CALL_KW" | "CALL_FUNCTION_KW") {
             parse_str_tuple(&self.pop_slot(sim).exp).len()
