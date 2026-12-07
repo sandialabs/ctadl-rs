@@ -296,10 +296,18 @@ Every matched source has one `C0003.taint-source` result and every matched sink 
 data: {vertex} in {owner}` or `Sink of tainted data: {vertex} in {owner}`, its `taintLabels`
 is the endpoint's kinds, possibly empty, and its `taintVertex` the vertex. A source result also
 has `saturating`, whether the source saturates; a sink result has none
-(`ctadl-ascent/src/query_engine/formatter.rs:3148-3213`). Heads that match one port, with
+(`ctadl-ascent/src/query_engine/formatter.rs:3373-3438`). Heads that match one port, with
 kinds or without, give one endpoint carrying all their kinds, so one such result; only a
 saturating and a plain source on one port stay two
 (`ctadl-ascent/src/query_engine/endpoints.rs:228-245`).
+
+A wildcard sink ([portcullis.md](portcullis.md#6-output-relations)) also has a `C0004` result
+at each strict extension of its port where a reported flow path ends: the sink moved to that
+access path, as `call-arg(17, 0).<extras>` beside `call-arg(17, 0)`
+(`ctadl-ascent/src/query_engine/search.rs:201-207`,
+`ctadl-ascent/src/query_engine/search.rs:299-327`). These results follow the reported paths: a
+flow path that a sanitizer cuts, or that the query does not select, adds none, while the result
+on the port itself stays.
 
 A path is written with a code flow when at least one of its steps resolves to a SARIF
 location. A path no step of which resolves is still reported: it has no `codeFlows`, its
