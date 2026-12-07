@@ -533,6 +533,100 @@ const OBJECT_METHODS: [(&str, &str); 3] = [
     ("hashCode", "()I"),
 ];
 
+/// The classes a Java program defines and the methods each declares, for finding the class that
+/// declares a method a call names (JVMS 5.4.3.3). A call names a method by the class it was
+/// compiled against, which may only inherit it: `new Sub().m()` names `Sub.m` though `Base`
+/// declares `m`. A front end names the callee by its declaring class instead, so the call reaches
+/// that class's body rather than a bodiless stub of its own.
+#[derive(Debug, Default)]
+pub struct JavaMethodResolution {
+    classes: HashMap<String, ResolutionClass>,
+}
+
+#[derive(Debug, Default)]
+struct ResolutionClass {
+    superclass: Option<String>,
+    interfaces: Vec<String>,
+    /// Each declared method's simple name followed by its descriptor, abstract ones included.
+    methods: HashSet<String>,
+}
+
+impl JavaMethodResolution {
+    /// Records that the program defines `class`, with its direct superclass and
+    /// super-interfaces.
+    pub fn add_class<'a>(
+        &mut self,
+        class: &str,
+        superclass: Option<&str>,
+        interfaces: impl IntoIterator<Item = &'a str>,
+    ) {
+        let entry = self.classes.entry(class.to_owned()).or_default();
+        entry.superclass = superclass.map(str::to_owned);
+        entry.interfaces = interfaces.into_iter().map(str::to_owned).collect();
+    }
+
+    /// Records that `class` declares the method `name` with `descriptor`.
+    pub fn add_method(&mut self, class: &str, name: &str, descriptor: &str) {
+        self.classes
+            .entry(class.to_owned())
+            .or_default()
+            .methods
+            .insert(format!("{name}{descriptor}"));
+    }
+
+    /// The class declaring the method a call naming `class.name` with `descriptor` resolves to,
+    /// searched as JVMS 5.4.3.3 does: `class`, then its superclasses, then the super-interfaces
+    /// of all of those, nearest first. Only classes the program defines are searched, so the
+    /// superclass walk stops at the first class it does not define.
+    ///
+    /// `None` when no class searched declares it, and for a constructor or class initializer,
+    /// which no class inherits.
+    pub fn declaring_class(&self, class: &str, name: &str, descriptor: &str) -> Option<&str> {
+        if matches!(name, "<init>" | "<clinit>") {
+            return None;
+        }
+        let member = format!("{name}{descriptor}");
+        if let Some((cls, entry)) = self.classes.get_key_value(class)
+            && entry.methods.contains(&member)
+        {
+            return Some(cls);
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut chain = Vec::new();
+        let mut next = Some(class);
+        while let Some(cls) = next {
+            let Some((cls, entry)) = self.classes.get_key_value(cls) else {
+                break;
+            };
+            if !seen.insert(cls) {
+                break;
+            }
+            if entry.methods.contains(&member) {
+                return Some(cls);
+            }
+            chain.push(entry);
+            next = entry.superclass.as_deref();
+        }
+        let mut queue: std::collections::VecDeque<&str> = chain
+            .iter()
+            .flat_map(|entry| entry.interfaces.iter().map(String::as_str))
+            .collect();
+        while let Some(iface) = queue.pop_front() {
+            let Some((iface, entry)) = self.classes.get_key_value(iface) else {
+                continue;
+            };
+            if !seen.insert(iface) {
+                continue;
+            }
+            if entry.methods.contains(&member) {
+                return Some(iface);
+            }
+            queue.extend(entry.interfaces.iter().map(String::as_str));
+        }
+        None
+    }
+}
+
 /// What a [`VirtualMethodTable`] says about types, as opposed to what a call site says about
 /// dispatch. A call records the instruction it came from, whatever its receiver's type turns
 /// out to be; this records what the import declares a type to be.
@@ -1162,5 +1256,69 @@ mod type_facts_tests {
             &[("LC;", "run", "()V")],
         );
         assert!(!is_sam(&vmt, "LC;"));
+    }
+}
+
+#[cfg(test)]
+mod java_method_resolution_tests {
+    use super::JavaMethodResolution;
+
+    /// `LSub;` extends `LBase;`, which extends `LTop;` and implements `LI;`. `LI;` extends `LJ;`.
+    /// `LOut;` is not the program's. Each class declares the methods listed beside it.
+    fn program() -> JavaMethodResolution {
+        let mut r = JavaMethodResolution::default();
+        for (class, sup, ifaces, methods) in [
+            ("LSub;", Some("LBase;"), &[][..], &["own()V"][..]),
+            ("LBase;", Some("LTop;"), &["LI;"], &["m()V", "<init>()V"]),
+            ("LTop;", Some("LOut;"), &[], &["top()V", "m()V"]),
+            ("LI;", Some("Ljava/lang/Object;"), &["LJ;"], &["dflt()V"]),
+            (
+                "LJ;",
+                Some("Ljava/lang/Object;"),
+                &[],
+                &["deep()V", "top()V"],
+            ),
+        ] {
+            r.add_class(class, sup, ifaces.iter().copied());
+            for m in methods {
+                let (name, descr) = m.split_at(m.find('(').unwrap());
+                r.add_method(class, name, descr);
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn finds_the_nearest_declaring_class_then_interfaces() {
+        let r = program();
+        let found = |cls: &str, name: &str| r.declaring_class(cls, name, "()V");
+        assert_eq!(found("LSub;", "own"), Some("LSub;"));
+        assert_eq!(
+            found("LSub;", "m"),
+            Some("LBase;"),
+            "the nearest superclass wins"
+        );
+        assert_eq!(
+            found("LSub;", "top"),
+            Some("LTop;"),
+            "superclasses before interfaces"
+        );
+        assert_eq!(found("LSub;", "dflt"), Some("LI;"));
+        assert_eq!(
+            found("LSub;", "deep"),
+            Some("LJ;"),
+            "super-interfaces of interfaces"
+        );
+        assert_eq!(found("LSub;", "absent"), None);
+        assert_eq!(
+            found("LOut;", "m"),
+            None,
+            "a class the program does not define"
+        );
+        assert_eq!(
+            found("LSub;", "<init>"),
+            None,
+            "constructors are not inherited"
+        );
     }
 }

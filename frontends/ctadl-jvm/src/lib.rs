@@ -31,8 +31,8 @@ use source_info::{ArtifactKey, SpanLen};
 use ctadl_import::error::{Error, ErrorContext};
 use ctadl_import::notifications::Notifications;
 use ctadl_ir::cir::call::{
-    CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
-    JavaSimpleName, VirtualMethodTable, is_method_handle_invoke,
+    CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaMethodResolution,
+    JavaSignature, JavaSimpleName, VirtualMethodTable, is_method_handle_invoke,
 };
 use ctadl_ir::*;
 
@@ -287,6 +287,9 @@ struct Context {
     globals: cir::Globals,
     /// The methods the method being lowered calls; see [`Importer::ext`].
     ext: HashMap<String, Extern>,
+    /// The classes of the program and the methods each declares, to name a called method by the
+    /// class that declares it.
+    resolution: Arc<JavaMethodResolution>,
     /// The offset and length of each instruction lowered so far, in order. The statements of an
     /// instruction carry `1 +` its position here as their span id until [`resolve`] rewrites it
     /// to the one [`Importer::intern`] interned.
@@ -502,6 +505,7 @@ impl Importer {
             .map(|c| ClassRows::describe(c.parser()))
             .collect();
         let mut jobs = Vec::new();
+        let mut resolution = JavaMethodResolution::default();
         for (class, (c, rows)) in classes.iter().zip(described).enumerate() {
             let ClassRows {
                 name,
@@ -511,6 +515,11 @@ impl Importer {
                 enclosing,
                 methods: method_rows,
             } = rows?;
+            resolution.add_class(
+                &enclosing.name,
+                enclosing.superclass.as_deref(),
+                enclosing.interfaces.iter().map(|i| &**i),
+            );
             if let Dispatch::Java {
                 hierarchy,
                 interfaces,
@@ -535,6 +544,7 @@ impl Importer {
                     access_flags,
                     has_code,
                 } = row;
+                resolution.add_method(&owner.0, &simple.0, &descriptor.0);
                 let fidx = builders.program.functions.functions.push(function);
                 builders.vmt.names.push(
                     FunctionNames::new(method.0.clone(), simple.0.clone())
@@ -576,7 +586,7 @@ impl Importer {
             }
         }
         timer.done(&format!("bookkeeping, {} jobs", jobs.len()));
-        self.lower_and_place(classes, builders, &jobs);
+        self.lower_and_place(classes, builders, &jobs, &Arc::new(resolution));
         timer.done("lower and place");
         Ok(())
     }
@@ -596,6 +606,7 @@ impl Importer {
         classes: &mut [Class],
         builders: &mut ProgramInfoBuilder,
         jobs: &[Job],
+        resolution: &Arc<JavaMethodResolution>,
     ) {
         use rayon::prelude::*;
 
@@ -606,9 +617,13 @@ impl Importer {
         let lower = |classes: &[Class], batch: &[Job]| -> Vec<Result<Lowered, ClassFileError>> {
             batch
                 .par_iter()
-                .map_init(Context::default, |ctx, job| {
-                    ctx.lower_job(classes[job.class].parser(), job)
-                })
+                .map_init(
+                    || Context {
+                        resolution: Arc::clone(resolution),
+                        ..Context::default()
+                    },
+                    |ctx, job| ctx.lower_job(classes[job.class].parser(), job),
+                )
                 .collect()
         };
         let mut file = None;
@@ -1025,6 +1040,25 @@ impl Context {
         }
     }
 
+    /// Records the method a call naming `class_name.method_name` with `descr` reaches as one the
+    /// body calls, and returns its signature: the method of the program's class that declares
+    /// it, if `class_name` inherits it from one, or else `class_name`'s.
+    fn declare_callee(
+        &mut self,
+        class_name: &str,
+        method_name: &str,
+        descr: &str,
+        is_instance: bool,
+    ) -> String {
+        let resolution = Arc::clone(&self.resolution);
+        let class_name = resolution
+            .declaring_class(class_name, method_name, descr)
+            .unwrap_or(class_name);
+        let java_sig = format!("{class_name}->{method_name}{descr}");
+        self.declare_extern(&java_sig, class_name, method_name, descr, is_instance);
+        java_sig
+    }
+
     fn decode_call(&mut self, call: &CallInfo, locals: &mut Locals) -> Option<Statement> {
         // Get call target
         let style = match &call.receiver {
@@ -1046,8 +1080,7 @@ impl Context {
                         let class_name = "L".to_owned() + &target.class_name + ";";
                         let method_name = &target.method_name;
                         let descr = &target.descriptor;
-                        let java_sig = class_name.to_owned() + "->" + method_name + descr;
-                        self.declare_extern(&java_sig, &class_name, method_name, descr, true);
+                        let java_sig = self.declare_callee(&class_name, method_name, descr, true);
                         CallStyle::DirectCall {
                             call_edges: CallEdges::Explicit([java_sig].into_iter().collect()),
                         }
@@ -1057,8 +1090,7 @@ impl Context {
                             "L".to_owned() + &call.target.as_ref().unwrap().class_name + ";";
                         let method_name = &call.target.as_ref().unwrap().method_name;
                         let descr = &call.target.as_ref().unwrap().descriptor;
-                        let java_sig = class_name.to_owned() + "->" + method_name + descr;
-                        self.declare_extern(&java_sig, &class_name, method_name, descr, false);
+                        let java_sig = self.declare_callee(&class_name, method_name, descr, false);
                         CallStyle::DirectCall {
                             call_edges: CallEdges::Explicit([java_sig].into_iter().collect()),
                         }
@@ -1114,8 +1146,7 @@ impl Context {
                                 locals,
                             ));
                         }
-                        let java_sig = class_name.to_owned() + "->" + method_name + descr;
-                        self.declare_extern(&java_sig, &class_name, method_name, descr, true);
+                        self.declare_callee(&class_name, method_name, descr, true);
                         CallStyle::JavaCall {
                             receiver: self.convert_location_to_var_ref(recv, locals),
                             method: JavaMethodRef {
@@ -1567,8 +1598,7 @@ impl Context {
         };
         // As `decode_call` names a call's target.
         let class_name = format!("L{class_name};");
-        let java_sig = format!("{class_name}->{name}{descriptor}");
-        self.declare_extern(&java_sig, &class_name, name, descriptor, is_instance);
+        let java_sig = self.declare_callee(&class_name, name, descriptor, is_instance);
         Some(Exp::new_object_ref(CallObject::FunctionPtr(
             java_sig.as_str().into(),
         )))
