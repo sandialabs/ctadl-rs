@@ -354,6 +354,8 @@ fn link_blocks(
                         from_sv.blidx, target_val
                     ),
                 ),
+                // A call that never returns ended the block: it has no fall-through either.
+                TerminatorKind::Unreachable => Ok(()),
             }
         } else {
             log::debug!("Final add {:?} -> {:?}", from_sv.blidx, target_val);
@@ -882,6 +884,9 @@ struct Context<'a> {
     /// the macro-suppression idiom `(free)(p)` quiet. Read through
     /// [`Context::names_a_value`].
     declared_functions: HashSet<String>,
+    /// Functions some unit declares never to return (see [`declares_noreturn`]). A statement
+    /// that calls one ends its block with [`TerminatorKind::Unreachable`].
+    noreturn_functions: HashSet<String>,
     /// This unit's file-scope variables, `extern` included; `hook(v)` calls through one.
     global_variables: HashSet<String>,
     /// This unit's file-scope variables, and separately its record members, by name: is
@@ -1144,11 +1149,13 @@ fn lower_units(
     let mut registries: Vec<UnitRegistry> = Vec::with_capacity(units.len());
     let mut type_names: HashSet<String> = HashSet::new();
     let mut declared_functions: HashSet<String> = HashSet::new();
+    let mut noreturn_functions: HashSet<String> = HashSet::new();
     for (unit, tree) in units.iter().zip(&trees) {
         let mut registry = UnitRegistry::default();
         collect_registry(&unit.source, tree.root_node(), &mut registry);
         type_names.extend(registry.type_names.iter().cloned());
         declared_functions.extend(registry.declared_functions.iter().cloned());
+        noreturn_functions.extend(registry.noreturn_functions.iter().cloned());
         registries.push(registry);
     }
     let global_renames = static_global_renames(units, &registries);
@@ -1176,6 +1183,7 @@ fn lower_units(
             struct_layouts: std::mem::take(&mut registries[index].struct_layouts),
             type_names: type_names.clone(),
             declared_functions: declared_functions.clone(),
+            noreturn_functions: noreturn_functions.clone(),
             global_variables: std::mem::take(&mut registries[index].global_variables),
             pointer_globals: std::mem::take(&mut registries[index].pointer_globals),
             pointer_members: std::mem::take(&mut registries[index].pointer_members),
@@ -1658,7 +1666,7 @@ fn declarator_member_name<'s>(decl: Node<'_>, source: &'s str) -> Option<(&'s st
 
 /// What a translation unit's declarations say about names, collected by
 /// [`collect_registry`] before any function is lowered. Layouts and globals stay per unit;
-/// the other two are unioned across the import by [`lower_units`], because units share
+/// the type names and the functions are unioned across the import by [`lower_units`], because units share
 /// the headers the input did not expand: a name one unit uses as a type (`u_int`) is a type
 /// in a unit that only casts to it, and a prototype in one unit says what the name is in
 /// all of them.
@@ -1667,6 +1675,7 @@ struct UnitRegistry {
     struct_layouts: HashMap<String, Vec<MemberSlot>>,
     type_names: HashSet<String>,
     declared_functions: HashSet<String>,
+    noreturn_functions: HashSet<String>,
     global_variables: HashSet<String>,
     /// The byte range of the first declarator of each file-scope variable a declaration
     /// without `extern` declares: where the global is declared.
@@ -1675,6 +1684,25 @@ struct UnitRegistry {
     static_globals: HashSet<String>,
     pointer_globals: HashMap<String, bool>,
     pointer_members: HashMap<String, bool>,
+}
+
+/// Whether a declaration or definition `node` of the function `declarator` declares says the
+/// function never returns: `_Noreturn` or `noreturn` among its modifiers, or a `[[noreturn]]` or
+/// `__attribute__((noreturn))` before or after the declarator.
+fn declares_noreturn(node: Node<'_>, declarator: Node<'_>, source: &str) -> bool {
+    let says = |n: Node<'_>| {
+        matches!(
+            n.kind(),
+            "type_qualifier" | "attribute_specifier" | "attribute_declaration"
+        ) && to_str(&n, source)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| matches!(word, "_Noreturn" | "noreturn" | "__noreturn__"))
+    };
+    let head = unparenthesize(declarator).filter(|d| d.kind() == "function_declarator");
+    [Some(node), head].into_iter().flatten().any(|n| {
+        let mut c = n.walk();
+        n.children(&mut c).any(says)
+    })
 }
 
 /// Is this node outside every function body?
@@ -1703,6 +1731,18 @@ fn collect_registry(source: &str, node: Node<'_>, registry: &mut UnitRegistry) {
         registry
             .type_names
             .insert(to_str(&node, source).to_string());
+    }
+    if matches!(node.kind(), "declaration" | "function_definition") {
+        let mut dcursor = node.walk();
+        for declarator in node.children_by_field_name("declarator", &mut dcursor) {
+            if let Some(head) = function_head(declarator)
+                && declares_noreturn(node, declarator, source)
+            {
+                registry
+                    .noreturn_functions
+                    .insert(to_str(&head.name, source).to_string());
+            }
+        }
     }
     if node.kind() == "declaration" {
         // A prototype, `int zzz(int);`. Only function-shaped declarators count:
@@ -2633,6 +2673,12 @@ impl<'a> Context<'a> {
                     && !_is_empty(&inner_child)
                 {
                     self.flatten_expr(program, inner_child, source, scope_view)?;
+                    // A call that never returns ends the block, as a `return` does.
+                    if self.calls_noreturn(inner_child, source) {
+                        program.functions[scope_view.fidx].blocks[scope_view.blidx].terminator =
+                            Some(Terminator::new_kind(TerminatorKind::Unreachable));
+                        return Ok(true);
+                    }
                 }
             }
             "update_expression" => {
@@ -4491,6 +4537,14 @@ impl<'a> Context<'a> {
             value = Some(self.flatten_expr(program, child, source, scope_view)?);
         }
         Ok(value.expect("cast_shaped_call rejects an empty operand list"))
+    }
+
+    /// Is `expr` a call of a function some unit declares never to return?
+    fn calls_noreturn(&self, expr: Node<'_>, source: &str) -> bool {
+        expr.kind() == "call_expression"
+            && expr.child_by_field_name("function").is_some_and(|f| {
+                f.kind() == "identifier" && self.noreturn_functions.contains(to_str(&f, source))
+            })
     }
 
     /// Is `name` a value: a variable in scope, a defined function or a prototype?

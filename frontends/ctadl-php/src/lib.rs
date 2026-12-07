@@ -96,7 +96,11 @@
 //!   outside a `try` returns from the function; exceptions do not cross calls.
 //! - **Operators.** `.` (concatenation), `??`, `?:` and `c ? a : b` flow their operands whole.
 //!   Arithmetic, comparison and logical operators, and the unary operators, supply values only
-//!   (`value(v)`, S19).
+//!   (`value(v)`, S19). The right operand of `||`, `&&`, `or`, `and` and `??`, and each arm of
+//!   `?:`, is evaluated on a branch of its own when it may not return ([`may_stop`]), so that
+//!   `$f = fopen(...) or die()` stops only on the branch that calls `die`.
+//! - **`exit` and `die`** call the external `exit` or `die` and end their block with
+//!   [`TerminatorKind::Unreachable`], so the code after them is unreachable.
 //!
 //! # What it leaves out
 //!
@@ -1330,6 +1334,16 @@ impl<'a> Lowerer<'a> {
         self.cur = None;
     }
 
+    /// Ends the current block (if any) with [`TerminatorKind::Unreachable`].
+    fn unreachable(&mut self, node: Node<'a>) {
+        if let Some(b) = self.cur {
+            let span = self.span(node);
+            self.program[self.fidx][b].terminator =
+                Some(Terminator::new(TerminatorKind::Unreachable, span));
+        }
+        self.cur = None;
+    }
+
     // ------------------------------------------------------------------
     // Blocks
     // ------------------------------------------------------------------
@@ -1449,14 +1463,8 @@ impl<'a> Lowerer<'a> {
                 self.references = saved;
             }
             "expression_statement" => {
-                let exprs = named_of(node);
-                for &e in &exprs {
+                for e in named_of(node) {
                     self.eval(e);
-                }
-                if let [e] = exprs[..]
-                    && self.is_die(e)
-                {
-                    self.ret(None, node);
                 }
             }
             "exit_statement" => {
@@ -1464,7 +1472,7 @@ impl<'a> Lowerer<'a> {
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
                 self.call_named("exit", vec![v], node);
-                self.ret(None, node);
+                self.unreachable(node);
             }
             "echo_statement" => {
                 for e in named_of(node) {
@@ -1617,14 +1625,55 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Whether `node` is `die` or a call to it, which stops the script as `exit` does. The
-    /// grammar has no `die` keyword: it parses `die;` as a constant and `die(...)` as a call.
-    fn is_die(&self, node: Node<'a>) -> bool {
-        let name = match node.kind() {
-            "function_call_expression" => node.child_by_field_name("function"),
-            _ => Some(node),
-        };
-        name.is_some_and(|n| n.kind() == "name" && self.text(n).eq_ignore_ascii_case("die"))
+    /// Evaluates each of `arms` on a branch of its own, `None` being a branch that evaluates
+    /// nothing, and joins them. The value is a temp each evaluated arm assigns.
+    fn eval_arms(&mut self, arms: &[Option<Node<'a>>], node: Node<'a>) -> Exp {
+        self.blk();
+        let blocks: Vec<BasicBlockIdx> = arms.iter().map(|_| self.new_block()).collect();
+        let join = self.new_block();
+        self.goto(&blocks, node);
+        let t = self.fresh_temp();
+        for (arm, b) in arms.iter().zip(blocks) {
+            self.cur = Some(b);
+            if let Some(n) = arm {
+                let v = self.eval(*n);
+                self.emit(StatementKind::assign(t.clone(), [v]), *n);
+            }
+            self.goto(&[join], node);
+        }
+        self.cur = Some(join);
+        Exp::variable(t)
+    }
+
+    /// Whether evaluating `node` may not return: it holds a call, `exit`, `die` or a `throw`,
+    /// outside any closure body.
+    fn may_stop(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            "function_call_expression"
+            | "member_call_expression"
+            | "nullsafe_member_call_expression"
+            | "scoped_call_expression"
+            | "throw_expression"
+            | "exit_statement" => true,
+            "anonymous_function" | "arrow_function" => false,
+            _ => self.is_exit(node) || named_of(node).into_iter().any(|c| self.may_stop(c)),
+        }
+    }
+
+    /// Whether `node` is `die`, or a call to `die` or `exit`, inside an expression: each stops
+    /// the script. The grammar has no `die` keyword: it parses `die;` as a constant and
+    /// `die(...)` as a call, and `exit(...)` too where it is not a statement.
+    fn is_exit(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            "function_call_expression" => node.child_by_field_name("function").is_some_and(|n| {
+                n.kind() == "name"
+                    && ["die", "exit"]
+                        .iter()
+                        .any(|s| self.text(n).eq_ignore_ascii_case(s))
+            }),
+            "name" => self.text(node).eq_ignore_ascii_case("die"),
+            _ => false,
+        }
     }
 
     /// Lowers a node of `kind` the lowering does not handle through `lower`, counting it unless
@@ -2163,6 +2212,13 @@ impl<'a> Lowerer<'a> {
     // ------------------------------------------------------------------
 
     fn eval(&mut self, node: Node<'a>) -> Exp {
+        if self.is_exit(node) {
+            if node.kind() == "function_call_expression" {
+                self.eval_call(node);
+            }
+            self.unreachable(node);
+            return empty_exp();
+        }
         match node.kind() {
             k if is_place_kind(k) => {
                 let ap = self.place(node);
@@ -2255,9 +2311,16 @@ impl<'a> Lowerer<'a> {
                     .child_by_field_name("left")
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
+                let short_circuit = matches!(op, "||" | "&&" | "or" | "and" | "??");
                 let right = node
                     .child_by_field_name("right")
-                    .map(|n| self.eval(n))
+                    .map(|n| {
+                        if short_circuit && self.may_stop(n) {
+                            self.eval_arms(&[Some(n), None], node)
+                        } else {
+                            self.eval(n)
+                        }
+                    })
                     .unwrap_or_else(empty_exp);
                 let sources = match op {
                     "." | "??" => [left, right],
@@ -2272,14 +2335,21 @@ impl<'a> Lowerer<'a> {
                     .child_by_field_name("condition")
                     .map(|n| self.eval(n))
                     .unwrap_or_else(empty_exp);
-                let alt = node
-                    .child_by_field_name("alternative")
-                    .map(|n| self.eval(n))
-                    .unwrap_or_else(empty_exp);
-                let sources = match node.child_by_field_name("body") {
-                    Some(b) => [self.eval(b), alt],
-                    // `a ?: b` is `a` when `a` is truthy.
-                    None => [cond, alt],
+                let body = node.child_by_field_name("body");
+                let alt = node.child_by_field_name("alternative");
+                let sources = if [body, alt].into_iter().flatten().any(|n| self.may_stop(n)) {
+                    let v = self.eval_arms(&[body, alt], node);
+                    match body {
+                        Some(_) => [v, empty_exp()],
+                        None => [cond, v],
+                    }
+                } else {
+                    let alt = alt.map(|n| self.eval(n)).unwrap_or_else(empty_exp);
+                    match body {
+                        Some(b) => [self.eval(b), alt],
+                        // `a ?: b` is `a` when `a` is truthy.
+                        None => [cond, alt],
+                    }
                 };
                 let t = self.fresh_temp();
                 self.emit(StatementKind::assign(t.clone(), sources), node);

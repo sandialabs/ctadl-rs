@@ -25,6 +25,10 @@ pub enum TerminatorKind {
     Goto {
         targets: SmallVec<[BasicBlockIdx; 4]>,
     },
+
+    /// Control never reaches the end of this block: its last statement does not return, as a
+    /// call to `exit` does. The block has no successors and returns nothing.
+    Unreachable,
 }
 
 impl Terminator {
@@ -74,7 +78,7 @@ impl TerminatorKind {
     pub fn successors(&self) -> impl DoubleEndedIterator<Item = BasicBlockIdx> + '_ {
         use self::TerminatorKind::*;
         match *self {
-            Return { .. } => [].iter().copied(),
+            Return { .. } | Unreachable => [].iter().copied(),
             Goto { ref targets } => targets.iter().copied(),
         }
     }
@@ -84,7 +88,7 @@ impl TerminatorKind {
         use TerminatorKind::*;
         match self {
             Return { args } => VarIter::exps(args),
-            Goto { .. } => VarIter::empty(),
+            Goto { .. } | Unreachable => VarIter::empty(),
         }
     }
 
@@ -93,7 +97,7 @@ impl TerminatorKind {
         use TerminatorKind::*;
         match self {
             Return { args } => VarIterMut::exps(args),
-            Goto { .. } => VarIterMut::empty(),
+            Goto { .. } | Unreachable => VarIterMut::empty(),
         }
     }
 }
@@ -119,6 +123,7 @@ impl fmt::Display for TerminatorKind {
                     write!(f, "{}", t.index())?;
                 }
             }
+            TerminatorKind::Unreachable => write!(f, "unreachable")?,
         }
         Ok(())
     }

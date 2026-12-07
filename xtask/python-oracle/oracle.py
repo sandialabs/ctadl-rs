@@ -14,11 +14,12 @@ the oracle under-approximates.
 
 The module body runs first, then each DRIVER (a Python expression evaluated in
 the module's namespace, awaited if it returns a coroutine), or `main()` when no
-driver is given and the module defines one. A CASE in a package (a directory
-with `__init__.py`) runs as `<package>.<module>`, so its relative imports
-resolve to its sibling files. Imports that resolve nowhere get an
-empty module. The lines of the case that ran are recorded with sys.settrace, so
-a static flow whose sink never ran can be told from one the run did not show.
+driver is given and the module defines one. A driver that calls `sys.exit` has
+finished, not failed. A CASE in a package (a directory with `__init__.py`) runs
+as `<package>.<module>`, so its relative imports resolve to its sibling files.
+Imports that resolve nowhere get an empty module. The lines of the case that ran
+are recorded with sys.settrace, so a static flow whose sink never ran can be told
+from one the run did not show.
 """
 
 import asyncio
@@ -171,6 +172,8 @@ def run(code, drivers):
             result = eval(compile(driver, "<driver>", "eval"), module.__dict__)
             if inspect.iscoroutine(result):
                 asyncio.run(result)
+        except SystemExit:  # the program stopped, as `sys.exit` asks
+            pass
         except Exception as e:  # the other drivers still run
             errors.append(f"{driver}: {type(e).__name__}: {e}")
     return errors

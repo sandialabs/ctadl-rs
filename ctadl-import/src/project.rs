@@ -131,7 +131,12 @@ fn absolutize(path: &Path) -> PathBuf {
 ///   of theirs may hold IR that fails verification.
 /// - `17`: the dex front end specializes lookups by constant key (`ctadl_dex`'s `keyed`), and a
 ///   `goto`, `return` or `throw` before switch-payload padding ends its block.
-pub const IMPORT_FORMAT_VERSION: &str = "17";
+/// - `18`: `TerminatorKind::Unreachable` ends a block whose last call never returns. The PHP front
+///   end ends `exit` and `die` with it and evaluates a short-circuit operand that holds a call on
+///   a branch of its own, the Python front end ends `sys.exit` and `os._exit` with it, and the C
+///   front end a call of a function declared `_Noreturn`. A `bitcode` wire-format change to
+///   every `ir-program.bitcode`.
+pub const IMPORT_FORMAT_VERSION: &str = "18";
 
 /// Filename of the serialized IR program inside an import directory.
 pub const PROGRAM_BITCODE_FILE: &str = "ir-program.bitcode";

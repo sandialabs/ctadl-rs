@@ -543,18 +543,26 @@ fn unhandled_syntax_is_counted_in_notifications() {
     assert!(notes.is_empty(), "{notes:#?}");
 }
 
-/// A statement `exit`/`die`, with or without an argument, ends its block: the code after it is
-/// unreachable from the function's entry.
+/// `exit`/`die`, with or without an argument, ends its block with `unreachable`: the code after
+/// it is unreachable from the function's entry. As the right operand of a short-circuit operator
+/// or an arm of `?:` it stops only its own branch.
 #[test]
-fn a_statement_exit_or_die_ends_its_block() {
-    for stop in [
-        "exit;",
-        "exit();",
-        "exit(1);",
-        "EXIT;",
-        "die;",
-        "die('x');",
-        "Die();",
+fn exit_or_die_ends_its_block() {
+    for (stop, echoes_reached) in [
+        ("exit;", 1),
+        ("exit();", 1),
+        ("exit(1);", 1),
+        ("EXIT;", 1),
+        ("die;", 1),
+        ("die('x');", 1),
+        ("Die();", 1),
+        ("$a or die();", 2),
+        ("$a || die;", 2),
+        ("$f = fopen('x', 'r') or die('no');", 2),
+        ("$b = $a ?: die('no');", 2),
+        ("$b = $a ? die('no') : 1;", 2),
+        ("$b = $a ?? die('no');", 2),
+        ("$b = $a ? die('no') : exit(1);", 1),
     ] {
         let info = import_str(&format!(
             "<?php function f($a) {{ echo 'before'; {stop} echo $a; }}"
@@ -567,19 +575,32 @@ fn a_statement_exit_or_die_ends_its_block() {
                 todo.extend(f.blocks[b].successors());
             }
         }
-        let echoes = |b: &BasicBlockIdx| {
+        let calls = |b: &BasicBlockIdx, callee: &str| {
             f.blocks[*b]
                 .statements
                 .iter()
-                .filter(|s| matches!(&s.kind, StatementKind::CallAssign { style: CallStyle::DirectCall { call_edges: CallEdges::Explicit(e) }, .. } if e.iter().any(|n| n == "echo")))
+                .filter(|s| matches!(&s.kind, StatementKind::CallAssign { style: CallStyle::DirectCall { call_edges: CallEdges::Explicit(e) }, .. } if e.iter().any(|n| n.eq_ignore_ascii_case(callee))))
                 .count()
         };
-        let n: usize = reached.iter().map(echoes).sum();
+        let n: usize = reached.iter().map(|b| calls(b, "echo")).sum();
         assert_eq!(
             n,
-            1,
-            "{stop}: only the echo before it is reachable:\n{}",
+            echoes_reached,
+            "{stop}: the echoes reachable:\n{}",
             ir(&info, "f")
         );
+        let stops: Vec<_> = reached
+            .iter()
+            .filter(|b| calls(b, "exit") + calls(b, "die") > 0)
+            .collect();
+        assert!(!stops.is_empty() || stop.starts_with("die;") || stop.contains("|| die;"));
+        for b in stops {
+            assert_eq!(
+                f.blocks[*b].terminator().kind,
+                TerminatorKind::Unreachable,
+                "{stop}:\n{}",
+                ir(&info, "f")
+            );
+        }
     }
 }

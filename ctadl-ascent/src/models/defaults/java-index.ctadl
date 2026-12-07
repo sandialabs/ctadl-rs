@@ -174,6 +174,12 @@ propagation(F::arg(2)."[]" <- F::arg(0)."[]"),
   propagation(F::arg(2).#value <- F::arg(0)) :-
   fun(F, name = "arraycopy", parent = "Ljava/lang/System;");
 
+// Methods that never return: the index drops the code after a call to one.
+noreturn(F, priority = -100) :-
+  fun(F, name = "exit", parent = "Ljava/lang/System;");
+noreturn(F, priority = -100) :-
+  fun(F, name = "halt", parent = "Ljava/lang/Runtime;");
+
 propagation(F::return.#value <- F::arg(_)) :-
   fun(F, name in {"add", "and", "andNot", "divide", "divideAndRemainder", "gcd", "max", "min", "mod", "modInverse", "modPow", "multiply", "or", "xor"}, parent = "Ljava/math/BigInteger;");
 

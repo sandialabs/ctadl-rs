@@ -1147,8 +1147,8 @@ fn migrate_model(
         {
             match mode {
                 FunctionMode::SkipAnalysis => skip = true,
-                // No JSON `modes` value names it, so `from_json_name` never returns it.
-                FunctionMode::Analyze => {}
+                // No JSON `modes` value names these, so `from_json_name` never returns them.
+                FunctionMode::Analyze | FunctionMode::NoReturn | FunctionMode::Returns => {}
                 FunctionMode::Mem2RegFull | FunctionMode::Mem2RegWindow => mem2reg = Some(mode),
             }
         }
