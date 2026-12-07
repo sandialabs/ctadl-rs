@@ -950,6 +950,82 @@ fn test_cli_dex_keyed_lookup_resolves_to_its_own_class() {
     });
 }
 
+/// A Dex instance field is `<Lcls;->name:type>`, so a sink on `arg(0).data` names a field no
+/// access path in the index has: `CTADL0015` says so and spells the field, and the query finds
+/// no flow path. The sink spelled that way finds it, with no `CTADL0015`.
+#[test]
+fn test_cli_dex_port_field_not_in_index() {
+    run_store_test(|| {
+        if !android_tools_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let name = "test_dex_port_field";
+        let dex = build_dex(
+            dir.path(),
+            "Fld",
+            "public class Fld {
+                public String data;
+                static native String src();
+                static native void sink(Fld f);
+                static void flow() { Fld b = new Fld(); b.data = src(); sink(b); }
+            }",
+        );
+        let import = ArtifactImport::try_create(name, ArtifactLanguage::Dex, &dex).unwrap();
+        cli::import(&import, cli::ImportOptions::default()).unwrap();
+        let project =
+            AnalysisProject::try_create(&format!("{name}_project"), &[name], SubImports::All)
+                .unwrap();
+        cli::index(&project, &[], &[], true, cli::IndexOptions::default()).unwrap();
+        let field = "<LFld;->data:Ljava/lang/String;>";
+        for (port, warns) in [
+            (".data".to_string(), true),
+            (format!(".\"{field}\""), false),
+        ] {
+            let models = dir.path().join("models.ctadl");
+            std::fs::write(
+                &models,
+                format!(
+                    "source(F::return) :- fun(F, name = \"src\", parent = \"LFld;\");\n\
+                     sink(F::arg(0){port}) :- fun(F, name = \"sink\", parent = \"LFld;\");\n"
+                ),
+            )
+            .unwrap();
+            let sarif = dir.path().join("out.sarif");
+            let (_, doc) =
+                crate::common::query_form(&project, &[models], "each source -> each sink", &sarif);
+            let warned: Vec<&serde_json::Value> =
+                doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|n| n["descriptor"]["id"] == "CTADL0015.port-field-not-in-index")
+                    .collect();
+            let flows = doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["ruleId"] == "C0001.tainted-path" && r["kind"] == "fail")
+                .count();
+            if warns {
+                assert_eq!(warned.len(), 1, "{port}: {warned:#?}");
+                let properties = &warned[0]["properties"];
+                assert_eq!(properties["field"], "data", "{port}");
+                assert_eq!(properties["head"], "sink", "{port}");
+                assert_eq!(
+                    properties["suggestions"],
+                    serde_json::json!([field]),
+                    "{port}"
+                );
+                assert_eq!(flows, 0, "{port}");
+            } else {
+                assert!(warned.is_empty(), "{port}: {warned:#?}");
+                assert_eq!(flows, 1, "{port}");
+            }
+        }
+    });
+}
+
 /// The final call graph as `query` sees it: codegen's `call` table plus the calls the index
 /// derived (`resolved_call`), which is where ICC pairs are persisted.
 fn final_call_graph(

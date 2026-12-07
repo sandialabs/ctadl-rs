@@ -190,6 +190,8 @@ pub struct QueryDiagnostics {
     pub sanitizer_sites: usize,
     /// The sanitizer rules that cut nothing, each with why, in (file, generator) order.
     pub sanitizers_without_site: Vec<SanitizerWithoutSite>,
+    /// The ports [`PortFieldOffIndex`] describes, in (file, rule) order.
+    pub port_fields_off_index: Vec<PortFieldOffIndex>,
     /// Names Stage 1 matched that the index does not contain (see [`BuiltEndpoints`]).
     ///
     /// [`BuiltEndpoints`]: crate::query_engine::BuiltEndpoints
@@ -238,6 +240,66 @@ pub struct SanitizerWithoutSite {
     pub file: path::PathBuf,
     pub generator: usize,
     pub reason: SkipReason,
+}
+
+/// A port that names a field no access path in the index has.
+const PORT_FIELD_NOT_IN_INDEX: ctadl_import::notifications::Descriptor =
+    ctadl_import::notifications::Descriptor {
+        id: "CTADL0015.port-field-not-in-index",
+        name: "Port field not in the index",
+        description: "A source, sink or sanitizer port names a field no access path in the index \
+                      has",
+        messages: &[(
+            DEFAULT_MESSAGE,
+            "Model rule {0} in '{1}' declares a {2} whose port names the field '{3}', which no \
+             access path in the index has, so the port is all but inert.{4}",
+        )],
+    };
+
+/// A source, sink or sanitizer port that names a field no access path in the index has, as
+/// `CTADL0015` names it. The search steps onto a field only along an access path of the index,
+/// so such a port is all but inert, as `.data` is in Dex and JVM, which spell an instance field
+/// `<Lcls;->data:T>`.
+#[derive(Debug, Clone)]
+pub struct PortFieldOffIndex {
+    pub file: path::PathBuf,
+    pub generator: usize,
+    /// `source`, `sink` or `sanitizer`.
+    pub head: &'static str,
+    pub field: String,
+    /// The fields of the index a Dex or JVM front end spells for the same member name, sorted.
+    pub suggestions: Vec<String>,
+}
+
+impl PortFieldOffIndex {
+    /// The arguments of [`PORT_FIELD_NOT_IN_INDEX`]'s message.
+    fn arguments(&self) -> Vec<String> {
+        let suggestion = if self.suggestions.is_empty() {
+            String::new()
+        } else {
+            let fields: Vec<String> = self
+                .suggestions
+                .iter()
+                .map(|f| format!("`.{}`", crate::models::portcullis::migrate::quote(f)))
+                .collect();
+            format!(
+                " Dex and JVM spell an instance field `<Lcls;->name:type>`: did you mean {}?",
+                fields.join(" or ")
+            )
+        };
+        vec![
+            self.generator.to_string(),
+            self.file.display().to_string(),
+            self.head.to_string(),
+            self.field.clone(),
+            suggestion,
+        ]
+    }
+
+    /// The notification's text.
+    pub fn message(&self) -> String {
+        PORT_FIELD_NOT_IN_INDEX.render(DEFAULT_MESSAGE, &self.arguments())
+    }
 }
 
 /// The query a run answered, and whether each of its sides selected a matched endpoint.
@@ -728,6 +790,35 @@ fn build_invocation(
                 ]),
             ),
             &unsited.file,
+        ));
+    }
+
+    // CTADL0015: a port that names a field no access path in the index has.
+    for port in &diagnostics.port_fields_off_index {
+        config_notifications.push(at_file(
+            notification(
+                PORT_FIELD_NOT_IN_INDEX.id,
+                "warning",
+                port.arguments(),
+                port.message(),
+                BTreeMap::from([
+                    (
+                        "file".to_string(),
+                        serde_json::json!(port.file.display().to_string()),
+                    ),
+                    (
+                        "generatorIndex".to_string(),
+                        serde_json::json!(port.generator),
+                    ),
+                    ("head".to_string(), serde_json::json!(port.head)),
+                    ("field".to_string(), serde_json::json!(port.field)),
+                    (
+                        "suggestions".to_string(),
+                        serde_json::json!(port.suggestions),
+                    ),
+                ]),
+            ),
+            &port.file,
         ));
     }
 
@@ -1470,6 +1561,12 @@ fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
             "Sanitizer without a site",
             "A sanitizer rule matched a function but may cut nothing",
             &without_site,
+        ),
+        notification_descriptor_multi(
+            PORT_FIELD_NOT_IN_INDEX.id,
+            PORT_FIELD_NOT_IN_INDEX.name,
+            PORT_FIELD_NOT_IN_INDEX.description,
+            PORT_FIELD_NOT_IN_INDEX.messages,
         ),
         notification_descriptor_multi(
             NOTIF_MATCH_SUMMARY,
