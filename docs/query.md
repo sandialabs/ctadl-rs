@@ -246,9 +246,11 @@ more, never less:
   that is `p` or extends it, so it is not cut; a later read of `p` in the caller is not a
   crossing either.
 - **Effects that join the caller's variables.** The Android model of intent extras joins the
-  call's actuals, not its call-argument variables, so no step lands on a site there.
-  `CTADL0014` names a sanitizer rule that cuts nothing there, as it names one that cuts
-  nothing for another reason ([portcullis.md](portcullis.md#sanitizers)).
+  call's actuals, not its call-argument variables, so no step of those rows lands on a site
+  there. Another row of the same call can: `putExtra`'s summary from receiver to return is a
+  crossing, so a sanitizer on its return cuts a builder chain. `CTADL0014` names a sanitizer
+  rule at such a call by the callee's name, as one that may cut nothing
+  ([portcullis.md](portcullis.md#sanitizers)).
 
 ### Reading the output
 

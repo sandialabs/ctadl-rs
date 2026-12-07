@@ -270,7 +270,7 @@ The output is ordinary SARIF, and its notifications say what the rules selected:
 | `CTADL0011` | What each live rule matched: the count, and a few of the names. |
 | `CTADL0012` | A model file that could not be read, a malformed rule or `query`, or a second `query`. The rest of the file is still checked. |
 | `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. A side that selects by kind selects nothing when no endpoint it faces has a kind that satisfies it, as when none has a kind at all. Only a run on an index writes it: a model check answers no query. |
-| `CTADL0014` | A sanitizer rule matched a function but cuts nothing, and why (see [Sanitizers](#sanitizers)). Only a run on an index writes it: the reasons need the index's calls. |
+| `CTADL0014` | A sanitizer rule matched a function but may cut nothing, and why (see [Sanitizers](#sanitizers)). Only a run on an index writes it: the reasons need the index's calls. |
 | `CTADL0100` | The totals. |
 
 Rules are numbered from 0 in file order. The run exits non-zero, because the query asked for
@@ -924,14 +924,14 @@ sanitizer(S::return) :-
   sanitizer site, `runs[0].properties.query` and `CTADL0100` record how many as
   `sanitizerSites`. `CTADL0004` and `CTADL0011` count sanitizer rules as they count source and
   sink rules, and a function the index lacks gets `CTADL0005`.
-- **`CTADL0014`** names each sanitizer rule that matched a function and cuts nothing, with the
+- **`CTADL0014`** names each sanitizer rule that matched a function and may cut nothing, with the
   first of these reasons that holds:
 
   | reason | the rule |
   | --- | --- |
   | `noCallSite` | has no sanitizer site, and the index has no call of a function it matched. A function behind a `dispatch` model, whose calls the model replaced, is one. |
   | `targetNotSanitized` | has no sanitizer site, and a call of a function it matched can also reach a target with no function-anchored sanitizer on the port. |
-  | `writesPastArguments` | has a site at a call whose built-in model writes past the call's arguments, between the caller's own variables, so no step lands on the port. Android's `Intent` and `Bundle` extras getters and setters are such calls: a sanitizer on `getStringExtra`'s return cuts nothing, and a `propagation` does not help. |
+  | `writesPastArguments` | has a site at a call whose built-in model writes past the call's arguments, between the caller's own variables, so none of those rows lands on the port. Android's `Intent` and `Bundle` extras getters and setters are such calls: a sanitizer on `getStringExtra`'s return cuts nothing, and a `propagation` does not help. The rule still cuts a step that crosses the call onto the port another way: `putExtra`'s built-in summary copies the receiver to the return, so a sanitizer on its return cuts `send(new Intent().putExtra("k", s))`. The reason is chosen by the callee's name alone, so a rule named with it may cut nothing or may cut such steps. |
   | `noBodyOrSummary` | has sites, and none of their callees has a body or a summary, so no step crosses those calls. Add a `propagation` for them. |
 
   A rule is judged by what it matched alone. A function-anchored sanitizer whose calls all reach

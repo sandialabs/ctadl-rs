@@ -716,6 +716,83 @@ public class Sender {
     });
 }
 
+/// `putExtra` writes its value past the call's arguments, but its built-in summary also crosses
+/// the call from receiver to return, so a sanitizer on its return cuts the builder chain
+/// `send(new Intent().putExtra(..))` and not the call whose receiver is sent. `CTADL0014` names
+/// the rule `writesPastArguments` and must not say it cuts nothing.
+#[test]
+fn test_android_sanitized_put_extra_chain_is_cut_and_not_called_inert() {
+    const SOURCE: &str = r#"package android.content;
+public class Intent {
+    public native Intent putExtra(String k, String v);
+}
+class Main {
+    static native String source();
+    static native void send(Intent i);
+    static void chained() { send(new Intent().putExtra("k", source())); }
+    static void kept() { Intent i = new Intent(); i.putExtra("k", source()); send(i); }
+}
+"#;
+    const MODEL: &str = r#"source(F::return) :- fun(F, name = "source", parent = "Landroid/content/Main;");
+sink(F::arg(0)) :- fun(F, name = "send", parent = "Landroid/content/Main;");
+query(source -> each sink);
+sanitizer(F::return) :- fun(F, name = "putExtra", parent = "Landroid/content/Intent;");
+"#;
+    run_store_test(|| {
+        if !android_tools_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let name = "test_sanitized_put_extra_chain";
+        let dex = build_dex(dir.path(), "Intent", SOURCE);
+        let import = ArtifactImport::try_create(name, ArtifactLanguage::Dex, &dex).unwrap();
+        cli::import(&import, cli::ImportOptions::default()).unwrap();
+        let project =
+            AnalysisProject::try_create(&format!("{name}_project"), &[name], SubImports::All)
+                .unwrap();
+        cli::index(&project, &[], &[], false, cli::IndexOptions::default()).unwrap();
+        let model = dir.path().join("m.ctadl");
+        std::fs::write(&model, MODEL).unwrap();
+        let sarif = dir.path().join("out.sarif");
+        crate::common::query(&project, &[model], &sarif, None).unwrap();
+        let text = std::fs::read_to_string(&sarif).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+        let callers: std::collections::BTreeSet<&str> = doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["ruleId"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("tainted-path"))
+                    && r["kind"] == "fail"
+            })
+            .filter_map(|r| r["properties"]["sink"]["caller"].as_str())
+            .collect();
+        assert_eq!(
+            callers.into_iter().collect::<Vec<_>>(),
+            ["Landroid/content/Main;->kept()V"],
+            "only kept()'s flow paths are left: {text}"
+        );
+
+        let named: Vec<&serde_json::Value> =
+            doc["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["descriptor"]["id"] == "CTADL0014.sanitizer-without-site")
+                .collect();
+        assert_eq!(named.len(), 1, "{text}");
+        assert_eq!(named[0]["properties"]["reason"], "writesPastArguments");
+        let message = named[0]["message"]["text"].as_str().unwrap();
+        assert!(
+            message.contains("may cut nothing") && !message.contains("it cuts nothing"),
+            "{message}"
+        );
+    });
+}
+
 fn android_tools_available() -> bool {
     which::which("javac").is_ok() && which::which("dx").is_ok()
 }
