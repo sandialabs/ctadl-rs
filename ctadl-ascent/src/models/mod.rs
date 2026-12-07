@@ -167,9 +167,12 @@ fn default_portcullis_index(
     if native_code(language, vmt) {
         return Some(1);
     }
-    // PHP shares Lua's name-based dispatch table, so only the language tells the two apart.
-    if language == Some(ArtifactLanguage::Php) {
-        return Some(4);
+    // PHP and Python share Lua's name-based dispatch table, so only the language tells them
+    // apart. Python has no default models.
+    match language {
+        Some(ArtifactLanguage::Php) => return Some(4),
+        Some(ArtifactLanguage::Python) => return None,
+        _ => {}
     }
     match &vmt.dispatch {
         Dispatch::Java { .. } => Some(0),

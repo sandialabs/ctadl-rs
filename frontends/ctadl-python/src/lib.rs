@@ -54,6 +54,9 @@ use ctadl_ir::*;
 use python_bytecode_reader::model::{BytecodeFile, CodeObject, ConstEntry, Instruction};
 use python_bytecode_reader::{Format, SerializeError, run_serializer};
 
+mod hierarchy;
+use hierarchy::{Hierarchy, Origin};
+
 /// A Python import: the IR, and what the import has to say about it.
 pub struct PythonImport {
     pub program_info: ProgramInfo,
@@ -93,6 +96,11 @@ fn import_python_dir(dir: &Path) -> Result<PythonImport, Error> {
     let mut lowering = Lowering::new();
     lowering.crawl_root = dir.to_path_buf();
     lowering.add_internal_modules(&files);
+    lowering.classes.set_root_name(
+        dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty()),
+    );
     let mut lowered = 0;
     for (sub_artifact_id, path) in files.iter().enumerate() {
         // A file CPython cannot compile (e.g. Python 2) is skipped, so one stray
@@ -285,6 +293,14 @@ struct Lowering {
     counter: u32,
     current_function: Option<FunctionIdx>,
     globals: GlobalIdx,
+    /// The program's classes, their bases and methods.
+    classes: Hierarchy,
+    /// The key of the class whose body is being lowered, if it is one.
+    class_body: Option<String>,
+    /// Within the function being lowered, what each local (by index) was last assigned.
+    local_origins: BTreeMap<usize, Origin>,
+    /// The keyword names a 3.12 `KW_NAMES` gives the following `CALL`.
+    kw_names: usize,
 }
 
 impl Lowering {
@@ -339,6 +355,10 @@ impl Lowering {
             counter: 0,
             current_function: None,
             globals: GlobalIdx::new(0),
+            classes: Hierarchy::default(),
+            class_body: None,
+            local_origins: BTreeMap::new(),
+            kw_names: 0,
         }
     }
 
@@ -365,6 +385,7 @@ impl Lowering {
         self.line_starts = line_starts;
         self.source_len = source_len;
         self.module_prefix = module_prefix_from(path, &self.crawl_root);
+        self.classes.add_module(&self.module_prefix);
         self.is_package = path.file_stem().is_some_and(|stem| stem == "__init__");
         // Per-file cursor: synthesized columns restart within each file's lines.
         self.line_column_cursor.clear();
@@ -522,6 +543,7 @@ impl Lowering {
         // first-writer-wins on a same-named-class collision.
         for nested in &co.nested_code_objects {
             let nested_name = self.register_code(nested, ordered);
+            self.classes.nest(&name, &nested.name, &nested_name);
             if nested.name == "__init__" {
                 self.class_init
                     .entry(co.name.clone())
@@ -571,6 +593,11 @@ impl Lowering {
         self.import_reads.clear();
         self.block_entry_overrides.clear();
         self.line_column_cursor.clear();
+        self.local_origins.clear();
+        // The enclosing scope, lowered first, has already called `__build_class__` with a
+        // class body.
+        let fname = self.program[func_idx].name.to_string();
+        self.class_body = self.classes.is_class(&fname).then_some(fname);
 
         // --- Build the CFG: leaders → blocks ---
         // A leader is the start of a basic block. Restrict to leaders that are
@@ -834,11 +861,15 @@ impl Lowering {
         match op {
             // --- No stack effect ---
             "RESUME" | "NOP" | "PRECALL" | "CACHE" | "MAKE_CELL" | "COPY_FREE_VARS"
-            | "KW_NAMES" | "EXTENDED_ARG" | "RETURN_GENERATOR" | "SETUP_ANNOTATIONS"
-            | "POP_BLOCK" | "POP_EXCEPT" | "NOT_TAKEN" | "SETUP_FINALLY" => {}
+            | "EXTENDED_ARG" | "RETURN_GENERATOR" | "SETUP_ANNOTATIONS" | "POP_BLOCK"
+            | "POP_EXCEPT" | "NOT_TAKEN" | "SETUP_FINALLY" => {}
             // <=3.10 `async with`: sets up the cleanup block under the awaited
             // `__aenter__` result, leaving the stack as it was.
             "SETUP_ASYNC_WITH" => {}
+            // 3.12: the keyword names of the following `CALL`, which carry no data.
+            "KW_NAMES" => {
+                self.kw_names = parse_str_tuple(&self.const_slot(co, insn).0).len();
+            }
             // 3.10 generator entry: pops the `None` a generator is first sent,
             // which the simulated stack never holds.
             "GEN_START" => {}
@@ -880,15 +911,24 @@ impl Lowering {
                         .varnames
                         .get(idx)
                         .and_then(|n| self.func_ptr_locals.get(n).cloned());
-                    sim.push(Slot::named(Exp::variable(v), fname));
+                    sim.push(Slot {
+                        origin: self.local_origin(idx),
+                        ..Slot::named(Exp::variable(v), fname)
+                    });
                 }
             }
             "LOAD_FAST_LOAD_FAST" | "LOAD_FAST_BORROW_LOAD_FAST_BORROW" => {
                 let arg = insn.arg.unwrap_or(0) as usize;
                 let a = self.local_ref(co, nparams, arg >> 4);
                 let b = self.local_ref(co, nparams, arg & 0xF);
-                sim.push(Slot::val(Exp::variable(a)));
-                sim.push(Slot::val(Exp::variable(b)));
+                sim.push(Slot {
+                    origin: self.local_origin(arg >> 4),
+                    ..Slot::val(Exp::variable(a))
+                });
+                sim.push(Slot {
+                    origin: self.local_origin(arg & 0xF),
+                    ..Slot::val(Exp::variable(b))
+                });
             }
 
             // --- Stores of closure cells (shared with nested scopes) ---
@@ -907,6 +947,7 @@ impl Lowering {
                     self.store_cell(stmts, &name, slot.exp, si);
                 } else {
                     let dest = self.local_ref(co, nparams, idx);
+                    self.local_origins.insert(idx, slot.origin.clone());
                     self.track_func_ptr_local(co, idx, &slot);
                     self.snapshot_stacked_local(sim, stmts, &dest, si);
                     stmts.push(Statement::new(StatementKind::assign(dest, [slot.exp]), si));
@@ -916,6 +957,8 @@ impl Lowering {
                 let arg = insn.arg.unwrap_or(0) as usize;
                 let d1 = self.local_ref(co, nparams, arg >> 4);
                 let d2 = self.local_ref(co, nparams, arg & 0xF);
+                self.local_origins.remove(&(arg >> 4));
+                self.local_origins.remove(&(arg & 0xF));
                 let v1 = self.pop_exp(sim);
                 // `v2` stays on the stack until `d1` is stored, so the snapshot sees it.
                 self.snapshot_stacked_local(sim, stmts, &d1, si);
@@ -928,6 +971,7 @@ impl Lowering {
                 let arg = insn.arg.unwrap_or(0) as usize;
                 let d = self.local_ref(co, nparams, arg >> 4);
                 let l = self.local_ref(co, nparams, arg & 0xF);
+                self.local_origins.remove(&(arg >> 4));
                 let v = self.pop_exp(sim);
                 self.snapshot_stacked_local(sim, stmts, &d, si);
                 stmts.push(Statement::new(StatementKind::assign(d, [v]), si));
@@ -956,9 +1000,15 @@ impl Lowering {
                 let module = self.module_imports.contains(&name);
                 let call_by_value = self.func_ptr_globals.contains(&name);
                 let v = self.load_global(stmts, &name, si);
+                let origin = Origin::Name {
+                    module: self.module_prefix.clone(),
+                    class: self.class_body.clone().filter(|_| op == "LOAD_NAME"),
+                    name: name.clone(),
+                };
                 sim.push(Slot {
                     module,
                     call_by_value,
+                    origin,
                     ..Slot::named(Exp::variable(v), Some(name))
                 });
             }
@@ -972,8 +1022,11 @@ impl Lowering {
             // --- Stores of globals / names ---
             "STORE_GLOBAL" | "STORE_NAME" => {
                 let name = self.name_operand(co, insn);
-                let v = self.pop_exp(sim);
+                let Slot { exp: v, origin, .. } = self.pop_slot(sim);
                 // A class body's `STORE_NAME` binds a class attribute, not a global.
+                let class = self.class_body.as_deref().filter(|_| op == "STORE_NAME");
+                let module = self.module_prefix.clone();
+                self.classes.bind(&module, class, &name, origin);
                 if (op == "STORE_GLOBAL" || co.name == "<module>")
                     && let Exp::ObjectRef(ctadl_ir::CallObject::FunctionPtr(f)) = &v
                     && !self
@@ -1009,6 +1062,7 @@ impl Lowering {
                 sim.push(Slot {
                     receiver,
                     stops,
+                    origin: obj.origin.attr(&name),
                     ..Slot::named(Exp::variable(loaded), Some(name))
                 });
             }
@@ -1377,13 +1431,21 @@ impl Lowering {
                 };
                 let path = self.module_path(pushed);
                 let module = self.load_import(stmts, path, si);
-                sim.push(Slot::named(Exp::variable(module), Some(name)));
+                sim.push(Slot {
+                    origin: Origin::Module(name.clone()),
+                    ..Slot::named(Exp::variable(module), Some(name))
+                });
             }
             // `IMPORT_FROM` reads an attribute of the module on top of the stack
             // *without* popping it (the module stays for a following `IMPORT_FROM`
             // or its cleanup `POP_TOP`). Like `LOAD_ATTR`, but non-consuming.
             "IMPORT_FROM" => {
                 let name = self.name_operand(co, insn);
+                let origin = match sim.peek_at(1).map(|s| &s.origin) {
+                    Some(Origin::Module(m)) => Origin::FromImport(m.clone(), name.clone()),
+                    Some(other) => other.attr(&name),
+                    None => Origin::Unknown,
+                };
                 let module = sim.peek_exp(&mut || self.fresh());
                 let mvar = self.as_variable(stmts, module, si);
                 let loaded = match self.import_reads.get(&mvar).cloned() {
@@ -1393,11 +1455,16 @@ impl Lowering {
                     }
                     None => self.load_attr(stmts, mvar, &name, si),
                 };
-                sim.push(Slot::named(Exp::variable(loaded), Some(name)));
+                sim.push(Slot {
+                    origin,
+                    ..Slot::named(Exp::variable(loaded), Some(name))
+                });
             }
             // `from m import *`: pop the module; the names it binds are unmodeled.
             "IMPORT_STAR" => {
                 self.pop_exp(sim);
+                let module = self.module_prefix.clone();
+                self.classes.star_import(&module);
             }
             // Pushes the `AssertionError` builtin for a failing `assert`.
             "LOAD_ASSERTION_ERROR" => {
@@ -1831,9 +1898,12 @@ impl Lowering {
         // older `CALL_FUNCTION` has no self/null slot. `CALL_KW` (3.13+) and
         // `CALL_FUNCTION_KW` (<=3.10) also have the keyword-names tuple on top,
         // which `argc` does not count; it names parameters and carries no data.
-        if matches!(op, "CALL_KW" | "CALL_FUNCTION_KW") {
-            self.pop_slot(sim);
-        }
+        let kw_names = std::mem::take(&mut self.kw_names);
+        let kw_names = if matches!(op, "CALL_KW" | "CALL_FUNCTION_KW") {
+            parse_str_tuple(&self.pop_slot(sim).exp).len()
+        } else {
+            kw_names
+        };
         let extra_below = match op {
             "CALL" | "CALL_METHOD" | "CALL_KW" => 2,
             _ => 1, // CALL_FUNCTION, CALL_FUNCTION_KW (<=3.10)
@@ -1893,6 +1963,8 @@ impl Lowering {
                 .collect();
             self.model_container_method(&name, receiver, &call_args, stmts, si);
         }
+
+        let origin = self.call_origin(callee.as_ref(), callee_pos, &popped, kw_names);
 
         // `@staticmethod` lowers to this call on the function it decorates.
         if callee.as_ref().and_then(|c| c.name.as_deref()) == Some("staticmethod")
@@ -1956,7 +2028,44 @@ impl Lowering {
             },
             si,
         ));
-        sim.push(Slot::val(Exp::variable(ret)));
+        sim.push(Slot {
+            origin,
+            ..Slot::val(Exp::variable(ret))
+        });
+    }
+
+    /// What a call returns, as an [`Origin`]. A call of `__build_class__` defines the class
+    /// whose body it is given, with the bases after the class name (keyword arguments, such as
+    /// `metaclass=`, come last and are not bases), and returns that class. A call whose only
+    /// argument is a class is a class decorator, assumed to return the class.
+    fn call_origin(
+        &mut self,
+        callee: Option<&Slot>,
+        callee_pos: Option<usize>,
+        popped: &[Slot],
+        kw_names: usize,
+    ) -> Origin {
+        let Some((callee, pos)) = callee.zip(callee_pos) else {
+            return Origin::Unknown;
+        };
+        let args: Vec<&Slot> = popped[pos + 1..].iter().filter(|s| !s.is_null).collect();
+        if callee.name.as_deref() == Some("__build_class__")
+            && let Some(Exp::ObjectRef(CallObject::FunctionPtr(body))) =
+                args.first().map(|s| &s.exp)
+        {
+            let bases = args[..args.len() - kw_names.min(args.len())]
+                .iter()
+                .skip(2)
+                .map(|s| s.origin.clone())
+                .collect();
+            let module = self.module_prefix.clone();
+            self.classes.define_class(body, &module, bases);
+            return Origin::Class(body.to_string());
+        }
+        match args.as_slice() {
+            [arg] if matches!(arg.origin, Origin::Class(_)) => arg.origin.clone(),
+            _ => callee.origin.call(),
+        }
     }
 
     /// Lower `CALL_FUNCTION_EX` (a call with splatted `*args` / `**kwargs`).
@@ -2524,6 +2633,11 @@ impl Lowering {
         })
     }
 
+    /// What local `idx` of the function being lowered was last assigned.
+    fn local_origin(&self, idx: usize) -> Origin {
+        self.local_origins.get(&idx).cloned().unwrap_or_default()
+    }
+
     fn local(&mut self, name: impl AsRef<str>) -> VariableRef {
         let idx = self.program[self.current_function.expect("lowering a function")]
             .intern_local(name.as_ref());
@@ -2631,7 +2745,7 @@ impl Lowering {
                 program: self.program,
                 vmt: VirtualMethodTable {
                     names,
-                    ..VirtualMethodTable::default()
+                    dispatch: self.classes.dispatch(),
                 },
                 source_info: self.source_info_builder.finish(),
             },
@@ -2767,6 +2881,8 @@ struct Slot {
     /// A function that never returns, as [`stops_process`] says: a call through it ends its
     /// block with [`TerminatorKind::Unreachable`].
     stops: bool,
+    /// Where the value came from, to resolve a class's bases.
+    origin: Origin,
 }
 
 /// Whether attribute `name` of the loaded `obj` is `sys.exit` or `os._exit`, which never
@@ -2791,6 +2907,7 @@ impl Slot {
             call_by_value: false,
             elements: None,
             stops: false,
+            origin: Origin::Unknown,
         }
     }
     fn null() -> Self {
@@ -2804,6 +2921,7 @@ impl Slot {
             call_by_value: false,
             elements: None,
             stops: false,
+            origin: Origin::Unknown,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2817,6 +2935,7 @@ impl Slot {
             call_by_value: false,
             elements: None,
             stops: false,
+            origin: Origin::Unknown,
         }
     }
     fn method_self(exp: Exp) -> Self {
