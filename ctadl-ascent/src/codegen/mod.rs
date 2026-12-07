@@ -1690,7 +1690,7 @@ pub fn synthetic_dispatch_function(key: &SignatureKey) -> String {
 ///
 /// The engine joins a row's object against a receiver's allocation tag, so a row names what an
 /// object of exactly that class runs ([`ClassHierarchyAnalysis::exact_resolvents`]), not the
-/// class's CHA set, which also holds its subclasses' overrides.
+/// class's CHA set.
 ///
 /// `wanted` holds the `(name, descriptor)` pairs some site deferred to hybrid inlining. Those
 /// are the only pairs the engine's resolution rule can join, so a row under any other pair is
