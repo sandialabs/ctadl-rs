@@ -190,7 +190,7 @@ pub struct QueryDiagnostics {
     pub sanitizer_sites: usize,
     /// The sanitizer rules that cut nothing, each with why, in (file, generator) order.
     pub sanitizers_without_site: Vec<SanitizerWithoutSite>,
-    /// The ports that name a field no access path in the index has, in (file, rule) order.
+    /// The ports [`PortFieldOffIndex`] describes, in (file, rule) order.
     pub port_fields_off_index: Vec<PortFieldOffIndex>,
     /// Names Stage 1 matched that the index does not contain (see [`BuiltEndpoints`]).
     ///
@@ -296,7 +296,7 @@ impl PortFieldOffIndex {
         ]
     }
 
-    /// The notification's text, which the terminal warning repeats.
+    /// The notification's text.
     pub fn message(&self) -> String {
         PORT_FIELD_NOT_IN_INDEX.render(DEFAULT_MESSAGE, &self.arguments())
     }
