@@ -419,10 +419,11 @@ fn check_rejects_a_bad_step() {
     }
 }
 
-/// A source in `put` is stored to a global that `take` reads into a sink. No call carries the
-/// flow and neither end is anchored at a call, so no step of the path resolves to a location.
-/// The path is still reported: a `fail` result with no code flow, located at its sink's function
-/// by name, counted by `CTADL0103`, and no `open` result says no flow was found.
+/// A source on the global `g` and a sink on the global `h`. `copy` moves `g` into `h`: a flow
+/// between two globals, which is an edge of the global frame and of no function, so no function
+/// takes the taint out of `g` or puts it into `h`, and no call carries it. The path writes no
+/// step. It is still reported: a `fail` result with no code flow, located at its sink by name,
+/// counted by `CTADL0103`, and no `open` result says no flow was found.
 ///
 /// The program is written here rather than under `tests/tnt`, whose every file is also a program
 /// of the reference parity corpus.
@@ -430,24 +431,21 @@ fn check_rejects_a_bad_step() {
 fn a_path_with_no_location_is_reported() {
     const PROGRAM: &str = "\
 var g;
+var h;
 
-def put() {
+def copy() {
 start:
-  x = source(Secret);
-  g.deref = x;
-  return;
-}
-
-def take() {
-start:
-  sink(g.deref, Secret);
+  x = g.deref;
+  h.deref = x;
   return;
 }
 ";
-    let dir = tempfile::tempdir().unwrap();
-    let tnt = dir.path().join("no_location.tnt");
-    std::fs::write(&tnt, PROGRAM).unwrap();
-    let doc = query_tnt(&tnt, "no_location");
+    let doc = query_program(
+        PROGRAM,
+        r#"source(G::self.deref, kind = "Secret") :- global(G, name = "g");
+sink(H::self.deref, kind = "Secret") :- global(H, name = "h");"#,
+        "no_location",
+    );
     let results = path_results(&doc);
     assert_eq!(results.len(), 1, "{doc}");
     let result = results[0];
@@ -457,7 +455,10 @@ start:
         result.pointer("/locations/0/logicalLocations/0").is_some(),
         "{result}"
     );
-    assert_eq!(sink_functions(result), ["take"], "{result}");
+    assert_eq!(
+        result["properties"]["sink"]["taintVertex"], "$h.deref",
+        "{result}"
+    );
     let counted: Vec<&Value> = doc["runs"][0]["invocations"][0]["toolExecutionNotifications"]
         .as_array()
         .unwrap()
@@ -538,7 +539,6 @@ fn assert_lineless_endpoint_step(doc: &Value, step: &Value, text: &str, function
 /// line. Then the sink step, at the call to `snk`, which is also the result's location; the path
 /// has a code flow and is not counted as one without.
 #[test]
-#[ignore = "red: phase 5"]
 fn a_global_source_opens_where_it_is_read() {
     const PROGRAM: &str = "\
 var g;
@@ -575,39 +575,45 @@ start:
     assert!(paths_without_code_flow(&doc).is_empty(), "{doc}");
 }
 
-/// A source on `put`'s formal, at the call in `main`; `put` writes it to the global `g`, which
-/// holds the sink. The code flow closes with a `sink` step where `put` puts the taint into `g`,
-/// at `put` by name and at no line.
+/// A source on the return of `src`, called in `put`; `put` copies it to a local and writes that
+/// to the global `g`, which holds the sink. The flow path runs inside `put`, so the code flow
+/// closes with a `sink` step where `put` puts the taint into `g`, at `put` by name and at no
+/// line.
 #[test]
-#[ignore = "red: phase 5"]
 fn a_global_sink_closes_where_it_is_written() {
     const PROGRAM: &str = "\
 var g;
 
-def put(v) {
+def src():1 {
 start:
-  source(v, Secret);
-  g.deref = v;
+  return 0;
+}
+
+def put() {
+start:
+  a = src();
+  b = a;
+  g.deref = b;
   return;
 }
 
 def main() {
 start:
-  x = 1;
-  put(x);
+  put();
   return;
 }
 ";
     let doc = query_program(
         PROGRAM,
-        r#"sink(G::self.deref, kind = "Secret") :- global(G, name = "g");"#,
+        r#"sink(G::self.deref, kind = "Secret") :- global(G, name = "g");
+skip_analysis(F), source(F::return, kind = "Secret") :- fun(F, name = "src");"#,
         "global_sink_write",
     );
     let result = one_path(&doc);
     let steps = steps(result);
     assert_lineless_endpoint_step(&doc, steps.last().unwrap(), "sink $g.deref in put", "put");
     assert!(message(&steps[0]).starts_with("source "), "{result}");
-    assert_eq!(line(&steps[0]), 13, "{result}");
+    assert_eq!(line(&steps[0]), 10, "{result}");
 }
 
 /// A source on the global `g`, which `take` passes to `get`. `get` is not analyzed: its model
@@ -615,7 +621,6 @@ start:
 /// not enter `get`. The `source` step is at that call, and the call has no `call` step of its
 /// own.
 #[test]
-#[ignore = "red: phase 5"]
 fn a_global_endpoint_step_at_a_call_is_at_the_call() {
     const PROGRAM: &str = "\
 var g;
@@ -671,7 +676,6 @@ skip_analysis(F), propagation(F::return <- F::arg(0).deref) :- fun(F, name = "ge
 /// path is the `source` step, which has no line. The path still has a code flow, its location is
 /// its sink's function by name, and it is not counted as a path without a code flow.
 #[test]
-#[ignore = "red: phase 5"]
 fn a_path_of_lineless_steps_has_a_code_flow() {
     const PROGRAM: &str = "\
 var g;
@@ -703,4 +707,41 @@ start:
     );
     assert_eq!(sink_functions(result), ["take"], "{result}");
     assert!(paths_without_code_flow(&doc).is_empty(), "{doc}");
+}
+
+/// A source on `put`'s formal, at its call in `main`. `put` writes the formal to the global `g`,
+/// which holds the sink, and the flow path crosses `put` by its summary at that call: the taint
+/// is put into `g` at the call that is also the source's. So the code flow's `source` step and
+/// its `sink` step are both at that call's line, and neither is dropped as a repeat of the other.
+#[test]
+fn a_global_sink_written_at_the_source_call_keeps_both_steps() {
+    const PROGRAM: &str = "\
+var g;
+
+def put(v) {
+start:
+  source(v, Secret);
+  g.deref = v;
+  return;
+}
+
+def main() {
+start:
+  x = 1;
+  put(x);
+  return;
+}
+";
+    let doc = query_program(
+        PROGRAM,
+        r#"sink(G::self.deref, kind = "Secret") :- global(G, name = "g");"#,
+        "global_sink_at_source_call",
+    );
+    let result = one_path(&doc);
+    let steps = steps(result);
+    assert_eq!(steps.len(), 2, "{result}");
+    assert!(message(&steps[0]).starts_with("source "), "{result}");
+    assert_eq!(message(&steps[1]), "sink $g.deref in put", "{result}");
+    assert_eq!(line(&steps[0]), 13, "{result}");
+    assert_eq!(line(&steps[1]), 13, "{result}");
 }
