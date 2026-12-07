@@ -196,7 +196,7 @@ impl Sidecar {
 /// The flows in a SARIF log: each result whose `sink` property names a location, keyed by the
 /// start lines of its `source` and `sink` and the sink's argument (the `I` of its taint vertex
 /// `call-arg(N, I)`; `None` for any other vertex). A source with no line, such as a PHP
-/// superglobal, gives `source_line: None`, which matches any.
+/// superglobal, gives `source_line: None`.
 pub fn reported_flows(sarif: &Path) -> Result<BTreeSet<Flow>> {
     let text =
         std::fs::read_to_string(sarif).with_context(|| format!("reading {}", sarif.display()))?;

@@ -192,8 +192,8 @@ fn level_bits(level: TaintLevel) -> u32 {
 /// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
 /// the node is reached from across no call and no global step. Successor generation ignores it,
 /// except to pass it on as [`CompactGraph::successors_into`] says: a node with an origin has the
-/// successors of the node without. Being part of the node, it is part of the visited key, so a node with an origin
-/// and the same node without are two states.
+/// successors of the node without. Being part of the node, it is part of the visited key, so a
+/// node with an origin and the same node without are two states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompactNode {
     var: VarId,

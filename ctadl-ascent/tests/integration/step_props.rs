@@ -424,9 +424,6 @@ fn check_rejects_a_bad_step() {
 /// takes the taint out of `g` or puts it into `h`, and no call carries it. The path writes no
 /// step. It is still reported: a `fail` result with no code flow, located at its sink by name,
 /// counted by `CTADL0103`, and no `open` result says no flow was found.
-///
-/// The program is written here rather than under `tests/tnt`, whose every file is also a program
-/// of the reference parity corpus.
 #[test]
 fn a_path_with_no_location_is_reported() {
     const PROGRAM: &str = "\
@@ -446,9 +443,7 @@ start:
 sink(H::self.deref, kind = "Secret") :- global(H, name = "h");"#,
         "no_location",
     );
-    let results = path_results(&doc);
-    assert_eq!(results.len(), 1, "{doc}");
-    let result = results[0];
+    let result = one_path(&doc);
     assert_eq!(result["kind"], "fail", "{result}");
     assert!(result.get("codeFlows").is_none(), "{result}");
     assert!(
@@ -459,12 +454,7 @@ sink(H::self.deref, kind = "Secret") :- global(H, name = "h");"#,
         result["properties"]["sink"]["taintVertex"], "$h.deref",
         "{result}"
     );
-    let counted: Vec<&Value> = doc["runs"][0]["invocations"][0]["toolExecutionNotifications"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["descriptor"]["id"] == "CTADL0103.path-without-code-flow")
-        .collect();
+    let counted = paths_without_code_flow(&doc);
     assert_eq!(counted.len(), 1, "{doc}");
     assert_eq!(counted[0]["properties"]["pathsWithoutCodeFlow"], 1, "{doc}");
     assert_eq!(label_properties_problem(&doc), None);
@@ -474,6 +464,9 @@ sink(H::self.deref, kind = "Secret") :- global(H, name = "h");"#,
 /// [`query_tnt`] for the inline program `program`, with the model file holding `models` at both
 /// the index and the query. A source or sink on a global is declared there, by `global(G)`: a
 /// flowy `source` or `sink` statement is never on a global (`docs/flowy.md`, Gaps).
+///
+/// The program is written here rather than under `tests/tnt`, whose every file is also a program
+/// of the reference parity corpus.
 fn query_program(program: &str, models: &str, name: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let tnt = dir.path().join(format!("{name}.tnt"));

@@ -2796,7 +2796,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             };
             if let Some((word, function_end, global_end)) = endpoint_step {
                 match call_arg_site(&function_end) {
-                    // Named as a source or sink at a call is: by the call's callee. It is not
+                    // Named by the call's callee, as a source or sink at a call is. It is not
                     // deduplicated: the step before it can be at the same call (the other end's
                     // step, or a return from the call), and the code flow needs both ends.
                     Some(site) => {
