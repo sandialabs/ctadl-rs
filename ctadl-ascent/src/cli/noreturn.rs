@@ -34,6 +34,9 @@ pub fn cut_noreturn(program: &mut Program, modes: &HashMap<String, bool>) -> NoR
         .map(|(name, _)| name.as_str())
         .collect();
     let inferred = infer(program, &marked, modes);
+    if marked.is_empty() && inferred.is_empty() {
+        return NoReturnReport::default();
+    }
     let never_returns = |s: &Statement| -> bool {
         match &s.kind {
             StatementKind::CallAssign { style, .. } => match style {

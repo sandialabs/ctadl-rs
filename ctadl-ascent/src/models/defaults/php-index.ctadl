@@ -42,8 +42,8 @@ propagation(F::return <- F::arg(0)."message") :-
 
 // Functions that never return: the index drops the code after a call to one. `exit` and `die`
 // need no model, since the front end ends the block after them. WordPress's `wp_die` returns when
-// a caller passes `'exit' => false` (as wp-includes/load.php:223 and
-// class-wp-fatal-error-handler.php:213 do), and the code after those calls is dropped too.
+// a caller passes `'exit' => false` (as wp-includes/load.php and
+// class-wp-fatal-error-handler.php do), and the code after those calls is dropped too.
 // `returns(F)` above priority -100 undoes this.
 noreturn(F, priority = -100) :-
   fun(F, name = "wp_die");
