@@ -1152,6 +1152,79 @@ fn sanitizers_without_site(
         .collect()
 }
 
+/// The source, sink and sanitizer ports of `models` that name a field on none of `paths`, the
+/// index's access paths, one per (file, rule, head kind, field), in that order. Each is listed
+/// with the fields of `paths` a Dex or JVM front end spells for the same member name,
+/// `<Lcls;->name:type>`.
+///
+/// One pass over the segments of `paths`, and none when no port names a field.
+fn port_fields_off_index(
+    models: &crate::models::PortcullisModelSet,
+    paths: &[(facts::Path,)],
+) -> Vec<query_engine::formatter::PortFieldOffIndex> {
+    use crate::models::portcullis::ast::HeadKind;
+    use ctadl_ir::cir::PathSegment;
+
+    let mut ports = BTreeSet::new();
+    for file in &models.files {
+        for (rule, r) in file.program.rules.iter().enumerate() {
+            for head in &r.heads {
+                let (kind, port) = match &head.kind {
+                    HeadKind::Source { port, .. } => ("source", port),
+                    HeadKind::Sink { port, .. } => ("sink", port),
+                    HeadKind::Sanitizer { port } => ("sanitizer", port),
+                    _ => continue,
+                };
+                for segment in &port.port.path {
+                    if let PathSegment::Field(name) = segment {
+                        ports.insert((&file.path, file.label(rule), kind, name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    let mut missing: HashMap<String, Vec<String>> = ports
+        .iter()
+        .map(|(.., f)| (f.clone(), Vec::new()))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for (path,) in paths {
+        for segment in path.iter() {
+            let PathSegment::Field(name) = segment else {
+                continue;
+            };
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            missing.remove(&**name);
+            let member = name
+                .split_once("->")
+                .and_then(|(_, rest)| rest.split_once(':'))
+                .map(|(member, _)| member);
+            if let Some(fields) = member.and_then(|m| missing.get_mut(m)) {
+                fields.push(name.to_string());
+            }
+        }
+    }
+    ports
+        .into_iter()
+        .filter_map(|(file, generator, head, field)| {
+            let mut suggestions = missing.get(&field)?.clone();
+            suggestions.sort();
+            Some(query_engine::formatter::PortFieldOffIndex {
+                file: file.clone(),
+                generator,
+                head,
+                field,
+                suggestions,
+            })
+        })
+        .collect()
+}
+
 /// Runs a taint query and formats the results as SARIF.
 ///
 /// Taint results are computed in memory and handed straight to the formatter; they are
@@ -1357,6 +1430,11 @@ pub fn query(
             bodiless.retain(|f| !built.sanitized_functions.contains(f));
             diagnostics.sanitizer_sites = built.sites.len();
             sanitizers = built.sites;
+        }
+        diagnostics.port_fields_off_index =
+            port_fields_off_index(&portcullis_models, &index_result.paths);
+        for port in &diagnostics.port_fields_off_index {
+            log::warn!("{}", port.message());
         }
         query_engine::merge_endpoints(&mut endpoints);
         query_engine::merge_endpoints(&mut wildcard_sinks);

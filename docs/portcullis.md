@@ -271,6 +271,7 @@ The output is ordinary SARIF, and its notifications say what the rules selected:
 | `CTADL0012` | A model file that could not be read, a malformed rule or `query`, or a second `query`. The rest of the file is still checked. |
 | `CTADL0013` | A side of the query selects no matched endpoint, so the query reports no path. It names the side. A side that selects by kind selects nothing when no endpoint it faces has a kind that satisfies it, as when none has a kind at all. Only a run on an index writes it: a model check answers no query. |
 | `CTADL0014` | A sanitizer rule matched a function but may cut nothing, and why (see [Sanitizers](#sanitizers)). Only a run on an index writes it: the reasons need the index's calls. |
+| `CTADL0015` | A source, sink or sanitizer port names a field that no access path in the index has, so it matches nothing a field access reaches, and for a Dex or JVM instance field how the index spells it (see [Paths](#paths)). Only a run on an index writes it: the access paths are the index's. |
 | `CTADL0100` | The totals. |
 
 Rules are numbered from 0 in file order. The run exits non-zero, because the query asked for
@@ -396,6 +397,21 @@ Frontends spell an array element differently, and the port must match:
 On lua a source-level `t[3]` is the *field* `[3]`, not offset 3. The tree-sitter C frontend lowers
 a subscript as the pointer arithmetic it is, so one path can hold both: the index is an offset,
 and the element read at that address is the field `[]`.
+
+Frontends also spell a field differently. Dex and JVM name an instance field by its class, name
+and type descriptor, `<Lcls;->name:type>`, which is no plain identifier, so a port quotes it:
+
+```
+sink(F::arg(0)."<Lsan/Buf;->data:Ljava/lang/String;>", kind = "buf") :-
+  fun(F, name = "buf", parent = "Lsan/Sink;");
+```
+
+A static field is its class's global's, by its plain name: `G::self.data` with `G` the class
+`Lsan/Buf;` (see the `self` port above). The query steps onto a field only along an access path
+the index has, so a port written `arg(0).data` for an instance field matches nothing a field
+access reaches. When no access path in the index has the field at all, `CTADL0015` names the
+port, with the spelling the index has for a member of that name. A static field of that name in
+any class is such an access path, and silences it.
 
 ---
 
