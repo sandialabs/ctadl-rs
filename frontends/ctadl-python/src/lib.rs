@@ -231,9 +231,9 @@ struct Lowering {
     /// Within the code object being lowered, the temporaries holding what an
     /// `IMPORT_NAME` or `IMPORT_FROM` read, with the access path it read.
     import_reads: BTreeMap<VariableRef, AccessPath>,
-    /// Names the current module binds to what an import read, with that access
-    /// path. A load of the name reads the path as well, so the binding aliases
-    /// the imported object rather than copying it.
+    /// Names the current module binds only to what an import read, with that
+    /// access path. A load of the name reads that path, so a store through the
+    /// name reaches the imported object rather than a copy.
     import_bindings: BTreeMap<String, AccessPath>,
     /// Names the current module binds other than by an import: by
     /// `STORE_GLOBAL`, or by `STORE_NAME` at module scope.
@@ -385,24 +385,23 @@ impl Lowering {
     /// The namespace of the module with absolute name `module`: the global
     /// `python` with one field per dotted segment, so a package's attribute and
     /// its submodule's namespace are one access path. An import that names the
-    /// crawl root's own package by its directory name (`CTFd.models`, crawled
-    /// from `CTFd/`) names the module this import calls `models`.
+    /// crawl root's own package by its directory name (`pkg.models`, crawled
+    /// from `pkg/`) names the module this import calls `models`.
     fn module_path(&self, module: &str) -> AccessPath {
         let root = self
             .crawl_root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let module = if self.internal_modules.contains(module) {
-            module
-        } else if !root.is_empty() && module == root {
-            ""
-        } else {
-            module
-                .strip_prefix(&root)
+            .filter(|n| !n.is_empty());
+        let module = match &root {
+            _ if self.internal_modules.contains(module) => module,
+            Some(root) if module == root => "",
+            Some(root) => module
+                .strip_prefix(root.as_str())
                 .and_then(|rest| rest.strip_prefix('.'))
-                .filter(|rest| !root.is_empty() && self.internal_modules.contains(*rest))
-                .unwrap_or(module)
+                .filter(|rest| self.internal_modules.contains(*rest))
+                .unwrap_or(module),
+            None => module,
         };
         AccessPath::new(
             VariableRef::global(self.globals),
@@ -1352,8 +1351,8 @@ impl Lowering {
 
             // --- Imports ---
             // `IMPORT_NAME` pops the fromlist (TOS) and level (TOS1) and pushes the
-            // imported module; model the module as a global of its absolute name.
-            // Without a fromlist (`import a.b`) it pushes the top-level package `a`.
+            // imported module's namespace; without a fromlist (`import a.b`), its
+            // top-level package's (`a`).
             "IMPORT_NAME" => {
                 let fromlist = self.pop_exp(sim);
                 let level = const_int(&self.pop_exp(sim)).unwrap_or(0);
@@ -2434,20 +2433,21 @@ impl Lowering {
 
     /// Store the global `name` of the module being lowered. Storing what an
     /// import read binds `name` to that import's access path, unless the module
-    /// also binds `name` some other way.
+    /// also binds `name` some other way, or to another import.
     fn store_global(&mut self, stmts: &mut Vec<Statement>, name: &str, src: Exp, si: SourceInfo) {
         if let Exp::Path(p) = &src
             && p.is_pathless()
             && let Some(read) = self.import_reads.get(&p.base)
             && !self.non_import_globals.contains(name)
         {
-            if self
-                .import_bindings
-                .insert(name.to_string(), read.clone())
-                .is_some_and(|old| &old != read)
-            {
-                self.import_bindings.remove(name);
-                self.non_import_globals.insert(name.to_string());
+            match self.import_bindings.get(name) {
+                Some(bound) if bound != read => {
+                    self.import_bindings.remove(name);
+                    self.non_import_globals.insert(name.to_string());
+                }
+                _ => {
+                    self.import_bindings.insert(name.to_string(), read.clone());
+                }
             }
         }
         let module = self.module_path(&self.module_prefix);
@@ -2879,8 +2879,8 @@ impl StackSim {
 /// under what the `IMPORT_FROM` read and popping it.
 fn non_import_stores(co: &CodeObject, out: &mut BTreeSet<String>) {
     for (i, insn) in co.instructions.iter().enumerate() {
-        let global = insn.opname == "STORE_GLOBAL"
-            || (insn.opname == "STORE_NAME" && co.name == "<module>");
+        let global =
+            insn.opname == "STORE_GLOBAL" || (insn.opname == "STORE_NAME" && co.name == "<module>");
         let before = |n: usize| i.checked_sub(n).map(|j| co.instructions[j].opname.as_str());
         let import = matches!(before(1), Some("IMPORT_NAME" | "IMPORT_FROM"))
             || (before(1) == Some("POP_TOP")
