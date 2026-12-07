@@ -20,8 +20,8 @@ use ctadl_ascent::models::{
 use ctadl_ir::Idx;
 use ctadl_ir::cir::builder::FunctionBuilder;
 use ctadl_ir::cir::call::{
-    CallEdges, CallStyle, Dispatch, JavaClass, JavaDispatch, JavaMethod, JavaSignature, JavaSimpleName,
-    VirtualMethodTable,
+    CallEdges, CallStyle, Dispatch, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
+    JavaSimpleName, VirtualMethodTable,
 };
 use ctadl_ir::cir::{
     Exp, FunctionData, ParameterIdx, ParameterType, PathSegment, Program, ProgramInfo,
@@ -189,8 +189,7 @@ const TO_JSON_FIELD: &str =
     "Lcom/example/T;->toJsonField(Lcom/google/gson/Gson;Ljava/lang/Object;)Ljava/lang/String;";
 const DIGEST: &str = "Lcom/example/T;->digest(Ljava/lang/Object;)Ljava/lang/String;";
 const COPY: &str = "Lcom/example/T;->copy(Ljava/lang/StringBuilder;)Ljava/lang/String;";
-const WRAPPED_READ: &str =
-    "Lcom/example/T;->wrappedRead(Ljava/io/InputStream;)[B";
+const WRAPPED_READ: &str = "Lcom/example/T;->wrappedRead(Ljava/io/InputStream;)[B";
 
 /// What the index derived for the fixture's callers.
 struct Indexed {
