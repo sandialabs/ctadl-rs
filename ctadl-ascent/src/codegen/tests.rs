@@ -1470,6 +1470,34 @@ mod super_resolution {
         assert_eq!(resolve(&cha, "LC;"), SuperResolution::Ambiguous(2));
     }
 
+    /// What an allocated class runs: its own method or an inherited one, never a subclass's
+    /// override, and the superclass chain before an interface's default method.
+    #[test]
+    fn an_allocated_class_runs_its_own_or_inherited_method() {
+        let cha = cha(
+            &[("LA;", "m"), ("LSub;", "m"), ("LI;", "m"), ("LJ;", "m")],
+            &[
+                ("LSub;", &["LA;"][..]),
+                ("LB;", &["LA;", "LI;"][..]),
+                ("LC;", &["LObject;", "LJ;"][..]),
+            ],
+        );
+        let exact = |cls: &str| -> Vec<String> {
+            cha.exact_resolvents(&cls.into(), &"m".into(), &"()V".into())
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        assert_eq!(exact("LA;"), ["LA;->m()V"], "not `LSub;`'s override");
+        assert_eq!(exact("LB;"), ["LA;->m()V"], "the superclass before `LI;`");
+        assert_eq!(
+            exact("LC;"),
+            ["LJ;->m()V"],
+            "the interface's default method"
+        );
+        assert!(exact("LUnknown;").is_empty());
+    }
+
     /// When the frontend could not name the start class, codegen walks from the class the
     /// instruction names -- which for a dex `invoke-super` may be the current class. The walk
     /// then finds the current method and the call resolves to itself, which is why the frontend
