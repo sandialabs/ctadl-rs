@@ -872,12 +872,7 @@ impl Lowering {
             // --- Loads of globals / names ---
             "LOAD_GLOBAL" | "LOAD_NAME" => {
                 let name = self.name_operand(co, insn);
-                // 3.11+: `LOAD_GLOBAL` pushes a NULL alongside the callable (for the
-                // following CALL). `dis` marks it in `argrepr` ("NULL + name" on
-                // 3.11/3.12, "name + NULL" on 3.13+); <=3.10 pushes no NULL and the
-                // `arg` is a plain name index, so the low bit is meaningless there.
-                // Keying on the `argrepr` marker keeps this version-robust — a low-bit
-                // test spuriously fires for any odd name index on 3.9/3.10.
+                // 3.11+ pushes a NULL for the following CALL; see `pushes_null_marker`.
                 if op == "LOAD_GLOBAL" && pushes_null_marker(insn) {
                     sim.push(Slot::null());
                 }
