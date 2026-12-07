@@ -102,6 +102,31 @@ pub fn check_unexpected_lines(unexpected: &[i64], found: &BTreeSet<i64>) -> Opti
     }
 }
 
+/// Check a case's optional `expected_steps` (code-flow step messages some step of the run must
+/// carry, [`missing_steps`]) against its SARIF. Returns the failure message naming the missing
+/// ones, or `None` when every one is carried or the config has no such key.
+pub fn check_expected_steps(config: &Path, sarif: &Path) -> Result<Option<String>> {
+    let value = read_config(config)?;
+    let Some(array) = value.get("expected_steps") else {
+        return Ok(None);
+    };
+    let expected = array
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .map(|m| m.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+        })
+        .with_context(|| {
+            format!(
+                "`expected_steps` in {} is not an array of strings",
+                config.display()
+            )
+        })?;
+    let missing = missing_steps(&read_json(sarif)?, &expected);
+    Ok((!missing.is_empty()).then(|| format!("no code-flow step says {missing:?}")))
+}
+
 /// Parse an array of source line numbers from a test config.
 fn line_array(array: &Value, key: &str, config: &Path) -> Result<Vec<i64>> {
     let array = array
@@ -722,7 +747,6 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
 /// The messages of `expected` (a case's `expected_steps`) that no code-flow step of `doc`
 /// carries, in their order in `expected`. A message is carried when a step's
 /// `location.message.text` equals it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn missing_steps(doc: &Value, expected: &[String]) -> Vec<String> {
     fn all(v: Option<&Value>) -> impl Iterator<Item = &Value> {
         v.and_then(Value::as_array).into_iter().flatten()

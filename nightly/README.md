@@ -367,6 +367,23 @@ point of the test and is named in `unexpected_lines`.
 An **empty** `expected_lines` (the DEX/JVM negative test) already asserts that
 nothing flows at all, which subsumes any `unexpected_lines`.
 
+## Asserting a step's message
+
+A PHP, Lua or tree-sitter C case may add an optional `expected_steps` array:
+code-flow step messages, each of which some step of the run must say exactly.
+
+```json
+{
+  "expected_lines": [11, 12],
+  "expected_steps": ["source $secret in get"]
+}
+```
+
+Use it for a step with no line to assert, such as the `source` step where a
+function reads a global source. The Pcode case of a `.c` file ignores the key,
+since the binary names the global differently. The `global-source-step` cases
+are the worked examples.
+
 ## SARIF validation
 
 Every case also validates the SARIF it emitted with `checksarif`
