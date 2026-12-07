@@ -606,7 +606,6 @@ fn exit_or_die_ends_its_block() {
 }
 
 #[test]
-#[ignore = "red: phase 7"]
 fn a_superglobal_has_no_declaration_span() {
     let src = "<?php function f() { $a = $_GET['a']; global $x; static $s = 0; echo $a; }";
     let info = import_str(src);

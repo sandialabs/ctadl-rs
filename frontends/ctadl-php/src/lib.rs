@@ -41,7 +41,9 @@
 //!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
 //!   in a notification ([`Lowerer::store`], [`SYNTAX_NOT_LOWERED`]). The PHP
 //!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
-//!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
+//!   `$GLOBALS.g`. PHP declares `GLOBALS` and the superglobals, so they have no declaration
+//!   (no span) and a result on one has a logical location only; every other global is declared
+//!   at its first use. Top-level code keeps its variables as locals of its function, so a later
 //!   assignment kills an earlier one, and also stores every assignment to `$x`, or to an
 //!   element or property of it, at the same path under `$GLOBALS.x` ([`Lowerer::mirror`]);
 //!   after each call it re-reads the names some function reaches as globals. A function's
@@ -1406,13 +1408,18 @@ impl<'a> Lowerer<'a> {
         self.local_ref(&format!("%t{n}"))
     }
 
-    /// The global `name`, declared at `node` on first use.
+    /// The global `name`, declared at `node` on first use. PHP itself declares `$GLOBALS` and
+    /// the superglobals, so they have no span.
     fn global_ref(&mut self, name: &str, node: Node<'_>) -> VariableRef {
         if let Some(g) = self.program.global_named(name) {
             return VariableRef::global(g);
         }
-        let span = self.span(node).span_id;
-        VariableRef::global(self.program.declare_global(name, Some(span)))
+        let span = if name == GLOBALS || is_superglobal(name) {
+            None
+        } else {
+            Some(self.span(node).span_id)
+        };
+        VariableRef::global(self.program.declare_global(name, span))
     }
 
     fn closure_global(&mut self, closure: FunctionIdx) -> VariableRef {
