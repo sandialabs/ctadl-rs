@@ -109,12 +109,12 @@ propagation(F::return.#value <- F::arg(0)) :-
 propagation(F::return.#value <- F::arg(0)) :-
   fun(F, name in {"getAbsolutePath", "getAbsoluteFile", "getCanonicalFile", "getName", "getParentFile", "getPath"}, parent = "Ljava/io/File;");
 
-// `read()` returns a byte; `read(byte[] b, ...)` fills `b`.
+// `read()` returns a byte; `read(byte[] b, ...)` and `readFully(byte[] b, ...)` fill `b`.
 propagation(F::return.#value <- F::arg(0)),
   propagation(F::return.#value <- F::arg(0)."#contents"),
   propagation(F::arg(1).#value <- F::arg(0)),
   propagation(F::arg(1).#value <- F::arg(0)."#contents") :-
-  fun(F, name = "read", parent in {"Ljava/io/ByteArrayInputStream;", "Ljava/io/BufferedInputStream;", "Ljava/io/FileInputStream;", "Ljava/io/InputStream;", "Ljava/io/RandomAccessFile;"});
+  fun(F, name in {"read", "readFully"}, parent in {"Ljava/io/ByteArrayInputStream;", "Ljava/io/BufferedInputStream;", "Ljava/io/DataInputStream;", "Ljava/io/FileInputStream;", "Ljava/io/FilterInputStream;", "Ljava/io/InputStream;", "Ljava/io/RandomAccessFile;"});
 
 propagation(F::arg(0).#value <- F::arg(1)),
   propagation(F::arg(0).#value <- F::arg(1)."[]"),
@@ -137,7 +137,7 @@ propagation(F::arg(0).#value <- F::arg(1)),
   propagation(F::arg(0)."#contents".#value <- F::arg(1)),
   propagation(F::arg(0)."#contents".#value <- F::arg(1)."[]"),
   propagation(F::arg(0)."#contents".#value <- F::arg(1)."#contents") :-
-  fun(F, name = "<init>", parent in {"Ljava/io/BufferedReader;", "Ljava/io/ByteArrayInputStream;", "Ljava/io/ObjectInputStream;", "Ljava/io/File;", "Ljava/io/FileInputStream;", "Ljava/io/InputStreamReader;", "Ljava/lang/String;", "Ljavax/activation/DataHandler;", "Ljava/net/URL;", "Ljava/lang/Integer;", "Ljava/lang/Short;", "Ljava/lang/Long;", "Ljava/lang/Byte;", "Ljava/lang/Float;", "Ljava/lang/Double;", "Ljava/lang/Exception;", "Ljava/lang/Throwable;"});
+  fun(F, name = "<init>", parent in {"Ljava/io/BufferedInputStream;", "Ljava/io/BufferedReader;", "Ljava/io/ByteArrayInputStream;", "Ljava/io/DataInputStream;", "Ljava/io/FilterInputStream;", "Ljava/io/ObjectInputStream;", "Ljava/io/File;", "Ljava/io/FileInputStream;", "Ljava/io/InputStreamReader;", "Ljava/lang/String;", "Ljavax/activation/DataHandler;", "Ljava/net/URL;", "Ljava/lang/Integer;", "Ljava/lang/Short;", "Ljava/lang/Long;", "Ljava/lang/Byte;", "Ljava/lang/Float;", "Ljava/lang/Double;", "Ljava/lang/Exception;", "Ljava/lang/Throwable;"});
 
 propagation(F::return.#value <- F::arg(0)) :-
   fun(F, name = "getMessage", parent in {"Ljava/lang/Throwable;", "Ljava/lang/Exception;"});
