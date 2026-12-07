@@ -121,7 +121,7 @@ const JAVA_PROBE: &str = "Ljava/lang/String;->toString()Ljava/lang/String;";
 const JAVA_LIST_ADD: &str = "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z";
 /// A program class's `toString`, which the generic rule reads deeply.
 const JAVA_TO_STRING: &str = "Lcom/example/C;->toString()Ljava/lang/String;";
-/// org.json's `put`, which stores an element and reads its value deeply into the element's value.
+/// Matches org.json's `put`, whose rule both stores an element and reads deeply into its value.
 const JAVA_JSON_PUT: &str =
     "Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;";
 /// Gson's overloads: one returns the digest; a writer overload and `fromJson` keep their copy.
