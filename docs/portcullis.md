@@ -940,8 +940,8 @@ sanitizer(S::return) :-
   sanitizer site, `runs[0].properties.query` and `CTADL0100` record how many as
   `sanitizerSites`. `CTADL0004` and `CTADL0011` count sanitizer rules as they count source and
   sink rules, and a function the index lacks gets `CTADL0005`.
-- **`CTADL0014`** names each sanitizer rule that matched a function and may cut nothing, with the
-  first of these reasons that holds:
+- **`CTADL0014`** names a sanitizer rule that matched a function when one of these reasons says
+  it may cut nothing, with the first that holds:
 
   | reason | the rule |
   | --- | --- |
@@ -953,6 +953,12 @@ sanitizer(S::return) :-
   A rule is judged by what it matched alone. A function-anchored sanitizer whose calls all reach
   an unsanitized target is named `targetNotSanitized` even where another rule's call-site anchor
   makes the same call a sanitizer site.
+
+  The reasons are read from the rule's matches and the index's calls, not from the flow paths,
+  so `CTADL0014` names no other rule, and a rule it does not name can still cut nothing: one
+  whose sites no tainted flow path crosses, or one on a source's own port, which a sanitizer
+  does not cut (*What it cuts*, above). To see what a rule cuts, compare the results of runs
+  with and without it.
 - **What it cannot say.** A guard or a validator (`is_numeric`, a whitelist) works through a
   branch condition, which the analysis ignores. A sanitizer holds for every source and every
   sink, and none hangs off a global. One below the port's root, such as `F::return.body`, does
