@@ -719,6 +719,36 @@ pub fn collect_codeflow_start_lines(sarif: &Path) -> Result<BTreeSet<i64>> {
     Ok(out)
 }
 
+/// The messages of `expected` (a case's `expected_steps`) that no code-flow step of `doc`
+/// carries, in their order in `expected`. A message is carried when a step's
+/// `location.message.text` equals it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn missing_steps(doc: &Value, expected: &[String]) -> Vec<String> {
+    fn all(v: Option<&Value>) -> impl Iterator<Item = &Value> {
+        v.and_then(Value::as_array).into_iter().flatten()
+    }
+    let mut carried = BTreeSet::new();
+    for run in all(doc.get("runs")) {
+        for result in all(run.get("results")) {
+            for flow in all(result.get("codeFlows")) {
+                for thread in all(flow.get("threadFlows")) {
+                    carried.extend(all(thread.get("locations")).filter_map(|loc| {
+                        loc.get("location")
+                            .and_then(|l| l.get("message"))
+                            .and_then(|m| m.get("text"))
+                            .and_then(Value::as_str)
+                    }));
+                }
+            }
+        }
+    }
+    expected
+        .iter()
+        .filter(|m| !carried.contains(m.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// The `startLine` of each path result's own location: for a taint flow, its sink, and for an
 /// absorbing result, its absorbing call. Unlike [`collect_codeflow_start_lines`], this does not
 /// depend on which steps the code flow lists.
@@ -831,7 +861,7 @@ fn read_config(path: &Path) -> Result<Value> {
 mod tests {
     use super::{
         codeflow_connects_source_and_sink, collect_codeflow_start_lines, collect_flow_result_lines,
-        ends_problem, first_bad_labels, first_bad_step, read_expected_lines,
+        ends_problem, first_bad_labels, first_bad_step, missing_steps, read_expected_lines,
     };
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -896,6 +926,17 @@ mod tests {
         .unwrap()
         .as_object_mut()
         .unwrap()
+    }
+
+    #[test]
+    fn missing_steps_names_what_no_step_says() {
+        let has = "call call-arg(3, 1) in get_a".to_string();
+        let lacks = "source global secret in get".to_string();
+        assert_eq!(
+            missing_steps(&flow(), std::slice::from_ref(&has)),
+            Vec::<String>::new()
+        );
+        assert_eq!(missing_steps(&flow(), &[has, lacks.clone()]), vec![lacks]);
     }
 
     #[test]
