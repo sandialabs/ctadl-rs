@@ -1216,7 +1216,7 @@ fn import_invoke_custom(
     prefix: &[u16],
     files: &[Vec<(&str, &str, usize)>],
 ) -> Notifications {
-    let mut importer = Importer::new(merged, Default::default());
+    let mut importer = Importer::new(merged, Default::default(), Default::default());
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
     for (i, methods) in files.iter().enumerate() {
         let key = ArtifactKey {
@@ -1245,8 +1245,11 @@ fn import_invoke_custom(
                 clones,
                 specializations: Vec::new(),
             };
-            let mut ctx =
-                Context::for_file(Arc::clone(&importer.merged), Arc::clone(&importer.keyed));
+            let mut ctx = Context::for_file(
+                Arc::clone(&importer.merged),
+                Arc::clone(&importer.keyed),
+                Arc::clone(&importer.resolution),
+            );
             let lowered = ctx
                 .lower_job(&dummy_parser(), &job)
                 .expect("the job lowers");

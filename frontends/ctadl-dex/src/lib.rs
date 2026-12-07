@@ -37,8 +37,8 @@ use ctadl_import::notifications::{
     Notifications,
 };
 use ctadl_ir::cir::call::{
-    CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaSignature,
-    JavaSimpleName, VirtualMethodTable,
+    CallObject, Dispatch, FunctionNames, JavaClass, JavaDispatch, JavaMethod, JavaMethodResolution,
+    JavaSignature, JavaSimpleName, VirtualMethodTable,
 };
 use ctadl_ir::*;
 use dex_reader::basic_blocks::{basic_blocks, block_successors};
@@ -46,7 +46,7 @@ use dex_reader::error::DexError;
 use dex_reader::instructions::{DataFlow, Instruction, MethodHandleIdx, Reg, TypeIdx};
 use dex_reader::parser::{DecodedCodeItem, decode_code_item};
 use dex_reader::types::{ACC_ABSTRACT, ACC_INTERFACE, ACC_NATIVE, ACC_STATIC, CodeItem, MethodId};
-use dex_reader::{APKParser, DexParser};
+use dex_reader::{APKParser, DexParser, NO_INDEX};
 
 mod keyed;
 mod merged;
@@ -127,6 +127,54 @@ pub struct ApkImport {
     pub dex_count: usize,
 }
 
+/// The classes `dexes` define, with their parents and declared methods. A class or method that
+/// cannot be read is left out; [`Importer::process`] reports it.
+fn scan_resolution(dexes: &[&DexParser<'_>]) -> JavaMethodResolution {
+    let mut resolution = JavaMethodResolution::default();
+    for parser in dexes {
+        for class_def in parser.classes() {
+            let Ok(class) = parser.class_name(class_def) else {
+                continue;
+            };
+            let type_name = |idx: usize| {
+                parser
+                    .get_type(idx)
+                    .and_then(|t| parser.type_descriptor(t).ok())
+            };
+            let superclass = (class_def.superclass_idx != NO_INDEX)
+                .then(|| type_name(class_def.superclass_idx as usize))
+                .flatten();
+            let interfaces: Vec<String> = parser
+                .class_interfaces(class_def)
+                .map(|list| {
+                    list.types
+                        .into_iter()
+                        .filter_map(|idx| type_name(idx as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            resolution.add_class(
+                &class,
+                superclass.as_deref(),
+                interfaces.iter().map(String::as_str),
+            );
+            let Ok(class_data) = parser.class_data(class_def) else {
+                continue;
+            };
+            for enc in class_data
+                .direct_methods
+                .iter()
+                .chain(class_data.virtual_methods.iter())
+            {
+                if let Ok(names) = parser.method_names(enc.method_idx as usize) {
+                    resolution.add_method(&class, names.name, names.descriptor);
+                }
+            }
+        }
+    }
+    resolution
+}
+
 /// Parses the APK at `file` through a read-only memory map, which is unmapped on return.
 fn parse_apk(file: &Path) -> Result<APKParser, Error> {
     let map = std::fs::File::open(file)
@@ -159,7 +207,9 @@ pub fn import_apk<P: AsRef<Path>>(file: P) -> Result<ApkImport, Error> {
     timer.done("scan merged classes");
     let keyed = keyed::KeyedCalls::scan(&dexes);
     timer.done("scan keyed calls");
-    let mut ctx = Importer::new(merged, keyed);
+    let resolution = scan_resolution(&dexes);
+    timer.done("scan declared methods");
+    let mut ctx = Importer::new(merged, keyed, resolution);
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
 
     for (sub_artifact_id, (dex_file_name, parser)) in parsers.into_iter().enumerate() {
@@ -192,6 +242,7 @@ pub fn import_dex<P: AsRef<Path>>(file: P) -> Result<DexImport, Error> {
     let mut ctx = Importer::new(
         merged::MergedClasses::scan(&[&parser]),
         keyed::KeyedCalls::scan(&[&parser]),
+        scan_resolution(&[&parser]),
     );
     let mut builders = ProgramInfoBuilder::new(VirtualMethodTable::new_java());
     let key = ArtifactKey {
@@ -237,6 +288,8 @@ struct Importer {
     invoke_custom: BTreeMap<String, usize>,
     /// The program's key functions and constant-key calls; see [`keyed`].
     keyed: Arc<keyed::KeyedCalls>,
+    /// The classes of every dex file of the program and the methods each declares.
+    resolution: Arc<JavaMethodResolution>,
     /// Statements in the specializations of key functions, for the log in [`Importer::finish`].
     keyed_statements: usize,
     /// The globals declared so far: one per class that owns a static field. Moved into the
@@ -337,6 +390,8 @@ struct Context {
     retag: HashMap<usize, String>,
     /// The program's key functions and constant-key calls; see [`keyed`].
     keyed: Arc<keyed::KeyedCalls>,
+    /// The program's classes; see [`JavaMethodResolution`].
+    resolution: Arc<JavaMethodResolution>,
     /// The specialization each redirected static call in the method being lowered calls instead
     /// of the method it names, by pc.
     redirect: HashMap<usize, String>,
@@ -360,7 +415,11 @@ struct Context {
 }
 
 impl Importer {
-    fn new(merged: merged::MergedClasses, keyed: keyed::KeyedCalls) -> Self {
+    fn new(
+        merged: merged::MergedClasses,
+        keyed: keyed::KeyedCalls,
+        resolution: JavaMethodResolution,
+    ) -> Self {
         Self {
             defined: Default::default(),
             ext: Default::default(),
@@ -368,6 +427,7 @@ impl Importer {
             clone_statements: 0,
             invoke_custom: BTreeMap::new(),
             keyed: Arc::new(keyed),
+            resolution: Arc::new(resolution),
             keyed_statements: 0,
             globals: Default::default(),
             class_defs: Vec::new(),
@@ -416,7 +476,7 @@ impl Importer {
             log::trace!("Class: {}", class_name);
             // Populate class hierarchy information for the VMT.
             // Immediate superclass (if any) and immediate super‑interfaces.
-            let superclass_opt = if class_def.superclass_idx != 0 {
+            let superclass_opt = if class_def.superclass_idx != NO_INDEX {
                 parser
                     .get_type(class_def.superclass_idx as usize)
                     .and_then(|t| parser.type_descriptor(t).ok())
@@ -616,7 +676,7 @@ impl Importer {
                 *receivers.entry(id).or_default() |= receiver;
             }
             for (extern_id, receiver) in receivers {
-                let java_sig = match parser.method_signature(&extern_id) {
+                let mut java_sig = match parser.method_signature(&extern_id) {
                     Ok(sig) => sig,
                     Err(e) => {
                         self.dropped.externs.push((
@@ -631,13 +691,26 @@ impl Importer {
                 }
                 let read = param_descriptors(parser, &extern_id)
                     .and_then(|descrs| Ok((descrs, parser.method_triple(&extern_id)?)));
-                let (param_descrs, (class_name, method_name, descr)) = match read {
+                let (param_descrs, (mut class_name, method_name, descr)) = match read {
                     Ok(read) => read,
                     Err(e) => {
                         self.dropped.externs.push((java_sig, error_text(&e)));
                         continue;
                     }
                 };
+                // A method the named class inherits from a class of the program is that
+                // class's: its stub, if it needs one, is the declaring class's.
+                if let Some(declaring) =
+                    self.resolution
+                        .declaring_class(&class_name, &method_name, &descr)
+                    && declaring != class_name
+                {
+                    class_name = declaring.to_owned();
+                    java_sig = format!("{class_name}->{method_name}{descr}");
+                    if self.defined.contains_key(&java_sig) {
+                        continue;
+                    }
+                }
                 let fidx = builders.program.new_function();
                 self.defined.insert(java_sig.clone(), fidx);
                 let fdat = &mut builders.program.functions[fidx];
@@ -776,11 +849,18 @@ impl Importer {
 
         let merged = Arc::clone(&self.merged);
         let keyed = Arc::clone(&self.keyed);
+        let resolution = Arc::clone(&self.resolution);
         let lower = |batch: &[Job]| -> Vec<(Result<Lowered, Failed>, HashSet<(MethodId, bool)>)> {
             batch
                 .par_iter()
                 .map_init(
-                    || Context::for_file(Arc::clone(&merged), Arc::clone(&keyed)),
+                    || {
+                        Context::for_file(
+                            Arc::clone(&merged),
+                            Arc::clone(&keyed),
+                            Arc::clone(&resolution),
+                        )
+                    },
                     |ctx, job| {
                         let lowered = ctx.lower_job(parser, job).map_err(|error| Failed {
                             fidxs: std::iter::once(job.fidx)
@@ -1140,6 +1220,7 @@ impl Context {
             merged: Default::default(),
             retag: Default::default(),
             keyed: Default::default(),
+            resolution: Default::default(),
             redirect: Default::default(),
             dropped: Default::default(),
             globals: Default::default(),
@@ -1151,12 +1232,17 @@ impl Context {
         }
     }
 
-    /// A lowerer for the dex files of a program whose merged classes are `merged` and whose key
-    /// functions are `keyed`.
-    fn for_file(merged: Arc<merged::MergedClasses>, keyed: Arc<keyed::KeyedCalls>) -> Self {
+    /// A lowerer for the dex files of a program whose merged classes are `merged`, whose key
+    /// functions are `keyed` and whose classes are `resolution`'s.
+    fn for_file(
+        merged: Arc<merged::MergedClasses>,
+        keyed: Arc<keyed::KeyedCalls>,
+        resolution: Arc<JavaMethodResolution>,
+    ) -> Self {
         Self {
             merged,
             keyed,
+            resolution,
             ..Self::new()
         }
     }
@@ -1614,7 +1700,9 @@ impl Context {
                 call_edges: CallEdges::Explicit(match self.redirect.get(&self.pc) {
                     Some(spec) => [spec.clone()].into_iter().collect(),
                     None if self.dropped.contains(&self.pc) => Default::default(),
-                    None => [names.signature.to_string()].into_iter().collect(),
+                    None => [self.declared_signature(cls, simple_name, descriptor)]
+                        .into_iter()
+                        .collect(),
                 }),
             },
             Some(dispatch) => {
@@ -1673,6 +1761,16 @@ impl Context {
         ))))
     }
 
+    /// The signature of the method a reference to `cls.name` with `descriptor` names: the class
+    /// of the program that declares it, if `cls` inherits it from one, or else `cls`.
+    fn declared_signature(&self, cls: &str, name: &str, descriptor: &str) -> String {
+        let cls = self
+            .resolution
+            .declaring_class(cls, name, descriptor)
+            .unwrap_or(cls);
+        format!("{cls}->{name}{descriptor}")
+    }
+
     /// The method handle `idx`, when it invokes a known method, as a function reference to that
     /// method (S11), named as the method's `FunctionData` is. The method joins the callees, so
     /// it gets a declaration if this program does not define it.
@@ -1696,7 +1794,8 @@ impl Context {
             return None;
         }
         let mi = parser.get_method(handle.field_or_method_id.into())?;
-        let name = parser.method_signature(mi).ok()?;
+        let names = parser.method_names(handle.field_or_method_id.into()).ok()?;
+        let name = self.declared_signature(names.class, names.name, names.descriptor);
         self.call_to
             .insert((*mi, handle.method_handle_type != INVOKE_STATIC));
         Some(Exp::new_object_ref(CallObject::FunctionPtr(
