@@ -121,6 +121,9 @@ const JAVA_PROBE: &str = "Ljava/lang/String;->toString()Ljava/lang/String;";
 const JAVA_LIST_ADD: &str = "Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z";
 /// A program class's `toString`, which the generic rule reads deeply.
 const JAVA_TO_STRING: &str = "Lcom/example/C;->toString()Ljava/lang/String;";
+/// Matches org.json's `put`, whose rule both stores an element and reads deeply into its value.
+const JAVA_JSON_PUT: &str =
+    "Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;";
 /// Gson's overloads: one returns the digest; a writer overload and `fromJson` keep their copy.
 const GSON: &str = "Lcom/google/gson/Gson;";
 const GSON_METHODS: [(&str, &str); 3] = [
@@ -190,6 +193,12 @@ fn java_program() -> ProgramInfo {
             JavaSignature("()Ljava/lang/String;".into()),
             JavaMethod(JAVA_TO_STRING.into()),
         ),
+        (
+            JavaClass("Lorg/json/JSONObject;".into()),
+            JavaSimpleName("put".into()),
+            JavaSignature("(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;".into()),
+            JavaMethod(JAVA_JSON_PUT.into()),
+        ),
     ];
     for ((name, desc), fid) in GSON_METHODS.iter().zip(&gson) {
         methods.push((
@@ -205,6 +214,7 @@ fn java_program() -> ProgramInfo {
         "Lcom/example/C;->format(I)V",
         JAVA_LIST_ADD,
         JAVA_TO_STRING,
+        JAVA_JSON_PUT,
     ];
     names.extend(gson.iter().map(String::as_str));
     program_with(

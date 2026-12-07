@@ -410,10 +410,15 @@ propagation(F::arg(0).#value <- F::arg(1)),
 // org.json is a container, element-level like java.util's maps: `put(key, value)`,
 // `put(value)` and `put(index, value)` store an element and return `this`; a getter hands one
 // back, and its key or index contributes only taint. `optString(key, fallback)` may return the
-// fallback.
+// fallback. `put` also reads its value deeply into the element's value: each nested container
+// adds a `."[]"` level, and the index engine admits a model path joined to at most one program
+// path (`admissible paths` in docs/limitations.md), so a few levels down the element path is
+// lost, while the element's value stays one level deep for `toString` of the outer container.
 propagation(F::return <- F::arg(0)),
   propagation(F::arg(0)."[]" <- F::arg(1)),
-  propagation(F::arg(0)."[]" <- F::arg(2)) :-
+  propagation(F::arg(0)."[]" <- F::arg(2)),
+  propagation(F::arg(0)."[]".#value <-* F::arg(1)),
+  propagation(F::arg(0)."[]".#value <-* F::arg(2)) :-
   fun(F, name = "put", parent in {"Lorg/json/JSONObject;", "Lorg/json/JSONArray;"});
 
 propagation(F::return <- F::arg(0)."[]"),
