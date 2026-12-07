@@ -2887,13 +2887,19 @@ fn compute_leaders(instructions: &[Instruction]) -> BTreeSet<i64> {
 
 /// Whether an instruction pushes an extra NULL/self slot alongside its named
 /// operand for a following `CALL` — the 3.11+ `LOAD_GLOBAL` NULL and the 3.12+
-/// `LOAD_ATTR` method-load self. `dis` records it in `argrepr` ("NULL + name",
-/// "name + NULL", "NULL|self + name", …) uniformly across those versions, while
-/// <=3.10/<=3.11 (respectively) push no such slot and encode a plain name index
-/// in `arg` — so a low-bit test on `arg` misfires there. Keying on the marker is
-/// version-robust.
+/// `LOAD_ATTR` method-load self. `dis` records it in `argrepr` as a prefix on
+/// 3.11/3.12 ("NULL + name", "NULL|self + name") and a suffix on 3.13+
+/// ("name + NULL", "name + NULL|self"), while <=3.10/<=3.11 (respectively) push
+/// no such slot and encode a plain name index in `arg` — so a low-bit test on
+/// `arg` misfires there. Only the whole marker counts: a name such as `DEVNULL`
+/// pushes nothing.
 fn pushes_null_marker(insn: &Instruction) -> bool {
-    insn.argrepr.as_deref().is_some_and(|s| s.contains("NULL"))
+    insn.argrepr.as_deref().is_some_and(|s| {
+        s.starts_with("NULL + ")
+            || s.starts_with("NULL|self + ")
+            || s.ends_with(" + NULL")
+            || s.ends_with(" + NULL|self")
+    })
 }
 
 /// Extract the string elements of a Python tuple constant from its `repr`.
