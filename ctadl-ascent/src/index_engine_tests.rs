@@ -1050,6 +1050,55 @@ fn class_tags_nothing_resolves_are_not_propagated() {
     );
 }
 
+/// `Leaky` overrides `get`, but only `Base` and `Inherits` are allocated, so `o:get()` runs
+/// `Base.get` and nothing else.
+const OVERRIDDEN_LUA: &str = r#"
+local Base = {}
+Base.__index = Base
+function Base:get() return self end
+local Leaky = setmetatable({}, { __index = Base })
+Leaky.__index = Leaky
+function Leaky:get() return self end
+local Inherits = setmetatable({}, { __index = Base })
+Inherits.__index = Inherits
+local function read(o) return o:get() end
+read(setmetatable({}, Base))
+read(setmetatable({}, Inherits))
+"#;
+
+/// A receiver allocated as a class resolves to the method that class runs: its own, or the one
+/// it inherits, never a subclass's override.
+#[test_log::test]
+fn an_allocated_class_resolves_to_its_own_method() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.lua");
+    std::fs::write(&path, OVERRIDDEN_LUA).unwrap();
+    let mut info = ctadl_lua::import_lua(&path).unwrap();
+    ctadl_ir::ssa::transform_program(&mut info.program, true);
+    let (mut facts, mut si) = (IndexFacts::default(), IndexSourceInfo::default());
+    codegen_program(
+        info,
+        &mut facts,
+        &mut si,
+        CallResolutionStrategy::Hi,
+        Default::default(),
+        &Default::default(),
+    );
+    let result = taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites));
+    let read = func_id(&si.sites, "m.read");
+    let targets: std::collections::BTreeSet<_> = result
+        .resolved_call
+        .iter()
+        .filter(|r| r.0 == read)
+        .map(|r| func_name(Some(&si.sites), r.2).to_string())
+        .collect();
+    assert_eq!(
+        targets,
+        ["m.Base.get".to_string()].into(),
+        "`o:get()` resolves"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Globals (G2, G5, G6 of `docs/ir.md`). A C global
 // `g` is the global `$g`, whose storage is `$g.deref`.

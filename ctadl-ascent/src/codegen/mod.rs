@@ -1381,9 +1381,9 @@ pub(crate) struct ClassHierarchyAnalysis {
     /// program actually allocates inherits it. Empty unless built with [`Self::with_rta`],
     /// because codegen never asks for it and computing it is measurement, not resolution.
     rta_resolvents: ChaResolvents,
-    /// Maps a signature key to the implementation its own class declares. Built from the
+    /// Maps a signature key to the implementations its own class declares. Built from the
     /// `method_implemented` rows only: an abstract declaration has no body to resolve to.
-    declared: hashbrown::HashMap<SignatureKey, Symbol>,
+    declared: hashbrown::HashMap<SignatureKey, SmallVec<[Symbol; 1]>>,
     /// `cls -> its direct parents` (superclass and super-interfaces, as the VMT `hierarchy`
     /// gives it). The upward half of what `run_cha` computes downward, kept small rather than
     /// materialized: `cha_super_method` is class x inherited method for the whole program.
@@ -1562,21 +1562,76 @@ impl ClassHierarchyAnalysis {
     }
 
     fn walk_super(&self, start: &Symbol, name: &Symbol, descriptor: &Symbol) -> SuperResolution {
-        let mut level: Vec<Symbol> = vec![start.clone()];
-        let mut seen: BTreeSet<Symbol> = level.iter().cloned().collect();
+        let mut seen = BTreeSet::from([start.clone()]);
+        let found = self.nearest_declaring(vec![start.clone()], &mut seen, name, descriptor);
+        match found.as_slice() {
+            [] => SuperResolution::None,
+            [(_, ids)] => SuperResolution::Exactly(ids[0].clone()),
+            found => SuperResolution::Ambiguous(found.len()),
+        }
+    }
+
+    /// The methods an object allocated as exactly `cls` runs for `name` and `descriptor`: the
+    /// ones `cls` declares, or else the ones it inherits, never a subclass's override.
+    ///
+    /// A Java or CIL class searches its superclass chain (each class's first parent), then its
+    /// super-interfaces nearest first (JVMS 5.4.3.3). A Lua or PHP class searches its parents
+    /// level by level. Every class declaring the method at the level that decides it counts.
+    /// Empty when no class the import declares supplies it.
+    fn exact_resolvents(&self, cls: &Symbol, name: &Symbol, descriptor: &Symbol) -> Vec<Symbol> {
+        let mut seen = BTreeSet::from([cls.clone()]);
+        let start = match self.language {
+            ChaLanguage::Lua => vec![cls.clone()],
+            ChaLanguage::Java | ChaLanguage::Cil => {
+                let mut chain = vec![cls.clone()];
+                loop {
+                    let current = chain.last().unwrap();
+                    let key = (current.clone(), name.clone(), descriptor.clone());
+                    if let Some(ids) = self.declared.get(&key) {
+                        return ids.to_vec();
+                    }
+                    match self.parents.get(current).and_then(|ps| ps.first()) {
+                        Some(sup) if seen.insert(sup.clone()) => chain.push(sup.clone()),
+                        _ => break,
+                    }
+                }
+                chain
+                    .iter()
+                    .filter_map(|c| self.parents.get(c))
+                    .flat_map(|ps| ps.iter().skip(1))
+                    .filter(|iface| seen.insert((*iface).clone()))
+                    .cloned()
+                    .collect()
+            }
+        };
+        self.nearest_declaring(start, &mut seen, name, descriptor)
+            .into_iter()
+            .flat_map(|(_, ids)| ids)
+            .collect()
+    }
+
+    /// Breadth-first up [`Self::parents`] from `level`: the classes of the first level where
+    /// any class declares the signature, each with the implementations it declares. `seen`
+    /// holds the classes already visited, `level`'s included.
+    fn nearest_declaring(
+        &self,
+        mut level: Vec<Symbol>,
+        seen: &mut BTreeSet<Symbol>,
+        name: &Symbol,
+        descriptor: &Symbol,
+    ) -> Vec<(Symbol, SmallVec<[Symbol; 1]>)> {
         while !level.is_empty() {
-            let found: SmallVec<[Symbol; 2]> = level
+            let found: Vec<(Symbol, SmallVec<[Symbol; 1]>)> = level
                 .iter()
                 .filter_map(|cls| {
+                    let key = (cls.clone(), name.clone(), descriptor.clone());
                     self.declared
-                        .get(&(cls.clone(), name.clone(), descriptor.clone()))
-                        .cloned()
+                        .get(&key)
+                        .map(|ids| (cls.clone(), ids.clone()))
                 })
                 .collect();
-            match found.len() {
-                0 => {}
-                1 => return SuperResolution::Exactly(found.into_iter().next().unwrap()),
-                n => return SuperResolution::Ambiguous(n),
+            if !found.is_empty() {
+                return found;
             }
             level = level
                 .iter()
@@ -1586,7 +1641,7 @@ impl ClassHierarchyAnalysis {
                 .cloned()
                 .collect();
         }
-        SuperResolution::None
+        Vec::new()
     }
 
     fn lua_lookup(table: &ChaResolvents, method: &Symbol) -> BTreeSet<Symbol> {
@@ -1598,18 +1653,22 @@ impl ClassHierarchyAnalysis {
     }
 }
 
-/// Maps each signature key to the implementation its own class declares, from the same
-/// `method_implemented` rows [`run_cha`] takes. A class declaring one signature twice -- the
-/// same class in two dex files of one app -- keeps the first, since both rows name the same
-/// method id.
+/// Maps each signature key to the implementations its own class declares, from the same
+/// `method_implemented` rows [`run_cha`] takes, in row order and each id once: the same class
+/// in two dex files of one app has two rows naming one id, and a CIL class may hold a method and
+/// an override bridge under one key.
 fn declared_implementations(
     method_implemented: &[(Symbol, Symbol, Symbol, Symbol)],
-) -> hashbrown::HashMap<SignatureKey, Symbol> {
-    let mut declared = hashbrown::HashMap::new();
+) -> hashbrown::HashMap<SignatureKey, SmallVec<[Symbol; 1]>> {
+    let mut declared: hashbrown::HashMap<SignatureKey, SmallVec<[Symbol; 1]>> =
+        hashbrown::HashMap::new();
     for (cls, name, desc, id) in method_implemented {
-        declared
+        let ids = declared
             .entry((cls.clone(), name.clone(), desc.clone()))
-            .or_insert_with(|| id.clone());
+            .or_default();
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
     }
     declared
 }
@@ -1629,6 +1688,10 @@ pub fn synthetic_dispatch_function(key: &SignatureKey) -> String {
 /// descriptor the Lua CHA arm feeds `run_cha`
 /// stays an implementation detail of that arm and never reaches a fact.
 ///
+/// The engine joins a row's object against a receiver's allocation tag, so a row names what an
+/// object of exactly that class runs ([`ClassHierarchyAnalysis::exact_resolvents`]), not the
+/// class's CHA set.
+///
 /// `wanted` holds the `(name, descriptor)` pairs some site deferred to hybrid inlining. Those
 /// are the only pairs the engine's resolution rule can join, so a row under any other pair is
 /// dead weight -- on a run where the ladder defers a couple of percent of sites, almost all of
@@ -1640,10 +1703,11 @@ fn emit_callee_resolvents(
     facts: &mut IndexFacts,
     source_info: &mut IndexSourceInfo,
 ) {
-    for ((cls, name, desc), targets) in &cha.resolvents {
+    for (cls, name, desc) in cha.resolvents.keys() {
         if !wanted.contains(&(name.clone(), desc.clone())) {
             continue;
         }
+        let targets = cha.exact_resolvents(cls, name, desc);
         let (object, key): (fx::CallTargetObject, fx::CallDispatchKey) = match cha.language {
             ChaLanguage::Java => (
                 fx::CallTargetObjectKind::Symbol(cls.clone()).into(),
