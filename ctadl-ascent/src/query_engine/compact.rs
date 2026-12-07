@@ -190,9 +190,9 @@ fn level_bits(level: TaintLevel) -> u32 {
 /// [`TaintState`] call/return discipline stays the annotation: the three are orthogonal.
 ///
 /// The origin is nothing, or the number of a shared vertex (see [`SharedVertices`]) whose start
-/// the node is reached from across no call. Successor generation ignores it, except to pass it
-/// on as [`CompactGraph::successors_into`] says: a node with an origin has the successors of the
-/// node without. Being part of the node, it is part of the visited key, so a node with an origin
+/// the node is reached from across no call and no global step. Successor generation ignores it,
+/// except to pass it on as [`CompactGraph::successors_into`] says: a node with an origin has the
+/// successors of the node without. Being part of the node, it is part of the visited key, so a node with an origin
 /// and the same node without are two states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CompactNode {
@@ -1405,10 +1405,13 @@ impl CompactGraph {
     /// through precise propagation (e.g. across the bare-base copy `formal(1) -> @p1_0`, making
     /// `@p1_0` saturating).
     ///
-    /// Each successor has `node`'s origin, except one across a call, which has none: a `Call`
-    /// step, a `Return` step, or a summary step, one taken forward along an `assign` row
-    /// between two call-argument variables of one call, the call's effect by a summary or a
-    /// model.
+    /// Each successor has `node`'s origin, except one across a call or a global step, which has
+    /// none: a `Call` step, a `Return` step, a summary step, one taken forward along an `assign`
+    /// row between two call-argument variables of one call, the call's effect by a summary or a
+    /// model, and a global step, one taken forward along an `assign` or `deep_assign` row with
+    /// a global end: a function's read or write of a global, or a flow between two globals, an
+    /// edge of the global frame. The step from an endpoint's own key to its homed key keeps the
+    /// origin, as do the field-alias back-flow and the object hop, which go back along a row.
     ///
     /// A successor is [`ObjectScope::Whole`], a call's write to an argument's whole value, when
     /// it lands at a value path of a call's argument, not its return, by a `Return` step from a
@@ -1501,6 +1504,12 @@ impl CompactGraph {
                 && *from_call_arg.get_or_init(|| self.keys[v as usize].1.is_call_arg())
                 && self.same_call(v, t.var())
         };
+        // Whether a forward step along a row to `t` is a global step: a `Global` edge, between
+        // a function's variable and a global, or a step off a variable of the global frame, an
+        // edge of the frame, whose two ends are in the frame's block. It clears the origin, so
+        // it is asked only of a node with one; it is no whole write.
+        let global =
+            |t: Target| t.edge() == FlowEdge::Global || self.keys[v as usize].0 == GLOBAL_FRAME;
         let mut push = |to: VarId, path: Path, level, scope, edge, across: bool| {
             let node = CompactNode::new(to, path, level, scope);
             let node = if across {
@@ -1539,9 +1548,10 @@ impl CompactGraph {
                 && !cut(e.dst.var(), &p2, false)
             {
                 let value = is_value_path(&p2);
-                let across = (origin != 0 || value) && summary(e.dst);
+                let is_summary = (origin != 0 || value) && summary(e.dst);
+                let across = is_summary || (origin != 0 && global(e.dst));
                 let scope2 =
-                    if across && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
+                    if is_summary && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
                         ObjectScope::Whole
                     } else if e.dp.is_empty() && e.sp.is_empty() {
                         ObjectScope::Fixed
@@ -1563,7 +1573,7 @@ impl CompactGraph {
                     level,
                     ObjectScope::All,
                     e.dst.edge(),
-                    origin != 0 && summary(e.dst),
+                    origin != 0 && (summary(e.dst) || global(e.dst)),
                 );
             }
         }
@@ -1580,9 +1590,10 @@ impl CompactGraph {
                 && !cut(e.dst.var(), &e.d, false)
             {
                 let value = is_value_path(&e.d);
-                let across = (origin != 0 || value) && summary(e.dst);
+                let is_summary = (origin != 0 || value) && summary(e.dst);
+                let across = is_summary || (origin != 0 && global(e.dst));
                 let scope2 =
-                    if across && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
+                    if is_summary && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
                         ObjectScope::Whole
                     } else {
                         ObjectScope::All
@@ -1644,7 +1655,7 @@ impl CompactGraph {
                         TaintLevel::Saturating,
                         ObjectScope::All,
                         e.other.edge(),
-                        origin != 0 && summary(e.other),
+                        origin != 0 && (summary(e.other) || global(e.other)),
                     );
                 }
             }
@@ -1865,6 +1876,8 @@ mod tests {
                 (caller, y, e, x, e),
                 // A load into a global, in the function a source on that global names.
                 (other, loaded_into, e, a, fld),
+                // A flow from one global to another: an edge of the global frame.
+                (GLOBAL_FRAME, stored, e, loaded_into, e),
                 // Actuals of a call whose callee's formal 1 and 2 have no `assign` row.
                 (caller, call_arg(10, 0), e, x, e),
                 (caller, call_arg(10, 1), e, x, e),
@@ -1913,13 +1926,16 @@ mod tests {
     }
 
     /// [`numbering_facts`] with a load `z = w.fld`, three summary rows of the call at 10 (one
-    /// onto an argument's `#value`) and a row between call-argument variables of two calls.
+    /// onto an argument's `#value`), a row between call-argument variables of two calls, a
+    /// global passed as an argument of the call at 10, and a deep read `r <-* $stored`.
     fn summary_facts() -> QueryFacts {
         let caller = FunctionId::new(1);
         let (z, w) = (
             FlowVariable::local("z".into()),
             FlowVariable::local("w".into()),
         );
+        let r = FlowVariable::local("r".into());
+        let stored = FlowVariable::global(GlobalId::new("stored"));
         let e = Path::empty();
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let fld = field_path("fld");
@@ -1934,15 +1950,19 @@ mod tests {
             (caller, call_arg(10, 1), value, call_arg(10, 2), e),
             // A row between call-argument variables of two calls.
             (caller, call_arg(11, 0), e, call_arg(10, 0), e),
+            // A global passed as an argument: a global step onto its value path.
+            (caller, call_arg(10, 2), e, stored, e),
         ]);
+        facts.deep_assign.push((caller, r, e, stored, e));
         facts.paths.extend([(value,), (fld.concat(&value),)]);
         facts
     }
 
     /// Every successor of every node of [`summary_facts`], checked against an oracle written
-    /// apart from `successors_into`: its origin is cleared exactly across a call, its scope is
-    /// `Whole` exactly when it is a call's write to an argument's whole value or carries one on,
-    /// and the back-flow along a load is taken exactly by a taint that may go back.
+    /// apart from `successors_into`: its origin is cleared exactly across a call or by a global
+    /// step, its scope is `Whole` exactly when it is a call's write to an argument's whole value
+    /// or carries one on, and the back-flow along a load is taken exactly by a taint that may go
+    /// back.
     #[test]
     fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
         let caller = FunctionId::new(1);
@@ -1962,16 +1982,25 @@ mod tests {
             v.as_call_arg()
                 .map(|c| CallArgId::try_from(c).unwrap().insn_id)
         };
+        // The `assign` and `deep_assign` rows, `(f, dst, dp, src, sp)` alike.
+        let rows = || facts.assign.iter().chain(&facts.deep_assign);
         // Whether `from -> to` is a summary row taken forward.
         let summary_row = |from: VarId, to: VarId| {
             let ((f, src), (f2, dst)) = (g.key_of(from), g.key_of(to));
             f == f2
                 && insn(src).is_some()
                 && insn(src) == insn(dst)
-                && facts
-                    .assign
-                    .iter()
-                    .any(|(rf, rd, _, rs, _)| *rf == f && *rs == src && *rd == dst)
+                && rows().any(|(rf, rd, _, rs, _)| *rf == f && *rs == src && *rd == dst)
+        };
+        // Whether `from -> to` is a row with a global end taken forward: a function's read or
+        // write of a global, or a flow between two globals, an edge of the global frame. A
+        // global's key is the frame's, so an endpoint's own key on a global is no end of a row.
+        let global_row = |from: VarId, to: VarId| {
+            rows().any(|(rf, rd, _, rs, _)| {
+                (rs.is_global() || rd.is_global())
+                    && g.key_of(from) == (home(*rf, rs), *rs)
+                    && g.key_of(to) == (home(*rf, rd), *rd)
+            })
         };
         // Whether `from -> to` is the hop back along a copy `from = to`.
         let hop_row = |from: VarId, to: VarId| {
@@ -2092,7 +2121,8 @@ mod tests {
                                 assert_eq!((to.with_origin(None), edge), (bare_to, bare_edge));
                                 let across =
                                     matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_))
-                                        || summary_row(var, to.var());
+                                        || summary_row(var, to.var())
+                                        || global_row(var, to.var());
                                 let expected = if across { None } else { origin };
                                 assert_eq!(to.origin(), expected, "{bare:?} -> {to:?} by {edge:?}");
                                 steps.push((g.key_of(var), g.key_of(to.var()), edge, !across));
@@ -2141,17 +2171,30 @@ mod tests {
         assert!(!kept(at(call_arg(10, 0)), at(ret)));
         assert!(!kept(at(call_arg(10, 0)), at(call_arg(10, 1))));
         assert!(!kept(at(call_arg(10, 2)), at(call_arg(10, 1))));
-        // Not across a call: the object hop back along a summary row, a copy, a store into a
-        // global, the wiring of an actual, a row between two calls, and the `#value` step.
+        // Global steps: a store into a global, a flow between two globals, a global passed as
+        // an argument, and a deep read off a global.
+        let frame = |v| (GLOBAL_FRAME, v);
+        let r = FlowVariable::local("r".into());
+        assert!(!kept(at(x), frame(stored)));
+        assert!(!kept(frame(loaded_into), frame(stored)));
+        assert!(!kept(frame(stored), at(call_arg(10, 2))));
+        assert!(!kept(frame(stored), at(r)));
+        // Not across a call: the object hop back along a summary row, a copy, the wiring of an
+        // actual, a row between two calls, and the `#value` step.
         assert!(kept(at(call_arg(10, 1)), at(call_arg(10, 0))));
         assert!(kept(at(x), at(y)));
         assert!(kept(at(y), at(x)));
-        assert!(kept(at(x), (GLOBAL_FRAME, stored)));
         assert!(kept(at(x), at(call_arg(10, 0))));
         assert!(kept(at(call_arg(10, 0)), at(call_arg(11, 0))));
+        let other = FunctionId::new(2);
+        assert!(kept((other, loaded_into), frame(loaded_into)));
+        // Nor back along a row with a global end: the object hop to a global, along a frame
+        // row, and the back-flow from an endpoint's own key on a global along its load.
+        assert!(kept(at(call_arg(10, 2)), frame(stored)));
+        assert!(kept(frame(stored), frame(loaded_into)));
         assert!(kept(
-            (FunctionId::new(2), loaded_into),
-            (GLOBAL_FRAME, loaded_into)
+            (other, loaded_into),
+            (other, FlowVariable::local("a".into()))
         ));
         // A whole write: the summary rows onto an argument, and the return from a shared formal
         // into the argument. Not one: the summary row into the call's return, the return into
@@ -2164,6 +2207,8 @@ mod tests {
         assert!(!whole(at(call_arg(10, 0)), at(ret), all));
         assert!(!whole((callee, formal(RETURN_INDEX)), at(ret), all));
         assert!(!whole(at(call_arg(10, 0)), at(call_arg(11, 0)), all));
+        // Nor is a global step onto an argument's value path, though it clears the origin.
+        assert!(!whole(frame(stored), at(call_arg(10, 2)), all));
         // A whole write hops back along the wiring of the actual and up the copy `y = x`; a
         // field taint on it hops as an `All` one.
         assert!(whole(at(call_arg(10, 0)), at(x), whole_scope));

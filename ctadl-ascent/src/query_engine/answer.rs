@@ -30,14 +30,17 @@ one. Searches share nothing: each search's states are dropped before the next on
 only the paths found are kept.
 
 Every path has a step: one across a call (a `Call` or `Return` edge, or a step from one argument
-of a call to another, the call's effect by a summary or a model), or one onto a sink on another
-vertex than its source's. So a source on a sink's vertex reaches that sink only by a route back
-to it across a call. A search recognizes such a route by the origin of its states (see
-[`SharedVertices`]): a start on a shared vertex, one with a selected source and a selected sink
-on it, begins with that vertex as its origin, and the first step across a call clears it. A
-state on its origin's vertex is home, no target, and the search goes on from it as from any
-state. For absorptions a start is shared when its variable has absorptions, and a state is home
-on any vertex of its origin's variable.
+of a call to another, the call's effect by a summary or a model), a global step (a function's
+read or write of a global, or a flow between two globals), or one onto a sink on another vertex
+than its source's. So a source on a sink's vertex reaches that sink only by a route back to it
+across a call or through a global step. The step from an endpoint's own key to its homed key is
+none, nor is a move back along a row, the field-alias back-flow or the object hop. A search
+recognizes such a route by the origin of its states (see [`SharedVertices`]): a start on a
+shared vertex, one with a selected source and a selected sink on it, begins with that vertex as
+its origin, and the first step across a call or global step clears it. A state on its origin's
+vertex is home, no target, and the search goes on from it as from any state. For absorptions a
+start is shared when its variable has absorptions, and a state is home on any vertex of its
+origin's variable.
 */
 
 use std::cmp::Ordering;
@@ -643,16 +646,27 @@ mod tests {
 
     /// Checks that `path` is a walk of the graph from its start node, through its steps, to its
     /// sink: each step is an edge out of some node on the previous step's vertex. It has a
-    /// step, and when its sink is its start's vertex, one across a call: a `Call` or `Return`
-    /// step, or a step between two call-argument variables of one call instruction.
+    /// step, and when its sink is its start's vertex, one across a call or a global step: a
+    /// `Call` or `Return` step, a step between two call-argument variables of one call
+    /// instruction, a step between a global and a variable that is not one, or a step between
+    /// two vertices of the global frame other than an endpoint's step along one variable to an
+    /// extension of its access path or back.
     fn assert_walk(graph: &CompactGraph, path: &QueryPath) {
         assert!(!path.steps.is_empty(), "{path:?} has no step");
         if path.sink == vertex_of(&path.start) {
             let across = path.vertices().zip(&path.steps).any(|(from, (edge, to))| {
                 matches!(edge, FlowEdge::Call(_) | FlowEdge::Return(_))
                     || call_of(&from).is_some_and(|c| call_of(to) == Some(c))
+                    || from.1.is_global() != to.1.is_global()
+                    || (from.0 == GLOBAL_FRAME
+                        && to.0 == GLOBAL_FRAME
+                        && !(from.1 == to.1
+                            && (to.2.is_extension_of(&from.2) || from.2.is_extension_of(&to.2))))
             });
-            assert!(across, "{path:?} comes back to its start across no call");
+            assert!(
+                across,
+                "{path:?} comes back to its start across no call and no global step"
+            );
         }
         let mut at: Vec<CompactNode> = vec![graph.endpoint_start(&path.start)];
         for (edge, vertex) in &path.steps {
@@ -912,13 +926,16 @@ mod tests {
         }
     }
 
-    /// A source on a sink's vertex reaches that sink only by a route back to it across a call.
-    /// The Flowy fixtures `shared_vertex_*.tnt` in `tests/tnt` check which routes those are;
-    /// Flowy has no saturating source, so a plain and a saturating source on one vertex are
-    /// checked here. There is one search under an `any` source side, one per source under an
-    /// `each` one.
+    /// A source on a sink's vertex reaches that sink only by a route back to it across a call or
+    /// through a global step. The Flowy fixtures `shared_vertex_*.tnt` in `tests/tnt` check which
+    /// routes those are; Flowy has no saturating source, so a plain and a saturating source on
+    /// one vertex are checked here. A source on a global's vertex reaches a sink on it through a
+    /// read and a write of the global, with or without a call between them, and through a flow
+    /// between two globals. The step from an endpoint's own key to its homed key and back is no
+    /// route, nor is a field taint's hop back along a read of a global. There is one search under
+    /// an `any` source side, one per source under an `each` one.
     #[test]
-    fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call() {
+    fn a_source_on_a_sink_vertex_reaches_it_only_across_a_call_or_a_global() {
         /// The four forms, in the order a row lists its answers.
         const FORMS: [&str; 4] = [
             "query(source -> sink);",
@@ -926,12 +943,18 @@ mod tests {
             "query(source -> each sink);",
             "query(each source -> each sink);",
         ];
-        let f = FunctionId::new(0);
+        let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
         let e = Path::empty();
+        let q = field_path("q");
         let (b, v) = (local("b"), local("v"));
+        let (x, y) = (local("x"), local("y"));
+        let g = FlowVariable::global(GlobalId::new("g"));
+        let h = FlowVariable::global(GlobalId::new("h"));
         let value = Path::from_accesses([ctadl_ir::cir::PathSegment::Value]);
         let facts = facts_with;
+        let frame = GLOBAL_FRAME.id;
         let both_levels = |var| vec![source(0, var, false), source(0, var, true), sink(0, var)];
+        let on_g = || vec![source(frame, g, false), sink(frame, g)];
         // The summary loop: `v` into an argument of the call at 10, copied by its summary into
         // another argument, and back into `v`. No `call` row.
         let summary_loop = vec![
@@ -953,73 +976,6 @@ mod tests {
                     .any(|(m, _)| compact_vertex(m) == compact_vertex(&start))
         }));
 
-        type Pairs = &'static [(&'static str, &'static str)];
-        let vv: Pairs = &[("v", "v")];
-        let rows: Vec<(&str, QueryFacts, [Pairs; 4])> = vec![
-            (
-                "a plain and a saturating source on a summary loop",
-                facts(summary_loop, vec![(e,)], both_levels(v)),
-                [vv, &[("v", "v"), ("v", "v")], vv, &[("v", "v"), ("v", "v")]],
-            ),
-            (
-                "a plain and a saturating source on the #value round trip",
-                value_trip,
-                [&[]; 4],
-            ),
-        ];
-        for (what, facts, expected) in rows {
-            for (text, expected) in FORMS.into_iter().zip(expected) {
-                let expected: Vec<(String, String)> =
-                    expected.iter().map(|(s, t)| pair(s, t)).collect();
-                assert_eq!(pairs(&facts, text), expected, "{what}: {text}");
-
-                let resolved = resolve(&facts.endpoints, &facts.wildcard_sinks, &spec(text));
-                let mut stats = AnswerStats::default();
-                let paths = answer_counted(&CompactGraph::new(&facts), &resolved, &mut stats);
-                let searches = if resolved.each_source {
-                    resolved.sources.len()
-                } else {
-                    1
-                };
-                assert_eq!(stats.searches, searches, "{what}: {text}");
-                assert_eq!(stats.shared_vertices, 1, "{what}: {text}");
-                // One path per pair: two paths with the same names start at the two levels.
-                for (i, p) in paths.iter().enumerate() {
-                    assert!(
-                        paths[..i]
-                            .iter()
-                            .all(|q| (q.start, q.sink) != (p.start, p.sink)),
-                        "{what}: {text}: {paths:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// A source on a global's vertex reaches a sink on it through a read and a write of the
-    /// global, with or without a call between them, and through a flow between two globals. The
-    /// step from an endpoint's own key to its homed key and back is no route, nor is a field
-    /// taint's hop back along a read of a global. Checked as
-    /// [`a_source_on_a_sink_vertex_reaches_it_only_across_a_call`] checks its rows.
-    #[test]
-    #[ignore = "red: phase 2"]
-    fn a_source_on_a_global_reaches_it_through_the_global() {
-        /// The four forms, in the order a row lists its answers.
-        const FORMS: [&str; 4] = [
-            "query(source -> sink);",
-            "query(each source -> sink);",
-            "query(source -> each sink);",
-            "query(each source -> each sink);",
-        ];
-        let (f, caller, callee) = (FunctionId::new(0), FunctionId::new(1), FunctionId::new(2));
-        let e = Path::empty();
-        let q = field_path("q");
-        let (x, y) = (local("x"), local("y"));
-        let g = FlowVariable::global(GlobalId::new("g"));
-        let h = FlowVariable::global(GlobalId::new("h"));
-        let facts = facts_with;
-        let frame = GLOBAL_FRAME.id;
-        let on_g = || vec![source(frame, g, false), sink(frame, g)];
         // `x = $g` in function 1, which passes `x` to function 2 at call 10, which writes it
         // back with `$g = y`.
         let mut read_call_write = facts(
@@ -1036,8 +992,19 @@ mod tests {
         read_call_write.formal_param = vec![(callee, formal(0), FormalType::Copied)];
 
         type Pairs = &'static [(&'static str, &'static str)];
+        let vv: Pairs = &[("v", "v")];
         let gg: Pairs = &[("$g", "$g")];
         let rows: Vec<(&str, QueryFacts, [Pairs; 4])> = vec![
+            (
+                "a plain and a saturating source on a summary loop",
+                facts(summary_loop, vec![(e,)], both_levels(v)),
+                [vv, &[("v", "v"), ("v", "v")], vv, &[("v", "v"), ("v", "v")]],
+            ),
+            (
+                "a plain and a saturating source on the #value round trip",
+                value_trip,
+                [&[]; 4],
+            ),
             (
                 "a read in one function and a write in another, joined by a call",
                 read_call_write,
@@ -1088,6 +1055,7 @@ mod tests {
                 };
                 assert_eq!(stats.searches, searches, "{what}: {text}");
                 assert_eq!(stats.shared_vertices, 1, "{what}: {text}");
+                // One path per pair: two paths with the same names start at the two levels.
                 for (i, p) in paths.iter().enumerate() {
                     assert!(
                         paths[..i]
