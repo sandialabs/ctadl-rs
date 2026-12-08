@@ -193,8 +193,12 @@ pub struct StubNativesArgs {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// The flowy file to check
-    pub file: PathBuf,
+    /// The flowy files to check. Each is checked as the program of its own import, as `ctadl
+    /// import` would compile it: a call or a global reaches only within its file. With
+    /// `--against`, the files are compared with the Java import together, so a `native` method
+    /// is missing only when no file defines it.
+    #[arg(required = true, num_args = 1..)]
+    pub files: Vec<PathBuf>,
 
     /// Write one JSON document instead of text
     #[arg(long)]
@@ -967,10 +971,18 @@ fn main() -> anyhow::Result<()> {
         }
         Command::DiffIndex(args) => std::process::exit(diff_index(args)),
         Command::DiffQuery(args) => std::process::exit(diff_query(args)),
-        Command::Check(args) => std::process::exit(
-            check_flowy(args, cli.store.as_deref())
-                .with_context(|| format!("checking '{}'", args.file.display()))?,
-        ),
+        Command::Check(args) => {
+            std::process::exit(check_flowy(args, cli.store.as_deref()).with_context(|| {
+                format!(
+                    "checking {}",
+                    args.files
+                        .iter()
+                        .map(|f| f.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?)
+        }
         Command::StubNatives(args) => {
             stub_natives(args).with_context(|| format!("stubbing natives of '{}'", args.name))?;
         }
@@ -1489,19 +1501,9 @@ fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<
 fn check_against(
     check: &ctadl_flowy::check::SourceCheck,
     app: &str,
-) -> anyhow::Result<Vec<ctadl_flowy::check::Diagnostic>> {
-    use ctadl_flowy::check::{Diagnostic, Level};
-    let import = project::ArtifactImport::load_by_name(app)?;
-    let facts = cli::stub_natives::app_facts(&import)?;
-    let warning = |id, line, function: Option<&str>, message, fix| Diagnostic {
-        id,
-        level: Level::Warning,
-        line,
-        col: line.map(|_| 1),
-        function: function.map(str::to_string),
-        message,
-        fix: Some(fix),
-    };
+    facts: &cli::stub_natives::AppFacts,
+) -> Vec<ctadl_flowy::check::Diagnostic> {
+    let warning = check_warning;
     let mut out = Vec::new();
     for field in &check.fields {
         if field.name == "[]" || facts.fields.contains(&field.name) {
@@ -1580,66 +1582,90 @@ fn check_against(
             Some(_) => {}
         }
     }
-    let defined: std::collections::HashSet<&str> =
-        check.functions.iter().map(|f| f.name.as_str()).collect();
+    out
+}
+
+/// A warning of `ctadl check`, at a line when there is one.
+fn check_warning(
+    id: &'static str,
+    line: Option<usize>,
+    function: Option<&str>,
+    message: String,
+    fix: String,
+) -> ctadl_flowy::check::Diagnostic {
+    ctadl_flowy::check::Diagnostic {
+        id,
+        level: ctadl_flowy::check::Level::Warning,
+        line,
+        col: line.map(|_| 1),
+        function: function.map(str::to_string),
+        message,
+        fix: Some(fix),
+    }
+}
+
+/// The `stub-missing` warning of `ctadl check --against`: the `native` methods of `app` that
+/// none of the files checked defines.
+fn check_stub_missing<'a>(
+    facts: &cli::stub_natives::AppFacts,
+    app: &str,
+    defined: impl IntoIterator<Item = &'a str>,
+) -> Option<ctadl_flowy::check::Diagnostic> {
+    let defined: std::collections::HashSet<&str> = defined.into_iter().collect();
     let missing: Vec<&str> = facts
         .stubs
         .iter()
         .map(|s| s.def.as_str())
         .filter(|d| !defined.contains(d))
         .collect();
-    if !missing.is_empty() {
-        out.push(warning(
+    (!missing.is_empty()).then(|| {
+        check_warning(
             "stub-missing",
             None,
             None,
             format!(
-                "{} `native` method(s) of '{app}' have no function in this file (or one with an \
-                 error), such as {}",
+                "{} `native` method(s) of '{app}' have no function in the file(s) checked (or one \
+                 with an error), such as {}",
                 missing.len(),
                 missing[..missing.len().min(3)].join(", ")
             ),
             format!("add them from `ctadl stub-natives {app}`; a method with none moves no data"),
-        ));
-    }
-    Ok(out)
+        )
+    })
 }
 
-fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
+/// One file of `ctadl check`, checked and indexed on its own.
+struct FileCheck {
+    file: String,
+    check: ctadl_flowy::check::SourceCheck,
+    summaries: std::collections::BTreeMap<String, Vec<CheckFlow>>,
+    indexed: bool,
+}
+
+/// Checks the file at `path` and indexes what compiles as the import `name` of the scratch store
+/// already set up.
+fn check_file(path: &Path, name: &str, scratch: &Path) -> anyhow::Result<FileCheck> {
     use ctadl_flowy::check::{Diagnostic, Level, check_source};
-    /// The scratch store's import and project of the file, a name no import is likely to have.
-    const SCRATCH: &str = "ctadl-check-scratch";
-    let file = args.file.display().to_string();
-    let contents = std::fs::read_to_string(&args.file)?;
+    let file = path.display().to_string();
+    let contents = std::fs::read_to_string(path).with_context(|| format!("reading {file}"))?;
     let mut check = check_source(&file, &contents);
     let mut summaries = Default::default();
     let mut indexed = false;
-    // Everything runs in a store of its own. The import to check against is linked into it.
-    let scratch = tempfile::tempdir()?;
-    let scratch_store = scratch.path().join("store");
-    // Absolute, since a link to it is made from another directory.
-    let real_store = match store {
-        Some(dir) => std::path::absolute(dir)?,
-        None => project::default_store_root(),
-    };
-    project::init_store_path(Some(&scratch_store))
-        .map_err(|e| anyhow::anyhow!("failed to initialize store path: {e}"))?;
-    log::set_max_level(log::LevelFilter::Error);
     if let Some(cleaned) = check
         .cleaned
         .as_ref()
         .filter(|_| !check.functions.is_empty())
     {
         // Index what compiled, alone.
-        let source = scratch.path().join("check.tnt");
+        let source = scratch.join(format!("{name}.tnt"));
         std::fs::write(&source, cleaned)?;
         let import = Cli::try_parse_from(
-            ["ctadl", "import", "-n", SCRATCH, "-l", "flowy"]
+            ["ctadl", "import", "-n", name, "-l", "flowy"]
                 .into_iter()
                 .map(std::ffi::OsString::from)
                 .chain([source.into_os_string()]),
         )?;
-        let index = Cli::try_parse_from(["ctadl", "index", SCRATCH])?;
+        let index = Cli::try_parse_from(["ctadl", "index", name])?;
         let (Command::Import(import), Command::Index(index)) = (&import.cmd, &index.cmd) else {
             unreachable!("parsed an import and an index command");
         };
@@ -1651,7 +1677,7 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
                     .iter()
                     .map(|f| (f.name.clone(), f.params.clone()))
                     .collect();
-                let project = project::AnalysisProject::try_load_name(SCRATCH)?;
+                let project = project::AnalysisProject::try_load_name(name)?;
                 summaries = check_summaries(&project.index_path()?, &params)?;
                 indexed = true;
             }
@@ -1688,24 +1714,92 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
             }
         }
     }
-    if let Some(app) = &args.against
-        && check.cleaned.is_some()
-    {
-        link_imports(&real_store, &scratch_store, app)?;
-        let found = check_against(&check, app).with_context(|| format!("reading '{app}'"))?;
-        check.diagnostics.extend(found);
-    }
-    check
-        .diagnostics
-        .sort_by_key(|d| (d.level != Level::Error, d.line.is_none(), d.line, d.col));
-    let count = |level| {
-        check
-            .diagnostics
-            .iter()
-            .filter(|d| d.level == level)
-            .count()
+    Ok(FileCheck {
+        file,
+        check,
+        summaries,
+        indexed,
+    })
+}
+
+fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
+    use ctadl_flowy::check::{Diagnostic, Level};
+    /// The scratch store's imports and projects of the files, a name no import is likely to have.
+    const SCRATCH: &str = "ctadl-check-scratch";
+    // Everything runs in a store of its own. The import to check against is linked into it.
+    let scratch = tempfile::tempdir()?;
+    let scratch_store = scratch.path().join("store");
+    // Absolute, since a link to it is made from another directory.
+    let real_store = match store {
+        Some(dir) => std::path::absolute(dir)?,
+        None => project::default_store_root(),
     };
-    let (errors, warnings) = (count(Level::Error), count(Level::Warning));
+    project::init_store_path(Some(&scratch_store))
+        .map_err(|e| anyhow::anyhow!("failed to initialize store path: {e}"))?;
+    log::set_max_level(log::LevelFilter::Error);
+    let mut files = Vec::new();
+    for (n, path) in args.files.iter().enumerate() {
+        files.push(check_file(path, &format!("{SCRATCH}-{n}"), scratch.path())?);
+    }
+
+    // Findings about the files together. With one file they are that file's.
+    let mut set: Vec<Diagnostic> = Vec::new();
+    // Each file is its own import, so a function two files define has two bodies in an index of
+    // both.
+    let mut first: std::collections::HashMap<&str, (&str, usize)> = Default::default();
+    let mut twice = Vec::new();
+    for (k, fc) in files.iter().enumerate() {
+        for f in &fc.check.functions {
+            match first.get(f.name.as_str()) {
+                Some(&(file, line)) => twice.push((
+                    k,
+                    check_warning(
+                        "duplicate-across-files",
+                        Some(f.line),
+                        Some(&f.name),
+                        format!(
+                            "'{}' is also defined in {file}:{line}; each file is an import of its \
+                             own, so an index of both has two functions of one name",
+                            f.name
+                        ),
+                        "keep one of the two".to_string(),
+                    ),
+                )),
+                None => {
+                    first.insert(&f.name, (&fc.file, f.line));
+                }
+            }
+        }
+    }
+    for (k, d) in twice {
+        files[k].check.diagnostics.push(d);
+    }
+    if let Some(app) = &args.against {
+        link_imports(&real_store, &scratch_store, app)?;
+        let facts = project::ArtifactImport::load_by_name(app)
+            .map_err(anyhow::Error::from)
+            .and_then(|import| Ok(cli::stub_natives::app_facts(&import)?))
+            .with_context(|| format!("reading '{app}'"))?;
+        for fc in &mut files {
+            if fc.check.cleaned.is_some() {
+                let found = check_against(&fc.check, app, &facts);
+                fc.check.diagnostics.extend(found);
+            }
+        }
+        let defined = files
+            .iter()
+            .flat_map(|fc| fc.check.functions.iter().map(|f| f.name.as_str()));
+        set.extend(check_stub_missing(&facts, app, defined));
+    }
+    if let [only] = files.as_mut_slice() {
+        only.check.diagnostics.append(&mut set);
+    }
+    for fc in &mut files {
+        fc.check
+            .diagnostics
+            .sort_by_key(|d| (d.level != Level::Error, d.line.is_none(), d.line, d.col));
+    }
+    let count = |ds: &[Diagnostic], level| ds.iter().filter(|d| d.level == level).count();
     let level = |l| {
         if l == Level::Error {
             "error"
@@ -1713,31 +1807,56 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
             "warning"
         }
     };
+    let (mut errors, mut warnings) = (count(&set, Level::Error), count(&set, Level::Warning));
+    for fc in &files {
+        errors += count(&fc.check.diagnostics, Level::Error);
+        warnings += count(&fc.check.diagnostics, Level::Warning);
+    }
 
-    if args.json {
-        let doc = serde_json::json!({
-            "file": file,
-            "ok": errors == 0,
-            "indexed": indexed,
-            "counts": {"error": errors, "warning": warnings, "function": check.functions.len()},
-            "diagnostics": check.diagnostics.iter().map(|d| serde_json::json!({
-                "id": d.id, "level": level(d.level), "line": d.line, "column": d.col,
-                "function": d.function, "message": d.message, "fix": d.fix,
-            })).collect::<Vec<_>>(),
-            "functions": check.functions.iter().map(|f| serde_json::json!({
+    let diagnostic_json = |d: &Diagnostic| {
+        serde_json::json!({
+            "id": d.id, "level": level(d.level), "line": d.line, "column": d.col,
+            "function": d.function, "message": d.message, "fix": d.fix,
+        })
+    };
+    let file_json = |fc: &FileCheck| {
+        let ds = &fc.check.diagnostics;
+        serde_json::json!({
+            "file": fc.file,
+            "ok": count(ds, Level::Error) == 0,
+            "indexed": fc.indexed,
+            "counts": {
+                "error": count(ds, Level::Error),
+                "warning": count(ds, Level::Warning),
+                "function": fc.check.functions.len(),
+            },
+            "diagnostics": ds.iter().map(diagnostic_json).collect::<Vec<_>>(),
+            "functions": fc.check.functions.iter().map(|f| serde_json::json!({
                 "name": f.name, "line": f.line, "params": f.params,
-                "summaries": summaries.get(&f.name).into_iter().flatten().map(|s| serde_json::json!({
+                "summaries": fc.summaries.get(&f.name).into_iter().flatten().map(|s| serde_json::json!({
                     "dst": s.dst, "src": s.src, "deep": s.deep,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-        });
+        })
+    };
+    if args.json {
+        let doc = match files.as_slice() {
+            [only] => file_json(only),
+            _ => serde_json::json!({
+                "ok": errors == 0,
+                "counts": {
+                    "error": errors,
+                    "warning": warnings,
+                    "function": files.iter().map(|fc| fc.check.functions.len()).sum::<usize>(),
+                    "file": files.len(),
+                },
+                "diagnostics": set.iter().map(diagnostic_json).collect::<Vec<_>>(),
+                "files": files.iter().map(file_json).collect::<Vec<_>>(),
+            }),
+        };
         println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
-        for d in &check.diagnostics {
-            let at = match (d.line, d.col) {
-                (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
-                _ => file.clone(),
-            };
+        let print = |d: &Diagnostic, at: String| {
             let within = d
                 .function
                 .as_ref()
@@ -1747,25 +1866,51 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
             if let Some(fix) = &d.fix {
                 println!("  fix: {fix}");
             }
-        }
-        if indexed {
-            for f in &check.functions {
-                let flows = summaries.get(&f.name).map(Vec::as_slice).unwrap_or(&[]);
-                println!("{} (line {}): {} flow(s)", f.name, f.line, flows.len());
-                for s in flows {
-                    println!(
-                        "  {} {} {}",
-                        s.dst,
-                        if s.deep { "<-*" } else { "<-" },
-                        s.src
-                    );
+        };
+        for fc in &files {
+            let file = &fc.file;
+            for d in &fc.check.diagnostics {
+                let at = match (d.line, d.col) {
+                    (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
+                    _ => file.clone(),
+                };
+                print(d, at);
+            }
+            if fc.indexed {
+                for f in &fc.check.functions {
+                    let flows = fc.summaries.get(&f.name).map(Vec::as_slice).unwrap_or(&[]);
+                    println!("{} (line {}): {} flow(s)", f.name, f.line, flows.len());
+                    for s in flows {
+                        println!(
+                            "  {} {} {}",
+                            s.dst,
+                            if s.deep { "<-*" } else { "<-" },
+                            s.src
+                        );
+                    }
                 }
             }
+            let ds = &fc.check.diagnostics;
+            println!(
+                "{file}: {} error(s), {} warning(s), {} function(s) indexed",
+                count(ds, Level::Error),
+                count(ds, Level::Warning),
+                if fc.indexed {
+                    fc.check.functions.len()
+                } else {
+                    0
+                }
+            );
         }
-        println!(
-            "{file}: {errors} error(s), {warnings} warning(s), {} function(s) indexed",
-            if indexed { check.functions.len() } else { 0 }
-        );
+        if files.len() > 1 {
+            for d in &set {
+                print(d, format!("{} file(s)", files.len()));
+            }
+            println!(
+                "{} file(s): {errors} error(s), {warnings} warning(s)",
+                files.len()
+            );
+        }
     }
     Ok(i32::from(
         errors > 0 || (args.deny_warnings && warnings > 0),

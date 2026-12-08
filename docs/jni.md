@@ -113,7 +113,9 @@ A body writes only what a caller can see. The header of the generated file repea
 | a Java field of an object argument | `a0."<Lpkg/Cls;->field:J>"`, as the import spells it |
 
 [`ctadl check`](flowy.md#checking-a-file) prints the summaries each `def` ended up with and warns
-about a body that gives none, so a mistake shows as it is written. Now and then, run
+about a body that gives none, so a mistake shows as it is written. The `def`s can be split across
+files, say one per library for separate authors, each imported on its own and all indexed
+together with the one bridge file; `ctadl check *.tnt --against app` then checks the set. Now and then, run
 `ctadl check natives.tnt --against app`: it also warns about a Java field name the app never
 uses, and about a `def` that no longer matches its `native` method.
 

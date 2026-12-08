@@ -2984,3 +2984,54 @@ fn test_cli_query_c_pointer_field_without_models() {
         assert_eq!(reached, expected, "sinks reached: {text}");
     });
 }
+
+/// `ctadl check` on two files checks and indexes each as a program of its own, reports a
+/// function both define, and with `--json` writes one document holding both.
+#[test]
+fn check_takes_several_files() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("a.tnt");
+    let b = dir.path().join("b.tnt");
+    std::fs::write(
+        &a,
+        "def F(x, y shared) {\ns:\n  y.#value = value(x);\n  return;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &b,
+        "def G(x): 1 {\ns:\n  r = value(x);\n  return r;\n}\n\
+         def F(x, y shared) {\ns:\n  return;\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ctadl"))
+        .arg("--store")
+        .arg(dir.path().join("store"))
+        .args(["check", "--json"])
+        .arg(&a)
+        .arg(&b)
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["counts"]["file"], 2, "{doc}");
+    assert_eq!(doc["counts"]["error"], 0, "{doc}");
+    let files = doc["files"].as_array().unwrap();
+    let flows = |file: &serde_json::Value, name: &str| {
+        file["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .map(|f| f["summaries"].as_array().unwrap().len())
+    };
+    assert_eq!(flows(&files[0], "F"), Some(1), "{doc}");
+    assert_eq!(flows(&files[1], "G"), Some(1), "{doc}");
+    let ids: Vec<&str> = files[1]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["duplicate-across-files"], "{doc}");
+}
