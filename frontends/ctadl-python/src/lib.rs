@@ -211,6 +211,8 @@ struct Lowering {
     /// The calls through an attribute of a value whose origin is known, by function and
     /// result variable: the attribute's name and the value's origin.
     call_receivers: BTreeMap<(FunctionIdx, VariableRef), (String, Origin)>,
+    /// The plain calls `f(...)` of a name, by function and result variable: the name's origin.
+    plain_calls: BTreeMap<(FunctionIdx, VariableRef), Origin>,
     /// Within the function being lowered, local variables currently holding a
     /// function pointer (from `MAKE_FUNCTION` / a `def`), so a later call through
     /// the local resolves as a direct call rather than an unresolved funcptr call.
@@ -327,6 +329,7 @@ impl Lowering {
             static_methods: BTreeSet::new(),
             receiver_calls: BTreeSet::new(),
             call_receivers: BTreeMap::new(),
+            plain_calls: BTreeMap::new(),
             func_ptr_locals: BTreeMap::new(),
             func_ptr_globals: BTreeSet::new(),
             in_generator: false,
@@ -455,7 +458,8 @@ impl Lowering {
         // co_consts order), so `code N` references resolve.
         let mut ordered = Vec::new();
         for co in &file.code_objects {
-            self.register_code(co, &mut ordered);
+            let name = self.register_code(co, &mut ordered);
+            self.classes.module_code(&self.module_prefix, &name);
         }
         // Pass 2: lower each code object's body.
         for (id, co) in &ordered {
@@ -2070,6 +2074,14 @@ impl Lowering {
             }
             _ => None,
         };
+        let plain_call = match callee.as_ref().map(|c| (&c.name, &c.origin)) {
+            Some((Some(name), origin @ Origin::Name { name: bound, .. }))
+                if name == bound && !has_receiver =>
+            {
+                Some(origin.clone())
+            }
+            _ => None,
+        };
         let style = match callee {
             Some(slot) => self.call_style_for(slot),
             None => CallStyle::FuncPtrCall {
@@ -2088,6 +2100,9 @@ impl Lowering {
         if let Some(callee) = &call_receiver {
             self.call_receivers
                 .insert((func, ret.clone()), callee.clone());
+        }
+        if let Some(origin) = plain_call {
+            self.plain_calls.insert((func, ret.clone()), origin);
         }
         stmts.push(Statement::new(
             StatementKind::CallAssign {
@@ -2841,22 +2856,29 @@ impl Lowering {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
         let dispatcher = self.classes.dispatcher(&self.internal_modules);
-        let mut census: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut census: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         let dispatched: BTreeMap<&(FunctionIdx, VariableRef), Targets> = self
             .call_receivers
             .iter()
             .map(|(site, (method, receiver))| {
-                let targets = dispatcher.targets(receiver, method);
+                (site, ("attribute", dispatcher.targets(receiver, method)))
+            })
+            .chain(
+                self.plain_calls
+                    .iter()
+                    .map(|(site, callee)| (site, ("name", dispatcher.binding(callee)))),
+            )
+            .map(|(site, (through, targets))| {
                 let kind = match targets {
                     Targets::Functions(_) | Targets::ModuleFunction(_) => "program",
                     Targets::Stub => "library",
                     Targets::ByName => "by name",
                 };
-                *census.entry(kind).or_default() += 1;
+                *census.entry((through, kind)).or_default() += 1;
                 (site, targets)
             })
             .collect();
-        log::debug!("python: calls through an attribute of known origin: {census:?}");
+        log::debug!("python: calls through an attribute or a name, by target: {census:?}");
         let mut stubs: BTreeSet<String> = BTreeSet::new();
         for (func_idx, func) in self.program.functions.iter_enumerated_mut() {
             for block in func.blocks.blocks_mut().raw.iter_mut() {
@@ -2877,7 +2899,9 @@ impl Lowering {
                     let targets = site.as_ref().and_then(|site| dispatched.get(site));
                     match targets {
                         Some(Targets::Functions(funcs)) => resolved.extend(funcs.iter().cloned()),
-                        Some(Targets::ModuleFunction(func)) => resolved.push(func.clone()),
+                        Some(Targets::ModuleFunction(funcs)) => {
+                            resolved.extend(funcs.iter().cloned())
+                        }
                         Some(Targets::Stub) => {
                             stubs.extend(edges.iter().cloned());
                             resolved.extend(edges.iter().cloned());
