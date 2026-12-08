@@ -10,6 +10,10 @@
 //! class, a library class (named by the dotted path it was imported by) or a builtin
 //! (`builtins.object`).
 //!
+//! The same origins say where a method call goes ([`Hierarchy::dispatcher`]): its receiver
+//! resolves to a program module, a program class or an instance of one, a library value, or
+//! nothing known.
+//!
 //! Not sound by design: a name a module binds to different values is unresolved, and so is a
 //! base computed by anything but an import, an attribute read or a call.
 
@@ -42,6 +46,10 @@ pub(crate) enum Origin {
     FromImport(String, String),
     /// The class `__build_class__` made, by key.
     Class(String),
+    /// A method's `self`: an instance of this class (by key) or of a subclass.
+    SelfOf(String),
+    /// A literal: a constant, a tuple, list, set or dict display, or a joined string.
+    Literal,
 }
 
 impl Origin {
@@ -65,6 +73,14 @@ impl Origin {
 enum Value {
     ProgramModule(String),
     Class(String),
+    /// An instance of a program class. `exact` when a constructor call made it, so no
+    /// subclass can be its class; a method's `self` is not exact.
+    Instance {
+        class: String,
+        exact: bool,
+    },
+    /// A program function, by name.
+    Function(String),
     /// A library or builtin value, by the dotted path it was reached by
     /// (`flask_caching.Cache`, `flask_sqlalchemy.SQLAlchemy().Model`, `builtins.object`).
     External(String),
@@ -103,6 +119,8 @@ pub(crate) struct Hierarchy {
     classes: BTreeMap<String, (String, Vec<Origin>)>,
     /// Function -> the functions its body defines: simple name and function name.
     nested: BTreeMap<String, Vec<(String, String)>>,
+    /// Function -> the function whose body defines it.
+    parent: BTreeMap<String, String>,
 }
 
 /// The same name bound to two different values is unresolved.
@@ -149,6 +167,25 @@ impl Hierarchy {
             .entry(parent.to_string())
             .or_default()
             .push((simple.to_string(), func.to_string()));
+        self.parent.insert(func.to_string(), parent.to_string());
+    }
+
+    /// The class whose body defines `func`, once the enclosing scope has made that class.
+    pub(crate) fn method_class(&self, func: &str) -> Option<&str> {
+        self.parent
+            .get(func)
+            .map(String::as_str)
+            .filter(|class| self.is_class(class))
+    }
+
+    /// The function `module` defines at module scope under `name`, other than a class body.
+    fn module_function(&self, module: &str, name: &str) -> Option<String> {
+        let func = if module.is_empty() {
+            name.to_string()
+        } else {
+            format!("{module}.{name}")
+        };
+        (self.parent.contains_key(&func) && !self.is_class(&func)).then_some(func)
     }
 
     fn resolve(&self, modules: &InternalModules, origin: &Origin, depth: usize) -> Value {
@@ -166,6 +203,9 @@ impl Hierarchy {
                     && let Some(o) = self.class_attrs.get(&(class.clone(), name.clone()))
                 {
                     return self.resolve(modules, o, depth + 1);
+                }
+                if let Some(func) = self.module_function(module, name) {
+                    return Value::Function(func);
                 }
                 match self.globals.get(&(module.clone(), name.clone())) {
                     Some(o) => self.resolve(modules, o, depth + 1),
@@ -187,6 +227,9 @@ impl Hierarchy {
                     if modules.contains(&sub) {
                         return Value::ProgramModule(sub);
                     }
+                    if let Some(func) = self.module_function(&pm, name) {
+                        return Value::Function(func);
+                    }
                     match self.globals.get(&(pm, name.clone())) {
                         Some(o) => self.resolve(modules, o, depth + 1),
                         None => Value::Unknown,
@@ -198,10 +241,11 @@ impl Hierarchy {
                     None => Value::Unknown,
                 },
                 Value::External(path) => Value::External(format!("{path}.{name}")),
-                Value::Unknown => Value::Unknown,
+                Value::Instance { .. } | Value::Function(_) | Value::Unknown => Value::Unknown,
             },
             Origin::Call(callee) => match self.resolve(modules, callee, depth + 1) {
                 Value::External(path) => Value::External(format!("{path}()")),
+                Value::Class(class) => Value::Instance { class, exact: true },
                 _ => Value::Unknown,
             },
             Origin::Module(m) => match modules.get(m) {
@@ -221,6 +265,11 @@ impl Hierarchy {
                 }
             }
             Origin::Class(c) => Value::Class(c.clone()),
+            Origin::SelfOf(c) => Value::Instance {
+                class: c.clone(),
+                exact: false,
+            },
+            Origin::Literal => Value::External("builtins.literal".to_string()),
         }
     }
 
@@ -236,7 +285,10 @@ impl Hierarchy {
                         Value::Class(c) if c == *class => None,
                         Value::Class(c) => Some(Base::Program(c)),
                         Value::External(path) => Some(Base::External(path)),
-                        Value::ProgramModule(_) | Value::Unknown => None,
+                        Value::ProgramModule(_)
+                        | Value::Instance { .. }
+                        | Value::Function(_)
+                        | Value::Unknown => None,
                     })
                     .collect();
                 (class.as_str(), resolved)
@@ -330,6 +382,157 @@ impl Hierarchy {
             self.classes.len(),
             written - program - library - builtin,
         );
+    }
+}
+
+/// Where a method call goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Targets {
+    /// These program functions.
+    Functions(Vec<String>),
+    /// A program module's function, which binds no self even when the call passes one (a
+    /// method call on a module a local or an attribute holds).
+    ModuleFunction(String),
+    /// Only the library stub the method's name alone names.
+    Stub,
+    /// Every program function of the method's name, for a receiver nothing is known of.
+    ByName,
+}
+
+/// Picks a method call's targets from its receiver's origin, once every module is lowered.
+pub(crate) struct Dispatcher<'a> {
+    hierarchy: &'a Hierarchy,
+    modules: &'a InternalModules,
+    methods: BTreeMap<&'a str, BTreeMap<&'a str, Vec<&'a str>>>,
+    /// Each class's method resolution order, itself first.
+    mros: BTreeMap<&'a str, Vec<Base>>,
+    /// Each class's proper subclasses.
+    subclasses: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl Hierarchy {
+    pub(crate) fn dispatcher<'a>(&'a self, modules: &'a InternalModules) -> Dispatcher<'a> {
+        let bases = self.bases(modules);
+        let mut memo = BTreeMap::new();
+        let mros: BTreeMap<&str, Vec<Base>> = self
+            .classes
+            .keys()
+            .map(|class| {
+                let order = mro(
+                    &Base::Program(class.clone()),
+                    &bases,
+                    &mut memo,
+                    &mut Vec::new(),
+                );
+                (class.as_str(), order)
+            })
+            .collect();
+        let mut subclasses: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (class, order) in &mros {
+            for ancestor in &order[1..] {
+                if let Base::Program(a) = ancestor
+                    && let Some((a, _)) = self.classes.get_key_value(a)
+                {
+                    subclasses.entry(a.as_str()).or_default().push(class);
+                }
+            }
+        }
+        Dispatcher {
+            hierarchy: self,
+            modules,
+            methods: self.methods(),
+            mros,
+            subclasses,
+        }
+    }
+}
+
+impl Dispatcher<'_> {
+    /// The targets of `receiver.method(...)`. A method a program class finds along its MRO is
+    /// called directly, and on a `self` so is every subclass's override. A library value, or a
+    /// program class or instance that misses the method, calls the library stub. A program
+    /// module calls its own function.
+    pub(crate) fn targets(&self, receiver: &Origin, method: &str) -> Targets {
+        match self.resolve(receiver) {
+            Value::ProgramModule(_) => match self.resolve(&receiver.attr(method)) {
+                Value::Function(func) => Targets::ModuleFunction(func),
+                Value::External(_) => Targets::Stub,
+                _ => Targets::ByName,
+            },
+            Value::Class(class) => match self.lookup(&class, method) {
+                Some(funcs) => Targets::Functions(funcs),
+                None => Targets::Stub,
+            },
+            Value::Instance { class, exact } => {
+                let mut funcs = self.lookup(&class, method).unwrap_or_default();
+                if !exact {
+                    let subclasses = self.subclasses.get(class.as_str()).into_iter().flatten();
+                    for sub in subclasses {
+                        let own = self.methods.get(sub).and_then(|m| m.get(method));
+                        for func in own.into_iter().flatten() {
+                            if !funcs.iter().any(|f| f == func) {
+                                funcs.push(func.to_string());
+                            }
+                        }
+                    }
+                }
+                if funcs.is_empty() {
+                    Targets::Stub
+                } else {
+                    Targets::Functions(funcs)
+                }
+            }
+            Value::External(_) => Targets::Stub,
+            Value::Function(_) | Value::Unknown => Targets::ByName,
+        }
+    }
+
+    /// What `origin` resolves to. An attribute of a program class that no class in its MRO
+    /// binds, such as `User.query` on a subclass of `db.Model`, comes from a library base, if
+    /// it has one.
+    fn resolve(&self, origin: &Origin) -> Value {
+        let value = self.hierarchy.resolve(self.modules, origin, 0);
+        if value == Value::Unknown
+            && let Origin::Attr(base, name) = origin
+            && let Value::Class(class) = self.hierarchy.resolve(self.modules, base, 0)
+            && self.leaves_program(&class)
+            && !self.binds(&class, name)
+        {
+            return Value::External(format!("{class}.{name}"));
+        }
+        value
+    }
+
+    /// The functions defining `method` in the first class of `class`'s MRO that defines it.
+    fn lookup(&self, class: &str, method: &str) -> Option<Vec<String>> {
+        self.mros
+            .get(class)?
+            .iter()
+            .find_map(|ancestor| match ancestor {
+                Base::Program(a) => self
+                    .methods
+                    .get(a.as_str())?
+                    .get(method)
+                    .map(|funcs| funcs.iter().map(|f| f.to_string()).collect()),
+                Base::External(_) => None,
+            })
+    }
+
+    /// Whether some class of `class`'s MRO binds `name` in its body.
+    fn binds(&self, class: &str, name: &str) -> bool {
+        self.mros.get(class).into_iter().flatten().any(|a| {
+            matches!(a, Base::Program(a)
+                if self.hierarchy.class_attrs.contains_key(&(a.clone(), name.to_string())))
+        })
+    }
+
+    /// Whether `class`'s MRO has a library or builtin class other than `object`.
+    fn leaves_program(&self, class: &str) -> bool {
+        self.mros
+            .get(class)
+            .into_iter()
+            .flatten()
+            .any(|a| matches!(a, Base::External(path) if path != "builtins.object"))
     }
 }
 
