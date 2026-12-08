@@ -1,5 +1,5 @@
 # A method call goes to what its receiver says, not to every program function with
-# the method's name. A library receiver (`os.path`, a string, an instance of a
+# the method's name. A library receiver (`os.path`, a string or dict, an instance of a
 # program class whose `get` comes from its library base) reaches the library stub,
 # so the sinks in Team.join and Box.get see only their clean calls. A program
 # module reaches its own function, not Team.lookup, and binds no self. `self` also
@@ -65,3 +65,5 @@ def main():
     from . import helper as local_helper
 
     sink(local_helper.lookup(source()))
+    table = {"k": "v"}
+    table.get(source())

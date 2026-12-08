@@ -1258,7 +1258,10 @@ impl Lowering {
                         self.store_attr(stmts, tmp.clone(), ITEM_FIELD, value.clone(), si);
                     }
                 }
-                sim.push(Slot::val(Exp::variable(tmp)));
+                sim.push(Slot {
+                    origin: Origin::Literal,
+                    ..Slot::val(Exp::variable(tmp))
+                });
             }
             "BUILD_CONST_KEY_MAP" => {
                 // n values on the stack, then a constant tuple of keys on top.
@@ -1269,7 +1272,10 @@ impl Lowering {
                 for v in vals {
                     self.store_attr(stmts, tmp.clone(), ITEM_FIELD, v, si);
                 }
-                sim.push(Slot::val(Exp::variable(tmp)));
+                sim.push(Slot {
+                    origin: Origin::Literal,
+                    ..Slot::val(Exp::variable(tmp))
+                });
             }
             "LIST_APPEND" | "SET_ADD" => {
                 let i = insn.arg.unwrap_or(1) as usize;

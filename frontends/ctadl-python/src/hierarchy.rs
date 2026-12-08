@@ -48,7 +48,7 @@ pub(crate) enum Origin {
     Class(String),
     /// A method's `self`: an instance of this class (by key) or of a subclass.
     SelfOf(String),
-    /// A literal: a constant, a tuple, list or set display, or a joined string.
+    /// A literal: a constant, a tuple, list, set or dict display, or a joined string.
     Literal,
 }
 
