@@ -384,8 +384,8 @@ impl Lowering {
         self.line_column_cursor.clear();
     }
 
-    /// Record the modules `files` define, and every package above them, in
-    /// [`Lowering::internal_modules`].
+    /// Record the modules `files` define, every package above them, and the
+    /// crawl root's name, in [`Lowering::internal_modules`].
     fn add_internal_modules(&mut self, files: &[impl AsRef<Path>]) {
         let modules = &mut self.internal_modules;
         modules.root = self
