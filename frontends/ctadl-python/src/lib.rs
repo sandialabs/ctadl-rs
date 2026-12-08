@@ -942,12 +942,7 @@ impl Lowering {
             // --- Loads of globals / names ---
             "LOAD_GLOBAL" | "LOAD_NAME" => {
                 let name = self.name_operand(co, insn);
-                // 3.11+: `LOAD_GLOBAL` pushes a NULL alongside the callable (for the
-                // following CALL). `dis` marks it in `argrepr` ("NULL + name" on
-                // 3.11/3.12, "name + NULL" on 3.13+); <=3.10 pushes no NULL and the
-                // `arg` is a plain name index, so the low bit is meaningless there.
-                // Keying on the `argrepr` marker keeps this version-robust — a low-bit
-                // test spuriously fires for any odd name index on 3.9/3.10.
+                // 3.11+ pushes a NULL for the following CALL; see `pushes_null_marker`.
                 if op == "LOAD_GLOBAL" && pushes_null_marker(insn) {
                     sim.push(Slot::null());
                 }
@@ -3041,13 +3036,19 @@ fn compute_leaders(instructions: &[Instruction]) -> BTreeSet<i64> {
 
 /// Whether an instruction pushes an extra NULL/self slot alongside its named
 /// operand for a following `CALL` — the 3.11+ `LOAD_GLOBAL` NULL and the 3.12+
-/// `LOAD_ATTR` method-load self. `dis` records it in `argrepr` ("NULL + name",
-/// "name + NULL", "NULL|self + name", …) uniformly across those versions, while
-/// <=3.10/<=3.11 (respectively) push no such slot and encode a plain name index
-/// in `arg` — so a low-bit test on `arg` misfires there. Keying on the marker is
-/// version-robust.
+/// `LOAD_ATTR` method-load self. `dis` records it in `argrepr` as a prefix on
+/// 3.11/3.12 ("NULL + name", "NULL|self + name") and a suffix on 3.13+
+/// ("name + NULL", "name + NULL|self"), while <=3.10/<=3.11 (respectively) push
+/// no such slot and encode a plain name index in `arg` — so a low-bit test on
+/// `arg` misfires there. Only the whole marker counts: a name such as `DEVNULL`
+/// pushes nothing.
 fn pushes_null_marker(insn: &Instruction) -> bool {
-    insn.argrepr.as_deref().is_some_and(|s| s.contains("NULL"))
+    insn.argrepr.as_deref().is_some_and(|s| {
+        s.starts_with("NULL + ")
+            || s.starts_with("NULL|self + ")
+            || s.ends_with(" + NULL")
+            || s.ends_with(" + NULL|self")
+    })
 }
 
 /// Extract the string elements of a Python tuple constant from its `repr`.
