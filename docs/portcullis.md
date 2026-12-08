@@ -338,8 +338,40 @@ relation name.
   call site. If the arity is unknown you get a warning and no expansion.
 
   A `local(L)` port hangs off the function `L` is a local of, never a call site or another
-  function: `source(F::local(L)) :- fun(F, name = "handle"), local(F, L, name = "buf");`. The
-  local is seeded at its first SSA version, its incoming value.
+  function: `source(F::local(L)) :- fun(F, name = "handle"), local(F, L, name = "buf");`.
+
+  **A `local(L)` port names one value of the local, its first.** Each assignment to a local is a
+  new SSA version of it, and the port is seeded at the lowest version left in the index graph:
+  version 0, the incoming value, when the local is read before it is assigned, and otherwise its
+  first assignment (in straight-line code, the first in program order). A value assigned to the
+  same local later is another version, which the port does not name. A source's taint reaches a
+  later version only through a flow from the first, and a sink on a local is reached only through
+  its first version:
+
+  ```c
+  void reuse(void) {
+    int x = first() + 1;
+    sink_a(x);         // reached from local(x)
+    x = second() + 1;  // a new value in x: a later version
+    sink_b(x);         // not reached from local(x)
+  }
+  ```
+
+  `source(F::local(L)) :- fun(F, name = "reuse"), local(F, L, name = "x");` finds a flow path to
+  `sink_a` and none to `sink_b`. To reach a later value, name what produces it, here the return
+  of the call of `second` in `reuse`:
+
+  ```
+  source(S::return) :-
+    callsite(C, S, callee_string = G), fun(G, name = "second"), fun(C, name = "reuse");
+  ```
+
+  and, for a sink, the argument of the call that reads it. Compiled code reuses locals: R8
+  allocates Dalvik registers, so one register such as `v0` can hold many unrelated values in one
+  method, and the dex frontend returns every call into one `retval` local. A rule that makes every
+  local of a function a source covers each local's first value only. A local whose versions were
+  all folded away (a copy of another variable, such as `int x = first();`, is merged into it
+  before indexing) has no version to seed: the query warns and the port seeds nothing.
 
   A `self` port hangs off a global, which every function shares ([ir.md](ir.md), G2), so it is
   anchored at no function and at no call site: `source(G::self.deref) :- global(G, name =
