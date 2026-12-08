@@ -793,6 +793,63 @@ sanitizer(F::return) :- fun(F, name = "putExtra", parent = "Landroid/content/Int
     });
 }
 
+/// R8 names a bundle getter or putter after the class that declares it, `BaseBundle`, and javac
+/// a `PersistableBundle`'s after `PersistableBundle`: the default models read and write such a
+/// bundle as they do a `Bundle`. The extras come out of `getString` whichever class the call
+/// names, and a value put under one key comes out under that key and no other.
+#[test]
+fn test_android_bundle_superclass_calls_are_modelled() {
+    const MODEL: &str = r#"source(F::return) :- fun(F, name = "getExtras", parent = "Landroid/content/Intent;");
+source(F::return) :- fun(F, name = "src", parent = "Lrepro/Main;");
+sink(F::arg(0), kind = "sink") :- fun(F, name = "sink", parent = "Lrepro/Main;");
+sink(F::arg(0), kind = "sinkObj") :- fun(F, name = "sinkObj", parent = "Lrepro/Main;");
+query(each source -> each sink);
+"#;
+    run_store_test(|| {
+        let dex = crate::common::fixture("dex", "basebundle/basebundle.dex");
+        let project = crate::common::indexed_project(
+            "test_bundle_superclass_calls",
+            ArtifactLanguage::Dex,
+            &dex,
+            &[],
+        );
+        let dir = tempdir().unwrap();
+        let model = dir.path().join("m.ctadl");
+        std::fs::write(&model, MODEL).unwrap();
+        let sarif = dir.path().join("out.sarif");
+        crate::common::query(&project, &[model], &sarif, None).unwrap();
+        let text = std::fs::read_to_string(&sarif).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let flows: std::collections::BTreeSet<(&str, &str)> = doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["ruleId"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("tainted-path"))
+                    && r["kind"] == "fail"
+            })
+            .map(|r| {
+                let caller = r["properties"]["sink"]["caller"].as_str().unwrap();
+                let caller = caller.strip_prefix("Lrepro/Main;->").unwrap();
+                (caller, r["properties"]["sinkLabels"][0].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            flows.into_iter().collect::<Vec<_>>(),
+            [
+                ("keyedBaseBundle()V", "sink"),
+                ("keyedPersistableBundle()V", "sink"),
+                ("receiverOnly()V", "sinkObj"),
+                ("viaBaseBundle()V", "sink"),
+                ("viaBundle()V", "sink"),
+            ],
+            "{text}"
+        );
+    });
+}
+
 fn android_tools_available() -> bool {
     which::which("javac").is_ok() && which::which("dx").is_ok()
 }
