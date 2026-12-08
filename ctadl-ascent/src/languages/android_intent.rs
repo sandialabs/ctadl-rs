@@ -13,7 +13,16 @@ use ctadl_ir::{ProgramInfo, call::Dispatch};
 use dex_reader::axml::AndroidManifest;
 
 const INTENT: &str = "Landroid/content/Intent;";
-const BUNDLE: &str = "Landroid/os/Bundle;";
+/// The classes a call to a bundle's keyed get or put can name: the receiver's static type, as
+/// javac writes it, or the class that declares the method, as R8's member rebinding writes it.
+/// `BaseBundle` declares the getters and putters of strings, primitives and their arrays,
+/// `Bundle` the rest, and `PersistableBundle` only those of a nested `PersistableBundle`
+/// (API 22 to 36).
+const BUNDLES: [&str; 3] = [
+    "Landroid/os/Bundle;",
+    "Landroid/os/BaseBundle;",
+    "Landroid/os/PersistableBundle;",
+];
 const COMPONENT_NAME: &str = "Landroid/content/ComponentName;";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -539,7 +548,8 @@ impl<'a> JavaSig<'a> {
 }
 
 fn is_intent_api(sig: JavaSig<'_>) -> bool {
-    matches!(sig.class, INTENT | BUNDLE | COMPONENT_NAME)
+    matches!(sig.class, INTENT | COMPONENT_NAME)
+        || BUNDLES.contains(&sig.class)
         || matches!(
             (sig.name, sig.descriptor),
             ("getIntent", "()Landroid/content/Intent;")
@@ -699,7 +709,7 @@ fn extras_op(sig: JavaSig<'_>) -> Option<ExtrasOp> {
         } else {
             None
         }
-    } else if sig.class == BUNDLE {
+    } else if BUNDLES.contains(&sig.class) {
         if sig.name.starts_with("put") {
             Some(ExtrasOp {
                 owner: ExtrasOwner::Bundle,
@@ -747,6 +757,14 @@ mod tests {
                 true,
             ),
             ("Landroid/os/Bundle;->putInt(Ljava/lang/String;I)V", true),
+            (
+                "Landroid/os/BaseBundle;->getString(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            (
+                "Landroid/os/PersistableBundle;->putString(Ljava/lang/String;Ljava/lang/String;)V",
+                true,
+            ),
             (
                 "Landroid/content/Intent;->getAction()Ljava/lang/String;",
                 false,

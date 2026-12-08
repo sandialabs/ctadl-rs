@@ -243,12 +243,14 @@ propagation(F::return <- F::arg(0)) :-
   fun(F, name = "getExtras", parent = "Landroid/content/Intent;");
 
 // `get(key)` and `get(key, defaultValue)`: the value comes out of the bundle, or is the default.
-propagation(F::return <- F::arg(0)),
+// Taint flow from the bundle, so a value put under one key does not come out under another: the
+// extras model in `android_intent.rs` reads each constant key's own access path. A call names
+// the receiver's static type or, after R8's member rebinding, the class that declares the getter.
+propagation(F::return.#value <- F::arg(0)),
   propagation(F::return.#value <- F::arg(1)),
   propagation(F::return <- F::arg(2)) :-
-  fun(F, signature = Sig0),
-  regex_match(Sig0, ".*get.*"),
-  fun(F, parent = "Landroid/os/Bundle;");
+  fun(F, name = N, parent in {"Landroid/os/Bundle;", "Landroid/os/BaseBundle;", "Landroid/os/PersistableBundle;"}),
+  regex_match(N, "^get");
 
 propagation(F::return.#value <- F::arg(0)) :-
   fun(F, name = "getString", parent = "Landroid/database/Cursor;");
