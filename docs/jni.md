@@ -62,6 +62,61 @@ name alone, and `--no-jni-bridge` disables the pass entirely (and implies the fi
 existed has none, and a re-import reuses the unchanged library without creating one — re-import
 with `ctadl import --force`.
 
+## Summarizing a library by hand
+
+Experimental. Instead of disassembling a library, its `native` methods can be given bodies
+written in [Flowy](flowy.md), one short function per method that says only what flows between
+the Java arguments and the return value. No Ghidra runs, and the index costs what the Java half
+alone costs. The summaries are whatever their author wrote: nothing checks them against the
+library.
+
+```bash
+ctadl import app.apk --no-native-libs
+ctadl stub-natives app -o natives.tnt       # one empty def per native method
+ctadl check natives.tnt                     # while filling in the bodies
+ctadl import natives.tnt -n natives
+ctadl index proj app natives --no-native-libs --models natives.bridge.ctadl
+```
+
+`ctadl stub-natives IMPORT -o FILE.tnt` reads the `native` methods of a Java import and of every
+Java import under it (the split APKs of an `.xapk`), and writes two files. It refuses to
+overwrite either without `--force`.
+
+- `FILE.tnt` has one `def` per method, named by the method's JNI symbol (the long name when the
+  class overloads it). Its parameters are the Java arguments in the slots the import's front end
+  uses: `this` first for an instance method, then `a0`, `a1`, ..., and under Dex a `long` or
+  `double` as two, `aN` and `aN_hi`. A comment above it gives the Java signature and each
+  parameter's type. The `def`s and their parameters are not to be renamed: the bridge file
+  joins on them.
+- `FILE.bridge.ctadl` holds a [`bridge`](portcullis.md#bridges) rule per method, joining it to
+  its `def` slot for slot. It is passed to `ctadl index --models` and never edited. The built-in
+  pass does not link a Flowy import, and reports these methods as unresolved.
+
+A body writes only what a caller can see. The header of the generated file repeats these:
+
+| to say | write |
+| --- | --- |
+| the result is computed from an argument | `r = value(a0); return r;` |
+| read an array or a string | both `value(a1)` and `value(a1."[]")` |
+| write an output array | `a2.#value = value(a1), value(a1."[]");`, never `a2 = ...` |
+| keep data in native state behind a handle | `a0.st = value(a1);`, read back as `value(a0.st)` |
+| state behind a handle the method returns | `r.st = value(a0); return r;` |
+| a Java field of an object argument | `a0."<Lpkg/Cls;->field:J>"`, as the import spells it |
+
+[`ctadl check`](flowy.md#checking-a-file) prints the summaries each `def` ended up with and warns
+about a body that gives none, so a mistake shows as it is written. Now and then, run
+`ctadl check natives.tnt --against app`: it also warns about a Java field name the app never
+uses, and about a `def` that no longer matches its `native` method.
+
+What this does not do:
+
+- A flow kept in native state shows in the methods' own summaries, but not in the summaries of
+  the Java methods that call them, such as a digest's `update` and `digest`.
+- Native code calling back into Java (a callback object, a stream) cannot be written.
+- A step inside a summarized method is located in the `.tnt` file, not in the library.
+- A Java field named on the wrong class is a field nothing else reads; `--against` warns only
+  about a name the app uses nowhere.
+
 ## Linking against a library indexed on its own
 
 A large app's Java half and each of its libraries can be indexed separately. Index the library

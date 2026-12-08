@@ -15,6 +15,7 @@ use std::path::Path;
 pub mod diff_index;
 mod model_check;
 mod noreturn;
+pub mod stub_natives;
 pub use model_check::{ModelCheckOutcome, check_models, check_programs};
 
 use itertools::Itertools;

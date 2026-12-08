@@ -51,6 +51,12 @@ fn default_store_path() -> PathBuf {
     absolutize(&get_xdg_state_home().join("ctadl"))
 }
 
+/// The store root used when nothing overrides it: the `ctadl` directory in `XDG_STATE_HOME`.
+/// Unlike [`StorePaths::root`], this does not fix the process's store path.
+pub fn default_store_root() -> PathBuf {
+    default_store_path()
+}
+
 /// Initializes the store path for this process. If you don't call this function, CTADL uses
 /// default store paths (see [`StorePaths`]). If you need to override CTADL's store path from a
 /// library, you should call this function before doing anything else with the library. If called

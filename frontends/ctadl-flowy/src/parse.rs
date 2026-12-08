@@ -259,6 +259,9 @@ peg::parser! {
             / "." _ "#value" { Segment::Value }
             / "." _ f:ident() { if f.name == "deref" { Segment::Deref } else { Segment::Field(f.name) } }
             / "." _ "[" _ n:int() _ "]" { Segment::Offset(n) }
+            // EXPERIMENT (native-index-validation): a quoted field, for names that are not
+            // identifiers: a Java field (`."Lp/C;->f:J"`) or the array element (`."[]"`).
+            / "." _ s:string() { Segment::Field(s) }
 
         // A keyword is a whole word, so it cannot run into an identifier: `returnx;` is a parse
         // error, not `return x;`.
