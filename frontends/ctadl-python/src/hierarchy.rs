@@ -504,9 +504,9 @@ impl Dispatcher<'_> {
         }
     }
 
-    /// The targets of a plain call `f(...)`, by what `f`'s origin resolves to: a program
-    /// function, or the library stub of a builtin or a library import. A class, an instance
-    /// or a name bound to different values keeps the by-name resolution.
+    /// The targets of a plain call `f(...)`, by what `f`'s origin resolves to: the program
+    /// functions it names, or the library stub of a builtin or a library import. A class, an
+    /// instance or a name bound to different values keeps the by-name resolution.
     pub(crate) fn binding(&self, callee: &Origin) -> Targets {
         match self.resolve(callee) {
             Value::Functions(funcs) => Targets::Functions(funcs),
