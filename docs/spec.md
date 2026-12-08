@@ -112,6 +112,14 @@ precision, scale and room to try new analysis ideas outrank a stable interface.
   `--strict` accepts both, and compares every result whole.
 - F13. Run import, index and query in one command (`ctadl go`).
 
+**Experimental**
+
+- F14. Stand in for a native library with hand-written summaries of its `native` methods
+  ([jni.md](jni.md#summarizing-a-library-by-hand)): write the skeleton of a Flowy file for a
+  Java import's `native` methods and the bridge rules that link it (`ctadl stub-natives`), and
+  report a Flowy file's errors, its statements that do nothing, and the summaries each function
+  ends up with (`ctadl check`).
+
 ### 3.2 Non-functional
 
 - N1. **Scale.** Index real Android apps and large binaries on one workstation: large

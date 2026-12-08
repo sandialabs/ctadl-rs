@@ -60,7 +60,7 @@ operand       = "ptr" "<" function_name ">"
               | "value" "(" access_path ")"
               | access_path | int | string ;
 access_path   = variable { segment } ;
-segment       = "." ( "*" | "#value" | field | "[" int "]" ) ;
+segment       = "." ( "*" | "#value" | field | "[" int "]" | string ) ;
 function_name = ident ;
 variable      = ident ;
 block_label   = ident ;
@@ -188,6 +188,24 @@ s:
 `.deref`, and `.#value` (S1). `.*` parses and is an error: Flowy has no wildcard. The variable is
 a parameter if the function has one of that name, a global if the program declares one, and a
 local otherwise.
+
+A field that is not an identifier is written as a string, `."name"`: the array element `."[]"`
+of the Java and CIL front ends, or a Java field as the Dex front end spells it,
+`."<Lp/C;->f:J>"`. The field is the text between the quotes, so `."f"` is `.f`.
+
+```flowy
+// fixture: ctadl-ascent/tests/tnt/quoted_field.tnt
+def QuotedField() {
+s:
+  a = source(S);
+  o."[]" = a;
+  x = o."[]";
+  sink(x, S);
+  y = o."<Lp/C;->f:J>";
+  errsink(y, S);
+  return;
+}
+```
 
 Access paths are normalized (S2) and classified (S3) as the IR's are, after lowering. So
 `p.[4].[4]` is `p.[8]`, `q.[0].f` is `q.f`, a void access path (`p.#value.f`) is a verifier
@@ -639,6 +657,39 @@ is a program; its `// fixture:` line names an existing file it is taken from. A 
 `.tnt` fixture (F15) when it is one program, and its sinks and errsinks must hold on the engines'
 observable, and on the reference's but for a sink that a source of its own taint label is on
 (F13).
+
+## Checking a file
+
+`ctadl check FILE.tnt` is for whoever writes a Flowy file that is not a test, such as
+[summaries of a native library](jni.md#summarizing-a-library-by-hand). It is experimental. It
+reports, in one run:
+
+- every syntax and compile error, each with its line, column and function. `ctadl import` stops
+  at the first. A function with an error is left out of the rest of the check, so it reports its
+  first error only;
+- statements that compile and do nothing, each with a fix:
+
+  | id | the statement |
+  | --- | --- |
+  | `parameter-rebound` | assigns a parameter as a whole (`out = e;`), which the caller never sees |
+  | `undefined-callee` | calls a bare name the file does not define and the function never assigns (F5) |
+  | `call-arity` | passes a different number of arguments than the callee has parameters |
+  | `undefined-function-reference` | `ptr<F>` of an `F` the file does not define |
+  | `no-summary` | a function with statements and no summary: a caller sees no flow through it |
+
+- the summaries each function ended up with, in this document's syntax and with the function's
+  parameter names, from indexing the file on its own:
+
+  ```text
+  digest_update (line 2): 2 flow(s)
+    ctx.st.#value <- data
+    ctx.st.#value <- data."[]"
+  ```
+
+It exits 0 with no error and 1 with one; `--deny-warnings` makes a warning exit 1, and `--json`
+writes the same as one document, with the summaries under each function. It indexes in a scratch
+store and never reads or writes the user's. It finds a function by its `def` line, so a `def`
+must start a line of its own.
 
 ## Gaps
 
