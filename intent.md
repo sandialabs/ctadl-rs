@@ -29,3 +29,14 @@ The user's words (2026-12-08):
 "Index" and "project" are the user's words for what the LLM produces for
 native code; which artifact that is (an import a frontend would write, an IR
 file, a whole store) is part of the design.
+
+## Decided after the first spec
+
+The user's words (2026-12-08), answering C1 of the first spec:
+
+> I specifically want it to write the parquet tables for a project (not the
+> import). Is that an option?
+
+So the artifact the producer (an LLM) writes is a project's index tables
+(the `index/` parquet facts and summaries `ctadl index` writes), not an
+import. The spec still has to be reworked around that artifact.
