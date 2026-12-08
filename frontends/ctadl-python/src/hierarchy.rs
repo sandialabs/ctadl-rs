@@ -390,6 +390,9 @@ impl Hierarchy {
 pub(crate) enum Targets {
     /// These program functions.
     Functions(Vec<String>),
+    /// A program module's function, which binds no self even when the call passes one (a
+    /// method call on a module a local or an attribute holds).
+    ModuleFunction(String),
     /// Only the library stub the method's name alone names.
     Stub,
     /// Every program function of the method's name, for a receiver nothing is known of.
@@ -452,7 +455,7 @@ impl Dispatcher<'_> {
     pub(crate) fn targets(&self, receiver: &Origin, method: &str) -> Targets {
         match self.resolve(receiver) {
             Value::ProgramModule(_) => match self.resolve(&receiver.attr(method)) {
-                Value::Function(func) => Targets::Functions(vec![func]),
+                Value::Function(func) => Targets::ModuleFunction(func),
                 Value::External(_) => Targets::Stub,
                 _ => Targets::ByName,
             },

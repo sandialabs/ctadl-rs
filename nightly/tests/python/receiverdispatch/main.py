@@ -2,9 +2,10 @@
 # the method's name. A library receiver (`os.path`, a string, an instance of a
 # program class whose `get` comes from its library base) reaches the library stub,
 # so the sinks in Team.join and Box.get see only their clean calls. A program
-# module reaches its own function, not Team.lookup. `self` also reaches a subclass
-# override; a constructed instance reaches its own class's method only.
-# Expected flow: line 61 -> line 44.
+# module reaches its own function, not Team.lookup, and binds no self. `self` also
+# reaches a subclass override; a constructed instance reaches its own class's method
+# only.
+# Expected flows: line 62 -> line 45, line 67 -> line 67.
 import os
 
 from . import helper
@@ -60,3 +61,7 @@ def main():
     helper.lookup(source())
     Child().run(source())
     Base().put(source())
+    # A module a local holds is loaded as a method, which passes it as self.
+    from . import helper as local_helper
+
+    sink(local_helper.lookup(source()))

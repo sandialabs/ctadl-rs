@@ -2830,8 +2830,8 @@ impl Lowering {
     /// A call through an attribute of a value of known origin goes where
     /// [`hierarchy::Dispatcher::targets`] says instead, which may be the library
     /// stub of a name the program also defines.
-    /// A method call whose every callee is a static method loses its receiver,
-    /// since a static method binds no self.
+    /// A method call whose every callee is a static method or a module's function
+    /// loses its receiver, since neither binds self.
     fn resolve_call_edges(&mut self) {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
@@ -2843,7 +2843,7 @@ impl Lowering {
             .map(|(site, (method, receiver))| {
                 let targets = dispatcher.targets(receiver, method);
                 let kind = match targets {
-                    Targets::Functions(_) => "program",
+                    Targets::Functions(_) | Targets::ModuleFunction(_) => "program",
                     Targets::Stub => "library",
                     Targets::ByName => "by name",
                 };
@@ -2869,8 +2869,10 @@ impl Lowering {
                     };
                     let mut resolved: ctadl_ir::ThinVec<String> = ctadl_ir::ThinVec::new();
                     let site = rets.first().map(|ret| (func_idx, ret.clone()));
-                    match site.as_ref().and_then(|site| dispatched.get(site)) {
+                    let targets = site.as_ref().and_then(|site| dispatched.get(site));
+                    match targets {
                         Some(Targets::Functions(funcs)) => resolved.extend(funcs.iter().cloned()),
+                        Some(Targets::ModuleFunction(func)) => resolved.push(func.clone()),
                         Some(Targets::Stub) => {
                             stubs.extend(edges.iter().cloned());
                             resolved.extend(edges.iter().cloned());
@@ -2898,11 +2900,13 @@ impl Lowering {
                             }
                         }
                     }
-                    if !resolved.is_empty()
-                        && resolved.iter().all(|fq| self.static_methods.contains(fq))
-                        && rets.first().is_some_and(|ret| {
-                            self.receiver_calls.contains(&(func_idx, ret.clone()))
-                        })
+                    let binds_no_self = matches!(targets, Some(Targets::ModuleFunction(_)))
+                        || !resolved.is_empty()
+                            && resolved.iter().all(|fq| self.static_methods.contains(fq));
+                    if binds_no_self
+                        && site
+                            .as_ref()
+                            .is_some_and(|site| self.receiver_calls.contains(site))
                     {
                         args.remove(0);
                     }
