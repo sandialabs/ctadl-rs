@@ -218,6 +218,12 @@ pub struct CheckArgs {
     /// editing and pass it now and then.
     #[arg(long, value_name = "IMPORT")]
     pub against: Option<String>,
+
+    /// With `--against`, the files hold only part of the `native` methods, such as one author's
+    /// share of a `ctadl stub-natives` file: do not warn about the methods they leave out
+    /// (`stub-missing`). Check the whole set without it once the parts are done.
+    #[arg(long, requires = "against")]
+    pub partial: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1629,7 +1635,10 @@ fn check_stub_missing<'a>(
                 missing.len(),
                 missing[..missing.len().min(3)].join(", ")
             ),
-            format!("add them from `ctadl stub-natives {app}`; a method with none moves no data"),
+            format!(
+                "add them from `ctadl stub-natives {app}`; a method with none moves no data. \
+                 Checking one part of the methods? Pass --partial"
+            ),
         )
     })
 }
@@ -1786,10 +1795,12 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
                 fc.check.diagnostics.extend(found);
             }
         }
-        let defined = files
-            .iter()
-            .flat_map(|fc| fc.check.functions.iter().map(|f| f.name.as_str()));
-        set.extend(check_stub_missing(&facts, app, defined));
+        if !args.partial {
+            let defined = files
+                .iter()
+                .flat_map(|fc| fc.check.functions.iter().map(|f| f.name.as_str()));
+            set.extend(check_stub_missing(&facts, app, defined));
+        }
     }
     if let [only] = files.as_mut_slice() {
         only.check.diagnostics.append(&mut set);

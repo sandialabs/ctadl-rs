@@ -711,6 +711,10 @@ which takes seconds for a large app, so it is for now and then, not for every ed
 | `stub-signature` | a `def` whose parameter count or return differs from its method's slots |
 | `stub-missing` | `native` methods with no `def` in any of the files checked, as one count |
 
+`--partial` leaves out `stub-missing`, for files that hold only part of the methods, such as one
+author's share of a `ctadl stub-natives` file. A part's renamed `def` is still `stub-unknown`; a
+deleted one shows as `stub-missing` when the whole set is checked without `--partial`.
+
 A field written as an identifier, such as `.st`, is the author's own name and is not compared.
 A field of the right name on the wrong class passes, as does one only native code or reflection
 touches.
