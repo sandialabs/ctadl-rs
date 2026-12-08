@@ -446,7 +446,7 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
         .iter()
         .map(|(site, vertex, value)| ((*site, *vertex), *value))
         .collect();
-    let local_keys = local_string_constants(facts, &actuals, &constants);
+    let local_keys = local_string_constants(facts, &actuals);
     let mut assigns = BTreeSet::new();
     let mut paths = BTreeSet::new();
 
@@ -531,21 +531,18 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
 fn local_string_constants(
     facts: &IndexFacts,
     actuals: &BTreeMap<(PackedInsnSiteId, FormalIndex), FlowVertex>,
-    constants: &BTreeMap<(PackedInsnSiteId, FlowVertex), Str>,
 ) -> BTreeMap<(FunctionId, FlowVariable), Str> {
     let key_arg = FormalIndex::new(1);
     let wanted: BTreeSet<(FunctionId, FlowVariable)> = facts
         .android_call_site
         .iter()
-        .filter(|(site, cls, name, descriptor)| {
-            let sig = JavaSig {
+        .filter(|(_, cls, name, descriptor)| {
+            extras_op(JavaSig {
                 class: cls.as_ref(),
                 name: name.as_ref(),
                 descriptor: descriptor.as_ref(),
-            };
-            let InsnSiteId { insn_id, .. } = InsnSiteId::try_from(*site).unwrap();
-            extras_op(sig).is_some()
-                && !constants.contains_key(&(*site, call_arg_vertex(insn_id, key_arg)))
+            })
+            .is_some()
         })
         .filter_map(|(site, ..)| {
             let key = actuals.get(&(*site, key_arg))?;
