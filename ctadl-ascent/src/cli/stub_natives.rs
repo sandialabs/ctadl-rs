@@ -13,7 +13,7 @@ use ctadl_ir::cir::call::{Dispatch, VirtualMethodTable};
 
 use crate::error::Error;
 use crate::languages::jni::{self, SlotModel};
-use crate::project::ArtifactImport;
+use crate::project::{ArtifactImport, ArtifactLanguage};
 
 /// What [`stub_natives`] wrote.
 pub struct Stubs {
@@ -83,35 +83,49 @@ fn quoted(s: &str) -> String {
 }
 
 /// The skeleton for the `native` methods of `import`, a Java import.
+///
+/// The methods are those of `import` and of every Java import under it, so naming an `.xapk`
+/// covers its split APKs. A sub-import in another language (a native library) is not read.
 pub fn stub_natives(import: &ArtifactImport) -> Result<Stubs, Error> {
-    let info = load_import(import, SourceInfoMode::Skip)?;
-    Ok(stubs_for(
-        &import.name,
-        &info.vmt,
-        SlotModel::for_language(import.language),
-    ))
+    let is_java = |i: &ArtifactImport| {
+        use ArtifactLanguage::*;
+        matches!(i.language, Jvm | Jar | Dex | Apk | Xapk)
+    };
+    let mut imports = vec![import.clone()];
+    for (_, sub) in super::walk_sub_imports(import) {
+        imports.push(sub?);
+    }
+    let mut tables = Vec::new();
+    for i in imports.iter().filter(|i| is_java(i)) {
+        // An `.xapk` has no code of its own: its splits hold it.
+        if i.language == ArtifactLanguage::Xapk && !i.sub_imports.is_empty() {
+            continue;
+        }
+        let info = load_import(i, SourceInfoMode::Skip)?;
+        tables.push((info.vmt, SlotModel::for_language(i.language)));
+    }
+    Ok(stubs_for(&import.name, &tables))
 }
 
-/// [`stub_natives`] for a method table, of an import named `import_name`.
-fn stubs_for(import_name: &str, vmt: &VirtualMethodTable, slot_model: SlotModel) -> Stubs {
-    let empty = Vec::new();
-    let natives = match &vmt.dispatch {
-        Dispatch::Java { natives, .. } => natives,
-        _ => &empty,
-    };
+/// [`stub_natives`] for the method tables of the imports under one named `import_name`, each
+/// with its front end's slot model. A method two tables declare is stubbed once.
+fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> Stubs {
+    let mut rows: Vec<(&str, &str, &str, &str, bool, SlotModel)> = Vec::new();
+    for (vmt, slot_model) in tables {
+        let Dispatch::Java { natives, .. } = &vmt.dispatch else {
+            continue;
+        };
+        for (cls, name, sig, method, is_static) in natives {
+            rows.push((cls, name, sig, method, *is_static, *slot_model));
+        }
+    }
+    rows.sort_by_key(|r| (r.0, r.1, r.2, r.3));
+    rows.dedup_by_key(|r| r.3);
     // A method whose class has another native of its name takes the long JNI name.
     let mut overloads: HashMap<(&str, &str), usize> = HashMap::new();
-    for (cls, name, ..) in natives {
+    for (cls, name, ..) in &rows {
         *overloads.entry((cls, name)).or_default() += 1;
     }
-    let mut rows: Vec<_> = natives
-        .iter()
-        .map(|(cls, name, sig, method, is_static)| {
-            let (cls, name, sig, method): (&str, &str, &str, &str) = (cls, name, sig, method);
-            (cls, name, sig, method, *is_static)
-        })
-        .collect();
-    rows.sort();
 
     let mut flowy = HEADER.replace("{IMPORT}", import_name);
     let mut bridge = format!(
@@ -120,9 +134,9 @@ fn stubs_for(import_name: &str, vmt: &VirtualMethodTable, slot_model: SlotModel)
         import_name
     );
     let mut skipped = 0;
-    for (cls, name, sig, method, is_static) in &rows {
+    for (cls, name, sig, method, is_static, slot_model) in &rows {
         let class_internal = jni::internal_class_name(cls);
-        let Some(signature) = signature(sig, *is_static, slot_model) else {
+        let Some(signature) = signature(sig, *is_static, *slot_model) else {
             skipped += 1;
             continue;
         };
@@ -219,7 +233,7 @@ mod tests {
             ("Lp/C;", "h", "(I)V", true),
             ("Lp/C;", "h", "(D)V", true),
         ]);
-        let dex = stubs_for("app", &vmt, SlotModel::Register);
+        let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)]);
         assert_eq!((dex.natives, dex.skipped), (4, 0));
         for def in [
             "def Java_p_C_f(a0, a0_hi, a1 shared): 1 {",
@@ -242,7 +256,19 @@ mod tests {
              fun(F), F = \"Lp/C;->f(J[B)I\",\n  fun(G), G = \"Java_p_C_f\";"
         ));
 
-        let jvm = stubs_for("app", &vmt, SlotModel::Argument);
+        let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)]);
         assert!(jvm.flowy.contains("def Java_p_C_f(a0, a1 shared): 1 {"));
+
+        // Two splits: a method both declare is stubbed once, and an overload in another split
+        // still gives both the long name.
+        let split = java(&[("Lp/C;", "f", "(J[B)I", true), ("Lp/C;", "g", "(I)V", true)]);
+        let both = stubs_for(
+            "app",
+            &[(vmt, SlotModel::Register), (split, SlotModel::Register)],
+        );
+        assert_eq!(both.natives, 5);
+        assert_eq!(both.flowy.matches("def Java_p_C_f(").count(), 1);
+        assert!(both.flowy.contains("def Java_p_C_g__Ljava_lang_String_2("));
+        assert!(both.flowy.contains("def Java_p_C_g__I(a0) {"));
     }
 }
