@@ -1,8 +1,5 @@
-//! Sources and sinks on a local, end to end.
-//!
-//! A `local(L)` port seeds one vertex: the local's lowest SSA version left in the index graph,
-//! here its first assignment. A later value the program puts in the same local is a later
-//! version, which the port does not name (`docs/portcullis.md`, `local(L)`).
+//! Sources and sinks on a local, end to end: a `local(L)` port names the local's first value
+//! only (`docs/portcullis.md`, `local(L)`).
 
 use crate::common::{indexed_project, store_dir};
 use ctadl_ascent::project::ArtifactLanguage;
