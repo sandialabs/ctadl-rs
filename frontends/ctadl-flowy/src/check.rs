@@ -236,22 +236,26 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                 fix: Some(fix),
             });
         };
-        let operands = |ops: &[Operand<'_>],
-                            warn: &mut dyn FnMut(&'static str, parse::Pos, String, String)| {
-            for op in ops {
-                if let Operand::FunctionPtr(g) = op
-                    && !arity.contains_key(g.name)
-                    && !broken.contains(g.name)
-                {
-                    warn(
-                        "undefined-function-reference",
-                        g.pos,
-                        format!("ptr<{0}> names no function: the file defines no '{0}'", g.name),
-                        format!("define '{}', or correct the name", g.name),
-                    );
+        let operands =
+            |ops: &[Operand<'_>],
+             warn: &mut dyn FnMut(&'static str, parse::Pos, String, String)| {
+                for op in ops {
+                    if let Operand::FunctionPtr(g) = op
+                        && !arity.contains_key(g.name)
+                        && !broken.contains(g.name)
+                    {
+                        warn(
+                            "undefined-function-reference",
+                            g.pos,
+                            format!(
+                                "ptr<{0}> names no function: the file defines no '{0}'",
+                                g.name
+                            ),
+                            format!("define '{}', or correct the name", g.name),
+                        );
+                    }
                 }
-            }
-        };
+            };
         for s in stmts() {
             let (dest, callee, args) = match &s.kind {
                 StmtKind::Assign { dest, sources } => {
@@ -303,7 +307,9 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                     format!("pass {n} argument(s), or change the parameters of '{name}'"),
                 ),
                 Some(_) => {}
-                None if params.contains(name) || globals.contains(name) || written.contains(name) => {}
+                None if params.contains(name)
+                    || globals.contains(name)
+                    || written.contains(name) => {}
                 None => warn(
                     "undefined-callee",
                     s.pos,

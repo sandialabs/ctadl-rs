@@ -145,6 +145,28 @@ pub enum Command {
     /// Needs only an import. Every number comes from the imported IR and one class-hierarchy
     /// analysis; no index is read, and none is written.
     Report(ReportArgs),
+
+    /// EXPERIMENT: check a flowy (.tnt) file and print what each function means.
+    ///
+    /// Reports every syntax and compile error with its line and column, warns about statements
+    /// that compile but do nothing, then indexes the file on its own in a scratch store and
+    /// prints the summaries each function ended up with. Exit status 0 when there is no error,
+    /// 1 when there is one. The user's store is never read or written.
+    Check(CheckArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// The flowy file to check
+    pub file: PathBuf,
+
+    /// Write one JSON document instead of text
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit 1 on a warning too
+    #[arg(long)]
+    pub deny_warnings: bool,
 }
 
 #[derive(Debug, Args)]
@@ -860,7 +882,9 @@ fn main() -> anyhow::Result<()> {
 
     // Apply the global store override before any store interaction. This sets the
     // store root directly to the given directory (no `ctadl` subdirectory).
-    if let Some(dir) = &cli.store {
+    if let Some(dir) = &cli.store
+        && !matches!(cli.cmd, Command::Check(_))
+    {
         project::init_store_path(Some(dir))
             .map_err(|e| anyhow::anyhow!("failed to initialize store path: {}", e))?;
     }
@@ -896,6 +920,9 @@ fn main() -> anyhow::Result<()> {
         }
         Command::DiffIndex(args) => std::process::exit(diff_index(args)),
         Command::DiffQuery(args) => std::process::exit(diff_query(args)),
+        Command::Check(args) => std::process::exit(
+            check_flowy(args).with_context(|| format!("checking '{}'", args.file.display()))?,
+        ),
         Command::Report(args) => {
             report_project(args)
                 .with_context(|| format!("running 'report' project: {:?}", args.name))?;
@@ -1227,6 +1254,235 @@ fn import_artifact_to_store(args: &ImportArgs) -> anyhow::Result<String> {
         config.save()?;
     }
     Ok(name.to_string())
+}
+
+/// One flow of a function's summary, as `ctadl check` prints it.
+struct CheckFlow {
+    dst: String,
+    src: String,
+    deep: bool,
+}
+
+/// The summaries of the index in `index_dir`, by function name. A formal is printed as the
+/// parameter's name in `params`, and the return as `return`.
+fn check_summaries(
+    index_dir: &Path,
+    params: &std::collections::HashMap<String, Vec<String>>,
+) -> anyhow::Result<std::collections::BTreeMap<String, Vec<CheckFlow>>> {
+    use ctadl_ascent::facts::{self, RootKind, schema};
+    let names: std::collections::HashMap<_, String> = schema::function_id::try_load(index_dir)?
+        .into_iter()
+        .map(|(id, f)| (id, (*f).to_string()))
+        .collect();
+    let port = |function: &str, root: facts::Root, path: &facts::Path| {
+        let base = match root.kind() {
+            RootKind::Formal(i) if *i >= 0 => params
+                .get(function)
+                .and_then(|ps| ps.get(*i as usize).cloned())
+                .unwrap_or_else(|| format!("arg{}", *i)),
+            RootKind::Formal(i) if *i == -1 => "return".to_string(),
+            RootKind::Formal(i) => format!("return{}", -1 - *i),
+            RootKind::Global(g) => g.to_string(),
+            RootKind::Site(_) => "<call result>".to_string(),
+        };
+        // The path as a flowy file writes it, so the output can be compared with the source.
+        let mut out = base;
+        for segment in path.iter() {
+            use ctadl_ir::cir::PathSegment;
+            match segment {
+                PathSegment::Offset(offset) => out.push_str(&format!(".[{}]", offset.0)),
+                PathSegment::Deref => out.push_str(".deref"),
+                PathSegment::Value => out.push_str(".#value"),
+                PathSegment::Field(symbol) => {
+                    let name: &str = symbol.as_ref();
+                    let ident = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if ident && name != "deref" {
+                        out.push_str(&format!(".{name}"));
+                    } else {
+                        out.push_str(&format!(".\"{name}\""));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut out: std::collections::BTreeMap<String, Vec<CheckFlow>> = Default::default();
+    let rows = schema::summary::try_load(index_dir)?
+        .into_iter()
+        .map(|r| (r, false))
+        .chain(
+            schema::deep_summary::try_load_or_empty(index_dir)?
+                .into_iter()
+                .map(|r| (r, true)),
+        );
+    for ((func, dst, dst_path, src, src_path), deep) in rows {
+        let Some(name) = names.get(&func) else {
+            continue;
+        };
+        out.entry(name.clone()).or_default().push(CheckFlow {
+            dst: port(name, dst, &dst_path),
+            src: port(name, src, &src_path),
+            deep,
+        });
+    }
+    for flows in out.values_mut() {
+        flows.sort_by(|a, b| (&a.dst, &a.src, a.deep).cmp(&(&b.dst, &b.src, b.deep)));
+        flows.dedup_by(|a, b| a.dst == b.dst && a.src == b.src && a.deep == b.deep);
+    }
+    Ok(out)
+}
+
+/// `ctadl check`: the exit status.
+fn check_flowy(args: &CheckArgs) -> anyhow::Result<i32> {
+    use ctadl_flowy::check::{Diagnostic, Level, check_source};
+    let file = args.file.display().to_string();
+    let contents = std::fs::read_to_string(&args.file)?;
+    let mut check = check_source(&file, &contents);
+    let mut summaries = Default::default();
+    let mut indexed = false;
+    if let Some(cleaned) = check
+        .cleaned
+        .as_ref()
+        .filter(|_| !check.functions.is_empty())
+    {
+        // Index what compiled, alone, in a store of its own.
+        let scratch = tempfile::tempdir()?;
+        project::init_store_path(Some(scratch.path().join("store")))
+            .map_err(|e| anyhow::anyhow!("failed to initialize store path: {e}"))?;
+        let source = scratch.path().join("check.tnt");
+        std::fs::write(&source, cleaned)?;
+        log::set_max_level(log::LevelFilter::Error);
+        let import = Cli::try_parse_from(
+            ["ctadl", "import", "-n", "check", "-l", "flowy"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+                .chain([source.into_os_string()]),
+        )?;
+        let index = Cli::try_parse_from(["ctadl", "index", "check"])?;
+        let (Command::Import(import), Command::Index(index)) = (&import.cmd, &index.cmd) else {
+            unreachable!("parsed an import and an index command");
+        };
+        let run = import_artifact_to_store(import).and_then(|_| index_artifacts_to_store(index));
+        match run {
+            Ok(()) => {
+                let params = check
+                    .functions
+                    .iter()
+                    .map(|f| (f.name.clone(), f.params.clone()))
+                    .collect();
+                let project = project::AnalysisProject::try_load_name("check")?;
+                summaries = check_summaries(&project.index_path()?, &params)?;
+                indexed = true;
+            }
+            Err(e) => check.diagnostics.push(Diagnostic {
+                id: "index-failed",
+                level: Level::Error,
+                line: None,
+                col: None,
+                function: None,
+                message: format!("the file compiled but could not be indexed: {e:#}"),
+                fix: None,
+            }),
+        }
+    }
+    if indexed {
+        for f in &check.functions {
+            if f.statements > 0 && !summaries.contains_key(&f.name) {
+                check.diagnostics.push(Diagnostic {
+                    id: "no-summary",
+                    level: Level::Warning,
+                    line: Some(f.line),
+                    col: Some(1),
+                    function: Some(f.name.clone()),
+                    message: format!(
+                        "'{}' has {} statement(s) and no summary: a caller sees no flow through it",
+                        f.name, f.statements
+                    ),
+                    fix: Some(
+                        "write flows between parameters, their fields, the return value and \
+                         globals; a flow that ends in a local is not visible to a caller"
+                            .into(),
+                    ),
+                });
+            }
+        }
+    }
+    check
+        .diagnostics
+        .sort_by_key(|d| (d.level != Level::Error, d.line, d.col));
+    let count = |level| {
+        check
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == level)
+            .count()
+    };
+    let (errors, warnings) = (count(Level::Error), count(Level::Warning));
+    let level = |l| {
+        if l == Level::Error {
+            "error"
+        } else {
+            "warning"
+        }
+    };
+
+    if args.json {
+        let doc = serde_json::json!({
+            "file": file,
+            "ok": errors == 0,
+            "indexed": indexed,
+            "counts": {"error": errors, "warning": warnings, "function": check.functions.len()},
+            "diagnostics": check.diagnostics.iter().map(|d| serde_json::json!({
+                "id": d.id, "level": level(d.level), "line": d.line, "column": d.col,
+                "function": d.function, "message": d.message, "fix": d.fix,
+            })).collect::<Vec<_>>(),
+            "functions": check.functions.iter().map(|f| serde_json::json!({
+                "name": f.name, "line": f.line, "params": f.params,
+                "summaries": summaries.get(&f.name).into_iter().flatten().map(|s| serde_json::json!({
+                    "dst": s.dst, "src": s.src, "deep": s.deep,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+    } else {
+        for d in &check.diagnostics {
+            let at = match (d.line, d.col) {
+                (Some(l), Some(c)) => format!("{file}:{l}:{c}"),
+                _ => file.clone(),
+            };
+            let within = d
+                .function
+                .as_ref()
+                .map(|f| format!(" (in {f})"))
+                .unwrap_or_default();
+            println!("{}[{}] {at}{within}: {}", level(d.level), d.id, d.message);
+            if let Some(fix) = &d.fix {
+                println!("  fix: {fix}");
+            }
+        }
+        if indexed {
+            for f in &check.functions {
+                let flows = summaries.get(&f.name).map(Vec::as_slice).unwrap_or(&[]);
+                println!("{} (line {}): {} flow(s)", f.name, f.line, flows.len());
+                for s in flows {
+                    println!(
+                        "  {} {} {}",
+                        s.dst,
+                        if s.deep { "<-*" } else { "<-" },
+                        s.src
+                    );
+                }
+            }
+        }
+        println!(
+            "{file}: {errors} error(s), {warnings} warning(s), {} function(s) indexed",
+            if indexed { check.functions.len() } else { 0 }
+        );
+    }
+    Ok(i32::from(
+        errors > 0 || (args.deny_warnings && warnings > 0),
+    ))
 }
 
 /// Index the named programs and store the index into the named project
