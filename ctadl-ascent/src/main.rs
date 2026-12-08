@@ -153,6 +153,34 @@ pub enum Command {
     /// prints the summaries each function ended up with. Exit status 0 when there is no error,
     /// 1 when there is one. The user's store is never read or written.
     Check(CheckArgs),
+
+    /// EXPERIMENT: write the skeleton of a flowy file for a Java import's `native` methods.
+    ///
+    /// Writes one empty `def` per `native` method of the import, with its parameters laid out
+    /// as the import numbers them, and beside it a model file of `bridge` rules that joins each
+    /// method to its `def`. Fill in the bodies (see `ctadl check`), import the flowy file, and
+    /// index it with the Java import and the bridge file:
+    ///
+    ///   ctadl stub-natives app -o natives.tnt
+    ///   ctadl check natives.tnt
+    ///   ctadl import natives.tnt -n natives
+    ///   ctadl index proj app natives --no-native-libs --models natives.bridge.ctadl
+    StubNatives(StubNativesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StubNativesArgs {
+    /// The Java import (dex, apk, jar) whose `native` methods to stub
+    pub name: String,
+
+    /// The flowy file to write. The bridge file goes beside it, with the extension
+    /// `.bridge.ctadl`.
+    #[arg(long, short)]
+    pub output: PathBuf,
+
+    /// Overwrite the output files if they exist
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -923,6 +951,9 @@ fn main() -> anyhow::Result<()> {
         Command::Check(args) => std::process::exit(
             check_flowy(args).with_context(|| format!("checking '{}'", args.file.display()))?,
         ),
+        Command::StubNatives(args) => {
+            stub_natives(args).with_context(|| format!("stubbing natives of '{}'", args.name))?;
+        }
         Command::Report(args) => {
             report_project(args)
                 .with_context(|| format!("running 'report' project: {:?}", args.name))?;
@@ -1254,6 +1285,38 @@ fn import_artifact_to_store(args: &ImportArgs) -> anyhow::Result<String> {
         config.save()?;
     }
     Ok(name.to_string())
+}
+
+fn stub_natives(args: &StubNativesArgs) -> anyhow::Result<()> {
+    let import = project::ArtifactImport::load_by_name(&args.name)?;
+    let stubs = cli::stub_natives::stub_natives(&import)?;
+    anyhow::ensure!(
+        stubs.natives > 0,
+        "import '{}' declares no native method (is it a Java import?)",
+        args.name
+    );
+    let bridge = args.output.with_extension("bridge.ctadl");
+    for path in [&args.output, &bridge] {
+        anyhow::ensure!(
+            args.force || !path.exists(),
+            "{} exists; pass --force to overwrite it",
+            path.display()
+        );
+    }
+    std::fs::write(&args.output, stubs.flowy)?;
+    std::fs::write(&bridge, stubs.bridge)?;
+    println!(
+        "{}: {} native method(s) stubbed{}\n{}: the bridge rules, for `ctadl index --models`",
+        args.output.display(),
+        stubs.natives - stubs.skipped,
+        if stubs.skipped > 0 {
+            format!(", {} skipped (unreadable descriptor)", stubs.skipped)
+        } else {
+            String::new()
+        },
+        bridge.display()
+    );
+    Ok(())
 }
 
 /// One flow of a function's summary, as `ctadl check` prints it.
