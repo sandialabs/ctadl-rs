@@ -142,11 +142,11 @@ names, on any port, does not absorb, nor does an argument of a call that is a sa
 absorption is one callee argument, however many calls reach it. An argument that holds a sink,
 selected or not, does not absorb: a flow into it is
 what a sink query reports, and the sink function's other arguments still absorb. A source on an
-argument of such a call reaches its absorption only across a call, as a source on a sink's
-vertex reaches that sink. An absorbing query needs no sink: one is answered with sources alone,
-and sinks declared beside them still match and get their results. A run answers one question,
-so an absorbing run reports no `C0001` result and a sink run no absorption; for both, run
-`ctadl query` twice.
+argument of such a call reaches its absorption only across a call or through a global, as a
+source on a sink's vertex reaches that sink. An absorbing query needs no sink: one is answered
+with sources alone, and sinks declared beside them still match and get their results. A run
+answers one question, so an absorbing run reports no `C0001` result and a sink run no
+absorption; for both, run `ctadl query` twice.
 
 - **The default is one path.** When no loaded model file holds a `query`, `query(source ->
   sink);` runs. A written query replaces it. The built-in defaults hold no query.

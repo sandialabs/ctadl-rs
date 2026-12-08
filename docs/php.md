@@ -70,7 +70,9 @@ and for real under PHP with an oracle loaded (`xtask/php-oracle/prepend.php`,
 The report gives a status, the flows into the sinks the cases' models name, and the executed
 lines, in the shape the Python oracle writes too (`xtask/src/oracle/mod.rs`). A superglobal has
 no line of its own, so a flow's source line is null, and flows are compared by sink line and
-argument.
+argument. ctadl declares a superglobal with no location either, so a flow it reports from one
+has no source line, and is kept and compared on its sink line and argument too
+(`xtask/src/oracle/mod.rs:196-223`).
 
 A case passes only if:
 
@@ -80,13 +82,17 @@ A case passes only if:
    (`xtask/src/oracle/mod.rs`): every flow the run shows is reported, and every reported flow is
    one the run shows, or is listed under `over` in the case's optional `<stem>.oracle.json5`
    with the reason;
-3. ctadl reports a flow at every `expected_lines` entry and none at its `unexpected_lines`.
+3. ctadl reports a flow at every `expected_lines` entry and none at its `unexpected_lines`;
+4. when it expects a flow, some code flow has a `source` and a `sink` step
+   (`xtask/src/regression.rs:1713-1720`);
+5. some code-flow step says each message of its optional `expected_steps`, as
+   [nightly/README.md](../nightly/README.md#asserting-a-steps-message) describes.
 
 Cases that fail today for a construct the front end does not model are quarantined as XFAIL in
 `PHP_KNOWN_FAILURES`, each with its reason.
 
 The flake's test environment provides PHP with Xdebug. Without a `php` on `PATH` (or in
-`CTADL_PHP`), the oracle is skipped and only step 3 runs.
+`CTADL_PHP`), the oracle is skipped and only steps 3 to 5 run.
 
 ### Why a dynamic oracle, and what Xdebug adds
 

@@ -604,3 +604,31 @@ fn exit_or_die_ends_its_block() {
         }
     }
 }
+
+#[test]
+fn a_superglobal_has_no_declaration_span() {
+    let src = "<?php function f() { $a = $_GET['a']; global $x; static $s = 0; echo $a; }";
+    let info = import_str(src);
+    let span = |name: &str| {
+        let g = info
+            .program
+            .global_named(name)
+            .unwrap_or_else(|| panic!("no global {name}"));
+        info.program.globals[g].span
+    };
+    // `global $x` names `$GLOBALS.x`, so it declares `GLOBALS`.
+    assert_eq!(span("_GET"), None, "_GET");
+    assert_eq!(span("GLOBALS"), None, "GLOBALS");
+    let id = span("f::static").expect("f::static has a span");
+    let (_, s) = info
+        .source_info
+        .resolve(id)
+        .expect("f::static's span resolves");
+    let at = source_info::offset_to_line_column(
+        &source_info::LineMap::from_bytes(src.as_bytes()),
+        s.start,
+    );
+    // The declaration `$s = 0` of `static $s = 0;`: line 1, 0-based column 56.
+    assert_eq!((at.line, at.column), (1, 56));
+    assert_eq!(&src[s.start as usize..][..6], "$s = 0");
+}

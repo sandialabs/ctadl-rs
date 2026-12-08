@@ -1,0 +1,9 @@
+{
+  "expected_lines": [
+    9,
+    10
+  ],
+  "expected_steps": [
+    "source $_ENV.secret in global-source-step.f"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "expected_lines": [
+    11,
+    12
+  ],
+  "expected_steps": [
+    "source $secret in get"
+  ]
+}

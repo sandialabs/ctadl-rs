@@ -1029,7 +1029,7 @@ fn build_invocation(
             vec![path_stats.without_code_flow.to_string()],
             format!(
                 "{} source-to-sink path(s) were reported without a code flow, because no step \
-                 of them resolves to a source location.",
+                 of them resolves to a location.",
                 path_stats.without_code_flow
             ),
             BTreeMap::from([(
@@ -1608,7 +1608,7 @@ fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
             "Path without a code flow",
             "A path was reported without a code flow",
             "{0} source-to-sink path(s) were reported without a code flow, because no step of \
-             them resolves to a source location.",
+             them resolves to a location.",
         ),
     ]
 }
@@ -2553,10 +2553,11 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     populate_source_info(ctx, sarif_data, &mut source_data, &needed_spans).await?;
     let site_callees = site_callees(&ctx.facts.call, &source_data.id_to_name);
 
-    // Each path's own code flow, and the instruction of its last step: the result's primary
-    // location. A path no step of which resolves has neither, and so has a flow path to an
-    // absorption, whose result names its ends and its length alone.
-    let mut code_flows: Vec<Option<(CodeFlow, (u32, u64))>> = Vec::with_capacity(paths.len());
+    // Each path's own code flow, and the instruction of its last located step, if any: the
+    // result's primary location. A path that writes no step has neither, and so has a flow path
+    // to an absorption, whose result names its ends and its length alone.
+    let mut code_flows: Vec<Option<(CodeFlow, Option<(u32, u64)>)>> =
+        Vec::with_capacity(paths.len());
     for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
         if path.absorbed.is_some() {
             code_flows.push(None);
@@ -2671,6 +2672,48 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     .build(),
             );
         };
+        // Emit an endpoint step placed in `function` at no instruction: the function's logical
+        // location and no physical one. It is never deduplicated, and the next located step
+        // is not deduplicated against the one before it.
+        let push_function_step = |sarif_data: &mut SarifData,
+                                  thread_flow_locations: &mut Vec<ThreadFlowLocation>,
+                                  last_loc_id: &mut Option<(String, Option<String>)>,
+                                  exec_order: &mut i64,
+                                  word: &str,
+                                  function: FunctionId,
+                                  at: &FlowNode| {
+            *last_loc_id = None;
+            *exec_order += 1;
+            let vertex = vertex_text(&at.1, &at.2);
+            let name = fname(function);
+            let message = format!("{word} {vertex} in {name}");
+            let location = Location::builder()
+                .message(Message::builder().text(message).build())
+                .logical_locations(vec![named_logical_location(sarif_data, name, "member")])
+                .build();
+            thread_flow_locations.push(
+                ThreadFlowLocation::builder()
+                    .location(location)
+                    .execution_order(*exec_order)
+                    .kinds(vec!["taint".to_string()])
+                    .properties(
+                        PropertyBag::builder()
+                            .additional_properties(BTreeMap::from([(
+                                "taintVertex".to_string(),
+                                serde_json::json!(vertex),
+                            )]))
+                            .build(),
+                    )
+                    .build(),
+            );
+        };
+        // The callee a step at the call `site` names when the path enters none.
+        let site_callee = |site: InsnSiteId| -> Option<FunctionId> {
+            PackedInsnSiteId::try_from(site)
+                .ok()
+                .and_then(|packed| site_callees.get(&packed))
+                .and_then(|callees| callees.first().copied())
+        };
 
         // Lead with the source endpoints' call sites: because the endpoints are
         // anchored at call sites, the source/sink call instructions are not on any
@@ -2714,11 +2757,78 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             .map(|s| (s.func_id, s.insn_id))
             .collect();
 
+        // A global endpoint has no call site. Its step is where a function takes the taint out
+        // of a global source (the first step from a vertex on a global to one that is not) or
+        // puts it into a global sink (the last step the other way). The steps before a
+        // take-out step and after a put-in step are all between globals and write nothing, so
+        // these steps open and close the code flow.
+        let on_global = |i: usize| nodes[i].1.is_global();
+        let take_out = sources
+            .first()
+            .is_some_and(|s| s.vertex.0.is_global())
+            .then(|| (0..path.steps.len()).find(|&i| on_global(i) && !on_global(i + 1)))
+            .flatten();
+        let put_in = sinks
+            .first()
+            .is_some_and(|s| s.vertex.0.is_global())
+            .then(|| (0..path.steps.len()).rfind(|&i| !on_global(i) && on_global(i + 1)))
+            .flatten();
+        // An endpoint step whose function end is a call argument is at that call, and takes
+        // the place of the `call` step landing on that vertex.
+        let endpoint_landing: BTreeSet<FlowNode> = take_out
+            .map(|i| nodes[i + 1])
+            .into_iter()
+            .chain(put_in.map(|i| nodes[i]))
+            .filter(|v| call_arg_site(v).is_some())
+            .collect();
+
         // Walk the path step by step: each step takes one edge, and a call or return edge
         // carries the call instruction it flowed through. Attributing per edge keeps each
         // call site distinct even when the same variable participates in several calls.
         for (i, (edge, dst_node)) in path.steps.iter().enumerate() {
             let src_node = &nodes[i];
+            let endpoint_step = if take_out == Some(i) {
+                Some(("source", *dst_node, *src_node))
+            } else if put_in == Some(i) {
+                Some(("sink", *src_node, *dst_node))
+            } else {
+                None
+            };
+            if let Some((word, function_end, global_end)) = endpoint_step {
+                match call_arg_site(&function_end) {
+                    // Named by the call's callee, as a source or sink at a call is. It is not
+                    // deduplicated: the step before it can be at the same call (the other end's
+                    // step, or a return from the call), and the code flow needs both ends.
+                    Some(site) => {
+                        last_loc_id = None;
+                        push_site_step(
+                            &mut thread_flow_locations,
+                            &mut last_loc_id,
+                            &mut last_site,
+                            &mut exec_order,
+                            &site,
+                            true,
+                            vec!["taint".to_string()],
+                            word,
+                            FlowStep {
+                                var: global_end.1,
+                                path: global_end.2,
+                                callee: StepCallee::Endpoint,
+                                named: site_callee(site).unwrap_or(function_end.0),
+                            },
+                        )
+                    }
+                    None => push_function_step(
+                        sarif_data,
+                        &mut thread_flow_locations,
+                        &mut last_loc_id,
+                        &mut exec_order,
+                        word,
+                        function_end.0,
+                        &global_end,
+                    ),
+                }
+            }
             if let Some(site) = edge.site().and_then(|p| InsnSiteId::try_from(p).ok()) {
                 let (kind, callee) = match edge {
                     FlowEdge::Call(_) => ("call", dst_node.0),
@@ -2761,6 +2871,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             // callee, or by an edge that stands for the call's effect (a summary or a model,
             // to another argument of the call or to a global), entering none.
             if !endpoint_vertices.contains(dst_node)
+                && !endpoint_landing.contains(dst_node)
                 && let Some(site) = call_arg_site(dst_node)
                 && !endpoint_sites.contains(&(site.func_id, site.insn_id))
             {
@@ -2772,11 +2883,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     Some(f) => (StepCallee::Named(f), f),
                     None => (
                         StepCallee::Summarized,
-                        PackedInsnSiteId::try_from(site)
-                            .ok()
-                            .and_then(|packed| site_callees.get(&packed))
-                            .and_then(|callees| callees.first().copied())
-                            .unwrap_or(dst_node.0),
+                        site_callee(site).unwrap_or(dst_node.0),
                     ),
                 };
                 push_site_step(
@@ -2817,7 +2924,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             );
         }
 
-        code_flows.push(last_site.map(|site| {
+        code_flows.push((!thread_flow_locations.is_empty()).then(|| {
             let code_flow = CodeFlow::builder()
                 .thread_flows(vec![
                     ThreadFlow::builder()
@@ -2825,7 +2932,7 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                         .build(),
                 ])
                 .build();
-            (code_flow, site)
+            (code_flow, last_site)
         }));
     }
 
@@ -2998,8 +3105,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         match (absorbed, code_flow) {
             // At the call whose argument absorbs the taint, or where its callee is named.
             (Some((_, end)), _) => result.locations = Some(vec![end.location.clone()]),
-            (None, Some((code_flow, site))) => {
-                // The primary location is the last step's.
+            (None, Some((code_flow, Some(site)))) => {
+                // The primary location is the last located step's.
                 let location = source_data.all_locations[&site].clone();
                 // The path's vertices at that location.
                 let mut at_location: BTreeSet<String> = BTreeSet::new();
@@ -3018,15 +3125,18 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                 result.locations = Some(vec![location]);
                 result.code_flows = Some(vec![code_flow]);
             }
-            (None, None) => {
-                // No step of the path resolves: it is reported where its sink is named.
+            (None, code_flow) => {
+                // No step of the path has a line: it is located where its sink is named.
                 let (_, logical_location) = endpoint_logical_location(sarif_data, sinks[0], &names);
                 result.locations = Some(vec![
                     Location::builder()
                         .logical_locations(vec![logical_location])
                         .build(),
                 ]);
-                path_stats.without_code_flow += 1;
+                match code_flow {
+                    Some((code_flow, _)) => result.code_flows = Some(vec![code_flow]),
+                    None => path_stats.without_code_flow += 1,
+                }
             }
         }
         result.properties = Some(

@@ -193,9 +193,10 @@ impl Sidecar {
     }
 }
 
-/// The flows in a SARIF log: each result whose `source` and `sink` properties both name a
-/// location, keyed by their start lines and the sink's argument (the `I` of its taint vertex
-/// `call-arg(N, I)`; `None` for any other vertex).
+/// The flows in a SARIF log: each result whose `sink` property names a location, keyed by the
+/// start lines of its `source` and `sink` and the sink's argument (the `I` of its taint vertex
+/// `call-arg(N, I)`; `None` for any other vertex). A source with no line, such as a PHP
+/// superglobal, gives `source_line: None`.
 pub fn reported_flows(sarif: &Path) -> Result<BTreeSet<Flow>> {
     let text =
         std::fs::read_to_string(sarif).with_context(|| format!("reading {}", sarif.display()))?;
@@ -206,13 +207,11 @@ pub fn reported_flows(sarif: &Path) -> Result<BTreeSet<Flow>> {
     for run in doc["runs"].as_array().into_iter().flatten() {
         for result in run["results"].as_array().into_iter().flatten() {
             let props = &result["properties"];
-            let (Some(source_line), Some(sink_line)) =
-                (line(&props["source"]), line(&props["sink"]))
-            else {
+            let Some(sink_line) = line(&props["sink"]) else {
                 continue;
             };
             out.insert(Flow {
-                source_line: Some(source_line),
+                source_line: line(&props["source"]),
                 sink_line,
                 arg: props["sink"]["taintVertex"]
                     .as_str()
@@ -340,6 +339,7 @@ pub fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn flow(s: Option<i64>, k: i64, a: i64) -> Flow {
         Flow {
@@ -379,6 +379,32 @@ mod tests {
         .unwrap();
         assert_eq!(r.flows, BTreeSet::from([flow(None, 5, 0)]));
         assert_eq!(r.executed, BTreeSet::from([3, 4, 5]));
+    }
+
+    #[test]
+    fn reported_flows_keeps_a_flow_with_no_source_line() {
+        let end = |line: Option<i64>, vertex: &str| match line {
+            Some(l) => json!({
+                "taintVertex": vertex,
+                "physicalLocations": [{ "region": { "startLine": l } }],
+            }),
+            None => json!({ "taintVertex": vertex }),
+        };
+        let result = |source, sink| json!({ "properties": { "source": source, "sink": sink } });
+        let doc = json!({ "runs": [{ "results": [
+            result(end(None, "global _GET"), end(Some(5), "call-arg(4, 0)")),
+            result(end(Some(2), "call-arg(1, -1)"), end(Some(7), "call-arg(6, 1)")),
+            result(end(Some(2), "call-arg(1, -1)"), end(None, "global out")),
+        ]}]});
+        let path =
+            std::env::temp_dir().join(format!("xtask-reported-flows-{}.sarif", std::process::id()));
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let flows = reported_flows(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            flows.unwrap(),
+            BTreeSet::from([flow(None, 5, 0), flow(Some(2), 7, 1)])
+        );
     }
 
     #[test]

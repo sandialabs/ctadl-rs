@@ -1,6 +1,7 @@
 // A source on a sink's vertex reaches that sink only by a route back to it across a call
-// (`shared_vertex_across_call.tnt`, `shared_vertex_summary.tnt`). With no call, nothing leads
-// back: not the `#value` round trip, a copy at the empty path, or a loop through a global.
+// (`shared_vertex_across_call.tnt`, `shared_vertex_summary.tnt`) or through a global: a write
+// of a global and a read of it are steps, as a call is (`GlobalLoop`). With neither, nothing
+// leads back: not the `#value` round trip or a copy at the empty path.
 // Each function has labels of its own.
 var g;
 
@@ -45,7 +46,8 @@ s:
 }
 
 // A loop through a global: `v` is stored in `g` and loaded back into `v`, in its own function.
-// The load into `w` shows the global is crossed.
+// The write and the read of `g` are steps, so `v` reaches itself with no call. The load into
+// `w` shows the global is crossed.
 def GlobalLoop(x) {
 s:
   v0 = x;
@@ -53,7 +55,7 @@ s:
 loop:
   v = v0, v2;
   source(v, G);
-  errsink(v, G);
+  sink(v, G);
   g.deref = v;
   v2 = g.deref;
   w = g.deref;

@@ -458,11 +458,13 @@ s:
 
 **F13.** A sink reached only by its own source: the query reports no flow path that has no step,
 so a source on a sink's vertex (F11, F12) reaches that sink only by a route back to it across a
-call (`ctadl-ascent/src/query_engine/answer.rs:22`). With no call, nothing leads back: not the
-`#value` round trip, a copy at the empty access path, or a loop through a global
+call or through a global (`ctadl-ascent/src/query_engine/answer.rs:32-37`). With neither,
+nothing leads back: not the `#value` round trip or a copy at the empty access path
 (`ctadl-ascent/tests/tnt/shared_vertex_no_route.tnt`). A route back goes into a callee and back
-to the vertex (`ctadl-ascent/tests/tnt/shared_vertex_across_call.tnt`), or across a summary edge
-that leads back to it (`ctadl-ascent/tests/tnt/shared_vertex_summary.tnt`, with models). An
+to the vertex (`ctadl-ascent/tests/tnt/shared_vertex_across_call.tnt`), across a summary edge
+that leads back to it (`ctadl-ascent/tests/tnt/shared_vertex_summary.tnt`, with models), or
+through a global: a loop that writes the vertex to a global and reads it back is a flow path
+(`GlobalLoop` in `ctadl-ascent/tests/tnt/shared_vertex_no_route.tnt:48-66`). An
 endpoint anchored at a call site (F12) is on that call's argument, so a source and a sink on one
 parameter reach the sink at a call only by a route back to that argument. The reference observes
 such a sink at once, by the source itself, so the comparisons with the reference (F16, F17) leave

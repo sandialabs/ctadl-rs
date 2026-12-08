@@ -41,12 +41,13 @@
 //!   to a whole superglobal (`$_POST = ...`, or passing one by reference) is dropped and counted
 //!   in a notification ([`Lowerer::store`], [`SYNTAX_NOT_LOWERED`]). The PHP
 //!   global symbol table is the global `GLOBALS`: `global $g` and `$GLOBALS['g']` both name
-//!   `$GLOBALS.g`. Top-level code keeps its variables as locals of its function, so a later
-//!   assignment kills an earlier one, and also stores every assignment to `$x`, or to an
-//!   element or property of it, at the same path under `$GLOBALS.x` ([`Lowerer::mirror`]);
-//!   after each call it re-reads the names some function reaches as globals. A function's
-//!   `static $s` is the field `s` of the global `<function>::static`. A static property `C::$p`
-//!   is the field `p` of the global `C`.
+//!   `$GLOBALS.g`. Every global but `GLOBALS` and the superglobals is declared at its first
+//!   use ([`Lowerer::global_ref`]). Top-level code keeps its variables as locals of its
+//!   function, so a later assignment kills an earlier one, and also stores every assignment to
+//!   `$x`, or to an element or property of it, at the same path under `$GLOBALS.x`
+//!   ([`Lowerer::mirror`]); after each call it re-reads the names some function reaches as
+//!   globals. A function's `static $s` is the field `s` of the global `<function>::static`. A
+//!   static property `C::$p` is the field `p` of the global `C`.
 //! - **Calls** ([`Lowerer::eval_call`]). Every function returns one value. A call to a named
 //!   function is a direct call by its resolved name. `new C(...)` tags a fresh value with the
 //!   class (`CallObject::LuaClass`) and calls `C`'s constructor, if any class in its hierarchy
@@ -1406,13 +1407,18 @@ impl<'a> Lowerer<'a> {
         self.local_ref(&format!("%t{n}"))
     }
 
-    /// The global `name`, declared at `node` on first use.
+    /// The global `name`, declared at `node` on first use. PHP itself declares `$GLOBALS` and
+    /// the superglobals, so they have no span.
     fn global_ref(&mut self, name: &str, node: Node<'_>) -> VariableRef {
         if let Some(g) = self.program.global_named(name) {
             return VariableRef::global(g);
         }
-        let span = self.span(node).span_id;
-        VariableRef::global(self.program.declare_global(name, Some(span)))
+        let span = if name == GLOBALS || is_superglobal(name) {
+            None
+        } else {
+            Some(self.span(node).span_id)
+        };
+        VariableRef::global(self.program.declare_global(name, span))
     }
 
     fn closure_global(&mut self, closure: FunctionIdx) -> VariableRef {

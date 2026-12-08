@@ -331,7 +331,7 @@ fn wildcard_hits(
 /// a row per call-argument or sink vertex the search arrives at, for each source endpoint on the
 /// start node; the start state is no arrival. A state on a sink vertex is a target unless it is
 /// home, as in [`answer_query`]: a source on a sink's vertex is listed as reaching that sink only
-/// by a route back to it across a call.
+/// by a route back to it across a call or a global step.
 ///
 /// No run of `ctadl query` computes this; it is the observable the reference evaluator is
 /// compared with.

@@ -1,0 +1,7 @@
+source(G::self.secret, kind = "UserInput") :-
+  global(G, name = "_ENV");
+
+sink(F::arg(0), kind = "Output") :-
+  fun(F, name = "print");
+
+query(each source -> each sink);

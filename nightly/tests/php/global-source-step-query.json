@@ -1,0 +1,4 @@
+{
+  "expected_lines": [5, 12],
+  "expected_steps": ["source $_GET in f", "source $_GET in g"]
+}

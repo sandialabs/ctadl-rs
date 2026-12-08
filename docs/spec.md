@@ -287,12 +287,14 @@ One SARIF output, one run, and three rules: `C0001` source-to-sink paths, one re
 the query asks for, and `C0003`/`C0004`, one result per matched source and sink with its kinds
 as `taintLabels`. A query whose right side names `absorbing` has `C0007` absorbing results in
 place of `C0001`, and lists the `C0007` rule beside the other three. A path result has a code
-flow with a step at each call the path passes through; each step carries its tainted vertex as
-`taintVertex`, and each step but the source's and the sink's carries either `callee`, the
-function entered or returned from, or `summarized`, where the path crosses the call by a summary
-or a model. A call crossed by a summary shows
-nothing of the callee's body, whatever language the body is in. A path no step of which has a
-location is still reported, without a code flow. The result carries the kinds of the path's
+flow with a step at each call the path passes through, and, for a source or sink on a global,
+a `source` or `sink` step where a function first takes the taint out of it or last puts it in,
+at a call's line or with the function's logical location only; each step carries its tainted
+vertex as `taintVertex`, and each step but the source's and the sink's carries either `callee`,
+the function entered or returned from, or `summarized`, where the path crosses the call by a
+summary or a model. A call crossed by a summary shows
+nothing of the callee's body, whatever language the body is in. A path with no step is still
+reported, without a code flow. The result carries the kinds of the path's
 source as `taintLabels` and those of the sinks on its last vertex as `sinkLabels`, each a sorted
 array, empty when that end has none, and, with a code flow, its vertices at its location as the
 array `taintVertices`. No message names a kind. It names its source and sink as `source` and

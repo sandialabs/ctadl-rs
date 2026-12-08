@@ -64,14 +64,20 @@ model with no `kind` anywhere is as fully served as one with kinds.
   ([Kinds and label pairs](#kinds-and-label-pairs)).
 - `Paths`: the valid taint paths of the index that have a step and no sanitized step
   ([Sanitizers](#sanitizers)). A path `π` starts at a source `src(π)`, with that source's
-  saturating flag, and ends at a sink `snk(π)`. A step is a move of the data to a call site,
-  not an edge of the index: across a call, by a call edge, a return
-  edge or the call's effect by a summary or a model, or onto a sink on another vertex than the
-  source's. So a path to a sink on another vertex has a step already, and a source whose vertex
-  is also a sink reaches that sink exactly by a route that leaves the vertex and comes back to
-  it across a call. The empty route, the step to the vertex's `#value` and back, and a field
-  taint's hop from a vertex to the variable copied into it and the copy back go across no call:
-  none of them is a path. A taint at the empty path or at `#value` does not hop at all, nor
+  saturating flag, and ends at a sink `snk(π)`. A step is a move of the data to a call site or
+  through a global, not an edge of the index: across a call, by a call edge, a return
+  edge or the call's effect by a summary or a model; a read or a write of a global by a
+  function, by its body or by a call's effect, or a flow between two globals, which the index
+  keeps with no function ([ir.md](ir.md#globals), G6); or onto a sink on another vertex than
+  the source's. So a path to a sink on another vertex has a step already, and a source whose
+  vertex is also a sink reaches that sink exactly by a route that leaves the vertex and comes
+  back to it across a call or through a global: a source and a sink on one global reach each
+  other by a read of it and a write back, with or without a call between. The empty route,
+  the step to the vertex's `#value` and back, the step from a source or sink on a global,
+  named in a function, to the global itself and back, and a field taint's hop from a vertex to
+  a local copied into it and the copy back go across no call and through no global: none of
+  them is a path. A move back along a row, the hop or the flow back along a load below, is no
+  step, even onto a global. A taint at the empty path or at `#value` does not hop at all, nor
   flow back along a load `x = a.q` to `a.q` ([ir.md](ir.md#assignment), S8), unless a call
   wrote it to an argument through a `Shared` parameter, by the callee's body or by a summary or
   a model: that write goes back to every variable the argument was copied from and every field
@@ -117,10 +123,10 @@ result. So for `each S -> each T`, `{ (src(π), snk(π)) | π ∈ R } = Reach_ST
   call into another, a source and a sink on a field of the argument written reach each other by
   the hop back to the argument read and the copy forward: a path, though the data never leaves
   the argument. At the empty path or at `#value` they do not: a source is no write of the call,
-  so it does not hop. Two effects of a call are not such an edge: a summary's effect on a
-  global, which the index joins to the global itself, and the Android model of intent extras,
-  which joins the call's actuals. A route back to a source's vertex whose only crossing of a
-  call is one of them is no path.
+  so it does not hop. The Android model of intent extras, which joins the call's actuals, is
+  not such an edge: a route back to a source's vertex whose only crossing of a call is that
+  model is no path. A call's effect by a summary on a global, which the index joins to the
+  global itself, is a step as a write or a read of the global.
 - **The cover.** Two runs, one of `each source -> sink` and one of `source -> each sink`, give
   a path from every source that reaches a sink and a path to every sink that is reached.
 - **Determinism.** For a fixed build, index, models and options, `R` is a function of the
@@ -151,8 +157,9 @@ and:
   callee `c ∈ B` of the call.
 - `APaths`: the flow paths of the index from a source to an absorbing vertex `last(π)`, valid
   and with a step by the rules of `Paths`. A source on an argument of a bodiless call reaches
-  that argument's absorption only by a route across a call: the step to its own `#value`, or to
-  any other access path of the same variable across no call, is no flow path.
+  that argument's absorption only by a route across a call or through a global: the step to
+  its own `#value`, or to any other access path of the same variable across no call and
+  through no global, is no flow path.
 - `AReach = { (src(π), a) | π ∈ APaths, a ∈ abs(last(π)) } ⊆ Src × Abs`.
 - `A`: what the run reports, the `C0007.absorbing-function` results of kind `review`, each a
   flow path `π(r)` and an absorption `abs(r)`.
@@ -285,9 +292,9 @@ instruction id, which the index numbers, so over one index a path's source match
 source result, even where a saturating and a plain source share its vertex. The ends are what
 `ctadl diff-query` compares by default; a path's first and last steps are not always its ends.
 
-A path result with a code flow also has `taintVertices`: the path's vertices at the result's
-location, as a sorted array of distinct strings
-(`ctadl-ascent/src/query_engine/formatter.rs:2777-2792`). A file written by an older
+A path result with a step that has a line also has `taintVertices`: the path's vertices at the
+result's location, as a sorted array of distinct strings
+(`ctadl-ascent/src/query_engine/formatter.rs:3108-3127`). A file written by an older
 `ctadl query` holds it as an object keyed by label, each entry holding the same vertices;
 `ctadl diff-query` reads both shapes as the set of vertices.
 
@@ -309,12 +316,14 @@ access path, as `call-arg(17, 0).<extras>` beside `call-arg(17, 0)`
 flow path that a sanitizer cuts, or that the query does not select, adds none, while the result
 on the port itself stays.
 
-A path is written with a code flow when at least one of its steps resolves to a SARIF
-location. A path no step of which resolves is still reported: it has no `codeFlows`, its
-location is the logical location of its sink's function, and the
-`CTADL0103.path-without-code-flow` notification counts such paths
-(`ctadl-ascent/src/query_engine/formatter.rs:867-882`,
-`ctadl-ascent/src/query_engine/formatter.rs:2795-2805`). A found path is never turned into "no
+A path is written with a code flow when at least one code-flow step is written for it, a step
+with no line included: the `source` or `sink` step of a global endpoint is often one
+([debugging.md](debugging.md), *Comparing two query outputs*). Its location is that of its last
+step with a line, or with none the logical location of its sink's function. A path with no
+code-flow step is still reported: it has no `codeFlows`, its location is the logical location
+of its sink's function, and the `CTADL0103.path-without-code-flow` notification counts such
+paths (`ctadl-ascent/src/query_engine/formatter.rs:1025-1040`,
+`ctadl-ascent/src/query_engine/formatter.rs:3105-3141`). A found path is never turned into "no
 flow".
 
 **Absorbing results.** In an absorbing run, `A` is the set of `C0007.absorbing-function`
@@ -451,25 +460,29 @@ depend on it.
   (`ctadl-ascent/src/query_engine/answer.rs:478-503`). A search that finds no sink has explored
   everything its start set reaches. A state of a search has an origin: the vertex of a source
   in `S` that is also a sink in `T`, when the state is reached from that source across no
-  call, and otherwise none. A start on such a vertex has it as its origin, and the first step
-  across a call clears it, a step between two arguments of one call included
-  (`ctadl-ascent/src/query_engine/compact.rs:398-403`,
-  `ctadl-ascent/src/query_engine/compact.rs:1323-1520`). A state on its origin's vertex is no
+  call and through no global, and otherwise none. A start on such a vertex has it as its
+  origin, and the first step across a call or through a global clears it, a step between two
+  arguments of one call included. A step through a global is one taken forward along an
+  assignment, address, deep read or saturating read with a global end, or off a global onto
+  another along an edge of the global frame
+  (`ctadl-ascent/src/query_engine/compact.rs:406-413`,
+  `ctadl-ascent/src/query_engine/compact.rs:1404-1708`, the global test at
+  `ctadl-ascent/src/query_engine/compact.rs:1507-1512`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
-  (`ctadl-ascent/src/query_engine/compact.rs:405-411`). The origin is part of the state, so a
-  route back to a source's vertex across no call and a route to it from elsewhere are two
-  states, each explored once.
+  (`ctadl-ascent/src/query_engine/compact.rs:415-420`). The origin is part of the state, so a
+  route back to a source's vertex across no call or global and a route to it from elsewhere
+  are two states, each explored once.
 - **The absorbing searches.** An absorbing query runs the same searches, with a variable's
   absorptions as the targets in place of `T`. They are a table built with the search graph,
-  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1054-1087`). A
+  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1118-1156`). A
   state is a target when it is the first state on its variable that is not home and the
   variable has an absorption the search has not reached; `any absorbing` stops there, and
   `each absorbing` runs to the end, counting call sites
-  (`ctadl-ascent/src/query_engine/answer.rs:398-456`). A start on a variable with an
+  (`ctadl-ascent/src/query_engine/answer.rs:400-459`). A start on a variable with an
   absorption has that variable as its origin, so every access path of it is home until a step
-  across a call (`ctadl-ascent/src/query_engine/compact.rs:355-370`). Of a target's parent
-  chain only its length is kept, not its steps
-  (`ctadl-ascent/src/query_engine/answer.rs:550-570`).
+  across a call or through a global (`ctadl-ascent/src/query_engine/compact.rs:357-380`). Of a
+  target's parent chain only its length is kept, not its steps
+  (`ctadl-ascent/src/query_engine/answer.rs:553-572`).
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
   search keeps the states it has discovered but not expanded in a queue per block, and makes
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
@@ -496,9 +509,10 @@ depend on it.
   `each -> any` and `each -> each` are one search per source, and a source declared on a
   function counts once per call site. `each -> each` reports up to `|S| · |T|` paths.
   Beyond what it would discover otherwise, a search discovers only the states with an origin:
-  what its sources on a sink's vertex reach across no call, at most once per such vertex. A
-  run with no source on a sink's vertex adds none. Under an `each` sink side, a search from a
-  source on a sink's vertex stops early only once it has also arrived at that vertex. The
+  what its sources on a sink's vertex reach across no call or global, at most once per such
+  vertex. A run with no source on a sink's vertex adds none. Under an `each` sink side, a
+  search from a source on a sink's vertex stops early only once it has also arrived at that
+  vertex. The
   `QUERY_STATS` line of the debug log (`RUST_LOG=ctadl_ascent=debug`) gives `shared_vertices`,
   the number of vertices with a selected source and a selected sink, beside the searches and
   states.

@@ -1579,6 +1579,7 @@ fn run_ctadl(work: &Path, state: &Path, args: &[&str]) -> Result<()> {
 ///   2. *Reached lines*: every `expected_lines` entry appears among the
 ///      code-flow `startLine`s.
 ///   3. *Unexpected lines*: no `unexpected_lines` entry is among them.
+///   4. *Steps*: every `expected_steps` message is some code-flow step's.
 fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outcome> {
     let work = scratch_dir(name)?;
     let state = work.join("state");
@@ -1610,6 +1611,9 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
     let expected = assertions::read_expected_lines(query)?;
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
     if let Some(why) = assertions::check_result_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    if let Some(why) = assertions::check_expected_steps(query, &sarif)? {
         return Ok(Outcome::Fail(why));
     }
 
@@ -1657,7 +1661,9 @@ fn run_lua(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Out
 const PHP_MODEL_SINKS: &[&str] = &["echo", "exec", "passthru"];
 
 /// Run one PHP case: import the source through the `php` frontend, index, query, and check the
-/// reported sink lines against `expected_lines` (every one required) and `unexpected_lines`.
+/// reported sink lines against `expected_lines` (every one required) and `unexpected_lines`. A
+/// case that expects a flow must have a code flow that connects a source to a sink, and every
+/// `expected_steps` message must be some code-flow step's.
 ///
 /// Then, when a `php` is on `PATH` (or in `CTADL_PHP`), run the case for real under the dynamic
 /// oracle ([`oracle::php`]): `expected_lines` must be exactly the sink lines the run reached with
@@ -1700,9 +1706,18 @@ fn run_php(
         return Ok(Outcome::Fail(why));
     }
 
+    if let Some(why) = assertions::check_expected_steps(query, &sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+
     let expected: BTreeSet<i64> = assertions::read_expected_lines(query)?
         .into_iter()
         .collect();
+    if !expected.is_empty() && !assertions::codeflow_connects_source_and_sink(&sarif)? {
+        return Ok(Outcome::Fail(
+            "no code flow connects a source to a sink".to_string(),
+        ));
+    }
     let unexpected = assertions::read_unexpected_lines(query)?;
     let reached = assertions::collect_flow_result_lines(&sarif)?;
 
@@ -2732,6 +2747,8 @@ fn native_lines(sarif: &Path, lib: &Path, work: &Path, addr2line: &str) -> Resul
 /// directly, so there is no compiler, no Ghidra, and no `addr2line`. The source
 /// lines a flow reaches are read straight off the SARIF regions the frontend
 /// emits (it carries real source spans), and matched against `expected_lines`.
+/// Unlike the Pcode case, it also checks `expected_steps`: the binary names a global
+/// differently.
 ///
 /// It shares no state with `run_pcode` -- its own scratch dir, project name, and
 /// SARIF -- so its outcome is entirely independent: a C failure never touches the
@@ -2778,6 +2795,9 @@ fn run_c(name: &str, source: &Path, query: &Path, models: &Path) -> Result<Outco
     // case inverts it -- no such flow may exist.
     let connects = assertions::codeflow_connects_source_and_sink(&sarif)?;
     if let Some(why) = assertions::check_result_properties(&sarif)? {
+        return Ok(Outcome::Fail(why));
+    }
+    if let Some(why) = assertions::check_expected_steps(query, &sarif)? {
         return Ok(Outcome::Fail(why));
     }
     if expected.is_empty() {
