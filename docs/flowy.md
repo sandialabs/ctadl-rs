@@ -688,8 +688,23 @@ reports, in one run:
 
 It exits 0 with no error and 1 with one; `--deny-warnings` makes a warning exit 1, and `--json`
 writes the same as one document, with the summaries under each function. It indexes in a scratch
-store and never reads or writes the user's. It finds a function by its `def` line, so a `def`
-must start a line of its own.
+store and never writes the user's. It finds a function by its `def` line, so a `def` must start
+a line of its own.
+
+`--against IMPORT` also compares the file with a Java import of the store, the one whose
+`native` methods the file summarizes, and with the Java imports under it. It reads their IR,
+which takes seconds for a large app, so it is for now and then, not for every edit:
+
+| id | what it found |
+| --- | --- |
+| `unknown-field` | a quoted field, other than `."[]"`, that no code of the import loads or stores, such as a mistyped Java field name; the fix names the closest field the import does use |
+| `stub-unknown` | a `def` named `Java_...` that is no `native` method's JNI name, so no bridge rule joins it |
+| `stub-signature` | a `def` whose parameter count or return differs from its method's slots |
+| `stub-missing` | `native` methods with no `def` in the file, as one count |
+
+A field written as an identifier, such as `.st`, is the author's own name and is not compared.
+A field of the right name on the wrong class passes, as does one only native code or reflection
+touches.
 
 ## Gaps
 

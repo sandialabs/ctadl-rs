@@ -195,6 +195,17 @@ pub struct CheckArgs {
     /// Exit 1 on a warning too
     #[arg(long)]
     pub deny_warnings: bool,
+
+    /// Also check the file against this Java import (dex, apk, jar, xapk), which the file's
+    /// functions summarize the `native` methods of (see `ctadl stub-natives`).
+    ///
+    /// Warns about a quoted field no code of the import loads or stores, such as a mistyped
+    /// Java field name, and about a `def` named like a JNI symbol that no longer matches a
+    /// `native` method of the import: its bridge rule would join nothing. This reads the
+    /// import from the store, which takes seconds for a large app, so leave it out while
+    /// editing and pass it now and then.
+    #[arg(long, value_name = "IMPORT")]
+    pub against: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -949,7 +960,8 @@ fn main() -> anyhow::Result<()> {
         Command::DiffIndex(args) => std::process::exit(diff_index(args)),
         Command::DiffQuery(args) => std::process::exit(diff_query(args)),
         Command::Check(args) => std::process::exit(
-            check_flowy(args).with_context(|| format!("checking '{}'", args.file.display()))?,
+            check_flowy(args, cli.store.as_deref())
+                .with_context(|| format!("checking '{}'", args.file.display()))?,
         ),
         Command::StubNatives(args) => {
             stub_natives(args).with_context(|| format!("stubbing natives of '{}'", args.name))?;
@@ -1397,32 +1409,220 @@ fn check_summaries(
 }
 
 /// `ctadl check`: the exit status.
-fn check_flowy(args: &CheckArgs) -> anyhow::Result<i32> {
+/// Makes the import `name` of the store at `real` readable in the store at `scratch`, with
+/// every import under it, by linking their directories. Nothing is copied or written to `real`.
+fn link_imports(real: &Path, scratch: &Path, name: &str) -> anyhow::Result<()> {
+    let imports = project::StorePaths::IMPORTS;
+    let (from, to) = (
+        real.join(imports).join(name),
+        scratch.join(imports).join(name),
+    );
+    if to.exists() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        from.is_dir(),
+        "no import '{name}' in the store {}",
+        real.display()
+    );
+    std::fs::create_dir_all(scratch.join(imports))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&from, &to)?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&from, &to)?;
+    for sub in project::ArtifactImport::load_by_name(name)?.sub_imports {
+        link_imports(real, scratch, &sub)?;
+    }
+    Ok(())
+}
+
+/// The closest of `candidates` to `name` by edit distance, when one is close enough to be the
+/// name mistyped.
+fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    fn distance(a: &[u8], b: &[u8], limit: usize) -> usize {
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.iter().enumerate() {
+            let (mut diagonal, mut least) = (row[0], i + 1);
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let next = (diagonal + usize::from(ca != cb))
+                    .min(row[j] + 1)
+                    .min(row[j + 1] + 1);
+                diagonal = row[j + 1];
+                row[j + 1] = next;
+                least = least.min(next);
+            }
+            if least > limit {
+                return limit + 1;
+            }
+        }
+        row[b.len()]
+    }
+    let limit = (name.len() / 5).clamp(2, 8);
+    candidates
+        .filter(|c| c.len().abs_diff(name.len()) <= limit)
+        .map(|c| (distance(name.as_bytes(), c.as_bytes(), limit), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, c)| c)
+}
+
+/// The findings of `ctadl check --against`: what the file says that the import `app` does not
+/// bear out.
+fn check_against(
+    check: &ctadl_flowy::check::SourceCheck,
+    app: &str,
+) -> anyhow::Result<Vec<ctadl_flowy::check::Diagnostic>> {
+    use ctadl_flowy::check::{Diagnostic, Level};
+    let import = project::ArtifactImport::load_by_name(app)?;
+    let facts = cli::stub_natives::app_facts(&import)?;
+    let warning = |id, line, function: Option<&str>, message, fix| Diagnostic {
+        id,
+        level: Level::Warning,
+        line,
+        col: line.map(|_| 1),
+        function: function.map(str::to_string),
+        message,
+        fix: Some(fix),
+    };
+    let mut out = Vec::new();
+    for field in &check.fields {
+        if field.name == "[]" || facts.fields.contains(&field.name) {
+            continue;
+        }
+        let fix = match closest(&field.name, facts.fields.iter().map(String::as_str)) {
+            Some(near) => format!("did you mean .\"{near}\"?"),
+            None => format!(
+                "spell the field as '{app}' does: `ctadl inspect {app} --dump-ir --function \
+                 <class>` prints the fields its code uses"
+            ),
+        };
+        let mut d = warning(
+            "unknown-field",
+            Some(field.line),
+            Some(&field.function),
+            format!(
+                "no code of '{app}' loads or stores the field .\"{}\", so nothing there reads \
+                 what this writes or writes what this reads",
+                field.name
+            ),
+            fix,
+        );
+        d.col = Some(field.col);
+        out.push(d);
+    }
+    let stubs: std::collections::HashMap<&str, _> =
+        facts.stubs.iter().map(|s| (s.def.as_str(), s)).collect();
+    for f in check
+        .functions
+        .iter()
+        .filter(|f| f.name.starts_with("Java_"))
+    {
+        match stubs.get(f.name.as_str()) {
+            None => out.push(warning(
+                "stub-unknown",
+                Some(f.line),
+                Some(&f.name),
+                format!(
+                    "no `native` method of '{app}' has the JNI name '{}', so no bridge rule \
+                     joins this function to a Java method",
+                    f.name
+                ),
+                match closest(&f.name, stubs.keys().copied()) {
+                    Some(near) => format!("did you mean '{near}'?"),
+                    None => format!("name it as `ctadl stub-natives {app}` does"),
+                },
+            )),
+            Some(stub) if stub.slots.len() != f.params.len() || stub.returns != f.returns => {
+                let returns = |r| if r { "a value" } else { "nothing" };
+                out.push(warning(
+                    "stub-signature",
+                    Some(f.line),
+                    Some(&f.name),
+                    format!(
+                        "'{}' takes {} parameter(s) and returns {}, but {} has {} slot(s) and \
+                         returns {}: the bridge joins them slot for slot",
+                        f.name,
+                        f.params.len(),
+                        returns(f.returns),
+                        stub.method,
+                        stub.slots.len(),
+                        returns(stub.returns)
+                    ),
+                    format!(
+                        "restore the parameters `ctadl stub-natives {app}` wrote: ({}){}",
+                        stub.slots
+                            .iter()
+                            .map(|(p, _)| p.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if stub.returns { ": 1" } else { "" }
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let defined: std::collections::HashSet<&str> =
+        check.functions.iter().map(|f| f.name.as_str()).collect();
+    let missing: Vec<&str> = facts
+        .stubs
+        .iter()
+        .map(|s| s.def.as_str())
+        .filter(|d| !defined.contains(d))
+        .collect();
+    if !missing.is_empty() {
+        out.push(warning(
+            "stub-missing",
+            None,
+            None,
+            format!(
+                "{} `native` method(s) of '{app}' have no function in this file (or one with an \
+                 error), such as {}",
+                missing.len(),
+                missing[..missing.len().min(3)].join(", ")
+            ),
+            format!("add them from `ctadl stub-natives {app}`; a method with none moves no data"),
+        ));
+    }
+    Ok(out)
+}
+
+fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
     use ctadl_flowy::check::{Diagnostic, Level, check_source};
+    /// The scratch store's import and project of the file, a name no import is likely to have.
+    const SCRATCH: &str = "ctadl-check-scratch";
     let file = args.file.display().to_string();
     let contents = std::fs::read_to_string(&args.file)?;
     let mut check = check_source(&file, &contents);
     let mut summaries = Default::default();
     let mut indexed = false;
+    // Everything runs in a store of its own. The import to check against is linked into it.
+    let scratch = tempfile::tempdir()?;
+    let scratch_store = scratch.path().join("store");
+    // Absolute, since a link to it is made from another directory.
+    let real_store = match store {
+        Some(dir) => std::path::absolute(dir)?,
+        None => project::default_store_root(),
+    };
+    project::init_store_path(Some(&scratch_store))
+        .map_err(|e| anyhow::anyhow!("failed to initialize store path: {e}"))?;
+    log::set_max_level(log::LevelFilter::Error);
     if let Some(cleaned) = check
         .cleaned
         .as_ref()
         .filter(|_| !check.functions.is_empty())
     {
-        // Index what compiled, alone, in a store of its own.
-        let scratch = tempfile::tempdir()?;
-        project::init_store_path(Some(scratch.path().join("store")))
-            .map_err(|e| anyhow::anyhow!("failed to initialize store path: {e}"))?;
+        // Index what compiled, alone.
         let source = scratch.path().join("check.tnt");
         std::fs::write(&source, cleaned)?;
-        log::set_max_level(log::LevelFilter::Error);
         let import = Cli::try_parse_from(
-            ["ctadl", "import", "-n", "check", "-l", "flowy"]
+            ["ctadl", "import", "-n", SCRATCH, "-l", "flowy"]
                 .into_iter()
                 .map(std::ffi::OsString::from)
                 .chain([source.into_os_string()]),
         )?;
-        let index = Cli::try_parse_from(["ctadl", "index", "check"])?;
+        let index = Cli::try_parse_from(["ctadl", "index", SCRATCH])?;
         let (Command::Import(import), Command::Index(index)) = (&import.cmd, &index.cmd) else {
             unreachable!("parsed an import and an index command");
         };
@@ -1434,7 +1634,7 @@ fn check_flowy(args: &CheckArgs) -> anyhow::Result<i32> {
                     .iter()
                     .map(|f| (f.name.clone(), f.params.clone()))
                     .collect();
-                let project = project::AnalysisProject::try_load_name("check")?;
+                let project = project::AnalysisProject::try_load_name(SCRATCH)?;
                 summaries = check_summaries(&project.index_path()?, &params)?;
                 indexed = true;
             }
@@ -1471,9 +1671,16 @@ fn check_flowy(args: &CheckArgs) -> anyhow::Result<i32> {
             }
         }
     }
+    if let Some(app) = &args.against
+        && check.cleaned.is_some()
+    {
+        link_imports(&real_store, &scratch_store, app)?;
+        let found = check_against(&check, app).with_context(|| format!("reading '{app}'"))?;
+        check.diagnostics.extend(found);
+    }
     check
         .diagnostics
-        .sort_by_key(|d| (d.level != Level::Error, d.line, d.col));
+        .sort_by_key(|d| (d.level != Level::Error, d.line.is_none(), d.line, d.col));
     let count = |level| {
         check
             .diagnostics
@@ -1907,6 +2114,18 @@ mod tests {
 
     /// With no `-j`, `index` and `go`'s index step run 4 threads (serial under `--lsm`); an
     /// explicit `-j` keeps its meaning.
+    /// `ctadl check --against` suggests a name only when one is a few edits away.
+    #[test]
+    fn the_closest_name_is_a_near_miss_or_nothing() {
+        let fields = ["<Lp/NativeRef;->address:J>", "<Lp/Other;->size:I>", "[]"];
+        assert_eq!(
+            closest("<Lp/NativeRef;->adress:J>", fields.into_iter()),
+            Some("<Lp/NativeRef;->address:J>")
+        );
+        assert_eq!(closest("<Lzz/Nope;->q:I>", fields.into_iter()), None);
+        assert_eq!(closest("[]", fields.into_iter()), Some("[]"));
+    }
+
     #[test]
     fn index_jobs_default_to_four() {
         let parallelism = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {

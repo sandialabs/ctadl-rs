@@ -104,7 +104,9 @@ A body writes only what a caller can see. The header of the generated file repea
 | a Java field of an object argument | `a0."<Lpkg/Cls;->field:J>"`, as the import spells it |
 
 [`ctadl check`](flowy.md#checking-a-file) prints the summaries each `def` ended up with and warns
-about a body that gives none, so a mistake shows as it is written.
+about a body that gives none, so a mistake shows as it is written. Now and then, run
+`ctadl check natives.tnt --against app`: it also warns about a Java field name the app never
+uses, and about a `def` that no longer matches its `native` method.
 
 What this does not do:
 
@@ -112,7 +114,8 @@ What this does not do:
   the Java methods that call them, such as a digest's `update` and `digest`.
 - Native code calling back into Java (a callback object, a stream) cannot be written.
 - A step inside a summarized method is located in the `.tnt` file, not in the library.
-- A mistyped Java field name is a field nothing else reads, with no warning.
+- A Java field named on the wrong class is a field nothing else reads; `--against` warns only
+  about a name the app uses nowhere.
 
 ## Linking against a library indexed on its own
 

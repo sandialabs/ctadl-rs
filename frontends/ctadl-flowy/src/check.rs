@@ -38,6 +38,19 @@ pub struct FunctionInfo {
     pub params: Vec<String>,
     /// Statements in its blocks, terminators not counted.
     pub statements: usize,
+    /// Whether it is declared to return a value (`: 1`).
+    pub returns: bool,
+}
+
+/// A field in an access path whose name is not an identifier, so it was written quoted: a name
+/// from another program, such as a Java field.
+#[derive(Clone, Debug)]
+pub struct FieldUse {
+    pub name: String,
+    /// The position of the statement that holds it.
+    pub line: usize,
+    pub col: usize,
+    pub function: String,
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +58,8 @@ pub struct SourceCheck {
     pub diagnostics: Vec<Diagnostic>,
     /// The functions that compiled.
     pub functions: Vec<FunctionInfo>,
+    /// The non-identifier fields those functions use, one per function and name.
+    pub fields: Vec<FieldUse>,
     /// The file with every `def` that has an error blanked; it compiles. `None` when an error
     /// could not be tied to a `def`, so nothing can be indexed.
     pub cleaned: Option<String>,
@@ -74,6 +89,16 @@ fn def_extents(lines: &[&str]) -> Vec<(usize, usize, String)> {
             (s, end, name)
         })
         .collect()
+}
+
+/// The access paths among operands.
+fn operand_paths<'a, 's>(
+    ops: &'a [Operand<'s>],
+) -> impl Iterator<Item = &'a parse::AccessPath<'s>> {
+    ops.iter().filter_map(|op| match op {
+        Operand::AccessPath(ap) | Operand::Value(ap, _) => Some(ap),
+        _ => None,
+    })
 }
 
 pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
@@ -326,11 +351,47 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                 operands(std::slice::from_ref(op), &mut warn);
             }
         }
+        // The fields not spelled as identifiers, from every access path of the function.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut paths: Vec<(&parse::AccessPath<'_>, parse::Pos)> = Vec::new();
+        for b in &f.blocks {
+            for s in &b.stmts {
+                let (dest, callee, ops) = match &s.kind {
+                    StmtKind::Assign { dest, sources } => (Some(dest), None, sources),
+                    StmtKind::AssignCall { dest, callee, args } => (Some(dest), Some(callee), args),
+                    StmtKind::Call { callee, args } => (None, Some(callee), args),
+                };
+                paths.extend(dest.into_iter().chain(callee).map(|ap| (ap, s.pos)));
+                paths.extend(operand_paths(ops).map(|ap| (ap, s.pos)));
+            }
+            if let TerminatorKind::Return(Some(op)) = &b.terminator.kind {
+                let pos = b.terminator.pos;
+                paths.extend(operand_paths(std::slice::from_ref(op)).map(|ap| (ap, pos)));
+            }
+        }
+        for (ap, pos) in paths {
+            for segment in &ap.segments {
+                let parse::Segment::Field(name) = segment else {
+                    continue;
+                };
+                let ident = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !ident && seen.insert(name) {
+                    out.fields.push(FieldUse {
+                        name: name.to_string(),
+                        line: pos.line,
+                        col: pos.col,
+                        function: fname.to_string(),
+                    });
+                }
+            }
+        }
         out.functions.push(FunctionInfo {
             name: fname.to_string(),
             line: f.name.pos.line,
             params: f.params.iter().map(|p| p.name.name.to_string()).collect(),
             statements: stmts().count(),
+            returns: f.return_arity.unwrap_or(0) > 0,
         });
     }
     out.cleaned = Some(text.clone());
@@ -371,6 +432,16 @@ mod tests {
                 ("undefined-function-reference", Some(10)),
             ]
         );
+    }
+
+    #[test]
+    fn lists_the_fields_that_are_not_identifiers_once_per_function() {
+        let src = "def F(a, b): 1 {\ns:\n  a.\"<Lp/C;->f:J>\".st = value(b.\"[]\");\n  \
+                   r = value(a.\"<Lp/C;->f:J>\".st);\n  return r;\n}\n";
+        let c = check_source("t", src);
+        let fields: Vec<_> = c.fields.iter().map(|f| (f.name.as_str(), f.line)).collect();
+        assert_eq!(fields, [("<Lp/C;->f:J>", 3), ("[]", 3)]);
+        assert!(c.functions[0].returns);
     }
 
     #[test]

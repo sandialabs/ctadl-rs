@@ -5,11 +5,12 @@
 //! end numbers them, and a model file of `bridge` rules that joins each Java method to its `def`.
 //! Whoever fills in the bodies never works out a slot layout or a name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use ctadl_import::{SourceInfoMode, load_import};
 use ctadl_ir::cir::call::{Dispatch, VirtualMethodTable};
+use ctadl_ir::cir::{Exp, PathSegment, ProgramInfo, StatementKind};
 
 use crate::error::Error;
 use crate::languages::jni::{self, SlotModel};
@@ -87,6 +88,16 @@ fn quoted(s: &str) -> String {
 /// The methods are those of `import` and of every Java import under it, so naming an `.xapk`
 /// covers its split APKs. A sub-import in another language (a native library) is not read.
 pub fn stub_natives(import: &ArtifactImport) -> Result<Stubs, Error> {
+    let tables: Vec<_> = java_programs(import)?
+        .into_iter()
+        .map(|(info, slots)| (info.vmt, slots))
+        .collect();
+    Ok(stubs_for(&import.name, &tables))
+}
+
+/// The programs of `import` and of every Java import under it, each with its front end's slot
+/// model.
+fn java_programs(import: &ArtifactImport) -> Result<Vec<(ProgramInfo, SlotModel)>, Error> {
     let is_java = |i: &ArtifactImport| {
         use ArtifactLanguage::*;
         matches!(i.language, Jvm | Jar | Dex | Apk | Xapk)
@@ -95,21 +106,79 @@ pub fn stub_natives(import: &ArtifactImport) -> Result<Stubs, Error> {
     for (_, sub) in super::walk_sub_imports(import) {
         imports.push(sub?);
     }
-    let mut tables = Vec::new();
+    let mut programs = Vec::new();
     for i in imports.iter().filter(|i| is_java(i)) {
         // An `.xapk` has no code of its own: its splits hold it.
         if i.language == ArtifactLanguage::Xapk && !i.sub_imports.is_empty() {
             continue;
         }
         let info = load_import(i, SourceInfoMode::Skip)?;
-        tables.push((info.vmt, SlotModel::for_language(i.language)));
+        programs.push((info, SlotModel::for_language(i.language)));
     }
-    Ok(stubs_for(&import.name, &tables))
+    Ok(programs)
 }
 
-/// [`stub_natives`] for the method tables of the imports under one named `import_name`, each
-/// with its front end's slot model. A method two tables declare is stubbed once.
-fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> Stubs {
+/// The `def` [`stub_natives`] writes for one `native` method.
+pub struct NativeStub {
+    /// The `def`'s name: the method's JNI symbol.
+    pub def: String,
+    /// The Java method's full name.
+    pub method: String,
+    pub is_static: bool,
+    /// `(parameter name, type descriptor)` per slot.
+    pub slots: Vec<(String, String)>,
+    pub returns: bool,
+}
+
+/// What `ctadl check --against` compares a flowy file with.
+pub struct AppFacts {
+    /// Every field the Java code loads or stores through.
+    pub fields: HashSet<String>,
+    /// The `def` each `native` method should have.
+    pub stubs: Vec<NativeStub>,
+}
+
+/// The fields and the expected stubs of `import` and of every Java import under it.
+pub fn app_facts(import: &ArtifactImport) -> Result<AppFacts, Error> {
+    let programs = java_programs(import)?;
+    let mut fields = HashSet::new();
+    for (info, _) in &programs {
+        for function in info.program.functions.iter() {
+            for block in function.blocks.iter() {
+                for statement in block.statements.iter() {
+                    let StatementKind::Assign { dest, sources } = &statement.kind else {
+                        continue;
+                    };
+                    let reads = sources.iter().filter_map(|e| match e {
+                        Exp::Path(ap) => Some(ap),
+                        _ => None,
+                    });
+                    for ap in std::iter::once(dest).chain(reads) {
+                        for segment in &ap.segments {
+                            if let PathSegment::Field(name) = segment {
+                                let name: &str = name.as_ref();
+                                if !fields.contains(name) {
+                                    fields.insert(name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let tables: Vec<_> = programs
+        .into_iter()
+        .map(|(info, slots)| (info.vmt, slots))
+        .collect();
+    let (stubs, _) = native_stubs(&tables);
+    Ok(AppFacts { fields, stubs })
+}
+
+/// The stubs for the `native` methods of some method tables, in the order they are written, and
+/// how many methods were left out because their descriptor could not be read. A method two
+/// tables declare is stubbed once.
+fn native_stubs(tables: &[(VirtualMethodTable, SlotModel)]) -> (Vec<NativeStub>, usize) {
     let mut rows: Vec<(&str, &str, &str, &str, bool, SlotModel)> = Vec::new();
     for (vmt, slot_model) in tables {
         let Dispatch::Java { natives, .. } = &vmt.dispatch else {
@@ -126,13 +195,7 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
     for (cls, name, ..) in &rows {
         *overloads.entry((cls, name)).or_default() += 1;
     }
-
-    let mut flowy = HEADER.replace("{IMPORT}", import_name);
-    let mut bridge = format!(
-        "// Joins the `native` methods of import '{}' to their flowy summaries.\n\
-         // Written by `ctadl stub-natives`; pass it to `ctadl index --models`.\n",
-        import_name
-    );
+    let mut stubs = Vec::new();
     let mut skipped = 0;
     for (cls, name, sig, method, is_static, slot_model) in &rows {
         let class_internal = jni::internal_class_name(cls);
@@ -144,16 +207,44 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
             (n, Some(params)) if n > 1 => jni::long_name(class_internal, name, &params),
             _ => jni::short_name(class_internal, name),
         };
+        stubs.push(NativeStub {
+            def,
+            method: method.to_string(),
+            is_static: *is_static,
+            slots: signature.slots,
+            returns: signature.returns,
+        });
+    }
+    (stubs, skipped)
+}
+
+/// [`stub_natives`] for the method tables of the imports under one named `import_name`, each
+/// with its front end's slot model. A method two tables declare is stubbed once.
+fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> Stubs {
+    let (stubs, skipped) = native_stubs(tables);
+    let mut flowy = HEADER.replace("{IMPORT}", import_name);
+    let mut bridge = format!(
+        "// Joins the `native` methods of import '{}' to their flowy summaries.\n\
+         // Written by `ctadl stub-natives`; pass it to `ctadl index --models`.\n",
+        import_name
+    );
+    for NativeStub {
+        def,
+        method,
+        is_static,
+        slots,
+        returns,
+    } in &stubs
+    {
         let _ = writeln!(
             flowy,
             "\n// {method}{}",
             if *is_static { "  (static)" } else { "" }
         );
-        for (param, ty) in &signature.slots {
+        for (param, ty) in slots {
             let _ = writeln!(flowy, "//   {param}: {ty}");
         }
-        let params: Vec<String> = signature
-            .slots
+        let params: Vec<String> = slots
             .iter()
             .map(|(param, ty)| {
                 // A reference is shared whole, so a write to its `.#value` reaches the caller.
@@ -168,13 +259,13 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
             flowy,
             "def {def}({}){} {{\ns:\n  return{};\n}}",
             params.join(", "),
-            if signature.returns { ": 1" } else { "" },
-            if signature.returns { " 0" } else { "" },
+            if *returns { ": 1" } else { "" },
+            if *returns { " 0" } else { "" },
         );
-        let mut heads: Vec<String> = (0..signature.slots.len())
+        let mut heads: Vec<String> = (0..slots.len())
             .map(|i| format!("bridge(F::arg({i}) <-> G::arg({i}))"))
             .collect();
-        if signature.returns {
+        if *returns {
             heads.push("bridge(F::return <- G::return)".to_string());
         }
         if !heads.is_empty() {
@@ -183,14 +274,14 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
                 "\n{} :-\n  fun(F), F = {},\n  fun(G), G = {};",
                 heads.join(",\n  "),
                 quoted(method),
-                quoted(&def)
+                quoted(def)
             );
         }
     }
     Stubs {
         flowy,
         bridge,
-        natives: rows.len(),
+        natives: stubs.len() + skipped,
         skipped,
     }
 }
