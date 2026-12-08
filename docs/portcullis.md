@@ -457,11 +457,32 @@ Notes worth having:
   `L` is opaque: it is not an integer, so it cannot index an argument, nor an argument index
   a local. A rule whose `local` atom ran and matched nothing is reported by `CTADL0004` as a
   local not found, naming the local and counting the functions it was asked about.
-- `arity`, `has_code`, `param` and `local` read the IR, so they match nothing for a function with no body,
-  such as a Lua external. `name` / `signature` / `name_of` and `F` itself are the supported shape
-  for a bodyless callee.
+- `arity`, `has_code`, `param` and `local` read the IR, so they match nothing for a function the
+  IR does not hold, such as a Lua external. `name` / `signature` / `name_of` and `F` itself are
+  the supported shape for such a callee. A Java stub for a method the program calls but does not
+  define is in the IR, with no body: `has_code = false` matches it.
 - `parent` is the declaring class, where the frontend has a class hierarchy (Java, CIL, Lua).
   Elsewhere it matches nothing, which is fail-closed.
+- **A method inherited from outside the program** (Java). A call reaches the method of the
+  nearest class of the program that declares it. When none does, the call gets a stub with no
+  body, named after the class the call names. So an app class inheriting a platform method
+  gets its own stub: `names.get(0)`, for a `Names` extending `ArrayList<String>`, calls
+  `Lcom/example/Names;->get(I)Ljava/lang/Object;`, whose `parent` is `Lcom/example/Names;`.
+  A rule with `parent = "Ljava/util/ArrayList;"` misses it. Key the model on the platform class
+  through `subclass*`, and add `has_code = false` to leave out an app class's own override,
+  which has a body:
+
+  ```
+  source(F::return) :-
+    fun(F, name = "get", parent = P, has_code = false),
+    subclass*(P, "Ljava/util/ArrayList;");
+  ```
+
+  `subclass*` is reflexive, so the rule also matches a call naming `ArrayList` itself.
+  `subclass` holds an edge from each class of the program to its direct superclass and to each
+  interface it implements, defined in the program or not, and no edge out of a class the
+  program does not define. So name a class the app's own classes extend or implement:
+  `Names` reaches `ArrayList`, but not `List`, which only `ArrayList` implements.
 - `callee_string` is the fully qualified callee (joinable with `fun`) or, for an indirect call,
   the variable the program text calls through.
 - `callsig` is a **different universe from `fun`**, not a view of it. `fun` is built from the
