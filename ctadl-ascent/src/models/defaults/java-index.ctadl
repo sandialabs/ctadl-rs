@@ -5,6 +5,7 @@
 // type. A rule naming only the interface misses every call written against a concrete class,
 // and vice versa -- which is why the `iterator` rule below names eight parents for one method.
 // Every rule here names the interface AND the common concrete types.
+// For app subclasses, see "A method inherited from outside the program" in docs/portcullis.md.
 //
 // POSITIONAL PORTS ONLY. dex and jvm name instance fields differently -- dex wraps the field's
 // `pretty_name`, jvm builds `<Lclass;->field:descriptor>` -- so a named-field port is not
