@@ -92,6 +92,7 @@ fn import_python_dir(dir: &Path) -> Result<PythonImport, Error> {
     }
     let mut lowering = Lowering::new();
     lowering.crawl_root = dir.to_path_buf();
+    lowering.add_internal_modules(&files);
     let mut lowered = 0;
     for (sub_artifact_id, path) in files.iter().enumerate() {
         // A file CPython cannot compile (e.g. Python 2) is skipped, so one stray
@@ -165,6 +166,7 @@ fn lower_stable_text(
     // No crawl root for a single-file import: anchor module derivation at the
     // file's parent so the prefix is just the file's own module name.
     lowering.crawl_root = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    lowering.add_internal_modules(&[path]);
     lowering.set_file(path, source, 0);
     lowering.lower_file(&file)?;
     lowering.finish()
@@ -226,6 +228,16 @@ struct Lowering {
     /// Names the current module binds by an import at module scope (`import m`,
     /// `from p import m`).
     module_imports: BTreeSet<String>,
+    /// Within the code object being lowered, the temporaries holding what an
+    /// `IMPORT_NAME` or `IMPORT_FROM` read, with the access path it read.
+    import_reads: BTreeMap<VariableRef, AccessPath>,
+    /// Names the current module binds only to what an import read, with that
+    /// access path. A load of the name reads that path, so a store through the
+    /// name reaches the imported object rather than a copy.
+    import_bindings: BTreeMap<String, AccessPath>,
+    /// Names the current module binds other than by an import: by
+    /// `STORE_GLOBAL`, or by `STORE_NAME` at module scope.
+    non_import_globals: BTreeSet<String>,
     /// Exception-handler blocks (those beginning with `PUSH_EXC_INFO`) of the
     /// function currently being lowered, so a `raise` can route to them.
     handler_blocks: Vec<BasicBlockIdx>,
@@ -246,6 +258,9 @@ struct Lowering {
     /// Dotted module prefix of the file currently being lowered (e.g.
     /// `plugins.banktransfer.views`), set by [`Lowering::set_file`].
     module_prefix: String,
+    /// Every module and package of the import, by dotted name as
+    /// [`module_prefix_from`] derives it; the crawl root's own package is `""`.
+    internal_modules: BTreeSet<String>,
     /// True when the file being lowered is an `__init__.py`, whose module is its
     /// own package (a relative import counts its levels from it, not its parent).
     is_package: bool,
@@ -303,11 +318,15 @@ impl Lowering {
             for_exhaust_pops_iter: false,
             pre_3_11: false,
             module_imports: BTreeSet::new(),
+            import_reads: BTreeMap::new(),
+            import_bindings: BTreeMap::new(),
+            non_import_globals: BTreeSet::new(),
             handler_blocks: Vec::new(),
             block_entry_overrides: BTreeMap::new(),
             line_column_cursor: BTreeMap::new(),
             crawl_root: std::path::PathBuf::new(),
             module_prefix: String::new(),
+            internal_modules: BTreeSet::new(),
             is_package: false,
             vmt_rows: Vec::new(),
             simple_index: BTreeMap::new(),
@@ -348,6 +367,51 @@ impl Lowering {
         self.line_column_cursor.clear();
     }
 
+    /// Record the modules `files` define, and every package above them, in
+    /// [`Lowering::internal_modules`].
+    fn add_internal_modules(&mut self, files: &[impl AsRef<Path>]) {
+        self.internal_modules.insert(String::new());
+        for path in files {
+            let mut module = module_prefix_from(path.as_ref(), &self.crawl_root);
+            while let Some((package, _)) = module.rsplit_once('.') {
+                let package = package.to_string();
+                self.internal_modules.insert(module);
+                module = package;
+            }
+            self.internal_modules.insert(module);
+        }
+    }
+
+    /// The namespace of the module with absolute name `module`: the global
+    /// `python` with one field per dotted segment, so a package's attribute and
+    /// its submodule's namespace are one access path. An import that names the
+    /// crawl root's own package by its directory name (`pkg.models`, crawled
+    /// from `pkg/`) names the module this import calls `models`.
+    fn module_path(&self, module: &str) -> AccessPath {
+        let root = self
+            .crawl_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty());
+        let module = match &root {
+            _ if self.internal_modules.contains(module) => module,
+            Some(root) if module == root => "",
+            Some(root) => module
+                .strip_prefix(root.as_str())
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|rest| self.internal_modules.contains(*rest))
+                .unwrap_or(module),
+            None => module,
+        };
+        AccessPath::new(
+            VariableRef::global(self.globals),
+            module
+                .split('.')
+                .filter(|s| !s.is_empty())
+                .map(PathSegment::field),
+        )
+    }
+
     /// Lower one module and synthesize external stubs for its unresolved calls.
     /// Used for a single-file import; a directory import instead calls
     /// [`Lowering::lower_module`] per file and stubs once at the end.
@@ -370,6 +434,11 @@ impl Lowering {
         self.functions.clear();
         self.func_names.clear();
         self.func_ptr_globals.clear();
+        self.import_bindings.clear();
+        self.non_import_globals.clear();
+        for co in &file.code_objects {
+            non_import_stores(co, &mut self.non_import_globals);
+        }
         self.module_imports = file
             .code_objects
             .iter()
@@ -496,6 +565,7 @@ impl Lowering {
         // where `MAKE_FUNCTION` also consumes a qualname pushed above the code.
         self.pre_3_11 = !co.instructions.iter().any(|i| i.opname == "RESUME");
         self.func_ptr_locals.clear();
+        self.import_reads.clear();
         self.block_entry_overrides.clear();
         self.line_column_cursor.clear();
 
@@ -1281,9 +1351,10 @@ impl Lowering {
 
             // --- Imports ---
             // `IMPORT_NAME` pops the fromlist (TOS) and level (TOS1) and pushes the
-            // imported module; model the module as a global of its absolute name.
+            // imported module's namespace; without a fromlist (`import a.b`), its
+            // top-level package's (`a`).
             "IMPORT_NAME" => {
-                self.pop_exp(sim); // fromlist
+                let fromlist = self.pop_exp(sim);
                 let level = const_int(&self.pop_exp(sim)).unwrap_or(0);
                 let name = absolute_module(
                     &self.module_prefix,
@@ -1292,7 +1363,12 @@ impl Lowering {
                     &self.name_operand(co, insn),
                     &self.crawl_root,
                 );
-                let module = self.load_global(stmts, &name, si);
+                let pushed = match fromlist {
+                    Exp::Bytes(none) if none.is_empty() => name.split('.').next().unwrap_or(""),
+                    _ => &name,
+                };
+                let path = self.module_path(pushed);
+                let module = self.load_import(stmts, path, si);
                 sim.push(Slot::named(Exp::variable(module), Some(name)));
             }
             // `IMPORT_FROM` reads an attribute of the module on top of the stack
@@ -1302,7 +1378,13 @@ impl Lowering {
                 let name = self.name_operand(co, insn);
                 let module = sim.peek_exp(&mut || self.fresh());
                 let mvar = self.as_variable(stmts, module, si);
-                let loaded = self.load_attr(stmts, mvar, &name, si);
+                let loaded = match self.import_reads.get(&mvar).cloned() {
+                    Some(mut path) => {
+                        path.push(PathSegment::field(&name));
+                        self.load_import(stmts, path, si)
+                    }
+                    None => self.load_attr(stmts, mvar, &name, si),
+                };
                 sim.push(Slot::named(Exp::variable(loaded), Some(name)));
             }
             // `from m import *`: pop the module; the names it binds are unmodeled.
@@ -2325,34 +2407,80 @@ impl Lowering {
         );
     }
 
+    /// Load the global `name` of the module being lowered: the access path an
+    /// import bound it to, if any, else the module's own field.
     fn load_global(
         &mut self,
         stmts: &mut Vec<Statement>,
         name: &str,
         si: SourceInfo,
     ) -> VariableRef {
-        self.load_attr(stmts, VariableRef::global(self.globals), name, si)
+        let path = match self.import_bindings.get(name) {
+            Some(path) => path.clone(),
+            None => {
+                let mut global = self.module_path(&self.module_prefix);
+                global.push(PathSegment::field(name));
+                global
+            }
+        };
+        let dest = self.fresh();
+        stmts.push(Statement::new(
+            StatementKind::assign(dest.clone(), [Exp::Path(path)]),
+            si,
+        ));
+        dest
     }
 
+    /// Store the global `name` of the module being lowered. Storing what an
+    /// import read binds `name` to that import's access path, unless the module
+    /// also binds `name` some other way, or to another import.
     fn store_global(&mut self, stmts: &mut Vec<Statement>, name: &str, src: Exp, si: SourceInfo) {
-        self.store_attr(stmts, VariableRef::global(self.globals), name, src, si);
+        if let Exp::Path(p) = &src
+            && p.is_pathless()
+            && let Some(read) = self.import_reads.get(&p.base)
+            && !self.non_import_globals.contains(name)
+        {
+            match self.import_bindings.get(name) {
+                Some(bound) if bound != read => {
+                    self.import_bindings.remove(name);
+                    self.non_import_globals.insert(name.to_string());
+                }
+                _ => {
+                    self.import_bindings.insert(name.to_string(), read.clone());
+                }
+            }
+        }
+        let module = self.module_path(&self.module_prefix);
+        self.store_attr(stmts, module, name, src, si);
+    }
+
+    /// `dest = path`, for a path an import reads.
+    fn load_import(
+        &mut self,
+        stmts: &mut Vec<Statement>,
+        path: AccessPath,
+        si: SourceInfo,
+    ) -> VariableRef {
+        let dest = self.fresh();
+        stmts.push(Statement::new(
+            StatementKind::assign(dest.clone(), [Exp::Path(path.clone())]),
+            si,
+        ));
+        self.import_reads.insert(dest.clone(), path);
+        dest
     }
 
     /// `dest = base.field` (a symbolic field load).
     fn load_attr(
         &mut self,
         stmts: &mut Vec<Statement>,
-        base: VariableRef,
+        base: impl Into<AccessPath>,
         field: &str,
         si: SourceInfo,
     ) -> VariableRef {
         let dest = self.fresh();
         stmts.push(Statement::new(
-            StatementKind::load(
-                dest.clone(),
-                AccessPath::from(base),
-                PathSegment::field(field),
-            ),
+            StatementKind::load(dest.clone(), base, PathSegment::field(field)),
             si,
         ));
         dest
@@ -2362,13 +2490,13 @@ impl Lowering {
     fn store_attr(
         &mut self,
         stmts: &mut Vec<Statement>,
-        base: VariableRef,
+        base: impl Into<AccessPath>,
         field: &str,
         src: Exp,
         si: SourceInfo,
     ) {
         stmts.push(Statement::new(
-            StatementKind::store(AccessPath::from(base), PathSegment::field(field), src),
+            StatementKind::store(base, PathSegment::field(field), src),
             si,
         ));
     }
@@ -2743,6 +2871,32 @@ impl StackSim {
 }
 
 // --- Free functions -------------------------------------------------------
+
+/// Add to `out` the names `co` and the code nested in it store as module
+/// globals other than by an import: by `STORE_GLOBAL`, or by `STORE_NAME` at
+/// module scope. An import stores right after its `IMPORT_NAME` or
+/// `IMPORT_FROM`, or, for `import a.b as c`, after swapping the module out from
+/// under what the `IMPORT_FROM` read and popping it.
+fn non_import_stores(co: &CodeObject, out: &mut BTreeSet<String>) {
+    for (i, insn) in co.instructions.iter().enumerate() {
+        let global =
+            insn.opname == "STORE_GLOBAL" || (insn.opname == "STORE_NAME" && co.name == "<module>");
+        let before = |n: usize| i.checked_sub(n).map(|j| co.instructions[j].opname.as_str());
+        let import = matches!(before(1), Some("IMPORT_NAME" | "IMPORT_FROM"))
+            || (before(1) == Some("POP_TOP")
+                && matches!(before(2), Some("SWAP" | "ROT_TWO"))
+                && before(3) == Some("IMPORT_FROM"));
+        if global
+            && !import
+            && let ConstEntry::Str(name) = &insn.argval
+        {
+            out.insert(name.clone());
+        }
+    }
+    for nested in &co.nested_code_objects {
+        non_import_stores(nested, out);
+    }
+}
 
 /// Derive a dotted module prefix from a file `path`, relative to the crawl
 /// `root`. `.../plugins/banktransfer/views.py` under `.../` becomes
