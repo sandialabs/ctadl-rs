@@ -22,6 +22,7 @@ use ctadl_ir::cir::*;
 use ctadl_ir::index::idx::Idx;
 use ctadl_ir::ssa;
 
+pub mod check;
 pub mod parse;
 
 /// The base of a port reference for a summary or a source-sink requirement. See
