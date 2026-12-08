@@ -55,7 +55,7 @@ use python_bytecode_reader::model::{BytecodeFile, CodeObject, ConstEntry, Instru
 use python_bytecode_reader::{Format, SerializeError, run_serializer};
 
 mod hierarchy;
-use hierarchy::{Hierarchy, Origin};
+use hierarchy::{Hierarchy, Origin, Targets};
 
 /// A Python import: the IR, and what the import has to say about it.
 pub struct PythonImport {
@@ -208,6 +208,9 @@ struct Lowering {
     /// The calls that pass the object a method was loaded from as argument 0,
     /// by function and result variable.
     receiver_calls: BTreeSet<(FunctionIdx, VariableRef)>,
+    /// The calls through an attribute of a value whose origin is known, by function and
+    /// result variable: the attribute's name and the value's origin.
+    call_receivers: BTreeMap<(FunctionIdx, VariableRef), (String, Origin)>,
     /// Within the function being lowered, local variables currently holding a
     /// function pointer (from `MAKE_FUNCTION` / a `def`), so a later call through
     /// the local resolves as a direct call rather than an unresolved funcptr call.
@@ -323,6 +326,7 @@ impl Lowering {
             class_init: BTreeMap::new(),
             static_methods: BTreeSet::new(),
             receiver_calls: BTreeSet::new(),
+            call_receivers: BTreeMap::new(),
             func_ptr_locals: BTreeMap::new(),
             func_ptr_globals: BTreeSet::new(),
             in_generator: false,
@@ -619,6 +623,14 @@ impl Lowering {
         // The enclosing scope, lowered first, has already called `__build_class__` with a
         // class body.
         let fname = self.program[func_idx].name.to_string();
+        // A method's first parameter is its `self`; a static method has none.
+        if co.arg_count >= 1
+            && !self.static_methods.contains(&fname)
+            && let Some(class) = self.classes.method_class(&fname)
+        {
+            self.local_origins
+                .insert(0, Origin::SelfOf(class.to_string()));
+        }
         self.class_body = self.classes.is_class(&fname).then_some(fname);
 
         // --- Build the CFG: leaders → blocks ---
@@ -1009,7 +1021,14 @@ impl Lowering {
             // --- Loads of consts ---
             "LOAD_CONST" | "LOAD_CONST_IMMORTAL" | "LOAD_SMALL_INT" => {
                 let (exp, name) = self.const_slot(co, insn);
-                sim.push(Slot::named(exp, name));
+                let origin = match name {
+                    None => Origin::Literal,
+                    Some(_) => Origin::Unknown,
+                };
+                sim.push(Slot {
+                    origin,
+                    ..Slot::named(exp, name)
+                });
             }
 
             // --- Loads of globals / names ---
@@ -1107,6 +1126,7 @@ impl Lowering {
                 });
                 sim.push(Slot {
                     stops,
+                    origin: obj.origin.attr(&name),
                     ..Slot::named(Exp::variable(loaded), Some(name))
                 });
             }
@@ -1211,6 +1231,7 @@ impl Lowering {
                 }
                 sim.push(Slot {
                     elements: (op == "BUILD_TUPLE").then_some(elts),
+                    origin: Origin::Literal,
                     ..Slot::val(Exp::variable(tmp))
                 });
             }
@@ -1222,7 +1243,10 @@ impl Lowering {
                 let elts = self.pop_n(sim, n);
                 let tmp = self.fresh();
                 stmts.push(Statement::new(StatementKind::assign(tmp.clone(), elts), si));
-                sim.push(Slot::val(Exp::variable(tmp)));
+                sim.push(Slot {
+                    origin: Origin::Literal,
+                    ..Slot::val(Exp::variable(tmp))
+                });
             }
             "BUILD_MAP" => {
                 // n key/value pairs; only the values carry data-flow of interest.
@@ -2023,7 +2047,10 @@ impl Lowering {
                 },
                 si,
             ));
-            sim.push(Slot::val(Exp::variable(instance)));
+            sim.push(Slot {
+                origin,
+                ..Slot::val(Exp::variable(instance))
+            });
             return;
         }
         if let Some(receiver) = attr_receiver {
@@ -2031,6 +2058,13 @@ impl Lowering {
         }
 
         self.stopped = callee.as_ref().is_some_and(|c| c.stops);
+        // A call through an attribute of a value of known origin: dispatched by that origin.
+        let call_receiver = match callee.as_ref().map(|c| (&c.name, &c.origin)) {
+            Some((Some(name), Origin::Attr(receiver, attr))) if name == attr => {
+                Some((name.clone(), (**receiver).clone()))
+            }
+            _ => None,
+        };
         let style = match callee {
             Some(slot) => self.call_style_for(slot),
             None => CallStyle::FuncPtrCall {
@@ -2042,9 +2076,13 @@ impl Lowering {
         self.record_external_call(&style, args.len());
 
         let ret = self.fresh();
+        let func = self.current_function.expect("lowering a function");
         if has_receiver {
-            let func = self.current_function.expect("lowering a function");
             self.receiver_calls.insert((func, ret.clone()));
+        }
+        if let Some(callee) = &call_receiver {
+            self.call_receivers
+                .insert((func, ret.clone()), callee.clone());
         }
         stmts.push(Statement::new(
             StatementKind::CallAssign {
@@ -2257,27 +2295,31 @@ impl Lowering {
             .map(|(n, c)| (n.clone(), *c))
             .collect();
         for (name, argc) in calls {
-            if self.name_taken(&name) {
-                continue;
+            if !self.name_taken(&name) {
+                self.create_external_stub(name, argc);
             }
-            let idx = self.program.new_function();
-            self.program[idx].set_name(name.clone());
-            self.program[idx].set_return_type(ReturnType { arity: 1 });
-            for _ in 0..argc {
-                self.program[idx]
-                    .params
-                    .parameters
-                    .push(ParameterType::SharedFields);
-            }
-            // External stubs stay bare (their edges are never in `simple_index`, so
-            // they resolve to themselves): record a class-less VMT row whose simple
-            // name, signature, and fq are all the bare name, so `name:"source"`
-            // still matches.
-            self.vmt_rows
-                .push((None, name.clone(), name.clone(), name.clone()));
-            if argc >= 1 {
-                self.emit_external_stub_body(idx, argc);
-            }
+        }
+    }
+
+    /// A bodyless external function `name` taking `argc` arguments.
+    fn create_external_stub(&mut self, name: String, argc: usize) {
+        let idx = self.program.new_function();
+        self.program[idx].set_name(name.clone());
+        self.program[idx].set_return_type(ReturnType { arity: 1 });
+        for _ in 0..argc {
+            self.program[idx]
+                .params
+                .parameters
+                .push(ParameterType::SharedFields);
+        }
+        // External stubs stay bare (their edges are never in `simple_index`, so
+        // they resolve to themselves): record a class-less VMT row whose simple
+        // name, signature, and fq are all the bare name, so `name:"source"`
+        // still matches.
+        self.vmt_rows
+            .push((None, name.clone(), name.clone(), name.clone()));
+        if argc >= 1 {
+            self.emit_external_stub_body(idx, argc);
         }
     }
 
@@ -2785,11 +2827,32 @@ impl Lowering {
     /// `sink`), or an already-qualified id (a funcptr / `__init__` edge) — is kept
     /// verbatim, so it still resolves to its external stub or exact function.
     /// Ambiguous bare names emit *all* candidates (sound over-approximation).
+    /// A call through an attribute of a value of known origin goes where
+    /// [`hierarchy::Dispatcher::targets`] says instead, which may be the library
+    /// stub of a name the program also defines.
     /// A method call whose every callee is a static method loses its receiver,
     /// since a static method binds no self.
     fn resolve_call_edges(&mut self) {
         use ctadl_ir::cir::call::{CallEdges, CallStyle};
         let mut ambiguous = 0usize;
+        let dispatcher = self.classes.dispatcher(&self.internal_modules);
+        let mut census: BTreeMap<&str, usize> = BTreeMap::new();
+        let dispatched: BTreeMap<&(FunctionIdx, VariableRef), Targets> = self
+            .call_receivers
+            .iter()
+            .map(|(site, (method, receiver))| {
+                let targets = dispatcher.targets(receiver, method);
+                let kind = match targets {
+                    Targets::Functions(_) => "program",
+                    Targets::Stub => "library",
+                    Targets::ByName => "by name",
+                };
+                *census.entry(kind).or_default() += 1;
+                (site, targets)
+            })
+            .collect();
+        log::debug!("python: calls through an attribute of known origin: {census:?}");
+        let mut stubs: BTreeSet<String> = BTreeSet::new();
         for (func_idx, func) in self.program.functions.iter_enumerated_mut() {
             for block in func.blocks.blocks_mut().raw.iter_mut() {
                 for stmt in block.statements.iter_mut() {
@@ -2805,7 +2868,17 @@ impl Lowering {
                         continue;
                     };
                     let mut resolved: ctadl_ir::ThinVec<String> = ctadl_ir::ThinVec::new();
-                    for edge in edges.iter() {
+                    let site = rets.first().map(|ret| (func_idx, ret.clone()));
+                    match site.as_ref().and_then(|site| dispatched.get(site)) {
+                        Some(Targets::Functions(funcs)) => resolved.extend(funcs.iter().cloned()),
+                        Some(Targets::Stub) => {
+                            stubs.extend(edges.iter().cloned());
+                            resolved.extend(edges.iter().cloned());
+                        }
+                        Some(Targets::ByName) | None => {}
+                    }
+                    let by_name = resolved.is_empty();
+                    for edge in edges.iter().filter(|_| by_name) {
                         match self.simple_index.get(edge) {
                             Some(fqs) => {
                                 if fqs.len() > 1 {
@@ -2835,6 +2908,12 @@ impl Lowering {
                     }
                     *edges = resolved;
                 }
+            }
+        }
+        for name in stubs {
+            if !self.name_taken(&name) {
+                let argc = self.external_calls.get(&name).copied().unwrap_or(0);
+                self.create_external_stub(name, argc);
             }
         }
         self.ambiguous_edges += ambiguous;
