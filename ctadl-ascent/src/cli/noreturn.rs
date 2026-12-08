@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ctadl_ir::cir::Locals;
 use ctadl_ir::cir::call::{CallEdges, CallStyle};
 use ctadl_ir::*;
 
@@ -37,34 +38,29 @@ pub fn cut_noreturn(program: &mut Program, modes: &HashMap<String, bool>) -> NoR
     if marked.is_empty() && inferred.is_empty() {
         return NoReturnReport::default();
     }
-    let never_returns = |s: &Statement| -> bool {
-        match &s.kind {
-            StatementKind::CallAssign { style, .. } => match style {
-                CallStyle::DirectCall {
-                    call_edges: CallEdges::Explicit(edges),
-                } => {
-                    !edges.is_empty()
-                        && edges
-                            .iter()
-                            .all(|e| marked.contains(e.as_str()) || inferred.contains(e.as_str()))
-                }
-                CallStyle::JavaCall { method, .. } => marked.contains(
-                    format!(
-                        "{}->{}{}",
-                        method.cls, method.simple_name, method.descriptor
-                    )
-                    .as_str(),
-                ),
-                _ => false,
-            },
-            _ => false,
-        }
+    // A direct call stops when every function it may reach never returns; a Java call only
+    // when a model marked the method it names (see the module doc).
+    let never_returns = |s: &Statement, locals: &Locals| -> bool {
+        let StatementKind::CallAssign { style, .. } = &s.kind else {
+            return false;
+        };
+        let stops: &dyn Fn(&str) -> bool = match style {
+            CallStyle::DirectCall { .. } => &|n| marked.contains(n) || inferred.contains(n),
+            CallStyle::JavaCall { .. } => &|n| marked.contains(n),
+            _ => return false,
+        };
+        let names = style.callee_names(locals);
+        !names.is_empty() && names.iter().all(|n| stops(n))
     };
     let mut cut_calls = 0;
     for f in program.functions.iter_mut() {
         let mut cut = false;
         for b in f.blocks.blocks_mut().iter_mut() {
-            let Some(k) = b.statements.iter().position(never_returns) else {
+            let Some(k) = b
+                .statements
+                .iter()
+                .position(|s| never_returns(s, &f.locals))
+            else {
                 continue;
             };
             cut_calls += 1;
