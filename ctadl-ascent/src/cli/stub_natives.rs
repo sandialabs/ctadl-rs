@@ -67,7 +67,7 @@ fn signature(descriptor: &str, is_static: bool, slots: SlotModel) -> Option<Sign
     }
     for (n, ty) in params.iter().enumerate() {
         out.push((format!("a{n}"), ty.to_string()));
-        if slots == SlotModel::Register && matches!(ty.as_ref(), "J" | "D") {
+        if slots == SlotModel::Register && matches!(*ty, "J" | "D") {
             out.push((format!("a{n}_hi"), format!("{ty}, second slot")));
         }
     }
