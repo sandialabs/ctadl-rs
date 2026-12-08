@@ -857,42 +857,10 @@ pub fn link(
     }
     let stats = &mut outcome.stats;
 
-    // Two imports can declare the same method (an app and a library jar, say). One bridge is
-    // enough -- both spellings intern to the same `FunctionId` -- and deduplicating here also
-    // keeps the overload count below from mistaking a re-observation for a second overload. The
-    // first observation wins, so a method seen through two frontends keeps the first one's slot
-    // model.
-    let mut seen: HashSet<&str> = HashSet::new();
-    let natives: Vec<&JavaNative> = obs
-        .natives
-        .iter()
-        .filter(|nat| seen.insert(nat.method.as_str()))
-        .collect();
-
-    // (class, simple name) -> how many native methods share it. A short name can only be
-    // attributed to one of an overload set.
-    let mut overloads: HashMap<(&str, &str), usize> = HashMap::new();
-    for nat in &natives {
-        *overloads
-            .entry((nat.class_internal.as_str(), nat.simple_name.as_str()))
-            .or_default() += 1;
-    }
-
-    // IR function name -> its target, for the registry tier, whose tables name functions rather
-    // than symbols. The first observation wins: the project's own imports are observed before
-    // any summary project's.
-    let mut by_function: HashMap<&str, &NativeTarget> = HashMap::new();
-    for target in obs.symbols.values().flatten() {
-        by_function
-            .entry(target.function.as_str())
-            .or_insert(target);
-    }
-    let registered = attribute_registries(obs, &natives, &by_function, stats);
-
-    for nat in natives {
+    for (nat, resolution) in resolve_all(obs, stats) {
         stats.natives += 1;
 
-        let (target, via_registry) = match resolve(nat, &obs.symbols, &overloads, &registered) {
+        let (target, via_registry) = match resolution {
             Resolution::Found {
                 symbol,
                 target,
@@ -989,6 +957,95 @@ pub fn link(
 
     log::info!("jni bridge: {}", stats);
     outcome
+}
+
+/// Resolves every observed Java `native` method, once each, to its implementation: what [`link`]
+/// emits a bridge for. `stats` takes the registry attribution counts.
+fn resolve_all<'a>(
+    obs: &'a JniObserver,
+    stats: &mut LinkStats,
+) -> Vec<(&'a JavaNative, Resolution<'a>)> {
+    // Two imports can declare the same method (an app and a library jar, say). One bridge is
+    // enough -- both spellings intern to the same `FunctionId` -- and deduplicating here also
+    // keeps the overload count below from mistaking a re-observation for a second overload. The
+    // first observation wins, so a method seen through two frontends keeps the first one's slot
+    // model.
+    let mut seen: HashSet<&str> = HashSet::new();
+    let natives: Vec<&JavaNative> = obs
+        .natives
+        .iter()
+        .filter(|nat| seen.insert(nat.method.as_str()))
+        .collect();
+
+    // (class, simple name) -> how many native methods share it. A short name can only be
+    // attributed to one of an overload set.
+    let mut overloads: HashMap<(&str, &str), usize> = HashMap::new();
+    for nat in &natives {
+        *overloads
+            .entry((nat.class_internal.as_str(), nat.simple_name.as_str()))
+            .or_default() += 1;
+    }
+
+    // IR function name -> its target, for the registry tier, whose tables name functions rather
+    // than symbols. The first observation wins: the project's own imports are observed before
+    // any summary project's.
+    let mut by_function: HashMap<&str, &NativeTarget> = HashMap::new();
+    for target in obs.symbols.values().flatten() {
+        by_function
+            .entry(target.function.as_str())
+            .or_insert(target);
+    }
+    let registered = attribute_registries(obs, &natives, &by_function, stats);
+
+    natives
+        .into_iter()
+        .map(|nat| (nat, resolve(nat, &obs.symbols, &overloads, &registered)))
+        .collect()
+}
+
+/// What implements one Java `native` method, as [`implementations`] found it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Implementation {
+    /// The IR name of the native function, and the name it was found by: its `Java_…` symbol, or
+    /// the method's own name in a recovered `RegisterNatives` table.
+    Found {
+        function: String,
+        symbol: String,
+        registered: bool,
+    },
+    /// A short name matched more than one candidate.
+    Ambiguous {
+        symbol: String,
+        reason: String,
+    },
+    NotFound,
+}
+
+/// The native function [`link`] would join each observed Java `native` method to, by the method's
+/// full name, without touching a fact base.
+pub fn implementations(obs: &JniObserver) -> HashMap<String, Implementation> {
+    let mut stats = LinkStats::default();
+    resolve_all(obs, &mut stats)
+        .into_iter()
+        .map(|(nat, resolution)| {
+            let found = match resolution {
+                Resolution::Found {
+                    symbol,
+                    target,
+                    registered,
+                } => Implementation::Found {
+                    function: target.function.clone(),
+                    symbol,
+                    registered,
+                },
+                Resolution::Ambiguous { symbol, reason } => {
+                    Implementation::Ambiguous { symbol, reason }
+                }
+                Resolution::NotFound => Implementation::NotFound,
+            };
+            (nat.method.clone(), found)
+        })
+        .collect()
 }
 
 /// Gives every JNI entry point in this index the `JNIEnv` accessor models ([`jnienv`]) and returns

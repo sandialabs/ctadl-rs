@@ -181,6 +181,14 @@ pub struct StubNativesArgs {
     /// Overwrite the output files if they exist
     #[arg(long)]
     pub force: bool,
+
+    /// A native library import (pcode or C) to read beside the native imports under NAME, such
+    /// as one imported on its own with `ctadl import -l pcode`; repeatable. Each `def` is then
+    /// commented with the library function that implements its method, found as the index's JNI
+    /// bridge finds it. The libraries' code is not read, only their symbol tables and
+    /// `RegisterNatives` tables.
+    #[arg(long = "lib", value_name = "IMPORT")]
+    pub libs: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1301,7 +1309,12 @@ fn import_artifact_to_store(args: &ImportArgs) -> anyhow::Result<String> {
 
 fn stub_natives(args: &StubNativesArgs) -> anyhow::Result<()> {
     let import = project::ArtifactImport::load_by_name(&args.name)?;
-    let stubs = cli::stub_natives::stub_natives(&import)?;
+    let libs = args
+        .libs
+        .iter()
+        .map(|name| project::ArtifactImport::load_by_name(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let stubs = cli::stub_natives::stub_natives(&import, &libs)?;
     anyhow::ensure!(
         stubs.natives > 0,
         "import '{}' declares no native method (is it a Java import?)",
@@ -1318,13 +1331,17 @@ fn stub_natives(args: &StubNativesArgs) -> anyhow::Result<()> {
     std::fs::write(&args.output, stubs.flowy)?;
     std::fs::write(&bridge, stubs.bridge)?;
     println!(
-        "{}: {} native method(s) stubbed{}\n{}: the bridge rules, for `ctadl index --models`",
+        "{}: {} native method(s) stubbed{}{}\n{}: the bridge rules, for `ctadl index --models`",
         args.output.display(),
         stubs.natives - stubs.skipped,
         if stubs.skipped > 0 {
             format!(", {} skipped (unreadable descriptor)", stubs.skipped)
         } else {
             String::new()
+        },
+        match stubs.implemented {
+            Some(n) => format!(", {n} with the library function that implements it"),
+            None => String::new(),
         },
         bridge.display()
     );

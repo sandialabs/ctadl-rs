@@ -26,6 +26,8 @@ pub struct Stubs {
     pub natives: usize,
     /// How many were left out because their descriptor could not be read.
     pub skipped: usize,
+    /// How many stubs name the library function that implements them, when libraries were read.
+    pub implemented: Option<usize>,
 }
 
 const HEADER: &str = r#"// Data-flow summaries of the native code behind the `native` methods of import '{IMPORT}'.
@@ -54,6 +56,13 @@ const HEADER: &str = r#"// Data-flow summaries of the native code behind the `na
 //   r.st = value(a0);  return r;           state behind a handle the function returns
 //
 // A function that moves no data keeps its empty body.
+"#;
+
+const NATIVE_NOTE: &str = r#"//
+// A `native:` line names the library function that implements the method, found the way the
+// JVM finds it: a `RegisterNatives` table, or an exported `Java_...` symbol. Read its code with
+//
+//   ctadl inspect IMPORT --dump-ir --function NAME
 "#;
 
 /// The types of a Java method's slots, `this` included, and whether it returns a value.
@@ -91,21 +100,107 @@ fn quoted(s: &str) -> String {
 ///
 /// The methods are those of `import` and of every Java import under it, so naming an `.xapk`
 /// covers its split APKs. A sub-import in another language (a native library) is not read.
-pub fn stub_natives(import: &ArtifactImport) -> Result<Stubs, Error> {
+///
+/// `libs` are native library imports to read, beside the native imports under `import`: each
+/// `def` is commented with the library function that implements its method, if one does.
+pub fn stub_natives(import: &ArtifactImport, libs: &[ArtifactImport]) -> Result<Stubs, Error> {
     let tables: Vec<_> = java_programs(import)?
         .into_iter()
         .map(|(info, slots)| (info.vmt, slots))
         .collect();
-    Ok(stubs_for(&import.name, &tables))
+    let natives = native_imports(import, libs)?;
+    let implemented = if natives.is_empty() {
+        None
+    } else {
+        Some(implementations(&tables, &natives)?)
+    };
+    Ok(stubs_for(&import.name, &tables, implemented.as_ref()))
+}
+
+/// The native imports under `import` and among `libs` (and under them), once each.
+fn native_imports(
+    import: &ArtifactImport,
+    libs: &[ArtifactImport],
+) -> Result<Vec<ArtifactImport>, Error> {
+    let mut all = Vec::new();
+    for root in std::iter::once(import).chain(libs) {
+        all.push(root.clone());
+        for (_, sub) in super::walk_sub_imports(root) {
+            all.push(sub?);
+        }
+    }
+    let mut seen = HashSet::new();
+    Ok(all
+        .into_iter()
+        .filter(|i| {
+            matches!(i.language, ArtifactLanguage::Pcode | ArtifactLanguage::C)
+                && seen.insert(i.name.clone())
+        })
+        .collect())
+}
+
+/// What implements each method, by its full name: a `native:` comment line, and whether it names
+/// a function.
+fn implementations(
+    tables: &[(VirtualMethodTable, SlotModel)],
+    natives: &[ArtifactImport],
+) -> Result<HashMap<String, (String, bool)>, Error> {
+    let mut obs = jni::JniObserver::new();
+    for (vmt, slots) in tables {
+        obs.observe_java(vmt, *slots);
+    }
+    // IR function name -> (import, the name to look it up by).
+    let mut owner: HashMap<String, (String, String)> = HashMap::new();
+    for import in natives {
+        let vmt = ctadl_import::load_vmt(import)?;
+        for n in &vmt.names {
+            owner
+                .entry(n.fq.to_string())
+                .or_insert_with(|| (import.name.clone(), n.simple.to_string()));
+        }
+        obs.observe_native_vmt(&vmt, jni::NativeAbi::of(import), jni::Origin::Current);
+        obs.observe_registry(import)?;
+    }
+    Ok(jni::implementations(&obs)
+        .into_iter()
+        .map(|(method, found)| {
+            let line = match found {
+                jni::Implementation::Found {
+                    function,
+                    registered,
+                    ..
+                } => {
+                    let how = if registered {
+                        "RegisterNatives"
+                    } else {
+                        "exported symbol"
+                    };
+                    let line = match owner.get(&function) {
+                        Some((import, name)) => format!("{name} in import '{import}' ({how})"),
+                        None => format!("{function} ({how})"),
+                    };
+                    (line, true)
+                }
+                jni::Implementation::Ambiguous { symbol, reason } => {
+                    (format!("ambiguous: '{symbol}' ({reason})"), false)
+                }
+                jni::Implementation::NotFound => {
+                    ("none found in the libraries read".to_string(), false)
+                }
+            };
+            (method, line)
+        })
+        .collect())
+}
+
+fn is_java(i: &ArtifactImport) -> bool {
+    use ArtifactLanguage::*;
+    matches!(i.language, Jvm | Jar | Dex | Apk | Xapk)
 }
 
 /// The programs of `import` and of every Java import under it, each with its front end's slot
 /// model.
 fn java_programs(import: &ArtifactImport) -> Result<Vec<(ProgramInfo, SlotModel)>, Error> {
-    let is_java = |i: &ArtifactImport| {
-        use ArtifactLanguage::*;
-        matches!(i.language, Jvm | Jar | Dex | Apk | Xapk)
-    };
     let mut imports = vec![import.clone()];
     for (_, sub) in super::walk_sub_imports(import) {
         imports.push(sub?);
@@ -224,9 +319,19 @@ fn native_stubs(tables: &[(VirtualMethodTable, SlotModel)]) -> (Vec<NativeStub>,
 
 /// [`stub_natives`] for the method tables of the imports under one named `import_name`, each
 /// with its front end's slot model. A method two tables declare is stubbed once.
-fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> Stubs {
+///
+/// `implemented`, when libraries were read, holds a `native:` line per method.
+fn stubs_for(
+    import_name: &str,
+    tables: &[(VirtualMethodTable, SlotModel)],
+    implemented: Option<&HashMap<String, (String, bool)>>,
+) -> Stubs {
     let (stubs, skipped) = native_stubs(tables);
     let mut flowy = HEADER.replace("{IMPORT}", import_name);
+    if implemented.is_some() {
+        flowy.push_str(NATIVE_NOTE);
+    }
+    let mut found = 0;
     let mut bridge = format!(
         "// Joins the `native` methods of import '{}' to their flowy summaries.\n\
          // Written by `ctadl stub-natives`; pass it to `ctadl index --models`.\n",
@@ -245,6 +350,15 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
             "\n// {method}{}",
             if *is_static { "  (static)" } else { "" }
         );
+        if let Some(implemented) = implemented {
+            let (line, named) = implemented
+                .get(method.as_str())
+                .map_or(("none found in the libraries read", false), |(l, n)| {
+                    (l.as_str(), *n)
+                });
+            found += usize::from(named);
+            let _ = writeln!(flowy, "//   native: {line}");
+        }
         for (param, ty) in slots {
             let _ = writeln!(flowy, "//   {param}: {ty}");
         }
@@ -287,6 +401,7 @@ fn stubs_for(import_name: &str, tables: &[(VirtualMethodTable, SlotModel)]) -> S
         bridge,
         natives: stubs.len() + skipped,
         skipped,
+        implemented: implemented.map(|_| found),
     }
 }
 
@@ -328,7 +443,7 @@ mod tests {
             ("Lp/C;", "h", "(I)V", true),
             ("Lp/C;", "h", "(D)V", true),
         ]);
-        let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)]);
+        let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)], None);
         assert_eq!((dex.natives, dex.skipped), (4, 0));
         for def in [
             "def Java_p_C_f(a0, a0_hi, a1 shared): 1 {",
@@ -351,7 +466,29 @@ mod tests {
              fun(F), F = \"Lp/C;->f(J[B)I\",\n  fun(G), G = \"Java_p_C_f\";"
         ));
 
-        let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)]);
+        // With libraries read, each def names its implementation, and the count says how many
+        // were found; without, neither the line nor the header note appears.
+        assert!(!dex.flowy.contains("native:") && dex.implemented.is_none());
+        let implemented = HashMap::from([(
+            "Lp/C;->f(J[B)I".to_string(),
+            ("FUN_1 in import 'lib' (RegisterNatives)".to_string(), true),
+        )]);
+        let named = stubs_for(
+            "app",
+            &[(vmt.clone(), SlotModel::Register)],
+            Some(&implemented),
+        );
+        assert!(named.flowy.contains(
+            "// Lp/C;->f(J[B)I  (static)\n//   native: FUN_1 in import 'lib' (RegisterNatives)\n"
+        ));
+        assert!(
+            named
+                .flowy
+                .contains("// Lp/C;->h(I)V  (static)\n//   native: none found")
+        );
+        assert_eq!(named.implemented, Some(1));
+
+        let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)], None);
         assert!(jvm.flowy.contains("def Java_p_C_f(a0, a1 shared): 1 {"));
 
         // Two splits: a method both declare is stubbed once, and an overload in another split
@@ -360,6 +497,7 @@ mod tests {
         let both = stubs_for(
             "app",
             &[(vmt, SlotModel::Register), (split, SlotModel::Register)],
+            None,
         );
         assert_eq!(both.natives, 5);
         assert_eq!(both.flowy.matches("def Java_p_C_f(").count(), 1);

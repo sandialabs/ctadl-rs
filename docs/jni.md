@@ -90,6 +90,13 @@ overwrite either without `--force`.
   joins on them. An object or array parameter is declared `shared`, so a write to its value
   (`aN.#value`) reaches the caller; a primitive, a `long` handle included, is the callee's own
   copy, and only a field below it does (`ctadl check` warns with `unshared-write`).
+
+  When the import has native libraries under it, or `--lib LIB` names one imported on its own
+  (`ctadl import -l pcode libfoo.so`, repeatable), the comment also has a `native:` line naming
+  the library function that implements the method, found as the index's JNI bridge finds it
+  (a recovered `RegisterNatives` table, else a `Java_...` symbol), or saying none was found.
+  Only the libraries' symbol and `RegisterNatives` tables are read, which takes about a second;
+  `ctadl inspect LIB --dump-ir --function NAME` prints the function's code.
 - `FILE.bridge.ctadl` holds a [`bridge`](portcullis.md#bridges) rule per method, joining it to
   its `def` slot for slot. It is passed to `ctadl index --models` and never edited. The built-in
   pass does not link a Flowy import, and reports these methods as unresolved.
