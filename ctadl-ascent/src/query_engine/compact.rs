@@ -1964,7 +1964,7 @@ mod tests {
     /// or carries one on, and the back-flow along a load is taken exactly by a taint that may go
     /// back.
     #[test]
-    fn a_step_keeps_the_origin_until_a_call_and_makes_a_whole_write() {
+    fn a_step_keeps_the_origin_until_a_call_or_a_global_and_makes_a_whole_write() {
         let caller = FunctionId::new(1);
         let x = FlowVariable::local("x".into());
         let y = FlowVariable::local("y".into());
