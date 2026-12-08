@@ -96,11 +96,6 @@ fn import_python_dir(dir: &Path) -> Result<PythonImport, Error> {
     let mut lowering = Lowering::new();
     lowering.crawl_root = dir.to_path_buf();
     lowering.add_internal_modules(&files);
-    lowering.classes.set_root_name(
-        dir.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty()),
-    );
     let mut lowered = 0;
     for (sub_artifact_id, path) in files.iter().enumerate() {
         // A file CPython cannot compile (e.g. Python 2) is skipped, so one stray
@@ -268,9 +263,8 @@ struct Lowering {
     /// Dotted module prefix of the file currently being lowered (e.g.
     /// `plugins.banktransfer.views`), set by [`Lowering::set_file`].
     module_prefix: String,
-    /// Every module and package of the import, by dotted name as
-    /// [`module_prefix_from`] derives it; the crawl root's own package is `""`.
-    internal_modules: BTreeSet<String>,
+    /// Every module and package of the import.
+    internal_modules: InternalModules,
     /// True when the file being lowered is an `__init__.py`, whose module is its
     /// own package (a relative import counts its levels from it, not its parent).
     is_package: bool,
@@ -345,7 +339,7 @@ impl Lowering {
             line_column_cursor: BTreeMap::new(),
             crawl_root: std::path::PathBuf::new(),
             module_prefix: String::new(),
-            internal_modules: BTreeSet::new(),
+            internal_modules: InternalModules::default(),
             is_package: false,
             vmt_rows: Vec::new(),
             simple_index: BTreeMap::new(),
@@ -385,7 +379,6 @@ impl Lowering {
         self.line_starts = line_starts;
         self.source_len = source_len;
         self.module_prefix = module_prefix_from(path, &self.crawl_root);
-        self.classes.add_module(&self.module_prefix);
         self.is_package = path.file_stem().is_some_and(|stem| stem == "__init__");
         // Per-file cursor: synthesized columns restart within each file's lines.
         self.line_column_cursor.clear();
@@ -394,39 +387,29 @@ impl Lowering {
     /// Record the modules `files` define, and every package above them, in
     /// [`Lowering::internal_modules`].
     fn add_internal_modules(&mut self, files: &[impl AsRef<Path>]) {
-        self.internal_modules.insert(String::new());
+        let modules = &mut self.internal_modules;
+        modules.root = self
+            .crawl_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty());
+        modules.names.insert(String::new());
         for path in files {
             let mut module = module_prefix_from(path.as_ref(), &self.crawl_root);
             while let Some((package, _)) = module.rsplit_once('.') {
                 let package = package.to_string();
-                self.internal_modules.insert(module);
+                modules.names.insert(module);
                 module = package;
             }
-            self.internal_modules.insert(module);
+            modules.names.insert(module);
         }
     }
 
     /// The namespace of the module with absolute name `module`: the global
     /// `python` with one field per dotted segment, so a package's attribute and
-    /// its submodule's namespace are one access path. An import that names the
-    /// crawl root's own package by its directory name (`pkg.models`, crawled
-    /// from `pkg/`) names the module this import calls `models`.
+    /// its submodule's namespace are one access path.
     fn module_path(&self, module: &str) -> AccessPath {
-        let root = self
-            .crawl_root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|n| !n.is_empty());
-        let module = match &root {
-            _ if self.internal_modules.contains(module) => module,
-            Some(root) if module == root => "",
-            Some(root) => module
-                .strip_prefix(root.as_str())
-                .and_then(|rest| rest.strip_prefix('.'))
-                .filter(|rest| self.internal_modules.contains(*rest))
-                .unwrap_or(module),
-            None => module,
-        };
+        let module = self.internal_modules.get(module).unwrap_or(module);
         AccessPath::new(
             VariableRef::global(self.globals),
             module
@@ -2746,7 +2729,7 @@ impl Lowering {
                 program: self.program,
                 vmt: VirtualMethodTable {
                     names,
-                    dispatch: self.classes.dispatch(),
+                    dispatch: self.classes.dispatch(&self.internal_modules),
                 },
                 source_info: self.source_info_builder.finish(),
             },
@@ -3071,6 +3054,38 @@ fn module_prefix_from(path: &Path, root: &Path) -> String {
         }
     }
     segments.join(".")
+}
+
+/// The modules and packages of an import, by dotted name as [`module_prefix_from`]
+/// derives it (the crawl root's own package is `""`), and the crawl root's name.
+#[derive(Default)]
+pub(crate) struct InternalModules {
+    names: BTreeSet<String>,
+    root: Option<String>,
+}
+
+impl InternalModules {
+    /// The module of the import that the absolute name `module` names, if any:
+    /// itself, or, for a name of the crawl root's own package by its directory
+    /// name (`pkg.models`, crawled from `pkg/`), the module this import calls
+    /// `models`.
+    pub(crate) fn get<'a>(&self, module: &'a str) -> Option<&'a str> {
+        if self.names.contains(module) {
+            return Some(module);
+        }
+        let root = self.root.as_deref()?;
+        if module == root {
+            return Some("");
+        }
+        module
+            .strip_prefix(root)?
+            .strip_prefix('.')
+            .filter(|rest| self.names.contains(*rest))
+    }
+
+    pub(crate) fn contains(&self, module: &str) -> bool {
+        self.names.contains(module)
+    }
 }
 
 /// The absolute name of the module an `IMPORT_NAME` of `name` at `level` names,

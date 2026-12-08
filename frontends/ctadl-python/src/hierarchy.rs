@@ -19,6 +19,8 @@ use ctadl_ir::Symbol;
 use ctadl_ir::cir::call::Dispatch;
 use smallvec::SmallVec;
 
+use crate::InternalModules;
+
 /// Where a value came from, as the bytecode says it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -91,10 +93,6 @@ const MAX_DEPTH: usize = 16;
 /// The program-wide tables, filled while lowering.
 #[derive(Default)]
 pub(crate) struct Hierarchy {
-    /// Program module names, as the front end names modules.
-    modules: BTreeSet<String>,
-    /// Name of the crawl root directory (`CTFd` for an import of `.../CTFd`).
-    root_name: Option<String>,
     /// Modules that run `from m import *`, whose unbound names may come from it.
     star_modules: BTreeSet<String>,
     /// `(module, name)` -> what module scope binds the name to, joined over its stores.
@@ -116,14 +114,6 @@ fn join(old: Option<&Origin>, new: Origin) -> Origin {
 }
 
 impl Hierarchy {
-    pub(crate) fn add_module(&mut self, module: &str) {
-        self.modules.insert(module.to_string());
-    }
-
-    pub(crate) fn set_root_name(&mut self, root: Option<String>) {
-        self.root_name = root;
-    }
-
     pub(crate) fn star_import(&mut self, module: &str) {
         self.star_modules.insert(module.to_string());
     }
@@ -161,34 +151,7 @@ impl Hierarchy {
             .push((simple.to_string(), func.to_string()));
     }
 
-    /// The program module `dotted` names, if it names one: itself, without the crawl root's
-    /// own name, or one whose name it ends (the crawl root sits below the package root, so
-    /// `pkg.app.views` is the module `app.views`).
-    fn program_module(&self, dotted: &str) -> Option<String> {
-        if self.modules.contains(dotted) {
-            return Some(dotted.to_string());
-        }
-        if let Some(root) = &self.root_name {
-            if dotted == root && self.modules.contains("") {
-                return Some(String::new());
-            }
-            if let Some(rest) = dotted.strip_prefix(&format!("{root}."))
-                && self.modules.contains(rest)
-            {
-                return Some(rest.to_string());
-            }
-        }
-        let mut parts = dotted;
-        while let Some((_, rest)) = parts.split_once('.') {
-            if self.modules.contains(rest) {
-                return Some(rest.to_string());
-            }
-            parts = rest;
-        }
-        None
-    }
-
-    fn resolve(&self, origin: &Origin, depth: usize) -> Value {
+    fn resolve(&self, modules: &InternalModules, origin: &Origin, depth: usize) -> Value {
         if depth > MAX_DEPTH {
             return Value::Unknown;
         }
@@ -202,10 +165,10 @@ impl Hierarchy {
                 if let Some(class) = class
                     && let Some(o) = self.class_attrs.get(&(class.clone(), name.clone()))
                 {
-                    return self.resolve(o, depth + 1);
+                    return self.resolve(modules, o, depth + 1);
                 }
                 match self.globals.get(&(module.clone(), name.clone())) {
-                    Some(o) => self.resolve(o, depth + 1),
+                    Some(o) => self.resolve(modules, o, depth + 1),
                     // A name its module never binds is a builtin, unless a `*` import
                     // may have bound it.
                     None if !self.star_modules.contains(module) => {
@@ -214,44 +177,44 @@ impl Hierarchy {
                     None => Value::Unknown,
                 }
             }
-            Origin::Attr(base, name) => match self.resolve(base, depth + 1) {
+            Origin::Attr(base, name) => match self.resolve(modules, base, depth + 1) {
                 Value::ProgramModule(pm) => {
                     let sub = if pm.is_empty() {
                         name.clone()
                     } else {
                         format!("{pm}.{name}")
                     };
-                    if self.modules.contains(&sub) {
+                    if modules.contains(&sub) {
                         return Value::ProgramModule(sub);
                     }
                     match self.globals.get(&(pm, name.clone())) {
-                        Some(o) => self.resolve(o, depth + 1),
+                        Some(o) => self.resolve(modules, o, depth + 1),
                         None => Value::Unknown,
                     }
                 }
                 // A nested class, `Outer.Inner`.
                 Value::Class(c) => match self.class_attrs.get(&(c, name.clone())) {
-                    Some(o) => self.resolve(o, depth + 1),
+                    Some(o) => self.resolve(modules, o, depth + 1),
                     None => Value::Unknown,
                 },
                 Value::External(path) => Value::External(format!("{path}.{name}")),
                 Value::Unknown => Value::Unknown,
             },
-            Origin::Call(callee) => match self.resolve(callee, depth + 1) {
+            Origin::Call(callee) => match self.resolve(modules, callee, depth + 1) {
                 Value::External(path) => Value::External(format!("{path}()")),
                 _ => Value::Unknown,
             },
-            Origin::Module(m) => match self.program_module(m) {
-                Some(pm) => Value::ProgramModule(pm),
+            Origin::Module(m) => match modules.get(m) {
+                Some(pm) => Value::ProgramModule(pm.to_string()),
                 None => Value::External(m.clone()),
             },
             Origin::FromImport(m, x) => {
-                if let Some(pm) = self.program_module(&format!("{m}.{x}")) {
-                    return Value::ProgramModule(pm);
+                if let Some(pm) = modules.get(&format!("{m}.{x}")) {
+                    return Value::ProgramModule(pm.to_string());
                 }
-                match self.program_module(m) {
-                    Some(pm) => match self.globals.get(&(pm, x.clone())) {
-                        Some(o) => self.resolve(o, depth + 1),
+                match modules.get(m) {
+                    Some(pm) => match self.globals.get(&(pm.to_string(), x.clone())) {
+                        Some(o) => self.resolve(modules, o, depth + 1),
                         None => Value::Unknown,
                     },
                     None => Value::External(format!("{m}.{x}")),
@@ -263,13 +226,13 @@ impl Hierarchy {
 
     /// Each class's bases that resolve, in order; a base that resolves to its own class is
     /// dropped.
-    fn bases(&self) -> BTreeMap<&str, Vec<Base>> {
+    fn bases(&self, modules: &InternalModules) -> BTreeMap<&str, Vec<Base>> {
         self.classes
             .iter()
             .map(|(class, (_, bases))| {
                 let resolved = bases
                     .iter()
-                    .filter_map(|b| match self.resolve(b, 0) {
+                    .filter_map(|b| match self.resolve(modules, b, 0) {
                         Value::Class(c) if c == *class => None,
                         Value::Class(c) => Some(Base::Program(c)),
                         Value::External(path) => Some(Base::External(path)),
@@ -303,8 +266,8 @@ impl Hierarchy {
     /// more than one base also gets a row for each method it inherits from a program class,
     /// the one its MRO finds first, since a lookup by the hierarchy alone would find every
     /// base's.
-    pub(crate) fn dispatch(&self) -> Dispatch {
-        let bases = self.bases();
+    pub(crate) fn dispatch(&self, modules: &InternalModules) -> Dispatch {
+        let bases = self.bases(modules);
         let methods = self.methods();
         let mut mros = BTreeMap::new();
         let mut rows: Vec<(Symbol, Symbol, Symbol)> = Vec::new();

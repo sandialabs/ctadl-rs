@@ -36,6 +36,7 @@ class Error(Exception):
 
 const MODELS: &str = "\
 import abc
+import pkg.base
 from . import base
 from .base import Base, Mixin
 
@@ -57,6 +58,9 @@ class Kept(Base):
     pass
 
 class FromKept(Kept):
+    pass
+
+class Absolute(pkg.base.Base):
     pass
 
 def factory():
@@ -102,6 +106,7 @@ fn check(version: &str) {
         "models.Both extends models.Child",
         "models.Kept extends base.Base",
         "models.FromKept extends models.Kept",
+        "models.Absolute extends base.Base",
     ];
     // Before 3.11 a nested class or a method is named by its simple name alone, and a second
     // `get` in one module is `get#1`. Both's MRO is Both, Mixin, Child, Base: its `get` is
