@@ -87,7 +87,9 @@ overwrite either without `--force`.
   uses: `this` first for an instance method, then `a0`, `a1`, ..., and under Dex a `long` or
   `double` as two, `aN` and `aN_hi`. A comment above it gives the Java signature and each
   parameter's type. The `def`s and their parameters are not to be renamed: the bridge file
-  joins on them.
+  joins on them. An object or array parameter is declared `shared`, so a write to its value
+  (`aN.#value`) reaches the caller; a primitive, a `long` handle included, is the callee's own
+  copy, and only a field below it does (`ctadl check` warns with `unshared-write`).
 - `FILE.bridge.ctadl` holds a [`bridge`](portcullis.md#bridges) rule per method, joining it to
   its `def` slot for slot. It is passed to `ctadl index --models` and never edited. The built-in
   pass does not link a Flowy import, and reports these methods as unresolved.

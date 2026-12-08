@@ -672,6 +672,7 @@ reports, in one run:
   | id | the statement |
   | --- | --- |
   | `parameter-rebound` | assigns a parameter as a whole (`out = e;`), which the caller never sees |
+  | `unshared-write` | writes `p.#value` when `p` is not `shared`, or anything below a `copied` `p`: the callee's own copy, which the caller never sees (F4) |
   | `undefined-callee` | calls a bare name the file does not define and the function never assigns (F5) |
   | `call-arity` | passes a different number of arguments than the callee has parameters |
   | `undefined-function-reference` | `ptr<F>` of an `F` the file does not define |

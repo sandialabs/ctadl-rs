@@ -38,6 +38,10 @@ const HEADER: &str = r#"// Data-flow summaries of the native code behind the `na
 // the Java import uses (`this` first for an instance method; a long or double takes two, `aN`
 // and `aN_hi`). Do not rename a `def` or change its parameters: the bridge file joins on them.
 //
+// An object or array parameter is `shared`: the caller sees a write to its value (`aN.#value`).
+// A primitive, a long handle included, is not: it is the callee's own copy, so only a field
+// below it (`aN.st`) reaches the caller. `ctadl check` warns about a write that cannot.
+//
 // Write only the flows a caller can see: between parameters, what is under them, and the return.
 //
 //   r = value(a0);  return r;              the result is computed from a0

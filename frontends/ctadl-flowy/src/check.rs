@@ -8,6 +8,8 @@
 
 use hashbrown::{HashMap, HashSet};
 
+use ctadl_ir::cir::ParameterType;
+
 use crate::parse::{self, LineIndex, Operand, StmtKind, TerminatorKind};
 use crate::{ENDPOINTS, FlowyError, compile_ir};
 
@@ -238,6 +240,8 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
     for f in &functions {
         let fname = f.name.name;
         let params: HashSet<&str> = f.params.iter().map(|p| p.name.name).collect();
+        let param_ty: HashMap<&str, ParameterType> =
+            f.params.iter().map(|p| (p.name.name, p.ty)).collect();
         let stmts = || f.blocks.iter().flat_map(|b| &b.stmts);
         // Locals something writes whole; a call through one of them may have a target.
         let written: HashSet<&str> = stmts()
@@ -304,11 +308,63 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                         "this assigns the parameter '{p}' as a whole, which the caller never sees: \
                          it gives '{fname}' no summary"
                     ),
-                    format!(
-                        "to write what the caller passed, assign below it: '{p}.#value = ...' for \
-                         its value (an output array or string), or a field such as '{p}.f = ...'"
-                    ),
+                    match param_ty[p] {
+                        ParameterType::Shared => format!(
+                            "to write what the caller passed, assign below it: '{p}.#value = ...' \
+                             for its value (an output array or string), or a field such as \
+                             '{p}.f = ...'"
+                        ),
+                        ParameterType::SharedFields => format!(
+                            "to write what the caller passed, assign a field below it, such as \
+                             '{p}.f = ...'; '{p}' is not declared 'shared', so a write to its \
+                             value would not reach the caller either"
+                        ),
+                        ParameterType::Copied => format!(
+                            "'{p}' is declared 'copied', so no write to it reaches the caller: \
+                             write the flow to the return value or another parameter"
+                        ),
+                    },
                 );
+            }
+            // A write below a parameter the caller does not share: `p.#value` when `p` is not
+            // `shared`, anything when it is `copied`.
+            if let Some(dest) = dest
+                && let Some(&ty) = param_ty.get(dest.base.name)
+                && !dest.segments.is_empty()
+            {
+                let p = dest.base.name;
+                let unseen = match ty {
+                    ParameterType::Shared => false,
+                    ParameterType::SharedFields => {
+                        matches!(dest.segments.as_slice(), [parse::Segment::Value])
+                    }
+                    ParameterType::Copied => true,
+                };
+                if unseen {
+                    let (why, fix) = if ty == ParameterType::Copied {
+                        (
+                            format!("'{p}' is declared 'copied', so the callee has its own copy"),
+                            "write the flow to the return value or another parameter".to_string(),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "'{p}' is not declared 'shared', so its value is the callee's own \
+                                 copy (a Java primitive, such as a long handle, is passed by value)"
+                            ),
+                            format!(
+                                "for an object or array, declare it '{p} shared'; for a primitive, \
+                                 keep the data in a field below it ('{p}.st = ...') or return it"
+                            ),
+                        )
+                    };
+                    warn(
+                        "unshared-write",
+                        s.pos,
+                        format!("the caller never sees this write: {why}"),
+                        fix,
+                    );
+                }
             }
             let (Some(callee), Some(args)) = (callee, args) else {
                 continue;
@@ -431,6 +487,20 @@ mod tests {
                 ("undefined-callee", Some(9)),
                 ("undefined-function-reference", Some(10)),
             ]
+        );
+    }
+
+    #[test]
+    fn warns_about_a_write_the_caller_does_not_share() {
+        // `a.#value` on a parameter that is not `shared` (a Java long handle) and anything below
+        // a `copied` one is the callee's own; a field below an unshared one and the value of a
+        // shared one reach the caller.
+        let src = "def F(a, a_hi, o shared, c copied) {\ns:\n  a.#value = value(o);\n  \
+                   a.st = value(o);\n  o.#value = value(a);\n  c.f = value(o);\n  return;\n}\n";
+        let c = check_source("t", src);
+        assert_eq!(
+            ids(&c),
+            [("unshared-write", Some(3)), ("unshared-write", Some(6))]
         );
     }
 
