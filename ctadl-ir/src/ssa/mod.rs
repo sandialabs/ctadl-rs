@@ -584,14 +584,21 @@ fn complete(function: &mut FunctionData) {
 
     // Let's wire up the exit block.
     // For dominator reasons, we add the exit block as a successor to the entry block
-    let TerminatorKind::Goto { targets } =
-        &mut function[BasicBlockIdx::START_BLOCK].terminator_mut().kind
-    else {
+    let start = function[BasicBlockIdx::START_BLOCK].terminator_mut();
+    match &mut start.kind {
+        TerminatorKind::Goto { targets } => {
+            if !targets.contains(&exit) {
+                targets.push(exit);
+            }
+        }
+        // A start block that never returns gets the exit as its only successor.
+        TerminatorKind::Unreachable => {
+            start.kind = TerminatorKind::Goto {
+                targets: smallvec![exit],
+            }
+        }
         // We've previously rewritten all the returns to gotos, so this is unreachable
-        unreachable!()
-    };
-    if !targets.contains(&exit) {
-        targets.push(exit);
+        TerminatorKind::Return { .. } => unreachable!(),
     }
 
     // Add exit block to function

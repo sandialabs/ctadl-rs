@@ -41,8 +41,9 @@
 // `snprintf` summary 12x12 program-wide. The printf and scanf families are the only variadic
 // `arg(_)` users here; keep it that way.
 //
-// PRIORITY. Every `skip_analysis` here is claimed at `priority = -100`, below the 0 a rule gets
-// when it names none, so a user's plain `analyze(F)` keeps a body this file would skip.
+// PRIORITY. Every `skip_analysis` and `noreturn` here is claimed at `priority = -100`, below the
+// 0 a rule gets when it names none, so a user's plain `analyze(F)` keeps a body this file would
+// skip, and a plain `returns(F)` the code after a call this file would drop.
 //
 // OBJECT FLOW AND TAINT FLOW (docs/portcullis.md, "Object flow and taint flow"): each section below says
 // which its models are.
@@ -335,6 +336,14 @@ skip_analysis(F, priority = -100) :-
 skip_analysis(F, priority = -100),
   propagation(F::return.deref <- F::arg(0).deref) :-
   allocator(F, kind = "realloc");
+
+// ---- functions that never return ----
+// The index drops the code after a call to one. `Exit` is pcode's stripped `_Exit`.
+noreturn(F, priority = -100) :-
+  fun(F, name in {"exit", "abort", "_Exit", "Exit"});
+noreturn(F, priority = -100) :-
+  fun(F),
+  F in {"exit", "abort", "_Exit"};
 
 // ---- the C++ exception unwinder ----
 // These carry NO propagation and exist purely for `skip_analysis(F)`, which tells the

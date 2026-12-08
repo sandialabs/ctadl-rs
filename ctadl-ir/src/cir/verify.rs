@@ -542,6 +542,7 @@ impl Visitor for CirVerify {
                     }
                 }
             }
+            TerminatorKind::Unreachable => {}
         }
     }
 }

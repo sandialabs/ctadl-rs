@@ -573,6 +573,7 @@ The point of a model file is to derive these.
 | `skip_analysis(F)`, `analyze(F)` | a function | `priority` (default `0`) |
 | `mem2reg_full(F)`, `mem2reg_window(F)` | a function | `priority` (default `0`) |
 | `frame_store(F)`, `frame_update(F)` | a function | `priority` (default `0`) |
+| `noreturn(F)`, `returns(F)` | a function | `priority` (default `0`) |
 
 - **`kind`** is optional: an annotation that names what the source or the sink is. A head
   without it gives its endpoints no kind; there is no default. Kinds do not make endpoints:
@@ -658,16 +659,28 @@ The point of a model file is to derive these.
   frame, so a load sees only the writes that reach it; with `frame_store` every load of a slot sees
   every store to it.
 
-  These six are *mode* heads: each takes one function and is read as that function's import is
+- **`noreturn`** says a call to the function never returns, as `exit` does: before SSA, the
+  index ends each block at its first direct call of such a function and drops the code after
+  it, and a Java call that names the method is cut the same way. A function whose body reaches
+  no `return` once those calls end their blocks never returns either, and its callers are cut in
+  turn, to a fixpoint within each import. **`returns`** is the opposite: a call to the function
+  may return, whatever the defaults or the body say. The built-in defaults mark `exit`,
+  `abort` and `_Exit` (native code), `System.exit` and `Runtime.halt` (Java) and `wp_die`
+  (PHP), whose `'exit' => false` form does return. The front ends end the block themselves after
+  PHP's `exit` and `die`, Python's `sys.exit` and `os._exit`, and C's calls of a function
+  declared `_Noreturn`.
+
+  These eight are *mode* heads: each takes one function and is read as that function's import is
   lowered (SSA, then codegen). So a rule with one must be satisfied within one import — its body
   may not split into parts that share no variable, because those are joined only after every
   import is lowered.
 
 ### Mode priority
 
-The mode heads come in three pairs of opposites, each choosing one setting of a function: its
+The mode heads come in four pairs of opposites, each choosing one setting of a function: its
 body (`skip_analysis` or `analyze`), its stack-slot promotion (`mem2reg_full` or
-`mem2reg_window`) and its frame writes (`frame_store` or `frame_update`). Each head may say
+`mem2reg_window`), its frame writes (`frame_store` or `frame_update`) and whether a call to it
+returns (`noreturn` or `returns`). Each head may say
 `priority = N`, an integer constant; a head that does not say has priority 0.
 
 - Of the modes claimed on one function's setting, the **highest priority wins**, whatever order

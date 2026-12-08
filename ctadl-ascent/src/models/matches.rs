@@ -281,6 +281,9 @@ pub struct ProgramModelMatches {
     /// Functions whose winning promotion mode is `mem2reg_full` or `mem2reg_window`. The SSA
     /// pipeline reads this before codegen, to force or forbid full stack-slot promotion.
     pub mem2reg_modes: std::collections::BTreeMap<facts::Str, ctadl_ir::ssa::FullMode>,
+    /// Functions whose winning return mode is `noreturn` (`true`) or `returns` (`false`). The
+    /// no-return pass before SSA reads this (`cli::noreturn`).
+    pub noreturn: std::collections::BTreeMap<facts::Str, bool>,
     /// The highest-priority mode claimed on each function and axis, which the two settings above
     /// follow. Kept so a later claim can be compared against it; see [`Self::claim_mode`].
     pub mode_claims: std::collections::BTreeMap<(facts::Str, ModeAxis), ModeClaim>,
@@ -376,6 +379,12 @@ impl ProgramModelMatches {
             FunctionMode::Mem2RegWindow => {
                 self.mem2reg_modes.insert(function, FullMode::Forbid);
             }
+            FunctionMode::NoReturn => {
+                self.noreturn.insert(function, true);
+            }
+            FunctionMode::Returns => {
+                self.noreturn.insert(function, false);
+            }
         }
     }
 
@@ -426,6 +435,7 @@ impl ProgramModelMatches {
             && self.declared_paths.is_empty()
             && self.skip_analysis.is_empty()
             && self.mem2reg_modes.is_empty()
+            && self.noreturn.is_empty()
             && self.mode_claims.is_empty()
             && self.dispatch.is_empty()
             && self.closure_shaped.is_empty()

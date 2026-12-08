@@ -235,7 +235,8 @@ peg::parser! {
         rule out_rel() -> &'input str
             = quiet!{
                 $(("source" / "sink" / "sanitizer" / "propagation" / "bridge" / "access_paths"
-                   / "dispatch" / "skip_analysis" / "analyze" / "mem2reg_full" / "mem2reg_window")
+                   / "dispatch" / "skip_analysis" / "analyze" / "mem2reg_full" / "mem2reg_window"
+                   / "noreturn" / "returns")
                   !name_char())
             }
             / expected!("output relation")

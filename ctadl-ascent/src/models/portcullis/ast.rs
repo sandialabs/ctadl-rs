@@ -279,14 +279,21 @@ pub enum FunctionMode {
     Mem2RegFull,
     /// `mem2reg_window(F)` -- never promote all of `F`'s stack slots, whatever its size.
     Mem2RegWindow,
+    /// `noreturn(F)` -- a call to `F` never returns, so the index drops the code after it.
+    NoReturn,
+    /// `returns(F)` -- a call to `F` may return. The opposite of `noreturn`, for overriding one;
+    /// it also keeps the index from inferring that `F` never returns.
+    Returns,
 }
 
 impl FunctionMode {
-    pub const ALL: [FunctionMode; 4] = [
+    pub const ALL: [FunctionMode; 6] = [
         FunctionMode::SkipAnalysis,
         FunctionMode::Analyze,
         FunctionMode::Mem2RegFull,
         FunctionMode::Mem2RegWindow,
+        FunctionMode::NoReturn,
+        FunctionMode::Returns,
     ];
 
     /// The head's relation name.
@@ -296,16 +303,19 @@ impl FunctionMode {
             FunctionMode::Analyze => "analyze",
             FunctionMode::Mem2RegFull => "mem2reg_full",
             FunctionMode::Mem2RegWindow => "mem2reg_window",
+            FunctionMode::NoReturn => "noreturn",
+            FunctionMode::Returns => "returns",
         }
     }
 
-    /// The JSON `modes` value it translates. `analyze` has none.
+    /// The JSON `modes` value it translates. `analyze`, `noreturn` and `returns` have none.
     pub fn json_name(self) -> Option<&'static str> {
         match self {
             FunctionMode::SkipAnalysis => Some("skip-analysis"),
             FunctionMode::Analyze => None,
             FunctionMode::Mem2RegFull => Some("mem2reg-full"),
             FunctionMode::Mem2RegWindow => Some("mem2reg-window"),
+            FunctionMode::NoReturn | FunctionMode::Returns => None,
         }
     }
 
@@ -314,6 +324,7 @@ impl FunctionMode {
         match self {
             FunctionMode::SkipAnalysis | FunctionMode::Analyze => ModeAxis::Body,
             FunctionMode::Mem2RegFull | FunctionMode::Mem2RegWindow => ModeAxis::Mem2Reg,
+            FunctionMode::NoReturn | FunctionMode::Returns => ModeAxis::Return,
         }
     }
 
@@ -333,6 +344,8 @@ pub enum ModeAxis {
     Body,
     /// Full stack-slot promotion: `mem2reg_full` or `mem2reg_window`.
     Mem2Reg,
+    /// Whether a call returns: `noreturn` or `returns`.
+    Return,
 }
 
 /// What a `dispatch` head says. Exactly one per head, which is what keeps "forgot the model" and
@@ -658,6 +671,8 @@ pub const OUTPUT_RELATIONS: &[&str] = &[
     "analyze",
     "mem2reg_full",
     "mem2reg_window",
+    "noreturn",
+    "returns",
 ];
 
 /// Attribute names each built-in relation honors.

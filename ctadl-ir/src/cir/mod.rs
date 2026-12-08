@@ -6,7 +6,8 @@ it's optimized for analyzing data flow only, not for compilation, or type analys
 representation sits between a frontend AST and the Datalog "facts" format. The representation is a
 typical basic block and statement representation. Successors are expressed as "gotos" to other
 blocks. These gotos are unconditional; the IR abstracts conditional jumps and just the possible
-targets of control flow. Terminator instructions are returns and gotos with multiple successors.
+targets of control flow. Terminator instructions are returns, gotos with multiple successors, and
+`unreachable`, which ends a block whose last statement never returns.
 
 The semantics of the IR is in `docs/ir.md`; [`path`] owns the path equations.
 
@@ -25,8 +26,8 @@ The semantics of the IR is in `docs/ir.md`; [`path`] owns the path equations.
 - Functions have a name, sequence of parameters, and basic blocks.
 
 - Basic blocks are stored in an array inside the function; the 0'th block is the function's start
-  block. Basic blocks are terminated with either [`TerminatorKind::Return`] instructions or
-  [`TerminatorKind::Goto`]. Gotos are non-deterministic. Variable occurrences in basic blocks
+  block. Basic blocks are terminated with [`TerminatorKind::Return`],
+  [`TerminatorKind::Goto`] or [`TerminatorKind::Unreachable`]. Gotos are non-deterministic. Variable occurrences in basic blocks
   refer to parameters, local variables, or globals.  There are no local variable declarations;
   assignment to a variable is sufficient for it to exist.
 

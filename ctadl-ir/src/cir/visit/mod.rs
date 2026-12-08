@@ -206,7 +206,7 @@ macro_rules! make_ast_visitor {
                             self.visit_exp(arg);
                         }
                     },
-                    Goto { targets: _ } => (),
+                    Goto { targets: _ } | Unreachable => (),
                 }
                 // Nothing else to do.
             }

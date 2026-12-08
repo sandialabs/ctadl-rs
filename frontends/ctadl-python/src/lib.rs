@@ -238,6 +238,8 @@ struct Lowering {
     /// Names the current module binds other than by an import: by
     /// `STORE_GLOBAL`, or by `STORE_NAME` at module scope.
     non_import_globals: BTreeSet<String>,
+    /// Set when the call just lowered never returns ([`Slot::stops`]), so its block ends there.
+    stopped: bool,
     /// Exception-handler blocks (those beginning with `PUSH_EXC_INFO`) of the
     /// function currently being lowered, so a `raise` can route to them.
     handler_blocks: Vec<BasicBlockIdx>,
@@ -321,6 +323,7 @@ impl Lowering {
             import_reads: BTreeMap::new(),
             import_bindings: BTreeMap::new(),
             non_import_globals: BTreeSet::new(),
+            stopped: false,
             handler_blocks: Vec::new(),
             block_entry_overrides: BTreeMap::new(),
             line_column_cursor: BTreeMap::new(),
@@ -684,6 +687,10 @@ impl Lowering {
                 )? {
                     terminator = Some(term);
                 }
+                if std::mem::take(&mut self.stopped) {
+                    terminator = Some(Terminator::new(TerminatorKind::Unreachable, si));
+                    break;
+                }
             }
 
             // No control-flow terminator emitted: fall through to the next block,
@@ -984,6 +991,7 @@ impl Lowering {
             "LOAD_ATTR" => {
                 let name = self.name_operand(co, insn);
                 let obj = self.pop_slot(sim);
+                let stops = stops_process(&obj, &name);
                 let obj_var = self.as_variable(stmts, obj.exp, si);
                 let loaded = self.load_attr(stmts, obj_var.clone(), &name, si);
                 // 3.12+ merged `LOAD_METHOD` into `LOAD_ATTR`: a method load pushes
@@ -1000,12 +1008,14 @@ impl Lowering {
                 let receiver = (self.pre_3_11 && !obj.module).then(|| Exp::variable(obj_var));
                 sim.push(Slot {
                     receiver,
+                    stops,
                     ..Slot::named(Exp::variable(loaded), Some(name))
                 });
             }
             "LOAD_METHOD" => {
                 let name = self.name_operand(co, insn);
                 let obj = self.pop_slot(sim);
+                let stops = stops_process(&obj, &name);
                 let obj_var = self.as_variable(stmts, obj.exp, si);
                 let loaded = self.load_attr(stmts, obj_var.clone(), &name, si);
                 // On a module the method is a plain function, so the call passes no
@@ -1016,7 +1026,10 @@ impl Lowering {
                 } else {
                     Slot::method_self(Exp::variable(obj_var))
                 });
-                sim.push(Slot::named(Exp::variable(loaded), Some(name)));
+                sim.push(Slot {
+                    stops,
+                    ..Slot::named(Exp::variable(loaded), Some(name))
+                });
             }
             "STORE_ATTR" => {
                 let name = self.name_operand(co, insn);
@@ -1919,6 +1932,7 @@ impl Lowering {
             args.insert(0, receiver);
         }
 
+        self.stopped = callee.as_ref().is_some_and(|c| c.stops);
         let style = match callee {
             Some(slot) => self.call_style_for(slot),
             None => CallStyle::FuncPtrCall {
@@ -2750,6 +2764,19 @@ struct Slot {
     call_by_value: bool,
     /// The elements of a `BUILD_TUPLE`, bottom first.
     elements: Option<Vec<Slot>>,
+    /// A function that never returns, as [`stops_process`] says: a call through it ends its
+    /// block with [`TerminatorKind::Unreachable`].
+    stops: bool,
+}
+
+/// Whether attribute `name` of the loaded `obj` is `sys.exit` or `os._exit`, which never
+/// return.
+fn stops_process(obj: &Slot, name: &str) -> bool {
+    obj.module
+        && matches!(
+            (obj.name.as_deref(), name),
+            (Some("sys"), "exit") | (Some("os"), "_exit")
+        )
 }
 
 impl Slot {
@@ -2763,6 +2790,7 @@ impl Slot {
             is_self: false,
             call_by_value: false,
             elements: None,
+            stops: false,
         }
     }
     fn null() -> Self {
@@ -2775,6 +2803,7 @@ impl Slot {
             is_self: false,
             call_by_value: false,
             elements: None,
+            stops: false,
         }
     }
     fn named(exp: Exp, name: Option<String>) -> Self {
@@ -2787,6 +2816,7 @@ impl Slot {
             is_self: false,
             call_by_value: false,
             elements: None,
+            stops: false,
         }
     }
     fn method_self(exp: Exp) -> Self {

@@ -14,6 +14,7 @@ use std::path::Path;
 
 pub mod diff_index;
 mod model_check;
+mod noreturn;
 pub use model_check::{ModelCheckOutcome, check_models, check_programs};
 
 use itertools::Itertools;
@@ -677,6 +678,18 @@ pub fn index(
             "'{}': preprocessing {} function(s) (SSA) and generating facts",
             import.name,
             program_info.program.functions.len()
+        );
+        let noreturn_modes = model_matches
+            .noreturn
+            .iter()
+            .map(|(f, noreturn)| (f.to_string(), *noreturn))
+            .collect();
+        let cut = noreturn::cut_noreturn(&mut program_info.program, &noreturn_modes);
+        log::info!(
+            "'{}': {} function(s) inferred to never return, {} call(s) cut",
+            import.name,
+            cut.inferred,
+            cut.cut_calls
         );
         let modes = ssa::FunctionModes {
             mem2reg: model_matches

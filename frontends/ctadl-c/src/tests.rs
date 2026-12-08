@@ -30,7 +30,7 @@ A member access through a pointer steps through `deref` first: `p->f` and `(*p).
 */
 
 use ctadl_ir::ParameterType::SharedFields;
-use ctadl_ir::{Exp, StatementKind, Variable};
+use ctadl_ir::{BasicBlockIdx, Exp, StatementKind, TerminatorKind, Variable};
 
 use crate::test_utils::*;
 
@@ -6069,4 +6069,49 @@ fn the_other_statement_expression_positions_and_the_call_shapes_are_unchanged() 
     );
     let (s, si) = get_summary(prog).unwrap();
     check_flow_in(&s, &si, "f", 1, "", 0, ".[1].deref.f");
+}
+
+/// A statement that calls a function declared never to return ends its block with
+/// `unreachable`, in each way C can say so; the code after it is unreachable.
+#[test]
+fn a_call_of_a_noreturn_function_ends_its_block() {
+    for decl in [
+        "_Noreturn void stop(int);",
+        "noreturn void stop(int);",
+        "void stop(int) __attribute__((__noreturn__));",
+        "__attribute__((noreturn)) void stop(int);",
+        "[[noreturn]] void stop(int);",
+        "_Noreturn void stop(int c) { for (;;) {} }",
+    ] {
+        let src =
+            format!("{decl}\nvoid sink(int);\nvoid f(int a) {{ sink(1); stop(a); sink(a); }}");
+        let (prog, dump) = program_from_string(&src);
+        let f = function_named(&prog, "f").unwrap();
+        let mut reached = std::collections::BTreeSet::new();
+        let mut todo = vec![BasicBlockIdx::START_BLOCK];
+        while let Some(b) = todo.pop() {
+            if reached.insert(b) {
+                todo.extend(f.blocks[b].successors());
+            }
+        }
+        let calls: usize = reached.iter().map(|b| f.blocks[*b].statements.len()).sum();
+        assert_eq!(calls, 2, "{decl}: sink(1) and stop(a) only:\n{dump}");
+        assert!(
+            reached
+                .iter()
+                .any(|b| f.blocks[*b].terminator().kind == TerminatorKind::Unreachable),
+            "{decl}:\n{dump}"
+        );
+    }
+    // Without the declaration the call may return.
+    let (prog, dump) = program_from_string(
+        "void stop(int);\nvoid sink(int);\nvoid f(int a) { stop(a); sink(a); }",
+    );
+    let f = function_named(&prog, "f").unwrap();
+    assert!(
+        f.blocks
+            .iter()
+            .all(|b| b.terminator().kind != TerminatorKind::Unreachable),
+        "{dump}"
+    );
 }

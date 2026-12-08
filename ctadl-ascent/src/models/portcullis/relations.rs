@@ -28,8 +28,8 @@ use std::ops::Range;
 
 use hashbrown::hash_map::HashMap;
 
-use ctadl_ir::cir::call::{CallEdges, CallStyle, Dispatch};
-use ctadl_ir::cir::{FunctionData, StatementKind, Variable};
+use ctadl_ir::cir::call::Dispatch;
+use ctadl_ir::cir::{FunctionData, StatementKind};
 
 use crate::facts::Str;
 use crate::models::match_index::ProgramMatchIndex;
@@ -711,14 +711,17 @@ fn scan_bodies(
                         }
                     }
                     StatementKind::CallAssign { style, .. } if needs.callsite => {
-                        callsites.extend(callee_strings(style, data).into_iter().map(|callee| {
-                            CallSiteRow {
+                        // A Java or CIL callee name is composed, and is the one place a build may
+                        // intern a string the program does not already hold whole: the id of a
+                        // method the import calls but does not implement, once per callee.
+                        callsites.extend(style.callee_names(&data.locals).into_iter().map(
+                            |callee| CallSiteRow {
                                 caller,
                                 block: b as u32,
                                 stmt: s as u32,
-                                callee,
-                            }
-                        }));
+                                callee: Str::from(callee.as_ref()),
+                            },
+                        ));
                     }
                     _ => {}
                 }
@@ -728,42 +731,4 @@ fn scan_bodies(
     fields.sort_unstable();
     fields.dedup();
     (callsites, fields)
-}
-
-/// How each call style names its callee.
-///
-/// A direct call can list several edges — that is CHA's answer, not an ambiguity — and each is
-/// one row, so `callsite(F, S, callee_string = G)` joins on any of them.
-///
-/// The Java and CIL spellings are composed, and are the one place a build may intern a string
-/// the program does not already hold whole: the id of a method the import calls but does not
-/// implement. It is per distinct callee, not per site.
-fn callee_strings(style: &CallStyle, data: &FunctionData) -> Vec<Str> {
-    match style {
-        CallStyle::DirectCall {
-            call_edges: CallEdges::Explicit(edges),
-        } => edges.iter().map(|e| Str::from(e.as_str())).collect(),
-        CallStyle::JavaCall { method, .. } => vec![Str::from(format!(
-            "{}->{}{}",
-            method.cls, method.simple_name, method.descriptor
-        ))],
-        CallStyle::CilCall { method, .. } => vec![Str::from(format!(
-            "{}::{}{}",
-            method.cls, method.simple_name, method.descriptor
-        ))],
-        CallStyle::LuaCall { method, .. } => vec![Str::from(method.as_ref())],
-        CallStyle::FuncPtrCall { callee, .. } => {
-            // The variable the program text calls through: a local resolves through the
-            // function's own declaration table, which is the only place the source name lives.
-            let name = match &callee.base.variable {
-                Variable::Local(idx) => match data.locals.get(*idx) {
-                    Some(d) => return vec![Str::from(d.name.as_str())],
-                    None => callee.base.to_string(),
-                },
-                other => other.to_string(),
-            };
-            vec![Str::from(name)]
-        }
-        CallStyle::Unknown => Vec::new(),
-    }
 }

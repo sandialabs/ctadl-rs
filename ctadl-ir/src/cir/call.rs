@@ -1,13 +1,14 @@
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::{fmt, fmt::Display};
 
 use hashbrown::hash_map::HashMap;
 use hashbrown::hash_set::HashSet;
 use internment::ArcIntern;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use thin_vec::ThinVec;
 
-use super::{Symbol, VariableRef};
+use super::{Locals, Symbol, Variable, VariableRef};
 
 /// Whether `cls.name` invokes a method handle: `MethodHandle.invoke` or `invokeExact`, with
 /// `cls` in descriptor form (`Ljava/lang/invoke/MethodHandle;`). `invokeWithArguments` takes
@@ -156,7 +157,50 @@ pub struct CilMethodRef {
     pub descriptor: Symbol,
 }
 
+impl JavaMethodRef {
+    /// The name of the function this method is, as the Dex and JVM front ends name it and a
+    /// model matches it: `cls->simple_name descriptor`, as in `Ljava/lang/System;->exit(I)V`.
+    pub fn function_name(&self) -> String {
+        format!("{}->{}{}", self.cls, self.simple_name, self.descriptor)
+    }
+}
+
+impl CilMethodRef {
+    /// The name of the function this method is, as the CIL front end names it and a model
+    /// matches it: `cls::simple_name descriptor`.
+    pub fn function_name(&self) -> String {
+        format!("{}::{}{}", self.cls, self.simple_name, self.descriptor)
+    }
+}
+
 impl CallStyle {
+    /// The names a call gives its callee, one per call edge, which a model's
+    /// `callsite(F, S, callee_string = G)` joins on. A direct call names each function CHA
+    /// found; a Java or CIL call, the [`function_name`](JavaMethodRef::function_name) of the
+    /// method it names; a Lua call, the method name; a call through a function pointer, the
+    /// variable it calls through, by its source name from `locals`. An unknown call names none.
+    ///
+    /// Only a direct call's or a Java or CIL call's names are functions: the others are names
+    /// the program text uses, which no function need have.
+    pub fn callee_names<'a>(&'a self, locals: &'a Locals) -> SmallVec<[Cow<'a, str>; 1]> {
+        match self {
+            CallStyle::DirectCall {
+                call_edges: CallEdges::Explicit(edges),
+            } => edges.iter().map(|e| Cow::Borrowed(e.as_str())).collect(),
+            CallStyle::JavaCall { method, .. } => smallvec![Cow::Owned(method.function_name())],
+            CallStyle::CilCall { method, .. } => smallvec![Cow::Owned(method.function_name())],
+            CallStyle::LuaCall { method, .. } => smallvec![Cow::Borrowed(method.as_ref())],
+            CallStyle::FuncPtrCall { callee, .. } => smallvec![match &callee.base.variable {
+                Variable::Local(idx) => match locals.get(*idx) {
+                    Some(d) => Cow::Borrowed(d.name.as_str()),
+                    None => Cow::Owned(callee.base.to_string()),
+                },
+                other => Cow::Owned(other.to_string()),
+            }],
+            CallStyle::Unknown => SmallVec::new(),
+        }
+    }
+
     pub fn receiver(&self) -> Option<&VariableRef> {
         match self {
             CallStyle::JavaCall { receiver, .. } => Some(receiver),
