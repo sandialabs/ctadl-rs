@@ -2058,7 +2058,6 @@ impl Lowering {
         }
 
         self.stopped = callee.as_ref().is_some_and(|c| c.stops);
-        // A call through an attribute of a value of known origin: dispatched by that origin.
         let call_receiver = match callee.as_ref().map(|c| (&c.name, &c.origin)) {
             Some((Some(name), Origin::Attr(receiver, attr))) if name == attr => {
                 Some((name.clone(), (**receiver).clone()))
@@ -2990,7 +2989,7 @@ struct Slot {
     /// A function that never returns, as [`stops_process`] says: a call through it ends its
     /// block with [`TerminatorKind::Unreachable`].
     stops: bool,
-    /// Where the value came from, to resolve a class's bases.
+    /// Where the value came from, to resolve a class's bases and a method call's receiver.
     origin: Origin,
 }
 

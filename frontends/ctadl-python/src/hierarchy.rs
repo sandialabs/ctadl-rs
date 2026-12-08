@@ -449,8 +449,8 @@ impl Hierarchy {
 
 impl Dispatcher<'_> {
     /// The targets of `receiver.method(...)`. A method a program class finds along its MRO is
-    /// called directly, and on a `self` so is every subclass's override. A receiver from a
-    /// library, or a program class's that misses its method, calls the library stub. A program
+    /// called directly, and on a `self` so is every subclass's override. A library value, or a
+    /// program class or instance that misses the method, calls the library stub. A program
     /// module calls its own function.
     pub(crate) fn targets(&self, receiver: &Origin, method: &str) -> Targets {
         match self.resolve(receiver) {
@@ -488,7 +488,8 @@ impl Dispatcher<'_> {
     }
 
     /// What `origin` resolves to. An attribute of a program class that no class in its MRO
-    /// binds, such as `Users.query` on a `db.Model`, comes from a library base, if it has one.
+    /// binds, such as `User.query` on a subclass of `db.Model`, comes from a library base, if
+    /// it has one.
     fn resolve(&self, origin: &Origin) -> Value {
         let value = self.hierarchy.resolve(self.modules, origin, 0);
         if value == Value::Unknown
