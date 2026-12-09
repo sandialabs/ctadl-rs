@@ -719,6 +719,8 @@ A field written as an identifier, such as `.st`, is the author's own name and is
 A field of the right name on the wrong class passes, as does one only native code or reflection
 touches.
 
+Sources and sinks are ignored by `ctadl check`.
+
 ## Gaps
 
 Where the implementation does not yet match the design above:
