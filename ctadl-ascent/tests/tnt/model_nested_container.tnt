@@ -1,0 +1,44 @@
+// NESTED CONTAINERS -- a container stored in a container stored in a container.
+//
+// `put` stores its value as an element, `o.elt`: the default models' org.json `put`, with
+// `."[]"` spelled `.elt`. `str` is a deep read of its argument, like `toString`. Each nested `put`
+// adds an `elt` level, and nothing here spells `elt` as a program path, so the index admits
+// `b2.elt` but not `b2.elt.elt` (`admissible paths` in docs/limitations.md): element paths alone
+// lose the value one container down. `put` also reads its value deeply into the element's value,
+// which stays one level deep however far the containers nest. The model is
+// `model_nested_container.models.ctadl`.
+def put(o shared, k, v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def main() {
+start:
+  t = source(One);
+  r1 = put(a1, k, t);
+  s1 = str(a1);
+  sink(s1, One);
+
+  u = source(Two);
+  r2 = put(b1, k, u);
+  r3 = put(b2, k, b1);
+  s2 = str(b2);
+  sink(s2, Two);
+
+  v = source(Three);
+  r4 = put(c1, k, v);
+  r5 = put(c2, k, c1);
+  r6 = put(c3, k, c2);
+  s3 = str(c3);
+  sink(s3, Three);
+  return;
+}
+
+def str(o shared): 1
+{
+start:
+  w = "nothing";
+  return w;
+}

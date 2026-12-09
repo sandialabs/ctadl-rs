@@ -206,14 +206,16 @@ fn match_models(
 /// Both formats go to stdout by default, per `docs/debugging.md`: stdout is the answer,
 /// stderr is progress.
 pub fn write(report: &Report, opts: ReportOptions, output: &Path) -> Result<(), Error> {
-    let mut writer: Box<dyn std::io::Write> = if output.to_str() == Some("-") {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(
-            std::fs::File::create(output)
-                .err_context(|| format!("creating report output file: {}", output.display()))?,
-        )
-    };
+    use std::io::Write as _;
+    let mut writer: std::io::BufWriter<Box<dyn std::io::Write>> =
+        std::io::BufWriter::new(if output.to_str() == Some("-") {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(
+                std::fs::File::create(output)
+                    .err_context(|| format!("creating report output file: {}", output.display()))?,
+            )
+        });
     match opts.format {
         ReportFormat::Json => serde_json::to_writer_pretty(&mut writer, report)
             .err_context(|| format!("writing report: {}", output.display()))?,
@@ -221,5 +223,8 @@ pub fn write(report: &Report, opts: ReportOptions, output: &Path) -> Result<(), 
             .err_context(|| format!("writing report: {}", output.display()))?,
     }
     writeln!(writer).err_context(|| format!("writing report: {}", output.display()))?;
+    writer
+        .flush()
+        .err_context(|| format!("writing report: {}", output.display()))?;
     Ok(())
 }

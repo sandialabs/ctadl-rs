@@ -1,10 +1,10 @@
 /* Exercises the SHIPPED native propagation defaults
- * (`ctadl-ascent/src/models/defaults/native-index.jsonl`).
+ * (`ctadl-ascent/src/models/defaults/native-index.ctadl`).
  *
  * This case supplies no propagation model of its own -- only a source on
  * produce() and a sink on consume(). Every step between them is a libc
  * function with no body in this binary, so the chain exists only if the
- * default file is loaded for a Native import and models:
+ * default file is loaded for a pcode or C import and models:
  *
  *   strcpy    Argument(1).deref -> Argument(0).deref
  *   strcat    Argument(1).deref -> Argument(0).deref

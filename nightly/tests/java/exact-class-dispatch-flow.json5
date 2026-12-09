@@ -1,0 +1,6 @@
+{
+  // `b.get` has six targets, so hybrid inlining resolves it by the receiver's allocated
+  // class: `Base` and `Inherits` both run `Base.get`, and no `Leaky` override runs.
+  "expected_lines": [37, 38],
+  "unexpected_lines": [8, 12, 16, 20, 24]
+}

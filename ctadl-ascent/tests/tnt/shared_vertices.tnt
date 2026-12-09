@@ -1,0 +1,37 @@
+// Vertices that are both a source and a sink, for `query_contract.rs`, where each source is
+// named by its label:
+//
+// - `v`, a source and a sink, is passed to `Put`, which stores it in `g`, read back into `v`: it
+//   reaches itself, across the call;
+// - `w`, a source and a sink, is a copy of `u`, a source: `u` reaches `w`, and `w` does not
+//   reach itself;
+// - `t`, a sink, is a copy of `v`: `v` reaches it.
+var g;
+
+def Put(p) {
+s:
+  g.deref = p;
+  return;
+}
+
+def F(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  source(v, V);
+  sink(v, V);
+  Put(v);
+  v2 = g.deref;
+  t = v;
+  sink(t, V);
+  goto loop, out;
+out:
+  source(u, U);
+  w = u;
+  errsource(w, W);
+  sink(w, U);
+  errsink(w, W);
+  return;
+}

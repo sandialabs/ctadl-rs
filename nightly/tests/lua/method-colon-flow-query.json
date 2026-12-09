@@ -3,44 +3,10 @@
     31,
     32
   ],
-  "model_generators": [
-    {
-      "find": "methods",
-      "where": [
-        {
-          "constraint": "signature_match",
-          "names": [
-            "source"
-          ]
-        }
-      ],
-      "model": {
-        "sources": [
-          {
-            "kind": "UserInput",
-            "port": "Return"
-          }
-        ]
-      }
-    },
-    {
-      "find": "methods",
-      "where": [
-        {
-          "constraint": "signature_match",
-          "names": [
-            "sink"
-          ]
-        }
-      ],
-      "model": {
-        "sinks": [
-          {
-            "kind": "Output",
-            "port": "Argument(0)"
-          }
-        ]
-      }
-    }
+  "unexpected_lines": [
+    40,
+    45,
+    56,
+    61
   ]
 }

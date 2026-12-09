@@ -1,0 +1,5 @@
+{
+  // The model reaches the stubs through each class's edge to ArrayList and Comparable, off the
+  // program.
+  "expected_lines": [19, 24]
+}

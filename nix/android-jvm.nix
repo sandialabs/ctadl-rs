@@ -189,19 +189,23 @@ let
   # The readers' source: the workspace root plus the two readers, not the
   # whole tree, so that editing the rest of the repo does not rebuild
   # them. The root manifest still lists every member, which cargo would
-  # fail to load, so `preBuild` cuts `members` down to the two readers;
-  # naersk runs it in its dependency pass too.
+  # fail to load, so `preBuild` cuts `members` and `default-members` (the
+  # `g` matches both) down to the two readers; naersk runs it in its
+  # dependency pass too.
+  # naersk copies every `[patch.crates-io]` path crate into its stub tree, so
+  # those come along although the readers do not use them.
   readersSrc = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../third_party/ascent_macro
       ../readers/dex-reader
       ../readers/jvm-reader
     ];
   };
   readersPreBuild = ''
-    sed -z -i 's|members *= *\[[^]]*\]|members = ["readers/dex-reader", "readers/jvm-reader"]|' Cargo.toml
+    sed -z -i 's|members *= *\[[^]]*\]|members = ["readers/dex-reader", "readers/jvm-reader"]|g' Cargo.toml
   '';
 
   # The dumper of the reader crate `name`. Each dumper is an *example* of

@@ -8,9 +8,9 @@
 //! # What it does
 //!
 //! The lowering mirrors the C tree-sitter frontend (`ctadl_ascent::languages::tree_sitter_c`):
-//! walk the parse tree, build a [`Program`](ctadl_ir::mir::Program) of functions and
+//! walk the parse tree, build a [`Program`](ctadl_ir::cir::Program) of functions and
 //! basic blocks, and lower Lua assignments, calls, table constructors, field/index
-//! accesses, and control flow into IR statements with access paths.
+//! accesses, and control flow into IR statements.
 //!
 //! ## Functions and control flow
 //!
@@ -46,10 +46,9 @@
 //!
 //! ## Data flow
 //!
-//! Assignments lower to [`StatementKind::Assign`]; field and index writes/reads lower to
-//! [`StatementKind::Store`]/[`StatementKind::Load`] via
-//! [`load_access_path`]/[`store_access_path`], so Lua tables are field-sensitive. Function
-//! calls lower to [`StatementKind::CallAssign`]. Most calls are staged as a
+//! Assignments, and field and index writes and reads, lower to [`StatementKind::Assign`] over
+//! access paths (a store has a non-empty destination path, a load a non-empty source path), so
+//! Lua tables are field-sensitive. Function calls lower to [`StatementKind::CallAssign`]. Most calls are staged as a
 //! [`CallStyle::DirectCall`] whose [`CallEdges::Explicit`] list holds the resolved qualified
 //! callee name; the analysis joins the call to a definition or model by that name. A call whose
 //! callee is a bare local/parameter that resolves to no definition (a first-class function value,
@@ -59,12 +58,30 @@
 //! calls (`table.insert`, `ipairs`/`pairs`, `select`) are recognized syntactically and lowered
 //! directly to data flow rather than a call, since they carry taint but have no definition or model.
 //!
+//! ## Conventions (S19)
+//!
+//! A table key is a symbolic field, never an offset: `t.name` and `t["name"]` are the field
+//! `name`, `t[3]` the field `[3]`, and a key not known at import time (`t[k]`, a positional
+//! constructor entry, `table.insert`) the field `[_elem_]`. Lua has no address-of, so `deref`
+//! never appears. Arithmetic (`+ - * / // % ^`, unary `-`), bitwise operations (`& | ~ << >>`,
+//! unary `~`), comparisons (`== ~= < <= > >=`), `not` and the length `#` supply values only
+//! (S19): each operand is `value(v)`. Concatenation `..` builds a string from its operands'
+//! contents and `and`/`or` evaluate to one of their operands, so their operands flow whole.
+//! The `err` result of a call is never filled (see Errors below).
+//!
 //! ## Globals
 //!
-//! `_ENV` is assumed never to be swapped out, so a free identifier (a name not bound by a
-//! `local` or a parameter) is modeled uniformly as a field of the global heap:
-//! `$globals.name` ([`Variable::GlobalHeap`] + a symbolic field). Reads become loads and
-//! writes become stores on the global heap.
+//! A program declares the global `$_ENV` ([`Variable::Global`]). `_ENV` is assumed never to be
+//! swapped out, so a free identifier
+//! (a name not bound by a `local` or a parameter) is modeled uniformly as a field of it:
+//! `n` is `$_ENV.n`, and `kong.request.x` is `$_ENV.kong.request.x`. Reads become loads and
+//! writes become stores. By G3, the imports of a project share one
+//! `$_ENV`: one VM, one environment.
+//!
+//! A local that a nested function uses is shared by the two in Lua. An anonymous function captures
+//! it into the closure object ([`Lowerer::eval_closure`]); otherwise it lives in a cell, a field of
+//! a global named after the function that declares it (`$a.b.%chunk.x` for a chunk-level `x`),
+//! which every function using it reads and writes ([`BorrowScan`]).
 //!
 //! ## Errors / exceptions
 //!
@@ -82,9 +99,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ctadl_ir::ThinVec;
+use ctadl_ir::cir::call::{Dispatch, FunctionNames, VirtualMethodTable};
+use ctadl_ir::cir::*;
 use ctadl_ir::index::idx::Idx;
-use ctadl_ir::mir::call::VirtualMethodTable;
-use ctadl_ir::mir::*;
 use smallvec::SmallVec;
 use source_info::{ArtifactKey, ArtifactMetadata, SourceInfoBuilder, SpanLen};
 use tree_sitter::{Node, Parser, Tree};
@@ -241,27 +258,14 @@ fn lower_lua_units(units: Vec<SourceUnit>) -> Result<ProgramInfo, Error> {
     })
 }
 
-/// A base variable plus a mixed (offset + symbolic-field) path, before lowering to loads/stores.
-/// Access paths in the IR are offset-only and load/store fields are single symbols, so Lua
-/// field/index accesses are threaded here and lowered via [`load_access_path`] /
-/// [`store_access_path`].
-#[derive(Debug, Clone)]
-struct RawPath {
-    base: VariableRef,
-    fields: ThinVec<PathSegment>,
-}
-
-impl RawPath {
-    fn is_pathless(&self) -> bool {
-        self.fields.is_empty()
-    }
-}
-
-/// A name bound in a lexical scope: a parameter (by index) or an ordinary local.
+/// A name bound in a lexical scope: a parameter (by index), an ordinary local, or a local some
+/// other function borrows, which lives in a cell (see [`Lowerer::cell_of`]) of the function that
+/// declares it.
 #[derive(Debug, Clone, Copy)]
 enum Binding {
     Param(ParameterIdx),
     Local,
+    Cell(FunctionIdx),
 }
 
 /// A function discovered in the parse tree, to be lowered.
@@ -282,6 +286,18 @@ struct FuncEntry<'a> {
     params: Option<Node<'a>>,
     /// Whether this is a `:` method (an implicit `self` parameter is prepended).
     is_method: bool,
+}
+
+/// The function a `local function f` value points to: `f%ptr`, which takes a leading `%self`, as a
+/// closure does, and calls `f` with the rest. A call through a function value passes the value as
+/// `%self` (see [`Lowerer::eval_call`]), which `f` itself has no parameter for.
+struct ValuePtr<'a> {
+    fidx: FunctionIdx,
+    /// `f%ptr`, the VMT's simple name for it.
+    simple: String,
+    unit: usize,
+    /// The `local function f` declaration, for the span.
+    decl: Node<'a>,
 }
 
 /// Chunk-level name facts for one source unit, recovered before that unit is lowered. These drive
@@ -336,6 +352,40 @@ struct Lowerer<'a> {
     /// enclosing function stores each captured value into a field of the closure object, and the
     /// closure body reads it back from its synthetic self-parameter (`build_var`).
     closure_upvalues: HashMap<FunctionIdx, Vec<String>>,
+    /// The [`ValuePtr`] of each `local function` whose name its unit uses as a value, by function.
+    value_ptrs: HashMap<FunctionIdx, ValuePtr<'a>>,
+    /// The names the unit being collected reads as values ([`value_names`]). Only a `local function`
+    /// named here gets a [`ValuePtr`].
+    value_names: HashSet<String>,
+    /// Locals that live in a cell rather than in their declaring function's frame, by declaring
+    /// function. Filled by [`BorrowScan`], which says which locals these are.
+    cells: HashMap<FunctionIdx, HashSet<String>>,
+    /// For each function, the names it uses that are locals of an enclosing function, mapped to
+    /// that function. Consulted when a name is not bound in the function's own scopes.
+    borrowed: HashMap<FunctionIdx, HashMap<String, FunctionIdx>>,
+    /// The node of each function that declares a cell, for the span of the cell's global.
+    cell_sites: HashMap<FunctionIdx, Node<'a>>,
+    /// Locals that a non-local `function f()` statement defines, by declaring function. The
+    /// statement assigns the local nothing.
+    defined_locals: HashMap<FunctionIdx, HashSet<String>>,
+    /// Locals whose value can change after their declaration, by declaring function: declared more
+    /// than once there, or assigned to, or defined by `function f()`, anywhere in the unit.
+    reassigned: HashMap<FunctionIdx, HashSet<String>>,
+    /// What each local that is never reassigned denotes, by declaring function and name, as its
+    /// declarer's alias environment has it (`None`: a value). Filled as each declarer is lowered,
+    /// which is before any function nested in it.
+    local_aliases: HashMap<(FunctionIdx, String), Option<String>>,
+    /// The qualified name of every field a unit assigns into its module table or one of its
+    /// file-local namespaces (`_M.f = f` in module `a.b` gives `a.b.f`). Such a field holds a
+    /// value, which no model names: a call through a local that denotes it, and no definition,
+    /// goes through the local's value.
+    assigned_fields: HashSet<String>,
+    /// Every module a `require` names that no unit of this import may be
+    /// ([`Lowerer::may_be_in_import`]).
+    external_modules: HashSet<String>,
+    /// The locals that hold an [`Lowerer::is_external_object`] value and are never reassigned, by
+    /// declaring function and name. Filled, like `local_aliases`, as each declarer is lowered.
+    external_locals: HashSet<(FunctionIdx, String)>,
 
     // ---- class / metatable recognition ----
     /// Class table name -> its methods (`(method name, lowered function)`), gathered from
@@ -378,6 +428,9 @@ struct Lowerer<'a> {
     /// outer alias -- `local Account = {}` inside a function must not resolve to the file's
     /// `Account`.
     alias_scopes: Vec<HashMap<String, Option<String>>>,
+    /// Per scope, parallel to `alias_scopes`: the names that scope binds to an
+    /// [`Lowerer::is_external_object`] value.
+    external_scopes: Vec<HashSet<String>>,
     /// Label name -> pre-allocated block for that label.
     labels: HashMap<String, BasicBlockIdx>,
     /// Stack of `break` targets (the continuation block of each enclosing loop).
@@ -413,6 +466,17 @@ impl<'a> Lowerer<'a> {
             anon_counter: 0,
             func_by_node: HashMap::new(),
             closure_upvalues: HashMap::new(),
+            value_ptrs: HashMap::new(),
+            value_names: HashSet::new(),
+            cells: HashMap::new(),
+            borrowed: HashMap::new(),
+            cell_sites: HashMap::new(),
+            defined_locals: HashMap::new(),
+            reassigned: HashMap::new(),
+            local_aliases: HashMap::new(),
+            assigned_fields: HashSet::new(),
+            external_modules: HashSet::new(),
+            external_locals: HashSet::new(),
             class_methods: HashMap::new(),
             class_parent: HashMap::new(),
             class_names: HashSet::new(),
@@ -426,6 +490,7 @@ impl<'a> Lowerer<'a> {
             cur_upvalues: HashSet::new(),
             scopes: Vec::new(),
             alias_scopes: Vec::new(),
+            external_scopes: Vec::new(),
             labels: HashMap::new(),
             loop_breaks: Vec::new(),
             normal_arity: 0,
@@ -454,6 +519,12 @@ impl<'a> Lowerer<'a> {
         for entry in self.funcs.clone() {
             self.unit = entry.unit;
             self.lower_function(&entry)?;
+        }
+        // After lowering, which sets each function's parameters and return arity.
+        let mut ptrs: Vec<FunctionIdx> = self.value_ptrs.keys().copied().collect();
+        ptrs.sort();
+        for f in ptrs {
+            self.lower_value_ptr(f);
         }
         // After lowering, not before: the `externals` column is the set of called names minus the
         // defined ones, and only the call lowering knows what was called. Nothing in lowering
@@ -561,7 +632,81 @@ impl<'a> Lowerer<'a> {
         if let Some(table) = scope.module_table.clone() {
             scope.aliases.insert(table, self.module().to_string());
         }
+        let mut assigned = Vec::new();
+        self.scan_assigned_fields(root, &scope, &mut assigned);
+        self.assigned_fields.extend(assigned);
+        let mut external = Vec::new();
+        self.scan_external_requires(root, &mut external);
+        self.external_modules.extend(external);
         self.unit_scopes[unit] = scope;
+    }
+
+    /// Whether some unit of the import may be `module` under another `package.path` root: its
+    /// module name equals `module` or extends it by leading components, or `module` extends it
+    /// (`prosody.util.set` may be the unit `util.set`).
+    fn may_be_in_import(&self, module: &str) -> bool {
+        let module = module.strip_suffix(".init").unwrap_or(module);
+        let extends = |long: &str, short: &str| {
+            long.strip_suffix(short)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+        };
+        self.units
+            .iter()
+            .any(|u| extends(&u.module, module) || extends(module, &u.module))
+    }
+
+    /// Collects every module a `require` in the unit names that no unit of the import may be.
+    fn scan_external_requires(&self, node: Node<'a>, out: &mut Vec<String>) {
+        if node.kind() == "function_call"
+            && let Some(module) = self.required_module(node)
+            && !self.external_modules.contains(&module)
+            && !self.may_be_in_import(&module)
+        {
+            out.push(module);
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.scan_external_requires(child, out);
+        }
+    }
+
+    /// Whether `qname` is the current unit's module or a name under it.
+    fn is_own_name(&self, qname: &str) -> bool {
+        qname
+            .strip_prefix(self.module())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    }
+
+    /// Collects, at any nesting depth, the qualified name of each field assigned into the unit's
+    /// module table or one of its file-local namespaces (`T.f = ...`, `T.a.f = ...`). A field
+    /// assigned into another module (a mock of a library's field) is left out: that module's
+    /// name for it may have a model.
+    fn scan_assigned_fields(&self, node: Node<'a>, scope: &UnitScope, out: &mut Vec<String>) {
+        if node.kind() == "assignment_statement"
+            && let Some(vlist) = child_of_kind(node, "variable_list")
+        {
+            for t in named_of(vlist)
+                .into_iter()
+                .filter(|t| t.kind() == "dot_index_expression")
+            {
+                let (root, rest) = self.flatten_name(t);
+                if scope.locals.contains(&root)
+                    && let Some(q) = scope.aliases.get(&root)
+                    && self.is_own_name(q)
+                {
+                    out.push(
+                        std::iter::once(q.clone())
+                            .chain(rest)
+                            .collect::<Vec<_>>()
+                            .join("."),
+                    );
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.scan_assigned_fields(child, scope, out);
+        }
     }
 
     /// Collects, over the whole unit at any nesting depth, every name that has something defined
@@ -966,7 +1111,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Lowers the recovered class maps -- and the name of every collected function -- into
-    /// [`VirtualMethodTable::Lua`] on `self.vmt`.
+    /// [`Dispatch::Lua`] on `self.vmt`.
     fn build_vmt(&mut self) {
         let mut methods: Vec<(Symbol, Symbol, Symbol)> = Vec::new();
         for (cls, ms) in &self.class_methods {
@@ -999,13 +1144,17 @@ impl<'a> Lowerer<'a> {
         // definition -- and collection has already run over every unit by the time this does, so
         // the column is complete. Order follows `self.funcs`, which the collection walk builds
         // deterministically; no sort needed.
+        let mut ptrs: Vec<&ValuePtr<'_>> = self.value_ptrs.values().collect();
+        ptrs.sort_by_key(|p| p.fidx);
         let functions: Vec<(Symbol, Symbol)> = self
             .funcs
             .iter()
-            .map(|entry| {
+            .map(|entry| (entry.fidx, entry.simple.as_str()))
+            .chain(ptrs.iter().map(|p| (p.fidx, p.simple.as_str())))
+            .map(|(fidx, simple)| {
                 (
-                    Symbol::from(entry.simple.as_str()),
-                    Symbol::from(self.program[entry.fidx].name.as_str()),
+                    Symbol::from(simple),
+                    Symbol::from(self.program[fidx].name.as_str()),
                 )
             })
             .collect();
@@ -1032,11 +1181,27 @@ impl<'a> Lowerer<'a> {
             .collect();
         externals.sort_unstable();
 
-        self.vmt = VirtualMethodTable::Lua {
-            methods,
-            functions,
-            externals,
-            hierarchy,
+        // A function's class is the table that holds it as a method. A Lua function has exactly
+        // one name, its fq; `simple` is what its definition wrote, or an external's last
+        // component.
+        let parent: HashMap<&Symbol, &Symbol> =
+            methods.iter().map(|(cls, _, fq)| (fq, cls)).collect();
+        let mut names: Vec<FunctionNames> = functions
+            .iter()
+            .chain(externals.iter())
+            .map(|(simple, fq)| {
+                let names = FunctionNames::new(fq.clone(), simple.clone());
+                match parent.get(fq) {
+                    Some(&cls) => names.with_parent(cls.clone()),
+                    None => names,
+                }
+            })
+            .collect();
+        names.sort_by(|a, b| a.fq.cmp(&b.fq));
+
+        self.vmt = VirtualMethodTable {
+            names,
+            dispatch: Dispatch::Lua { methods, hierarchy },
         };
     }
 
@@ -1056,7 +1221,24 @@ impl<'a> Lowerer<'a> {
             params: None,
             is_method: false,
         });
+        self.value_names.clear();
+        value_names(self.src(), root, &mut self.value_names);
         self.collect_nested(root);
+
+        let mut scan = BorrowScan {
+            src: self.src(),
+            unit: self.unit,
+            func_by_node: &self.func_by_node,
+            frames: Vec::new(),
+            scopes: Vec::new(),
+            borrowed: &mut self.borrowed,
+            cells: &mut self.cells,
+            cell_sites: &mut self.cell_sites,
+            defined_locals: &mut self.defined_locals,
+            reassigned: &mut self.reassigned,
+            declared: HashMap::new(),
+        };
+        scan.function(fidx, root, false, Vec::new(), root);
     }
 
     /// Walk the whole tree and register every function definition. Each becomes its own
@@ -1092,6 +1274,18 @@ impl<'a> Lowerer<'a> {
                     if is_local && let Some(name) = name_node.filter(|n| n.kind() == "identifier") {
                         let simple = self.node_text(name).to_string();
                         let qualified = self.program[fidx].name.clone();
+                        if self.value_names.contains(&simple) {
+                            let ptr = self.new_named_function(format!("{qualified}%ptr"));
+                            self.value_ptrs.insert(
+                                fidx,
+                                ValuePtr {
+                                    fidx: ptr,
+                                    simple: format!("{simple}%ptr"),
+                                    unit: self.unit,
+                                    decl: child,
+                                },
+                            );
+                        }
                         self.unit_scopes[self.unit]
                             .aliases
                             .entry(simple)
@@ -1127,7 +1321,7 @@ impl<'a> Lowerer<'a> {
 
     /// A name for a function that has none of its own, as `(fully-qualified, simple)`. The
     /// counter runs across the whole import, not per file (see the `%anonN` warning in
-    /// `docs/model-generators.md`).
+    /// `docs/portcullis.md`).
     fn fresh_anon_name(&mut self) -> (String, String) {
         let n = self.anon_counter;
         self.anon_counter += 1;
@@ -1181,6 +1375,38 @@ impl<'a> Lowerer<'a> {
                 )
                 .collect(),
         ];
+        // A local borrowed from an enclosing function denotes what it does at its declaration, if
+        // it is never reassigned. A reassigned one holds a value, unless it is a file-local
+        // namespace (as in `declare_local`). The chunk's top-level locals are seeded above.
+        let chunk = self.in_module("%chunk");
+        let unit_scope = &self.unit_scopes[entry.unit];
+        let seeds: Vec<(String, Option<String>)> = self
+            .borrowed
+            .get(&entry.fidx)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, &decl)| {
+                let alias = self.local_aliases.get(&(decl, name.clone())).cloned();
+                if self.program[decl].name == chunk {
+                    if unit_scope.locals.contains(name) {
+                        return None;
+                    }
+                    return alias.map(|a| (name.clone(), a));
+                }
+                let alias = alias.unwrap_or_else(|| unit_scope.namespaces.get(name).cloned());
+                Some((name.clone(), alias))
+            })
+            .collect();
+        self.alias_scopes[0].extend(seeds);
+        self.external_scopes = vec![
+            self.borrowed
+                .get(&entry.fidx)
+                .into_iter()
+                .flatten()
+                .filter(|&(name, &decl)| self.external_locals.contains(&(decl, name.clone())))
+                .map(|(name, _)| name.clone())
+                .collect(),
+        ];
         self.labels = HashMap::new();
         self.loop_breaks = Vec::new();
         self.temp_counter = 0;
@@ -1200,6 +1426,10 @@ impl<'a> Lowerer<'a> {
             self.add_param("%self", param_idx);
             param_idx += 1;
             self.cur_upvalues.extend(upvalues);
+        }
+        // A chunk is a vararg function: its `...` is what `require` or the command line passes.
+        if entry.body.kind() == "chunk" {
+            self.add_param("...", param_idx);
         }
         if let Some(params) = entry.params {
             let mut cursor = params.walk();
@@ -1230,12 +1460,73 @@ impl<'a> Lowerer<'a> {
         let entry_block = self.new_block();
         self.prealloc_labels(entry.body);
 
+        // A parameter a nested function uses lives in a cell: copy the argument in on entry.
+        let mut celled: Vec<(String, ParameterIdx)> = self.scopes[0]
+            .iter()
+            .filter_map(|(name, b)| match b {
+                Binding::Param(idx)
+                    if self
+                        .cells
+                        .get(&entry.fidx)
+                        .is_some_and(|c| c.contains(name)) =>
+                {
+                    Some((name.clone(), *idx))
+                }
+                _ => None,
+            })
+            .collect();
+        celled.sort_by_key(|(_, idx)| idx.index());
+        self.cur_span = self.span(entry.params.unwrap_or(entry.body));
+        for (name, idx) in celled {
+            let cell = AccessPath::new(self.cell_of(entry.fidx), [PathSegment::field(&name)]);
+            let arg = Exp::from(AccessPath::from(VariableRef::new_parameter(idx)));
+            self.assign_to(entry_block, cell, arg);
+            self.scopes[0].insert(name, Binding::Cell(entry.fidx));
+        }
+        self.cur_span = SourceInfo::default();
+
         let mut cur = Some(entry_block);
         self.lower_stmts(entry.body, &mut cur);
 
         // Any block still lacking a terminator falls off the end: give it an implicit return.
         self.finalize_terminators(entry.fidx);
         Ok(())
+    }
+
+    /// Lowers `f`'s [`ValuePtr`]: `f%ptr(%self, a1, .., an)` returns what `f(a1, .., an)` does.
+    fn lower_value_ptr(&mut self, f: FunctionIdx) {
+        let ptr = &self.value_ptrs[&f];
+        let (fidx, unit, decl) = (ptr.fidx, ptr.unit, ptr.decl);
+        self.unit = unit;
+        self.fidx = fidx;
+        self.scopes = vec![HashMap::new()];
+        self.temp_counter = 0;
+        self.cur_span = self.span(decl);
+        let nparams = self.program[f].params.parameters.len();
+        for i in 0..=nparams {
+            self.add_param(&format!("%p{i}"), i);
+        }
+        let return_type = self.program[f].return_type;
+        self.program[fidx].set_return_type(return_type);
+        let blk = self.new_block();
+        let rets: ThinVec<VariableRef> =
+            (0..return_type.arity).map(|_| self.fresh_temp()).collect();
+        let args: ThinVec<Exp> = (1..=nparams)
+            .map(|i| Exp::variable(VariableRef::new_parameter(ParameterIdx::new(i))))
+            .collect();
+        let callee = self.program[f].name.clone();
+        let style = CallStyle::DirectCall {
+            call_edges: CallEdges::Explicit(ThinVec::from(vec![callee])),
+        };
+        self.push_stmt(
+            blk,
+            StatementKind::CallAssign {
+                style,
+                rets: rets.clone(),
+                args,
+            },
+        );
+        self.set_return(blk, rets.into_iter().map(Exp::variable).collect());
     }
 
     fn add_param(&mut self, name: &str, idx: usize) {
@@ -1327,18 +1618,25 @@ impl<'a> Lowerer<'a> {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.alias_scopes.push(HashMap::new());
+        self.external_scopes.push(HashSet::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.alias_scopes.pop();
+        self.external_scopes.pop();
     }
 
     fn declare_local(&mut self, name: &str) {
+        let binding = if self.cells.get(&self.fidx).is_some_and(|c| c.contains(name)) {
+            Binding::Cell(self.fidx)
+        } else {
+            Binding::Local
+        };
         self.scopes
             .last_mut()
             .unwrap()
-            .insert(name.to_string(), Binding::Local);
+            .insert(name.to_string(), binding);
         // Shadow whatever the name denoted outside: until something binds it to a name, it holds a
         // value. A file-local namespace is the exception -- it denotes the same table wherever the
         // file declares it, which is what makes a definition into it and a call through it agree.
@@ -1347,6 +1645,7 @@ impl<'a> Lowerer<'a> {
             .last_mut()
             .unwrap()
             .insert(name.to_string(), namespace);
+        self.external_scopes.last_mut().unwrap().remove(name);
     }
 
     /// Records that `name` denotes the qualified name `qname` in the innermost scope.
@@ -1357,13 +1656,78 @@ impl<'a> Lowerer<'a> {
             .insert(name.to_string(), qname);
     }
 
+    /// Records what the local `name`, just declared, denotes, for the functions nested in this one
+    /// to see ([`Lowerer::lower_function`]); unless it is reassigned, when no one meaning holds.
+    fn record_local_alias(&mut self, name: &str) {
+        if self
+            .reassigned
+            .get(&self.fidx)
+            .is_some_and(|r| r.contains(name))
+        {
+            return;
+        }
+        let alias = self.lookup_alias(name).flatten().map(str::to_string);
+        self.local_aliases
+            .insert((self.fidx, name.to_string()), alias);
+        if self.holds_external_object(name) {
+            self.external_locals.insert((self.fidx, name.to_string()));
+        }
+    }
+
+    /// Whether the innermost binding of `name` holds an [`Lowerer::is_external_object`] value.
+    fn holds_external_object(&self, name: &str) -> bool {
+        self.alias_scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(name))
+            .is_some_and(|i| self.external_scopes[i].contains(name))
+    }
+
+    /// Whether `node` names an external module's table (`redis` after
+    /// `local redis = require "resty.redis"`), which no project class has as an instance either.
+    fn is_external_module(&self, node: Node<'a>) -> bool {
+        self.qname_of(node)
+            .is_some_and(|q| self.external_modules.contains(&q))
+    }
+
+    /// Whether `node` evaluates to an object made by an external module's constructor
+    /// (`require("string.buffer").new()`, `lrucache.new(n)`, `redis:new()`), or names a local
+    /// holding one. No project class has such an object as an instance.
+    fn is_external_object(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            "identifier" => self.holds_external_object(self.node_text(node)),
+            "parenthesized_expression" => node
+                .named_child(0)
+                .is_some_and(|n| self.is_external_object(n)),
+            "function_call" => node
+                .child_by_field_name("name")
+                .filter(|n| matches!(n.kind(), "dot_index_expression" | "method_index_expression"))
+                .is_some_and(|callee| {
+                    let (table, method) = (
+                        callee.child_by_field_name("table"),
+                        callee
+                            .child_by_field_name("field")
+                            .or_else(|| callee.child_by_field_name("method")),
+                    );
+                    method.is_some_and(|m| self.node_text(m) == "new")
+                        && table.is_some_and(|t| self.is_external_module(t))
+                }),
+            _ => false,
+        }
+    }
+
+    /// What `name` is bound to: in the current function's scopes, or else a cell of the enclosing
+    /// function whose local it borrows.
     fn lookup(&self, name: &str) -> Option<Binding> {
         for scope in self.scopes.iter().rev() {
             if let Some(b) = scope.get(name) {
                 return Some(*b);
             }
         }
-        None
+        let decl = *self.borrowed.get(&self.fidx)?.get(name)?;
+        self.cells
+            .get(&decl)
+            .is_some_and(|c| c.contains(name))
+            .then_some(Binding::Cell(decl))
     }
 
     /// The innermost binding of `name` in the alias environment: `Some(Some(q))` when it denotes
@@ -1481,6 +1845,20 @@ impl<'a> Lowerer<'a> {
                             .map(|&f| self.program[f].name.clone());
                         self.declare_local(&nm);
                         self.declare_alias(&nm, qualified);
+                        self.record_local_alias(&nm);
+                        // A local the unit uses as a value holds a pointer to the function, so a
+                        // call through a value that came from it (`apply(f)`) reaches `f`.
+                        if let Some(b) = *cur
+                            && let Some(ptr) = self
+                                .func_by_node
+                                .get(&(self.unit, s.id()))
+                                .and_then(|f| self.value_ptrs.get(f))
+                        {
+                            let ptr = self.program[ptr.fidx].name.clone();
+                            let target = self.eval_lvalue(name, b);
+                            let ptr = Exp::ObjectRef(CallObject::FunctionPtr(ptr.into()));
+                            self.assign_to(b, target, ptr);
+                        }
                     }
                 }
                 "variable_declaration" => {
@@ -1575,6 +1953,8 @@ impl<'a> Lowerer<'a> {
                 // Evaluate RHS before declaring the new locals so `local x = x` reads the outer x.
                 // Resolve what each value *names* first, for the same reason.
                 let qnames: Vec<Option<String>> = rhs.iter().map(|&e| self.qname_of(e)).collect();
+                let externals: Vec<bool> =
+                    rhs.iter().map(|&e| self.is_external_object(e)).collect();
                 let values: Vec<Exp> = rhs.iter().map(|&e| self.eval_expr(e, blk)).collect();
                 for (i, t) in targets.iter().enumerate() {
                     if t.kind() == "identifier" {
@@ -1585,6 +1965,15 @@ impl<'a> Lowerer<'a> {
                         if let Some(Some(q)) = qnames.get(i) {
                             self.declare_alias(&nm, Some(q.clone()));
                         }
+                        if externals.get(i) == Some(&true)
+                            && !self
+                                .reassigned
+                                .get(&self.fidx)
+                                .is_some_and(|r| r.contains(&nm))
+                        {
+                            self.external_scopes.last_mut().unwrap().insert(nm.clone());
+                        }
+                        self.record_local_alias(&nm);
                     }
                 }
                 for (i, t) in targets.iter().enumerate() {
@@ -1598,6 +1987,7 @@ impl<'a> Lowerer<'a> {
                     if v.kind() == "identifier" {
                         let nm = self.node_text(v).to_string();
                         self.declare_local(&nm);
+                        self.record_local_alias(&nm);
                     }
                 }
             }
@@ -1623,10 +2013,10 @@ impl<'a> Lowerer<'a> {
             let v = self.eval_expr(e, blk);
             // Snapshot a bare-variable RHS into a temp for parallel (multi-target) assignment,
             // so `a, b = b, a` behaves like a swap rather than reading the just-written value.
-            if multi && matches!(v, Exp::Variable(_)) {
+            if multi && v.variable_ref().is_some() {
                 let t = self.fresh_temp();
                 self.push_stmt(blk, StatementKind::assign(t.clone(), [v]));
-                values.push(Exp::Variable(t));
+                values.push(Exp::variable(t));
             } else {
                 values.push(v);
             }
@@ -1841,17 +2231,14 @@ impl<'a> Lowerer<'a> {
     fn eval_expr(&mut self, node: Node<'a>, blk: BasicBlockIdx) -> Exp {
         match node.kind() {
             "identifier" | "dot_index_expression" | "bracket_index_expression" | "global" => {
-                let rp = self.eval_lvalue(node, blk);
-                let ap = self.emit_loads(blk, rp);
-                Exp::from(ap)
+                let ap = self.eval_lvalue(node, blk);
+                Exp::from(self.emit_loads(blk, ap))
             }
             "number" | "string" | "true" | "false" | "nil" => Exp::new_str(self.node_text(node)),
             "vararg_expression" => {
-                // `...` resolves to the vararg parameter when the enclosing function declares one
-                // (otherwise it degrades to a global-heap read, which is harmless).
-                let rp = self.build_var("...");
-                let ap = self.emit_loads(blk, rp);
-                Exp::from(ap)
+                // `...` resolves to the vararg parameter of the enclosing function or chunk.
+                let ap = self.build_var("...");
+                Exp::from(self.emit_loads(blk, ap))
             }
             "parenthesized_expression" => {
                 // Parenthesizing truncates a multi-value expression to one value; the inner
@@ -1870,15 +2257,33 @@ impl<'a> Lowerer<'a> {
                     .child_by_field_name("right")
                     .map(|n| self.eval_expr(n, blk))
                     .unwrap_or_else(nil_exp);
-                // Both operands flow into the result (covers `..` concatenation and arithmetic).
+                let op = node
+                    .child_by_field_name("operator")
+                    .map(|n| self.node_text(n))
+                    .unwrap_or("");
+                // `and`/`or` evaluate to one of their operands, and `..` builds a string from
+                // its operands' contents: both operands flow into the result. Arithmetic,
+                // bitwise operations and comparisons compute a number or a boolean, so their
+                // operands supply values only (S19).
+                let sources = match op {
+                    "and" | "or" | ".." => [left, right],
+                    _ => [value_of(left), value_of(right)],
+                };
                 let t = self.fresh_temp();
-                self.push_stmt(blk, StatementKind::assign(t.clone(), [left, right]));
-                Exp::Variable(t)
+                self.push_stmt(blk, StatementKind::assign(t.clone(), sources));
+                Exp::variable(t)
             }
-            "unary_expression" => node
-                .child_by_field_name("operand")
-                .map(|n| self.eval_expr(n, blk))
-                .unwrap_or_else(nil_exp),
+            "unary_expression" => {
+                // `-`, `~`, `not` and `#` compute a number or a boolean: the operand supplies
+                // its value only (S19).
+                let operand = node
+                    .child_by_field_name("operand")
+                    .map(|n| self.eval_expr(n, blk))
+                    .unwrap_or_else(nil_exp);
+                let t = self.fresh_temp();
+                self.push_stmt(blk, StatementKind::assign(t.clone(), [value_of(operand)]));
+                Exp::variable(t)
+            }
             "function_call" => self.eval_call(node, blk),
             "table_constructor" => self.eval_table(node, blk),
             "function_definition" => self.eval_closure(node, blk),
@@ -1886,33 +2291,33 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Resolves an assignable location to a [`RawPath`] WITHOUT emitting loads, so the field path
+    /// Resolves an assignable location to an [`AccessPath`] WITHOUT emitting loads, so the path
     /// is preserved for a store (or for load lowering by the caller).
-    fn eval_lvalue(&mut self, node: Node<'a>, blk: BasicBlockIdx) -> RawPath {
+    fn eval_lvalue(&mut self, node: Node<'a>, blk: BasicBlockIdx) -> AccessPath {
         match node.kind() {
             "identifier" => self.build_var(self.node_text(node)),
             "global" => self.build_var(self.node_text(node)),
             "dot_index_expression" => {
                 let table = node.child_by_field_name("table");
                 let field = node.child_by_field_name("field");
-                let mut rp = table
+                let mut ap = table
                     .map(|t| self.eval_lvalue(t, blk))
                     .unwrap_or_else(|| self.build_var("_"));
                 if let Some(field) = field {
-                    rp.fields.push(PathSegment::symbol(self.node_text(field)));
+                    ap.push(PathSegment::field(self.node_text(field)));
                 }
-                rp
+                ap
             }
             "bracket_index_expression" => {
                 let table = node.child_by_field_name("table");
                 let key = node.child_by_field_name("field");
-                let mut rp = table
+                let mut ap = table
                     .map(|t| self.eval_lvalue(t, blk))
                     .unwrap_or_else(|| self.build_var("_"));
                 if let Some(key) = key {
-                    rp.fields.push(self.key_segment(key, blk));
+                    ap.push(self.key_segment(key, blk));
                 }
-                rp
+                ap
             }
             "parenthesized_expression" => match node.named_child(0) {
                 Some(inner) => self.eval_lvalue(inner, blk),
@@ -1926,17 +2331,11 @@ impl<'a> Lowerer<'a> {
                 // Not a syntactic lvalue (e.g. a call result being indexed): evaluate it and use
                 // the resulting variable as the base.
                 match self.eval_expr(node, blk) {
-                    Exp::Variable(v) => RawPath {
-                        base: v,
-                        fields: ThinVec::new(),
-                    },
+                    Exp::Path(ap) if ap.is_pathless() => ap,
                     other => {
                         let t = self.fresh_temp();
                         self.push_stmt(blk, StatementKind::assign(t.clone(), [other]));
-                        RawPath {
-                            base: t,
-                            fields: ThinVec::new(),
-                        }
+                        AccessPath::from(t)
                     }
                 }
             }
@@ -1948,12 +2347,21 @@ impl<'a> Lowerer<'a> {
     /// side effects and collapses to a generic element field.
     fn key_segment(&mut self, key: Node<'a>, blk: BasicBlockIdx) -> PathSegment {
         match key.kind() {
-            "string" => PathSegment::symbol(self.string_content(key)),
-            "number" => PathSegment::symbol(format!("[{}]", self.node_text(key))),
+            "string" => self.string_key_segment(key),
+            "number" => PathSegment::field(format!("[{}]", self.node_text(key))),
             _ => {
                 let _ = self.eval_expr(key, blk);
-                PathSegment::symbol("[_elem_]")
+                PathSegment::field("[_elem_]")
             }
+        }
+    }
+
+    /// The field a string-literal key names: the string's contents, except that `""`, which the
+    /// path grammar cannot spell as a field, becomes `[""]`, bracketed like a number key's `[1]`.
+    fn string_key_segment(&self, key: Node<'a>) -> PathSegment {
+        match self.string_content(key) {
+            s if s.is_empty() => PathSegment::field(r#"[""]"#),
+            s => PathSegment::field(s),
         }
     }
 
@@ -1974,25 +2382,22 @@ impl<'a> Lowerer<'a> {
                 .unwrap_or_else(nil_exp);
             let seg = if let Some(name) = field.child_by_field_name("name") {
                 match name.kind() {
-                    "identifier" | "global" => PathSegment::symbol(self.node_text(name)),
-                    "string" => PathSegment::symbol(self.string_content(name)),
-                    "number" => PathSegment::symbol(format!("[{}]", self.node_text(name))),
+                    "identifier" | "global" => PathSegment::field(self.node_text(name)),
+                    "string" => self.string_key_segment(name),
+                    "number" => PathSegment::field(format!("[{}]", self.node_text(name))),
                     _ => {
                         let _ = self.eval_expr(name, blk);
-                        PathSegment::symbol("[_elem_]")
+                        PathSegment::field("[_elem_]")
                     }
                 }
             } else {
                 // Positional array entry.
-                PathSegment::symbol("[_elem_]")
+                PathSegment::field("[_elem_]")
             };
-            let target = RawPath {
-                base: table.clone(),
-                fields: ThinVec::from(vec![seg]),
-            };
+            let target = AccessPath::new(table.clone(), [seg]);
             self.assign_to(blk, target, value);
         }
-        Exp::Variable(table)
+        Exp::variable(table)
     }
 
     /// Lowers an anonymous `function ... end` value into a first-class closure object. The object
@@ -2047,21 +2452,18 @@ impl<'a> Lowerer<'a> {
         );
         for u in &upvalues {
             let value = {
-                let rp = self.build_var(u);
-                Exp::from(self.emit_loads(blk, rp))
+                let ap = self.build_var(u);
+                Exp::from(self.emit_loads(blk, ap))
             };
-            let target = RawPath {
-                base: closure.clone(),
-                fields: ThinVec::from(vec![PathSegment::symbol(u)]),
-            };
+            let target = AccessPath::new(closure.clone(), [PathSegment::field(u)]);
             self.assign_to(blk, target, value);
         }
         self.closure_upvalues.insert(fidx, upvalues);
-        Exp::Variable(closure)
+        Exp::variable(closure)
     }
 
     /// If `name_node` names a first-class function value (a local/parameter that is not a defined
-    /// function), returns the callee's access path for an indirect call; otherwise `None` (the call
+    /// function), returns the callee's address for an indirect call; otherwise `None` (the call
     /// resolves by name). A `local function f`/global function is a defined name, so it stays a
     /// direct call.
     fn indirect_call_target(
@@ -2080,11 +2482,43 @@ impl<'a> Lowerer<'a> {
             return None;
         }
         match self.lookup(name) {
-            Some(Binding::Local | Binding::Param(_)) => {
-                let rp = self.eval_lvalue(name_node, blk);
-                Some(self.emit_loads(blk, rp))
+            // A borrowed local is called through its cell, unless the cell holds no function the
+            // index can see: the local aliases a name (`local get = ngx.req.get_headers` at chunk
+            // level), so a model of that name applies, unless that name is one of the
+            // `assigned_fields`; or `function f()` defines it, which assigns the local nothing.
+            Some(Binding::Cell(decl))
+                if decl != self.fidx
+                    && (self
+                        .qname_of(name_node)
+                        .is_some_and(|q| !self.assigned_fields.contains(&q))
+                        || self
+                            .defined_locals
+                            .get(&decl)
+                            .is_some_and(|d| d.contains(name))) =>
+            {
+                None
             }
-            _ => None,
+            Some(Binding::Local | Binding::Param(_) | Binding::Cell(_)) => {
+                let ap = self.eval_lvalue(name_node, blk);
+                Some(self.emit_loads(blk, ap))
+            }
+            // A closure's upvalue is called through the value it captured, with the same
+            // exceptions as a borrowed local.
+            None if self.cur_upvalues.contains(name)
+                && self
+                    .qname_of(name_node)
+                    .is_none_or(|q| self.assigned_fields.contains(&q))
+                && !self
+                    .borrowed
+                    .get(&self.fidx)
+                    .and_then(|b| b.get(name))
+                    .and_then(|decl| self.defined_locals.get(decl))
+                    .is_some_and(|d| d.contains(name)) =>
+            {
+                let ap = self.eval_lvalue(name_node, blk);
+                Some(self.emit_loads(blk, ap))
+            }
+            None => None,
         }
     }
 
@@ -2107,8 +2541,9 @@ impl<'a> Lowerer<'a> {
         let mut args: ThinVec<Exp> = ThinVec::new();
 
         // When the call is a hierarchy-resolvable method call (`o:m()` whose `m` is a known,
-        // non-opaque class method), capture the receiver variable and method name so it lowers to a
-        // `LuaCall` resolved via metatable/CHA rather than a name-based `DirectCall`.
+        // non-opaque class method, on an `o` that may be a class instance), capture the receiver
+        // variable and method name so it lowers to a `LuaCall` resolved via metatable/CHA rather
+        // than a name-based `DirectCall`.
         let mut lua_method: Option<(VariableRef, String)> = None;
 
         let callee = if let Some(name_node) = name_node {
@@ -2123,15 +2558,19 @@ impl<'a> Lowerer<'a> {
                     // Materialize the receiver into a variable so it can be both actual arg 0 and
                     // the `LuaCall` receiver.
                     let recv_var = match recv {
-                        Exp::Variable(v) => v,
+                        Exp::Path(ap) if ap.is_pathless() => ap.base,
                         other => {
                             let t = self.fresh_temp();
                             self.push_stmt(blk, StatementKind::assign(t.clone(), [other]));
                             t
                         }
                     };
-                    args.push(Exp::Variable(recv_var.clone()));
-                    if self.method_names.contains(&method) && !self.method_is_opaque(&method) {
+                    args.push(Exp::variable(recv_var.clone()));
+                    if self.method_names.contains(&method)
+                        && !self.method_is_opaque(&method)
+                        && !self.is_external_object(table)
+                        && !self.is_external_module(table)
+                    {
                         lua_method = Some((recv_var, method.clone()));
                     }
                 }
@@ -2164,7 +2603,7 @@ impl<'a> Lowerer<'a> {
             args.insert(0, Exp::from(callee_ap.clone()));
             CallStyle::FuncPtrCall {
                 callee: callee_ap,
-                signature: Some("indirect-call".to_string()),
+                signature: Some("indirect-call".into()),
             }
         } else if let Some((receiver, method)) = lua_method {
             // Resolved later via the receiver's object facts + the Lua CHA. The receiver is
@@ -2196,7 +2635,7 @@ impl<'a> Lowerer<'a> {
         self.cur_span = self.span(node);
         self.push_stmt(blk, StatementKind::CallAssign { style, rets, args });
         self.cur_span = saved;
-        Exp::Variable(result)
+        Exp::variable(result)
     }
 
     /// Recognizes standard-library calls that only move taint around (no callee definition and no
@@ -2225,7 +2664,7 @@ impl<'a> Lowerer<'a> {
             if base == Some("table") && field == Some("insert") && arg_nodes.len() >= 2 {
                 let mut target = self.eval_lvalue(arg_nodes[0], blk);
                 let value = self.eval_expr(*arg_nodes.last().unwrap(), blk);
-                target.fields.push(PathSegment::symbol("[_elem_]"));
+                target.push(PathSegment::field("[_elem_]"));
                 self.assign_to(blk, target, value);
                 return Some(nil_exp());
             }
@@ -2241,9 +2680,9 @@ impl<'a> Lowerer<'a> {
             // read of `t`'s generic element, so a generic `for` flows table elements into the loop
             // variables (see `lower_for`).
             "ipairs" | "pairs" if !arg_nodes.is_empty() => {
-                let mut rp = self.eval_lvalue(arg_nodes[0], blk);
-                rp.fields.push(PathSegment::symbol("[_elem_]"));
-                Some(Exp::from(self.emit_loads(blk, rp)))
+                let mut ap = self.eval_lvalue(arg_nodes[0], blk);
+                ap.push(PathSegment::field("[_elem_]"));
+                Some(Exp::from(self.emit_loads(blk, ap)))
             }
             // `select(k, ...)`: returns the selected varargs; over-approximate by flowing every
             // vararg operand into the result.
@@ -2254,7 +2693,7 @@ impl<'a> Lowerer<'a> {
                     .collect();
                 let t = self.fresh_temp();
                 self.push_stmt(blk, StatementKind::assign(t.clone(), srcs));
-                Some(Exp::Variable(t))
+                Some(Exp::variable(t))
             }
             _ => None,
         }
@@ -2304,7 +2743,7 @@ impl<'a> Lowerer<'a> {
             self.opaque_alloc_count += 1;
         }
         self.push_stmt(blk, StatementKind::assign(obj.clone(), sources));
-        Some(Exp::Variable(obj))
+        Some(Exp::variable(obj))
     }
 
     /// Whether a method name must take the name-based fallback because every class defining it has
@@ -2381,73 +2820,63 @@ impl<'a> Lowerer<'a> {
         VariableRef::new_local_idx(self.program[fidx].locals.get_or_intern(name))
     }
 
-    /// Builds a [`RawPath`] for a bare name: a parameter or local becomes a bare variable; a free
-    /// name is a field of the global heap (`$globals.name`), modeling `_ENV`.
-    fn build_var(&mut self, name: &str) -> RawPath {
+    /// Builds an [`AccessPath`] for a bare name: a parameter or local becomes a bare variable; a
+    /// free name is a field of the global `$_ENV` (`$_ENV.name`).
+    fn build_var(&mut self, name: &str) -> AccessPath {
         // A captured upvalue is stored in a field of the closure's self-parameter.
         if self.cur_upvalues.contains(name)
             && let Some(Binding::Param(idx)) = self.lookup("%self")
         {
-            return RawPath {
-                base: VariableRef::new_parameter(idx),
-                fields: ThinVec::from(vec![PathSegment::symbol(name)]),
-            };
+            return AccessPath::new(VariableRef::new_parameter(idx), [PathSegment::field(name)]);
         }
         match self.lookup(name) {
-            Some(Binding::Param(idx)) => RawPath {
-                base: VariableRef::new_parameter(idx),
-                fields: ThinVec::new(),
-            },
-            Some(Binding::Local) => RawPath {
-                base: self.local_ref(name),
-                fields: ThinVec::new(),
-            },
-            None => RawPath {
-                base: VariableRef::new_global(),
-                fields: ThinVec::from(vec![PathSegment::symbol(name)]),
-            },
+            Some(Binding::Param(idx)) => AccessPath::from(VariableRef::new_parameter(idx)),
+            Some(Binding::Local) => AccessPath::from(self.local_ref(name)),
+            Some(Binding::Cell(decl)) => {
+                AccessPath::new(self.cell_of(decl), [PathSegment::field(name)])
+            }
+            None => AccessPath::new(self.env(), [PathSegment::field(name)]),
         }
     }
 
-    /// Lowers the symbolic-field reads of `rp` into a sequence of loads appended to `blk`, and
-    /// returns the residual (offset-only / pathless) address as an access path.
-    fn emit_loads(&mut self, blk: BasicBlockIdx, rp: RawPath) -> AccessPath {
+    /// The global holding the cells of `decl`'s borrowed locals, one field per local. It is named
+    /// after `decl` (`a.b.%chunk` for a chunk), which is unique in the import, so two files' locals
+    /// of the same name stay apart. One cell serves every activation of `decl`.
+    fn cell_of(&mut self, decl: FunctionIdx) -> VariableRef {
+        let name = self.program[decl].name.clone();
+        if let Some(g) = self.program.global_named(&name) {
+            return VariableRef::global(g);
+        }
+        let site = self.cell_sites.get(&decl).copied();
+        let span = site.map(|n| self.span(n).span_id);
+        VariableRef::global(self.program.declare_global(&name, span))
+    }
+
+    /// Reads the memory part of `ap` into a temporary appended to `blk`
+    /// ([`ctadl_ir::cir::read_into_temp`]), and returns the temporary plus any trailing offsets.
+    fn emit_loads(&mut self, blk: BasicBlockIdx, ap: AccessPath) -> AccessPath {
         let mut stmts = Vec::new();
         let mut counter = self.temp_counter;
         let fidx = self.fidx;
         let locals = &mut self.program[fidx].locals;
-        let ap = load_access_path(rp.base, rp.fields, &mut stmts, || {
+        let addr = ctadl_ir::cir::read_into_temp(ap, &mut stmts, || {
             let v = VariableRef::new_local_idx(locals.get_or_intern(&format!("%t{counter}")));
             counter += 1;
             v
         });
         self.temp_counter = counter;
         self.push_stmts_stamped(blk, stmts);
-        ap
+        addr
     }
 
-    /// Assigns `value` into `target`: a bare variable becomes an [`StatementKind::Assign`]; a field
-    /// path becomes a store (with loads for intermediate dereferences).
-    fn assign_to(&mut self, blk: BasicBlockIdx, target: RawPath, value: Exp) {
-        if target.is_pathless() {
-            self.push_stmt(blk, StatementKind::assign(target.base, [value]));
-        } else {
-            let mut stmts = Vec::new();
-            let mut counter = self.temp_counter;
-            let fidx = self.fidx;
-            let locals = &mut self.program[fidx].locals;
-            store_access_path(target.base, target.fields, value, &mut stmts, || {
-                let v = VariableRef::new_local_idx(locals.get_or_intern(&format!("%t{counter}")));
-                counter += 1;
-                v
-            });
-            self.temp_counter = counter;
-            self.push_stmts_stamped(blk, stmts);
-        }
+    /// Assigns `value` into `target`: a copy to a bare variable, a store to any longer access
+    /// path.
+    fn assign_to(&mut self, blk: BasicBlockIdx, target: AccessPath, value: Exp) {
+        self.push_stmt(blk, StatementKind::assign(target, [value]));
     }
 
     /// Assigns multiple source values into `target` (a bare variable), flowing all of them in.
-    fn assign_multi(&mut self, blk: BasicBlockIdx, target: RawPath, srcs: Vec<Exp>) {
+    fn assign_multi(&mut self, blk: BasicBlockIdx, target: AccessPath, srcs: Vec<Exp>) {
         if target.is_pathless() {
             let sources: Vec<Exp> = if srcs.is_empty() {
                 vec![nil_exp()]
@@ -2483,6 +2912,17 @@ impl<'a> Lowerer<'a> {
         text.trim_matches(|c| c == '"' || c == '\'').to_string()
     }
 
+    /// The global `_ENV`. It is declared by the chunk of the first unit that names it: in Lua
+    /// each chunk has an `_ENV`, and every chunk's is the one global table.
+    fn env(&mut self) -> VariableRef {
+        if let Some(env) = self.program.globals.lookup("_ENV") {
+            return VariableRef::global(env);
+        }
+        let chunk = self.trees[self.unit].root_node();
+        let span = self.span(chunk).span_id;
+        VariableRef::global(self.program.declare_global("_ENV", Some(span)))
+    }
+
     fn span(&mut self, node: Node<'_>) -> SourceInfo {
         let start = node.start_byte() as u32;
         let len = (node.end_byte() - node.start_byte()) as u32;
@@ -2497,6 +2937,14 @@ fn empty_exp() -> Exp {
 
 fn nil_exp() -> Exp {
     Exp::new_str("nil")
+}
+
+/// `value(e)` for an operand that supplies only its value (S19); a constant stays as it is.
+fn value_of(e: Exp) -> Exp {
+    match e {
+        Exp::Path(ap) => Exp::Value(ap),
+        other => other,
+    }
 }
 
 /// Qualifies `name` under `module`. A module with an empty name (a single file imported as the
@@ -2534,6 +2982,32 @@ fn children_by_field<'a>(node: Node<'a>, field: &str) -> Vec<Node<'a>> {
     node.children_by_field_name(field, &mut cursor).collect()
 }
 
+/// Collects the identifiers under `node` that are read as values: every one but a callee name, a
+/// name that is declared or assigned, a table constructor's key, a label, and the field or method
+/// name of an index expression.
+fn value_names(src: &str, node: Node<'_>, out: &mut HashSet<String>) {
+    for (i, child) in named_of(node).into_iter().enumerate() {
+        let field = node.field_name_for_named_child(i as u32);
+        match (node.kind(), field) {
+            ("function_call" | "function_declaration" | "for_numeric_clause", Some("name"))
+            | ("dot_index_expression", Some("field"))
+            | ("method_index_expression", Some("method"))
+            | ("parameters" | "goto_statement" | "label_statement", _) => continue,
+            ("variable_list", _) if child.kind() == "identifier" => continue,
+            // `{ k = v }`, but not `{ [k] = v }`.
+            ("field", Some("name")) if node.child(0).is_some_and(|c| c.kind() != "[") => continue,
+            _ => {}
+        }
+        if child.kind() == "identifier" {
+            if let Ok(t) = child.utf8_text(src.as_bytes()) {
+                out.insert(t.trim().to_string());
+            }
+        } else {
+            value_names(src, child, out);
+        }
+    }
+}
+
 /// Collects the value-position identifier names referenced in `node`, not descending into nested
 /// function bodies. The `field`/`method` component of an index expression is a member name, not a
 /// variable reference, so only the `table` side is followed. Used to find a closure's free names.
@@ -2560,6 +3034,308 @@ fn collect_identifiers(src: &str, node: Node<'_>, out: &mut Vec<String>) {
     }
 }
 
+/// Finds, for one unit, the locals that functions borrow from an enclosing function, by resolving
+/// every name use against Lua's lexical scopes. It fills [`Lowerer::borrowed`] with every such use
+/// and [`Lowerer::cells`] with the locals to keep in a cell: those used from a function that
+/// closure capture ([`Lowerer::eval_closure`]) does not serve, i.e. anything but an anonymous
+/// function directly inside the declaring one. It also fills [`Lowerer::reassigned`].
+///
+/// Its scopes follow the lowerer's ([`Lowerer::lower_stmts`]), not Lua's where they differ: an
+/// `if` branch opens no scope.
+struct BorrowScan<'s, 'a> {
+    src: &'s str,
+    unit: usize,
+    func_by_node: &'s HashMap<(usize, usize), FunctionIdx>,
+    /// Enclosing functions, innermost last, each with its definition node and whether it is an
+    /// anonymous function.
+    frames: Vec<(FunctionIdx, Node<'a>, bool)>,
+    /// Lexical scopes, innermost last, each with the index in `frames` of the function it is in.
+    scopes: Vec<(usize, HashSet<String>)>,
+    borrowed: &'s mut HashMap<FunctionIdx, HashMap<String, FunctionIdx>>,
+    cells: &'s mut HashMap<FunctionIdx, HashSet<String>>,
+    cell_sites: &'s mut HashMap<FunctionIdx, Node<'a>>,
+    defined_locals: &'s mut HashMap<FunctionIdx, HashSet<String>>,
+    reassigned: &'s mut HashMap<FunctionIdx, HashSet<String>>,
+    /// Locals declared so far, by declaring function, to find the ones declared twice.
+    declared: HashMap<FunctionIdx, HashSet<String>>,
+}
+
+impl<'s, 'a> BorrowScan<'s, 'a> {
+    /// Scans the function `fidx`, whose definition is `node`, with parameters `params`.
+    fn function(
+        &mut self,
+        fidx: FunctionIdx,
+        node: Node<'a>,
+        anonymous: bool,
+        params: Vec<String>,
+        body: Node<'a>,
+    ) {
+        self.frames.push((fidx, node, anonymous));
+        self.scopes
+            .push((self.frames.len() - 1, params.into_iter().collect()));
+        self.block(body);
+        self.scopes.pop();
+        self.frames.pop();
+    }
+
+    /// Scans a nested function definition or declaration.
+    fn nested(&mut self, node: Node<'a>) {
+        let Some(&fidx) = self.func_by_node.get(&(self.unit, node.id())) else {
+            return;
+        };
+        let mut params = Vec::new();
+        if node
+            .child_by_field_name("name")
+            .is_some_and(|n| n.kind() == "method_index_expression")
+        {
+            params.push("self".to_string());
+        }
+        if let Some(p) = node.child_by_field_name("parameters") {
+            params.extend(
+                named_of(p)
+                    .into_iter()
+                    .filter(|n| n.kind() == "identifier")
+                    .map(|n| self.text(n).to_string()),
+            );
+        }
+        let body = node.child_by_field_name("body").unwrap_or(node);
+        self.function(
+            fidx,
+            node,
+            node.kind() == "function_definition",
+            params,
+            body,
+        );
+    }
+
+    fn text(&self, node: Node<'_>) -> &'s str {
+        node.utf8_text(self.src.as_bytes()).unwrap_or("").trim()
+    }
+
+    fn declare(&mut self, name: &str) {
+        let (frame, scope) = self.scopes.last_mut().unwrap();
+        scope.insert(name.to_string());
+        let decl = self.frames[*frame].0;
+        if !self
+            .declared
+            .entry(decl)
+            .or_default()
+            .insert(name.to_string())
+        {
+            self.reassigned
+                .entry(decl)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    /// Records that `name`, a local in scope here, may change value after its declaration.
+    fn reassign(&mut self, name: &str) {
+        if let Some(frame) = self.declarer(name) {
+            let (decl, _, _) = self.frames[frame];
+            self.reassigned
+                .entry(decl)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
+        self.scopes.push((self.frames.len() - 1, HashSet::new()));
+        f(self);
+        self.scopes.pop();
+    }
+
+    /// The index in `frames` of the function that declares the local `name` in scope here.
+    fn declarer(&self, name: &str) -> Option<usize> {
+        let (frame, _) = self.scopes.iter().rev().find(|(_, s)| s.contains(name))?;
+        Some(*frame)
+    }
+
+    /// Resolves a use of `name` in the innermost function.
+    fn use_name(&mut self, name: &str) {
+        let Some(decl_frame) = self.declarer(name) else {
+            return;
+        };
+        let here = self.frames.len() - 1;
+        if decl_frame == here {
+            return;
+        }
+        let (decl, decl_node, _) = self.frames[decl_frame];
+        let (user, _, anonymous) = self.frames[here];
+        self.borrowed
+            .entry(user)
+            .or_default()
+            .entry(name.to_string())
+            .or_insert(decl);
+        let captured = anonymous && decl_frame + 1 == here;
+        if !captured {
+            self.cells.entry(decl).or_default().insert(name.to_string());
+            self.cell_sites.entry(decl).or_insert(decl_node);
+        }
+    }
+
+    /// Scans the statements of a `block` or `chunk`, in order.
+    fn block(&mut self, body: Node<'a>) {
+        for s in named_of(body) {
+            self.statement(s);
+        }
+    }
+
+    fn statement(&mut self, s: Node<'a>) {
+        match s.kind() {
+            "variable_declaration" => {
+                let Some(child) = s.named_child(0) else {
+                    return;
+                };
+                let names = match child.kind() {
+                    "assignment_statement" => {
+                        // The values are evaluated before the new locals are in scope.
+                        if let Some(el) = child_of_kind(child, "expression_list") {
+                            self.expr(el);
+                        }
+                        child_of_kind(child, "variable_list").map(named_of)
+                    }
+                    "variable_list" => Some(named_of(child)),
+                    _ => None,
+                };
+                for n in names.unwrap_or_default() {
+                    if n.kind() == "identifier" {
+                        self.declare(self.text(n));
+                    }
+                }
+            }
+            "function_declaration" => {
+                // A `local function f` is in scope in its own body. Any other definition's name
+                // is an access path the lowering never assigns, even when it names a local.
+                if let Some(name) = s.child_by_field_name("name")
+                    && name.kind() == "identifier"
+                {
+                    let name = self.text(name);
+                    if is_local_declaration(s) {
+                        self.declare(name);
+                    } else if let Some(frame) = self.declarer(name) {
+                        let (decl, _, _) = self.frames[frame];
+                        self.defined_locals
+                            .entry(decl)
+                            .or_default()
+                            .insert(name.to_string());
+                        self.reassign(name);
+                    }
+                }
+                self.nested(s);
+            }
+            "do_statement" | "while_statement" => {
+                if let Some(c) = s.child_by_field_name("condition") {
+                    self.expr(c);
+                }
+                self.scoped(|this| {
+                    if let Some(body) = s.child_by_field_name("body") {
+                        this.block(body);
+                    }
+                });
+            }
+            "repeat_statement" => self.scoped(|this| {
+                if let Some(body) = s.child_by_field_name("body") {
+                    this.block(body);
+                }
+                if let Some(c) = s.child_by_field_name("condition") {
+                    this.expr(c);
+                }
+            }),
+            "if_statement" => {
+                let mut cursor = s.walk();
+                for part in s.named_children(&mut cursor) {
+                    match part.kind() {
+                        "block" => self.block(part),
+                        "elseif_statement" | "else_statement" => {
+                            let mut c = part.walk();
+                            for p in part.named_children(&mut c) {
+                                if p.kind() == "block" {
+                                    self.block(p);
+                                } else {
+                                    self.expr(p);
+                                }
+                            }
+                        }
+                        _ => self.expr(part),
+                    }
+                }
+            }
+            "for_statement" => {
+                let clause = s.child_by_field_name("clause");
+                let mut vars = Vec::new();
+                if let Some(clause) = clause {
+                    let mut cursor = clause.walk();
+                    for part in clause.named_children(&mut cursor) {
+                        match part.kind() {
+                            "variable_list" => vars.extend(named_of(part)),
+                            _ if clause.kind() == "for_numeric_clause"
+                                && clause.child_by_field_name("name") == Some(part) =>
+                            {
+                                vars.push(part)
+                            }
+                            _ => self.expr(part),
+                        }
+                    }
+                }
+                self.scoped(|this| {
+                    for v in vars {
+                        if v.kind() == "identifier" {
+                            this.declare(this.text(v));
+                        }
+                    }
+                    if let Some(body) = s.child_by_field_name("body") {
+                        this.block(body);
+                    }
+                });
+            }
+            "assignment_statement" => {
+                for t in child_of_kind(s, "variable_list")
+                    .map(named_of)
+                    .unwrap_or_default()
+                {
+                    if t.kind() == "identifier" {
+                        self.reassign(self.text(t));
+                    }
+                }
+                self.expr(s);
+            }
+            "goto_statement" | "label_statement" => {}
+            _ => self.expr(s),
+        }
+    }
+
+    /// Scans an expression (or a statement with no scope of its own) for name uses.
+    fn expr(&mut self, node: Node<'a>) {
+        match node.kind() {
+            "identifier" => self.use_name(self.text(node)),
+            "function_definition" => self.nested(node),
+            "dot_index_expression" | "method_index_expression" => {
+                if let Some(t) = node.child_by_field_name("table") {
+                    self.expr(t);
+                }
+            }
+            // `{ name = v }`: `name` is a key, not a use.
+            "field"
+                if node
+                    .child_by_field_name("name")
+                    .is_some_and(|n| n.kind() == "identifier") =>
+            {
+                if let Some(v) = node.child_by_field_name("value") {
+                    self.expr(v);
+                }
+            }
+            _ => {
+                let mut cursor = node.walk();
+                for child in node.children(&mut cursor) {
+                    self.expr(child);
+                }
+            }
+        }
+    }
+}
+
 /// Collects all label names in a function body, not descending into nested functions.
 fn collect_label_names(src: &str, node: Node<'_>, out: &mut Vec<String>) {
     let mut cursor = node.walk();
@@ -2582,7 +3358,7 @@ fn collect_label_names(src: &str, node: Node<'_>, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctadl_ir::mir::visit::Visitor;
+    use ctadl_ir::cir::visit::Visitor;
 
     /// Imports one in-memory file as module `m`.
     fn import_str(src: &str) -> ProgramInfo {
@@ -2600,7 +3376,9 @@ mod tests {
                 source: (*src).to_string(),
             })
             .collect();
-        lower_lua_units(units).expect("lua lowering failed")
+        let info = lower_lua_units(units).expect("lua lowering failed");
+        info.program.verify().expect("the program verifies");
+        info
     }
 
     /// The names of every function in the imported program, sorted.
@@ -2618,8 +3396,8 @@ mod tests {
 
     /// The recovered `(class, method)` pairs, sorted, ignoring the function-id column.
     fn method_pairs(vmt: &VirtualMethodTable) -> Vec<(String, String)> {
-        match vmt {
-            VirtualMethodTable::Lua { methods, .. } => {
+        match &vmt.dispatch {
+            Dispatch::Lua { methods, .. } => {
                 let mut v: Vec<(String, String)> = methods
                     .iter()
                     .map(|(cls, m, _fid)| (cls.to_string(), m.to_string()))
@@ -2627,41 +3405,48 @@ mod tests {
                 v.sort();
                 v
             }
-            other => panic!("expected VirtualMethodTable::Lua, got {other:?}"),
+            other => panic!("expected Dispatch::Lua, got {other:?}"),
         }
     }
 
-    /// The VMT's `(simple name, fully-qualified name)` pair for every function, sorted by
+    /// The `(simple name, fully-qualified name)` pair of every lowered function, sorted by
     /// qualified name.
-    fn vmt_functions(vmt: &VirtualMethodTable) -> Vec<(String, String)> {
-        match vmt {
-            VirtualMethodTable::Lua { functions, .. } => {
-                let mut v: Vec<(String, String)> = functions
-                    .iter()
-                    .map(|(simple, fq)| (simple.to_string(), fq.to_string()))
-                    .collect();
-                v.sort_by(|a, b| a.1.cmp(&b.1));
-                v
-            }
-            other => panic!("expected VirtualMethodTable::Lua, got {other:?}"),
-        }
+    fn vmt_functions(info: &ProgramInfo) -> Vec<(String, String)> {
+        let lowered: HashSet<&str> = info
+            .program
+            .functions
+            .functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        vmt_names(&info.vmt, |fq| lowered.contains(fq))
     }
 
-    /// The VMT's `(simple name, fully-qualified name)` pair for every external.
-    fn vmt_externals(vmt: &VirtualMethodTable) -> Vec<(String, String)> {
-        match vmt {
-            VirtualMethodTable::Lua { externals, .. } => externals
-                .iter()
-                .map(|(simple, fq)| (simple.to_string(), fq.to_string()))
-                .collect(),
-            other => panic!("expected VirtualMethodTable::Lua, got {other:?}"),
-        }
+    /// The `(simple name, fully-qualified name)` pair of every external: a name the table
+    /// describes and the program does not lower.
+    fn vmt_externals(info: &ProgramInfo) -> Vec<(String, String)> {
+        let lowered: HashSet<&str> = info
+            .program
+            .functions
+            .functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        vmt_names(&info.vmt, |fq| !lowered.contains(fq))
+    }
+
+    fn vmt_names(vmt: &VirtualMethodTable, keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        vmt.names
+            .iter()
+            .filter(|n| keep(n.fq.as_ref()))
+            .map(|n| (n.simple.to_string(), n.fq.to_string()))
+            .collect()
     }
 
     /// The recovered `subclass -> parent` edges, sorted.
     fn hierarchy_edges(vmt: &VirtualMethodTable) -> Vec<(String, String)> {
-        match vmt {
-            VirtualMethodTable::Lua { hierarchy, .. } => {
+        match &vmt.dispatch {
+            Dispatch::Lua { hierarchy, .. } => {
                 let mut v: Vec<(String, String)> = hierarchy
                     .iter()
                     .flat_map(|(sub, sups)| {
@@ -2672,7 +3457,7 @@ mod tests {
                 v.sort();
                 v
             }
-            other => panic!("expected VirtualMethodTable::Lua, got {other:?}"),
+            other => panic!("expected Dispatch::Lua, got {other:?}"),
         }
     }
 
@@ -2738,10 +3523,14 @@ mod tests {
     fn vmt_carries_a_simple_name_for_every_function() {
         // Every kind of definition the frontend names: the synthetic chunk, a `local function`, a
         // module-table field, a `:` method, and an anonymous function. The VMT's simple name is the
-        // identifier each definition writes, never the module qualification around it.
+        // identifier each definition writes, never the module qualification around it. A `local
+        // function` used as a value (`run`) also gets the `%ptr` function its value points to; one
+        // only called (`helper`) does not.
         let src = r#"
             local M = {}
             local function helper() return 1 end
+            local function run(x) return x end
+            M.run = run
             function M.read() return helper() end
             local Account = {}
             Account.__index = Account
@@ -2751,22 +3540,30 @@ mod tests {
         "#;
         let info = import_str(src);
         assert_eq!(
-            vmt_functions(&info.vmt),
+            vmt_functions(&info),
             vec![
                 ("%anon0".to_string(), "m.%anon0".to_string()),
                 ("%chunk".to_string(), "m.%chunk".to_string()),
                 ("deposit".to_string(), "m.Account.deposit".to_string()),
                 ("helper".to_string(), "m.helper".to_string()),
                 ("read".to_string(), "m.read".to_string()),
+                ("run".to_string(), "m.run".to_string()),
+                ("run%ptr".to_string(), "m.run%ptr".to_string()),
             ]
         );
         // The column covers the whole program, not just the class methods.
         assert_eq!(
-            vmt_functions(&info.vmt)
+            vmt_functions(&info)
                 .iter()
                 .map(|(_, fq)| fq.clone())
                 .collect::<Vec<_>>(),
             function_names(&info)
+        );
+        let dump = info.program.to_string();
+        assert!(
+            dump.contains("assign %L2 = ptr<m.run%ptr>")
+                && dump.contains("%L0, %L1 = direct-call m.run(@p1)"),
+            "{dump}"
         );
     }
 
@@ -2786,7 +3583,7 @@ mod tests {
         "#;
         let info = import_str(src);
         assert_eq!(
-            vmt_externals(&info.vmt),
+            vmt_externals(&info),
             vec![
                 ("execute".to_string(), "os.execute".to_string()),
                 ("format".to_string(), "string.format".to_string()),
@@ -2797,7 +3594,7 @@ mod tests {
         // The simple name of a dotted external is its last component -- there is no definition
         // site to read one off, unlike `functions`.
         assert!(
-            !vmt_functions(&info.vmt)
+            !vmt_functions(&info)
                 .iter()
                 .any(|(_, fq)| fq == "os.execute"),
             "an external must not also appear as a defined function"
@@ -2815,7 +3612,7 @@ mod tests {
         "#;
         let info = import_str(src);
         assert_eq!(
-            vmt_functions(&info.vmt),
+            vmt_functions(&info),
             vec![
                 ("%chunk".to_string(), "m.%chunk".to_string()),
                 ("f".to_string(), "m.f".to_string()),
@@ -2910,6 +3707,101 @@ mod tests {
         f.0
     }
 
+    /// The method names of every `LuaCall` in `function`, in order.
+    fn lua_calls(info: &ProgramInfo, function: &str) -> Vec<String> {
+        #[derive(Default)]
+        struct LuaCallFinder(Vec<String>);
+        impl Visitor for LuaCallFinder {
+            fn visit_call_style(&mut self, style: &CallStyle) {
+                if let CallStyle::LuaCall { method, .. } = style {
+                    self.0.push(method.to_string());
+                }
+            }
+        }
+        let func = info
+            .program
+            .functions
+            .functions
+            .iter()
+            .find(|f| f.name == function)
+            .unwrap_or_else(|| panic!("no function named {function}"));
+        let mut f = LuaCallFinder::default();
+        f.visit_function_data(FunctionIdx::new(0), func);
+        f.0
+    }
+
+    #[test]
+    fn a_method_call_on_an_external_constructors_object_is_by_name() {
+        // An object an external module's `new` makes is no instance of a project class, so a
+        // method call on it is a call of the bare method name, not a dispatch to every project
+        // method of that name (`cache.get`). That holds for a local of the calling function, for
+        // one a closure captures or a function borrows, for the call itself as receiver, and for
+        // the external module table itself (`lrucache:new()`). A project constructor's object,
+        // also when its module is required under another root (`app.cache` may be `cache`), a
+        // reassigned local and a local that shadows one still dispatch.
+        let cache = r#"
+            local _M = {}
+            local mt = { __index = _M }
+            function _M.new() return setmetatable({}, mt) end
+            function _M:get() end
+            return _M
+        "#;
+        let user = r#"
+            local lrucache = require "resty.lrucache"
+            local LRU = lrucache.new(10)
+            local run
+            do
+              local OUTPUT = require("string.buffer").new(32)
+              run = function() return OUTPUT:get() end
+            end
+            local function borrowed() return LRU:get() end
+            local function direct()
+              local red = require("resty.redis"):new()
+              red:get()
+              require("string.buffer").new():get()
+              local c = require("cache").new()
+              c:get()
+              local r = lrucache.new(1)
+              r = c
+              r:get()
+              local p = require("app.cache").new()
+              p:get()
+              lrucache:new()
+              local m = require("app.cache")
+              m:new()
+            end
+            local function shadow()
+              local LRU = require("cache").new()
+              LRU:get()
+            end
+        "#;
+        let info = import_modules(&[("cache", cache), ("user", user)]);
+        assert_eq!(direct_calls(&info, "user.%anon0"), vec!["get"]);
+        assert!(lua_calls(&info, "user.%anon0").is_empty());
+        assert_eq!(direct_calls(&info, "user.borrowed"), vec!["get"]);
+        assert!(lua_calls(&info, "user.borrowed").is_empty());
+        assert_eq!(
+            direct_calls(&info, "user.direct"),
+            vec![
+                "require",
+                "new",
+                "get",
+                "string.buffer.new",
+                "get",
+                "cache.new",
+                "resty.lrucache.new",
+                "app.cache.new",
+                "new",
+                "require",
+            ]
+        );
+        assert_eq!(
+            lua_calls(&info, "user.direct"),
+            vec!["get", "get", "get", "new"]
+        );
+        assert_eq!(lua_calls(&info, "user.shadow"), vec!["get"]);
+    }
+
     #[test]
     fn calls_resolve_through_require_and_aliases() {
         // A `require`d module, a field of it, and an alias of an external API each resolve to the
@@ -2923,11 +3815,14 @@ mod tests {
             local request = require "kong.pdk.request"
             local get_headers = request.get_headers
             local ngx_headers = ngx.req.get_headers
+            local g
+            function g() end
             local function run()
               request.get_headers()
               get_headers()
               ngx_headers()
               kong.request.get_header()
+              g()
             end
         "#;
         let info = import_modules(&[("kong.pdk.request", request), ("handler", handler)]);
@@ -2941,6 +3836,9 @@ mod tests {
                 // colliding with the `get_headers` above.
                 "ngx.req.get_headers",
                 "kong.request.get_header",
+                // A borrowed local that only names a definition (`function g()` assigns nothing
+                // to the local) is still called directly, not through its empty cell.
+                "g",
             ]
         );
         // The `require` itself is a call to the required module's chunk, so the module table it
@@ -2949,6 +3847,49 @@ mod tests {
             direct_calls(&info, "handler.%chunk"),
             vec!["kong.pdk.request.%chunk"]
         );
+    }
+
+    #[test]
+    fn a_nested_function_sees_its_enclosing_functions_aliases() {
+        // A nested function resolves a name it borrows the way the function that declares it
+        // would, whether named or anonymous, at any depth, and for a chunk local declared in a
+        // block. A local that is assigned after its declaration, anywhere, denotes no name.
+        let request = r#"
+            local _M = {}
+            function _M.get_headers() end
+            return _M
+        "#;
+        let handler = r#"
+            local function setup()
+              local request = require "kong.pdk.request"
+              local loadstring = loadstring
+              local sub = string.sub
+              local log = ngx.log
+              local say
+              if ngx then say = ngx.say end
+              local function run(s)
+                request.get_headers()
+                loadstring(s)
+                log(s)
+                say(s)
+                local function deeper() sub(s) end
+              end
+              local function quiet() log = print end
+              return function(s) sub(s) end
+            end
+            do
+              local get = ngx.req.get_headers
+              function M_get() get() end
+            end
+        "#;
+        let info = import_modules(&[("kong.pdk.request", request), ("handler", handler)]);
+        assert_eq!(
+            direct_calls(&info, "handler.run"),
+            vec!["kong.pdk.request.get_headers", "loadstring"]
+        );
+        assert_eq!(direct_calls(&info, "handler.deeper"), vec!["string.sub"]);
+        assert_eq!(direct_calls(&info, "handler.%anon0"), vec!["string.sub"]);
+        assert_eq!(direct_calls(&info, "M_get"), vec!["ngx.req.get_headers"]);
     }
 
     #[test]
@@ -2980,6 +3921,25 @@ mod tests {
             direct_calls(&info, "kong.pdk.request._REQUEST.get_header"),
             vec!["kong.pdk.request._REQUEST.get_headers"]
         );
+    }
+
+    /// `_ENV` is declared by the whole chunk of the first unit that names a free variable,
+    /// whichever unit is lowered first.
+    #[test]
+    fn env_is_declared_at_the_first_chunk_that_names_it() {
+        let quiet = "local x = 1\n";
+        let loud = "print(x)\n";
+        let info = import_modules(&[("a", quiet), ("b", loud), ("c", loud)]);
+        let env = info
+            .program
+            .globals
+            .lookup("_ENV")
+            .expect("_ENV is declared");
+        let span = info.program.globals.get(env).unwrap().span.expect("a span");
+        let (artifact, span) = info.source_info.resolve(span).expect("the span resolves");
+        assert_eq!(artifact.canonical_path, "b.lua");
+        assert_eq!(span.start, 0);
+        assert_eq!(span.len, SpanLen::ByteLen(loud.len() as u32));
     }
 
     #[test]
@@ -3040,14 +4000,161 @@ mod tests {
     fn a_local_holding_a_closure_is_still_an_indirect_call() {
         // Aliasing must not swallow first-class function values: `h` denotes no name, so the call
         // stays resolved by data flow rather than becoming a direct edge to something named `h`.
+        // The same holds for `cb`, which `run` borrows from the chunk: it is called through its
+        // cell. An anonymous closure likewise calls a parameter or local of its enclosing function
+        // through the value it captured, not a function of the same name (here the chunk's
+        // `resolve`). Only a local that `function f()` defines holds nothing, so a call through it
+        // (`helper`) stays by name.
         let src = r#"
+            local cb = function(x) return x end
             local function run(g)
               local h = function(x) return x end
-              return h(1), g(2)
+              return h(1), g(2), cb(3)
+            end
+            local function wrap(f, resolve)
+              return function(v) resolve(f(v)) end
+            end
+            local function all(new)
+              local done = function(x) return x end
+              return new(function(resolve, reject)
+                later(function(v) resolve(v); done(v) end)
+              end)
+            end
+            local function resolve(v) end
+            local helper
+            if x then
+              function helper() return 1 end
+              add(function() helper() end)
             end
         "#;
         let info = import_modules(&[("m", src)]);
         assert_eq!(direct_calls(&info, "m.run"), Vec::<String>::new());
+        // `%anon0` and `%anon1` are `cb` and `h`; `%anon2` is `wrap`'s closure, `%anon5` the one
+        // passed to `later` and `%anon6` the one passed to `add`.
+        assert_eq!(direct_calls(&info, "m.%anon2"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon5"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "m.%anon6"), ["helper"]);
+        let dump = info.program.to_string();
+        assert!(dump.contains("assign %L0 = @p0.resolve "), "{dump}");
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, %L2)"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("funcptr-call %L0 <indirect-call>(%L0, @p1)"),
+            "{dump}"
+        );
+
+        // An alias of a module field that holds a closure names no definition, so a nested
+        // function calls it through its cell too, whether the alias is made at chunk level or in
+        // the enclosing function, and an anonymous closure that captures the alias calls it
+        // through the value.
+        let tools = r#"
+            local _M = {}
+            local yield
+            do yield = function() end end
+            _M.yield = yield
+            return _M
+        "#;
+        let caller = r#"
+            local yield = require("kong.tools.yield").yield
+            local function run() yield() end
+            local function setup()
+              local yield_too = require("kong.tools.yield").yield
+              local function inner() yield_too() end
+            end
+            local function wrap()
+              local y = require("kong.tools.yield").yield
+              return function() y() end
+            end
+        "#;
+        // A spec that mocks a field of a module outside the import does not make the module's
+        // name for it a value elsewhere: a model of that name still applies.
+        let mock = r#"
+            local pl_path = require "pl.path"
+            pl_path.exists = function() return true end
+        "#;
+        let caller = format!(
+            "{caller}\nlocal exists = require(\"pl.path\").exists\nlocal function check() exists() end"
+        );
+        let info = import_modules(&[
+            ("kong.tools.yield", tools),
+            ("spec.mock", mock),
+            ("caller", &caller),
+        ]);
+        assert_eq!(direct_calls(&info, "caller.run"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "caller.inner"), Vec::<String>::new());
+        // `%anon2` (`%anon0` and `%anon1` are the other modules' closures) is `wrap`'s closure, whose
+        // upvalue `y` is such an alias.
+        assert_eq!(direct_calls(&info, "caller.%anon2"), Vec::<String>::new());
+        assert_eq!(direct_calls(&info, "caller.check"), vec!["pl.path.exists"]);
+    }
+
+    /// The sources of every assignment to a temporary in function `name`, in order, each source
+    /// spelled `value` for `Exp::Value`, `path` for `Exp::Path` and `const` otherwise.
+    fn temp_assign_kinds(info: &ProgramInfo, name: &str) -> Vec<Vec<&'static str>> {
+        let f = info
+            .program
+            .functions
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .expect("function");
+        let mut out = Vec::new();
+        for bb in f.blocks.iter() {
+            for st in &bb.statements {
+                if let StatementKind::Assign { dest, sources } = &st.kind
+                    && dest.is_pathless()
+                    && let Some(l) = dest.base.variable.local()
+                    && f.locals.name(l).starts_with("%t")
+                    && !matches!(sources.as_slice(), [Exp::Str(_)])
+                {
+                    out.push(
+                        sources
+                            .iter()
+                            .map(|e| match e {
+                                Exp::Value(_) => "value",
+                                Exp::Path(_) => "path",
+                                _ => "const",
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn arithmetic_and_comparisons_supply_values_only() {
+        // S19: arithmetic, bitwise operations, comparisons, unary minus, `not` and `#` take their
+        // operands' values only. `and`/`or` evaluate to an operand, and `..` builds a string from
+        // its operands' contents, so both of theirs flow whole.
+        let src = r#"
+            local function f(a, b)
+              local x = a + b
+              local y = a < b
+              local z = a & b
+              local w = -a
+              local n = #a
+              local s = a .. b
+              local o = a or b
+              return x, y, z, w, n, s, o
+            end
+        "#;
+        let info = import_str(src);
+        assert_eq!(
+            temp_assign_kinds(&info, "m.f"),
+            vec![
+                vec!["value", "value"],
+                vec!["value", "value"],
+                vec!["value", "value"],
+                vec!["value"],
+                vec!["value"],
+                vec!["path", "path"],
+                vec!["path", "path"],
+            ]
+        );
     }
 
     #[test]
@@ -3075,6 +4182,116 @@ mod tests {
         std::fs::write(&file, &bytes).expect("writing source");
 
         let info = import_lua(dir.path()).expect("import of a non-UTF-8 file failed");
+        info.program.verify().expect("the program verifies");
         assert!(function_names(&info).contains(&"m.hello".to_string()));
+    }
+
+    /// A free name is a field of the one global `$_ENV`: `kong.request.x` is
+    /// `$_ENV.kong.request.x`, and a write to a free name a store to `$_ENV`'s field.
+    #[test]
+    fn a_free_name_is_a_field_of_env() {
+        let src = r#"
+            function read() return kong.request.x end
+            function write(v) counter = v end
+        "#;
+        let info = import_str(src);
+        let globals: Vec<String> = info
+            .program
+            .globals
+            .iter_enumerated()
+            .map(|(_, g)| g.name.to_string())
+            .collect();
+        assert_eq!(globals, ["_ENV"]);
+        let dump = info.program.to_string();
+        assert!(dump.contains("$_ENV.kong"), "{dump}");
+        assert!(dump.contains("store $_ENV.counter := "), "{dump}");
+    }
+
+    /// A chunk's `...` is the chunk's arguments (what `require` or the command line passes), not
+    /// a global named `...`.
+    #[test]
+    fn a_chunk_vararg_is_its_parameter() {
+        let info = import_str("local a, b = ...\nsink(a)\n");
+        let dump = info.program.to_string();
+        assert!(!dump.contains("$_ENV"), "{dump}");
+        assert!(
+            dump.contains("define m.%chunk(@p0[shared_fields])"),
+            "{dump}"
+        );
+        assert!(dump.contains("= @p0 "), "{dump}");
+    }
+
+    /// A local that a named function uses lives in a cell, a field of a global named after the
+    /// function that declares it (`%chunk` for a chunk-level local), which the declarer and the
+    /// user both read and write; a parameter is copied into its cell on entry. Each file's chunk
+    /// has its own, so two files' locals of one name stay apart. A local no other function uses
+    /// stays a plain local, and one only a directly nested closure uses is still captured into the
+    /// closure object.
+    #[test]
+    fn a_borrowed_local_is_a_cell_of_its_declarer() {
+        let chunk = "local c = source()\nlocal d = 1\nlocal function f() sink(c) end\n";
+        let outer = r#"
+            function outer(p)
+                local q = p
+                local r = p
+                local function inner() sink(p, q) end
+                local k = function() return q, r end
+            end
+        "#;
+        let info = import_modules(&[("a", &format!("{chunk}{outer}")), ("b", chunk)]);
+        let mut globals: Vec<String> = info
+            .program
+            .globals
+            .iter_enumerated()
+            .map(|(_, g)| g.name.to_string())
+            .collect();
+        globals.sort();
+        assert_eq!(globals, ["a.%chunk", "b.%chunk", "outer"]);
+        let dump = info.program.to_string();
+        assert!(dump.contains("store $a\\.%chunk.c := "), "{dump}");
+        assert!(dump.contains("assign %L0 = $a\\.%chunk.c "), "{dump}");
+        assert!(!dump.contains(".d "), "{dump}");
+        assert!(dump.contains("store $outer.p := @p0 "), "{dump}");
+        assert!(dump.contains("store $outer.q := "), "{dump}");
+        assert!(!dump.contains("$outer.r"), "{dump}");
+        assert!(dump.contains(".r := "), "{dump}");
+    }
+
+    /// The empty string is a table key like any other, but the path grammar has no spelling for
+    /// an empty field: every path must print and parse back to itself, or the index written from
+    /// it cannot be read.
+    #[test]
+    fn an_empty_string_key_is_a_spellable_field() {
+        #[derive(Default)]
+        struct Paths(Vec<AccessPath>);
+        impl Visitor for Paths {
+            fn visit_access_path(&mut self, ap: &AccessPath) {
+                self.0.push(ap.clone());
+            }
+        }
+        let src = r#"
+            local t = { [""] = source() }
+            t[""] = source()
+            sink(t[""])
+        "#;
+        let info = import_str(src);
+        let mut paths = Paths::default();
+        paths.visit_program(&info.program);
+        let mut empty_key_uses = 0;
+        for ap in &paths.0 {
+            let printed = path_to_string(&ap.segments);
+            assert_eq!(
+                parse_segments(&printed).as_ref(),
+                Ok(&ap.segments.to_vec()),
+                "{ap} prints its path as {printed:?}"
+            );
+            empty_key_uses += ap
+                .segments
+                .iter()
+                .filter(|s| **s == PathSegment::field(r#"[""]"#))
+                .count();
+        }
+        // The constructor's key, the store and the load all name the one field.
+        assert_eq!(empty_key_uses, 3, "{}", info.program);
     }
 }

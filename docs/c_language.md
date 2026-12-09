@@ -7,6 +7,11 @@ already been preprocessed.
 
 ## Limitations
 
+These are the C frontend's own limitations. Limitations that affect results across frontends,
+including C's `&s.f` and file-scope initializers, are listed in [limitations.md](limitations.md),
+and the conventions C is lowered by are described in the crate docs of `frontends/ctadl-c`
+(spec S19 in [ir.md](ir.md)).
+
 ### Initializer in `if (int x = 0; x > 7)`
 
 Not standard C. Tree-sitter wraps it in an `ERROR` node, and the error is dropped.
@@ -18,15 +23,35 @@ as `int foo() { return 1; }`.
 
 ### Non-constant subscript indices
 
-`a[n]` lowers to the same bare dereference that `a[0]` produces (see `DEREF_FIELD` in
-`frontends/ctadl-c/src/lib.rs`). So a write through `a[n]` is observed at `a[0]`, but not at a
-nonzero constant index like `a[2]`.
+`a[n]` lowers to the same bare dereference that `a[0]` produces (`PathSegment::Deref`, in
+`ctadl-ir/src/cir/mod.rs`). So a write through `a[n]` is observed at `a[0]`, but not at a nonzero
+constant index like `a[2]`.
 
-### Addresses of struct members
+### Pointer arithmetic on an operand of unknown type
 
-An address in the IR is a base variable plus numeric offsets, so `&a[1]` can be expressed but
-`&s.f` cannot (there is no type information and there are no byte offsets). `&s.f` falls back to
-the value-copy model, and a callee's write through that pointer is dropped.
+Which operand of `+` or `-` is the pointer is read off declarations. An operand whose type the
+frontend cannot see (a call's result, a typedef'd pointer type, a member declared in an
+unexpanded header) is not known to be a pointer, so `q = f() + i` is integer arithmetic: `q`
+gets the operands' values, and the memory behind `f()` is not reachable through `q`.
+
+### Globals
+
+A C global `g` is the global variable `$g`, and its storage is the cell `$g.deref`. That is the
+convention address-taken locals use (`in_cell`), applied to every global, since another unit may
+take its address. So:
+
+- `g = v` is the store `$g.deref = v`, and `g.f` is `$g.deref.f`.
+- `&g` is the copy `$g`, so a write through `&g` (`p->f` with `p = &g`) lands on `$g.deref.f`,
+  which is `g.f`.
+- A global with external linkage is named by its symbol, as the linker would share it.
+- A file-scope `static` that another unit of the import also declares is qualified by its unit,
+  `g$util.c`, as a `static` function is (`plan_definitions`). Two imports with a same-named unit
+  still merge.
+- A constant address `(T *)K` is the global `$<address K>`, whose storage is
+  `$<address K>.deref`.
+- A name that resolves to no declaration (an enumerator, an unexpanded macro) is a global like
+  any other.
+- A file-scope initializer is not lowered.
 
 ### Pointers and values look the same
 

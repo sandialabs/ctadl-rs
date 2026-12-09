@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::exec;
@@ -362,9 +362,8 @@ fn dispatch_split(programs: &[Value], biggest: &Value) -> Dispatch {
             interface_excess as f64 / excess_total as f64
         },
         in_cycles: n(&biggest["recursion"]["functions_in_nontrivial_sccs"]),
-        in_cycles_without_interfaces: biggest["recursion"]["without_interface_edges"]
-            ["functions_in_nontrivial_sccs"]
-            .as_u64(),
+        in_cycles_without_interfaces:
+            biggest["recursion"]["without_interface_edges"]["functions_in_nontrivial_sccs"].as_u64(),
     }
 }
 
@@ -412,13 +411,16 @@ fn wrap_with_time(cmd: Command) -> (Command, bool) {
 
 /// The `peak memory footprint` line of macOS `/usr/bin/time -l`, in MB.
 fn peak_mb(stderr: &str) -> Option<f64> {
-    for line in stderr.lines() {
-        let line = line.trim();
-        if let Some(bytes) = line.strip_suffix("peak memory footprint") {
-            return bytes.trim().parse::<f64>().ok().map(|b| b / 1e6);
-        }
-    }
-    None
+    peak_bytes(stderr).map(|b| b as f64 / 1e6)
+}
+
+/// The `peak memory footprint` line of macOS `/usr/bin/time -l`, in bytes.
+pub(crate) fn peak_bytes(stderr: &str) -> Option<u64> {
+    stderr.lines().find_map(|line| {
+        line.trim()
+            .strip_suffix("peak memory footprint")
+            .and_then(|bytes| bytes.trim().parse().ok())
+    })
 }
 
 fn discover(dir: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>> {
@@ -445,7 +447,7 @@ fn file_name(path: &Path) -> String {
 /// A filename-safe stem. The corpus filenames carry `+` and percent-encoded characters, so
 /// nothing may assume they are tidy -- paths are passed as arguments and never through a
 /// shell, and derived filenames go through here.
-fn slug(path: &Path) -> String {
+pub(crate) fn slug(path: &Path) -> String {
     file_name(path)
         .chars()
         .map(|c| {

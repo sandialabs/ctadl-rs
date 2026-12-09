@@ -1,0 +1,56 @@
+// A source on a sink's vertex reaches that sink across a summary edge when the summary leads
+// back to it. The summaries are the models of `shared_vertex_summary.models.ctadl`: each of
+// `cp_loop`, `cp_value` and `cp_field` copies its argument 0 into its argument 1, and is not
+// analyzed, so the endpoints in a body are only its parameters' at each call. Each function has
+// labels of its own.
+def cp_loop(a, b shared) {
+s:
+  return;
+}
+
+// A loop through a summary edge: `v` goes into argument 0, the summary copies it into
+// argument 1, which is read back into `v`.
+def Loop() {
+s:
+  goto loop;
+loop:
+  v = v0, v2;
+  source(v, S);
+  sink(v, S);
+  cp_loop(v, w);
+  v2 = w;
+  goto loop, out;
+out:
+  return;
+}
+
+// A source and a sink on argument 1 at the call, a value: a value taint does not hop back along
+// the summary's copy, so there is no path.
+def cp_value(a, b shared) {
+s:
+  errsource(b, V);
+  errsink(b, V);
+  return;
+}
+
+def CallsValue() {
+s:
+  cp_value(x, y);
+  return;
+}
+
+// The same at field `f`: a field taint hops back to the argument the summary copies, and the
+// copy carries it forward again. The read of `y.f` puts `.f` among the paths.
+def cp_field(a, b shared) {
+s:
+  source(b.f, F);
+  sink(b.f, F);
+  return;
+}
+
+def CallsField() {
+s:
+  cp_field(x, y);
+  z = y.f;
+  return;
+}

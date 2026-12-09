@@ -202,12 +202,6 @@ impl<S: Idx> SccData<S> {
         self.all_successors.extend(successors);
         let all_successors_end = self.all_successors.len();
 
-        log::debug!(
-            "create_scc({:?}) successors={:?}",
-            self.len(),
-            &self.all_successors[all_successors_start..all_successors_end],
-        );
-
         let range = all_successors_start..all_successors_end;
         let metadata = SccDetails { range };
         self.scc_details.push(metadata)
@@ -413,10 +407,6 @@ where
         // a potentially derived version of the root state for non-root nodes in the chain.
         let (root_state, assigned_state) = {
             loop {
-                log::trace!(
-                    "find_state(r = {node:?} in state {:?})",
-                    self.node_states[node]
-                );
                 match self.node_states[node] {
                     // This must have been the first and only state since it is unexplored*;
                     // no update needed! * Unless there is a bug :')
@@ -497,10 +487,6 @@ where
             if previous_node == node {
                 return root_state;
             }
-            log::trace!(
-                "Compressing {node:?} down to {previous_node:?} with state {assigned_state:?}"
-            );
-
             // Update to previous node in the link.
             match self.node_states[previous_node] {
                 NodeState::InCycleWith { parent: previous } => {
@@ -525,7 +511,6 @@ where
     /// caller decide avoids mutual recursion between the two methods and allows
     /// us to maintain an allocated stack for nodes on the path between calls.
     fn walk_unvisited_node(&mut self, initial: G::Node) -> WalkReturn<A::SccIdx, A::Ann> {
-        log::trace!("Walk unvisited node: {initial:?}");
         struct VisitingNodeFrame<G: DirectedGraph, Successors, A> {
             node: G::Node,
             successors: Option<Successors>,
@@ -572,10 +557,6 @@ where
             let node = *node;
             let depth = *depth;
 
-            log::trace!(
-                "Visiting {node:?} at depth {depth:?}, annotation: {current_component_annotation:?}"
-            );
-
             let successors = match successors {
                 Some(successors) => successors,
                 None => {
@@ -620,9 +601,6 @@ where
                         min_depth: successor_min_depth,
                         annotation: successor_annotation,
                     }) => {
-                        log::trace!(
-                            "Cycle found from {node:?}, minimum depth: {successor_min_depth:?}, annotation: {successor_annotation:?}"
-                        );
                         // Track the minimum depth we can reach.
                         assert!(successor_min_depth <= depth);
                         if successor_min_depth < *min_depth {
@@ -637,9 +615,6 @@ where
                         scc_index: successor_scc_index,
                         annotation: successor_annotation,
                     }) => {
-                        log::trace!(
-                            "Complete; {node:?} is root of complete-visited SCC idx {successor_scc_index:?} with annotation {successor_annotation:?}"
-                        );
                         // Push the completed SCC indices onto
                         // the `successors_stack` for later.
                         successors_stack.push(successor_scc_index);
@@ -648,7 +623,6 @@ where
                     // `node` has no more (direct) successors; search recursively.
                     None => {
                         let depth = depth + 1;
-                        log::trace!("Recursing down into {successor_node:?} at depth {depth:?}");
                         // Remember which node the return value will come from.
                         frame.successor_node = successor_node;
                         // Start a new stack frame, then step into it.
@@ -668,10 +642,6 @@ where
                     }
                 }
             }
-
-            log::trace!(
-                "Finished walk from {node:?} with annotation: {current_component_annotation:?}"
-            );
 
             // Completed walk, remove `node` from the stack.
             let r = self.node_stack.pop();
@@ -700,11 +670,6 @@ where
                         .drain(successors_len..)
                         .filter(move |&i| duplicate_set.insert(i))
                 };
-
-                log::debug!(
-                    "Creating SCC rooted in {node:?} with successor {:?}",
-                    frame.successor_node
-                );
 
                 let scc_index = self.scc_data.create_scc(deduplicated_successors);
 

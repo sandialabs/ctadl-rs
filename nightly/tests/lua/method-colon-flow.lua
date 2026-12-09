@@ -33,3 +33,32 @@ local function main()
 end
 
 main()
+
+-- An object an external module's constructor makes is no Wrapper, so its
+-- read() is not Wrapper's and the source does not reach the sink.
+function Wrapper:read()
+  return source()
+end
+
+local function external()
+  local buf = require("string.buffer").new()
+  sink(buf:read())
+end
+
+external()
+
+-- Nor is a method call on the external module table itself a call of a
+-- project constructor, so its object holds no Reader's data.
+local Reader = {}
+Reader.__index = Reader
+
+function Reader.new()
+  return setmetatable({ data = source() }, Reader)
+end
+
+local function external_module()
+  local buffer = require("string.buffer")
+  sink(buffer:new().data)
+end
+
+external_module()

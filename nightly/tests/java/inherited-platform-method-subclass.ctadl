@@ -1,0 +1,11 @@
+source(F::return) :-
+  fun(F, name = "get", parent = P, has_code = false),
+  subclass*(P, "Ljava/util/ArrayList;");
+
+source(F::return) :-
+  fun(F, name = "compareTo", parent = P, has_code = false),
+  subclass*(P, "Ljava/lang/Comparable;");
+
+sink(F::arg(0)) :- fun(F, name = "sink", parent = "LInheritedPlatformMethodSubclass;");
+
+query(each source -> each sink);

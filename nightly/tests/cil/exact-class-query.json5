@@ -1,0 +1,7 @@
+{
+  expected_sinks: ["Sink1", "Sink2"],
+  unexpected_sinks: ["Sink3"],
+  // Each scenario's line, and the overrides no allocated class runs.
+  expected_lines: [31, 33],
+  unexpected_lines: [18, 19, 20, 21, 22],
+}

@@ -1,0 +1,19 @@
+// A quoted field names a field that is not an identifier (F6 of docs/flowy.md): the array
+// element `"[]"` and a Java field as the Dex front end spells it. Two quoted fields are two
+// fields, and a quoted identifier is the bare one.
+def QuotedField() {
+s:
+  a = source(S);
+  o."[]" = a;
+  x = o."[]";
+  sink(x, S);
+  y = o."<Lp/C;->f:J>";
+  errsink(y, S);
+  p."<Lp/C;->f:J>".st = a;
+  z = p."<Lp/C;->f:J>".st;
+  sink(z, S);
+  q."f" = a;
+  w = q.f;
+  sink(w, S);
+  return;
+}

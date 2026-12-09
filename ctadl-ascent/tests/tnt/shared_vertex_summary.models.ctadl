@@ -1,0 +1,5 @@
+// Loaded by `flowy_tests.rs` for the sibling `shared_vertex_summary.tnt`: each `cp_*` copies its
+// argument 0 into its argument 1.
+skip_analysis(F), propagation(F::arg(1) <- F::arg(0)) :- fun(F, name = "cp_loop");
+skip_analysis(F), propagation(F::arg(1) <- F::arg(0)) :- fun(F, name = "cp_value");
+skip_analysis(F), propagation(F::arg(1) <- F::arg(0)) :- fun(F, name = "cp_field");

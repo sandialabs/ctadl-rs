@@ -1,0 +1,5 @@
+source(F::return) :- fun(F, name = "source", parent = "LInheritedMethodFlow;");
+
+sink(F::arg(0)) :- fun(F, name = "sink", parent = "LInheritedMethodFlow;");
+
+query(each source -> each sink);

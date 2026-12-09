@@ -1,0 +1,66 @@
+// A source on a sink's vertex reaches that sink by a route back to it across a call: here a
+// `Call` edge into a callee that stores into a global, read back by the caller. Without the
+// call, it does not (`shared_vertex_no_route.tnt`). Each function has labels of its own.
+var g;
+var h;
+
+def Put(p) {
+s:
+  g.deref = p;
+  return;
+}
+
+// A loop through an entered callee: `v` goes into `Put`, which stores it in `g`; `v` reads it
+// back.
+def Entered(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  source(v, E);
+  sink(v, E);
+  Put(v);
+  v2 = g.deref;
+  goto loop, out;
+out:
+  return;
+}
+
+// A source and a sink on a parameter are on the argument of each call of the function, and
+// reach it only by a route back to that argument: `Lone`'s call has none.
+def OnParam(p) {
+s:
+  errsource(p, P);
+  errsink(p, P);
+  return;
+}
+
+def Lone(x) {
+s:
+  OnParam(x);
+  return;
+}
+
+// `Looped`'s call has one: `StoresParam` stores `p` in `h`, and `Looper` passes what it loads
+// from `h` back to the same call.
+def StoresParam(p) {
+s:
+  source(p, L);
+  sink(p, L);
+  h.deref = p;
+  return;
+}
+
+def Looper(x) {
+s:
+  v0 = x;
+  goto loop;
+loop:
+  v = v0, v2;
+  StoresParam(v);
+  v2 = h.deref;
+  goto loop, out;
+out:
+  return;
+}

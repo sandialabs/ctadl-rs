@@ -1,27 +1,35 @@
 /*!
-This module implements Cytron et al's phi placement and SSA renaming.
+This module implements Cytron et al's phi placement and SSA renaming, and the IR passes that
+run around it.
+
+SSA conversion is part of the semantics (S16 of `docs/ir.md`), not a pass to be checked: it is
+what makes a variable one cell. It versions a variable at an assignment whose destination path
+is empty, and never at a store, which defines nothing and reads its base. Each pass's module
+documentation opens with its correctness argument under S18, and
+`frontends/ctadl-flowy/tests/passes.rs` checks it against the reference implementation
+([`crate::semantics`]).
 
 The SSA form is *pruned*: a phi for a variable goes only where the variable is live on entry to
 the block, so no phi is placed that no later use can observe.
 
 After SSA conversion, one may depend on a few things:
-- All variables are versioned. Version 0 is the "incoming" version for each variable, conceptually.
-- Right before each `return`, there is a `param-flow` instruction that indicates, for each formal
-  parameter to the function, which version of that parameter is written back to the caller. This
-  is always the entry version, version 0: rebinding a parameter does not change the caller's
-  argument (see [`ParameterType`]). This helps generate code that tracks flows on formal
-  parameters.
+- All variables but globals are versioned. Version 0 is the "incoming" version for each variable,
+  conceptually. A global is never versioned: nothing rebinds it (G4; the verifier rejects a copy
+  into one), so SSA leaves every reference to it as it is, with no entry binding and no phi.
+- There is exactly one `return`. The version of a parameter that reaches the caller is always the
+  entry version, version 0: rebinding a parameter does not change the caller's argument (see
+  [`ParameterType`]). Codegen writes version 0 back to the formals at the `return`.
 
 */
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 
 use smallvec::{SmallVec, smallvec};
 
+use crate::cir::visit::MutVisitor;
+use crate::cir::*;
 use crate::graph::dominators::{DominanceFrontier, DominatorTree};
 use crate::graph::{DirectedGraph, Predecessors, StartNode, Successors, reachable};
 use crate::index::{idx::Idx, index_vec::IndexVec};
-use crate::mir::visit::MutVisitor;
-use crate::mir::*;
 
 #[cfg(test)]
 mod tests;
@@ -32,12 +40,25 @@ pub use coalesce::{coalesce_copies, coalesce_function};
 mod dead_temps;
 pub use dead_temps::{eliminate_dead_temps, eliminate_dead_temps_function};
 
+mod compose_loads;
+pub use compose_loads::{compose_loads, compose_loads_function, mentioned_paths};
+
 mod copy_prop;
 pub use copy_prop::{propagate_copies, propagate_copies_function};
 
+mod mem2reg;
+use mem2reg::log_escape_note;
+pub use mem2reg::{
+    DEFAULT_FULL_THRESHOLD, EscapeKind, EscapeNote, EscapePolicy, FullMode, Mem2Reg, Mem2RegReport,
+    Mem2RegStats, STACK_TOP, promote_function, promote_stack_slots, promote_stack_slots_function,
+    promote_stack_slots_with,
+};
+
 #[derive(Debug)]
 struct PhiPlace {
-    variables: BTreeSet<Variable>,
+    /// Every variable that gets versions, in order, by slot.
+    variables: Vec<usize>,
+    slots: VarSlots,
     dominators: DominatorTree<BasicBlockIdx>,
 }
 
@@ -45,10 +66,53 @@ struct PhiPlace {
 struct SsaRename {
     /// S(*) in the paper is an array of stacks, one per variable, that hold the unique SSA
     /// version numbers. Top of S(V) is used to construct V_i that replaces a use of V.
-    s: HashMap<Variable, Vec<usize>>,
+    s: Vec<Vec<usize>>,
     /// C(*) is an array of integers, one per variable. The count C(V) tells how many assignments
     /// to V have been processed.
-    c: HashMap<Variable, usize>,
+    c: Vec<usize>,
+    slots: VarSlots,
+}
+
+/// A dense numbering of a function's locals and parameters, for the per-variable tables of SSA
+/// conversion: local `i` is slot `i`, and parameter `j` is slot `j` past the last local. A global
+/// is never versioned (G4) and has no slot. Slot order is [`Variable`] order.
+#[derive(Debug, Clone, Copy)]
+struct VarSlots {
+    locals: usize,
+    params: usize,
+}
+
+impl VarSlots {
+    fn new(function: &FunctionData) -> Self {
+        VarSlots {
+            locals: function.locals.len(),
+            params: function.params.parameters.len(),
+        }
+    }
+
+    fn len(self) -> usize {
+        self.locals + self.params
+    }
+
+    #[inline]
+    fn slot(self, v: Variable) -> usize {
+        match v {
+            Variable::Local(i) => {
+                assert!(i.index() < self.locals, "undeclared local {i:?}");
+                i.index()
+            }
+            Variable::Param(j) => self.locals + j.index(),
+            Variable::Global(_) => panic!("a global is never versioned"),
+        }
+    }
+
+    fn variable(self, slot: usize) -> Variable {
+        if slot < self.locals {
+            Variable::Local(LocalIdx::new(slot))
+        } else {
+            Variable::Param(ParameterIdx::new(slot - self.locals))
+        }
+    }
 }
 
 /// The IR-to-IR passes that have to run after an import is read and before facts are
@@ -63,6 +127,9 @@ pub struct Pipeline {
     pub dead_temps: bool,
     /// Run [`coalesce_copies`], which merges away copy temporaries that have a single use.
     pub coalesce: bool,
+    /// Run [`promote_stack_slots`] with this configuration, which turns stack slots into locals
+    /// so SSA versions them. `None` skips it.
+    pub mem2reg: Option<Mem2Reg>,
     /// Run [`transform_program`], which places pruned phi nodes using Cytron's algorithm and renames
     /// variables into SSA form.
     pub ssa: bool,
@@ -86,6 +153,14 @@ impl Pipeline {
         Pipeline {
             dead_temps: true,
             coalesce: true,
+            // An escaped frame address is assumed to reach 8 slots. It loses no flow in the
+            // regression suite, where `Exact` loses one through a field of a struct passed by
+            // pointer, and promotes nearly as much as `Exact`, where `Above` promotes almost
+            // nothing.
+            mem2reg: Some(Mem2Reg {
+                escape: EscapePolicy::Window(8),
+                full_above: None,
+            }),
             ssa: true,
             copy_prop: true,
             prune_unreachable: true,
@@ -98,6 +173,7 @@ impl Pipeline {
         Pipeline {
             dead_temps: false,
             coalesce: false,
+            mem2reg: None,
             ssa: false,
             copy_prop: false,
             prune_unreachable: false,
@@ -123,18 +199,29 @@ impl Pipeline {
         self
     }
 
+    /// Sets [`Pipeline::mem2reg`], for the same reason as [`Pipeline::prune`].
+    #[inline]
+    #[must_use]
+    pub fn mem2reg(mut self, mem2reg: Option<Mem2Reg>) -> Self {
+        self.mem2reg = mem2reg;
+        self
+    }
+
     /// A short name for this pipeline, to record in a log line or a report which passes ran.
-    /// For example, `dt+co+ssa(prune)+cp`, or `none`.
+    /// For example, `fs+dt+co+ssa(prune)+cp`, or `none`.
     ///
     /// The same `Pipeline` value always produces the same string, and two pipelines produce the
     /// same string only when they are equal.
     pub fn tag(&self) -> String {
-        let mut parts: Vec<String> = Vec::with_capacity(4);
+        let mut parts: Vec<String> = Vec::with_capacity(6);
         if self.dead_temps {
             parts.push("dt".into());
         }
         if self.coalesce {
             parts.push("co".into());
+        }
+        if let Some(policy) = self.mem2reg {
+            parts.push(format!("m2r({})", policy.tag()));
         }
         if self.ssa {
             parts.push(if self.prune_unreachable {
@@ -171,11 +258,13 @@ pub fn run_pipeline(program: &mut Program, p: Pipeline) {
 }
 
 /// What [`run_function_pipeline`] did to one function, summed over a program for the log.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct PipelineStats {
     dead_temps: usize,
     coalesced: usize,
     copy_prop: usize,
+    mem2reg: Mem2RegStats,
+    notes: Vec<EscapeNote>,
 }
 
 impl std::ops::Add for PipelineStats {
@@ -184,6 +273,8 @@ impl std::ops::Add for PipelineStats {
         self.dead_temps += o.dead_temps;
         self.coalesced += o.coalesced;
         self.copy_prop += o.copy_prop;
+        self.mem2reg += o.mem2reg;
+        self.notes.extend(o.notes);
         self
     }
 }
@@ -196,11 +287,29 @@ impl std::ops::Add for PipelineStats {
 /// whole pipeline on the functions it takes. The threads come from a pool built for this call, not
 /// rayon's global one, so `threads` is exactly the number used.
 pub fn run_pipeline_with_threads(program: &mut Program, p: Pipeline, threads: usize) {
+    run_pipeline_with(program, p, threads, &FunctionModes::default());
+}
+
+/// Per-function overrides of a [`Pipeline`], from a model's `modes`, keyed by function name.
+#[derive(Debug, Default, Clone)]
+pub struct FunctionModes {
+    /// Forces or forbids full stack-slot promotion (see [`promote_stack_slots_with`]).
+    pub mem2reg: HashMap<String, FullMode>,
+}
+
+/// [`run_pipeline_with_threads`], with the overrides in `modes` for the functions it names.
+/// Returns what mem2reg did, if it ran, with its notes ordered by function name.
+pub fn run_pipeline_with(
+    program: &mut Program,
+    p: Pipeline,
+    threads: usize,
+    modes: &FunctionModes,
+) -> Option<Mem2RegReport> {
     let functions = &mut program.functions.raw;
-    let stats = if threads <= 1 {
+    let mut stats = if threads <= 1 {
         functions
             .iter_mut()
-            .map(|f| run_function_pipeline(f, p))
+            .map(|f| run_function_pipeline(f, p, modes))
             .fold(PipelineStats::default(), |a, b| a + b)
     } else {
         use rayon::prelude::*;
@@ -224,7 +333,7 @@ pub fn run_pipeline_with_threads(program: &mut Program, p: Pipeline, threads: us
         pool.install(|| {
             work.into_par_iter()
                 .with_max_len(1)
-                .map(|f| run_function_pipeline(f, p))
+                .map(|f| run_function_pipeline(f, p, modes))
                 .reduce(PipelineStats::default, |a, b| a + b)
         })
     };
@@ -246,16 +355,32 @@ pub fn run_pipeline_with_threads(program: &mut Program, p: Pipeline, threads: us
             stats.copy_prop
         );
     }
+    let config = p.mem2reg?;
+    log::info!("mem2reg({}): {:?}", config.tag(), stats.mem2reg);
+    stats.notes.sort_by(|a, b| a.function.cmp(&b.function));
+    Some(Mem2RegReport {
+        stats: stats.mem2reg,
+        notes: stats.notes,
+    })
 }
 
 /// Runs the passes that `p` selects on one function, in pipeline order.
-fn run_function_pipeline(f: &mut FunctionData, p: Pipeline) -> PipelineStats {
+fn run_function_pipeline(
+    f: &mut FunctionData,
+    p: Pipeline,
+    modes: &FunctionModes,
+) -> PipelineStats {
     let mut stats = PipelineStats::default();
     if p.dead_temps {
         stats.dead_temps = eliminate_dead_temps_function(f);
     }
     if p.coalesce {
         stats.coalesced = coalesce_function(f);
+    }
+    if let Some(config) = p.mem2reg {
+        let (m2r, note) = promote_function(f, config, modes.mem2reg.get(&f.name).copied());
+        stats.mem2reg = m2r;
+        stats.notes.extend(note.inspect(log_escape_note));
     }
     if p.ssa {
         log::debug!("f: {f}");
@@ -314,8 +439,7 @@ pub fn transform_program(program: &mut Program, prune: bool) {
 /// The function passes [`FunctionData::verify`], which this pass asserts before returning. It
 /// has exactly one `return`, and that `return` is the terminator of the single exit block this
 /// pass adds. Every variable use names a version, and version 0 is the incoming version. The
-/// form is pruned: every phi is reached by some non-phi use (see the module documentation). The
-/// exit param-flow writes back every parameter at its entry version.
+/// form is pruned: every phi is reached by some non-phi use (see the module documentation).
 #[inline]
 pub fn transform(function: &mut FunctionData, prune: bool) {
     transform_with(function, prune, PhiMode::Pruned);
@@ -351,17 +475,8 @@ fn transform_with(function: &mut FunctionData, prune: bool, mode: PhiMode) {
         let blocks = function.blocks.blocks_mut_preserves_cfg();
         let variable = VariableRef::new_parameter(idx);
         blocks[BasicBlockIdx::START_BLOCK].push_front(Statement::new_kind(StatementKind::Assign {
-            dest: variable.with_version(0),
-            sources: smallvec![Exp::Variable(variable)],
-        }));
-    }
-    // Set version 0 of global heap to global
-    {
-        let blocks = function.blocks.blocks_mut_preserves_cfg();
-        let variable = VariableRef::new_global();
-        blocks[BasicBlockIdx::START_BLOCK].push_front(Statement::new_kind(StatementKind::Assign {
-            dest: variable.with_version(0),
-            sources: smallvec![Exp::Variable(variable)],
+            dest: variable.with_version(0).into(),
+            sources: Sources::one(Exp::variable(variable)),
         }));
     }
     log::trace!("assume that version 0 is initial version");
@@ -376,20 +491,22 @@ fn transform_with(function: &mut FunctionData, prune: bool, mode: PhiMode) {
 /// This is how a caller satisfies the reachability precondition of [`transform`]. Dominators
 /// are only defined for blocks the start block reaches, so an unreachable block left in place
 /// is a panic later, not a wrong answer.
-fn prune_unreachable_nodes(function: &mut FunctionData) {
+pub fn prune_unreachable_nodes(function: &mut FunctionData) {
     let reachable_indices = reachable(&function.blocks);
     if reachable_indices.len() == function.blocks.num_nodes() {
         return;
     }
 
-    let mut mapping = HashMap::new();
+    let mut mapping = hashbrown::HashMap::new();
     for (new_idx, &old_idx) in reachable_indices.iter().enumerate() {
         mapping.insert(old_idx, BasicBlockIdx::new(new_idx));
     }
 
-    let mut new_blocks = IndexVec::new();
+    // Moved out rather than cloned: the old blocks are dropped below anyway.
+    let mut old_blocks = std::mem::take(function.blocks.blocks_mut());
+    let mut new_blocks = IndexVec::with_capacity(reachable_indices.len());
     for &old_idx in &reachable_indices {
-        let mut data = function.blocks[old_idx].clone();
+        let mut data = std::mem::replace(&mut old_blocks[old_idx], BasicBlockData::new(None));
 
         // Update terminator targets
         if let Some(term) = &mut data.terminator
@@ -434,7 +551,7 @@ fn prune_unreachable_nodes(function: &mut FunctionData) {
 /// ```text
 /// block_0: ... _$ret = a; goto 2;
 /// block_1: ... _$ret = b; goto 2;
-/// block_2: param-flow <params+globals>; return _$ret;
+/// block_2: return _$ret;
 /// ```
 ///
 /// At the end, the function will have exactly one return and it'll be the terminator of the
@@ -454,25 +571,11 @@ fn complete(function: &mut FunctionData) {
         })
         .collect();
 
-    // Exit block observes parameters and returns retvars. Every parameter is written back at its
-    // entry version, because rebinding a parameter does not reach the caller. It goes in already
-    // versioned, so that renaming neither gives it its exit version nor places phis to merge
-    // that version.
-    let params = function
-        .params
-        .iter_enumerated()
-        .map(|(i, _)| VariableRef::new_parameter(i).with_version(0))
-        .collect();
-    let param_flow = StatementKind::ParamFlow {
-        params,
-        global: VariableRef::new_global(),
-    };
-    let exit_block_contents = BasicBlockData::new_stmts(
-        [Statement::new_kind(param_flow)].into_iter().collect(),
-        Some(Terminator::new_kind(TerminatorKind::Return {
-            args: retvars.iter().map(|v| Exp::Variable(v.clone())).collect(),
-        })),
-    );
+    // The exit block returns retvars.
+    let exit_block_contents =
+        BasicBlockData::new(Some(Terminator::new_kind(TerminatorKind::Return {
+            args: retvars.iter().map(|v| Exp::variable(v.clone())).collect(),
+        })));
 
     // Rewrite blocks to target single exit block
     let exit = function.blocks.next_index();
@@ -481,14 +584,21 @@ fn complete(function: &mut FunctionData) {
 
     // Let's wire up the exit block.
     // For dominator reasons, we add the exit block as a successor to the entry block
-    let TerminatorKind::Goto { targets } =
-        &mut function[BasicBlockIdx::START_BLOCK].terminator_mut().kind
-    else {
+    let start = function[BasicBlockIdx::START_BLOCK].terminator_mut();
+    match &mut start.kind {
+        TerminatorKind::Goto { targets } => {
+            if !targets.contains(&exit) {
+                targets.push(exit);
+            }
+        }
+        // A start block that never returns gets the exit as its only successor.
+        TerminatorKind::Unreachable => {
+            start.kind = TerminatorKind::Goto {
+                targets: smallvec![exit],
+            }
+        }
         // We've previously rewritten all the returns to gotos, so this is unreachable
-        unreachable!()
-    };
-    if !targets.contains(&exit) {
-        targets.push(exit);
+        TerminatorKind::Return { .. } => unreachable!(),
     }
 
     // Add exit block to function
@@ -540,52 +650,60 @@ impl PhiPlace {
     /// iterated dominance frontier; liveness decides only whether a phi is inserted there.
     fn new(function: &mut FunctionData, mode: PhiMode) -> Self {
         let dominators = DominatorTree::new(&function.blocks);
-        let mut phi_place = Self {
-            variables: Default::default(),
-            dominators,
-        };
+        let slots = VarSlots::new(function);
+        let n = slots.len();
         // Script-a in the paper. Maps variable to all the blocks that assign that variable.
-        let mut a: HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
+        let mut a: Vec<SmallVec<[BasicBlockIdx; 4]>> = vec![SmallVec::new(); n];
         // Maps each variable to the blocks that read it before any assignment to it in the same
         // block: the blocks where it is live on entry because of a use inside the block.
-        let mut upward_uses: HashMap<Variable, SmallVec<[BasicBlockIdx; 4]>> = Default::default();
-        // Set of all variables.
-        let variables = &mut phi_place.variables;
+        let mut upward_uses: Vec<SmallVec<[BasicBlockIdx; 4]>> = vec![SmallVec::new(); n];
+        // Whether each variable is mentioned at all.
+        let mut mentioned = vec![false; n];
 
-        // Initialize `a`, `upward_uses` and `variables`. A statement reads its sources before it
+        // Initialize `a`, `upward_uses` and `mentioned`. A statement reads its sources before it
         // writes its destinations, so `x = x + 1` is an upward-exposed use of `x`. A use that
         // already names a version (a parameter's write-back from `complete`) is not a use of
         // whatever version reaches it, so it keeps nothing live.
-        let mut killed: HashSet<Variable> = HashSet::new();
-        let mut used: HashSet<Variable> = HashSet::new();
+        //
+        // `killed[v]` and `used[v]` hold the stamp of the last block that assigned and read `v`,
+        // so they need no clearing per block.
+        let mut killed = vec![0usize; n];
+        let mut used = vec![0usize; n];
         for (bb, data) in function.blocks.iter_enumerated() {
-            killed.clear();
-            used.clear();
-            let mut note_use = |v: &VariableRef, killed: &HashSet<_>| {
-                if !killed.contains(&v.variable) && used.insert(v.variable) {
-                    upward_uses.entry(v.variable).or_default().push(bb);
+            let stamp = bb.index() + 1;
+            let mut note_use = |v: usize, killed: &[usize]| {
+                if killed[v] != stamp && used[v] != stamp {
+                    used[v] = stamp;
+                    upward_uses[v].push(bb);
                 }
             };
+            // A global is never versioned (G4), so it gets no phi.
             for stmt in data.iter() {
-                for v in stmt.iter_src_var().filter(|v| v.version.is_none()) {
-                    variables.insert(v.variable);
+                for v in stmt
+                    .iter_src_var()
+                    .filter(|v| v.version.is_none() && !v.variable.is_global())
+                {
+                    let v = slots.slot(v.variable);
+                    mentioned[v] = true;
                     note_use(v, &killed);
                 }
                 for v in stmt.iter_dst_var() {
-                    a.entry(v.variable).or_default().push(bb);
-                    variables.insert(v.variable);
-                    killed.insert(v.variable);
+                    let v = slots.slot(v.variable);
+                    a[v].push(bb);
+                    mentioned[v] = true;
+                    killed[v] = stamp;
                 }
             }
-            for v in data.terminator().iter_src_var() {
-                variables.insert(v.variable);
+            for v in data
+                .terminator()
+                .iter_src_var()
+                .filter(|v| !v.variable.is_global())
+            {
+                let v = slots.slot(v.variable);
+                mentioned[v] = true;
                 note_use(v, &killed);
             }
         }
-
-        let assigns_of = |variable: &Variable| -> SmallVec<[BasicBlockIdx; 4]> {
-            a.get(variable).cloned().unwrap_or_default()
-        };
 
         // Worklist of CFG nodes.
         let mut w: Vec<BasicBlockIdx> = Vec::new();
@@ -605,23 +723,23 @@ impl PhiPlace {
         let mut live_w: Vec<BasicBlockIdx> = Vec::new();
         let mut iter_count = 0;
 
-        let df = DominanceFrontier::new(&function.blocks, &phi_place.dominators);
-        for v in variables.clone() {
+        let df = DominanceFrontier::new(&function.blocks, &dominators);
+        // Phis are placed variable by variable, in order, so a block's phis come out in the
+        // same order every run.
+        let variables: Vec<usize> = (0..n).filter(|&v| mentioned[v]).collect();
+        for &slot in &variables {
             assert!(w.is_empty());
             iter_count += 1;
-            let defs = assigns_of(&v);
+            let v = slots.variable(slot);
+            let defs = &a[slot];
             if mode == PhiMode::Pruned {
                 // Live-in set of v: walk backward from the upward-exposed uses, and stop at
                 // blocks that assign v. A block that both assigns v and reads it first is
                 // already a seed, so stopping there loses nothing.
-                for &x in &defs {
+                for &x in defs {
                     defines[x] = iter_count;
                 }
-                for &x in upward_uses
-                    .get(&v)
-                    .map(|u| u.as_slice())
-                    .unwrap_or_default()
-                {
+                for &x in &upward_uses[slot] {
                     live_in[x] = iter_count;
                     live_w.push(x);
                 }
@@ -635,7 +753,7 @@ impl PhiPlace {
                 }
             }
             // Set up worklist with set of basic blocks with assignments to v.
-            for x in defs {
+            for &x in defs {
                 work[x] = iter_count;
                 w.push(x);
             }
@@ -668,22 +786,31 @@ impl PhiPlace {
             }
         }
 
-        phi_place
+        PhiPlace {
+            variables,
+            slots,
+            dominators,
+        }
     }
 }
 
 impl SsaRename {
     /// Version 0 is the incoming version of the variable.
     fn new(blocks: &mut BasicBlocks, place: PhiPlace) -> Self {
-        let mut c: HashMap<_, _> = Default::default();
-        let mut s: HashMap<_, _> = Default::default();
+        let n = place.slots.len();
+        let mut c = vec![0; n];
+        let mut s = vec![Vec::new(); n];
         // Initialize so that version 0 is the already-set version of each variable.
-        for v in &place.variables {
-            s.insert(*v, vec![0]);
-            c.insert(*v, 1);
+        for &v in &place.variables {
+            s[v] = vec![0];
+            c[v] = 1;
         }
         // Rewrite all the blocks
-        let mut result = Self { s, c };
+        let mut result = Self {
+            s,
+            c,
+            slots: place.slots,
+        };
         result.search(blocks, blocks.start_node(), &place.dominators);
         result
     }
@@ -697,10 +824,14 @@ impl SsaRename {
         use StatementKind::*;
 
         for (_z, stmt) in blocks[x].iter_enumerated_mut() {
-            // Ensure to rewrite assignment-uses and param-flow-uses
+            // Rewrite every use but a phi's, whose operands are renamed from the predecessors
             if !matches!(stmt.kind, Phi { .. }) {
-                // A use that already names a version is left as it is (see `complete`).
-                for v in stmt.iter_src_var_mut().filter(|v| v.version.is_none()) {
+                // A use that already names a version is left as it is (see `complete`), and so
+                // is a global, which is never versioned (G4).
+                for v in stmt
+                    .iter_src_var_mut()
+                    .filter(|v| v.version.is_none() && !v.variable.is_global())
+                {
                     let i = *self.s(&v.variable).last().unwrap();
                     // Replace use of v with v_i
                     v.version = Some(i.try_into().unwrap());
@@ -713,7 +844,11 @@ impl SsaRename {
                 *self.c_mut(&v.variable) = i + 1;
             }
         }
-        for v in blocks[x].terminator_mut().iter_src_var_mut() {
+        for v in blocks[x]
+            .terminator_mut()
+            .iter_src_var_mut()
+            .filter(|v| !v.variable.is_global())
+        {
             let i = *self.s(&v.variable).last().unwrap();
             // Replace use of v with v_i
             v.version = Some(i.try_into().unwrap());
@@ -750,21 +885,21 @@ impl SsaRename {
 
     #[inline]
     fn s(&self, v: &Variable) -> &Vec<usize> {
-        self.s.get(v).unwrap()
+        &self.s[self.slots.slot(*v)]
     }
 
     #[inline]
     fn s_mut(&mut self, v: &Variable) -> &mut Vec<usize> {
-        self.s.get_mut(v).unwrap()
+        &mut self.s[self.slots.slot(*v)]
     }
 
     #[inline]
     fn c(&self, v: &Variable) -> &usize {
-        self.c.get(v).unwrap()
+        &self.c[self.slots.slot(*v)]
     }
 
     #[inline]
     fn c_mut(&mut self, v: &Variable) -> &mut usize {
-        self.c.get_mut(v).unwrap()
+        &mut self.c[self.slots.slot(*v)]
     }
 }

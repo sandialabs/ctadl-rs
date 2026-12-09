@@ -1,0 +1,5 @@
+// Loaded by `flowy_tests.rs` for the sibling `sanitizer_deep.tnt`: two deep reads, one of them
+// a sanitizer.
+propagation(F::return.#value <-* F::arg(0)) :- fun(F, name = "esc");
+propagation(F::return.#value <-* F::arg(0)) :- fun(F, name = "digest");
+sanitizer(F::return) :- fun(F, name = "esc");

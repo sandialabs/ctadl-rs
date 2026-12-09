@@ -1,0 +1,30 @@
+// DEEP READS 2/4 -- a deep summary covers paths nobody enumerated.
+//
+// `wrapper` stores its argument at `x.f` and reads `x` deeply. The program's paths are `.f` and
+// `.g`; `.f.g`, where `main`'s field would land inside `x`, is never written. The deep read
+// still sees that `x.f` holds `arg`, so `wrapper` reads `arg` deeply, and at `main`'s call that
+// covers `a.g` without the path `.f.g` ever existing.
+def digest(v): 1
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def wrapper(arg): 1
+where summaries [return.#value <-* arg, return </- arg]
+{
+start:
+  x = "box";
+  x.f = arg;
+  r = digest(x);
+  return r;
+}
+
+def main() {
+start:
+  a = "item";
+  a.g = "secret";
+  w = wrapper(a);
+  return;
+}

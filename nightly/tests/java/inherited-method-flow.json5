@@ -1,0 +1,6 @@
+{
+  // A call to a method `Sub` inherits from `Base` (or from `Echo`, a default method) runs the
+  // inherited body: line 21 calls `Sub.id`, line 22 the static `Sub.staticId`, line 23
+  // `Sub.echo`. Line 19 is the same call through `Base`.
+  "expected_lines": [19, 21, 22, 23]
+}

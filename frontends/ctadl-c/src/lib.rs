@@ -1,16 +1,50 @@
 //! Tree-sitter C front end: lowers preprocessed C source to CTADL IR.
 //!
-//! Known limitations, and why K&R definitions returning a pointer are repaired before
+//! # Conventions (spec S19)
+//!
+//! The IR has no address-of, no non-constant offset and no width, so C's are lowered by
+//! convention:
+//!
+//! - **No address-of.** A local or parameter whose address is taken (`&x`, scalar or record)
+//!   lives behind `deref`: its storage is `x.deref`, and `&x` is the variable `x` itself (see
+//!   [`addr_taken_locals`]). An address is a base plus constant offsets, so `&a[1]` is
+//!   `a.[1]`. `deref` is the one step from an address to the memory there: `*p` is `p.deref`,
+//!   and `p->f` and `(*p).f` are both `p.deref.f`, so `*p` and `p->f` share the prefix
+//!   `p.deref`. The same-block must-alias table ([`Context::addr_alias`]) resolves `*p` after
+//!   `p = &x` to `x`'s storage directly; it is a precision device, not part of the convention.
+//! - **A non-constant offset is a copy of the base plus the value of the index.** `q = p + i`
+//!   (and `p - i`, `p += i`, `p++`) is `q = p, value(i)`, which the semantics reads as
+//!   `q = p; q.#value = value(i)`. The base is the operand the front end can tell is a pointer
+//!   from its declaration (a pointer or array local, parameter, global or record member), an
+//!   address-of, a string literal, or a cast to a pointer type; see
+//!   [`Context::pointer_operand`]. When neither operand is known to be a pointer the
+//!   operation is integer arithmetic. A subscript `a[i]` with non-constant `i` is `a.deref`,
+//!   the path `a[0]` has; a constant index or offset (`a[2]`, `*(p + 2)`, `&a[2]`) is the
+//!   offset `.[2]`.
+//! - **Integer arithmetic and comparisons supply values only.** Every operand of an
+//!   arithmetic, bitwise, shift, logical or comparison operator, binary or unary, is
+//!   `value(v)`: the result's value is computed from `v`'s, but nothing reachable through `v`
+//!   is reachable through the result.
+//! - **Offsets have no width.** `p.[0].deref` and `p.[4].deref` are distinct locations, and
+//!   overlap is lost; an offset counts elements, not bytes.
+//! - **`&s.f` is not nameable.** A member has no offset without type layout, so `&s.f` falls
+//!   back to a copy of `s.f`, and a callee's write through that pointer is lost
+//!   (docs/limitations.md).
+//!
+//! # Known limitations
+//!
+//! The known limitations, and why K&R definitions returning a pointer are repaired before
 //! lowering, are documented in `docs/c_language.md`.
 
 use hashbrown::hash_map::HashMap;
 use hashbrown::hash_set::HashSet;
 
-use ctadl_import::error::Error;
+use ctadl_import::error::{Error, ErrorContext};
 
 use ctadl_ir::ThinVec;
+use ctadl_ir::cir::call::VirtualMethodTable;
+use ctadl_ir::cir::*;
 use ctadl_ir::index::index_vec::IndexVec;
-use ctadl_ir::mir::*;
 
 use source_info::{ArtifactEncoding, ArtifactKey, ArtifactMetadata, SourceInfoBuilder, SpanLen};
 
@@ -34,26 +68,6 @@ enum VarKind {
     Global,
     Local,     // Standard local variable
     Parameter, // Function argument
-}
-
-/// A base variable plus a mixed (offset + symbolic-field) path, before lowering to loads/stores.
-/// Access paths in the IR are offset-only and load/store fields are single symbols, so C member
-/// and subscript accesses are threaded here and lowered via [`mir::load_access_path`] /
-/// [`mir::store_access_path`].
-#[derive(Debug, Clone)]
-struct RawPath {
-    base: VariableRef,
-    fields: ThinVec<PathSegment>,
-}
-
-impl RawPath {
-    fn new(base: VariableRef, fields: ThinVec<PathSegment>) -> Self {
-        Self { base, fields }
-    }
-
-    fn is_pathless(&self) -> bool {
-        self.fields.is_empty()
-    }
 }
 
 enum BlockTypeRequest {
@@ -235,10 +249,10 @@ const IMPLICIT_RETURN_LOCAL: &str = "<implicit-return>";
 /// The terminator to close a block with when the frontend, not the source, decides it
 /// returns -- emitted by [`link_blocks`] (falling off the end of a body),
 /// [`finalize_terminators`] (patching an unterminated block), and `walk_return` (a bare
-/// `return;` in a non-`void` function).
+/// `return;` in a non-`void` function, or `return f();` in a `void` one).
 ///
 /// A non-`void` function has return arity 1 and `verify()` rejects a `Return` of any other
-/// arity ([`ctadl_ir::mir::VerifyError::InconsistentReturns`]), so the synthesized return
+/// arity ([`ctadl_ir::cir::VerifyError::InconsistentReturns`]), so the synthesized return
 /// reads a local that is never assigned: C says the value is indeterminate, and an unwritten
 /// local carries no taint, so no flow is invented.
 fn implicit_return(program: &mut Program, fidx: FunctionIdx) -> Terminator {
@@ -248,7 +262,7 @@ fn implicit_return(program: &mut Program, fidx: FunctionIdx) -> Terminator {
         vec![]
     } else {
         let local = VariableRef::new_local_idx(fdat.locals.get_or_intern(IMPLICIT_RETURN_LOCAL));
-        vec![Exp::Variable(local); arity]
+        vec![Exp::variable(local); arity]
     };
     Terminator::new_kind(TerminatorKind::Return { args: args.into() })
 }
@@ -306,6 +320,8 @@ fn link_blocks(
                         from_sv.blidx, target_val
                     ),
                 ),
+                // A call that never returns ended the block: it has no fall-through either.
+                TerminatorKind::Unreachable => Ok(()),
             }
         } else {
             log::debug!("Final add {:?} -> {:?}", from_sv.blidx, target_val);
@@ -509,16 +525,15 @@ impl UnitPlan {
 /// out of the C identifier space, so it can never collide with a real source-level field.
 const UNION_FIELD: &str = "$union";
 
-/// The field of the globals object naming the object at a compile-time constant address:
-/// `((struct s *)0)->f` becomes `$globals.<address 0>.f`. A global rather than a fresh temp
-/// per site because two casts of the same constant designate the same object in C. Keyed on
-/// the constant's *text* (`0` and `0x0` are two names for one address -- normalizing would
-/// mean re-implementing C integer-literal semantics for a distinction real code rarely
-/// draws). `<...>` is not C identifier syntax, so no collision with declared globals.
-fn literal_address_path(constant: &str) -> RawPath {
-    let mut fields = ThinVec::with_capacity(1);
-    fields.push(PathSegment::symbol(format!("<address {constant}>")));
-    RawPath::new(VariableRef::new_global(), fields)
+/// The name of the global standing for the object at a compile-time constant address `K`:
+/// `(struct s *)0` is the global `$<address 0>`, a pointer to its storage, so
+/// `((struct s *)0)->f` is `$<address 0>.deref.f`. A global rather than a fresh temp per site
+/// because two casts of the same constant designate the same object in C. Keyed on the
+/// constant's *text* (`0` and `0x0` are two names for one address -- normalizing would mean
+/// re-implementing C integer-literal semantics for a distinction real code rarely draws).
+/// `<...>` is not C identifier syntax, so no collision with declared globals.
+fn literal_address_name(constant: &str) -> String {
+    format!("<address {constant}>")
 }
 
 /// The compile-time value of a lowered subscript index, if it has one. Only an integer literal
@@ -531,6 +546,22 @@ fn constant_index(exp: &Exp) -> Option<i64> {
         return None;
     };
     integer_literal(text)
+}
+
+/// An operand that supplies its value only: `value(p)` for an access path. A constant carries
+/// nothing either way, and a function reference is a label, so both stay as they are.
+fn value_of(e: Exp) -> Exp {
+    match e {
+        Exp::Path(ap) => Exp::Value(ap),
+        e => e,
+    }
+}
+
+/// The operand of a `+` or `-` that is the pointer of pointer arithmetic
+/// ([`Context::pointer_base`]).
+enum PointerBase {
+    Left,
+    Right,
 }
 
 /// The value of an integer literal's source text, as [`constant_index`] reads it.
@@ -552,35 +583,29 @@ fn integer_literal(text: &str) -> Option<i64> {
 /// The location a dereference of `pointee` names, for a pointer bound by address-of
 /// ([`Context::addr_alias`]). An interior element address (`p = &x[1]` binds the address
 /// `x.[1]`) is dereferenced by reading the memory there, so `*p` is `x.[1].deref`. A pointee
-/// that is a bare variable (`p = &x`) has no address path: CTADL models it as the variable
+/// that is a bare variable (`p = &x`) has no offsets: CTADL models it as the variable
 /// itself (the value-copy model), so there is nothing to add and this returns `None`.
-fn deref_of_pointee(pointee: &AccessPath) -> Option<RawPath> {
-    if pointee.accesses.is_empty() {
+fn deref_of_pointee(pointee: &AccessPath) -> Option<AccessPath> {
+    if pointee.is_pathless() {
         return None;
     }
-    let mut fields: ThinVec<PathSegment> = pointee
-        .accesses
-        .offsets
-        .iter()
-        .cloned()
-        .map(PathSegment::from)
-        .collect();
-    fields.push(PathSegment::deref());
-    Some(RawPath::new(pointee.base.clone(), fields))
+    let mut ap = pointee.clone();
+    ap.push(PathSegment::Deref);
+    Some(ap)
 }
 
 /// Appends the path segments a subscript contributes: a pointer-arithmetic offset for a
 /// constant index (elided at zero -- `a[0]` *is* `*a`) followed by the dereference performed
-/// there. See [`DEREF_FIELD`]. A non-constant index has no offset to name and lowers to the
+/// there. See [`PathSegment::Deref`]. A non-constant index has no offset to name and lowers to the
 /// bare dereference -- deliberately the same path `a[0]` produces, so the two may-alias with
 /// no help from the path matcher; see the module-level note for what that still misses.
-fn push_element(fields: &mut ThinVec<PathSegment>, index: Option<i64>) {
+fn push_element(path: &mut ThinVec<PathSegment>, index: Option<i64>) {
     match index {
         Some(n) if n != 0 => {
-            fields.push(PathSegment::offset(n));
-            fields.push(PathSegment::deref());
+            path.push(PathSegment::offset(n));
+            path.push(PathSegment::Deref);
         }
-        Some(_) | None => fields.push(PathSegment::deref()),
+        Some(_) | None => path.push(PathSegment::Deref),
     }
 }
 
@@ -590,9 +615,9 @@ fn cell_local_name(param: &str) -> String {
 }
 
 /// An address-taken scalar's path: its value is at `deref`.
-fn in_cell(mut fields: ThinVec<PathSegment>) -> ThinVec<PathSegment> {
-    fields.insert(0, PathSegment::symbol(DEREF_FIELD));
-    fields
+fn in_cell(mut path: ThinVec<PathSegment>) -> ThinVec<PathSegment> {
+    path.insert(0, PathSegment::Deref);
+    path
 }
 
 /// A declarator's name and its nearest declarator kind, or `""`.
@@ -625,16 +650,17 @@ fn declarator_shape(declarator: Node<'_>) -> (Option<Node<'_>>, &'static str) {
     }
 }
 
-/// Scalar locals and parameters whose address is taken (`&x`, `(T) &x`).
+/// Locals and parameters whose address is taken (`&x`, `(T) &x`), scalars and records alike.
 ///
-/// Each one's value lives in a cell at `x.deref` ([`in_cell`]), so a write through `&x` reaches
-/// later reads of `x`; records and arrays already name their own storage. The walk is by name,
-/// not scope: `taken` finds the names, and `declared` keeps the ones that are scalar.
-fn addr_taken_scalars(
+/// Each one's storage lives in a cell at `x.deref` ([`in_cell`]), so `&x` is the variable `x`
+/// and a write through `&x` -- `p->f`, which is `p.deref.f` -- reaches later reads of `x` and
+/// `x.f`. A local array already names its storage behind `deref` (`a[0]` is `a.deref`), so it
+/// is left alone. The walk is by name, not scope: `taken` finds the names, and `declared`
+/// keeps the ones no declaration makes a local array or a function.
+fn addr_taken_locals(
     params: Node<'_>,
     body: Node<'_>,
     source: &str,
-    struct_layouts: &HashMap<String, Vec<MemberSlot>>,
     type_names: &HashSet<String>,
 ) -> HashSet<String> {
     fn taken<'s>(
@@ -677,49 +703,39 @@ fn addr_taken_scalars(
             }
         }
     }
-    // Every declaration of every name in `names`: is it scalar? A pointer, a non-record type,
-    // or an array parameter (it decays to a pointer) is; a local array, a record or a function
-    // is not. Keyed by name, so one non-scalar declaration anywhere in the function excludes it.
-    // `in_params` marks a walk over parameter declarations, K&R ones included: those are
-    // `declaration` nodes, but an array among them is a parameter and so a pointer.
+    // Every declaration of every name in `names`: may it live in a cell? A local array or a
+    // function may not; anything else may, an array parameter included (it decays to a
+    // pointer). Keyed by name, so one local-array declaration anywhere in the function
+    // excludes it. `in_params` marks a walk over parameter declarations, K&R ones included:
+    // those are `declaration` nodes, but an array among them is a parameter.
     fn declared<'s>(
         node: Node<'_>,
         source: &'s str,
         names: &HashSet<&'s str>,
-        layouts: &HashMap<String, Vec<MemberSlot>>,
         in_params: bool,
         out: &mut HashMap<&'s str, bool>,
     ) {
         if matches!(node.kind(), "declaration" | "parameter_declaration") {
-            let record = node
-                .child_by_field_name("type")
-                .is_some_and(|t| match t.kind() {
-                    "struct_specifier" | "union_specifier" => true,
-                    "type_identifier" => layouts.contains_key(to_str(&t, source)),
-                    _ => false,
-                });
             let mut cursor = node.walk();
             for declarator in node.children_by_field_name("declarator", &mut cursor) {
                 let (name, nearest) = declarator_shape(declarator);
                 if let Some(name) = name
                     && let Some(name) = names.get(to_str(&name, source))
                 {
-                    let scalar = match nearest {
-                        "pointer_declarator" => true,
+                    let cell = match nearest {
                         // A parameter declared as an array is a pointer.
                         "array_declarator" => in_params || node.kind() == "parameter_declaration",
                         "function_declarator" => false,
-                        _ => !record,
+                        _ => true,
                     };
-                    let entry = out.entry(name).or_insert(true);
-                    *entry &= scalar;
+                    *out.entry(name).or_insert(true) &= cell;
                 }
             }
         }
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() != "function_definition" {
-                declared(child, source, names, layouts, in_params, out);
+                declared(child, source, names, in_params, out);
             }
         }
     }
@@ -728,16 +744,16 @@ fn addr_taken_scalars(
     if names.is_empty() {
         return HashSet::new();
     }
-    let mut scalar = HashMap::new();
-    declared(params, source, &names, struct_layouts, true, &mut scalar);
+    let mut cell = HashMap::new();
+    declared(params, source, &names, true, &mut cell);
     // A K&R definition declares its formals between the parameter list and the body, as
     // `declaration` children of the `function_definition`; a formal none of them declares is
-    // an `int`, a scalar.
+    // an `int`, which may live in a cell.
     if let Some(def) = body.parent().filter(|d| d.kind() == "function_definition") {
         let mut cursor = def.walk();
         for kr_decl in def.children(&mut cursor) {
             if kr_decl.kind() == "declaration" {
-                declared(kr_decl, source, &names, struct_layouts, true, &mut scalar);
+                declared(kr_decl, source, &names, true, &mut cell);
             }
         }
         let mut cursor = params.walk();
@@ -745,16 +761,53 @@ fn addr_taken_scalars(
             if formal.kind() == "identifier"
                 && let Some(name) = names.get(to_str(&formal, source))
             {
-                scalar.entry(name).or_insert(true);
+                cell.entry(name).or_insert(true);
             }
         }
     }
-    declared(body, source, &names, struct_layouts, false, &mut scalar);
-    scalar
-        .into_iter()
-        .filter(|(_, s)| *s)
+    declared(body, source, &names, false, &mut cell);
+    cell.into_iter()
+        .filter(|(_, c)| *c)
         .map(|(n, _)| n.to_string())
         .collect()
+}
+
+/// The name a declarator declares and whether it is a pointer (or an array, which decays to
+/// one): `*p`, `a[3]` and `(*fp)(int)` are, a plain `x` is not. `None` for a function or a
+/// shape that names nothing.
+fn declares_pointer(declarator: Node<'_>) -> Option<(Node<'_>, bool)> {
+    let (name, nearest) = declarator_shape(declarator);
+    let pointer = match nearest {
+        "pointer_declarator" | "array_declarator" => true,
+        "function_declarator" => return None,
+        _ => false,
+    };
+    Some((name?, pointer))
+}
+
+/// A function's locals and parameters by name, each mapped to whether every declaration of
+/// that name in the function declares a pointer or an array (see [`Context::pointer_operand`]).
+fn pointer_locals(params: Node<'_>, body: Node<'_>, source: &str) -> HashMap<String, bool> {
+    fn walk(node: Node<'_>, source: &str, out: &mut HashMap<String, bool>) {
+        if matches!(node.kind(), "declaration" | "parameter_declaration") {
+            let mut cursor = node.walk();
+            for declarator in node.children_by_field_name("declarator", &mut cursor) {
+                if let Some((name, pointer)) = declares_pointer(declarator) {
+                    *out.entry(to_str(&name, source).to_string()).or_insert(true) &= pointer;
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() != "function_definition" {
+                walk(child, source, out);
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(params, source, &mut out);
+    walk(body, source, &mut out);
+    out
 }
 
 #[derive(Debug, Default)]
@@ -793,8 +846,11 @@ struct Context<'a> {
     /// [`repair_kr_pointer_returns`] blanked: the declarator no longer shows the pointer, so
     /// the return arity has to come from here (`void *f(p) ...` returns a value).
     kr_pointer_returns: HashSet<usize>,
-    /// Address-taken scalars of the current function; each one's value is at `.deref`.
+    /// Address-taken locals of the current function; each one's storage is at `.deref`.
     cells: HashSet<String>,
+    /// The current function's locals and parameters by name: is every declaration of the name
+    /// a pointer or an array? See [`Context::pointer_operand`].
+    pointer_locals: HashMap<String, bool>,
     /// Cell variables `&x` produced in the current function.
     cell_vars: HashSet<VariableRef>,
     /// Builder that interns source spans, or `None` when spans are not being recorded (the
@@ -828,8 +884,22 @@ struct Context<'a> {
     /// the macro-suppression idiom `(free)(p)` quiet. Read through
     /// [`Context::names_a_value`].
     declared_functions: HashSet<String>,
+    /// Functions some unit declares never to return (see [`declares_noreturn`]). A statement
+    /// that calls one ends its block with [`TerminatorKind::Unreachable`].
+    noreturn_functions: HashSet<String>,
     /// This unit's file-scope variables, `extern` included; `hook(v)` calls through one.
     global_variables: HashSet<String>,
+    /// This unit's file-scope variables, and separately its record members, by name: is
+    /// every declaration of the name a pointer or an array? See [`Context::pointer_operand`].
+    pointer_globals: HashMap<String, bool>,
+    pointer_members: HashMap<String, bool>,
+    /// The import's globals, shared by every unit: [`lower_units`] moves the program's table in
+    /// before a unit is lowered and back out after. A `RefCell` because a name is resolved, and
+    /// its global declared, by [`Context::build_access_path`], which takes `&self`.
+    globals: std::cell::RefCell<Globals>,
+    /// The global name each of this unit's qualified `static` variables gets; see
+    /// [`static_global_renames`].
+    global_renames: HashMap<String, String>,
     /// `ERROR` nodes already reported as unparsable constructs, by `Node::id`, so one
     /// syntax error draws one warning. See [`Context::report_unparsable_construct`].
     reported_parse_errors: HashSet<usize>,
@@ -861,7 +931,8 @@ struct TranslationUnit {
     /// Display path, or `None` for an in-memory unit (the [`parse_c_program`] path used by
     /// tests), which has no file to name.
     path: Option<String>,
-    /// SHA-256 of `source`, matching the store's artifact-hash scheme.
+    /// SHA-256 of the file's bytes (of `source` for an in-memory unit), matching the store's
+    /// artifact-hash scheme. The bytes differ from `source` where they are not valid UTF-8.
     hash: Vec<u8>,
     source: String,
 }
@@ -970,23 +1041,27 @@ fn inject_explainers_into_ir(ir_text: &str, views: &[ScopeView]) -> String {
 /// Parse the C source in `source` -- one in-memory translation unit -- into a CTADL IR
 /// program. Returns the program, whether tree-sitter reported syntax errors, and the
 /// marked-up dump. No spans are recorded and no extern stubs are created: this is the
-/// unit-test path, and a test that needs the stubs goes through [`parse_c_files`].
+/// unit-test path, and a test that needs the stubs goes through [`parse_c_files`]. Unlike
+/// [`import_c`], whose program is verified when the store saves it, this verifies the program,
+/// since nothing else will.
 pub fn parse_c_program(source: &str) -> anyhow::Result<(Program, bool, String), Error> {
     let units = [TranslationUnit::new(None, source.to_string())];
     let lowered = lower_units(&units, false, false, true)?;
+    lowered.program.verify()?;
     Ok((lowered.program, lowered.has_error, lowered.marked_up))
 }
 
 /// Parse several named C files, each a translation unit of its own, into one program -- the
 /// shape [`import_c`] produces for a directory. Unlike [`parse_c_program`] it records spans
 /// and creates the extern stubs, which is what a test about several units meeting in one
-/// program needs.
+/// program needs. Like [`parse_c_program`], it verifies the program.
 pub fn parse_c_files(files: &[(String, String)]) -> Result<(Program, String), Error> {
     let units: Vec<TranslationUnit> = files
         .iter()
         .map(|(path, contents)| TranslationUnit::new(Some(path.clone()), contents.clone()))
         .collect();
     let lowered = lower_units(&units, true, true, true)?;
+    lowered.program.verify()?;
     Ok((lowered.program, lowered.marked_up))
 }
 
@@ -1009,11 +1084,11 @@ pub fn import_c(path: &std::path::Path) -> Result<ProgramInfo, Error> {
         );
     }
     Ok(ProgramInfo {
+        vmt: VirtualMethodTable::named_by_ir(&lowered.program),
         program: lowered.program,
         source_info: lowered
             .source_info
             .expect("spans are recorded on the import path"),
-        ..Default::default()
     })
 }
 
@@ -1101,13 +1176,16 @@ fn lower_units(
     let mut registries: Vec<UnitRegistry> = Vec::with_capacity(units.len());
     let mut type_names: HashSet<String> = HashSet::new();
     let mut declared_functions: HashSet<String> = HashSet::new();
+    let mut noreturn_functions: HashSet<String> = HashSet::new();
     for (source, tree) in sources.iter().zip(&trees) {
         let mut registry = UnitRegistry::default();
         collect_registry(source, tree.root_node(), &mut registry);
         type_names.extend(registry.type_names.iter().cloned());
         declared_functions.extend(registry.declared_functions.iter().cloned());
+        noreturn_functions.extend(registry.noreturn_functions.iter().cloned());
         registries.push(registry);
     }
+    let global_renames = static_global_renames(units, &registries);
     let mut program = Program::default();
     let mut functions: HashMap<String, FunctionIdx> = HashMap::new();
     for def in &defs {
@@ -1132,7 +1210,10 @@ fn lower_units(
             struct_layouts: std::mem::take(&mut registries[index].struct_layouts),
             type_names: type_names.clone(),
             declared_functions: declared_functions.clone(),
+            noreturn_functions: noreturn_functions.clone(),
             global_variables: std::mem::take(&mut registries[index].global_variables),
+            pointer_globals: std::mem::take(&mut registries[index].pointer_globals),
+            pointer_members: std::mem::take(&mut registries[index].pointer_members),
             unit_key: if record_spans {
                 unit.artifact_key().map(|key| (key, unit.source.len()))
             } else {
@@ -1141,13 +1222,20 @@ fn lower_units(
             unit_path: unit.path.clone(),
             source_info: builder.take(),
             kr_pointer_returns: std::mem::take(&mut kr_pointer_returns[index]),
+            global_renames: global_renames[index].clone(),
+            globals: std::cell::RefCell::new(std::mem::take(&mut program.globals)),
             ..Default::default()
         };
-        ctx.toplevel(&sources[index], tree, &mut program, &query)?;
+        let lowered = ctx.toplevel(&sources[index], tree, &mut program, &query);
+        program.globals = ctx.globals.take();
+        lowered?;
         builder = ctx.source_info.take();
         if dump {
             views.append(&mut ctx.scope_tree.blocks);
         }
+    }
+    if let Some(builder) = builder.as_mut() {
+        locate_globals(&mut program, builder, units, &registries, &global_renames);
     }
     if extern_stubs {
         define_extern_functions(&mut program);
@@ -1163,6 +1251,72 @@ fn lower_units(
         has_error,
         marked_up,
     })
+}
+
+/// Gives each global of `program` a unit defines its declaration's span in that unit, under
+/// the name `global_renames` gives it there; the first unit to define it wins. A global no unit
+/// defines (one declared only `extern`, or a literal address) keeps no span.
+fn locate_globals(
+    program: &mut Program,
+    builder: &mut SourceInfoBuilder,
+    units: &[TranslationUnit],
+    registries: &[UnitRegistry],
+    global_renames: &[HashMap<String, String>],
+) {
+    for (index, unit) in units.iter().enumerate() {
+        let Some(key) = unit.artifact_key() else {
+            continue;
+        };
+        let mut declarations: Vec<_> = registries[index].global_declarations.iter().collect();
+        declarations.sort_by_key(|(_, range)| range.start);
+        for (name, range) in declarations {
+            let name = global_renames[index].get(name).unwrap_or(name);
+            if program.globals.lookup(name).is_none() {
+                continue;
+            }
+            let start = range.start.min(unit.source.len());
+            let len = (range.end.min(unit.source.len()) - start) as u32;
+            let span = builder.span_for(key.clone(), start as u32, SpanLen::ByteLen(len));
+            program.globals.declare(name, Some(span));
+        }
+    }
+}
+
+/// For each unit, the global names its file-scope `static` variables get: a `static` another
+/// unit also declares at file scope is qualified by its unit (`g$util.c`, or `g$<n>` for a unit
+/// with no path), as [`plan_definitions`] qualifies a `static` function, so that it is not one
+/// cell with the other unit's `g` (G3: a global is its name). A `static` no other unit declares
+/// keeps its name.
+fn static_global_renames(
+    units: &[TranslationUnit],
+    registries: &[UnitRegistry],
+) -> Vec<HashMap<String, String>> {
+    let mut declared_by: HashMap<&str, usize> = HashMap::new();
+    for registry in registries {
+        for name in &registry.global_variables {
+            *declared_by.entry(name.as_str()).or_default() += 1;
+        }
+    }
+    registries
+        .iter()
+        .enumerate()
+        .map(|(index, registry)| {
+            let unit = match &units[index].path {
+                Some(file) => std::path::Path::new(file)
+                    .file_name()
+                    .and_then(|f| f.to_str())
+                    .unwrap_or(file.as_str())
+                    .to_string(),
+                None => index.to_string(),
+            };
+            registry
+                .static_globals
+                .iter()
+                .filter(|name| declared_by.get(name.as_str()).is_some_and(|&n| n > 1))
+                .map(|name| (name.clone(), format!("{name}${unit}")))
+                .collect()
+        })
+        .collect()
 }
 
 /// The query that finds every `function_definition`. The declarator is captured whole, not
@@ -1351,7 +1505,8 @@ fn plan_definitions(
 }
 
 /// The translation units under `path` for [`import_c`]: the file itself, or every `.c` and
-/// `.h` file under a directory, in sorted path order.
+/// `.h` file under a directory, in sorted path order. Each file is decoded with
+/// [`source_info::decode_source`], so one that is not valid UTF-8 still imports.
 fn read_c_units(path: &std::path::Path) -> Result<Vec<TranslationUnit>, Error> {
     let mut files = Vec::new();
     if path.is_dir() {
@@ -1368,11 +1523,13 @@ fn read_c_units(path: &std::path::Path) -> Result<Vec<TranslationUnit>, Error> {
     files
         .into_iter()
         .map(|file| {
-            let contents = std::fs::read_to_string(&file)?;
-            Ok(TranslationUnit::new(
-                Some(file.display().to_string()),
-                contents,
-            ))
+            let bytes = std::fs::read(&file)
+                .err_context(|| format!("reading C source: {}", file.display()))?;
+            Ok(TranslationUnit {
+                path: Some(file.display().to_string()),
+                hash: source_info::sha256(&bytes),
+                source: source_info::decode_source(&bytes),
+            })
         })
         .collect()
 }
@@ -1543,7 +1700,7 @@ fn declarator_member_name<'s>(decl: Node<'_>, source: &'s str) -> Option<(&'s st
 
 /// What a translation unit's declarations say about names, collected by
 /// [`collect_registry`] before any function is lowered. Layouts and globals stay per unit;
-/// the other two are unioned across the import by [`lower_units`], because units share
+/// the type names and the functions are unioned across the import by [`lower_units`], because units share
 /// the headers the input did not expand: a name one unit uses as a type (`u_int`) is a type
 /// in a unit that only casts to it, and a prototype in one unit says what the name is in
 /// all of them.
@@ -1552,7 +1709,34 @@ struct UnitRegistry {
     struct_layouts: HashMap<String, Vec<MemberSlot>>,
     type_names: HashSet<String>,
     declared_functions: HashSet<String>,
+    noreturn_functions: HashSet<String>,
     global_variables: HashSet<String>,
+    /// The byte range of the first declarator of each file-scope variable a declaration
+    /// without `extern` declares: where the global is declared.
+    global_declarations: HashMap<String, std::ops::Range<usize>>,
+    /// The file-scope variables declared `static`.
+    static_globals: HashSet<String>,
+    pointer_globals: HashMap<String, bool>,
+    pointer_members: HashMap<String, bool>,
+}
+
+/// Whether a declaration or definition `node` of the function `declarator` declares says the
+/// function never returns: `_Noreturn` or `noreturn` among its modifiers, or a `[[noreturn]]` or
+/// `__attribute__((noreturn))` before or after the declarator.
+fn declares_noreturn(node: Node<'_>, declarator: Node<'_>, source: &str) -> bool {
+    let says = |n: Node<'_>| {
+        matches!(
+            n.kind(),
+            "type_qualifier" | "attribute_specifier" | "attribute_declaration"
+        ) && to_str(&n, source)
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| matches!(word, "_Noreturn" | "noreturn" | "__noreturn__"))
+    };
+    let head = unparenthesize(declarator).filter(|d| d.kind() == "function_declarator");
+    [Some(node), head].into_iter().flatten().any(|n| {
+        let mut c = n.walk();
+        n.children(&mut c).any(says)
+    })
 }
 
 /// Is this node outside every function body?
@@ -1582,23 +1766,65 @@ fn collect_registry(source: &str, node: Node<'_>, registry: &mut UnitRegistry) {
             .type_names
             .insert(to_str(&node, source).to_string());
     }
+    if matches!(node.kind(), "declaration" | "function_definition") {
+        let mut dcursor = node.walk();
+        for declarator in node.children_by_field_name("declarator", &mut dcursor) {
+            if let Some(head) = function_head(declarator)
+                && declares_noreturn(node, declarator, source)
+            {
+                registry
+                    .noreturn_functions
+                    .insert(to_str(&head.name, source).to_string());
+            }
+        }
+    }
     if node.kind() == "declaration" {
         // A prototype, `int zzz(int);`. Only function-shaped declarators count:
         // `void (*fp)(int);` declares a variable, and `function_head` says no to it.
         let file_scope = at_file_scope(node);
+        let storage_class = |class: &str| {
+            let mut c = node.walk();
+            node.children(&mut c).any(|child| {
+                child.kind() == "storage_class_specifier" && to_str(&child, source) == class
+            })
+        };
+        let is_static = storage_class("static");
+        let is_extern = storage_class("extern");
         let mut dcursor = node.walk();
         for declarator in node.children_by_field_name("declarator", &mut dcursor) {
             if let Some(head) = function_head(declarator) {
                 registry
                     .declared_functions
                     .insert(to_str(&head.name, source).to_string());
-            } else if file_scope
-                && let (Some(name), nearest) = declarator_shape(declarator)
-                && nearest != "function_declarator"
-            {
-                registry
-                    .global_variables
-                    .insert(to_str(&name, source).to_string());
+            } else if file_scope && let Some((name, pointer)) = declares_pointer(declarator) {
+                let name = to_str(&name, source).to_string();
+                *registry.pointer_globals.entry(name.clone()).or_insert(true) &= pointer;
+                if is_static {
+                    registry.static_globals.insert(name.clone());
+                }
+                if !is_extern {
+                    registry
+                        .global_declarations
+                        .entry(name.clone())
+                        .or_insert(declarator.byte_range());
+                }
+                registry.global_variables.insert(name);
+            }
+        }
+    }
+    if node.kind() == "field_declaration" {
+        let mut dcursor = node.walk();
+        for declarator in node.children_by_field_name("declarator", &mut dcursor) {
+            // A method (`void set(int);`) has no storage.
+            let method = declarator.kind() == "function_declarator"
+                && declarator
+                    .child_by_field_name("declarator")
+                    .is_some_and(|d| d.kind() == "field_identifier");
+            if !method && let Some((name, plain)) = declarator_member_name(declarator, source) {
+                *registry
+                    .pointer_members
+                    .entry(name.to_string())
+                    .or_insert(true) &= !plain;
             }
         }
     }
@@ -2165,18 +2391,22 @@ impl<'a> Context<'a> {
 
         // A compound assignment (`y += expr`) needs the current value of the target as a second
         // operand; read it (a field target lowers to loads) before the write.
-        let compound = operator_node.is_some_and(|o| o.kind() != "=");
-        let right_op = if compound {
-            Some(Exp::access_path(self.emit_loads(
-                program,
-                scope_view,
-                target_ap.clone(),
-            )))
-        } else {
-            None
+        // Like a binary operator, both supply values only, except a pointer target of `+=` or
+        // `-=`, which is copied (`p += i` is `p = p, value(i)`).
+        let compound = operator_node.filter(|o| o.kind() != "=");
+        let (rhs_src, right_op) = match compound {
+            Some(op) => {
+                let cur = Exp::path(self.emit_loads(program, scope_view, target_ap.clone()));
+                let pointer = matches!(op.kind(), "+=" | "-=")
+                    && self.pointer_operand(target_node, source, scope_view)
+                    && !self.pointer_operand(expr_node, source, scope_view);
+                let cur = if pointer { cur } else { value_of(cur) };
+                (value_of(rhs_var.clone()), Some(cur))
+            }
+            None => (rhs_var.clone(), None),
         };
 
-        self.add_assign_to_program(program, scope_view, &target_ap, &rhs_var, right_op.as_ref());
+        self.add_assign_to_program(program, scope_view, &target_ap, &rhs_src, right_op.as_ref());
 
         // Maintain the address-of must-points-to map (see `Context::addr_alias`). Only a
         // plain, whole assignment to a variable (`p = &x`, or a declarator initializer)
@@ -2191,10 +2421,9 @@ impl<'a> Context<'a> {
                     .is_some_and(|op| to_str(&op, source) == "&")
             {
                 // `p = &x`: `rhs_var` is the pointee (`&x` flattened to `x`). A plain local
-                // pointee is an `Exp::Variable`; a field/global pointee is an `Exp::AccessPath`.
+                // pointee is an `Exp::Variable`; a field/global pointee is an `Exp::Address`.
                 match &rhs_var {
-                    Exp::Variable(v) => Some(AccessPath::without_fields(v.clone())),
-                    Exp::AccessPath(pointee) => Some(pointee.clone()),
+                    Exp::Path(pointee) => Some(pointee.clone()),
                     _ => None,
                 }
             } else {
@@ -2219,7 +2448,7 @@ impl<'a> Context<'a> {
         // assignment (`b = a = 5`) flows the target `a` into `b`. A field target (a store) has
         // no bare-variable value, so fall back to the assigned value there.
         if target_ap.is_pathless() {
-            Ok(Exp::Variable(target_ap.base))
+            Ok(Exp::variable(target_ap.base))
         } else {
             Ok(rhs_var)
         }
@@ -2258,14 +2487,14 @@ impl<'a> Context<'a> {
     /// (`own`) and that type's array `rank`. Shared by the two places a brace can appear: a
     /// declaration's initializer ([`Context::collect_initializer_list`]) and a C99 compound
     /// literal in expression position (`(T){ ... }`, lowered in [`Context::flatten_expr`]).
-    /// The two differ only in where the base path comes from -- a declarator versus a fresh
+    /// The two differ only in where the base access path comes from -- a declarator versus a fresh
     /// temp -- so everything downstream of that is here.
     fn lower_braced_value(
         &mut self,
         source: &'a str,
         program: &mut Program,
         scope_view: &mut ScopeView,
-        base_ap: &RawPath,
+        base_ap: &AccessPath,
         init_list: Node<'_>,
         own: Option<Vec<MemberSlot>>,
         rank: usize,
@@ -2307,9 +2536,9 @@ impl<'a> Context<'a> {
         )
     }
 
-    /// Walk the elements of an `initializer_list`, storing each into the sub-path of
-    /// `base_ap` its position names: with a `members` layout element *i* writes the member
-    /// at position *i*; without one it gets the offset + `deref` shape a constant-index
+    /// Walk the elements of an `initializer_list`, storing each into `base_ap`
+    /// extended by the path its position names: with a `members` layout element *i* writes the
+    /// member at position *i*; without one it gets the offset + `deref` shape a constant-index
     /// subscript read resolves to (see `push_element`). Nested braces recurse with the
     /// layout of whatever the inner level *is* -- a member's own record type, or the array's
     /// element layout once `depth` levels are entered; anything unresolvable falls back to
@@ -2320,7 +2549,7 @@ impl<'a> Context<'a> {
         source: &'a str,
         program: &mut Program,
         scope_view: &mut ScopeView,
-        base_ap: &RawPath,
+        base_ap: &AccessPath,
         init_list: Node<'_>,
         members: Option<&[MemberSlot]>,
         elem_layout: Option<&[MemberSlot]>,
@@ -2332,10 +2561,10 @@ impl<'a> Context<'a> {
             if !elem.is_named() {
                 continue; // skip the `{`, `,`, `}` tokens
             }
-            // Pick this element's target sub-path, its value node, and the layout to lower a
-            // nested brace with: a member's own record type, or the array element layout once
+            // Pick the path this element extends `base_ap` by, its value node, and the layout to
+            // lower a nested brace with: a member's own record type, or the array element layout once
             // `depth` array levels have been entered.
-            let (fields, value_node, nested) = if elem.kind() == "initializer_pair" {
+            let (path, value_node, nested) = if elem.kind() == "initializer_pair" {
                 // Designated: `.member = e` or `[n] = e`.
                 let designator = elem
                     .child_by_field_name("designator")
@@ -2344,31 +2573,31 @@ impl<'a> Context<'a> {
                     .child_by_field_name("value")
                     .expect("initializer_pair always has a value");
                 let dtext = to_str(&designator, source);
-                let mut fields = ThinVec::new();
+                let mut path = ThinVec::new();
                 if let Some(member) = dtext.strip_prefix('.') {
                     // `.a` -> Symbol("a"), matching how a `.a` field read is lowered.
                     let member = member.trim();
-                    fields.push(PathSegment::symbol(member));
+                    path.push(PathSegment::field(member));
                     let nested = self.member_layout(members, |m| m.name == member);
-                    (fields, value, nested)
+                    (path, value, nested)
                 } else {
                     // `[n]` array designator -> the same offset + dereference a subscript read
                     // of that index resolves to.
                     let index = dtext.trim().trim_start_matches('[').trim_end_matches(']');
                     push_element(
-                        &mut fields,
+                        &mut path,
                         constant_index(&Exp::Str(ArcIntern::<str>::from(index))),
                     );
                     let nested = self.elem_layout_at(elem_layout, depth);
-                    (fields, value, nested)
+                    (path, value, nested)
                 }
             } else {
-                let mut fields = ThinVec::new();
+                let mut path = ThinVec::new();
                 let nested = match members.and_then(|m| m.get(idx)) {
                     // Positional element of a record whose layout is known -> the member that
                     // position names.
                     Some(slot) => {
-                        fields.push(PathSegment::symbol(slot.name.as_str()));
+                        path.push(PathSegment::field(slot.name.as_str()));
                         slot.type_tag
                             .as_deref()
                             .and_then(|tag| self.struct_layouts.get(tag).cloned())
@@ -2376,15 +2605,15 @@ impl<'a> Context<'a> {
                     // Array element, or a record with more elements than its layout describes
                     // -> successive indices.
                     None => {
-                        push_element(&mut fields, Some(idx as i64));
+                        push_element(&mut path, Some(idx as i64));
                         self.elem_layout_at(elem_layout, depth)
                     }
                 };
                 idx += 1;
-                (fields, elem, nested)
+                (path, elem, nested)
             };
             let mut elem_ap = base_ap.clone();
-            elem_ap.fields.extend(fields);
+            elem_ap.extend(path);
             if value_node.kind() == "initializer_list" {
                 // One array level consumed; the element layout applies when `depth` reaches 0.
                 self.lower_initializer_list(
@@ -2626,6 +2855,12 @@ impl<'a> Context<'a> {
                     && !_is_empty(&inner_child)
                 {
                     self.flatten_expr(program, inner_child, source, scope_view)?;
+                    // A call that never returns ends the block, as a `return` does.
+                    if self.calls_noreturn(inner_child, source) {
+                        program.functions[scope_view.fidx].blocks[scope_view.blidx].terminator =
+                            Some(Terminator::new_kind(TerminatorKind::Unreachable));
+                        return Ok(true);
+                    }
                 }
             }
             "update_expression" => {
@@ -2746,8 +2981,8 @@ impl<'a> Context<'a> {
     /// Report a name node that quotes to the empty string, and say whose fault it is.
     ///
     /// Where the grammar requires a name and the parse fails, tree-sitter INSERTS a
-    /// zero-width token. The empty string is not a name: it would mint `$globals.` with an
-    /// empty first path segment, which `facts::Path`'s parser rejects -- one such token
+    /// zero-width token. The empty string is not a name: it would declare a global with the
+    /// empty name, an empty path segment `facts::Path`'s parser rejects -- one such token
     /// makes the whole index unqueryable. An inserted token only exists because the body
     /// did not parse, so say once that the body holds recovery output and let the caller
     /// substitute a fresh temp. The `else` arm cannot fire on a tree-sitter tree (an
@@ -2770,12 +3005,11 @@ impl<'a> Context<'a> {
     /// A fresh local nothing else names, as an access path: the standard recovery for a
     /// location this frontend could not resolve. A store to it is dropped; a read of it is
     /// opaque. Either way the surrounding function still lowers.
-    fn dead_temp_path(&mut self, program: &mut Program, scope_view: &ScopeView) -> RawPath {
+    fn dead_temp_path(&mut self, program: &mut Program, scope_view: &ScopeView) -> AccessPath {
         let temp_name = self.allocator.next_temp();
-        RawPath::new(
-            VariableRef::new_local_idx(program[scope_view.fidx].locals.get_or_intern(&temp_name)),
-            ThinVec::new(),
-        )
+        AccessPath::from(VariableRef::new_local_idx(
+            program[scope_view.fidx].locals.get_or_intern(&temp_name),
+        ))
     }
 
     fn walk_declaration(
@@ -2871,9 +3105,16 @@ impl<'a> Context<'a> {
             && ret_val_node.kind() != ";"
         {
             let ret_exp = self.flatten_expr(program, ret_val_node, source, scope_view)?;
-            let term = Terminator::new_kind(TerminatorKind::Return {
-                args: vec![ret_exp].into(),
-            });
+            // `return f();` in a `void` function (a GNU extension when `f` is `void`) returns
+            // nothing: the expression is kept for its effects and its value dropped, since a
+            // `void` function has return arity 0.
+            let term = if program.functions[scope_view.fidx].return_type.arity == 0 {
+                implicit_return(program, scope_view.fidx)
+            } else {
+                Terminator::new_kind(TerminatorKind::Return {
+                    args: vec![ret_exp].into(),
+                })
+            };
             program.functions[scope_view.fidx].blocks[scope_view.blidx].terminator = Some(term);
         } else {
             // A bare `return;`. Legal in a non-`void` function (and common in `int` error
@@ -3469,6 +3710,20 @@ impl<'a> Context<'a> {
         Ok(())
     }
 
+    /// The global `name`, declared if it is not yet.
+    fn global(&self, name: &str) -> VariableRef {
+        VariableRef::global(self.globals.borrow_mut().declare(name, None))
+    }
+
+    /// Whether `name` resolves, in `scope_view`, to a global: a file-scope declaration, or no
+    /// declaration at all (a temporary aside).
+    fn resolves_to_global(&self, name: &str, scope_view: &ScopeView) -> bool {
+        match self.scope_tree.find_variable(scope_view.sidx, name) {
+            Some(vardecl) => vardecl.kind == VarKind::Global,
+            None => !name.starts_with("<t"),
+        }
+    }
+
     fn get_param_idx(&self, func_name: &str, var_name: &str) -> Option<ParameterIdx> {
         let param_vec = self.param_names.get(func_name).unwrap();
         // Find returns Option<(ParameterIdx, &String)>
@@ -3482,10 +3737,10 @@ impl<'a> Context<'a> {
     fn build_access_path(
         &self,
         name_pre_scope: &str,
-        mut field_path: ThinVec<PathSegment>,
+        path: ThinVec<PathSegment>,
         scope_view: &ScopeView,
         locals: &mut Locals,
-    ) -> RawPath {
+    ) -> AccessPath {
         let name: String;
         let varkind: VarKind;
         if let Some(vardecl) = self
@@ -3509,31 +3764,30 @@ impl<'a> Context<'a> {
         // An address-taken scalar lives in memory (see `Context::cells`).
         let is_cell = varkind != VarKind::Global && self.cells.contains(name_pre_scope);
         match varkind {
-            // A global `name` is a symbolic field of the globals object: `$globals.name.<fields>`.
+            // A global `name` is the global `$name`, and its storage the cell `$name.deref`
+            // (see "Globals" in the crate docs).
             VarKind::Global => {
-                let mut fields = ThinVec::with_capacity(field_path.len() + 1);
-                fields.push(PathSegment::symbol(name.as_str()));
-                fields.append(&mut field_path);
-                RawPath::new(VariableRef::new_global(), fields)
+                let name = self.global_renames.get(&name).unwrap_or(&name);
+                AccessPath::new(self.global(name), in_cell(path))
             }
-            VarKind::Local if is_cell => RawPath::new(
+            VarKind::Local if is_cell => AccessPath::new(
                 VariableRef::new_local_idx(locals.get_or_intern(&name)),
-                in_cell(field_path),
+                in_cell(path),
             ),
-            VarKind::Local => RawPath::new(
+            VarKind::Local => AccessPath::new(
                 VariableRef::new_local_idx(locals.get_or_intern(&name)),
-                field_path,
+                path,
             ),
             // The parameter's value was copied into its cell at entry (`lower_function`).
-            VarKind::Parameter if is_cell => RawPath::new(
+            VarKind::Parameter if is_cell => AccessPath::new(
                 VariableRef::new_local_idx(locals.get_or_intern(&cell_local_name(name_pre_scope))),
-                in_cell(field_path),
+                in_cell(path),
             ),
             VarKind::Parameter => {
                 if let Some(param_idx) =
                     self.get_param_idx(scope_view.func_name.as_str(), name.as_str())
                 {
-                    RawPath::new(VariableRef::new_parameter(param_idx), field_path)
+                    AccessPath::new(VariableRef::new_parameter(param_idx), path)
                 } else {
                     panic!("no parameter index for parameters");
                 }
@@ -3636,7 +3890,7 @@ impl<'a> Context<'a> {
             "identifier" if text.is_empty() => {
                 self.report_missing_name(node, scope_view)?;
                 let temp_name = self.allocator.next_temp();
-                Ok(Exp::Variable(VariableRef::new_local_idx(
+                Ok(Exp::variable(VariableRef::new_local_idx(
                     program[scope_view.fidx].locals.get_or_intern(&temp_name),
                 )))
             }
@@ -3658,16 +3912,16 @@ impl<'a> Context<'a> {
                     let target = self.resolve_reference(text);
                     Ok(Exp::ObjectRef(CallObject::FunctionPtr(target.into())))
                 } else {
-                    // A read of a variable. A global identifier `a` is really `$globals.a` (a
-                    // field of the globals object), so this may lower to a load; a local is a
-                    // bare variable (no load emitted).
+                    // A read of a variable. A global identifier `a` is really its storage
+                    // `$a.deref`, so this lowers to a load; a local is a bare variable (no load
+                    // emitted).
                     let ap = self.build_access_path(
                         text,
                         Default::default(),
                         scope_view,
                         &mut program[scope_view.fidx].locals,
                     );
-                    Ok(Exp::access_path(self.emit_loads(program, scope_view, ap)))
+                    Ok(Exp::path(self.emit_loads(program, scope_view, ap)))
                 }
             }
             "comma_expression" => {
@@ -3692,11 +3946,13 @@ impl<'a> Context<'a> {
             | "true"
             | "false"
             | "null" => Ok(Exp::Str(ArcIntern::<str>::from(text))),
+            // `-x`, `+x`, `!x`, `~x` supply `x`'s value only.
             "unary_expression" => {
                 let ch = node
                     .child_by_field_name("argument")
                     .expect("always has an argument");
-                self.flatten_expr(program, ch, source, scope_view)
+                let operand = self.flatten_expr(program, ch, source, scope_view)?;
+                Ok(self.value_into_temp(program, scope_view, operand))
             }
             // COMPOUND NODES: Flatten children first, then generate a temp.
             "binary_expression" => {
@@ -3706,14 +3962,15 @@ impl<'a> Context<'a> {
                         "*" | "&" => self.flatten_pointer_operator(
                             program, is_deref, operand, source, scope_view,
                         ),
-                        // `-x` and `+x` carry `x`, as the `unary_expression` arm does.
-                        _ => self.flatten_expr(program, operand, source, scope_view),
+                        // `-x` and `+x`, as the `unary_expression` arm.
+                        _ => {
+                            let operand =
+                                self.flatten_expr(program, operand, source, scope_view)?;
+                            Ok(self.value_into_temp(program, scope_view, operand))
+                        }
                     };
                 }
-                let operator = node
-                    .child_by_field_name("operator")
-                    .expect("always has an operator");
-                self.flatten_binary(program, node, operator, source, scope_view)
+                self.flatten_binary(program, node, source, scope_view)
             }
             "update_expression" => {
                 self.flatten_update_expression(program, node, source, scope_view)
@@ -3732,7 +3989,7 @@ impl<'a> Context<'a> {
                 // loads. Keeping read and lvalue on one resolver is what lets `a[i].f` work
                 // on both sides of an assignment.
                 let ap = self.flatten_lvalue(program, node, source, scope_view)?;
-                Ok(Exp::access_path(self.emit_loads(program, scope_view, ap)))
+                Ok(Exp::path(self.emit_loads(program, scope_view, ap)))
             }
             "assignment_expression" => self.collect_assignment(
                 source,
@@ -3806,7 +4063,7 @@ impl<'a> Context<'a> {
                     &mut program[scope_view.fidx].locals,
                 );
                 self.lower_braced_value(source, program, scope_view, &base_ap, value, own, rank)?;
-                Ok(Exp::Variable(VariableRef::new_local_idx(
+                Ok(Exp::variable(VariableRef::new_local_idx(
                     program[scope_view.fidx].locals.get_or_intern(&temp_name),
                 )))
             }
@@ -3825,7 +4082,7 @@ impl<'a> Context<'a> {
                     // temp nothing reads, exactly as the recovery path would.
                     None => {
                         let temp_name = self.allocator.next_temp();
-                        Exp::Variable(VariableRef::new_local_idx(
+                        Exp::variable(VariableRef::new_local_idx(
                             program[scope_view.fidx].locals.get_or_intern(&temp_name),
                         ))
                     }
@@ -3894,7 +4151,7 @@ impl<'a> Context<'a> {
                 // expression's value becomes opaque (no flows in or out), but the
                 // surrounding statement still lowers.
                 let temp_name = self.allocator.next_temp();
-                Ok(Exp::Variable(VariableRef::new_local_idx(
+                Ok(Exp::variable(VariableRef::new_local_idx(
                     program[scope_view.fidx].locals.get_or_intern(&temp_name),
                 )))
             }
@@ -4023,7 +4280,7 @@ impl<'a> Context<'a> {
             let target = self.flatten_lvalue(program, value, source, scope_view)?;
             if gnu_asm_operand_is_readwrite(*operand, source) {
                 let old = self.emit_loads(program, scope_view, target.clone());
-                sources.push(Exp::access_path(old));
+                sources.push(Exp::path(old));
             }
             targets.push(target);
         }
@@ -4044,12 +4301,12 @@ impl<'a> Context<'a> {
                 None
             } else {
                 let so_far = self.emit_loads(program, scope_view, blend.clone());
-                Some(Exp::access_path(so_far))
+                Some(Exp::path(so_far))
             };
             self.add_assign_to_program(program, scope_view, &blend, src, running.as_ref());
         }
 
-        let blended = Exp::access_path(self.emit_loads(program, scope_view, blend));
+        let blended = Exp::path(self.emit_loads(program, scope_view, blend));
         for target in &targets {
             self.add_assign_to_program(program, scope_view, target, &blended, None);
         }
@@ -4062,7 +4319,7 @@ impl<'a> Context<'a> {
         let value = match targets.first() {
             Some(target) => {
                 let read_back = self.emit_loads(program, scope_view, target.clone());
-                Exp::access_path(read_back)
+                Exp::path(read_back)
             }
             None => blended,
         };
@@ -4149,7 +4406,7 @@ impl<'a> Context<'a> {
                     scope_view,
                     &mut program[scope_view.fidx].locals,
                 );
-                Ok(Exp::access_path(self.emit_loads(program, scope_view, ap)))
+                Ok(Exp::path(self.emit_loads(program, scope_view, ap)))
             } else {
                 //iden was something nested
                 self.flatten_expr(program, iden, source, scope_view)
@@ -4162,7 +4419,7 @@ impl<'a> Context<'a> {
             )?;
             // Recover as an opaque temp, like `flatten_expr`'s catch-all.
             let temp_name = self.allocator.next_temp();
-            Ok(Exp::Variable(VariableRef::new_local_idx(
+            Ok(Exp::variable(VariableRef::new_local_idx(
                 program[scope_view.fidx].locals.get_or_intern(&temp_name),
             )))
         }
@@ -4172,7 +4429,6 @@ impl<'a> Context<'a> {
         &mut self,
         program: &mut Program,
         node: Node<'_>,
-        operator: Node<'_>,
         source: &'a str,
         scope_view: &mut ScopeView,
     ) -> std::result::Result<Exp, Error> {
@@ -4182,34 +4438,115 @@ impl<'a> Context<'a> {
         // 2. Recurse down! (Bottom-up evaluation)
         let left_val = self.flatten_expr(program, left_node, source, scope_view)?;
         let right_val = self.flatten_expr(program, right_node, source, scope_view)?;
-        // 3. Generate a new temporary for this specific operation
-        let temp_name = self.allocator.next_temp();
-        let target = self.build_access_path(
-            temp_name.as_str(),
-            Default::default(),
-            scope_view,
-            &mut program[scope_view.fidx].locals,
-        );
+        // 3. Every operator supplies values only, except the base of pointer arithmetic, which
+        // is copied: `p + i` is `p, value(i)` (see the module docs).
+        let (left_val, right_val) = match self.pointer_base(node, source, scope_view) {
+            Some(PointerBase::Left) => (left_val, value_of(right_val)),
+            Some(PointerBase::Right) => (value_of(left_val), right_val),
+            None => (value_of(left_val), value_of(right_val)),
+        };
+        Ok(self.assign_to_temp(program, scope_view, [left_val, right_val]))
+    }
 
-        match operator.kind() {
-            "==" | "<=" | ">=" => {
-                //todo: what are all of these?
-                log::debug!("Not assigning for comparison operators");
-            }
-            _ => {
-                self.add_assign_to_program(
-                    program,
-                    scope_view,
-                    &target,
-                    &left_val,
-                    Some(&right_val),
-                );
-            }
+    /// `value(e)` in a fresh temporary, for an operand that is an access path; a constant or a
+    /// function reference is returned as it is (a constant carries nothing, and a function
+    /// reference is a label, not a value).
+    fn value_into_temp(&mut self, program: &mut Program, scope_view: &ScopeView, e: Exp) -> Exp {
+        match e {
+            Exp::Path(ap) => self.assign_to_temp(program, scope_view, [Exp::value(ap)]),
+            e => e,
         }
+    }
 
-        Ok(Exp::Variable(VariableRef::new_local_idx(
-            program[scope_view.fidx].locals.get_or_intern(&temp_name),
-        )))
+    /// Assigns `sources` to a fresh temporary, one assignment with one flow per source, and
+    /// yields the temporary.
+    fn assign_to_temp(
+        &mut self,
+        program: &mut Program,
+        scope_view: &ScopeView,
+        sources: impl IntoIterator<Item = Exp>,
+    ) -> Exp {
+        let temp_name = self.allocator.next_temp();
+        let temp =
+            VariableRef::new_local_idx(program[scope_view.fidx].locals.get_or_intern(&temp_name));
+        program[scope_view.fidx].blocks[scope_view.blidx].push_back(Statement::new(
+            StatementKind::assign(temp.clone(), sources),
+            self.cur_span,
+        ));
+        Exp::variable(temp)
+    }
+
+    /// Which operand of `node`, a `+` or `-`, is the pointer of pointer arithmetic, if either
+    /// is known to be ([`Self::pointer_operand`]). `p - q` of two pointers is an integer.
+    fn pointer_base(
+        &self,
+        node: Node<'_>,
+        source: &str,
+        scope_view: &ScopeView,
+    ) -> Option<PointerBase> {
+        let op = to_str(&node.child_by_field_name("operator")?, source);
+        let left = self.pointer_operand(node.child_by_field_name("left")?, source, scope_view);
+        let right = self.pointer_operand(node.child_by_field_name("right")?, source, scope_view);
+        match op {
+            "+" if left => Some(PointerBase::Left),
+            "+" if right => Some(PointerBase::Right),
+            "-" if left && !right => Some(PointerBase::Left),
+            _ => None,
+        }
+    }
+
+    /// Is `node` known to evaluate to a pointer? Read off what the front end can see without a
+    /// type checker: a local, parameter or global every declaration of which is a pointer or an
+    /// array, a record member every declaration of which is ([`collect_registry`]), an
+    /// address-of, a string literal, a cast to a pointer type, and pointer arithmetic,
+    /// assignment, update, ternary or comma over one of those. Anything else (a call, a
+    /// dereference, a subscript, a typedef'd pointer type) is not known to be one.
+    fn pointer_operand(&self, node: Node<'_>, source: &str, scope_view: &ScopeView) -> bool {
+        match node.kind() {
+            "parenthesized_expression" => first_named_child(node)
+                .is_some_and(|inner| self.pointer_operand(inner, source, scope_view)),
+            "identifier" => {
+                let name = to_str(&node, source);
+                match self.pointer_locals.get(name) {
+                    Some(pointer) => *pointer,
+                    None => self.pointer_globals.get(name).copied().unwrap_or(false),
+                }
+            }
+            "field_expression" => node.child_by_field_name("field").is_some_and(|field| {
+                self.pointer_members
+                    .get(to_str(&field, source))
+                    .copied()
+                    .unwrap_or(false)
+            }),
+            "pointer_expression" => node
+                .child_by_field_name("operator")
+                .is_some_and(|op| to_str(&op, source) == "&"),
+            "string_literal" | "concatenated_string" => true,
+            "cast_expression" => node
+                .child_by_field_name("type")
+                .and_then(|ty| ty.child_by_field_name("declarator"))
+                .is_some_and(|d| {
+                    matches!(
+                        d.kind(),
+                        "abstract_pointer_declarator" | "abstract_array_declarator"
+                    )
+                }),
+            "binary_expression" => self.pointer_base(node, source, scope_view).is_some(),
+            "update_expression" => node
+                .child_by_field_name("argument")
+                .is_some_and(|arg| self.pointer_operand(arg, source, scope_view)),
+            "assignment_expression" => node
+                .child_by_field_name("left")
+                .is_some_and(|left| self.pointer_operand(left, source, scope_view)),
+            "conditional_expression" => ["consequence", "alternative"].iter().any(|arm| {
+                node.child_by_field_name(arm)
+                    .is_some_and(|arm| self.pointer_operand(arm, source, scope_view))
+            }),
+            "comma_expression" => node
+                .child_by_field_name("right")
+                .is_some_and(|right| self.pointer_operand(right, source, scope_view)),
+            _ => false,
+        }
     }
 
     /// `*e` reads as `e[0]` (`deref_location`); `&e` is a cell, an element address, or `e`.
@@ -4223,19 +4560,28 @@ impl<'a> Context<'a> {
     ) -> Result<Exp, Error> {
         if is_deref {
             let ap = self.deref_location(program, arg, source, scope_view)?;
-            return Ok(Exp::access_path(self.emit_loads(program, scope_view, ap)));
+            return Ok(Exp::path(self.emit_loads(program, scope_view, ap)));
         }
         let operand = unparenthesized_callee(arg);
-        if operand.kind() == "identifier" && self.cells.contains(to_str(&operand, source)) {
+        // `&x` of an address-taken local, or of a global variable (not a function), is the
+        // cell variable itself: `&g` is the copy `$g`.
+        let names_a_cell = |name: &str| {
+            self.cells.contains(name)
+                || (self.resolves_to_global(name, scope_view)
+                    && !self.functions.contains_key(name)
+                    && !self.declared_functions.contains(name))
+        };
+        if operand.kind() == "identifier" && names_a_cell(to_str(&operand, source)) {
             let cell = self.build_access_path(
                 to_str(&operand, source),
                 Default::default(),
                 scope_view,
                 &mut program[scope_view.fidx].locals,
             );
-            if cell.fields.len() == 1 && cell.fields.first().is_some_and(PathSegment::is_deref) {
+            if cell.segments.len() == 1 && cell.segments.first().is_some_and(PathSegment::is_deref)
+            {
                 self.cell_vars.insert(cell.base.clone());
-                return Ok(Exp::Variable(cell.base));
+                return Ok(Exp::variable(cell.base));
             }
         }
         if operand.kind() == "pointer_expression"
@@ -4247,7 +4593,7 @@ impl<'a> Context<'a> {
             return self.flatten_expr(program, inner, source, scope_view);
         }
         if let Some(addr) = self.flatten_address_of(program, arg, source, scope_view)? {
-            return Ok(Exp::access_path(addr));
+            return Ok(Exp::path(addr));
         }
         self.flatten_expr(program, arg, source, scope_view)
     }
@@ -4263,19 +4609,16 @@ impl<'a> Context<'a> {
         let argument = node.child_by_field_name("argument").expect("missing left");
         let loc = self.flatten_lvalue(program, argument, source, scope_view)?;
         // Its current value (a field location lowers to loads).
-        let cur = Exp::access_path(self.emit_loads(program, scope_view, loc.clone()));
+        let cur = Exp::path(self.emit_loads(program, scope_view, loc.clone()));
         let one = Exp::Str(ArcIntern::<str>::from("1"));
-        // temp = cur + 1
-        let temp_name = self.allocator.next_temp();
-        let target = self.build_access_path(
-            temp_name.as_str(),
-            Default::default(),
-            scope_view,
-            &mut program[scope_view.fidx].locals,
-        );
-        self.add_assign_to_program(program, scope_view, &target, &cur, Some(&one));
+        // temp = cur + 1: a pointer is copied, an integer supplies its value.
+        let cur = if self.pointer_operand(argument, source, scope_view) {
+            cur
+        } else {
+            value_of(cur)
+        };
+        let new_val = self.assign_to_temp(program, scope_view, [cur, one]);
         // loc = temp
-        let new_val = Exp::Variable(target.base.clone());
         self.add_assign_to_program(program, scope_view, &loc, &new_val, None);
         // The value of the update expression is the updated location's value.
         Ok(new_val)
@@ -4288,10 +4631,10 @@ impl<'a> Context<'a> {
         source: &'a str,
         scope_view: &mut ScopeView,
     ) -> std::result::Result<Exp, Error> {
-        // A subscript read on the RHS: resolve the location (base path + index field) and lower
-        // it to loads. (As an lvalue it is handled by `flatten_lvalue` instead.)
+        // A subscript read on the RHS: resolve the location (base access path + index segments)
+        // and lower it to loads. (As an lvalue it is handled by `flatten_lvalue` instead.)
         let ap = self.flatten_lvalue(program, node, source, scope_view)?;
-        Ok(Exp::access_path(self.emit_loads(program, scope_view, ap)))
+        Ok(Exp::path(self.emit_loads(program, scope_view, ap)))
     }
 
     fn collect_arguments(
@@ -4423,6 +4766,14 @@ impl<'a> Context<'a> {
         Ok(value.expect("cast_shaped_call rejects an empty operand list"))
     }
 
+    /// Is `expr` a call of a function some unit declares never to return?
+    fn calls_noreturn(&self, expr: Node<'_>, source: &str) -> bool {
+        expr.kind() == "call_expression"
+            && expr.child_by_field_name("function").is_some_and(|f| {
+                f.kind() == "identifier" && self.noreturn_functions.contains(to_str(&f, source))
+            })
+    }
+
     /// Is `name` a value: a variable in scope, a defined function or a prototype?
     fn names_a_value(&self, name: &str, scope_view: &ScopeView) -> bool {
         self.scope_tree
@@ -4448,8 +4799,8 @@ impl<'a> Context<'a> {
     /// element offset (`-K` for `e - K`).
     ///
     /// Only for a node known to be an address (the operand of `*`, a subscript's base).
-    /// Elsewhere `x + 2` may be integer arithmetic and lowers as a merge
-    /// ([`Self::flatten_binary`]).
+    /// Elsewhere `x + 2` is a copy of a known pointer `x` or else integer arithmetic
+    /// ([`Self::flatten_binary`]), and names no offset.
     fn constant_pointer_offset<'t>(
         &self,
         node: Node<'t>,
@@ -4517,31 +4868,6 @@ impl<'a> Context<'a> {
         let arg_node = node.child_by_field_name("arguments").expect("always has");
         let args = self.collect_arguments(program, arg_node, source, scope_view)?;
 
-        // Resolve the callee. A plain `foo(...)` is an identifier; the legacy
-        // dereference form `(*op_func)(...)` wraps the pointer in a
-        // parenthesized/pointer expression, so route it through flatten_expr to
-        // recover the underlying variable (`op_func`).
-        let access_path = if func_node.kind() == "identifier" {
-            self.build_access_path(
-                func_name,
-                Default::default(),
-                scope_view,
-                &mut program[scope_view.fidx].locals,
-            )
-        } else {
-            // The callee is a call-target location (e.g. `(*op_func)(...)`); resolve it as an
-            // lvalue so its access path is preserved rather than lowered into a load.
-            self.flatten_lvalue(program, func_node, source, scope_view)
-                .unwrap_or_else(|_| {
-                    self.build_access_path(
-                        func_name,
-                        Default::default(),
-                        scope_view,
-                        &mut program[scope_view.fidx].locals,
-                    )
-                })
-        };
-
         // A callee that is a VALUE is called through, not by name. Its path can look like a
         // named global's, so ask the construct: a GNU statement expression, or a global
         // variable with no function of that name defined. Left as a name, an empty-bodied
@@ -4551,48 +4877,55 @@ impl<'a> Context<'a> {
                 && self.global_variables.contains(func_name)
                 && !self.functions.contains_key(func_name));
 
+        // A plain `foo(...)` naming no local or parameter is a call of the function `foo`:
+        // decided before the name is resolved, so that a function's name is not declared as
+        // a global.
+        let names_a_function = func_node.kind() == "identifier"
+            && !callee_is_a_value
+            && self.resolves_to_global(func_name, scope_view);
+
+        // Resolve the callee. A plain `foo(...)` is an identifier; the legacy
+        // dereference form `(*op_func)(...)` wraps the pointer in a
+        // parenthesized/pointer expression, so route it through flatten_expr to
+        // recover the underlying variable (`op_func`).
+        let access_path = if names_a_function {
+            None
+        } else if func_node.kind() == "identifier" {
+            Some(self.build_access_path(
+                func_name,
+                Default::default(),
+                scope_view,
+                &mut program[scope_view.fidx].locals,
+            ))
+        } else {
+            // The callee is a call-target location (e.g. `(*op_func)(...)`); resolve it as an
+            // lvalue so its access path is preserved rather than lowered into a load.
+            Some(
+                self.flatten_lvalue(program, func_node, source, scope_view)
+                    .unwrap_or_else(|_| {
+                        self.build_access_path(
+                            func_name,
+                            Default::default(),
+                            scope_view,
+                            &mut program[scope_view.fidx].locals,
+                        )
+                    }),
+            )
+        };
+
         // Direct or indirect, decided by what the callee *resolved to*, not how it was
         // spelled: a name is a direct call; a location holding a function pointer is a call
         // through what it holds. Every arm below reads the resolved access path.
-        let var = access_path.base.variable;
-        let style = match &var {
-            Variable::Local(name) => {
-                log::debug!(
-                    "This is an Indirect LOCAL call: {}",
-                    program[scope_view.fidx].locals.name(*name)
-                );
-                // The callee is a call-target address. Any symbolic field (e.g. `%o.f`, a
-                // function pointer stored in a field) is lowered to a load, leaving an
-                // offset-only callee address.
-                let callee = self.emit_loads(program, scope_view, access_path);
-                CallStyle::FuncPtrCall {
-                    callee,
-                    signature: (Some("indirect-call".to_string())),
-                }
-            }
-            Variable::Param(idx) => {
-                log::debug!("This is an Indirect PARAMETER call: {}", idx.get());
-                let callee = self.emit_loads(program, scope_view, access_path);
-                CallStyle::FuncPtrCall {
-                    callee,
-                    signature: (Some("indirect-call".to_string())),
-                }
-            }
-            // A global's access path is `$globals.<name>.<fields>`, so the base being the
-            // globals object says nothing about whether the callee is a name -- the PATH
-            // does. `$globals.f` alone is the name `f`; anything past that leading segment
-            // is a location *inside* the object, reached by a load -- a function pointer a
-            // file-scope object holds, not a function. `callee_is_a_value` covers the shapes
-            // whose path cannot say it.
-            Variable::GlobalHeap if access_path.fields.len() > 1 || callee_is_a_value => {
-                log::debug!("This is an Indirect GLOBAL call: {func_name}");
-                let callee = self.emit_loads(program, scope_view, access_path);
-                CallStyle::FuncPtrCall {
-                    callee,
-                    signature: (Some("indirect-call".to_string())),
-                }
-            }
-            Variable::GlobalHeap => CallStyle::DirectCall { call_edges },
+        let style = match access_path {
+            None => CallStyle::DirectCall { call_edges },
+            Some(access_path) => self.callee_style(
+                program,
+                scope_view,
+                func_name,
+                access_path,
+                callee_is_a_value,
+                call_edges,
+            ),
         };
 
         let ret =
@@ -4606,7 +4939,7 @@ impl<'a> Context<'a> {
             self.cur_span,
         ));
         //we return the temp_name, so that the assignment expression for the actual int x = foo() gets the result of foo()
-        Ok(Exp::Variable(
+        Ok(Exp::variable(
             self.build_access_path(
                 temp_name.as_str(),
                 Default::default(),
@@ -4615,6 +4948,57 @@ impl<'a> Context<'a> {
             )
             .base,
         ))
+    }
+
+    /// The call style of a callee resolved to `access_path`.
+    fn callee_style(
+        &mut self,
+        program: &mut Program,
+        scope_view: &mut ScopeView,
+        func_name: &str,
+        access_path: AccessPath,
+        callee_is_a_value: bool,
+        call_edges: CallEdges,
+    ) -> CallStyle {
+        match &access_path.base.variable {
+            Variable::Local(name) => {
+                log::debug!(
+                    "This is an Indirect LOCAL call: {}",
+                    program[scope_view.fidx].locals.name(*name)
+                );
+                // The callee is a call-target address. Any symbolic field (e.g. `%o.f`, a
+                // function pointer stored in a field) is lowered to a load, leaving an
+                // offset-only callee address.
+                let callee = self.emit_loads(program, scope_view, access_path);
+                CallStyle::FuncPtrCall {
+                    callee,
+                    signature: Some("indirect-call".into()),
+                }
+            }
+            Variable::Param(idx) => {
+                log::debug!("This is an Indirect PARAMETER call: {}", idx.get());
+                let callee = self.emit_loads(program, scope_view, access_path);
+                CallStyle::FuncPtrCall {
+                    callee,
+                    signature: Some("indirect-call".into()),
+                }
+            }
+            // A global `g`'s storage is `$g.deref`, so the base being a global says nothing
+            // about whether the callee is a name -- the PATH does. `$f.deref` alone is the
+            // name `f` (a callee spelled other than as a plain identifier, `(f)(x)`); anything
+            // past it is a location *inside* the global's storage, reached by a load -- a
+            // function pointer a file-scope object holds, not a function. `callee_is_a_value`
+            // covers the shapes whose path cannot say it.
+            Variable::Global(_) if access_path.segments.len() > 1 || callee_is_a_value => {
+                log::debug!("This is an Indirect GLOBAL call: {func_name}");
+                let callee = self.emit_loads(program, scope_view, access_path);
+                CallStyle::FuncPtrCall {
+                    callee,
+                    signature: Some("indirect-call".into()),
+                }
+            }
+            Variable::Global(_) => CallStyle::DirectCall { call_edges },
+        }
     }
 
     /// The IR name a reference to the function `name` from this unit resolves to. Almost
@@ -4752,13 +5136,8 @@ impl<'a> Context<'a> {
         // Union-typed locals are function-scoped.
         self.union_vars.clear();
         // Address-taken scalars live in memory; copy each such parameter into its cell.
-        self.cells = addr_taken_scalars(
-            head.params,
-            body_node,
-            source,
-            &self.struct_layouts,
-            &self.type_names,
-        );
+        self.cells = addr_taken_locals(head.params, body_node, source, &self.type_names);
+        self.pointer_locals = pointer_locals(head.params, body_node, source);
         self.cell_vars.clear();
         let cell_params: Vec<(ParameterIdx, String)> = self
             .param_names
@@ -4781,8 +5160,8 @@ impl<'a> Context<'a> {
             self.add_assign_to_program(
                 program,
                 &block_scope_view,
-                &RawPath::new(cell, in_cell(ThinVec::new())),
-                &Exp::Variable(VariableRef::new_parameter(idx)),
+                &AccessPath::new(cell, in_cell(ThinVec::new())),
+                &Exp::variable(VariableRef::new_parameter(idx)),
                 None,
             );
         }
@@ -4850,11 +5229,11 @@ impl<'a> Context<'a> {
             self.add_assign_to_program(program, scope_view, &target, first, second);
             for extra in rest {
                 let so_far = self.emit_loads(program, scope_view, target.clone());
-                let running = Exp::access_path(so_far);
+                let running = Exp::path(so_far);
                 self.add_assign_to_program(program, scope_view, &target, extra, Some(&running));
             }
         }
-        Exp::Variable(VariableRef::new_local_idx(
+        Exp::variable(VariableRef::new_local_idx(
             program[scope_view.fidx].locals.get_or_intern(&temp_name),
         ))
     }
@@ -4864,7 +5243,7 @@ impl<'a> Context<'a> {
         &mut self,
         program: &mut Program,
         scope_view: &ScopeView,
-        target: &RawPath,
+        target: &AccessPath,
         left_op: &Exp,
         right_op: Option<&Exp>,
     ) {
@@ -4879,30 +5258,17 @@ impl<'a> Context<'a> {
                 self.cur_span,
             ));
         } else {
-            // A store writes a single value into the field path (the field read is not
-            // expressible as an operand, so a compound op's second operand is dropped for
-            // field stores); intermediate dereferences are materialized by
-            // `store_access_path`. A store must end in a symbolic field: an offsets-only
-            // target names memory, so it is terminated with the dereference field, as the
-            // pcode frontend does.
-            let mut fields = target.fields.clone();
-            if fields.iter().all(PathSegment::is_offset) {
-                fields.push(PathSegment::deref());
+            // A store writes a single value into the access path (a compound op's second
+            // operand is dropped for field stores). An offsets-only target names memory, so it
+            // is terminated with the dereference, as the pcode frontend does.
+            let mut ap = target.clone();
+            if ap.segments.iter().all(PathSegment::is_offset) {
+                ap.push(PathSegment::Deref);
             }
-            let mut stmts = Vec::new();
-            let allocator = &mut self.allocator;
-            let locals = &mut program[scope_view.fidx].locals;
-            ctadl_ir::mir::store_access_path(
-                target.base.clone(),
-                fields,
-                val_exp.clone(),
-                &mut stmts,
-                || VariableRef::new_local_idx(locals.get_or_intern(&allocator.next_temp())),
-            );
-            for mut s in stmts {
-                s.source_info = self.cur_span;
-                program[scope_view.fidx].blocks[scope_view.blidx].push_back(s);
-            }
+            program[scope_view.fidx].blocks[scope_view.blidx].push_back(Statement::new(
+                StatementKind::assign(ap, [val_exp.clone()]),
+                self.cur_span,
+            ));
         }
     }
 
@@ -4913,8 +5279,10 @@ impl<'a> Context<'a> {
     /// addresses are exactly the element accesses: `&a[1]` is `a.[1]`. Forming the address
     /// -- rather than loading the element -- preserves pointer identity across a call:
     /// offsets are summed where paths meet, while a loaded copy loses the callee's write.
-    /// Not nameable: `&x` (a whole variable is its own address here) and `&s.f` (a member's
-    /// byte offset needs type information this frontend does not have).
+    /// Not handled here: `&x` (an address-taken local is a cell, so `&x` is the variable `x`;
+    /// see [`addr_taken_locals`]) and `&s.f`, which is not nameable at all (a member's byte
+    /// offset needs type information this frontend does not have) and falls back to a copy
+    /// of `s.f`.
     fn flatten_address_of(
         &mut self,
         program: &mut Program,
@@ -4933,7 +5301,7 @@ impl<'a> Context<'a> {
                 // Symbolic fields left in the prefix (`&s.a[1]`) are real dereferences that
                 // `emit_loads` materializes, returning the residual base + offsets.
                 // (`flatten_lvalue` of a subscript always ends in a dereference.)
-                match ap.fields.pop() {
+                match ap.segments.pop() {
                     Some(seg) if seg.is_deref() => {}
                     _ => return Ok(None),
                 }
@@ -4944,7 +5312,7 @@ impl<'a> Context<'a> {
     }
 
     /// Resolves an assignable location to its access path WITHOUT emitting loads. Used for the
-    /// left-hand side of assignments and for the base of subscripts, where the field path must be
+    /// left-hand side of assignments and for the base of subscripts, where the path must be
     /// preserved so a store (or a composed subscript) can target it.
     fn flatten_lvalue(
         &mut self,
@@ -4952,7 +5320,7 @@ impl<'a> Context<'a> {
         node: Node<'_>,
         source: &'a str,
         scope_view: &mut ScopeView,
-    ) -> Result<RawPath, Error> {
+    ) -> Result<AccessPath, Error> {
         match node.kind() {
             // The store side of the same repair: a name tree-sitter inserted quotes to the
             // empty string and names no location, so the store lands on a dead temp.
@@ -4993,22 +5361,16 @@ impl<'a> Context<'a> {
                 let field = node
                     .child_by_field_name("field")
                     .expect("field_expression always has a field");
-                // `(*p).f` is `p->f`.
-                let object = unparenthesized_callee(argument);
-                let argument = if node
+                // `p->f` is `(*p).f`: the object is the memory `*p` names, so both are
+                // `p.deref.f` and share the prefix `p.deref` with `*p`.
+                let arrow = node
                     .child_by_field_name("operator")
-                    .is_some_and(|op| to_str(&op, source) == ".")
-                    && object.kind() == "pointer_expression"
-                    && object
-                        .child_by_field_name("operator")
-                        .is_some_and(|op| to_str(&op, source) == "*")
-                    && let Some(pointer) = object.child_by_field_name("argument")
-                {
-                    pointer
+                    .is_some_and(|op| to_str(&op, source) == "->");
+                let mut base = if arrow {
+                    self.deref_location(program, argument, source, scope_view)?
                 } else {
-                    argument
+                    self.flatten_lvalue(program, argument, source, scope_view)?
                 };
-                let mut base = self.flatten_lvalue(program, argument, source, scope_view)?;
                 // `p->` with the member name missing: tree-sitter inserted the
                 // `field_identifier`, so it quotes to the empty string and cannot be a path
                 // segment. Appending nothing would silently alias the whole access to `p`, so
@@ -5022,12 +5384,16 @@ impl<'a> Context<'a> {
                 // access *on the union variable itself* collapses -- detected by the resolved
                 // base being the bare union variable -- so a struct field nested inside a union
                 // member (`u.a.b`) keeps its own name.
-                let seg = if base.is_pathless() && self.union_vars.contains(&base.base) {
-                    PathSegment::symbol(UNION_FIELD)
+                // An address-taken union's storage is its cell, `u.deref`.
+                let union_object = self.union_vars.contains(&base.base)
+                    && (base.is_pathless()
+                        || (base.segments.len() == 1 && base.segments[0].is_deref()));
+                let seg = if union_object {
+                    PathSegment::field(UNION_FIELD)
                 } else {
-                    PathSegment::symbol(to_str(&field, source))
+                    PathSegment::field(to_str(&field, source))
                 };
-                base.fields.push(seg);
+                base.push(seg);
                 Ok(base)
             }
             "subscript_expression" => {
@@ -5044,14 +5410,14 @@ impl<'a> Context<'a> {
                     scope_view,
                 )?;
                 // `a[N]` is `*(a + N)`: the index is pointer arithmetic on the address and the
-                // element itself is the memory read/written there (see `DEREF_FIELD`). A
+                // element itself is the memory read/written there (see `PathSegment::Deref`). A
                 // non-constant `N` reads as 0 (see `push_element`).
                 let mut ap = base;
                 let index = match constant_index(&index) {
                     Some(n) => offset.checked_add(n),
                     None => Some(offset),
                 };
-                push_element(&mut ap.fields, index);
+                push_element(&mut ap.segments, index);
                 Ok(ap)
             }
             // A GNU statement expression in lvalue position -- a macro expansion like
@@ -5061,7 +5427,7 @@ impl<'a> Context<'a> {
             "compound_statement" => {
                 let outer_sidx = scope_view.sidx;
                 let outer_span = self.cur_span;
-                let path = match self
+                let ap = match self
                     .lower_statement_expression_effects(program, node, source, scope_view)?
                 {
                     Some(inner) => self.flatten_lvalue(program, inner, source, scope_view)?,
@@ -5069,7 +5435,7 @@ impl<'a> Context<'a> {
                 };
                 scope_view.sidx = outer_sidx;
                 self.cur_span = outer_span;
-                Ok(path)
+                Ok(ap)
             }
             // A string literal as a location (`"\004\002\006\006"[i & 3]` is real C): it is
             // an object, so a legitimate subscript base and operand of `&` -- but also a
@@ -5111,12 +5477,14 @@ impl<'a> Context<'a> {
             // location position (`3[a] = b`, the commuted subscript) still goes through
             // the catch-all.
             "cast_expression" => match self.flatten_expr(program, node, source, scope_view)? {
-                Exp::Variable(v) => Ok(RawPath::new(v, ThinVec::new())),
-                Exp::Str(constant) if !constant.is_empty() => Ok(literal_address_path(&constant)),
+                Exp::Path(ap) if ap.is_pathless() => Ok(ap),
+                Exp::Str(constant) if !constant.is_empty() => Ok(AccessPath::from(
+                    self.global(&literal_address_name(&constant)),
+                )),
                 _ => self.not_a_location(program, node, scope_view),
             },
             _ => match self.flatten_expr(program, node, source, scope_view)? {
-                Exp::Variable(v) => Ok(RawPath::new(v, ThinVec::new())),
+                Exp::Path(ap) if ap.is_pathless() => Ok(ap),
                 _ => self.not_a_location(program, node, scope_view),
             },
         }
@@ -5129,12 +5497,12 @@ impl<'a> Context<'a> {
         arg: Node<'_>,
         source: &'a str,
         scope_view: &mut ScopeView,
-    ) -> Result<RawPath, Error> {
+    ) -> Result<AccessPath, Error> {
         let mut operand = unparenthesized_callee(arg);
         // `*(a + K)` is `a[K]`, and resolves as the subscript does.
         if let Some((pointer, offset)) = self.constant_pointer_offset(operand, source, scope_view) {
             let mut ap = self.flatten_lvalue(program, pointer, source, scope_view)?;
-            push_element(&mut ap.fields, Some(offset));
+            push_element(&mut ap.segments, Some(offset));
             return Ok(ap);
         }
         if operand.kind() == "update_expression" {
@@ -5161,27 +5529,29 @@ impl<'a> Context<'a> {
                     ThinVec::new()
                 };
                 return Ok(deref_of_pointee(pointee)
-                    .unwrap_or_else(|| RawPath::new(pointee.base.clone(), whole)));
+                    .unwrap_or_else(|| AccessPath::new(pointee.base.clone(), whole)));
             }
         }
-        let mut ap = match self.flatten_expr(program, operand, source, scope_view)? {
-            Exp::Variable(v) => RawPath::new(v, ThinVec::new()),
-            Exp::AccessPath(addr) => RawPath::new(
-                addr.base.clone(),
-                addr.accesses
-                    .offsets
-                    .iter()
-                    .cloned()
-                    .map(PathSegment::from)
-                    .collect(),
-            ),
+        // A pointer read from a member or an element (`s.p`, `a[i]`, `p->q`) is dereferenced
+        // in place, so `p->q->f` is the one path `p.deref.q.deref.f`.
+        let value = if matches!(operand.kind(), "field_expression" | "subscript_expression") {
+            Exp::path(self.flatten_lvalue(program, operand, source, scope_view)?)
+        } else {
+            self.flatten_expr(program, operand, source, scope_view)?
+        };
+        let mut ap = match value {
+            Exp::Path(addr) => addr,
             Exp::Str(constant) if operand.kind() == "cast_expression" && !constant.is_empty() => {
-                literal_address_path(&constant)
+                AccessPath::from(self.global(&literal_address_name(&constant)))
             }
-            // A constant, a string or a function: no memory this program writes.
+            // A constant, a string or a function: no memory this program writes. Unless the
+            // parse recovery made it, as `__alignof__(h->ctx)` does: then the body is reported.
+            _ if recovery_region(operand).is_some() => {
+                return self.not_a_location(program, operand, scope_view);
+            }
             _ => return Ok(self.dead_temp_path(program, scope_view)),
         };
-        push_element(&mut ap.fields, Some(0));
+        push_element(&mut ap.segments, Some(0));
         Ok(ap)
     }
 
@@ -5196,7 +5566,7 @@ impl<'a> Context<'a> {
         program: &mut Program,
         node: Node<'_>,
         scope_view: &ScopeView,
-    ) -> Result<RawPath, Error> {
+    ) -> Result<AccessPath, Error> {
         if recovery_region(node).is_some() {
             let func_name = scope_view.func_name.clone();
             self.report_unanalyzed_recovery(node, &func_name)?;
@@ -5206,20 +5576,19 @@ impl<'a> Context<'a> {
         Ok(self.dead_temp_path(program, scope_view))
     }
 
-    /// Lowers the symbolic-field reads of `ap` into a sequence of loads (see
-    /// [`mir::load_access_path`]) appended to the current block, returning the residual *address*
-    /// (base variable plus any trailing offsets) as an offset-only access path. A pathless or
-    /// offset-only `ap` is returned unchanged, emitting nothing.
+    /// Reads the memory part of `ap` into a temporary with [`ctadl_ir::cir::read_into_temp`],
+    /// appending the copy to the current block, and returns the temporary plus `ap`'s trailing
+    /// offsets.
     fn emit_loads(
         &mut self,
         program: &mut Program,
         scope_view: &ScopeView,
-        ap: RawPath,
+        ap: AccessPath,
     ) -> AccessPath {
         let mut stmts = Vec::new();
         let allocator = &mut self.allocator;
         let locals = &mut program[scope_view.fidx].locals;
-        let v = ctadl_ir::mir::load_access_path(ap.base, ap.fields, &mut stmts, || {
+        let v = ctadl_ir::cir::read_into_temp(ap, &mut stmts, || {
             VariableRef::new_local_idx(locals.get_or_intern(&allocator.next_temp()))
         });
         for mut s in stmts {

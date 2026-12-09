@@ -1,0 +1,5 @@
+source(F::return) :- fun(F, name = "source", parent = "LExactClassDispatchFlow;");
+
+sink(F::arg(0)) :- fun(F, name = "sink", parent = "LExactClassDispatchFlow;");
+
+query(each source -> each sink);

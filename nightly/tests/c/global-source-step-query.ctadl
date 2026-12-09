@@ -1,0 +1,12 @@
+source(G::self, kind = "UserInput", saturating = true) :-
+  global(G, name = "secret");
+// The Pcode case's `secret`, in its import's memory `<import>::ram`: Ghidra loads the object's
+// .text (0x39 bytes) at 0x100000 and its .bss, which holds only `secret`, at the next 8-byte
+// boundary, 0x100040. Changing the program moves it.
+source(G::self[1048640].deref, kind = "UserInput") :-
+  global(G, name = N), regex_match(N, "::ram$");
+
+sink(F::arg(0), kind = "Output") :-
+  fun(F, name = "sink");
+
+query(each source -> each sink);

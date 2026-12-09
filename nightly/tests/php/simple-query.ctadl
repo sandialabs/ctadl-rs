@@ -1,0 +1,9 @@
+// The PHP regression cases' models: superglobals are user input, and echo, exec and passthru
+// are sinks.
+source(G::self, kind = "UserInput", saturating = true) :-
+  global(G, name in {"_GET", "_POST", "_COOKIE", "_REQUEST"});
+
+sink(F::arg(0), kind = "Output") :-
+  fun(F, name in {"echo", "exec", "passthru"});
+
+query(each source -> each sink);

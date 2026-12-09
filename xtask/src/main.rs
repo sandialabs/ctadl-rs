@@ -1,9 +1,11 @@
 //! `cargo xtask` — developer task runner.
 //!
-//! Four tasks. `regression` runs the source-sink taint regression tests, and is what CI
+//! Five tasks. `regression` runs the source-sink taint regression tests, and is what CI
 //! runs. `report-eval` sweeps `ctadl report` across a directory of real apps and keeps the
 //! per-app JSON; it is a measurement tool rather than a check, and nothing depends on it
-//! passing. `cil` regenerates the CIL goldens and opcode table, and runs single CIL checks.
+//! passing. `deep-eval` measures deep models against a control on real apps, under the
+//! memory guard, the same way. `cil` regenerates the CIL goldens and opcode table, and runs
+//! single CIL checks.
 //! `dex-opcodes` checks dex-reader's opcode semantics against ART on a device.
 //!
 //! Usage:
@@ -11,9 +13,12 @@
 //!     cargo xtask regression --frontend pcode
 //!     cargo xtask regression --filter <name>
 //!     cargo xtask regression --tests-dir <dir>
+//!     cargo xtask regression --frontend pcode,jni --mem2reg full:0
+//!     cargo xtask regression --compare-paths $TMPDIR/ctadl_xtask_PID   # an earlier run's root
 //!     cargo xtask report-eval --apks <dir>
+//!     cargo xtask deep-eval --apk <file> --query-model <file> --out <dir>
 //!     cargo xtask dex-opcodes [--avd <name>] [--save]
-//!     cargo xtask cil bless|bless-flow|bless-mir|codegen|exec|models|taint
+//!     cargo xtask cil bless|bless-flow|bless-cir|codegen|exec|models|taint
 
 mod android_icc;
 mod apk;
@@ -22,14 +27,16 @@ mod assertions;
 mod baksmali;
 mod cil;
 mod cil_codegen;
+mod deep_eval;
 mod dex;
 mod dex_opcodes;
 mod dexlib2;
+mod diff_sql;
 mod discovery;
 mod exec;
 mod jvm;
 mod jvm_opcodes;
-mod models;
+mod oracle;
 mod regression;
 mod report_eval;
 mod sarif;
@@ -38,7 +45,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::discovery::Frontend;
 
@@ -71,6 +78,10 @@ fn run() -> Result<bool> {
             let opts = parse_report_eval_args(args)?;
             report_eval::run(&opts)
         }
+        Some("deep-eval") => {
+            let opts = parse_deep_eval_args(args)?;
+            deep_eval::run(&opts)
+        }
         Some("cil") => run_cil(args),
         Some("-h" | "--help") | None => {
             print_help();
@@ -78,6 +89,16 @@ fn run() -> Result<bool> {
         }
         Some(other) => bail!("unknown subcommand `{other}` (try `xtask --help`)"),
     }
+}
+
+fn parse_jobs(value: &str) -> Result<usize> {
+    let jobs: usize = value
+        .parse()
+        .with_context(|| format!("--jobs expects a number, got `{value}`"))?;
+    if jobs == 0 {
+        bail!("--jobs must be at least 1");
+    }
+    Ok(jobs)
 }
 
 fn parse_regression_args(mut args: impl Iterator<Item = String>) -> Result<regression::Options> {
@@ -94,7 +115,9 @@ fn parse_regression_args(mut args: impl Iterator<Item = String>) -> Result<regre
                 let value = args.next().context("--frontend requires a value")?;
                 let names: Vec<&str> = value.split(',').filter(|s| !s.trim().is_empty()).collect();
                 if names.is_empty() {
-                    bail!("--frontend requires at least one of: dex, jvm, pcode, lua, jni, c, android-icc, cil");
+                    bail!(
+                        "--frontend requires at least one of: dex, jvm, pcode, lua, python, jni, c, android-icc, cil"
+                    );
                 }
                 let selected = frontends.get_or_insert_with(BTreeSet::new);
                 for name in names {
@@ -103,16 +126,24 @@ fn parse_regression_args(mut args: impl Iterator<Item = String>) -> Result<regre
             }
             "--jobs" | "-j" => {
                 let value = args.next().context("--jobs requires a value")?;
-                let jobs: usize = value
-                    .parse()
-                    .with_context(|| format!("--jobs expects a number, got `{value}`"))?;
-                if jobs == 0 {
-                    bail!("--jobs must be at least 1");
-                }
-                opts.jobs = Some(jobs);
+                opts.jobs = Some(parse_jobs(&value)?);
+            }
+            // The value can also be attached: `-j4`, `--jobs=4`.
+            other if other.starts_with("--jobs=") || other.starts_with("-j") => {
+                let value = other
+                    .strip_prefix("--jobs=")
+                    .or_else(|| other.strip_prefix("-j"));
+                opts.jobs = Some(parse_jobs(value.unwrap_or_default())?);
             }
             "--release" => {
                 opts.release = true;
+            }
+            "--compare-paths" => {
+                let dir = args.next().context("--compare-paths requires a value")?;
+                opts.compare_paths = Some(PathBuf::from(dir));
+            }
+            "--mem2reg" => {
+                opts.mem2reg = Some(args.next().context("--mem2reg requires a value")?);
             }
             "--tests-dir" => {
                 let dir = args.next().context("--tests-dir requires a value")?;
@@ -125,10 +156,6 @@ fn parse_regression_args(mut args: impl Iterator<Item = String>) -> Result<regre
             "--dex-apk" => {
                 let path = args.next().context("--dex-apk requires a value")?;
                 opts.dex_apk = Some(PathBuf::from(path));
-            }
-            "--models-dir" => {
-                let dir = args.next().context("--models-dir requires a value")?;
-                opts.models_dir = Some(PathBuf::from(dir));
             }
             "--cil-goldens" => {
                 let dir = args.next().context("--cil-goldens requires a value")?;
@@ -174,11 +201,11 @@ fn parse_dex_opcodes_args(mut args: impl Iterator<Item = String>) -> Result<dex_
 }
 
 /// `cargo xtask cil <command>`: regenerate cil-reader's committed artifacts
-/// (`bless`, `bless-flow`, `bless-mir`, `codegen`), or run one CIL check on its own
+/// (`bless`, `bless-flow`, `bless-cir`, `codegen`), or run one CIL check on its own
 /// (`exec`, `models`, `taint`). The full check suite is `regression --frontend cil`.
 fn run_cil(mut args: impl Iterator<Item = String>) -> Result<bool> {
     let command = args.next().context(
-        "`cil` requires a command: bless, bless-flow, bless-mir, exec, models, taint or codegen",
+        "`cil` requires a command: bless, bless-flow, bless-cir, exec, models, taint or codegen",
     )?;
     let mut cil_dir = None;
     let mut fixtures = None;
@@ -194,7 +221,7 @@ fn run_cil(mut args: impl Iterator<Item = String>) -> Result<bool> {
                     args.next().context("--cil-dir requires a value")?,
                 ));
             }
-            "--cil-goldens" if matches!(command.as_str(), "bless" | "bless-flow" | "bless-mir") => {
+            "--cil-goldens" if matches!(command.as_str(), "bless" | "bless-flow" | "bless-cir") => {
                 goldens = Some(PathBuf::from(
                     args.next().context("--cil-goldens requires a value")?,
                 ));
@@ -237,7 +264,7 @@ fn run_cil(mut args: impl Iterator<Item = String>) -> Result<bool> {
         cil::resolve_goldens(goldens.as_deref())?
             .context("goldens directory not found; pass --cil-goldens")
     };
-    if command == "bless-mir" {
+    if command == "bless-cir" {
         let goldens = need_goldens()?;
         let fixtures = need_fixtures()?;
         return cil::frontend::bless(&goldens, &fixtures);
@@ -278,7 +305,7 @@ fn run_cil(mut args: impl Iterator<Item = String>) -> Result<bool> {
         "codegen" => Ok(cil_codegen::run(&cecil, &cil_dir)),
         other => {
             bail!(
-                "unknown `cil` command `{other}` (expected bless, bless-flow, bless-mir, exec, \
+                "unknown `cil` command `{other}` (expected bless, bless-flow, bless-cir, exec, \
                  models, taint or codegen)"
             )
         }
@@ -344,6 +371,61 @@ fn parse_report_eval_args(mut args: impl Iterator<Item = String>) -> Result<repo
     Ok(opts)
 }
 
+fn parse_deep_eval_args(mut args: impl Iterator<Item = String>) -> Result<deep_eval::Options> {
+    let mut opts = deep_eval::Options::default();
+    let mut out: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        let mut path = |flag: &str| -> Result<PathBuf> {
+            Ok(PathBuf::from(
+                args.next()
+                    .with_context(|| format!("{flag} requires a value"))?,
+            ))
+        };
+        match arg.as_str() {
+            "--suite" => opts.suites.push(path("--suite")?),
+            "--suite-model" => opts.suite_model = Some(path("--suite-model")?),
+            "--taintbench" => opts.taintbench = Some(path("--taintbench")?),
+            "--taintbench-apks" => opts.taintbench_apks = Some(path("--taintbench-apks")?),
+            "--apk" => opts.apks.push(path("--apk")?),
+            "--query-model" => opts.query_model = Some(path("--query-model")?),
+            "--only" => opts
+                .only
+                .push(path("--only")?.to_string_lossy().into_owned()),
+            "--ctadl" => opts.ctadl = Some(path("--ctadl")?),
+            "--control-ctadl" => opts.control_ctadl = Some(path("--control-ctadl")?),
+            "--deep-models" => opts.deep_models.push(path("--deep-models")?),
+            "--memguard" => opts.memguard = Some(path("--memguard")?),
+            "--mem-cap" => {
+                let value = args.next().context("--mem-cap requires a value")?;
+                opts.mem_cap_gib = value.parse().ok().filter(|n| *n > 0).with_context(|| {
+                    format!("--mem-cap expects a positive number of GiB, got `{value}`")
+                })?;
+            }
+            "--ghidra-home" => opts.ghidra_home = Some(path("--ghidra-home")?),
+            "--no-native-libs" => opts.no_native_libs = true,
+            "--index-jobs" => {
+                let value = args.next().context("--index-jobs requires a value")?;
+                opts.index_jobs = Some(value.parse().with_context(|| {
+                    format!("--index-jobs expects a number of threads, got `{value}`")
+                })?);
+            }
+            "--out" => out = Some(path("--out")?),
+            "--compare-to" => opts.compare_to = Some(path("--compare-to")?),
+            "--resume" => opts.resume = true,
+            "-h" | "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            other => bail!("unknown argument `{other}` (try `xtask --help`)"),
+        }
+    }
+    opts.out = out.context("deep-eval requires --out <dir>, outside the repository")?;
+    if opts.ghidra_home.is_none() {
+        opts.ghidra_home = std::env::var_os("GHIDRA_HOME").map(PathBuf::from);
+    }
+    Ok(opts)
+}
+
 fn print_help() {
     println!(
         "\
@@ -352,7 +434,7 @@ cargo xtask <task>
 Tasks:
   regression                 Run the source-sink taint regression suite.
     --frontend <f>           Only exercise frontend <f>: `pcode`, `jvm`, `dex`,
-                             `lua`, `jni`, `c`, `android-icc` or `cil` (default:
+                             `lua`, `python`, `jni`, `c`, `android-icc` or `cil` (default:
                              all). Accepts a comma-separated list and may be
                              repeated; unselected
                              frontends are skipped entirely, so their toolchains
@@ -371,6 +453,15 @@ Tasks:
                              capped). Cases are independent and each runs in its
                              own scratch dir, so this only trades memory for wall
                              clock; `-j 1` reverts to running them one at a time.
+    --mem2reg <policy>       Index every case with `ctadl index --mem2reg <policy>`
+                             (default: ctadl's own default). For a policy that
+                             can lose flows, such as `full:0`: a case that loses
+                             its flow is an XFAIL when an index's
+                             notifications.sarif names a function it promoted
+                             fully, and a FAIL when none does.
+    --compare-paths <root>   After the run, compare every index's paths.parquet
+                             with the same case's under <root>, the scratch root
+                             an earlier run printed; a difference fails the run.
     --release                Build and exercise the release `ctadl` binary
                              (default: debug). Either way the binary is rebuilt
                              from current source before any case runs, so the
@@ -387,11 +478,6 @@ Tasks:
                              checks drive `ctadl` itself and need no toolchain,
                              so they run whenever `dex` is selected and this
                              resolves; both self-skip when it does not.
-    --models-dir <dir>       Directory holding the model generator schema and
-                             the built-in model files checked against it
-                             (default: auto-detect `ctadl-ascent/src/models`).
-                             The `models:*` checks self-skip when neither the
-                             flag nor the default directory is present.
     --cil-goldens <dir>      The committed Cecil goldens that `cil:goldens`
                              compares against (default: auto-detect
                              `xtask/cil-goldens`).
@@ -421,8 +507,8 @@ Tasks:
                              Rewrite xtask/cil-goldens/flow (or <dir>/flow), the
                              `cil-dump --flow` goldens of the flow fixtures,
                              from $CIL_READER_FIXTURES. Review the diff.
-    bless-mir [--cil-goldens <dir>] [--cil-fixtures <dir>]
-                             Rewrite xtask/cil-goldens/mir (or <dir>/mir), the
+    bless-cir [--cil-goldens <dir>] [--cil-fixtures <dir>]
+                             Rewrite xtask/cil-goldens/cir (or <dir>/cir), the
                              IR the CIL frontend makes of the frontend fixtures,
                              from $CIL_READER_FIXTURES. Review the diff.
     taint --ctadl <path> [--out <dir>]
@@ -475,13 +561,71 @@ Tasks:
                              larger measurement than the Dex call graph.
     --keep-stores            Keep each app's scratch store. A 200 MB app imports
                              to a couple of gigabytes, so a corpus adds up.
+
+  deep-eval --out <dir> <apps...>
+                             Import each app once, index it twice into two
+                             projects of that store -- `control` with
+                             --control-ctadl, `deep` with --ctadl and
+                             --deep-models -- query both with the app's model, and
+                             tabulate per run the index's relation and deep
+                             counts (`n/a` when the profile lacks one), its
+                             per-function bound checks, index and query wall time
+                             and peak footprint, and findings by rule; per app,
+                             the import's bytes, the growth of `paths`, deep over
+                             control, each limit of the cost budget (naming the
+                             relations that grew on a miss), and `ctadl
+                             diff-index` of the two indexes; and totals. Each ctadl
+                             step runs as ct-bench runs it: a clean environment,
+                             RAYON_NUM_THREADS=4, ct-bench's timeouts, `import
+                             -j 1`. An out-of-memory
+                             kill, a timeout, an error and an index that stopped
+                             before its fixpoint are each reported as such.
+                             Writes deep-eval.md, deep-eval.json and per-app
+                             stores, logs and record.json under --out.
+    --suite <file>           A ct-bench suite list (bench/suites/fdroid.json,
+                             apps.json; repeatable), named by its stem. Each
+                             input's sha256 is checked; a missing or mismatched
+                             input is skipped with a note.
+    --suite-model <file>     The query model for every --suite list.
+    --taintbench <dir>       ct-bench's taintbench/apps: every app with an
+                             app.json not marked `excluded`, each queried with
+                             its own model.json.
+    --taintbench-apks <dir>  The directory of the TaintBench APKs (<app>.apk).
+    --apk <file>             A single app (repeatable), named by its file stem.
+    --query-model <file>     The query model for every --apk.
+    --only <name>            Only the app with this name, or <suite>/<name>
+                             (repeatable).
+    --ctadl <binary>         The deep run's ctadl (default: $CTADL_BIN, else the
+                             current release build). Copied under --out first.
+    --control-ctadl <binary> The control run's ctadl (default: --ctadl).
+    --deep-models <file>     Another model for the deep run's index (repeatable).
+    --memguard <script>      Run every ctadl step under this script, invoked as
+                             ct-bench invokes bench/memguard.sh. Without it, runs
+                             are unguarded.
+    --mem-cap <GiB>          The guard's cap (default: 16).
+    --ghidra-home <dir>      GHIDRA_HOME for the runs (default: $GHIDRA_HOME);
+                             without one, import skips native libraries.
+    --no-native-libs         Import only each APK's Dex, not its native libraries.
+    --index-jobs <N>         Pass `-j N` to both runs' `ctadl index` (the parallel
+                             engine on N threads). Without it, the serial engine.
+    --out <dir>              Required, outside the repository.
+    --compare-to <dir>       An earlier output directory: deep-eval's own, or one
+                             laid out as apps/<suite>/<app>/{{store, results.sarif,
+                             index.err}} with the project named `app`. Diffs each
+                             app's control index against it with `ctadl
+                             diff-index`, and compares the findings as multisets,
+                             by rule, locations and flows, with store paths and
+                             result order normalized away. The deep run's findings
+                             are compared too, as counts gained and lost.
+    --resume                 Keep an app's record.json from an earlier run into
+                             the same --out instead of measuring it again.
 "
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_regression_args, Frontend};
+    use super::{Frontend, parse_regression_args};
     use std::collections::BTreeSet;
 
     fn frontends(args: &[&str]) -> BTreeSet<Frontend> {
@@ -530,6 +674,8 @@ mod tests {
         assert_eq!(jobs(&[]), None);
         assert_eq!(jobs(&["--jobs", "4"]), Some(4));
         assert_eq!(jobs(&["-j", "4"]), Some(4));
+        assert_eq!(jobs(&["-j4"]), Some(4));
+        assert_eq!(jobs(&["--jobs=4"]), Some(4));
     }
 
     #[test]
@@ -540,6 +686,9 @@ mod tests {
         assert!(err(&["--jobs", "nope"]));
         // Zero workers would silently run nothing; say so instead.
         assert!(err(&["--jobs", "0"]));
+        assert!(err(&["-j0"]));
+        assert!(err(&["--jobs="]));
+        assert!(err(&["-jx"]));
     }
 
     #[test]

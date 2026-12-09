@@ -7,12 +7,22 @@ use crate::facts::{
     InsnSiteId, IntentKind, Path, Str,
 };
 use crate::index_engine::{IndexFacts, source_info::IndexSourceInfo};
-use crate::languages::android_manifest::AndroidManifest;
+use crate::languages::android_manifest;
 use crate::project::AnalysisProject;
-use ctadl_ir::{ProgramInfo, call::VirtualMethodTable};
+use ctadl_ir::{ProgramInfo, call::Dispatch};
+use dex_reader::axml::AndroidManifest;
 
 const INTENT: &str = "Landroid/content/Intent;";
-const BUNDLE: &str = "Landroid/os/Bundle;";
+/// The classes a call to a bundle's keyed get or put can name: the receiver's static type, as
+/// javac writes it, or the class that declares the method, as R8's member rebinding writes it.
+/// `BaseBundle` declares the getters and putters of strings, primitives and their arrays,
+/// `Bundle` the rest, and `PersistableBundle` only those of a nested `PersistableBundle`
+/// (API 22 to 36).
+const BUNDLES: [&str; 3] = [
+    "Landroid/os/Bundle;",
+    "Landroid/os/BaseBundle;",
+    "Landroid/os/PersistableBundle;",
+];
 const COMPONENT_NAME: &str = "Landroid/content/ComponentName;";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +41,7 @@ pub struct AndroidIntentObserver {
 
 impl AndroidIntentObserver {
     pub fn observe_import(&mut self, program_info: &ProgramInfo) {
-        if let VirtualMethodTable::Java { hierarchy, .. } = &program_info.vmt {
+        if let Dispatch::Java { hierarchy, .. } = &program_info.vmt.dispatch {
             for (subclass, parents) in hierarchy {
                 self.parents
                     .entry(subclass.0.to_string())
@@ -88,7 +98,11 @@ fn emit_api_summaries(facts: &mut IndexFacts, ids: &IdMap) -> AndroidIntentStats
             .into_iter()
             .map(|(func_id, var)| (func_id, var, FormalType::Shared)),
     );
-    facts.summary.extend(summaries);
+    facts.summary.extend(
+        summaries
+            .into_iter()
+            .map(|(f, dst, dp, src, sp)| (f, dst.into(), dp, src.into(), sp)),
+    );
 
     AndroidIntentStats {
         api_functions: api_functions.len(),
@@ -164,7 +178,7 @@ fn emit_send_sites(
         };
         for (formal, dst_path) in ports {
             let dst = call_arg_var(bridge.insn_id, FormalIndex::new(*formal));
-            assigns.insert((bridge_site, FlowVertex(dst, *dst_path), intent));
+            assigns.insert((bridge_site, FlowVertex::new(dst, *dst_path), intent));
         }
     }
     stats.intent_frames += frames.len();
@@ -190,7 +204,7 @@ fn load_manifest_receivers(
         if !manifest_path.is_file() {
             continue;
         }
-        let manifest = AndroidManifest::load(import.import_path())?;
+        let manifest = android_manifest::load_manifest(import.import_path())?;
         for component in manifest.components() {
             let Some(descriptor) = component.descriptor.as_deref() else {
                 continue;
@@ -474,14 +488,14 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
         if !field_path.is_empty() {
             paths.insert((field_path,));
         }
-        let rooted = FlowVertex(recv.0, recv.1.concat(&field_path));
+        let rooted = FlowVertex::new(recv.0, recv.1.concat(&field_path));
         let row = match op.kind {
             ExtrasKind::Put => (*site, rooted, value),
             ExtrasKind::Get => (*site, value, rooted),
         };
         assigns.insert(row);
         if matches!(op.kind, ExtrasKind::Get) && matches!(op.owner, ExtrasOwner::Intent) {
-            let lumped = FlowVertex(
+            let lumped = FlowVertex::new(
                 recv.0,
                 recv.1.concat(&Path::from_symbol_names(["<extras>"])),
             );
@@ -492,7 +506,7 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
             && matches!(op.owner, ExtrasOwner::Intent)
             && key.is_some()
         {
-            let lumped = FlowVertex(
+            let lumped = FlowVertex::new(
                 recv.0,
                 recv.1.concat(&Path::from_symbol_names(["<extras>"])),
             );
@@ -506,7 +520,7 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
 }
 
 fn call_arg_vertex(insn_id: InsnId, formal: FormalIndex) -> FlowVertex {
-    FlowVertex(call_arg_var(insn_id, formal), Path::empty())
+    FlowVertex::new(call_arg_var(insn_id, formal), Path::empty())
 }
 
 fn call_arg_var(insn_id: InsnId, formal: FormalIndex) -> FlowVariable {
@@ -534,7 +548,8 @@ impl<'a> JavaSig<'a> {
 }
 
 fn is_intent_api(sig: JavaSig<'_>) -> bool {
-    matches!(sig.class, INTENT | BUNDLE | COMPONENT_NAME)
+    matches!(sig.class, INTENT | COMPONENT_NAME)
+        || BUNDLES.contains(&sig.class)
         || matches!(
             (sig.name, sig.descriptor),
             ("getIntent", "()Landroid/content/Intent;")
@@ -672,6 +687,13 @@ enum ExtrasKind {
     Get,
 }
 
+/// Whether calls of the function named `name` are ones whose extras get and put the model
+/// rewrites as reads and writes of the receiver's access paths, straight between the caller's
+/// variables, by the test [`emit_extras_assigns`] applies.
+pub(crate) fn is_rewritten_extras_call(name: &str) -> bool {
+    JavaSig::parse(name).is_some_and(|sig| extras_op(sig).is_some())
+}
+
 fn extras_op(sig: JavaSig<'_>) -> Option<ExtrasOp> {
     if sig.class == INTENT {
         if sig.name == "putExtra" {
@@ -687,7 +709,7 @@ fn extras_op(sig: JavaSig<'_>) -> Option<ExtrasOp> {
         } else {
             None
         }
-    } else if sig.class == BUNDLE {
+    } else if BUNDLES.contains(&sig.class) {
         if sig.name.starts_with("put") {
             Some(ExtrasOp {
                 owner: ExtrasOwner::Bundle,
@@ -720,6 +742,41 @@ mod tests {
     use crate::facts::{Function, PackedInsnSiteId, Str};
 
     #[test]
+    fn extras_get_and_put_are_rewritten_calls() {
+        for (name, rewritten) in [
+            (
+                "Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            (
+                "Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                true,
+            ),
+            (
+                "Landroid/os/Bundle;->getString(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            ("Landroid/os/Bundle;->putInt(Ljava/lang/String;I)V", true),
+            (
+                "Landroid/os/BaseBundle;->getString(Ljava/lang/String;)Ljava/lang/String;",
+                true,
+            ),
+            (
+                "Landroid/os/PersistableBundle;->putString(Ljava/lang/String;Ljava/lang/String;)V",
+                true,
+            ),
+            (
+                "Landroid/content/Intent;->getAction()Ljava/lang/String;",
+                false,
+            ),
+            ("Ljava/lang/String;->trim()Ljava/lang/String;", false),
+            ("getStringExtra", false),
+        ] {
+            assert_eq!(is_rewritten_extras_call(name), rewritten, "{name}");
+        }
+    }
+
+    #[test]
     fn emits_static_intent_api_summary_rows() {
         let mut ids = IdMap::new();
         let set_action = ids.get_or_add_function(Function(
@@ -737,9 +794,9 @@ mod tests {
                 .iter()
                 .any(|(func, dst, dst_path, src, src_path)| {
                     *func == set_action
-                        && **dst == 0
+                        && dst.as_formal().map(|i| *i) == Some(0)
                         && *dst_path == Path::from_symbol_names(["<action>"])
-                        && **src == 1
+                        && src.as_formal().map(|i| *i) == Some(1)
                         && src_path.is_empty()
                 })
         );
@@ -765,8 +822,16 @@ mod tests {
                 Str::from("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
             )],
             actual_param: vec![
-                (site, FormalIndex::new(0), FlowVertex(recv, Path::empty())),
-                (site, FormalIndex::new(2), FlowVertex(value, Path::empty())),
+                (
+                    site,
+                    FormalIndex::new(0),
+                    FlowVertex::new(recv, Path::empty()),
+                ),
+                (
+                    site,
+                    FormalIndex::new(2),
+                    FlowVertex::new(value, Path::empty()),
+                ),
             ],
             const_str_assign: vec![(site, key_arg, Str::from("secret"))],
             ..Default::default()
@@ -777,8 +842,8 @@ mod tests {
         assert_eq!(stats.keyed_extra_sites, 1);
         assert!(facts.assign.iter().any(|(assign_site, dst, src)| {
             *assign_site == site
-                && *dst == FlowVertex(recv, Path::from_symbol_names(["<extras>", "secret"]))
-                && *src == FlowVertex(value, Path::empty())
+                && *dst == FlowVertex::new(recv, Path::from_symbol_names(["<extras>", "secret"]))
+                && *src == FlowVertex::new(value, Path::empty())
         }));
     }
 
@@ -802,8 +867,16 @@ mod tests {
                 Str::from("(Ljava/lang/String;Ljava/lang/String;)V"),
             )],
             actual_param: vec![
-                (site, FormalIndex::new(0), FlowVertex(bundle, Path::empty())),
-                (site, FormalIndex::new(2), FlowVertex(value, Path::empty())),
+                (
+                    site,
+                    FormalIndex::new(0),
+                    FlowVertex::new(bundle, Path::empty()),
+                ),
+                (
+                    site,
+                    FormalIndex::new(2),
+                    FlowVertex::new(value, Path::empty()),
+                ),
             ],
             const_str_assign: vec![(site, key_arg, Str::from("secret"))],
             ..Default::default()
@@ -814,8 +887,8 @@ mod tests {
         assert_eq!(stats.keyed_extra_sites, 1);
         assert!(facts.assign.iter().any(|(assign_site, dst, src)| {
             *assign_site == site
-                && *dst == FlowVertex(bundle, Path::from_symbol_names(["secret"]))
-                && *src == FlowVertex(value, Path::empty())
+                && *dst == FlowVertex::new(bundle, Path::from_symbol_names(["secret"]))
+                && *src == FlowVertex::new(value, Path::empty())
         }));
         assert!(
             !facts
@@ -838,7 +911,11 @@ mod tests {
                 Str::from("startActivity"),
                 Str::from("(Landroid/content/Intent;)V"),
             )],
-            actual_param: vec![(site, FormalIndex::new(1), FlowVertex(intent, Path::empty()))],
+            actual_param: vec![(
+                site,
+                FormalIndex::new(1),
+                FlowVertex::new(intent, Path::empty()),
+            )],
             ..Default::default()
         };
         let mut source_info = IndexSourceInfo::default();
@@ -891,7 +968,11 @@ mod tests {
                     Str::from(name),
                     Str::from(descriptor),
                 )],
-                actual_param: vec![(site, FormalIndex::new(1), FlowVertex(intent, Path::empty()))],
+                actual_param: vec![(
+                    site,
+                    FormalIndex::new(1),
+                    FlowVertex::new(intent, Path::empty()),
+                )],
                 ..Default::default()
             };
             let mut source_info = IndexSourceInfo::default();
@@ -992,7 +1073,7 @@ mod tests {
 
     #[test]
     fn activity_filters_require_default_category() {
-        let manifest = crate::languages::android_manifest::parse_manifest(
+        let manifest = dex_reader::axml::parse_manifest(
             br#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">
                 <application>
                     <activity android:name=".MainActivity">

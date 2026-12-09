@@ -11,13 +11,13 @@ use crate::facts as fx;
 use crate::index_engine::{
     IndexConfig, IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
 };
+use crate::models::portcullis::QuerySpec;
 use crate::project::ArtifactImport;
-use crate::query_engine::formatter;
 use crate::query_engine::{QueryEndpoint, QueryFacts, QueryResult, taint_analysis};
 use ctadl_flowy as flowy;
 use ctadl_flowy::{EndpointRequires, FlowSpec, Port, PortBase, SummaryRequires, SummarySpec};
+use ctadl_ir::cir::Variable;
 use ctadl_ir::index::idx::Idx;
-use ctadl_ir::mir::Variable;
 
 /// Loads flowy requirements for an import.
 fn load_requirements(
@@ -44,6 +44,7 @@ fn index_check_summaries(
             let SummarySpec {
                 dest: dst_port,
                 flow,
+                deep,
                 source: src_port,
             } = flow_spec;
             let dst_binding = port_to_index(dst_port);
@@ -63,9 +64,14 @@ fn index_check_summaries(
                 continue;
             };
             let record = (func_id, dst, dst_path, src, src_path);
+            let summaries = if *deep {
+                &index_result.deep_summary
+            } else {
+                &index_result.summary
+            };
             match flow {
                 FlowSpec::FlowPresent => {
-                    if !index_result.summary.contains(&record) {
+                    if !summaries.contains(&record) {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} required summary flow is absent: {flow_spec}"
@@ -75,7 +81,7 @@ fn index_check_summaries(
                     }
                 }
                 FlowSpec::FlowAbsent => {
-                    if index_result.summary.contains(&record) {
+                    if summaries.contains(&record) {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} forbidden summary flow is present: {flow_spec}"
@@ -120,17 +126,58 @@ pub fn get_endpoints(
     Ok(endpoints)
 }
 
+/// The query a flowy check runs: one path for each connected source and sink, the nearest to
+/// what its declarations assert.
+fn check_query() -> QuerySpec {
+    let program =
+        crate::models::portcullis::parse::parse_program("query(each source -> each sink);")
+            .expect("the check's query parses");
+    QuerySpec::from_query(&program.queries[0])
+}
+
+/// How many paths of `result` the declared endpoint `endpoint`, resolved to `qes`, is on.
+///
+/// In the flowy test language `sink(x, L)` asserts that source kind `L` reaches `x`, so a
+/// declared source and sink pair shares a kind, and a path counts only when the other end has an
+/// endpoint of the declared one's kind. That rule is the test language's: a query reports paths
+/// between the sources and sinks it selects, whatever their kinds. The taint graph is
+/// kind-agnostic, so a path from a `Hit` source can end on a vertex that is *also* an `Extra`
+/// sink; such a path is not the flow a declared pair names, and leaving it out is what lets an
+/// `errsink` on a variable that rightly sinks *another* kind still read as absent.
+fn paths_on(result: &QueryResult, endpoint: &fx::TaintEndpoint, qes: &[QueryEndpoint]) -> usize {
+    // Every endpoint has a seed row.
+    let endpoints: Vec<&QueryEndpoint> = result
+        .taint
+        .iter()
+        .map(|r| &r.4)
+        .filter(|ep| ep.labels.contains(&endpoint.labels[0]))
+        .collect();
+    result
+        .paths
+        .iter()
+        .filter(|p| match endpoint.direction {
+            fx::TaintDirection::Forward => {
+                qes.iter().any(|qe| p.starts_at(qe)) && endpoints.iter().any(|ep| p.ends_at(ep))
+            }
+            fx::TaintDirection::Backward => {
+                qes.iter().any(|qe| p.ends_at(qe)) && endpoints.iter().any(|ep| p.starts_at(ep))
+            }
+        })
+        .count()
+}
+
+/// Checks that each declared endpoint is on a path, or on none, as its declaration says.
 fn query_check_endpoints(
     query_result: &QueryResult,
-    endpoint_requires: EndpointRequires,
+    endpoint_requires: &EndpointRequires,
     sites: &fx::IdMap,
     call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
-) -> Result<(usize, usize), Error> {
+) -> (usize, usize) {
     let mut pass_count = 0;
     let mut fail_count = 0;
-    for (func_name, flow_specs) in endpoint_requires.requires {
+    for (func_name, flow_specs) in &endpoint_requires.requires {
         for (endpoint, flow_spec) in flow_specs.iter() {
-            let fx_endpoint: fx::TaintEndpoint = endpoint.into();
+            let fx_endpoint = taint_endpoint(endpoint);
             let func_id = sites.get_function_id(func_name.clone().into());
             if func_id.is_none() {
                 log::warn!("Function {func_name} not found in query results");
@@ -138,22 +185,8 @@ fn query_check_endpoints(
                 continue;
             };
 
-            // Resolve the declaration to the same call-site-anchored endpoints
-            // the query seeded (a declaration on a callee's formal fans out to
-            // one endpoint per call site) — the vertices taint is actually
-            // discovered at. The flow is present when taint of the *reversed*
-            // direction reached any of them: a source's vertex reached by
-            // sink-seeded (backward) taint, or a sink's vertex reached by
-            // source-seeded (forward) taint, is an endpoint participating in a
-            // completed flow.
             let qes = from_flowy_endpoint(sites, call, endpoint);
-            let present = query_result.taint.iter().any(|r| {
-                r.4.label == fx_endpoint.label
-                    && r.4.direction == fx_endpoint.direction.reversed()
-                    && qes
-                        .iter()
-                        .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
-            });
+            let present = paths_on(query_result, &fx_endpoint, &qes) > 0;
 
             match flow_spec {
                 FlowSpec::FlowPresent => {
@@ -175,61 +208,29 @@ fn query_check_endpoints(
             }
         }
     }
-    Ok((pass_count, fail_count))
+    (pass_count, fail_count)
 }
 
-/// Checks endpoint requirements for a flowy import. `call` is the static call
-/// graph, needed to resolve declared endpoints to the call-site-anchored
-/// endpoints the query seeded.
-pub fn query_check(
-    import: &ArtifactImport,
-    query_result: &QueryResult,
-    sites: &fx::IdMap,
-    call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
-) -> Result<(usize, usize), Error> {
-    let (_, endpoint_requires) = load_requirements(import)?;
-    query_check_endpoints(query_result, endpoint_requires, sites, call)
-}
-
-/// Checks the human SARIF profile: every declared source/sink pair must agree
-/// with the formatter's path output.
+/// Checks the number of paths each declared endpoint is on.
 ///
-/// A flow that is required to be present (`FlowSpec::FlowPresent`, i.e.
-/// `source`/`sink`) must surface as a source -> sink path: every such sink must
-/// be the terminus of at least one human-profile path, and every such source
-/// must begin one. A flow that is forbidden (`FlowSpec::FlowAbsent`, i.e.
-/// `errsource`/`errsink`) must *not* appear in any path. This runs the very
-/// path-finding that `format_sarif` uses to build the human-profile
-/// `tainted-path` results (`find_endpoint_paths`), so the formatter is exercised
-/// directly.
-fn check_human_profile_paths(
-    format_facts: &crate::query_engine::formatter::FormatFacts,
-    taint_results: &crate::query_engine::formatter::TaintAnalysisResults,
+/// A flow that is required to be present (`FlowSpec::FlowPresent`, i.e. `source`/`sink`) must
+/// be on a path, on exactly as many as it declares when it declares a count (the trailing
+/// integer on `source`/`sink`). A flow that is forbidden (`FlowSpec::FlowAbsent`, i.e.
+/// `errsource`/`errsink`) must be on none. These are the paths `format_sarif` writes one
+/// result each.
+fn check_sarif_paths(
+    query_result: &QueryResult,
     endpoint_requires: &EndpointRequires,
     sites: &fx::IdMap,
+    call: &[(fx::PackedInsnSiteId, fx::FunctionId)],
 ) -> (usize, usize) {
     use flowy::EndpointDirection;
-
-    let paths = formatter::find_endpoint_paths(format_facts, taint_results);
-
-    // A declared source/sink pair shares a taint label, so only consider paths
-    // whose source and sink carry the same label. The taint graph itself is
-    // label-agnostic (its nodes are `(function, variable, path)`), so the
-    // path-finder can connect, say, a `Hit` source to a node that is *also* an
-    // `Extra` sink. Those cross-label paths are not the flow a declared pair
-    // names, and filtering them here is what lets an `errsink` on a variable
-    // that legitimately sinks a *different* label still read as "absent".
-    let labeled: Vec<&formatter::EndpointPath> = paths
-        .iter()
-        .filter(|p| p.source.label == p.sink.label)
-        .collect();
 
     let mut pass_count = 0;
     let mut fail_count = 0;
     for flow_specs in endpoint_requires.requires.values() {
         for (endpoint, flow_spec) in flow_specs {
-            // Resolve the declared endpoint to the same QueryEndpoint the query
-            // ran with. Skip if its function never made it into the index --
+            // Skip a declaration whose function never made it into the index --
             // `query_check_endpoints` already reports that as a failure.
             if sites
                 .get_function_id(endpoint.infunc.clone().into())
@@ -237,26 +238,11 @@ fn check_human_profile_paths(
             {
                 continue;
             }
-            // Resolve the declaration to the same call-site-anchored endpoints the
-            // query seeded: a declaration on a callee's formal fans out to one
-            // endpoint per call site. Count how many distinct human-profile paths
-            // touch *any* of them -- that is what a declared `path_count` (the
-            // trailing integer on `source`/`sink`) asserts. Two flows that differ
-            // only in their call site land on distinct call-arg endpoints, not on
-            // the shared formal vertex.
-            let qes: std::collections::HashSet<QueryEndpoint> =
-                from_flowy_endpoint(sites, &format_facts.call, endpoint)
-                    .into_iter()
-                    .collect();
-            let (kind, path_hits) = match endpoint.direction {
-                EndpointDirection::Source => (
-                    "source",
-                    labeled.iter().filter(|p| qes.contains(&p.source)).count(),
-                ),
-                EndpointDirection::Sink => (
-                    "sink",
-                    labeled.iter().filter(|p| qes.contains(&p.sink)).count(),
-                ),
+            let qes = from_flowy_endpoint(sites, call, endpoint);
+            let path_hits = paths_on(query_result, &taint_endpoint(endpoint), &qes);
+            let kind = match endpoint.direction {
+                EndpointDirection::Source => "source",
+                EndpointDirection::Sink => "sink",
             };
             let on_path = path_hits > 0;
             match flow_spec {
@@ -268,7 +254,7 @@ fn check_human_profile_paths(
                         } else {
                             fail_count += 1;
                             log::warn!(
-                                "Human profile: expected {expected} path(s) for {kind} endpoint \
+                                "SARIF paths: expected {expected} path(s) for {kind} endpoint \
                                  but found {path_hits}: {endpoint}"
                             );
                         }
@@ -277,7 +263,7 @@ fn check_human_profile_paths(
                     } else {
                         fail_count += 1;
                         log::warn!(
-                            "Human profile: no path found for required {kind} endpoint: {endpoint}"
+                            "SARIF paths: no path found for required {kind} endpoint: {endpoint}"
                         );
                     }
                 }
@@ -285,7 +271,7 @@ fn check_human_profile_paths(
                     if on_path {
                         fail_count += 1;
                         log::warn!(
-                            "Human profile: forbidden {kind} endpoint appears on a path: {endpoint}"
+                            "SARIF paths: forbidden {kind} endpoint appears on a path: {endpoint}"
                         );
                     } else {
                         pass_count += 1;
@@ -320,9 +306,9 @@ pub fn check_with_config<P: AsRef<Path>>(
     let mut fail_count = 0;
 
     // Models are loaded before `codegen_program`, which consumes the `ProgramInfo`. A flowy
-    // import has `VirtualMethodTable::Unknown`, so a generator matches by the IR function name
-    // directly (`ProgramMatchIndex`'s fallback arm) and gets no default models of its
-    // own. That makes flowy the cheapest place to pin what a *model port* means, which is what
+    // import has `Dispatch::Unknown` and names each function by its IR name, so a generator
+    // matches by the IR function name directly and gets no default models of its own. That
+    // makes flowy the cheapest place to pin what a *model port* means, which is what
     // `port_semantics/` uses it for.
     let match_index = crate::models::ProgramMatchIndex::new(
         &program.program_info,
@@ -351,14 +337,11 @@ pub fn check_with_config<P: AsRef<Path>>(
         crate::codegen::CallPolicy::default(),
         &model_matches,
     );
-    // No bridge specs, so nothing here can raise the model errors phase 2 reports: every one of
-    // them is about pairing two bridge sides.
     crate::codegen::model_matches::codegen_model_matches(
         &model_matches,
-        &[],
         &mut index_facts,
         &mut source_info,
-    )?;
+    );
     log::debug!("Function ID to Name mapping:");
     for (id, name) in source_info.sites.functions() {
         log::debug!("{}: {}", id.id, name.0);
@@ -368,7 +351,7 @@ pub fn check_with_config<P: AsRef<Path>>(
     let index_result =
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
-    let endpoints = program
+    let mut endpoints = program
         .requirements
         .endpoint_requires
         .requires
@@ -380,6 +363,16 @@ pub fn check_with_config<P: AsRef<Path>>(
                 .map(|ep| (ep,))
         })
         .collect();
+    crate::query_engine::merge_endpoints(&mut endpoints);
+    // The sanitizers come from the sibling models, as `ctadl query` builds them.
+    let sanitizers = crate::query_engine::build_sanitizer_sites(
+        &model_matches.sanitizers,
+        &source_info.sites,
+        &index_facts.compute_arg_arity().into_iter().collect(),
+        &final_call,
+        &index_facts.actual_param,
+    )
+    .sites;
 
     if let Some(dot_path) = dump_index_graph {
         let mut file = std::fs::File::create(dot_path)
@@ -393,6 +386,17 @@ pub fn check_with_config<P: AsRef<Path>>(
         log::info!("Wrote index graph to '{}'", dot_path.display());
     }
 
+    // `#value` is terminal (`ctadl_ir::cir::PathSegment::Value`).
+    for (p,) in &index_result.paths {
+        let segments: Vec<_> = p.iter().collect();
+        if let Some(i) = segments.iter().position(|s| s.is_value())
+            && i + 1 != segments.len()
+        {
+            log::warn!("admissible path with a segment after #value: {p}");
+            fail_count += 1;
+        }
+    }
+
     let (ipass, ifail) = index_check_summaries(
         &index_result,
         program.requirements.summary_requires,
@@ -401,54 +405,38 @@ pub fn check_with_config<P: AsRef<Path>>(
     pass_count += ipass;
     fail_count += ifail;
 
-    // Build the format facts now, cloning the index-derived facts before the
-    // query consumes them. These feed the human-profile path check below, which
-    // runs the same formatter path-finding `format_sarif` uses.
-    let mut format_facts_builder = formatter::FormatFactsBuilder::default();
-    format_facts_builder
-        .index_actual_param(index_facts.actual_param.clone())
-        .call(final_call.clone())
-        .id_to_name(source_info.sites.get_id_to_name_map());
-
     let query_facts = QueryFacts {
         formal_param: index_facts.formal_param,
         actual_param: index_facts.actual_param,
         // Cloned: the call graph is also needed below to resolve declared
         // endpoints to their call-site-anchored forms during the query check.
         call: final_call.clone(),
+        bodiless: Vec::new(),
         assign: index_result.assign_like,
+        deep_assign: index_result.deep_assign,
         paths: index_result.paths,
-        external_function: index_result.external_function,
         endpoints,
+        wildcard_sinks: Vec::new(),
+        query: check_query(),
+        sanitizers,
     };
     let query_result = taint_analysis(query_facts, Some(&source_info.sites));
 
-    // The human-profile path check needs the declared endpoints; clone them
-    // before `query_check_endpoints` consumes the requirements.
-    let endpoint_requires = program.requirements.endpoint_requires.clone();
+    let endpoint_requires = &program.requirements.endpoint_requires;
     let (ipass, ifail) = query_check_endpoints(
         &query_result,
-        program.requirements.endpoint_requires,
+        endpoint_requires,
         &source_info.sites,
         &final_call,
-    )?;
+    );
     pass_count += ipass;
     fail_count += ifail;
 
-    // Human-profile formatter check: every declared source/sink pair that is
-    // required to flow must surface as a source -> sink path in the human SARIF
-    // profile.
-    let taint_results = formatter::TaintAnalysisResults::from_query_result(&query_result);
-    let format_facts = format_facts_builder
-        .taint(query_result.taint.clone())
-        .taint_edge(query_result.taint_edge.clone())
-        .build()
-        .expect("building format facts");
-    let (hpass, hfail) = check_human_profile_paths(
-        &format_facts,
-        &taint_results,
-        &endpoint_requires,
+    let (hpass, hfail) = check_sarif_paths(
+        &query_result,
+        endpoint_requires,
         &source_info.sites,
+        &final_call,
     );
     pass_count += hpass;
     fail_count += hfail;
@@ -464,24 +452,136 @@ pub fn check_with_config<P: AsRef<Path>>(
     Ok(())
 }
 
-impl From<&flowy::Endpoint> for fx::TaintEndpoint {
-    #[inline]
-    fn from(e: &flowy::Endpoint) -> Self {
-        use flowy::*;
-        use fx::*;
-        let vertex = {
-            let (var, fields) = &e.port;
-            FlowVertex(var.try_into().unwrap(), fields.into())
-        };
-        Self {
-            infunc: Function(e.infunc.clone().into()),
-            vertex,
-            label: Label(e.label.clone().into()),
-            direction: match e.direction {
-                EndpointDirection::Source => TaintDirection::Forward,
-                EndpointDirection::Sink => TaintDirection::Backward,
-            },
+/// The observable the index and the query compute for a flowy program, with no models: each sink
+/// its own label reaches, as `function: name <- label`, named as
+/// [`flowy::FlowyProgram::named_sinks`] names it. The reference implementation's observable,
+/// restricted to each sink's own label, is the same set modulo the approximations register in
+/// `docs/limitations.md`; `tests/integration/reference_parity.rs` measures the difference.
+/// A file of several programs ([`flowy::split_programs`]) is indexed as one project.
+pub fn engine_observable<P: AsRef<Path>>(
+    file: P,
+    config: IndexConfig,
+) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    let FlowyQueryFacts {
+        facts: query_facts,
+        sinks,
+        sites,
+        final_call,
+    } = flowy_query_facts(file, config)?;
+    let reach = crate::query_engine::reach_projection(&query_facts);
+    let mut out = std::collections::BTreeSet::new();
+    for (function, name, endpoint) in sinks {
+        let label = fx::Label(endpoint.label.clone().into());
+        let qes = from_flowy_endpoint(&sites, &final_call, &endpoint);
+        let reached = reach.iter().any(|r| {
+            r.4.labels.contains(&label)
+                && r.4.direction == fx::TaintDirection::Forward
+                && qes
+                    .iter()
+                    .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
+        });
+        if reached {
+            out.insert(format!("{function}: {name} <- {}", endpoint.label));
         }
+    }
+    Ok(out)
+}
+
+/// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
+/// it needs to name the sinks.
+pub(crate) struct FlowyQueryFacts {
+    pub facts: QueryFacts,
+    /// Each named sink: `(function, name, endpoint)`.
+    pub sinks: Vec<(String, String, flowy::Endpoint)>,
+    pub sites: fx::IdMap,
+    pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
+}
+
+/// Compiles and indexes a flowy file (several programs are one project) and builds the query
+/// facts of its declared endpoints.
+pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
+    file: P,
+    config: IndexConfig,
+) -> anyhow::Result<FlowyQueryFacts> {
+    let programs = flowy::compile_programs(file.as_ref())?;
+    let mut sinks: Vec<(String, String, flowy::Endpoint)> = Vec::new();
+    let mut index_facts = IndexFacts::default();
+    let mut source_info = IndexSourceInfo::default();
+    let model_matches = crate::models::ProgramModelMatches::default();
+    let mut endpoint_requires = Vec::new();
+    for program in programs {
+        sinks.extend(
+            program
+                .named_sinks()
+                .into_iter()
+                .map(|s| (s.function, s.name, s.endpoint.clone())),
+        );
+        endpoint_requires.extend(
+            program
+                .requirements
+                .endpoint_requires
+                .requires
+                .into_values()
+                .flatten()
+                .map(|(ep, _)| ep),
+        );
+        codegen_program(
+            program.program_info,
+            &mut index_facts,
+            &mut source_info,
+            CallResolutionStrategy::Mixed,
+            crate::codegen::CallPolicy::default(),
+            &model_matches,
+        );
+    }
+    let index_result =
+        taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
+    let final_call = index_result.final_call(&index_facts.call);
+    let mut endpoints = endpoint_requires
+        .iter()
+        .flat_map(|e| {
+            from_flowy_endpoint(&source_info.sites, &final_call, e)
+                .into_iter()
+                .map(|ep| (ep,))
+        })
+        .collect();
+    crate::query_engine::merge_endpoints(&mut endpoints);
+    let facts = QueryFacts {
+        formal_param: index_facts.formal_param,
+        actual_param: index_facts.actual_param,
+        call: final_call.clone(),
+        assign: index_result.assign_like,
+        deep_assign: index_result.deep_assign,
+        paths: index_result.paths,
+        endpoints,
+        ..Default::default()
+    };
+    Ok(FlowyQueryFacts {
+        facts,
+        sinks,
+        sites: source_info.sites,
+        final_call,
+    })
+}
+
+fn taint_endpoint(e: &flowy::Endpoint) -> fx::TaintEndpoint {
+    use flowy::*;
+    use fx::*;
+    let vertex = {
+        let port = &e.port;
+        FlowVertex::new(
+            (&port.base).try_into().unwrap(),
+            Path::from_accesses(port.segments.iter().cloned()),
+        )
+    };
+    TaintEndpoint {
+        infunc: Function(e.infunc.clone().into()),
+        vertex,
+        labels: vec![Label(e.label.clone().into())],
+        direction: match e.direction {
+            EndpointDirection::Source => TaintDirection::Forward,
+            EndpointDirection::Sink => TaintDirection::Backward,
+        },
     }
 }
 
@@ -494,13 +594,16 @@ fn flowy_endpoint_base(sites: &fx::IdMap, endpoint: &flowy::Endpoint) -> QueryEn
         .get_function_id(endpoint.infunc.clone().into())
         .unwrap();
     let vertex = {
-        let (var, fields) = &endpoint.port;
-        FlowVertex(var.try_into().unwrap(), fields.into())
+        let port = &endpoint.port;
+        FlowVertex::new(
+            (&port.base).try_into().unwrap(),
+            Path::from_accesses(port.segments.iter().cloned()),
+        )
     };
     QueryEndpoint {
         infunc,
         vertex,
-        label: Label(endpoint.label.clone().into()),
+        labels: vec![Label(endpoint.label.clone().into())],
         direction: match endpoint.direction {
             EndpointDirection::Source => TaintDirection::Forward,
             EndpointDirection::Sink => TaintDirection::Backward,
@@ -517,8 +620,8 @@ fn flowy_endpoint_base(sites: &fx::IdMap, endpoint: &flowy::Endpoint) -> QueryEn
 /// (e.g. a `source`'s returned value), a global, or a function with no callers stays
 /// function-anchored. `call` is the final call graph, so a function reached only through a
 /// resolved indirect call is anchored at that call site. The parameter index is taken from
-/// `endpoint.formal` (resolved by the flowy front-end), since SSA has versioned the port into a
-/// local. The same set is used for both seeding and requirement checking, so a path's endpoint
+/// `endpoint.formal` (resolved by the flowy front-end), since the port may be a copy of the
+/// parameter. The same set is used for both seeding and requirement checking, so a path's endpoint
 /// compares equal to a declared one.
 fn from_flowy_endpoint(
     sites: &fx::IdMap,
@@ -532,17 +635,20 @@ fn from_flowy_endpoint(
     }
 }
 
-fn port_to_index(port: &Port) -> anyhow::Result<(fx::FormalIndex, fx::Path)> {
+fn port_to_index(port: &Port) -> anyhow::Result<(fx::Root, fx::Path)> {
     let Port { base, fields } = port;
     let path = fx::Path::from_accesses(fields.iter().cloned());
     match base {
         PortBase::Return => Ok(((-1i16).into(), path)),
         PortBase::Var(v) => match &v.variable {
-            Variable::Param(idx) => Ok((idx.index().try_into().unwrap(), path)),
+            Variable::Param(idx) => Ok((fx::FormalIndex::try_from(idx.index())?.into(), path)),
             Variable::Local(_) => {
                 panic!("summary requires refers to local")
             }
-            Variable::GlobalHeap => anyhow::bail!("global found in summary, not yet checked"),
+            Variable::Global(_) => {
+                unreachable!("flowy names a global port by name, `PortBase::Global`")
+            }
         },
+        PortBase::Global(name) => Ok((fx::GlobalId(fx::Str::from(name.clone())).into(), path)),
     }
 }

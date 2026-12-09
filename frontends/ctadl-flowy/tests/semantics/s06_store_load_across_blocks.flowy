@@ -1,0 +1,25 @@
+// The `admissible paths` row of the approximations register (docs/limitations.md): a store then a
+// load, with the read of the loaded value's field in a later block. S6 sends `t.g` to `o.f.g`
+// through the store and back to `x.g` through the load, so the semantics derives the flow.
+//
+// The index admits program paths, model paths and concatenations of a model path with a program
+// path, never of two program paths. Without the `goto`, `ssa::compose_loads` rewrites `z = x.g`
+// to `z = o.f.g`, so `f.g` is a program path and the flow survives. It composes loads only within
+// one block, so here the program mentions only `f` and `g`, and the flow is lost. Any other
+// function of the program that mentions `f.g`, or a model that does, restores it, so this file
+// holds no other function.
+// parity: admissible paths loses: StoreLoadAcrossBlocks: sink(%S)#0 <- %S
+def StoreLoadAcrossBlocks(o) {
+s:
+  t.g = source(S);
+  o.f = t;
+  x = o.f;
+  goto a;
+a:
+  z = x.g;
+  sink(z, S);
+  return;
+}
+
+// The observable, every sink each label reaches:
+// expect: StoreLoadAcrossBlocks: sink(%S)#0 <- %S

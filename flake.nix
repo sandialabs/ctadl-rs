@@ -4,6 +4,9 @@
     nixpkgs.url = "github:NixOS/nixpkgs";
     utils.url = "github:numtide/flake-utils";
     ctadl-souffle.url = "github:sandialabs/ctadl";
+    # python3.9 and 3.10 have been dropped from recent nixpkgs, so pin an
+    # older release just for those two legacy interpreters.
+    nixpkgs-pythons.url = "github:NixOS/nixpkgs/nixos-24.11";
     # Upstream Rust releases, any version; nixpkgs has only its own rustc.
     fenix = {
       url = "github:nix-community/fenix";
@@ -26,6 +29,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-pythons,
       utils,
       naersk,
       ctadl-souffle,
@@ -71,6 +75,31 @@
           cargo = rustToolchain;
           rustc = rustToolchain;
         };
+        # --- Versioned python interpreters for the regression suite --------
+        # 3.9/3.10 come from an older pin (they were dropped from recent
+        # nixpkgs); 3.11 .. 3.14 from the current nixpkgs.
+        oldPythonPkgs = nixpkgs-pythons.legacyPackages.${system};
+        pythonSources = {
+          "9" = oldPythonPkgs;
+          "10" = oldPythonPkgs;
+          "11" = pkgs;
+          "12" = pkgs;
+          "13" = pkgs;
+          "14" = pkgs;
+        };
+        # For each version, expose a `python3<suffix>` command (e.g. python39,
+        # python314) that points at that version's python3.<suffix> interpreter.
+        mkPythonAlias =
+          suffix: src:
+          let
+            pkg = src."python3${suffix}";
+          in
+          pkgs.runCommand "python3${suffix}-alias" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkg}/bin/python3.${suffix} $out/bin/python3${suffix}
+          '';
+        pythons = nixpkgs.lib.mapAttrsToList mkPythonAlias pythonSources;
+
         ctadl-souffle-wrapper = pkgs.writeShellScriptBin "ctadl-souffle" ''
           exec ${ctadl-souffle.packages.${system}.ctadlPackages.ctadl-full}/bin/ctadl "$@"
         '';
@@ -83,6 +112,8 @@
         android = import ./nix/android-jvm.nix { inherit pkgs naersk-lib workspaceVersion; };
 
         cil = import ./nix/cil.nix { inherit pkgs cecil dnlib; };
+
+        verus = import ./nix/verus.nix { inherit pkgs fenix; };
 
         # The external toolchain `xtask regression` expects on PATH.
         # Deliberately excludes this repo's own package so that the
@@ -103,6 +134,9 @@
             # `xtask regression` validates the SARIF each taint case emits by
             # running this; without it on PATH the checks self-skip.
             checksarif
+            # `xtask regression` checks `ctadl diff-index`'s counts against SQL
+            # run by this; without it on PATH the check self-skips.
+            pkgs.duckdb
             # The C compiler `pick_toolchain` prefers. A native `pkgs.gcc` here
             # would also claim `cc`, and on Darwin that is fatal: rustc links
             # through `cc`, and gcc passes -no_compact_unwind, so the binary
@@ -132,7 +166,10 @@
             cil.cecilDump
             cil.flowRun
             cil.modelRun
-          ];
+            # The PHP dynamic oracle (`xtask/src/oracle/php.rs`) runs each PHP case under this
+            # PHP; Xdebug gives it the lines each case executed. Without it the oracle self-skips.
+            (pkgs.php.withExtensions ({ enabled, all }: enabled ++ [ all.xdebug ]))
+          ] ++ pythons;
         };
 
         release = import ./nix/release.nix {
@@ -147,7 +184,13 @@
         };
       in
       {
-        packages.default = naersk-lib.buildPackage ./.;
+        packages.default = naersk-lib.buildPackage {
+          src = ./.;
+          version = workspaceVersion;
+          # `default-members` leaves out `xtask`, which the `regression` check
+          # runs from this package.
+          cargoBuildOptions = x: x ++ [ "--workspace" ];
+        };
         # Exposed so `nix build .#cecil-dump` can warm the cache on its own.
         packages.cecil-dump = cil.cecilDump;
         packages.cil-fixtures = cil.cilFixtures;
@@ -157,11 +200,8 @@
         packages.gap-gen = cil.gapGen;
         # Legacy ctadl: nix run .#ctadl-souffle
         packages.ctadl-souffle = ctadl-souffle.packages.${system}.ctadl-full;
-        # Run a wrapper around ctadl-ascent that lets Ghidra process pcode
-        packages.legacy-pcode-cli = pkgs.writeShellScriptBin "ctadl-legacy-pcode-cli" ''
-          ${self.packages.${system}.default}/bin/ctadl legacy-pcode-cli "$@"
-        '';
         packages.checksarif = checksarif;
+        packages.verus = verus;
         # Example target binaries live under `legacyPackages` rather than
         # `packages` on purpose: `nix flake check` requires every
         # `packages.<system>.<name>` to be a flat derivation, but this is a
@@ -242,20 +282,13 @@
                   # Point it at the ctadl that ships in packages.default instead.
                   export CTADL_BIN="${self.packages.${system}.default}/bin/ctadl"
                   export CTADL_ANDROID_ICC_APKS="${android.droidbenchIccApks}"
-                  # The `models:*` checks hold the model files ctadl ships to
-                  # `ctadl-model-generator.schema.json`. Both live in the
-                  # ctadl-ascent crate, outside ./nightly, and this sandbox has
-                  # no source tree, so point xtask at them explicitly or they
-                  # would self-skip here -- which is the one place the drift is
-                  # meant to be caught.
                   # The `cil:*` checks read Cecil's test corpus (the pinned
                   # input), the Cecil goldens and the built fixtures, and diff
                   # against the `cecil-dump` that testEnv puts on PATH.
                   ${self.packages.${system}.default}/bin/xtask regression \
-                    --frontend dex,jvm,pcode,lua,jni,c,android-icc,cil \
+                    --frontend dex,jvm,pcode,lua,php,jni,c,android-icc,cil \
                     --jvm-samples ${./readers/jvm-reader/tests/sample} \
                     --dex-apk ${./xtask/tests/dex/com.noto_54.apk} \
-                    --models-dir ${./ctadl-ascent/src/models} \
                     --cil-goldens ${./xtask/cil-goldens} \
                     --cecil-src ${cecil} \
                     --cil-fixtures ${cil.cilFixtures}
@@ -263,11 +296,84 @@
                   mkdir -p "$out"
                 '';
 
+            # The LSM property tests at many more cases than the 32 each PR runs.
+            lsm-property-tests = naersk-lib.buildPackage {
+              src = ./.;
+              version = workspaceVersion;
+              name = "lsm-property-tests";
+              mode = "test";
+              # A separate dependency build would get `--test mmap_props`
+              # too, and its stub sources have no such target.
+              singleStep = true;
+              cargoBuildOptions =
+                x:
+                x
+                ++ [
+                  "--package"
+                  "lsm"
+                ];
+              cargoTestOptions =
+                x:
+                x
+                ++ [
+                  "--package"
+                  "lsm"
+                  "--test"
+                  "mmap_props"
+                ];
+              PROPTEST_CASES = "4096";
+            };
+
+            # The Verus proofs, as ./scripts/verus.sh runs them. Only the four crates' sources
+            # are copied in, so an edit elsewhere in the tree does not rerun the proofs.
+            verusCheck =
+              pkgs.runCommand "ctadl-checks-verus"
+                {
+                  nativeBuildInputs = [ verus ];
+                }
+                ''
+                  export HOME="$TMPDIR"
+                  for crate in order-laws:${./order-laws/src} multiset-diff:${./multiset-diff/src} index-canon:${./index-canon/src} sarif-canon:${./sarif-canon/src}; do
+                    mkdir -p "''${crate%%:*}"
+                    cp -r "''${crate#*:}" "''${crate%%:*}/src"
+                  done
+                  bash ${./scripts/verus.sh} . verus-out
+                  mkdir -p "$out"
+                '';
+
           in
           {
-            inherit regression;
+            inherit regression lsm-property-tests;
+            verus = verusCheck;
             inherit (android) dex-reader-tests jvm-reader-tests;
           };
+
+        # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` workflow's checks and
+        # the nightly suite -- against the working tree, outside the sandbox, with the
+        # regression toolchain and the dev shell's settings for it.
+        apps.check-all = {
+          type = "app";
+          program = "${
+            pkgs.writeShellApplication {
+              name = "check-all";
+              runtimeInputs = [
+                testEnv
+                verus
+                pkgs.git
+              ];
+              text = ''
+                export PATH="${android.androidSdkBuildTools}:$PATH"
+                export ANDROID_SDK_ROOT="${android.androidSdk.androidsdk}/libexec/android-sdk"
+                export GHIDRA_HOME="${pkgs.ghidra-bin}/lib/ghidra"
+                export CECIL_SRC="${cecil}"
+                export CIL_READER_FIXTURES="${cil.cilFixtures}"
+                export CTADL_ANDROID_ICC_APKS="${android.droidbenchIccApks}"
+                export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+                exec bash "$(git rev-parse --show-toplevel)/scripts/check-all.sh" "$@"
+              '';
+            }
+          }/bin/check-all";
+        };
 
         formatter = pkgs.nixfmt;
         # One shell for everything: the day-to-day Rust/Nix tooling plus testEnv,
@@ -304,6 +410,8 @@
               jadx
               scrcpy
               android.androidLldb
+              # `verus`, to run the proofs `checks.verus` runs.
+              verus
             ];
             packages = [ testEnv ];
 

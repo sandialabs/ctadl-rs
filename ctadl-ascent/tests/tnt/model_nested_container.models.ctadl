@@ -1,0 +1,13 @@
+// Loaded by `flowy_tests.rs` for the sibling `model_nested_container.tnt`, as `ctadl index
+// --models` would: the default models' org.json `put` and `toString`, with `."[]"` spelled
+// `.elt`.
+skip_analysis(F),
+  propagation(F::return <- F::arg(0)),
+  propagation(F::arg(0).elt <- F::arg(1)),
+  propagation(F::arg(0).elt <- F::arg(2)),
+  propagation(F::arg(0).elt.#value <-* F::arg(1)),
+  propagation(F::arg(0).elt.#value <-* F::arg(2)) :-
+  fun(F, name = "put");
+skip_analysis(F),
+  propagation(F::return.#value <-* F::arg(0)) :-
+  fun(F, name = "str");

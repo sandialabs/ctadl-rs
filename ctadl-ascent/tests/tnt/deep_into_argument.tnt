@@ -1,0 +1,20 @@
+// A deep read into an argument: `fill` is modelled `F::arg(0).#value <-* F::arg(1)`, so the value
+// of its first argument is computed from all of its second. The query's step lands on the call's
+// first argument, and from there reaches the caller's `b`, the object that argument holds. The
+// write reaches the caller because `dst` is `shared`: under `shared_fields`, a write to a
+// parameter's `#value` stays in the callee.
+def fill(dst shared, src)
+{
+start:
+  return;
+}
+
+def main() {
+start:
+  b = "buf";
+  s = "obj";
+  s.name = source(S);
+  fill(b, s);
+  sink(b, S);
+  return;
+}

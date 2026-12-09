@@ -1,14 +1,22 @@
 //! Test-case discovery.
 //!
-//! A regression case is a source file paired with a JSON file that holds its
-//! known answer (`expected_lines`) and the ctadl query model. We discover cases
-//! by pairing each source with its config rather than hard-coding a list, so
-//! adding a `.java` + matching `.json` is enough to register a new test.
+//! A regression case is a source file paired with a JSON config that holds its
+//! known answer (`expected_lines` and the like) and, beside the config, a
+//! Portcullis model file (the config's name with a `.ctadl` extension) that is
+//! the ctadl query. We discover cases by pairing each source with its config
+//! rather than hard-coding a list, so adding a `.java` + matching `.json` +
+//! `.ctadl` is enough to register a new test.
+//!
+//! A Python case has no config: running it under the dynamic oracle ([`crate::oracle`]) gives its
+//! answer, so a `.py` file beside the shared `query.ctadl` is enough.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
+
+use crate::exec;
 
 /// A single regression test case.
 pub struct TestCase {
@@ -18,18 +26,62 @@ pub struct TestCase {
 }
 
 pub enum Kind {
+    /// Python source (`.py`, or a package directory), checked against the dynamic oracle
+    /// ([`crate::oracle`]). `interpreter` pins the Python used, and `version` labels it (one case
+    /// per installed version, so a single run covers them all); `None` falls back to
+    /// `$PYTHON`/`python3`.
+    Python {
+        source: PathBuf,
+        models: PathBuf,
+        /// The case's `<stem>.oracle.json5`, if it has one.
+        sidecar: Option<PathBuf>,
+        interpreter: Option<PathBuf>,
+        version: Option<String>,
+    },
     /// Java compiled to DEX, mapped back to source lines via a dex linemap.
-    Dex { java: PathBuf, config: PathBuf },
+    Dex {
+        java: PathBuf,
+        config: PathBuf,
+        models: PathBuf,
+    },
     /// Java compiled to a JAR, mapped back to source lines via a jvm linemap.
-    Jvm { java: PathBuf, config: PathBuf },
+    Jvm {
+        java: PathBuf,
+        config: PathBuf,
+        models: PathBuf,
+    },
     /// C compiled to an ELF object, mapped back to lines via `addr2line`.
-    Pcode { source: PathBuf, query: PathBuf },
+    Pcode {
+        source: PathBuf,
+        query: PathBuf,
+        models: PathBuf,
+    },
+    /// C compiled to an ELF object and exported by Ghidra, checked on the facts the export
+    /// writes rather than on a query's results. See `regression::check_pcode_facts`.
+    PcodeFacts { source: PathBuf },
     /// C parsed directly by the tree-sitter frontend, with source lines read
     /// straight off the SARIF regions (no compiler, no Ghidra).
-    C { source: PathBuf, query: PathBuf },
+    C {
+        source: PathBuf,
+        query: PathBuf,
+        models: PathBuf,
+    },
     /// Lua source imported directly; SARIF regions carry source lines, so no
     /// linemap or compilation step is needed.
-    Lua { source: PathBuf, query: PathBuf },
+    Lua {
+        source: PathBuf,
+        query: PathBuf,
+        models: PathBuf,
+    },
+    /// A `.php` file imported through the PHP frontend, with its `-query.json` (the sink lines)
+    /// and `-query.ctadl` models, checked against the dynamic oracle ([`crate::oracle`]) too.
+    Php {
+        source: PathBuf,
+        query: PathBuf,
+        models: PathBuf,
+        /// The case's `<stem>.oracle.json5`, if it has one.
+        sidecar: Option<PathBuf>,
+    },
     /// Java `native` methods plus the shared library implementing them,
     /// co-indexed as two imports of one project so the JNI bridge has both
     /// halves to join. The only two-import case kind.
@@ -37,6 +89,7 @@ pub enum Kind {
         java: PathBuf,
         native: PathBuf,
         config: PathBuf,
+        models: PathBuf,
         /// A declarative bridging model to use *instead of* the built-in JNI pass. When set,
         /// the case indexes with `--no-jni-bridge -m <this>`, so it asserts exactly what the
         /// built-in case asserts and the two are a direct A/B.
@@ -55,8 +108,13 @@ pub enum Kind {
     AndroidIcc { spec: PathBuf },
     /// C# compiled with `dotnet build` and imported through the CIL frontend; see
     /// `crate::cil::cases`. `source` is a `.cs` file, or a directory of them that are
-    /// separate assemblies.
-    Cil { source: PathBuf, config: PathBuf },
+    /// separate assemblies. The query model is generated from the config; `models` is an
+    /// optional `<name>-query.ctadl` beside it, loaded in addition.
+    Cil {
+        source: PathBuf,
+        config: PathBuf,
+        models: Option<PathBuf>,
+    },
 }
 
 /// How a [`Kind::Jni`] case hands its two halves to `ctadl import`.
@@ -85,12 +143,14 @@ impl Kind {
         match self {
             Kind::Dex { .. } => Frontend::Dex,
             Kind::Jvm { .. } => Frontend::Jvm,
-            Kind::Pcode { .. } => Frontend::Pcode,
+            Kind::Pcode { .. } | Kind::PcodeFacts { .. } => Frontend::Pcode,
             Kind::C { .. } => Frontend::C,
             Kind::Lua { .. } => Frontend::Lua,
+            Kind::Php { .. } => Frontend::Php,
             Kind::Jni { .. } => Frontend::Jni,
             Kind::AndroidIcc { .. } => Frontend::AndroidIcc,
             Kind::Cil { .. } => Frontend::Cil,
+            Kind::Python { .. } => Frontend::Python,
         }
     }
 }
@@ -104,11 +164,14 @@ pub enum Frontend {
     Dex,
     Jvm,
     Pcode,
+    Python,
     /// The tree-sitter C frontend (`ctadl import -l c`). Exercises the same
     /// `tests/c/*.c` sources as `Pcode`, but parses them directly and reads
     /// source lines off the SARIF regions instead of going through Ghidra.
     C,
     Lua,
+    /// The tree-sitter PHP frontend, with the PHP dynamic oracle when `php` is on `PATH`.
+    Php,
     /// Not a frontend of its own: the JNI bridge, which needs the dex *and*
     /// pcode toolchains at once. It selects separately so `--frontend jni` runs
     /// the two-import cases without also running every dex and pcode case.
@@ -125,7 +188,9 @@ impl Frontend {
         Frontend::Dex,
         Frontend::Jvm,
         Frontend::Pcode,
+        Frontend::Python,
         Frontend::Lua,
+        Frontend::Php,
         Frontend::Jni,
         Frontend::C,
         Frontend::AndroidIcc,
@@ -137,8 +202,10 @@ impl Frontend {
             Frontend::Dex => "dex",
             Frontend::Jvm => "jvm",
             Frontend::Pcode => "pcode",
+            Frontend::Python => "python",
             Frontend::C => "c",
             Frontend::Lua => "lua",
+            Frontend::Php => "php",
             Frontend::Jni => "jni",
             Frontend::AndroidIcc => "android-icc",
             Frontend::Cil => "cil",
@@ -154,13 +221,17 @@ impl FromStr for Frontend {
             "dex" => Ok(Frontend::Dex),
             "jvm" => Ok(Frontend::Jvm),
             "pcode" => Ok(Frontend::Pcode),
+            "python" | "py" => Ok(Frontend::Python),
             "c" => Ok(Frontend::C),
             "lua" => Ok(Frontend::Lua),
+            "php" => Ok(Frontend::Php),
             "jni" => Ok(Frontend::Jni),
             "android-icc" | "icc" => Ok(Frontend::AndroidIcc),
             "cil" => Ok(Frontend::Cil),
             other => {
-                bail!("unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, jni, android-icc, cil)")
+                bail!(
+                    "unknown frontend `{other}` (expected one of: dex, jvm, pcode, c, lua, php, python, jni, android-icc, cil)"
+                )
             }
         }
     }
@@ -184,14 +255,19 @@ pub fn resolve_tests_dir(override_dir: Option<&Path>) -> Result<PathBuf> {
             return Ok(path.to_path_buf());
         }
     }
-    bail!("could not find a tests directory (looked for `nightly/tests` and `tests`); pass --tests-dir")
+    bail!(
+        "could not find a tests directory (looked for `nightly/tests` and `tests`); pass --tests-dir"
+    )
 }
 
 /// Discover all cases under `tests_dir`, sorted by name for deterministic order.
 pub fn discover(tests_dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = discover_dex(&tests_dir.join("java"))?;
     cases.extend(discover_pcode(&tests_dir.join("c"))?);
+    cases.extend(discover_python(&tests_dir.join("python"))?);
+    cases.extend(discover_pcode_facts(&tests_dir.join("pcode-facts"))?);
     cases.extend(discover_lua(&tests_dir.join("lua"))?);
+    cases.extend(discover_php(&tests_dir.join("php"))?);
     cases.extend(discover_jni(&tests_dir.join("jni"))?);
     cases.extend(discover_android_icc(&tests_dir.join("android-icc"))?);
     cases.extend(discover_cil(&tests_dir.join("cil"))?);
@@ -200,7 +276,7 @@ pub fn discover(tests_dir: &Path) -> Result<Vec<TestCase>> {
 }
 
 /// Pair each `foo.cs`, or each `foo/` directory of C# sources (one assembly per file), with
-/// its `foo-query.json5`. Cases report as `Cil:foo`.
+/// its `foo-query.json5` and, if there is one, `foo-query.ctadl`. Cases report as `Cil:foo`.
 fn discover_cil(dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = Vec::new();
     if !dir.is_dir() {
@@ -215,11 +291,13 @@ fn discover_cil(dir: &Path) -> Result<Vec<TestCase>> {
         if !config.is_file() {
             continue;
         }
+        let models = config.with_extension("ctadl");
         cases.push(TestCase {
             name: format!("Cil:{stem}"),
             kind: Kind::Cil {
                 source: absolute(&entry)?,
                 config: absolute(&config)?,
+                models: models.is_file().then(|| absolute(&models)).transpose()?,
             },
         });
     }
@@ -246,8 +324,9 @@ fn discover_android_icc(dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
-/// Pair each `Foo.java` with its kebab-cased `foo.json`. A `.java` without a
-/// matching config (e.g. `MultiImplFlow.java`) is skipped.
+/// Pair each `Foo.java` with its kebab-cased `foo.json` (or `foo.json5`) and that
+/// config's [`case_models`]. A `.java` without a matching config (e.g.
+/// `MultiImplFlow.java`) is skipped.
 fn discover_dex(java_dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = Vec::new();
     if !java_dir.is_dir() {
@@ -265,25 +344,32 @@ fn discover_dex(java_dir: &Path) -> Result<Vec<TestCase>> {
         let config = if json5.is_file() { json5 } else { json };
         if config.is_file() {
             let java = absolute(&entry)?;
+            let models = case_models(&config)?;
             let config = absolute(&config)?;
             cases.push(TestCase {
                 name: stem.clone(),
                 kind: Kind::Dex {
                     java: java.clone(),
                     config: config.clone(),
+                    models: models.clone(),
                 },
             });
             cases.push(TestCase {
                 name: format!("Jvm:{stem}"),
-                kind: Kind::Jvm { java, config },
+                kind: Kind::Jvm {
+                    java,
+                    config,
+                    models,
+                },
             });
         }
     }
     Ok(cases)
 }
 
-/// Pair each `foo.c` with a query JSON, then register it against *both* C
-/// frontends. We prefer `foo-query.json`, falling back to a shared `query.json`.
+/// Pair each `foo.c` with a query JSON and its [`case_models`], then register it
+/// against *both* C frontends. We prefer `foo-query.json`, falling back to a
+/// shared `query.json` (whose model is the shared `query.ctadl`).
 ///
 /// The same source drives the `Pcode` frontend (compiled through Ghidra) and the
 /// tree-sitter `C` frontend, mirroring how a single `.java` yields both a `Dex`
@@ -311,27 +397,53 @@ fn discover_pcode(c_dir: &Path) -> Result<Vec<TestCase>> {
             continue;
         };
         let source = absolute(&entry)?;
+        let models = case_models(&query)?;
         let query = absolute(&query)?;
         cases.push(TestCase {
             name: stem.clone(),
             kind: Kind::Pcode {
                 source: source.clone(),
                 query: query.clone(),
+                models: models.clone(),
             },
         });
         cases.push(TestCase {
             name: format!("C:{stem}"),
-            kind: Kind::C { source, query },
+            kind: Kind::C {
+                source,
+                query,
+                models,
+            },
+        });
+    }
+    Ok(cases)
+}
+
+/// Each `foo.c`, as the case `Facts:foo`.
+fn discover_pcode_facts(dir: &Path) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    if !dir.is_dir() {
+        return Ok(cases);
+    }
+    for entry in read_dir_sorted(dir)? {
+        if entry.extension().and_then(|e| e.to_str()) != Some("c") {
+            continue;
+        }
+        cases.push(TestCase {
+            name: format!("Facts:{}", file_stem(&entry)?),
+            kind: Kind::PcodeFacts {
+                source: absolute(&entry)?,
+            },
         });
     }
     Ok(cases)
 }
 
 /// Pair each `foo.lua` -- or each `foo/` directory of Lua sources, imported whole
-/// as one `require` root -- with its `foo-query.json` config. A source without a
-/// matching query is skipped, mirroring the pcode discovery. The name is prefixed
-/// with `Lua:` so the reports (and `--filter`) distinguish it from other
-/// frontends' cases.
+/// as one `require` root -- with its `foo-query.json` config and that config's
+/// [`case_models`]. A source without a matching query is skipped, mirroring the
+/// pcode discovery. The name is prefixed with `Lua:` so the reports (and
+/// `--filter`) distinguish it from other frontends' cases.
 fn discover_lua(lua_dir: &Path) -> Result<Vec<TestCase>> {
     let mut cases = Vec::new();
     if !lua_dir.is_dir() {
@@ -350,6 +462,7 @@ fn discover_lua(lua_dir: &Path) -> Result<Vec<TestCase>> {
             name: format!("Lua:{stem}"),
             kind: Kind::Lua {
                 source: absolute(&entry)?,
+                models: case_models(&query)?,
                 query: absolute(&query)?,
             },
         });
@@ -357,8 +470,147 @@ fn discover_lua(lua_dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
+/// Pair each `foo.php` with its `foo-query.json`, `foo-query.ctadl` and `foo.oracle.json5` if
+/// there is one. Cases report as `Php:foo`.
+fn discover_php(dir: &Path) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    if !dir.is_dir() {
+        return Ok(cases);
+    }
+    for entry in read_dir_sorted(dir)? {
+        if entry.extension().and_then(|e| e.to_str()) != Some("php") {
+            continue;
+        }
+        let stem = file_stem(&entry)?;
+        let query = dir.join(format!("{stem}-query.json"));
+        if !query.is_file() {
+            continue;
+        }
+        cases.push(TestCase {
+            name: format!("Php:{stem}"),
+            kind: Kind::Php {
+                source: absolute(&entry)?,
+                models: case_models(&query)?,
+                query: absolute(&query)?,
+                sidecar: oracle_sidecar(dir, &stem)?,
+            },
+        });
+    }
+    Ok(cases)
+}
+
+/// Pair each `foo.py` with its query, `foo-query.ctadl` or else the shared `query.ctadl`, and
+/// its `foo.oracle.json5` if there is one. Names are prefixed `Python:` so they never collide
+/// with a like-named C/Java case. A directory `foo/` holding `__init__.py` and `main.py` is a
+/// case too: a package whose `main.py` runs as `foo.main`, so its relative imports resolve.
+///
+/// Each pairing is expanded across every installed versioned interpreter (see
+/// [`discover_python_interpreters`]), so one regression run exercises the Python
+/// frontend on every Python version present. The case name carries the version
+/// (e.g. `Python:closure [3.13]`) so a per-version failure is unambiguous. When no
+/// versioned interpreter is found, a single case falls back to `$PYTHON`/`python3`.
+fn discover_python(py_dir: &Path) -> Result<Vec<TestCase>> {
+    let mut cases = Vec::new();
+    if !py_dir.is_dir() {
+        return Ok(cases);
+    }
+    let interpreters = discover_python_interpreters();
+    for entry in read_dir_sorted(py_dir)? {
+        let is_package = entry.join("__init__.py").is_file() && entry.join("main.py").is_file();
+        if !is_package && entry.extension().and_then(|e| e.to_str()) != Some("py") {
+            continue;
+        }
+        let stem = file_stem(&entry)?;
+        let specific = py_dir.join(format!("{stem}-query.ctadl"));
+        let shared = py_dir.join("query.ctadl");
+        let models = if specific.is_file() {
+            specific
+        } else if shared.is_file() {
+            shared
+        } else {
+            continue;
+        };
+        let sidecar = oracle_sidecar(py_dir, &stem)?;
+        let source = absolute(&entry)?;
+        let models = absolute(&models)?;
+        let case =
+            |name: String, interpreter: Option<&PathBuf>, version: Option<&String>| TestCase {
+                name,
+                kind: Kind::Python {
+                    source: source.clone(),
+                    models: models.clone(),
+                    sidecar: sidecar.clone(),
+                    interpreter: interpreter.cloned(),
+                    version: version.cloned(),
+                },
+            };
+        if interpreters.is_empty() {
+            cases.push(case(format!("Python:{stem}"), None, None));
+        }
+        for (label, path) in &interpreters {
+            cases.push(case(
+                format!("Python:{stem} [{label}]"),
+                Some(path),
+                Some(label),
+            ));
+        }
+    }
+    Ok(cases)
+}
+
+/// Discover the versioned Python interpreters to exercise the frontend against.
+///
+/// If `$PYTHON` is set it pins the run to that single interpreter (letting a
+/// caller target one version). Otherwise every `python3.<minor>` / `python3<minor>`
+/// on `PATH` (minors 8..=20, covering current + upcoming releases) is collected,
+/// so one run covers all installed versions. The two naming forms are deduped by
+/// the interpreter's real path (the Nix regression shell exposes `python313`; a
+/// system install exposes `python3.13`, sometimes both). Empty when none are
+/// found, so the caller falls back to the ambient `python3` (and self-skips if
+/// even that is absent).
+pub fn discover_python_interpreters() -> Vec<(String, PathBuf)> {
+    if let Some(pinned) = std::env::var_os("PYTHON") {
+        let path = PathBuf::from(pinned);
+        let label = interpreter_label(&path).unwrap_or_else(|| "PYTHON".to_string());
+        return vec![(label, path)];
+    }
+    let mut found = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    for minor in 8..=20u32 {
+        // One interpreter per minor version: the dotted and undotted names often
+        // both resolve (the Nix shell exposes `python313`, `pkgs.python3` also
+        // ships `python3.13`). Take the first that resolves so a single `3.13`
+        // label -- and thus one scratch dir per case -- is used.
+        let resolved = [format!("python3.{minor}"), format!("python3{minor}")]
+            .into_iter()
+            .find_map(|name| exec::which(&name));
+        let Some(path) = resolved else { continue };
+        // Belt-and-braces: never list the same interpreter twice (e.g. two minors
+        // symlinked to one build), which would collide on the scratch directory.
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(canonical) {
+            found.push((format!("3.{minor}"), path));
+        }
+    }
+    found
+}
+
+/// Best-effort version label (`"3.13"`) for a pinned `$PYTHON`, parsed from its
+/// file name (`python3.13` / `python313`); `None` if it is not version-suffixed.
+fn interpreter_label(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("python3")?;
+    let rest = rest.strip_prefix('.').unwrap_or(rest);
+    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("3.{rest}"))
+    } else {
+        None
+    }
+}
+
 /// Pair each `Foo.java` with its sibling `Foo.c` -- the shared library implementing
-/// its `native` methods -- and its kebab-cased `foo.json`. All three must be present:
+/// its `native` methods -- and its kebab-cased `foo.json` (with its [`case_models`]).
+/// All three must be present:
 /// a case here is by construction about the boundary between the two artifacts, so a
 /// `.java` with no `.c` (or no config) is not a degenerate JNI case, it is not one at
 /// all. Cases report as `Jni:Foo`.
@@ -385,6 +637,7 @@ fn discover_jni(jni_dir: &Path) -> Result<Vec<TestCase>> {
             continue;
         }
         let abi = crate::assertions::read_native_abi(&config)?;
+        let models = case_models(&config)?;
         let (java, native, config) = (absolute(&entry)?, absolute(&native)?, absolute(&config)?);
         let mut push = |suffix: &str, packaging, bridge, untyped| {
             cases.push(TestCase {
@@ -393,6 +646,7 @@ fn discover_jni(jni_dir: &Path) -> Result<Vec<TestCase>> {
                     java: java.clone(),
                     native: native.clone(),
                     config: config.clone(),
+                    models: models.clone(),
                     bridge,
                     packaging,
                     abi: abi.clone(),
@@ -404,7 +658,7 @@ fn discover_jni(jni_dir: &Path) -> Result<Vec<TestCase>> {
         push("+apk", Packaging::SingleApk, None, false);
         push("+split-apks", Packaging::SplitApks, None, false);
         push("+summary", Packaging::SummaryApk, None, false);
-        let bridge = jni_dir.join(format!("{kebab}.bridge.jsonl"));
+        let bridge = jni_dir.join(format!("{kebab}.bridge.ctadl"));
         if bridge.is_file() {
             push(
                 "+bridge",
@@ -424,6 +678,22 @@ fn discover_jni(jni_dir: &Path) -> Result<Vec<TestCase>> {
     Ok(cases)
 }
 
+/// The Portcullis model file a case config is queried with: the config's sibling with its
+/// extension replaced by `.ctadl` (`foo.json5` -> `foo.ctadl`, `foo-query.json` ->
+/// `foo-query.ctadl`). A config without one is an error rather than a skipped case, since
+/// the case could only be run without its query.
+fn case_models(config: &Path) -> Result<PathBuf> {
+    let models = config.with_extension("ctadl");
+    if !models.is_file() {
+        bail!(
+            "{} has no model file: expected {}",
+            config.display(),
+            models.display()
+        );
+    }
+    absolute(&models)
+}
+
 fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = std::fs::read_dir(dir)
         .with_context(|| format!("failed to read {}", dir.display()))?
@@ -438,6 +708,12 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>> {
 /// so every input path must be absolute to remain valid after we change cwd.
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::fs::canonicalize(path).with_context(|| format!("failed to resolve {}", path.display()))
+}
+
+/// `dir/<stem>.oracle.json5`, the case's [`crate::oracle::Sidecar`], if there is one.
+fn oracle_sidecar(dir: &Path, stem: &str) -> Result<Option<PathBuf>> {
+    let sidecar = dir.join(format!("{stem}.oracle.json5"));
+    sidecar.is_file().then(|| absolute(&sidecar)).transpose()
 }
 
 fn file_stem(path: &Path) -> Result<String> {
@@ -466,14 +742,99 @@ fn to_kebab_case(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{discover_android_icc, discover_jni, to_kebab_case, Frontend, Kind, Packaging};
+    use std::path::PathBuf;
 
-    /// Every shipped JNI case is discovered, and one that carries a `<kebab>.bridge.jsonl`
+    use ctadl_ascent::models::PortcullisModelSet;
+
+    use super::{
+        Frontend, Kind, Packaging, case_models, discover, discover_android_icc, discover_jni,
+        to_kebab_case,
+    };
+
+    /// Every shipped case config has its `.ctadl` model beside it, so discovering the shipped
+    /// tree finds every case; and a config without one stops discovery rather than being
+    /// skipped, because a case run without its query would assert nothing about it.
+    ///
+    /// The model files each case's `ctadl query` loads together state exactly one query: a
+    /// second is a load-time error, and with none the case would run under the default.
+    #[test]
+    fn a_case_config_needs_a_sibling_model_file() {
+        let dir = std::env::temp_dir().join(format!("xtask-case-models-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("nightly/tests");
+        if tests.is_dir() {
+            let cases = discover(&tests).expect("discovering the shipped cases");
+            for case in &cases {
+                let query_models: Vec<PathBuf> = match &case.kind {
+                    Kind::Dex { models, .. }
+                    | Kind::Jvm { models, .. }
+                    | Kind::Pcode { models, .. }
+                    | Kind::C { models, .. }
+                    | Kind::Lua { models, .. }
+                    | Kind::Php { models, .. }
+                    | Kind::Python { models, .. }
+                    | Kind::Jni { models, .. } => {
+                        assert_eq!(
+                            models.extension().and_then(|e| e.to_str()),
+                            Some("ctadl"),
+                            "{}",
+                            case.name
+                        );
+                        vec![models.clone()]
+                    }
+                    Kind::AndroidIcc { spec } => {
+                        let parsed = crate::android_icc::load_spec(spec).unwrap();
+                        vec![crate::android_icc::resolve_paths(spec, &parsed).1]
+                    }
+                    Kind::Cil { config, models, .. } => {
+                        let generated = dir.join(format!("{}.ctadl", case.name.replace(':', "_")));
+                        let config = crate::cil::cases::read_config(config).unwrap();
+                        std::fs::write(&generated, crate::cil::cases::query_model(&config))
+                            .unwrap();
+                        std::iter::once(generated).chain(models.clone()).collect()
+                    }
+                    // Checked on the facts an export writes; no query runs.
+                    Kind::PcodeFacts { .. } => continue,
+                };
+                let set = PortcullisModelSet::scan(&query_models)
+                    .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                assert_eq!(
+                    set.queries().count(),
+                    1,
+                    "{}: the files its query loads, {query_models:?}, state one query",
+                    case.name
+                );
+                // A bridge model is loaded by `ctadl index` alone, which ignores a query.
+                if let Kind::Jni {
+                    bridge: Some(bridge),
+                    ..
+                } = &case.kind
+                {
+                    let set = PortcullisModelSet::scan(std::slice::from_ref(bridge)).unwrap();
+                    assert_eq!(set.queries().count(), 0, "{}: {bridge:?}", case.name);
+                }
+            }
+        }
+
+        let config = dir.join("foo-query.json5");
+        std::fs::write(&config, "{}").unwrap();
+        let err = case_models(&config).expect_err("no foo-query.ctadl yet");
+        assert!(err.to_string().contains("foo-query.ctadl"), "{err}");
+        std::fs::write(dir.join("foo-query.ctadl"), "").unwrap();
+        let models = case_models(&config).expect("foo-query.ctadl is there now");
+        assert_eq!(models.file_name().unwrap(), "foo-query.ctadl");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every shipped JNI case is discovered, and one that carries a `<kebab>.bridge.ctadl`
     /// yields a second, declaratively-bridged case beside it.
     ///
     /// This is the cheap half of the A/B: the runner itself needs `javac`, `dx`, a C compiler
     /// and Ghidra, so it only runs in the nightly environment. That the pair is *discovered* --
-    /// and that the two halves make the same claims, since they share a config file -- is
+    /// and that the two halves make the same claims, since they share a config and a model -- is
     /// checkable everywhere.
     #[test]
     fn a_bridge_model_beside_a_jni_case_yields_an_ab_pair() {
@@ -522,11 +883,12 @@ mod tests {
                             java,
                             native,
                             config,
+                            models,
                             bridge,
                             packaging,
                             ..
                         } => (
-                            (java.clone(), native.clone(), config.clone()),
+                            (java.clone(), native.clone(), config.clone(), models.clone()),
                             bridge.clone(),
                             *packaging,
                         ),
@@ -561,7 +923,7 @@ mod tests {
         }
     }
 
-    /// A case with no `.bridge.jsonl` gets the four built-in variants and no A/B one. That is
+    /// A case with no `.bridge.ctadl` gets the four built-in variants and no A/B one. That is
     /// how `JniRegister` ships: its boundary is joined by a `RegisterNatives` table recovered
     /// from the library, and a hand-written bridge model would be testing something else.
     #[test]
@@ -632,14 +994,15 @@ mod tests {
                 assert_eq!(*packaging, Packaging::Separate);
             }
         }
-        // Every other case builds for the default ABI and is never stripped.
+        // Every other case builds for the default ABI, and is stripped only in the `+untyped`
+        // variant of a config that names a layout: `JniEnv`'s.
         for case in cases.iter().filter(|c| !c.name.starts_with("Jni:JniWide")) {
             let Kind::Jni { abi, untyped, .. } = &case.kind else {
                 continue;
             };
             assert_eq!(
                 (abi.as_str(), *untyped),
-                ("arm64-v8a", false),
+                ("arm64-v8a", case.name == "Jni:JniEnv+untyped"),
                 "{}",
                 case.name
             );

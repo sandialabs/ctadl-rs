@@ -1,0 +1,7 @@
+source(F::return, kind = "UserInput") :-
+  fun(F, name = "source", parent = "LDupX2ArrayChain;");
+
+sink(F::arg(0), kind = "TaintedData") :-
+  fun(F, name = "sink", parent = "LDupX2ArrayChain;");
+
+query(each source -> each sink);

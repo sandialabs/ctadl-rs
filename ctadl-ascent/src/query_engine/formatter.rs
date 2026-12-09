@@ -1,34 +1,23 @@
 /*! Format taint results
 
-The taint engine produces taint information for each vertex in the target program. The goal of
-this module is to compute location information for each tainted vertex and instruction. Since
-most frontends only store instruction location information (as opposed to locations for each
-variable access), we focus on instruction locations.
+The query engine answers the run's query with paths through the taint graph. The goal of this
+module is to locate the steps of each path, and each source and sink. Since most frontends only
+store instruction location information (as opposed to locations for each variable access), a step
+is located at an instruction: a call the path enters or returns from, or the call an actual
+argument on the path belongs to.
 
-The main entry point is [`format_sarif`]. It reads the last query and formats its results in SARIF.
+The main entry point is [`format_sarif`]. It formats the answer in SARIF.
 
-Format has four profiles:
-- Human (the default)
-- Machine
-- Agent
-- Debug
-
-The human profile is designed for loading results into a visualizer for a human to look at.
-It emphasizes clarity and the important steps that explain the finding.
-The agent profile is almost an extension of the human, including sources & sinks found &
-details of exactly what is tainted in each place. It's intended to communicate high level
-findings as well as how exactly to reason about the chain. It also includes functions that
-absorb taint, which allows agents to produce their own models to further the analysis.
-The machine profile contains explicit detail about each individual finding -- tainted
-instructions -- while keeping the SARIF output compact for programmatic consumers.
-The debug profile contains as much information as has been useful for debugging.
+The output is meant both for loading into a visualizer for a human to look at and for reading
+by a program: each path is a `C0001` result with a code flow of the steps that explain it, or,
+when the query names `absorbing`, a `C0007` result that names its two ends and the length of its
+flow path, and each matched source and sink is a `C0003` or `C0004` result.
 
 */
 use std::fs::File;
 use std::path;
 use std::sync::Arc;
 
-use ctadl_ir::graph::{Annotation, DirectedGraph, LabeledSuccessors, find_annotated_path_to_set};
 use datafusion::arrow::array::{StringViewArray, UInt8Array, UInt32Array, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
@@ -36,37 +25,35 @@ use datafusion::datasource::MemTable;
 use datafusion::prelude::*;
 use derive_builder::Builder;
 use memmap::MmapOptions;
-use packed_struct::prelude::*;
-use serde::{Deserialize, Serialize};
 use serde_sarif::sarif::{
-    Address, ArtifactLocation, CodeFlow, ConfigurationOverride, Invocation, Location,
-    LogicalLocation, Message, MultiformatMessageString, Notification, PhysicalLocation,
-    PropertyBag, Region, ReportingConfiguration, ReportingDescriptor, ReportingDescriptorReference,
-    Result as SarifResult, ResultKind, ResultLevel, Run, Sarif, ThreadFlow, ThreadFlowLocation,
-    Tool, ToolComponent,
+    Address, ArtifactLocation, CodeFlow, Invocation, Location, LogicalLocation, Message,
+    MultiformatMessageString, Notification, PhysicalLocation, PropertyBag, Region,
+    ReportingDescriptor, ReportingDescriptorReference, Result as SarifResult, ResultKind,
+    ResultLevel, Run, ThreadFlow, ThreadFlowLocation, Tool,
 };
 use source_info::FileSpanId;
 use source_info::{LineMap, offset_to_line_column};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use ctadl_import::notifications::DEFAULT_MESSAGE;
+pub use ctadl_import::sarif::utc_timestamp;
+use ctadl_import::sarif::{
+    notification, notification_descriptor, notification_descriptor_multi,
+    notification_with_message_id,
+};
 
 use crate::error::{Error, ErrorContext};
 use crate::facts::schema;
 use crate::facts::{
     CallArgId, FlowEdge, FlowVariable, FlowVertex, FormalIndex, FunctionId, ImportId, InsnId,
-    InsnSiteId, Label, PackedInsnSiteId, Path, TaintDirection, TaintState,
+    InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintState,
 };
+use crate::models::portcullis::QuerySpec;
+use crate::models::portcullis::ast::Target;
 use crate::models::{EndpointStats, UnmatchedReason};
 use crate::project::{AnalysisProject, ArtifactLanguage};
-use crate::query_engine::QueryEndpoint;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize, Default)]
-pub enum SarifProfile {
-    #[default]
-    Human,
-    Agent,
-    Machine,
-    Debug,
-}
+use crate::query_engine::{Absorbed, QueryEndpoint, QueryPath, SkipReason};
 
 /// One instruction's source location, as the index recorded it.
 ///
@@ -132,25 +119,17 @@ impl ImportSource {
 }
 
 pub struct ProjectContext<'a, P: AsRef<path::Path>> {
-    pub source_spans: &'a [SourceSpan],
     pub index_dir: P,
     /// Every import of the project, each holding the source-info database its own spans are
     /// numbered in. Results are rendered once, against the right one.
     pub imports: &'a [ImportSource],
-    pub details_by_span: &'a BTreeMap<SpanKey, Vec<(Label, FunctionId, FlowVariable, Path)>>,
     pub facts: &'a FormatFacts,
-    pub taint_results: &'a TaintAnalysisResults,
 }
 
 // SARIF rule identifier for any tainted path result
 const TAINTED_PATH_RULE_ID: &str = "C0001.tainted-path";
 const TAINTED_PATH_RULE_NAME: &str = "Tainted paths";
 const TAINTED_PATH_RULE_DESCRIPTION: &str = "A path of tainted data flow";
-
-// SARIF rule identifier for any tainted instruction result
-const TAINTED_INSTRUCTION_RULE_ID: &str = "C0002.tainted-instruction";
-const TAINTED_INSTRUCTION_RULE_NAME: &str = "Tainted instructions";
-const TAINTED_INSTRUCTION_RULE_DESCRIPTION: &str = "An instruction with tainted data";
 
 // SARIF rule identifiers for taint source and sink
 const TAINT_SOURCE_RULE_ID: &str = "C0003.taint-source";
@@ -161,24 +140,18 @@ const TAINT_SINK_RULE_ID: &str = "C0004.taint-sink";
 const TAINT_SINK_RULE_NAME: &str = "Tainted data sink";
 const TAINT_SINK_RULE_DESCRIPTION: &str = "Tainted data sinks";
 
-// SARIF rule identifiers for tainted data and almost-path functions
-const TAINTED_DATA_RULE_ID: &str = "C0005.tainted-data";
-const TAINTED_DATA_RULE_NAME: &str = "Tainted data";
-const TAINTED_DATA_RULE_DESCRIPTION: &str = "Tainted variables and fields";
-
-const ALMOST_PATH_FUNCTION_RULE_ID: &str = "C0006.almost-path-function";
-const ALMOST_PATH_FUNCTION_RULE_NAME: &str = "Almost-path function";
-const ALMOST_PATH_FUNCTION_RULE_DESCRIPTION: &str = "A function which contains source-tainted and sink-tainted data, which means there's 'almost' a path between them.";
-
+// SARIF rule identifier for an absorbing result
 const ABSORBING_FUNCTION_RULE_ID: &str = "C0007.absorbing-function";
 const ABSORBING_FUNCTION_RULE_NAME: &str = "Absorbing functions";
-const ABSORBING_FUNCTION_RULE_DESCRIPTION: &str = "An external function that receives tainted data";
+const ABSORBING_FUNCTION_RULE_DESCRIPTION: &str =
+    "Taint that reaches an argument of a function with no body and no model";
 
 // Notification descriptor ids (SARIF §3.19.24, referenced from
 // `invocation.toolConfigurationNotifications` / `toolExecutionNotifications`). The
 // `CTADL00xx` block describes how the query was *configured*; the `CTADL01xx` block
 // describes what running it *did*. See `notification_descriptors` for the message
-// strings, and `build_invocation` for the conditions.
+// strings, and `build_invocation` for the conditions. Ids from `CTADL0104` on belong to the
+// index's notifications (`ctadl_import::notifications`).
 const NOTIF_NO_ENDPOINTS: &str = "CTADL0001.no-endpoints-configured";
 const NOTIF_NO_SOURCES_CONFIGURED: &str = "CTADL0002.no-sources-configured";
 const NOTIF_NO_SINKS_CONFIGURED: &str = "CTADL0003.no-sinks-configured";
@@ -191,10 +164,11 @@ const NOTIF_SCOPE_EXCLUDED: &str = "CTADL0009.generator-scope-excluded";
 const NOTIF_BRIDGE_DIAGNOSIS: &str = "CTADL0010.bridge-model-diagnosis";
 const NOTIF_GENERATOR_MATCHED: &str = "CTADL0011.generator-matched";
 const NOTIF_MODEL_FILE_ERROR: &str = "CTADL0012.model-file-error";
+const NOTIF_QUERY_SIDE_SELECTS_NOTHING: &str = "CTADL0013.query-side-selects-nothing";
+const NOTIF_SANITIZER_WITHOUT_SITE: &str = "CTADL0014.sanitizer-without-site";
 const NOTIF_MATCH_SUMMARY: &str = "CTADL0100.endpoint-match-summary";
-const NOTIF_PATHS_DISABLED: &str = "CTADL0101.path-generation-disabled";
 const NOTIF_NO_PATHS: &str = "CTADL0102.no-paths-found";
-const NOTIF_PATH_DROPPED: &str = "CTADL0103.path-dropped-no-location";
+const NOTIF_PATH_WITHOUT_CODE_FLOW: &str = "CTADL0103.path-without-code-flow";
 
 /// Everything the SARIF writer needs to explain what the query *did*, independent of what
 /// it *found*. Assembled in `cli::query`, which is the only place that sees both the model
@@ -209,6 +183,15 @@ pub struct QueryDiagnostics {
     /// What Stage 1 did, keyed by (model file, generator index, direction). A zero
     /// `endpoints_matched` is a generator that declared a port and matched nothing.
     pub generator_stats: BTreeMap<(path::PathBuf, usize, TaintDirection), EndpointStats>,
+    /// [`Self::generator_stats`] for the generators that declare a sanitizer, which has no
+    /// direction.
+    pub sanitizer_stats: BTreeMap<(path::PathBuf, usize), EndpointStats>,
+    /// The sanitizer sites the run applied.
+    pub sanitizer_sites: usize,
+    /// The sanitizer rules that cut nothing, each with why, in (file, generator) order.
+    pub sanitizers_without_site: Vec<SanitizerWithoutSite>,
+    /// The ports [`PortFieldOffIndex`] describes, in (file, rule) order.
+    pub port_fields_off_index: Vec<PortFieldOffIndex>,
     /// Names Stage 1 matched that the index does not contain (see [`BuiltEndpoints`]).
     ///
     /// [`BuiltEndpoints`]: crate::query_engine::BuiltEndpoints
@@ -221,9 +204,110 @@ pub struct QueryDiagnostics {
     pub arguments: Vec<String>,
     /// SARIF-format UTC timestamp; see [`utc_timestamp`].
     pub start_time_utc: String,
+    /// The index's `notifications.sarif`, copied into the run as they are.
+    pub index_notifications: ctadl_import::notifications::Notifications,
     /// Set only when the project had no index and the run checked the model files against the
     /// imported programs instead. See [`ModelCheck`], and `cli::query` for when that happens.
     pub model_check: Option<ModelCheck>,
+    /// The query the run answered. `None` for a run that answers none, which only checks the
+    /// model files.
+    pub query: Option<RunQuery>,
+    /// What the right side of the run's query names: `absorbing` makes the run's rule `C0007`,
+    /// whose status reads the sources alone.
+    pub target: Target,
+    /// For an absorbing query, the calls to a callee with no body and no model.
+    pub bodiless_calls: usize,
+}
+
+impl QueryDiagnostics {
+    fn absorbing(&self) -> bool {
+        self.target == Target::Absorbing
+    }
+
+    /// The rule whose results answer the run's query.
+    fn rule_id(&self) -> &'static str {
+        if self.absorbing() {
+            ABSORBING_FUNCTION_RULE_ID
+        } else {
+            TAINTED_PATH_RULE_ID
+        }
+    }
+}
+
+/// A sanitizer rule that matched a function but may cut nothing, as `CTADL0014` names it.
+#[derive(Debug, Clone)]
+pub struct SanitizerWithoutSite {
+    pub file: path::PathBuf,
+    pub generator: usize,
+    pub reason: SkipReason,
+}
+
+/// A port that names a field no access path in the index has.
+const PORT_FIELD_NOT_IN_INDEX: ctadl_import::notifications::Descriptor =
+    ctadl_import::notifications::Descriptor {
+        id: "CTADL0015.port-field-not-in-index",
+        name: "Port field not in the index",
+        description: "A source, sink or sanitizer port names a field no access path in the index \
+                      has",
+        messages: &[(
+            DEFAULT_MESSAGE,
+            "Model rule {0} in '{1}' declares a {2} whose port names the field '{3}', which no \
+             access path in the index has, so the port is all but inert.{4}",
+        )],
+    };
+
+/// A source, sink or sanitizer port that names a field no access path in the index has, as
+/// `CTADL0015` names it. The search steps onto a field only along an access path of the index,
+/// so such a port is all but inert, as `.data` is in Dex and JVM, which spell an instance field
+/// `<Lcls;->data:T>`.
+#[derive(Debug, Clone)]
+pub struct PortFieldOffIndex {
+    pub file: path::PathBuf,
+    pub generator: usize,
+    /// `source`, `sink` or `sanitizer`.
+    pub head: &'static str,
+    pub field: String,
+    /// The fields of the index a Dex or JVM front end spells for the same member name, sorted.
+    pub suggestions: Vec<String>,
+}
+
+impl PortFieldOffIndex {
+    /// The arguments of [`PORT_FIELD_NOT_IN_INDEX`]'s message.
+    fn arguments(&self) -> Vec<String> {
+        let suggestion = if self.suggestions.is_empty() {
+            String::new()
+        } else {
+            let fields: Vec<String> = self
+                .suggestions
+                .iter()
+                .map(|f| format!("`.{}`", crate::models::portcullis::migrate::quote(f)))
+                .collect();
+            format!(
+                " Dex and JVM spell an instance field `<Lcls;->name:type>`: did you mean {}?",
+                fields.join(" or ")
+            )
+        };
+        vec![
+            self.generator.to_string(),
+            self.file.display().to_string(),
+            self.head.to_string(),
+            self.field.clone(),
+            suggestion,
+        ]
+    }
+
+    /// The notification's text.
+    pub fn message(&self) -> String {
+        PORT_FIELD_NOT_IN_INDEX.render(DEFAULT_MESSAGE, &self.arguments())
+    }
+}
+
+/// The query a run answered, and whether each of its sides selected a matched endpoint.
+#[derive(Debug, Clone)]
+pub struct RunQuery {
+    pub spec: QuerySpec,
+    pub source_selects: bool,
+    pub sink_selects: bool,
 }
 
 /// What Stage 1 alone could say about the model files, when there was no index to run Stage 2
@@ -250,7 +334,7 @@ pub struct ModelCheck {
     pub matched: Vec<GeneratorMatch>,
     /// Generators declaring an index-time construct that matched nothing.
     pub index_time_dead: Vec<IndexTimeDead>,
-    /// A bridge whose sides cannot be paired, as `models::matches::diagnose` describes it.
+    /// A bridge that paired nothing in the checked imports.
     pub bridges: Vec<BridgeDiagnosis>,
 }
 
@@ -268,7 +352,7 @@ pub struct ModelFileError {
 pub struct ScopeExcluded {
     pub file: path::PathBuf,
     pub index: usize,
-    /// The `in` clause as the file spells it, when there is one.
+    /// The scope, as the attribute tests a rule would write: `language = "dex"`.
     pub scope: Option<String>,
 }
 
@@ -280,9 +364,7 @@ pub struct GeneratorMatch {
     /// The generator's `find`, which says what unit `total` counts: functions, or the callees
     /// of call sites.
     pub find: Option<String>,
-    /// `None` for a generator no `where` narrowed: it matches every function in the import,
-    /// a count that exists only relative to that import and must never be reported as zero.
-    pub total: Option<usize>,
+    pub total: usize,
     /// A few of the matched names, for a reader checking that the `where` selected what was
     /// meant.
     pub sample: Vec<String>,
@@ -297,51 +379,46 @@ pub struct IndexTimeDead {
     pub kind: String,
 }
 
-/// One bridge's verdict, carried verbatim from `models::matches::diagnose`.
+/// One bridge's verdict.
 #[derive(Debug, Clone)]
 pub struct BridgeDiagnosis {
     pub file: path::PathBuf,
     pub index: usize,
-    /// The spec's own `on-unmatched`/`on-ambiguous` setting, which is what decides whether this
-    /// is an error or a warning -- exactly as it does at index time.
-    pub error: bool,
     pub message: String,
 }
 
-/// What happened to the `C0001.tainted-path` rule this run. Exactly one of these holds, and
-/// it is what the single non-`fail` `C0001` result (if any) reports — see
-/// [`path_status_result`].
+/// What happened to the run's rule, `C0001.tainted-path` or `C0007.absorbing-function`, this run.
+/// Exactly one of these holds, and it is what the rule's single status result (if any) reports —
+/// see [`path_status_result`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PathOutcome {
-    /// The profile does not perform path search at all, so the rule did not run.
-    Disabled,
     /// One end of the query was empty, so the rule could not be evaluated. Carries the
     /// human-readable reason.
     NotApplicable(String),
     /// Both ends matched and the search completed without finding a flow.
     NoneFound,
-    /// Flows were found and reported as `kind: "fail"` results.
+    /// Flows were found and reported as `C0001` or `C0007` results.
     Found(usize),
 }
 
 /// Counts collected while assembling path results, for the `CTADL01xx` notifications.
 #[derive(Debug, Default, Clone, Copy)]
 struct PathStats {
-    /// `C0001` results actually emitted.
+    /// `C0001` or `C0007` results emitted: one per flow path found.
     reported: usize,
-    /// Paths that were found but discarded for want of a resolvable reporting location.
-    dropped_no_location: usize,
+    /// Of the `C0001` ones, those with no code flow, because no step of the path resolves to a
+    /// location. A `C0007` result has none by design.
+    without_code_flow: usize,
 }
 
-/// Assemble `run.invocations[0]`: the configuration and execution notifications, the rules
-/// the profile turned off, and the whole-run status.
+/// Assemble `run.invocations[0]`: the configuration and execution notifications and the
+/// whole-run status.
 ///
 /// Per SARIF §3.20.21/§3.20.22 the presence of any `error`-level notification means the run
 /// failed, so `execution_successful` is exactly "no error notification was emitted", and the
 /// caller sets a non-zero process exit code to match (§3.58.6).
 fn build_invocation(
     diagnostics: &QueryDiagnostics,
-    profile: SarifProfile,
     outcome: &PathOutcome,
     path_stats: PathStats,
 ) -> Invocation {
@@ -356,7 +433,7 @@ fn build_invocation(
 
     // --- Configuration: what the models declared (§3.20.22). ---
     // First, because it says what every count below it does and does not mean. `associatedRule`
-    // for the same reason `CTADL0006`/`CTADL0007` carry it: this is why `C0001` was not
+    // for the same reason `CTADL0006`/`CTADL0007` carry it: this is why the run's rule was not
     // evaluated.
     if let Some(check) = &diagnostics.model_check {
         // "no program" is a real outcome -- every import failed to load, and the errors below
@@ -379,7 +456,7 @@ fn build_invocation(
                 "The project has no index, so no taint analysis ran. The model files were \
                  matched against the imported program(s) instead -- {described} -- and the \
                  notifications below report what they select. These are model-matching results \
-                 only: call-site fan-out, 'Argument(*)' expansion and sink wildcard expansion \
+                 only: call-site fan-out, 'arg(_)' expansion and sink wildcard expansion \
                  need the index, a matched name can still be absent from it, and bridge pairs \
                  are not counted. Run `ctadl index` for a real query."
             ),
@@ -402,7 +479,7 @@ fn build_invocation(
         );
         notif.associated_rule = Some(
             ReportingDescriptorReference::builder()
-                .id(TAINTED_PATH_RULE_ID.to_string())
+                .id(diagnostics.rule_id().to_string())
                 .build(),
         );
         config_notifications.push(notif);
@@ -434,8 +511,23 @@ fn build_invocation(
         }
     }
 
-    if diagnostics.sources_declared == 0 && diagnostics.sinks_declared == 0 {
-        config_notifications.push(notification(
+    // An absorbing query needs no sink: only a lack of sources makes it vacuous, and when no
+    // sink was declared either, the notification says nothing of sinks.
+    match (
+        diagnostics.absorbing(),
+        diagnostics.sources_declared,
+        diagnostics.sinks_declared,
+    ) {
+        (true, 0, 0) => config_notifications.push(notification_with_message_id(
+            NOTIF_NO_SOURCES_CONFIGURED,
+            NO_SOURCES_NO_SINKS,
+            "error",
+            Vec::new(),
+            "No taint sources were configured. A taint query with no source is vacuous."
+                .to_string(),
+            BTreeMap::from([("sinksDeclared".to_string(), serde_json::json!(0))]),
+        )),
+        (false, 0, 0) => config_notifications.push(notification(
             NOTIF_NO_ENDPOINTS,
             "error",
             vec![model_files.len().to_string()],
@@ -448,56 +540,68 @@ fn build_invocation(
                 "modelFiles".to_string(),
                 serde_json::json!(model_files.len()),
             )]),
-        ));
-    } else if diagnostics.sources_declared == 0 {
-        config_notifications.push(notification(
+        )),
+        (_, 0, sinks_declared) => config_notifications.push(notification(
             NOTIF_NO_SOURCES_CONFIGURED,
             "error",
-            vec![diagnostics.sinks_declared.to_string()],
+            vec![sinks_declared.to_string()],
             format!(
-                "No taint sources were configured, but {} sink port(s) were declared. A taint \
-                 query with no source is vacuous.",
-                diagnostics.sinks_declared
+                "No taint sources were configured, but {sinks_declared} sink port(s) were \
+                 declared. A taint query with no source is vacuous.",
             ),
             BTreeMap::from([(
                 "sinksDeclared".to_string(),
-                serde_json::json!(diagnostics.sinks_declared),
+                serde_json::json!(sinks_declared),
             )]),
-        ));
-    } else if diagnostics.sinks_declared == 0 {
-        config_notifications.push(notification(
+        )),
+        (false, sources_declared, 0) => config_notifications.push(notification(
             NOTIF_NO_SINKS_CONFIGURED,
             "error",
-            vec![diagnostics.sources_declared.to_string()],
+            vec![sources_declared.to_string()],
             format!(
-                "No taint sinks were configured, but {} source port(s) were declared. A taint \
-                 query with no sink is vacuous.",
-                diagnostics.sources_declared
+                "No taint sinks were configured, but {sources_declared} source port(s) were \
+                 declared. A taint query with no sink is vacuous.",
             ),
             BTreeMap::from([(
                 "sourcesDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared),
+                serde_json::json!(sources_declared),
             )]),
-        ));
+        )),
+        _ => {}
     }
 
     // CTADL0004: a generator that declared a port and produced no endpoint. The
     // notification points at the model *file* — `EndpointMatch` carries no provenance and
     // serde_json gives no spans, so there is no line/column to point at. Which of the
     // several ways it can produce nothing happened is what `unmatched_message` reports:
-    // "matched no function" is only one of them.
+    // "matched no function" is only one of them. A sanitizer rule gets one too, but its ports
+    // are not among the source and sink ports `CTADL0100` counts.
     let mut unmatched_declarations = 0usize;
     let mut ports_unmatched = 0usize;
-    for ((file, index, direction), stats) in &diagnostics.generator_stats {
+    let declarations = diagnostics
+        .generator_stats
+        .iter()
+        .map(|((file, index, direction), stats)| {
+            let direction = match direction {
+                TaintDirection::Forward => "source",
+                TaintDirection::Backward => "sink",
+            };
+            (file, index, direction, stats)
+        })
+        .chain(
+            diagnostics
+                .sanitizer_stats
+                .iter()
+                .map(|((file, index), stats)| (file, index, "sanitizer", stats)),
+        );
+    for (file, index, direction, stats) in declarations {
         if stats.endpoints_matched > 0 {
             continue;
         }
         unmatched_declarations += 1;
-        ports_unmatched += stats.ports_declared;
-        let direction = match direction {
-            TaintDirection::Forward => "source",
-            TaintDirection::Backward => "sink",
-        };
+        if direction != "sanitizer" {
+            ports_unmatched += stats.ports_declared;
+        }
         let file_display = file.display().to_string();
         let detail = unmatched_message(*index, &file_display, direction, stats);
         let mut properties = BTreeMap::from([
@@ -545,9 +649,8 @@ fn build_invocation(
                     "warning",
                     vec![index.to_string(), file.clone(), scope.clone()],
                     format!(
-                        "Model generator {index} in '{file}' has an 'in' scope ({scope}) that \
-                         admits none of the programs checked, so it was never evaluated against \
-                         any of them."
+                        "Model rule {index} in '{file}' is scoped to {scope}, which admits none \
+                         of the programs checked, so it was never evaluated against any of them."
                     ),
                     BTreeMap::from([
                         ("generatorIndex".to_string(), serde_json::json!(index)),
@@ -571,9 +674,9 @@ fn build_invocation(
                     "warning",
                     vec![index.to_string(), file.clone(), kind.clone()],
                     format!(
-                        "Model generator {index} in '{file}' declares a {kind}, but no function \
-                         in the program matched its 'where' constraints, so it will contribute \
-                         nothing when the project is indexed."
+                        "Model rule {index} in '{file}' declares a {kind}, but its body matched \
+                         no function in the program, so it will contribute nothing when the \
+                         project is indexed."
                     ),
                     BTreeMap::from([
                         ("generatorIndex".to_string(), serde_json::json!(index)),
@@ -585,22 +688,21 @@ fn build_invocation(
             ));
         }
 
-        // CTADL0010: `diagnose`'s verdict, verbatim, at the severity the spec itself set --
-        // the same text and the same severity `ctadl index` would raise. No pair count: pairing
-        // needs the fact base.
+        // CTADL0010: a bridge that paired nothing, as a warning. No pair count: pairing needs
+        // the fact base.
         for bridge in &check.bridges {
             let file = bridge.file.display().to_string();
             config_notifications.push(at_file(
                 notification(
                     NOTIF_BRIDGE_DIAGNOSIS,
-                    if bridge.error { "error" } else { "warning" },
+                    "warning",
                     vec![
                         bridge.index.to_string(),
                         file.clone(),
                         bridge.message.clone(),
                     ],
                     format!(
-                        "Model generator {} in '{file}': {}",
+                        "Model rule {} in '{file}': {}",
                         bridge.index, bridge.message
                     ),
                     BTreeMap::from([(
@@ -627,20 +729,13 @@ fn build_invocation(
             } else {
                 format!(" (e.g. {})", matched.sample.join(", "))
             };
-            // "all functions" rather than a number: an unnarrowed generator's count exists only
-            // relative to one import, and printing it as a number invites subtracting it.
-            let count = match matched.total {
-                Some(total) => format!("{total} {unit}(s)"),
-                None => format!("every {unit} in the program(s) checked"),
-            };
-            let mut properties = BTreeMap::from([
+            let count = format!("{} {unit}(s)", matched.total);
+            let properties = BTreeMap::from([
                 ("generatorIndex".to_string(), serde_json::json!(index)),
                 ("unit".to_string(), serde_json::json!(unit)),
                 ("sample".to_string(), serde_json::json!(matched.sample)),
+                ("matched".to_string(), serde_json::json!(matched.total)),
             ]);
-            if let Some(total) = matched.total {
-                properties.insert("matched".to_string(), serde_json::json!(total));
-            }
             config_notifications.push(at_file(
                 notification(
                     NOTIF_GENERATOR_MATCHED,
@@ -651,7 +746,7 @@ fn build_invocation(
                         count.clone(),
                         sample.clone(),
                     ],
-                    format!("Model generator {index} in '{file}' matched {count}{sample}."),
+                    format!("Model rule {index} in '{file}' matched {count}{sample}."),
                     properties,
                 ),
                 &matched.file,
@@ -673,18 +768,73 @@ fn build_invocation(
         ));
     }
 
+    // CTADL0014: a sanitizer rule that matched a function but may cut nothing.
+    for unsited in &diagnostics.sanitizers_without_site {
+        let file = unsited.file.display().to_string();
+        let index = unsited.generator;
+        let reason = unsited.reason.id();
+        config_notifications.push(at_file(
+            notification_with_message_id(
+                NOTIF_SANITIZER_WITHOUT_SITE,
+                reason,
+                "warning",
+                vec![index.to_string(), file.clone()],
+                format!(
+                    "Model rule {index} in '{file}' declares a sanitizer {}",
+                    sanitizer_without_site_clause(unsited.reason)
+                ),
+                BTreeMap::from([
+                    ("file".to_string(), serde_json::json!(file)),
+                    ("generatorIndex".to_string(), serde_json::json!(index)),
+                    ("reason".to_string(), serde_json::json!(reason)),
+                ]),
+            ),
+            &unsited.file,
+        ));
+    }
+
+    // CTADL0015: a port that names a field no access path in the index has.
+    for port in &diagnostics.port_fields_off_index {
+        config_notifications.push(at_file(
+            notification(
+                PORT_FIELD_NOT_IN_INDEX.id,
+                "warning",
+                port.arguments(),
+                port.message(),
+                BTreeMap::from([
+                    (
+                        "file".to_string(),
+                        serde_json::json!(port.file.display().to_string()),
+                    ),
+                    (
+                        "generatorIndex".to_string(),
+                        serde_json::json!(port.generator),
+                    ),
+                    ("head".to_string(), serde_json::json!(port.head)),
+                    ("field".to_string(), serde_json::json!(port.field)),
+                    (
+                        "suggestions".to_string(),
+                        serde_json::json!(port.suggestions),
+                    ),
+                ]),
+            ),
+            &port.file,
+        ));
+    }
+
     // CTADL0006/0007: declared but nothing survived to a `QueryEndpoint`. These carry
-    // `associatedRule` (§3.58.3) because they explain why `C0001` could not be evaluated.
-    let associate_c0001 = |mut notif: Notification| -> Notification {
+    // `associatedRule` (§3.58.3) because they explain why the run's rule, `C0001` or `C0007`,
+    // could not be evaluated.
+    let associate_rule = |mut notif: Notification| -> Notification {
         notif.associated_rule = Some(
             ReportingDescriptorReference::builder()
-                .id(TAINTED_PATH_RULE_ID.to_string())
+                .id(diagnostics.rule_id().to_string())
                 .build(),
         );
         notif
     };
     if diagnostics.sources_declared > 0 && diagnostics.sources_matched == 0 {
-        config_notifications.push(associate_c0001(notification(
+        config_notifications.push(associate_rule(notification(
             NOTIF_NO_SOURCES_MATCHED,
             "error",
             vec![diagnostics.sources_declared.to_string()],
@@ -699,8 +849,11 @@ fn build_invocation(
             )]),
         )));
     }
-    if diagnostics.sinks_declared > 0 && diagnostics.sinks_matched == 0 {
-        config_notifications.push(associate_c0001(notification(
+    // An absorbing run needs no sink, so a declared sink that matched nothing does not fail it:
+    // `CTADL0004` and `CTADL0005` name what did not match.
+    if !diagnostics.absorbing() && diagnostics.sinks_declared > 0 && diagnostics.sinks_matched == 0
+    {
+        config_notifications.push(associate_rule(notification(
             NOTIF_NO_SINKS_MATCHED,
             "error",
             vec![diagnostics.sinks_declared.to_string()],
@@ -714,6 +867,40 @@ fn build_invocation(
                 serde_json::json!(diagnostics.sinks_declared),
             )]),
         )));
+    }
+
+    // CTADL0013: a side of the query that selects no matched endpoint makes the query
+    // vacuous, whether some endpoint of that side matched and none has a selected kind, or
+    // none matched at all.
+    if let Some(query) = &diagnostics.query {
+        // An absorbing query's right side selects absorptions, not sinks.
+        let sides = [
+            ("source", query.source_selects),
+            ("sink", query.sink_selects),
+        ];
+        let sides = if diagnostics.absorbing() {
+            &sides[..1]
+        } else {
+            &sides[..]
+        };
+        for &(side, selects) in sides {
+            if !selects {
+                config_notifications.push(notification(
+                    NOTIF_QUERY_SIDE_SELECTS_NOTHING,
+                    "warning",
+                    vec![side.to_string(), query.spec.text.clone()],
+                    format!(
+                        "The {side} side of {} selects no matched {side} endpoint, so the \
+                         query reports no path.",
+                        query.spec.text
+                    ),
+                    BTreeMap::from([
+                        ("side".to_string(), serde_json::json!(side)),
+                        ("query".to_string(), serde_json::json!(query.spec.text)),
+                    ]),
+                ));
+            }
+        }
     }
 
     // --- Execution: what running the query did (§3.20.21). ---
@@ -761,108 +948,109 @@ fn build_invocation(
                 ports_unmatched
             )
         },
-        BTreeMap::from([
-            (
-                "sourcesDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared),
-            ),
-            (
-                "sinksDeclared".to_string(),
-                serde_json::json!(diagnostics.sinks_declared),
-            ),
-            (
-                "sourcesMatched".to_string(),
-                serde_json::json!(diagnostics.sources_matched),
-            ),
-            (
-                "sinksMatched".to_string(),
-                serde_json::json!(diagnostics.sinks_matched),
-            ),
-            (
-                "portsDeclared".to_string(),
-                serde_json::json!(diagnostics.sources_declared + diagnostics.sinks_declared),
-            ),
-            (
-                "portsUnmatched".to_string(),
-                serde_json::json!(ports_unmatched),
-            ),
-            // One per `CTADL0004` above: the (generator, direction) declarations that
-            // produced no endpoint. In generator-direction units, not ports.
-            (
-                "unmatchedDeclarations".to_string(),
-                serde_json::json!(unmatched_declarations),
-            ),
-        ]),
+        {
+            let mut properties = BTreeMap::from([
+                (
+                    "sourcesDeclared".to_string(),
+                    serde_json::json!(diagnostics.sources_declared),
+                ),
+                (
+                    "sinksDeclared".to_string(),
+                    serde_json::json!(diagnostics.sinks_declared),
+                ),
+                (
+                    "sourcesMatched".to_string(),
+                    serde_json::json!(diagnostics.sources_matched),
+                ),
+                (
+                    "sinksMatched".to_string(),
+                    serde_json::json!(diagnostics.sinks_matched),
+                ),
+                (
+                    "portsDeclared".to_string(),
+                    serde_json::json!(diagnostics.sources_declared + diagnostics.sinks_declared),
+                ),
+                (
+                    "portsUnmatched".to_string(),
+                    serde_json::json!(ports_unmatched),
+                ),
+                // One per `CTADL0004` above: the (generator, direction) declarations, and the
+                // sanitizer rules, that produced no endpoint. In declaration units, not ports.
+                (
+                    "unmatchedDeclarations".to_string(),
+                    serde_json::json!(unmatched_declarations),
+                ),
+            ]);
+            // Only in a run with sanitizer sites, so that a run without them has the properties of
+            // one whose models hold no sanitizer, which `ctadl diff-query` compares.
+            if diagnostics.sanitizer_sites > 0 {
+                properties.insert(
+                    "sanitizerSites".to_string(),
+                    serde_json::json!(diagnostics.sanitizer_sites),
+                );
+            }
+            properties
+        },
     ));
 
-    match outcome {
-        PathOutcome::Disabled => {
-            let profile = format!("{:?}", profile).to_lowercase();
-            exec_notifications.push(notification(
-                NOTIF_PATHS_DISABLED,
-                "note",
-                vec![profile.clone(), TAINTED_PATH_RULE_ID.to_string()],
-                format!(
-                    "The '{profile}' SARIF profile does not perform source-to-sink path search, \
-                     so this run cannot produce '{TAINTED_PATH_RULE_ID}' results."
-                ),
-                BTreeMap::from([("profile".to_string(), serde_json::json!(profile))]),
-            ));
-        }
-        PathOutcome::NoneFound => {
-            exec_notifications.push(notification(
+    // In an absorbing run its descriptor carries the absorbing text (see `ctadl_tool`).
+    if *outcome == PathOutcome::NoneFound {
+        let sources = diagnostics.sources_matched;
+        let sinks = diagnostics.sinks_matched;
+        exec_notifications.push(if diagnostics.absorbing() {
+            notification(
                 NOTIF_NO_PATHS,
                 "note",
-                vec![
-                    diagnostics.sources_matched.to_string(),
-                    diagnostics.sinks_matched.to_string(),
-                ],
+                vec![sources.to_string()],
                 format!(
-                    "Path search completed over {} source and {} sink endpoints and found no \
-                     source-to-sink flow.",
-                    diagnostics.sources_matched, diagnostics.sinks_matched
+                    "Absorbing search completed over {sources} source endpoints and found no \
+                     absorption."
                 ),
                 BTreeMap::new(),
-            ));
-        }
-        PathOutcome::NotApplicable(_) | PathOutcome::Found(_) => {}
+            )
+        } else {
+            notification(
+                NOTIF_NO_PATHS,
+                "note",
+                vec![sources.to_string(), sinks.to_string()],
+                format!(
+                    "Path search completed over {sources} source and {sinks} sink endpoints and \
+                     found no source-to-sink flow."
+                ),
+                BTreeMap::new(),
+            )
+        });
     }
 
-    if path_stats.dropped_no_location > 0 {
+    if path_stats.without_code_flow > 0 {
         exec_notifications.push(notification(
-            NOTIF_PATH_DROPPED,
+            NOTIF_PATH_WITHOUT_CODE_FLOW,
             "warning",
-            vec![path_stats.dropped_no_location.to_string()],
+            vec![path_stats.without_code_flow.to_string()],
             format!(
-                "{} source-to-sink path(s) were found but discarded because no reporting \
-                 location could be resolved for them.",
-                path_stats.dropped_no_location
+                "{} source-to-sink path(s) were reported without a code flow, because no step \
+                 of them resolves to a location.",
+                path_stats.without_code_flow
             ),
             BTreeMap::from([(
-                "droppedPaths".to_string(),
-                serde_json::json!(path_stats.dropped_no_location),
+                "pathsWithoutCodeFlow".to_string(),
+                serde_json::json!(path_stats.without_code_flow),
             )]),
         ));
     }
+
+    exec_notifications.extend(
+        diagnostics
+            .index_notifications
+            .notifications()
+            .iter()
+            .cloned(),
+    );
 
     // §3.20.22 / §3.20.21: an error-level notification in either array means the run failed.
     let is_error = |n: &Notification| n.level.as_ref().and_then(|l| l.as_str()) == Some("error");
     let execution_successful =
         !config_notifications.iter().any(is_error) && !exec_notifications.iter().any(is_error);
-
-    let rule_configuration_overrides: Vec<ConfigurationOverride> = disabled_rules(profile)
-        .into_iter()
-        .map(|rule_id| {
-            ConfigurationOverride::builder()
-                .descriptor(
-                    ReportingDescriptorReference::builder()
-                        .id(rule_id.to_string())
-                        .build(),
-                )
-                .configuration(ReportingConfiguration::builder().enabled(false).build())
-                .build()
-        })
-        .collect();
 
     Invocation::builder()
         .execution_successful(execution_successful)
@@ -878,14 +1066,26 @@ fn build_invocation(
         .end_time_utc(utc_timestamp())
         .tool_configuration_notifications(config_notifications)
         .tool_execution_notifications(exec_notifications)
-        .rule_configuration_overrides(rule_configuration_overrides)
         // No `environmentVariables`: §3.20.20 NOTE 2 — it leaks credentials.
         .build()
 }
 
-/// Why the taint query has an empty end, if it does. `Some` means `C0001` cannot be
-/// evaluated at all: there is nothing to search from, or nothing to search for.
+/// Why the taint query has an empty end, if it does. `Some` means the run's rule cannot be
+/// evaluated at all: there is nothing to search from, or nothing to search for. An absorbing
+/// query searches for the calls to a callee with no body and no model, so its sinks play no
+/// part.
 pub fn empty_end_reason(diagnostics: &QueryDiagnostics) -> Option<String> {
+    if diagnostics.absorbing() {
+        return if diagnostics.sources_declared == 0 {
+            Some("no taint sources were configured".to_string())
+        } else if diagnostics.sources_matched == 0 {
+            Some("no configured source matched the program".to_string())
+        } else if diagnostics.bodiless_calls == 0 {
+            Some("the index has no bodiless call".to_string())
+        } else {
+            None
+        };
+    }
     match (
         diagnostics.sources_declared,
         diagnostics.sinks_declared,
@@ -902,32 +1102,38 @@ pub fn empty_end_reason(diagnostics: &QueryDiagnostics) -> Option<String> {
     }
 }
 
-/// The single `C0001` result reporting the rule's *evaluation state* when no path result
-/// was emitted (§3.27.9).
+/// The single result of the run's rule, `C0001` or for an absorbing run `C0007`, reporting the
+/// rule's *evaluation state* when no result of it was emitted (§3.27.9).
 ///
 /// `notApplicable` means the rule was not evaluated because one end of the query was empty.
 /// `open` means it *was* evaluated and the tool has insufficient information to decide —
-/// CTADL does not prove the absence of a flow, so `pass` would overclaim. When the profile
-/// disabled path search there is no result at all; the `ruleConfigurationOverride` and
-/// `CTADL0101` say why.
-fn path_status_result(outcome: &PathOutcome) -> Option<SarifResult> {
+/// CTADL does not prove the absence of a flow, so `pass` would overclaim.
+fn path_status_result(outcome: &PathOutcome, target: Target) -> Option<SarifResult> {
+    let (rule_id, analysis, found) = match target {
+        Target::Sink => (
+            TAINTED_PATH_RULE_ID,
+            "Taint path analysis",
+            "source-to-sink flow",
+        ),
+        Target::Absorbing => (ABSORBING_FUNCTION_RULE_ID, "Absorbing search", "absorption"),
+    };
     let (kind, text) = match outcome {
-        PathOutcome::Disabled | PathOutcome::Found(_) => return None,
+        PathOutcome::Found(_) => return None,
         PathOutcome::NotApplicable(reason) => (
             ResultKind::NotApplicable,
-            format!("Taint path analysis was not applicable: {reason}."),
+            format!("{analysis} was not applicable: {reason}."),
         ),
         PathOutcome::NoneFound => (
             ResultKind::Open,
-            "Taint path analysis ran to completion and found no source-to-sink flow. CTADL \
-             does not prove the absence of a flow, so this is reported as 'open' rather than \
-             'pass'."
-                .to_string(),
+            format!(
+                "{analysis} ran to completion and found no {found}. CTADL does not prove the \
+                 absence of a flow, so this is reported as 'open' rather than 'pass'."
+            ),
         ),
     };
     Some(
         SarifResult::builder()
-            .rule_id(TAINTED_PATH_RULE_ID.to_string())
+            .rule_id(rule_id.to_string())
             .kind(kind)
             // §3.27.10: when `kind` is not "fail", `level` SHALL be "none".
             .level(ResultLevel::None)
@@ -1026,151 +1232,13 @@ fn directory_uri(dir: &path::Path) -> String {
         })
 }
 
-/// A UTC timestamp in the `date-time` form SARIF requires (§3.9).
-pub fn utc_timestamp() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
-}
-
-/// Whether `profile` runs the source → sink path search that produces `C0001` results.
-/// This is the same condition the graph construction and the path-result loop use.
-fn profile_finds_paths(profile: SarifProfile) -> bool {
-    matches!(
-        profile,
-        SarifProfile::Human | SarifProfile::Debug | SarifProfile::Agent
-    )
-}
-
-/// The rules `profile` does not evaluate, reported as `invocation.ruleConfigurationOverrides`
-/// so the SARIF says why a rule produced nothing instead of leaving it to be inferred from
-/// an absence. Mirrors the profile gates in `format_source_info_results`; keep in sync.
-fn disabled_rules(profile: SarifProfile) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if !profile_finds_paths(profile) {
-        out.push(TAINTED_PATH_RULE_ID);
-    }
-    if !matches!(profile, SarifProfile::Machine | SarifProfile::Debug) {
-        out.push(TAINTED_INSTRUCTION_RULE_ID);
-    }
-    // C0003/C0004 are emitted in every profile and so are never overridden.
-    // C0005 and C0006 are declared in the rules array but no code path emits them; marking
-    // them permanently disabled stops the log advertising results the tool cannot produce.
-    out.push(TAINTED_DATA_RULE_ID);
-    out.push(ALMOST_PATH_FUNCTION_RULE_ID);
-    if profile != SarifProfile::Agent {
-        out.push(ABSORBING_FUNCTION_RULE_ID);
-    }
-    out
-}
-
-/// Build a notification carrying `message.id` + `arguments` (so consumers can read it
-/// structurally rather than by parsing prose) plus a `properties` bag of raw counts.
-fn notification(
-    descriptor_id: &str,
-    level: &str,
-    arguments: Vec<String>,
-    text: String,
-    properties: BTreeMap<String, serde_json::Value>,
-) -> Notification {
-    notification_with_message_id(descriptor_id, "default", level, arguments, text, properties)
-}
-
-/// [`notification`] for a descriptor that declares more than one message string. `message_id`
-/// selects which (§3.11.7) and must be a key of the descriptor's `messageStrings`, otherwise
-/// a consumer re-rendering the message from `arguments` has nothing to render.
-fn notification_with_message_id(
-    descriptor_id: &str,
-    message_id: &str,
-    level: &str,
-    arguments: Vec<String>,
-    text: String,
-    properties: BTreeMap<String, serde_json::Value>,
-) -> Notification {
-    let mut notif = Notification::builder()
-        .descriptor(
-            ReportingDescriptorReference::builder()
-                .id(descriptor_id.to_string())
-                .build(),
-        )
-        // `level` is `Option<serde_json::Value>` in serde-sarif (unlike `ResultLevel`), so
-        // the enum value goes in as a JSON string.
-        .level(serde_json::json!(level))
-        .message(
-            // Both forms: `text` for a human reading the file, `id` + `arguments` so a
-            // consumer can read the condition without parsing prose.
-            Message::builder()
-                .id(message_id.to_string())
-                .arguments(arguments)
-                .text(text)
-                .build(),
-        )
-        .build();
-    // Set after building: the generated builder is type-state, so an optional field cannot
-    // be assigned conditionally.
-    if !properties.is_empty() {
-        notif.properties = Some(
-            PropertyBag::builder()
-                .additional_properties(properties)
-                .build(),
-        );
-    }
-    notif
-}
-
-/// Declare a notification descriptor with a single `default` message string. The `{n}`
-/// placeholders are filled from each notification's `message.arguments`.
-fn notification_descriptor(
-    id: &str,
-    name: &str,
-    description: &str,
-    message: &str,
-) -> ReportingDescriptor {
-    notification_descriptor_multi(id, name, description, &[("default", message)])
-}
-
-/// [`notification_descriptor`] for a notification whose prose depends on which of several
-/// conditions fired, one `messageStrings` entry per condition (§3.49.11). The entry a given
-/// notification selects is its `message.id`; `default` is the one used when the condition is
-/// not known more precisely.
-fn notification_descriptor_multi(
-    id: &str,
-    name: &str,
-    description: &str,
-    messages: &[(&str, &str)],
-) -> ReportingDescriptor {
-    ReportingDescriptor::builder()
-        .id(id.to_string())
-        .name(name.to_string())
-        .short_description(
-            MultiformatMessageString::builder()
-                .text(description.to_string())
-                .build(),
-        )
-        .message_strings(
-            messages
-                .iter()
-                .map(|(key, text)| {
-                    (
-                        (*key).to_string(),
-                        MultiformatMessageString::builder()
-                            .text((*text).to_string())
-                            .build(),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>(),
-        )
-        .build()
-}
-
 /// The `message.id`s [`unmatched_message`] can select on `CTADL0004`, one per way a declared
 /// port can produce no endpoint. Also the notification's `properties.reason`, so a consumer
 /// can branch on the cause without parsing prose.
 const DEAD_UNKNOWN: &str = "default";
 const DEAD_NO_FUNCTION: &str = "noFunctionMatched";
 const DEAD_LOCAL_NOT_FOUND: &str = "localNotFound";
-const DEAD_NO_CALLER: &str = "noCallerMatched";
-const DEAD_PORT_REJECTED: &str = "portRejected";
+const DEAD_GLOBAL_NOT_FOUND: &str = "globalNotFound";
 const DEAD_MIXED: &str = "mixedReasons";
 /// The one condition that is not about a source/sink port at all: a `propagation` that matched
 /// no function. Its own id because what it contributes nothing to is the *index*, not the query.
@@ -1181,12 +1249,16 @@ const DEAD_INDEX_TIME: &str = "indexTimeDeclaration";
 const SUMMARY_DEFAULT: &str = "default";
 const SUMMARY_MODEL_CHECK: &str = "modelCheckOnly";
 
+/// The `message.id` of `CTADL0002` in an absorbing run that declared no sink either: its text
+/// says nothing of sinks.
+const NO_SOURCES_NO_SINKS: &str = "noSinksDeclared";
+
 /// The prose, `message.id` and `message.arguments` for one `CTADL0004`.
 struct UnmatchedMessage {
     message_id: &'static str,
     arguments: Vec<String>,
     text: String,
-    /// The `Variable(name)` the port named, when that is what failed to resolve.
+    /// The local a `local(L)` port asked for, when that is what failed to resolve.
     variable: Option<String>,
 }
 
@@ -1214,9 +1286,8 @@ fn unmatched_message(
             message_id: DEAD_NO_FUNCTION,
             arguments: head,
             text: format!(
-                "Model generator {index} in '{file}' declares a {direction}, but no function in \
-                 the program matched its 'where' constraints, so it contributes nothing to the \
-                 query."
+                "Model rule {index} in '{file}' declares a {direction}, but its body matched no \
+                 function in the program, so it contributes nothing to the query."
             ),
             variable: None,
         },
@@ -1229,35 +1300,24 @@ fn unmatched_message(
                 a
             },
             text: format!(
-                "Model generator {index} in '{file}' declares a {direction} on port \
-                 'Variable({name})': its 'where' constraints matched {functions} function(s), but \
-                 none of them has a local variable named '{name}', so it contributes nothing to \
-                 the query."
+                "Model rule {index} in '{file}' declares a {direction} on a local: its body \
+                 matched {functions} function(s), but none of them has a local '{name}', so it \
+                 contributes nothing to the query."
             ),
             variable: Some(name.clone()),
         },
-        (Some(UnmatchedReason::NoCallerMatched), None) => UnmatchedMessage {
-            message_id: DEAD_NO_CALLER,
+        (Some(UnmatchedReason::GlobalNotFound(name)), None) => UnmatchedMessage {
+            message_id: DEAD_GLOBAL_NOT_FOUND,
             arguments: {
                 let mut a = head;
-                a.push(functions.to_string());
+                a.push(name.clone());
                 a
             },
             text: format!(
-                "Model generator {index} in '{file}' declares a {direction} at call sites: its \
-                 'where' constraints matched {functions} function(s), but no caller of them \
-                 satisfied its 'in_function' constraint, so it contributes nothing to the query."
+                "Model rule {index} in '{file}' declares a {direction} on a global, but no \
+                 import declares a global '{name}', so it contributes nothing to the query."
             ),
-            variable: None,
-        },
-        (Some(UnmatchedReason::PortRejected), None) => UnmatchedMessage {
-            message_id: DEAD_PORT_REJECTED,
-            arguments: head,
-            text: format!(
-                "Model generator {index} in '{file}' declares a {direction} on a port that is not \
-                 valid for its 'find' method, so it contributes nothing to the query."
-            ),
-            variable: None,
+            variable: Some(name.clone()),
         },
         (Some(_), Some(_)) => {
             let joined = stats
@@ -1275,7 +1335,7 @@ fn unmatched_message(
                     a
                 },
                 text: format!(
-                    "Model generator {index} in '{file}' declares {} {direction} port(s), none of \
+                    "Model rule {index} in '{file}' declares {} {direction} port(s), none of \
                      which matched anything in the program ({joined}), so it contributes nothing \
                      to the query.",
                     stats.ports_declared
@@ -1289,8 +1349,8 @@ fn unmatched_message(
             message_id: DEAD_UNKNOWN,
             arguments: head,
             text: format!(
-                "Model generator {index} in '{file}' declares a {direction} that matched nothing \
-                 in the program, so it contributes nothing to the query."
+                "Model rule {index} in '{file}' declares a {direction} that matched nothing in \
+                 the program, so it contributes nothing to the query."
             ),
             variable: None,
         },
@@ -1300,22 +1360,62 @@ fn unmatched_message(
 /// One clause of the `mixedReasons` list.
 fn unmatched_reason_phrase(reason: &UnmatchedReason) -> String {
     match reason {
-        UnmatchedReason::NoFunctionMatched => {
-            "no function matched its 'where' constraints".to_string()
-        }
+        UnmatchedReason::NoFunctionMatched => "its body matched no function".to_string(),
         UnmatchedReason::LocalNotFound(name) => {
-            format!("no matched function has a local named '{name}'")
+            format!("no matched function has a local '{name}'")
         }
-        UnmatchedReason::NoCallerMatched => {
-            "no caller satisfied its 'in_function' constraint".to_string()
+        UnmatchedReason::GlobalNotFound(name) => format!("no import declares a global '{name}'"),
+    }
+}
+
+/// What follows "declares a sanitizer" in `CTADL0014`'s message for `reason`.
+fn sanitizer_without_site_clause(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::NoCallSite => "on a function the index has no call of, so it cuts nothing.",
+        SkipReason::TargetNotSanitized => {
+            "on a function whose every call can also reach a target with no sanitizer on the \
+             port, so it cuts nothing."
         }
-        UnmatchedReason::PortRejected => "a port is not valid for its 'find' method".to_string(),
+        SkipReason::WritesPastArguments => {
+            "at a call whose model writes rows past the call's arguments, between the caller's \
+             own variables, so none of those rows crosses onto the port. It cuts only a step \
+             that crosses the call another way, such as a summary row onto the port, and may \
+             cut nothing at that call."
+        }
+        SkipReason::NoBodyOrSummary => {
+            "on calls whose callees have no body and no summary, so no step crosses them and it \
+             cuts nothing until the index has a propagation for them."
+        }
     }
 }
 
 /// The `CTADL00xx`/`CTADL01xx` descriptors, declared once in `tool.driver.notifications`
-/// (§3.19.24) so every notification's `message.id` resolves.
-fn notification_descriptors() -> Vec<ReportingDescriptor> {
+/// (§3.19.24) so every notification's `message.id` resolves. In an absorbing run (`absorbing`),
+/// the descriptors of the notifications it words for its absorbing results carry that text.
+fn notification_descriptors(absorbing: bool) -> Vec<ReportingDescriptor> {
+    const NO_SOURCES: &str = "No taint sources were configured, but {0} sink endpoint(s) were. A \
+                              taint query with no source is vacuous.";
+    let without_site: Vec<(&str, String)> = [
+        SkipReason::NoCallSite,
+        SkipReason::TargetNotSanitized,
+        SkipReason::WritesPastArguments,
+        SkipReason::NoBodyOrSummary,
+    ]
+    .into_iter()
+    .map(|reason| {
+        (
+            reason.id(),
+            format!(
+                "Model rule {{0}} in '{{1}}' declares a sanitizer {}",
+                sanitizer_without_site_clause(reason)
+            ),
+        )
+    })
+    .collect();
+    let without_site: Vec<(&str, &str)> = without_site
+        .iter()
+        .map(|(id, text)| (*id, text.as_str()))
+        .collect();
     vec![
         notification_descriptor(
             NOTIF_NO_ENDPOINTS,
@@ -1324,13 +1424,28 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
             "No taint sources or sinks were configured ({0} model file(s) loaded, no built-in \
              endpoints), so the query has nothing to search for.",
         ),
-        notification_descriptor(
-            NOTIF_NO_SOURCES_CONFIGURED,
-            "No sources configured",
-            "Sinks were declared but no source was",
-            "No taint sources were configured, but {0} sink endpoint(s) were. A taint query \
-             with no source is vacuous.",
-        ),
+        if absorbing {
+            notification_descriptor_multi(
+                NOTIF_NO_SOURCES_CONFIGURED,
+                "No sources configured",
+                "No source was declared",
+                &[
+                    (DEFAULT_MESSAGE, NO_SOURCES),
+                    (
+                        NO_SOURCES_NO_SINKS,
+                        "No taint sources were configured. A taint query with no source is \
+                         vacuous.",
+                    ),
+                ],
+            )
+        } else {
+            notification_descriptor(
+                NOTIF_NO_SOURCES_CONFIGURED,
+                "No sources configured",
+                "Sinks were declared but no source was",
+                NO_SOURCES,
+            )
+        },
         notification_descriptor(
             NOTIF_NO_SINKS_CONFIGURED,
             "No sinks configured",
@@ -1340,48 +1455,41 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
         ),
         notification_descriptor_multi(
             NOTIF_GENERATOR_DEAD,
-            "Model generator matched nothing",
-            "A model generator declared a port that produced no endpoint",
-            // One message per cause; see `unmatched_message`. `{0}` = generator index,
+            "Model rule matched nothing",
+            "A model rule declared a port that produced no endpoint",
+            // One message per cause; see `unmatched_message`. `{0}` = rule index,
             // `{1}` = model file, `{2}` = direction throughout.
             &[
                 (
                     DEAD_UNKNOWN,
-                    "Model generator {0} in '{1}' declares a {2} that matched nothing in the \
-                     program, so it contributes nothing to the query.",
+                    "Model rule {0} in '{1}' declares a {2} that matched nothing in the program, \
+                     so it contributes nothing to the query.",
                 ),
                 (
                     DEAD_NO_FUNCTION,
-                    "Model generator {0} in '{1}' declares a {2}, but no function in the program \
-                     matched its 'where' constraints, so it contributes nothing to the query.",
+                    "Model rule {0} in '{1}' declares a {2}, but its body matched no function in \
+                     the program, so it contributes nothing to the query.",
                 ),
                 (
                     DEAD_LOCAL_NOT_FOUND,
-                    "Model generator {0} in '{1}' declares a {2} on port 'Variable({3})': its \
-                     'where' constraints matched {4} function(s), but none of them has a local \
-                     variable named '{3}', so it contributes nothing to the query.",
+                    "Model rule {0} in '{1}' declares a {2} on a local: its body matched {4} \
+                     function(s), but none of them has a local '{3}', so it contributes nothing \
+                     to the query.",
                 ),
                 (
-                    DEAD_NO_CALLER,
-                    "Model generator {0} in '{1}' declares a {2} at call sites: its 'where' \
-                     constraints matched {3} function(s), but no caller of them satisfied its \
-                     'in_function' constraint, so it contributes nothing to the query.",
-                ),
-                (
-                    DEAD_PORT_REJECTED,
-                    "Model generator {0} in '{1}' declares a {2} on a port that is not valid for \
-                     its 'find' method, so it contributes nothing to the query.",
+                    DEAD_GLOBAL_NOT_FOUND,
+                    "Model rule {0} in '{1}' declares a {2} on a global, but no import declares \
+                     a global '{3}', so it contributes nothing to the query.",
                 ),
                 (
                     DEAD_MIXED,
-                    "Model generator {0} in '{1}' declares {3} {2} port(s), none of which matched \
+                    "Model rule {0} in '{1}' declares {3} {2} port(s), none of which matched \
                      anything in the program ({4}), so it contributes nothing to the query.",
                 ),
                 (
                     DEAD_INDEX_TIME,
-                    "Model generator {0} in '{1}' declares a {2}, but no function in the program \
-                     matched its 'where' constraints, so it will contribute nothing when the \
-                     project is indexed.",
+                    "Model rule {0} in '{1}' declares a {2}, but its body matched no function in \
+                     the program, so it will contribute nothing when the project is indexed.",
                 ),
             ],
         ),
@@ -1413,34 +1521,52 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
             "The project has no index, so no taint analysis ran. The model files were matched \
              against the imported program(s) instead -- {0} -- and the notifications below \
              report what they select. These are model-matching results only: call-site fan-out, \
-             'Argument(*)' expansion and sink wildcard expansion need the index, a matched name \
+             'arg(_)' expansion and sink wildcard expansion need the index, a matched name \
              can still be absent from it, and bridge pairs are not counted. Run `ctadl index` \
              for a real query.",
         ),
         notification_descriptor(
             NOTIF_SCOPE_EXCLUDED,
-            "Model generator out of scope",
-            "A generator's 'in' clause admits none of the programs checked",
-            "Model generator {0} in '{1}' has an 'in' scope ({2}) that admits none of the \
-             programs checked, so it was never evaluated against any of them.",
+            "Model rule out of scope",
+            "A rule's language or import scope admits none of the programs checked",
+            "Model rule {0} in '{1}' is scoped to {2}, which admits none of the programs checked, \
+             so it was never evaluated against any of them.",
         ),
         notification_descriptor(
             NOTIF_BRIDGE_DIAGNOSIS,
             "Bridge model cannot be paired",
-            "A bridge's sides matched nothing, or matched ambiguously",
-            "Model generator {0} in '{1}': {2}",
+            "A bridge paired no functions in the programs checked",
+            "Model rule {0} in '{1}': {2}",
         ),
         notification_descriptor(
             NOTIF_GENERATOR_MATCHED,
-            "Model generator matched",
-            "What a generator's 'where' constraints selected",
-            "Model generator {0} in '{1}' matched {2}{3}.",
+            "Model rule matched",
+            "What a rule's body selected",
+            "Model rule {0} in '{1}' matched {2}{3}.",
         ),
         notification_descriptor(
             NOTIF_MODEL_FILE_ERROR,
             "Model file error",
-            "A model file could not be read, or a generator in it is malformed",
+            "A model file could not be read, or a rule in it is malformed",
             "Model file '{0}': {1}",
+        ),
+        notification_descriptor(
+            NOTIF_QUERY_SIDE_SELECTS_NOTHING,
+            "Query side selects nothing",
+            "A side of the run's query selects no matched endpoint",
+            "The {0} side of {1} selects no matched {0} endpoint, so the query reports no path.",
+        ),
+        notification_descriptor_multi(
+            NOTIF_SANITIZER_WITHOUT_SITE,
+            "Sanitizer without a site",
+            "A sanitizer rule matched a function but may cut nothing",
+            &without_site,
+        ),
+        notification_descriptor_multi(
+            PORT_FIELD_NOT_IN_INDEX.id,
+            PORT_FIELD_NOT_IN_INDEX.name,
+            PORT_FIELD_NOT_IN_INDEX.description,
+            PORT_FIELD_NOT_IN_INDEX.messages,
         ),
         notification_descriptor_multi(
             NOTIF_MATCH_SUMMARY,
@@ -1461,26 +1587,28 @@ fn notification_descriptors() -> Vec<ReportingDescriptor> {
                 ),
             ],
         ),
+        if absorbing {
+            notification_descriptor(
+                NOTIF_NO_PATHS,
+                "No paths found",
+                "Absorbing search completed without finding an absorption",
+                "Absorbing search completed over {0} source endpoints and found no absorption.",
+            )
+        } else {
+            notification_descriptor(
+                NOTIF_NO_PATHS,
+                "No paths found",
+                "Path search completed without finding a flow",
+                "Path search completed over {0} source and {1} sink endpoints and found no \
+                 source-to-sink flow.",
+            )
+        },
         notification_descriptor(
-            NOTIF_PATHS_DISABLED,
-            "Path generation disabled",
-            "The selected SARIF profile does not perform path search",
-            "The '{0}' SARIF profile does not perform source-to-sink path search, so this run \
-             cannot produce '{1}' results.",
-        ),
-        notification_descriptor(
-            NOTIF_NO_PATHS,
-            "No paths found",
-            "Path search completed without finding a flow",
-            "Path search completed over {0} source and {1} sink endpoints and found no \
-             source-to-sink flow.",
-        ),
-        notification_descriptor(
-            NOTIF_PATH_DROPPED,
-            "Path dropped for want of a location",
-            "A path was found but could not be reported",
-            "{0} source-to-sink path(s) were found but discarded because no reporting location \
-             could be resolved for them.",
+            NOTIF_PATH_WITHOUT_CODE_FLOW,
+            "Path without a code flow",
+            "A path was reported without a code flow",
+            "{0} source-to-sink path(s) were reported without a code flow, because no step of \
+             them resolves to a location.",
         ),
     ]
 }
@@ -1490,13 +1618,7 @@ pub struct FormatFacts {
     /// Taint results on variables
     #[builder(default)]
     pub taint: Vec<(FunctionId, TaintState, FlowVariable, Path, QueryEndpoint)>,
-    /// Taint-graph edges in execution / data-flow order, exactly as the query
-    /// engine produced and persisted them (`schema::taint_edge`): the source
-    /// vertex `(src_func, src_var, src_path)` flows to the destination vertex
-    /// `(dst_func, dst_var, dst_path)`, and `edge` is the [`FlowEdge`]
-    /// classifying the step (`Intra`/`Call`/`Return`). The formatter loads these
-    /// rather than recomputing them, and drives its realizable-path search off
-    /// them (see [`build_taint_flow_graph`]).
+    /// The run's [`QueryResult::taint_edge`](super::QueryResult::taint_edge).
     #[builder(default)]
     pub taint_edge: Vec<(
         FlowEdge,
@@ -1513,30 +1635,9 @@ pub struct FormatFacts {
     pub call: Vec<(PackedInsnSiteId, FunctionId)>,
     #[builder(default)]
     pub id_to_name: BTreeMap<u32, String>,
-}
-
-pub struct TaintedInstructions {
-    // (site id, label, variable, access path)
-    pub tainted_insn: Vec<(PackedInsnSiteId, Label, FlowVariable, Path)>,
-}
-
-pub struct TaintAnalysisResults {
-    /// Taint-graph edges in execution / data-flow order, as loaded from the query
-    /// engine's persisted `taint_edge` (see [`FormatFacts::taint_edge`]).
-    /// Call/return matching is *not* baked into the vertices (they carry no taint
-    /// state); it is recovered on the fly by the realizable-path search, which
-    /// carries a [`TaintState`] annotation that evolves along these edge labels.
-    pub edges: Vec<(
-        FlowEdge,
-        FunctionId,
-        FlowVariable,
-        Path,
-        FunctionId,
-        FlowVariable,
-        Path,
-    )>,
-    pub tainted_insns: TaintedInstructions,
-    pub absorbing_functions: Vec<(FunctionId, QueryEndpoint, FormalIndex)>,
+    /// The answer to the run's query: one `C0001` or `C0007` result per flow path, in this order.
+    #[builder(default)]
+    pub paths: Vec<QueryPath>,
 }
 
 impl FormatFactsBuilder {
@@ -1549,7 +1650,7 @@ impl FormatFactsBuilder {
             facts
                 .into_iter()
                 .map(|(id, i, vx)| {
-                    let FlowVertex(var, path) = vx;
+                    let FlowVertex(var, path, ..) = vx;
                     (id, i, var, path)
                 })
                 .collect(),
@@ -1557,263 +1658,8 @@ impl FormatFactsBuilder {
     }
 }
 
-impl TaintAnalysisResults {
-    /// Repackages the taint pass's output for the formatter. The taint closure,
-    /// taint graph, and instruction-level facts are all computed in a single
-    /// [`taint_analysis`](crate::query_engine::taint_analysis) pass; this just
-    /// borrows the pieces the formatter reads. No taint is (re)computed here.
-    pub fn from_query_result(result: &crate::query_engine::QueryResult) -> Self {
-        TaintAnalysisResults {
-            edges: result.taint_edge.clone(),
-            tainted_insns: TaintedInstructions {
-                tainted_insn: result.tainted_insn.clone(),
-            },
-            absorbing_functions: result.absorbing_functions.clone(),
-        }
-    }
-}
-
-/// A taint dataflow graph whose edges are labeled with a [`FlowEdge`]. The
-/// labels are what a realizable-path search inspects: it carries a [`TaintState`]
-/// annotation that evolves across `Intra`/`Call`/`Return` edges (see the
-/// [`Annotation`] impl for [`TaintState`]) to keep call/return matching, so the
-/// graph nodes themselves need not be taint-state-qualified.
-pub struct LabeledTaintGraph {
-    num_nodes: usize,
-    successors: Vec<Vec<(u32, FlowEdge)>>,
-}
-
-impl LabeledTaintGraph {
-    pub fn new(num_nodes: usize, edges: Vec<(u32, u32, FlowEdge)>) -> Self {
-        let mut successors = vec![Vec::new(); num_nodes];
-        for (src, dst, label) in edges {
-            successors[src as usize].push((dst, label));
-        }
-        Self {
-            num_nodes,
-            successors,
-        }
-    }
-}
-
-impl DirectedGraph for LabeledTaintGraph {
-    type Node = u32;
-
-    fn num_nodes(&self) -> usize {
-        self.num_nodes
-    }
-}
-
-impl LabeledSuccessors for LabeledTaintGraph {
-    type Label = FlowEdge;
-
-    fn labeled_successors(&self, node: Self::Node) -> impl Iterator<Item = (Self::Node, FlowEdge)> {
-        self.successors[node as usize].iter().copied()
-    }
-}
-
-/// A [`TaintState`] carried along a search path to enforce call/return matching.
-///
-/// The search starts `Free` at a source. Along an edge it evolves per the query
-/// engine's realizability rules: an `Intra` step preserves the state; a `Call`
-/// step (descending into a callee) enters `Restricted`; and a `Return` step
-/// (leaving a callee) is only traversable while `Free` — a `Restricted` return
-/// would leave the call it descended through unmatched, so that edge is pruned —
-/// and keeps the state `Free`. This one-bit discipline admits exactly the paths
-/// that ascend to callers before descending into callees, i.e. the realizable
-/// (call/return-balanced) ones.
-impl Annotation<LabeledTaintGraph> for TaintState {
-    fn start() -> Self {
-        TaintState::Free
-    }
-
-    fn expand(
-        &self,
-        _graph: &LabeledTaintGraph,
-        _from: u32,
-        label: &FlowEdge,
-        _to: u32,
-    ) -> Option<Self> {
-        match label {
-            FlowEdge::Intra => Some(*self),
-            FlowEdge::Call(_) => Some(TaintState::Restricted),
-            FlowEdge::Return(_) => match self {
-                TaintState::Free => Some(TaintState::Free),
-                TaintState::Restricted => None,
-            },
-        }
-    }
-}
-
-/// A node in the taint dataflow graph: a function-local vertex (a variable
-/// together with its access path). The node carries no taint state — call/return matching is enforced by the [`TaintState`] annotation the
-/// realizable-path search threads along the [`FlowEdge`] labels, not by splitting
-/// a vertex into per-state copies.
+/// A vertex of the taint graph: a variable of a function together with its access path.
 pub type FlowNode = (FunctionId, FlowVariable, Path);
-
-/// The taint dataflow graph the formatter walks to emit path (code-flow)
-/// results, together with the maps needed to translate between interned node
-/// ids and the `(function, variable, path)` vertices they stand for.
-pub struct TaintFlowGraph {
-    /// Labeled reachability graph over interned nodes, oriented source -> derived,
-    /// each edge tagged with its [`FlowEdge`].
-    pub graph: LabeledTaintGraph,
-    /// Vertex -> node id. Because nodes are bare vertices, this is exactly how a
-    /// source/sink endpoint vertex resolves to its (single) graph node.
-    pub node_to_id: BTreeMap<FlowNode, u32>,
-    /// Node id -> vertex (the id indexes this vector).
-    pub id_to_node: Vec<FlowNode>,
-    /// Call instruction anchoring each `(src_id, dst_id)` edge, when the edge is
-    /// a call/return propagation. Assign/alias edges contribute nothing.
-    pub site_by_edge: BTreeMap<(u32, u32), InsnSiteId>,
-    /// [`FlowEdge`] label for every `(src_id, dst_id)` edge, so a code-flow step
-    /// can report whether taint crossed a call, returned, or stayed intra-procedural.
-    pub edge_by_edge: BTreeMap<(u32, u32), FlowEdge>,
-}
-
-/// Builds the taint dataflow graph from the format facts and the computed taint
-/// results. This is the profile-agnostic core that both the SARIF path formatter
-/// and the flowy human-profile path check build on; it performs no source-info
-/// I/O.
-pub fn build_taint_flow_graph(
-    facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
-) -> TaintFlowGraph {
-    use std::collections::btree_map::Entry;
-
-    let mut node_to_id: BTreeMap<FlowNode, u32> = BTreeMap::new();
-    let mut id_to_node: Vec<FlowNode> = Vec::new();
-    let mut site_by_edge: BTreeMap<(u32, u32), InsnSiteId> = BTreeMap::new();
-    let mut edge_by_edge: BTreeMap<(u32, u32), FlowEdge> = BTreeMap::new();
-
-    let intern =
-        |n: FlowNode, node_to_id: &mut BTreeMap<FlowNode, u32>, id_to_node: &mut Vec<FlowNode>| {
-            if let Entry::Vacant(e) = node_to_id.entry(n) {
-                e.insert(id_to_node.len() as u32);
-                id_to_node.push(n);
-            }
-        };
-
-    let taint_edge = &taint_results.edges;
-    // Collect all nodes into node_to_id first: every tainted vertex and the
-    // endpoint that tainted it (so an endpoint always resolves to a node even if
-    // it has no incident edge), then both ends of every propagation edge. Nodes
-    // are bare vertices; the taint state is not part of node identity.
-    for (f, _ts, v, p, src) in &facts.taint {
-        intern((*f, *v, *p), &mut node_to_id, &mut id_to_node);
-        intern(
-            (src.infunc, src.vertex.0, src.vertex.1),
-            &mut node_to_id,
-            &mut id_to_node,
-        );
-    }
-    for (_edge, sf, sv, sp, df, dv, dp) in taint_edge {
-        intern((*sf, *sv, *sp), &mut node_to_id, &mut id_to_node);
-        intern((*df, *dv, *dp), &mut node_to_id, &mut id_to_node);
-    }
-
-    // The persisted edges are already in execution / data-flow order
-    // (source -> derived), so every edge is walked as-is. Realizability is
-    // enforced during the search by the taint-state annotation evolving along the
-    // edge labels, not by pre-filtering edges here.
-    let mut edges: Vec<(u32, u32, FlowEdge)> = Vec::with_capacity(taint_edge.len());
-    for (edge, sf, sv, sp, df, dv, dp) in taint_edge {
-        let src_id = *node_to_id.get(&(*sf, *sv, *sp)).unwrap();
-        let dst_id = *node_to_id.get(&(*df, *dv, *dp)).unwrap();
-        edges.push((src_id, dst_id, *edge));
-        edge_by_edge.insert((src_id, dst_id), *edge);
-        // Anchor this edge to its call instruction so the code-flow step walking
-        // src_id -> dst_id resolves to *this* call site rather than whatever site
-        // happened to be recorded first for the variable. Only Call/Return edges
-        // carry a site; Intra edges contribute nothing.
-        if let Some(packed) = edge.site()
-            && let Ok(s) = InsnSiteId::try_from(packed)
-        {
-            site_by_edge.insert((src_id, dst_id), s);
-        }
-    }
-
-    TaintFlowGraph {
-        graph: LabeledTaintGraph::new(id_to_node.len(), edges),
-        node_to_id,
-        id_to_node,
-        site_by_edge,
-        edge_by_edge,
-    }
-}
-
-/// A source -> sink taint path discovered in the dataflow graph: the source and
-/// sink endpoints it connects, and the interned graph node ids from source to
-/// sink.
-#[derive(Debug, Clone)]
-pub struct EndpointPath {
-    pub source: QueryEndpoint,
-    pub sink: QueryEndpoint,
-    /// Graph node ids walked from source to sink (see [`TaintFlowGraph`]).
-    pub nodes: Vec<u32>,
-}
-
-/// Finds the source -> sink taint paths the human profile reports.
-///
-/// It pairs every forward-source endpoint with every backward-sink endpoint that
-/// taint actually reached, and keeps the pairs connected in the dataflow graph.
-/// This is the path-existence core behind the human-profile SARIF `tainted-path`
-/// results, exposed so the flowy checker can assert a path exists for each
-/// declared source/sink pair.
-pub fn find_endpoint_paths(
-    facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
-) -> Vec<EndpointPath> {
-    let fg = build_taint_flow_graph(facts, taint_results);
-
-    // The source/sink endpoints actually present on tainted nodes -- the same
-    // endpoint set the SARIF formatter draws on. Forward endpoints are sources,
-    // backward endpoints are sinks.
-    let mut sources: BTreeSet<&QueryEndpoint> = BTreeSet::new();
-    let mut sinks: BTreeSet<&QueryEndpoint> = BTreeSet::new();
-    for (_, _, _, _, ep) in &facts.taint {
-        match ep.direction {
-            TaintDirection::Forward => {
-                sources.insert(ep);
-            }
-            TaintDirection::Backward => {
-                sinks.insert(ep);
-            }
-        }
-    }
-
-    let mut paths = Vec::new();
-    for sink in &sinks {
-        let end_vertex = (sink.infunc, sink.vertex.0, sink.vertex.1);
-        // Nodes are bare vertices, so a sink endpoint resolves to a single node.
-        let Some(&target_id) = fg.node_to_id.get(&end_vertex) else {
-            continue;
-        };
-        for src in &sources {
-            let start_vertex = (src.infunc, src.vertex.0, src.vertex.1);
-            let Some(&start_id) = fg.node_to_id.get(&start_vertex) else {
-                continue;
-            };
-            // Endpoints are anchored at their call sites: a sink on a callee's
-            // formal becomes one endpoint per caller call site, each on the
-            // distinct call-arg vertex that call passes. Two flows that differ
-            // only in their call site are therefore distinct (source, sink) pairs
-            // already, so a single search per pair suffices. The search carries a
-            // `TaintState` annotation that evolves along the edge labels, so only
-            // realizable (call/return-balanced) walks reach the target.
-            if let Some(path) =
-                find_annotated_path_to_set(&fg.graph, start_id, |n, _s: &TaintState| n == target_id)
-            {
-                paths.push(EndpointPath {
-                    source: (*src).clone(),
-                    sink: (*sink).clone(),
-                    nodes: path.into_iter().map(|(n, _s)| n).collect(),
-                });
-            }
-        }
-    }
-    paths
-}
 
 /// Path string for DataFusion / object_store local parquet reads.
 ///
@@ -1871,7 +1717,7 @@ async fn register_parquet_checked(
     Ok(())
 }
 
-/// Formats the query results as SARIF and writes them to `output`.
+/// Formats the query results as SARIF and writes them to `output`, compact unless `pretty`.
 ///
 /// Returns `invocation.executionSuccessful`: false when an `error`-level notification was
 /// emitted, which per §3.58.6 the caller turns into a non-zero exit code — *after* the file
@@ -1879,22 +1725,20 @@ async fn register_parquet_checked(
 pub fn format_sarif(
     project: &AnalysisProject,
     facts: &FormatFacts,
-    taint_results: &TaintAnalysisResults,
     output: &path::Path,
-    profile: SarifProfile,
     diagnostics: &QueryDiagnostics,
+    pretty: bool,
 ) -> Result<bool, Error> {
     log::trace!("format_sarif entry");
     let rt = tokio::runtime::Runtime::new()?;
-    let (final_sarif, execution_successful) = rt.block_on(async {
-        async_format_sarif(project, taint_results, facts, profile, diagnostics).await
-    })?;
-    write_sarif(&final_sarif, profile, output)?;
+    let (final_sarif, execution_successful) =
+        rt.block_on(async { async_format_sarif(project, facts, diagnostics).await })?;
+    write_sarif(&final_sarif, output, pretty)?;
     Ok(execution_successful)
 }
 
 /// Writes the SARIF a run with no index could produce: the model check's notifications, and no
-/// results but `C0001`'s own not-applicable status.
+/// results but the not-applicable status of the query's rule, `C0001` or `C0007`.
 ///
 /// The same tool descriptor, the same invocation, the same notification vocabulary as
 /// [`format_sarif`] -- a consumer reads this file the way it reads any other. What is missing is
@@ -1903,51 +1747,52 @@ pub fn format_sarif(
 pub fn format_model_check_sarif(
     project: &AnalysisProject,
     output: &path::Path,
-    profile: SarifProfile,
     diagnostics: &QueryDiagnostics,
+    pretty: bool,
 ) -> Result<bool, Error> {
-    // Not `Disabled`, whatever the profile says: path search did not run because there was
-    // nothing to run it over, and naming the profile as the cause would send a reader to change
-    // a flag that would not have helped.
     let outcome = PathOutcome::NotApplicable(
         "the project has no index, so only the model files were checked".to_string(),
     );
-    let invocation = build_invocation(diagnostics, profile, &outcome, PathStats::default());
+    let invocation = build_invocation(diagnostics, &outcome, PathStats::default());
     let execution_successful = invocation.execution_successful;
-    let results: Vec<SarifResult> = path_status_result(&outcome).into_iter().collect();
+    let results: Vec<SarifResult> = path_status_result(&outcome, diagnostics.target)
+        .into_iter()
+        .collect();
     let sarif = sarif_document(
         project,
         invocation,
         results,
         SarifData::default(),
         Vec::new(),
+        diagnostics,
+        None,
     );
-    write_sarif(&sarif, profile, output)?;
+    write_sarif(&sarif, output, pretty)?;
     Ok(execution_successful)
 }
 
-/// Writes the assembled document to `output`, or to stdout for `-`.
-fn write_sarif(
-    sarif: &serde_json::Value,
-    profile: SarifProfile,
-    output: &path::Path,
-) -> Result<(), Error> {
-    let writer: Box<dyn std::io::Write> = if output.to_str() == Some("-") {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(
-            File::create(output)
-                .err_context(|| format!("creating sarif output file: {}", output.display()))?,
-        )
-    };
+/// Writes the assembled document to `output`, or to stdout for `-`: compact, with no whitespace
+/// between tokens, or indented when `pretty`.
+fn write_sarif(sarif: &serde_json::Value, output: &path::Path, pretty: bool) -> Result<(), Error> {
+    // serde_json writes token by token, so an unbuffered writer makes a syscall per token.
+    let mut writer: std::io::BufWriter<Box<dyn std::io::Write>> =
+        std::io::BufWriter::new(if output.to_str() == Some("-") {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(
+                File::create(output)
+                    .err_context(|| format!("creating sarif output file: {}", output.display()))?,
+            )
+        });
 
-    if matches!(profile, SarifProfile::Machine) {
-        serde_json::to_writer(writer, sarif)
-            .err_context(|| format!("writing sarif: {}", output.display()))?;
+    if pretty {
+        serde_json::to_writer_pretty(&mut writer, sarif)
     } else {
-        serde_json::to_writer_pretty(writer, sarif)
-            .err_context(|| format!("writing sarif: {}", output.display()))?;
+        serde_json::to_writer(&mut writer, sarif)
     }
+    .err_context(|| format!("writing sarif: {}", output.display()))?;
+    std::io::Write::flush(&mut writer)
+        .err_context(|| format!("writing sarif: {}", output.display()))?;
     Ok(())
 }
 
@@ -1971,45 +1816,9 @@ pub struct SourceLocationData {
 
 async fn async_format_sarif(
     project: &AnalysisProject,
-    taint_results: &TaintAnalysisResults,
     facts: &FormatFacts,
-    profile: SarifProfile,
     diagnostics: &QueryDiagnostics,
 ) -> Result<(serde_json::Value, bool), Error> {
-    let path = project
-        .index_path()?
-        .join(schema::index_source_map::FILENAME);
-    // Find mapping from (function, insn) -> source span and collect details per instruction.
-    let source_spans = find_source_ids(&path, &taint_results.tainted_insns)
-        .await
-        .err_context(|| "finding source ids")?;
-    // Map (function ID, instruction ID) -> list of taint details.
-    let mut instr_to_details: BTreeMap<(u32, u64), Vec<(Label, FlowVariable, Path)>> =
-        BTreeMap::new();
-    for (site_id, label, var, pth) in &taint_results.tainted_insns.tainted_insn {
-        let site = InsnSiteId::unpack(site_id).expect("unpack error");
-        let key = (site.func_id.id, site.insn_id.id);
-        instr_to_details
-            .entry(key)
-            .or_default()
-            .push((label.clone(), *var, *pth));
-    }
-    // Build a map from each file span to its associated taint details.
-    let mut details_by_span: BTreeMap<SpanKey, Vec<(Label, FunctionId, FlowVariable, Path)>> =
-        BTreeMap::new();
-    for span in source_spans.iter() {
-        let key = (span.func.id, span.insn.id);
-        if let Some(details) = instr_to_details.get(&key) {
-            for (label, var, pth) in details {
-                details_by_span.entry(span.key()).or_default().push((
-                    label.clone(),
-                    span.func,
-                    *var,
-                    *pth,
-                ));
-            }
-        }
-    }
     let mut sarif_data = SarifData::default();
     let index_dir = project.index_path()?;
     let imports = load_import_sources(&index_dir)?;
@@ -2024,170 +1833,128 @@ async fn async_format_sarif(
     // would emit every result once per import, each copy carrying whatever line the other
     // artifact happened to have at that span id.
     let ctx = ProjectContext {
-        source_spans: &source_spans,
         index_dir: index_dir.clone(),
         imports: &imports,
-        details_by_span: &details_by_span,
         facts,
-        taint_results,
     };
-    let (mut results, path_stats) = format_source_info_results(&ctx, profile, &mut sarif_data)
+    let (mut results, path_stats) = format_source_info_results(&ctx, &mut sarif_data)
         .await
         .err_context(|| "formatting results")?;
 
-    // What happened to `C0001` this run. Decided here rather than per import: the profile
-    // gate and the endpoint counts are run-wide, and exactly one status result may be
-    // emitted no matter how many imports the project has.
-    let path_outcome = if !profile_finds_paths(profile) {
-        PathOutcome::Disabled
-    } else if let Some(reason) = empty_end_reason(diagnostics) {
+    // What happened to the run's rule this run. Decided here rather than per import: the endpoint
+    // counts are run-wide, and exactly one status result may be emitted no matter how many
+    // imports the project has.
+    let path_outcome = if let Some(reason) = empty_end_reason(diagnostics) {
         PathOutcome::NotApplicable(reason)
     } else if path_stats.reported == 0 {
         PathOutcome::NoneFound
     } else {
         PathOutcome::Found(path_stats.reported)
     };
-    results.extend(path_status_result(&path_outcome));
+    results.extend(path_status_result(&path_outcome, diagnostics.target));
 
-    let invocation = build_invocation(diagnostics, profile, &path_outcome, path_stats);
+    let invocation = build_invocation(diagnostics, &path_outcome, path_stats);
     let execution_successful = invocation.execution_successful;
 
     Ok((
-        sarif_document(project, invocation, results, sarif_data, parquet_dirs),
+        sarif_document(
+            project,
+            invocation,
+            results,
+            sarif_data,
+            parquet_dirs,
+            diagnostics,
+            diagnostics
+                .query
+                .as_ref()
+                .map(|q| (&q.spec, path_stats.reported, diagnostics.sanitizer_sites)),
+        ),
         execution_successful,
     ))
 }
 
 /// The `tool` object every CTADL SARIF run carries: the `C000x` rules, and the `CTADL00xx` /
 /// `CTADL01xx` notification descriptors declared once (§3.19.24) so that every `message.id` a
-/// notification selects resolves.
-fn ctadl_tool() -> Tool {
-    const CTADL_FULL_DESCRIPTION: &str = "CTADL (Compositional Taint Analysis in Datalog).";
-    Tool::builder()
-        .driver(
-            ToolComponent::builder()
-                .name("ctadl")
-                .version("2026.1")
-                .information_uri("https://github.com/sandialabs/ctadl-rs")
-                .full_description(
+/// notification selects resolves. `C0007` is listed only in an absorbing run (`absorbing`), whose
+/// descriptors carry its own text (see [`notification_descriptors`]).
+fn ctadl_tool(absorbing: bool) -> Tool {
+    let mut driver = ctadl_import::sarif::driver();
+    let mut rules = vec![
+        ReportingDescriptor::builder()
+            .id(TAINTED_PATH_RULE_ID)
+            .name(TAINTED_PATH_RULE_NAME)
+            .short_description(
+                MultiformatMessageString::builder()
+                    .text(TAINTED_PATH_RULE_DESCRIPTION)
+                    .build(),
+            )
+            .message_strings(BTreeMap::from([(
+                "default".to_string(),
+                MultiformatMessageString::builder()
+                    .text("This is a tainted source-sink path.")
+                    .build(),
+            )]))
+            .build(),
+        ReportingDescriptor::builder()
+            .id(TAINT_SOURCE_RULE_ID)
+            .name(TAINT_SOURCE_RULE_NAME)
+            .short_description(
+                MultiformatMessageString::builder()
+                    .text(TAINT_SOURCE_RULE_DESCRIPTION)
+                    .build(),
+            )
+            .message_strings(BTreeMap::from([(
+                "default".to_string(),
+                MultiformatMessageString::builder()
+                    .text("This is a source of tainted data.")
+                    .build(),
+            )]))
+            .build(),
+        ReportingDescriptor::builder()
+            .id(TAINT_SINK_RULE_ID)
+            .name(TAINT_SINK_RULE_NAME)
+            .short_description(
+                MultiformatMessageString::builder()
+                    .text(TAINT_SINK_RULE_DESCRIPTION)
+                    .build(),
+            )
+            .message_strings(BTreeMap::from([(
+                "default".to_string(),
+                MultiformatMessageString::builder()
+                    .text("This is an desired sink of tainted data.")
+                    .build(),
+            )]))
+            .build(),
+    ];
+    if absorbing {
+        rules.push(
+            ReportingDescriptor::builder()
+                .id(ABSORBING_FUNCTION_RULE_ID)
+                .name(ABSORBING_FUNCTION_RULE_NAME)
+                .short_description(
                     MultiformatMessageString::builder()
-                        .text(CTADL_FULL_DESCRIPTION)
+                        .text(ABSORBING_FUNCTION_RULE_DESCRIPTION)
                         .build(),
                 )
-                .rules(vec![
-                    ReportingDescriptor::builder()
-                        .id(TAINTED_PATH_RULE_ID)
-                        .name(TAINTED_PATH_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(TAINTED_PATH_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This is a tainted source-sink path.")
-                                .build(),
-                        )]))
+                .message_strings(BTreeMap::from([(
+                    "default".to_string(),
+                    MultiformatMessageString::builder()
+                        .text("Taint reaches an argument of a function with no body and no model.")
                         .build(),
-                    ReportingDescriptor::builder()
-                        .id(TAINTED_INSTRUCTION_RULE_ID)
-                        .name(TAINTED_INSTRUCTION_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(TAINTED_INSTRUCTION_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This instruction manipulates tainted data.")
-                                .build(),
-                        )]))
-                        .build(),
-                    ReportingDescriptor::builder()
-                        .id(TAINT_SOURCE_RULE_ID)
-                        .name(TAINT_SOURCE_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(TAINT_SOURCE_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This is a source of tainted data.")
-                                .build(),
-                        )]))
-                        .build(),
-                    ReportingDescriptor::builder()
-                        .id(TAINT_SINK_RULE_ID)
-                        .name(TAINT_SINK_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(TAINT_SINK_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This is an desired sink of tainted data.")
-                                .build(),
-                        )]))
-                        .build(),
-                    ReportingDescriptor::builder()
-                        .id(TAINTED_DATA_RULE_ID)
-                        .name(TAINTED_DATA_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(TAINTED_DATA_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This vertex is tainted.")
-                                .build(),
-                        )]))
-                        .build(),
-                    ReportingDescriptor::builder()
-                        .id(ALMOST_PATH_FUNCTION_RULE_ID)
-                        .name(ALMOST_PATH_FUNCTION_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(ALMOST_PATH_FUNCTION_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This function contains source and sink taint.")
-                                .build(),
-                        )]))
-                        .build(),
-                    ReportingDescriptor::builder()
-                        .id(ABSORBING_FUNCTION_RULE_ID)
-                        .name(ABSORBING_FUNCTION_RULE_NAME)
-                        .short_description(
-                            MultiformatMessageString::builder()
-                                .text(ABSORBING_FUNCTION_RULE_DESCRIPTION)
-                                .build(),
-                        )
-                        .message_strings(BTreeMap::from([(
-                            "default".to_string(),
-                            MultiformatMessageString::builder()
-                                .text("This external function receives tainted data.")
-                                .build(),
-                        )]))
-                        .build(),
-                ])
-                .notifications(notification_descriptors())
+                )]))
                 .build(),
-        )
-        .build()
+        );
+    }
+    driver.rules = Some(rules);
+    driver.notifications = Some(notification_descriptors(absorbing));
+    Tool::builder().driver(driver).build()
 }
 
-/// Assembles the run, and the document around it, out of what a run produced.
+/// Assembles the run, and the document around it, out of what a run produced. The tool is the
+/// one for the run's rule (see [`ctadl_tool`]), and declares the descriptors of the index's
+/// notifications beside its own. `query` is the query the run answered, with its number of flow
+/// path results and of sanitizer sites; the run's `query` property records them, the sites only
+/// when there are some.
 ///
 /// Shared by the indexed path and the model-check one so that the two files differ only in what
 /// they *say* -- same tool, same key order, same shape.
@@ -2197,8 +1964,16 @@ fn sarif_document(
     results: Vec<SarifResult>,
     sarif_data: SarifData,
     parquet_dirs: Vec<String>,
+    diagnostics: &QueryDiagnostics,
+    query: Option<(&QuerySpec, usize, usize)>,
 ) -> serde_json::Value {
-    let tool = ctadl_tool();
+    let mut tool = ctadl_tool(diagnostics.absorbing());
+    let declared = tool.driver.notifications.get_or_insert_with(Vec::new);
+    for descriptor in diagnostics.index_notifications.descriptors() {
+        if !declared.iter().any(|d| d.id == descriptor.id) {
+            declared.push(descriptor.clone());
+        }
+    }
 
     // `parquet_dir` names the source-info tables the locations above came out of. A project has
     // one such directory per import, so `parquet_dirs` carries them all and `parquet_dir` keeps
@@ -2247,59 +2022,34 @@ fn sarif_document(
     if !original_uri_base_ids.is_empty() {
         run.original_uri_base_ids = Some(original_uri_base_ids);
     }
-    // we need to deconstruct and rebuild the run to ensure a certain order (needs serde_json feature preserve_order)
-    let final_run = match serde_json::to_value(&run).unwrap() {
-        serde_json::Value::Object(mut old_map) => {
-            let mut new_map = serde_json::Map::new();
-            new_map.insert("tool".to_string(), old_map.remove("tool").unwrap());
-            // `invocations` right after `tool`: it is the run's status, and pinning it here
-            // keeps diffs between runs stable.
-            new_map.insert(
-                "invocations".to_string(),
-                old_map.remove("invocations").unwrap(),
-            );
-            // the order of the rest doesn't matter
-            for (k, v) in old_map {
-                new_map.insert(k, v);
-            }
-            serde_json::Value::Object(new_map)
+    if let Some((spec, results, sanitizer_sites)) = query {
+        let mut recorded = serde_json::Map::new();
+        recorded.insert("text".to_string(), serde_json::json!(spec.text));
+        recorded.insert(
+            "eachSource".to_string(),
+            serde_json::json!(spec.source.each),
+        );
+        recorded.insert("eachSink".to_string(), serde_json::json!(spec.sink.each));
+        if let Some(name) = &spec.name {
+            recorded.insert("name".to_string(), serde_json::json!(name));
         }
-        _ => panic!("Failed to extract serde_json sarif run"),
-    };
-
-    // the runs have to be inserted manually since the order would not be preserved if inserted as a runs object
-    let sarif = Sarif::builder()
-        .version("2.1.0")
-        .properties(properties)
-        .build();
-    // rebuild sarif to preserve order
-    match serde_json::to_value(&sarif).unwrap() {
-        serde_json::Value::Object(mut old_map) => {
-            // remove the default (empty array) in the old map
-            old_map.remove("runs");
-            let mut new_map = serde_json::Map::new();
-            new_map.insert("version".to_string(), old_map.remove("version").unwrap());
-            new_map.insert(
-                "properties".to_string(),
-                old_map.remove("properties").unwrap(),
+        recorded.insert("results".to_string(), serde_json::json!(results));
+        if sanitizer_sites > 0 {
+            recorded.insert(
+                "sanitizerSites".to_string(),
+                serde_json::json!(sanitizer_sites),
             );
-            new_map.insert(
-                "$schema".to_string(),
-                serde_json::json!("https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/schemata/sarif-schema-2.1.0.json"),
-            );
-            // the order of the rest doesn't matter
-            for (k, v) in old_map {
-                new_map.insert(k, v);
-            }
-            // runs should be last
-            new_map.insert(
-                "runs".to_string(),
-                serde_json::Value::Array(vec![final_run]),
-            );
-            serde_json::Value::Object(new_map)
         }
-        _ => panic!("Failed to extract serde_json sarif map"),
+        run.properties = Some(
+            PropertyBag::builder()
+                .additional_properties(BTreeMap::from([(
+                    "query".to_string(),
+                    serde_json::Value::Object(recorded),
+                )]))
+                .build(),
+        );
     }
+    ctadl_import::sarif::document(Some(properties), &run)
 }
 
 /// Resolves every needed span to a SARIF [`Location`], each against the source-info database of
@@ -2310,7 +2060,6 @@ fn sarif_document(
 /// import no span points into is skipped, tables and all.
 async fn populate_source_info<P: AsRef<path::Path>>(
     ctx: &ProjectContext<'_, P>,
-    profile: SarifProfile,
     sarif_data: &mut SarifData,
     source_data: &mut SourceLocationData,
     needed_spans: &[SourceSpan],
@@ -2324,7 +2073,7 @@ async fn populate_source_info<P: AsRef<path::Path>>(
         if spans.is_empty() {
             continue;
         }
-        populate_import_source_info(ctx, import, profile, sarif_data, source_data, &spans)
+        populate_import_source_info(ctx, import, sarif_data, source_data, &spans)
             .await
             .err_context(|| format!("resolving source locations in import '{}'", import.name))?;
     }
@@ -2334,7 +2083,6 @@ async fn populate_source_info<P: AsRef<path::Path>>(
 async fn populate_import_source_info<P: AsRef<path::Path>>(
     ctx: &ProjectContext<'_, P>,
     import: &ImportSource,
-    profile: SarifProfile,
     sarif_data: &mut SarifData,
     source_data: &mut SourceLocationData,
     needed_spans: &[SourceSpan],
@@ -2343,30 +2091,7 @@ async fn populate_import_source_info<P: AsRef<path::Path>>(
     let index_dir = ctx.index_dir.as_ref();
     let ctx_session = SessionContext::new();
 
-    register_parquet_checked(
-        &ctx_session,
-        "file_spans",
-        object_store_path(&dir.join("file_spans.parquet")),
-    )
-    .await?;
-    register_parquet_checked(
-        &ctx_session,
-        "spans",
-        object_store_path(&dir.join("spans.parquet")),
-    )
-    .await?;
-    register_parquet_checked(
-        &ctx_session,
-        "files",
-        object_store_path(&dir.join("files.parquet")),
-    )
-    .await?;
-    register_parquet_checked(
-        &ctx_session,
-        "artifacts",
-        object_store_path(&dir.join("artifacts.parquet")),
-    )
-    .await?;
+    register_source_info_tables(&ctx_session, dir).await?;
     register_parquet_checked(
         &ctx_session,
         "function_id",
@@ -2470,83 +2195,29 @@ async fn populate_import_source_info<P: AsRef<path::Path>>(
             let encoding = source_info::ArtifactEncoding::from_u8(encoding_arr.value(i));
             let start = starts.value(i);
             let len_tag = len_tags.value(i);
-            let len_value = if len_tags.value(i) == 1 {
-                len_values.value(i)
-            } else {
-                0
-            };
+            let len_value = len_values.value(i);
 
-            let region = match encoding {
-                source_info::ArtifactEncoding::Binary => {
-                    let builder = Region::builder().byte_offset(start);
-                    if matches!(profile, SarifProfile::Machine) {
-                        builder.build()
-                    } else {
-                        builder.byte_length(len_value).build()
-                    }
-                }
-                source_info::ArtifactEncoding::Utf8 | source_info::ArtifactEncoding::Utf16 => {
-                    let file = File::open(canonical_path)
-                        .err_context(|| format!("opening source file: {canonical_path}"))?;
-                    // SAFETY: This is inherently unsafe because of mmap(). *shrug*
-                    let contents = unsafe {
-                        MmapOptions::new()
-                            .map(&file)
-                            .err_context(|| format!("mapping source file: {canonical_path}"))?
-                    };
-                    let line_map = LineMap::from_bytes(&contents);
-                    let end_byte = match len_tag {
-                        0 => start,
-                        1 => start + len_value,
-                        2 => contents[start as usize..]
-                            .iter()
-                            .position(|&b| b == b'\n')
-                            .map(|p| start + p as u32 + 1)
-                            .unwrap_or(contents.len() as u32),
-                        _ => start,
-                    };
-                    let start_lc = offset_to_line_column(&line_map, start);
-                    let end_lc =
-                        offset_to_line_column(&line_map, end_byte.saturating_sub(1).max(start));
-                    Region::builder()
-                        .start_line(start_lc.line as i64)
-                        .start_column((start_lc.column + 1) as i64)
-                        .end_line(end_lc.line as i64)
-                        .end_column((end_lc.column + 1) as i64)
-                        .build()
-                }
-            };
-
-            let artifact_location =
-                source_artifact_location(import, canonical_path, &mut sarif_data.uri_bases);
-
-            let is_pcode = import.language == ArtifactLanguage::Pcode;
-            let physical_location = match encoding {
-                source_info::ArtifactEncoding::Binary if is_pcode => {
-                    // `start` is the absolute instruction address (it includes
-                    // the disassembler's image base). Emit the section-relative
-                    // offset too so consumers (e.g. addr2line in the regression
-                    // suite) need not assume a particular base. When the base is
-                    // unknown, the relative offset degenerates to the absolute.
-                    let address = Address::builder()
-                        .absolute_address(start as i64)
-                        .relative_address(start as i64 - import.image_base.unwrap_or(0))
-                        .kind("instruction")
-                        .build();
-                    PhysicalLocation::builder()
-                        .artifact_location(artifact_location)
-                        .address(address)
-                        .build()
-                }
-                _ => PhysicalLocation::builder()
-                    .artifact_location(artifact_location)
-                    .region(region)
-                    .build(),
-            };
+            let physical_location = span_physical_location(
+                import,
+                &mut sarif_data.uri_bases,
+                RawSpan {
+                    canonical_path,
+                    encoding,
+                    start,
+                    len_tag,
+                    len_value,
+                },
+                "instruction",
+            )?;
 
             let fully_qualified_name = match encoding {
                 source_info::ArtifactEncoding::Binary => {
-                    format!("{}@{:08x}:{:08x}", func_name, start, start)
+                    let address = if import.language == ArtifactLanguage::Pcode {
+                        pcode_absolute_address(import, start)
+                    } else {
+                        i64::from(start)
+                    };
+                    format!("{func_name}@{address:08x}:{address:08x}")
                 }
                 _ => func_name.to_string(),
             };
@@ -2585,138 +2256,227 @@ async fn populate_import_source_info<P: AsRef<path::Path>>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn format_source_info_results<P: AsRef<path::Path>>(
+/// Registers `dir`'s source-info tables in `session` as `file_spans`, `spans`, `files` and
+/// `artifacts`.
+async fn register_source_info_tables(
+    session: &SessionContext,
+    dir: &path::Path,
+) -> Result<(), Error> {
+    for table in ["file_spans", "spans", "files", "artifacts"] {
+        register_parquet_checked(
+            session,
+            table,
+            object_store_path(&dir.join(format!("{table}.parquet"))),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Where each global is declared: the declaration span of every row of `globals` that has one,
+/// resolved against the source-info database of the import the row names. A global no
+/// front end gave a span has no entry.
+async fn global_declarations<P: AsRef<path::Path>>(
     ctx: &ProjectContext<'_, P>,
-    profile: SarifProfile,
     sarif_data: &mut SarifData,
-) -> Result<(Vec<SarifResult>, PathStats), Error> {
-    // Prepare graph for path finding when the selected profile emits path traces.
-    let mut id_to_node: Vec<FlowNode> = Vec::new();
-    // The call instruction anchoring each graph edge, keyed by `(src_id, dst_id)`
-    // node-id pair (same orientation as the graph edges, i.e. origin -> derived).
-    // Only call/return edges have a site; assign/alias edges contribute nothing.
-    let mut site_by_edge: BTreeMap<(u32, u32), InsnSiteId> = BTreeMap::new();
-    // FlowEdge label per edge, so a code-flow step can name it as a call/return.
-    let mut edge_by_edge: BTreeMap<(u32, u32), FlowEdge> = BTreeMap::new();
-    // Endpoint vertex -> its (single) graph node id.
-    let mut node_to_id: BTreeMap<FlowNode, u32> = BTreeMap::new();
-
-    let graph = if matches!(
-        profile,
-        SarifProfile::Human | SarifProfile::Debug | SarifProfile::Agent
-    ) {
-        // Same graph the human-profile path check uses; see `build_taint_flow_graph`.
-        let fg = build_taint_flow_graph(ctx.facts, ctx.taint_results);
-        id_to_node = fg.id_to_node;
-        site_by_edge = fg.site_by_edge;
-        edge_by_edge = fg.edge_by_edge;
-        node_to_id = fg.node_to_id;
-        Some(fg.graph)
-    } else {
-        None
-    };
-
-    // Call site -> callee, used to name a call-site-anchored source/sink by the
-    // framework method it models rather than the caller `infunc` holds.
-    let call_callee: BTreeMap<PackedInsnSiteId, FunctionId> =
-        ctx.facts.call.iter().copied().collect();
-
-    // Map each node to its endpoints
-    let mut node_to_endpoint: BTreeMap<(FunctionId, FlowVariable, Path), Vec<QueryEndpoint>> =
-        BTreeMap::new();
-    for (f, _, v, p, src) in &ctx.facts.taint {
-        node_to_endpoint
-            .entry((*f, *v, *p))
-            .or_default()
-            .push(src.clone());
-    }
-    // All unique endpoints
-    let endpoints: BTreeSet<_> = node_to_endpoint.values().flat_map(|v| v.iter()).collect();
-
-    // Map each node to an instruction for location info
-    let mut site_by_var: BTreeMap<(FunctionId, FlowVariable), (FunctionId, InsnId)> =
-        BTreeMap::new();
-    for (site, _, v, _) in &ctx.facts.actual_param {
-        let site_unpacked = InsnSiteId::unpack(site).unwrap();
-        site_by_var
-            .entry((site_unpacked.func_id, *v))
-            .or_insert((site_unpacked.func_id, site_unpacked.insn_id));
-    }
-
-    // 1. Find all paths
-    let has_sinks = node_to_endpoint.iter().any(|(_, ends)| {
-        ends.iter()
-            .any(|src| src.direction == crate::facts::TaintDirection::Backward)
-    });
-
-    let mut results_by_path: BTreeMap<
-        Vec<u32>,
-        (SpanKey, Vec<(QueryEndpoint, Option<QueryEndpoint>, Label)>),
-    > = BTreeMap::new();
-    if let Some(ref g) = graph {
-        // Each distinct (source vertex, sink vertex) pair is searched once.
-        let mut tested_pairs: BTreeSet<(
-            (FunctionId, FlowVariable, Path),
-            (FunctionId, FlowVariable, Path),
-        )> = BTreeSet::new();
-        for (span_key, details) in ctx.details_by_span {
-            if !has_sinks {
-                break;
+    globals: &[schema::globals::Record],
+) -> Result<BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>, Error> {
+    let mut declarations: BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>> = BTreeMap::new();
+    for import in ctx.imports {
+        let mut by_span: BTreeMap<u32, Vec<crate::facts::GlobalId>> = BTreeMap::new();
+        for (g, i, span) in globals {
+            if *i == import.id
+                && let Some(span) = span
+            {
+                by_span.entry(span.0).or_default().push(*g);
             }
-            for (lbl, func_id, var, pth) in details {
-                let node = (*func_id, *var, *pth);
-                let Some(sources) = node_to_endpoint.get(&node) else {
-                    continue;
-                };
-                let (fwd_sources, bwd_sinks): (Vec<_>, Vec<_>) = sources
-                    .iter()
-                    .partition(|s| s.direction == crate::facts::TaintDirection::Forward);
-
-                for sink in &bwd_sinks {
-                    let end_vertex = (sink.infunc, sink.vertex.0, sink.vertex.1);
-                    // Nodes are bare vertices, so a sink resolves to one node.
-                    let Some(&target_id) = node_to_id.get(&end_vertex) else {
-                        continue;
-                    };
-                    for src in &fwd_sources {
-                        let start_vertex = (src.infunc, src.vertex.0, src.vertex.1);
-                        if !tested_pairs.insert((start_vertex, end_vertex)) {
-                            continue;
-                        }
-                        let Some(&start_id) = node_to_id.get(&start_vertex) else {
-                            continue;
-                        };
-                        // A real source -> sink flow is a realizable walk from the
-                        // source seed to the node the sink names (its call-arg).
-                        // The `TaintState` annotation threaded along the edge
-                        // labels prunes unrealizable (call/return-mismatched)
-                        // walks, and pinning the target to this sink's call-arg
-                        // keeps a call into the sink's function on an unrelated
-                        // argument from being mistaken for this flow.
-                        if let Some(path) =
-                            find_annotated_path_to_set(g, start_id, |n, _s: &TaintState| {
-                                n == target_id
-                            })
-                        {
-                            let nodes: Vec<u32> = path.into_iter().map(|(n, _s)| n).collect();
-                            results_by_path
-                                .entry(nodes)
-                                .or_insert((*span_key, Vec::new()))
-                                .1
-                                .push(((*src).clone(), Some((*sink).clone()), lbl.clone()));
-                        }
-                    }
+        }
+        if by_span.is_empty() {
+            continue;
+        }
+        let session = SessionContext::new();
+        register_source_info_tables(&session, import.source_info_dir.as_path()).await?;
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "file_span_id",
+            DataType::UInt32,
+            false,
+        )]));
+        let ids: UInt32Array = by_span.keys().copied().collect();
+        let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(ids)])?;
+        session.register_table(
+            "global_span",
+            Arc::new(MemTable::try_new(schema, vec![vec![batch]])?),
+        )?;
+        let sql = "
+            SELECT g.file_span_id, art.canonical_path, art.encoding, s.start, s.len_tag,
+                   s.len_value
+            FROM global_span g
+            JOIN file_spans fs ON fs.file_span_id = g.file_span_id
+            JOIN spans s   ON fs.span_id    = s.span_id
+            JOIN files f   ON fs.file_id    = f.file_id
+            JOIN artifacts art ON f.artifact_id = art.artifact_id
+            ORDER BY g.file_span_id
+        ";
+        for batch in session.sql(sql).await?.collect().await? {
+            let column = |i: usize| batch.column(i).as_any();
+            let file_span_ids = column(0).downcast_ref::<UInt32Array>().unwrap();
+            let canonical_paths = column(1).downcast_ref::<StringViewArray>().unwrap();
+            let encodings = column(2).downcast_ref::<UInt8Array>().unwrap();
+            let starts = column(3).downcast_ref::<UInt32Array>().unwrap();
+            let len_tags = column(4).downcast_ref::<UInt8Array>().unwrap();
+            let len_values = column(5).downcast_ref::<UInt32Array>().unwrap();
+            for row in 0..batch.num_rows() {
+                let location = span_physical_location(
+                    import,
+                    &mut sarif_data.uri_bases,
+                    RawSpan {
+                        canonical_path: canonical_paths.value(row),
+                        encoding: source_info::ArtifactEncoding::from_u8(encodings.value(row)),
+                        start: starts.value(row),
+                        len_tag: len_tags.value(row),
+                        len_value: len_values.value(row),
+                    },
+                    "data",
+                )?;
+                for g in &by_span[&file_span_ids.value(row)] {
+                    declarations.entry(*g).or_default().push(location.clone());
                 }
             }
         }
     }
+    Ok(declarations)
+}
 
-    let mut needed_spans = ctx.source_spans.to_vec();
-    let mut seen_sites: BTreeSet<(u32, u64)> = ctx
-        .source_spans
+/// The absolute address of a pcode span's `start`, an offset from the image base (see "Spans" in
+/// `ctadl_pcode`).
+fn pcode_absolute_address(import: &ImportSource, start: u32) -> i64 {
+    import.image_base.unwrap_or(0) + i64::from(start)
+}
+
+/// A span as `spans.parquet` and `artifacts.parquet` store it, joined.
+struct RawSpan<'a> {
+    canonical_path: &'a str,
+    encoding: source_info::ArtifactEncoding,
+    start: u32,
+    /// `spans.len_tag`: 0 a caret, 1 `len_value` bytes, 2 to the end of the line.
+    len_tag: u8,
+    /// `spans.len_value`, meaningful only when `len_tag` is 1.
+    len_value: u32,
+}
+
+/// Where `span`, a span of `import`'s source-info database, is: a byte region of a binary
+/// artifact, an address for a pcode one (`address_kind` is the SARIF address kind), or lines and
+/// columns of a text one, which is read to find them.
+fn span_physical_location(
+    import: &ImportSource,
+    uri_bases: &mut BTreeMap<String, String>,
+    span: RawSpan<'_>,
+    address_kind: &str,
+) -> Result<PhysicalLocation, Error> {
+    let RawSpan {
+        canonical_path,
+        encoding,
+        start,
+        len_tag,
+        len_value,
+    } = span;
+    let len_value = if len_tag == 1 { len_value } else { 0 };
+    let region = match encoding {
+        source_info::ArtifactEncoding::Binary => Region::builder()
+            .byte_offset(start)
+            .byte_length(len_value)
+            .build(),
+        source_info::ArtifactEncoding::Utf8 | source_info::ArtifactEncoding::Utf16 => {
+            let file = File::open(canonical_path)
+                .err_context(|| format!("opening source file: {canonical_path}"))?;
+            // SAFETY: This is inherently unsafe because of mmap(). *shrug*
+            let contents = unsafe {
+                MmapOptions::new()
+                    .map(&file)
+                    .err_context(|| format!("mapping source file: {canonical_path}"))?
+            };
+            let line_map = LineMap::from_bytes(&contents);
+            let end_byte = match len_tag {
+                0 => start,
+                1 => start + len_value,
+                2 => contents[start as usize..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map(|p| start + p as u32 + 1)
+                    .unwrap_or(contents.len() as u32),
+                _ => start,
+            };
+            let start_lc = offset_to_line_column(&line_map, start);
+            let end_lc = offset_to_line_column(&line_map, end_byte.saturating_sub(1).max(start));
+            Region::builder()
+                .start_line(start_lc.line as i64)
+                .start_column((start_lc.column + 1) as i64)
+                .end_line(end_lc.line as i64)
+                .end_column((end_lc.column + 1) as i64)
+                .build()
+        }
+    };
+
+    let artifact_location = source_artifact_location(import, canonical_path, uri_bases);
+
+    Ok(match encoding {
+        source_info::ArtifactEncoding::Binary if import.language == ArtifactLanguage::Pcode => {
+            // `start` is the offset from the disassembler's image base (see "Spans" in
+            // `ctadl_pcode`), which is the section-relative address consumers such as addr2line
+            // in the regression suite read; the base added back is the absolute address. When
+            // the base is unknown, the two are the same.
+            let address = Address::builder()
+                .absolute_address(pcode_absolute_address(import, start))
+                .relative_address(i64::from(start))
+                .kind(address_kind)
+                .build();
+            PhysicalLocation::builder()
+                .artifact_location(artifact_location)
+                .address(address)
+                .build()
+        }
+        _ => PhysicalLocation::builder()
+            .artifact_location(artifact_location)
+            .region(region)
+            .build(),
+    })
+}
+
+async fn format_source_info_results<P: AsRef<path::Path>>(
+    ctx: &ProjectContext<'_, P>,
+    sarif_data: &mut SarifData,
+) -> Result<(Vec<SarifResult>, PathStats), Error> {
+    let paths = &ctx.facts.paths;
+    // Every endpoint, in content order: the order of their results. Each has a seed row in
+    // `taint`.
+    let mut endpoints: Vec<&QueryEndpoint> = ctx.facts.taint.iter().map(|r| &r.4).collect();
+    endpoints.sort_unstable_by(|a, b| a.content_cmp(b));
+    endpoints.dedup();
+    // The endpoints on each vertex, in content order.
+    let mut endpoints_at: BTreeMap<FlowNode, Vec<&QueryEndpoint>> = BTreeMap::new();
+    for ep in &endpoints {
+        endpoints_at
+            .entry((ep.infunc, ep.vertex.0, ep.vertex.1))
+            .or_default()
+            .push(ep);
+    }
+    let path_ends: Vec<(Vec<&QueryEndpoint>, Vec<&QueryEndpoint>)> = paths
         .iter()
-        .map(|s| (s.func.id, s.insn.id))
+        .map(|path| {
+            let on = |v: &FlowNode| endpoints_at.get(v).map_or(&[][..], Vec::as_slice);
+            let start = (path.start.0, path.start.1, path.start.2);
+            let sources = on(&start)
+                .iter()
+                .copied()
+                .filter(|ep| path.starts_at(ep))
+                .collect();
+            let sinks = on(&path.sink)
+                .iter()
+                .copied()
+                .filter(|ep| path.ends_at(ep))
+                .collect();
+            (sources, sinks)
+        })
         .collect();
 
     // The call instruction a *call-arg* vertex belongs to. A call-arg vertex is an
@@ -2730,68 +2490,59 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         Some(InsnSiteId::new(node.0, insn_id))
     };
 
-    let mut path_sites = BTreeSet::new();
-    for (path, (_fs, details)) in &results_by_path {
-        for window in path.windows(2) {
-            if let Some(site) = site_by_edge.get(&(window[0], window[1]))
-                && seen_sites.insert((site.func_id.id, site.insn_id.id))
+    // The instructions whose locations are read: those a path's code flow can step on, and
+    // the call of every source and sink.
+    let mut sites: BTreeSet<(u32, u64)> = BTreeSet::new();
+    let mut add = |site: InsnSiteId| {
+        sites.insert((site.func_id.id, site.insn_id.id));
+    };
+    for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
+        // The call or return each interprocedural step takes.
+        for (edge, _) in &path.steps {
+            if let Some(packed) = edge.site()
+                && let Ok(site) = InsnSiteId::try_from(packed)
             {
-                path_sites.insert((site.func_id, site.insn_id));
+                add(site);
             }
         }
-        // An interprocedural transfer whose callee was summarized (not descended
-        // into) shows up as an *intra* summary edge between the call's actual-arg
-        // vertices -- e.g. `transfer(&x.b, y)` links `call-arg(3, 1)` (the tainted
-        // input) to `call-arg(3, 0).d` (the tainted output) with no Call/Return edge
-        // to anchor. The call instruction is therefore on no path *edge*, but each
-        // such call-arg *node* encodes it (see `call_arg_site`). Load those sites so
-        // the summarized call line is reported rather than silently elided.
-        for &n in path {
-            let node = &id_to_node[n as usize];
-            if let Some(site) = call_arg_site(node)
-                && seen_sites.insert((site.func_id.id, site.insn_id.id))
-            {
-                path_sites.insert((site.func_id, site.insn_id));
+        // Summarized calls, through their call-arg vertices (see `call_arg_site`).
+        for v in path.vertices() {
+            if let Some(site) = call_arg_site(&v) {
+                add(site);
             }
         }
-        // The endpoints are anchored at their call sites, and a source -> sink path
-        // walks the call-arg vertices via assign edges that carry no instruction. The
-        // source/sink call instructions are therefore not on any path edge; pull them
-        // from the endpoints so they are still loaded and reported as located sites.
-        for (src, sink, _lbl) in details {
-            for ep in std::iter::once(src).chain(sink.as_ref()) {
-                if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
-                    && seen_sites.insert((site.func_id.id, site.insn_id.id))
-                {
-                    path_sites.insert((site.func_id, site.insn_id));
-                }
+        // The endpoints' call sites.
+        for ep in sources.iter().chain(sinks) {
+            if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
+                add(site);
             }
+        }
+        // The call a flow path to an absorption ends at, where its result is located.
+        if path.absorbed.is_some()
+            && let Some(site) = call_arg_site(&path.sink)
+        {
+            add(site);
+        }
+    }
+    // Every source and sink result is located at its call, on a path or not.
+    for ep in &endpoints {
+        if let Some(site) = call_arg_site(&(ep.infunc, ep.vertex.0, ep.vertex.1)) {
+            add(site);
         }
     }
 
-    if !path_sites.is_empty() {
-        let tainted = TaintedInstructions {
-            tainted_insn: path_sites
-                .into_iter()
-                .map(|(f, i)| {
-                    (
-                        InsnSiteId::new(f, i).try_into().unwrap(),
-                        Label(*crate::facts::EMPTY_STR),
-                        FlowVariable::default(),
-                        Path::default(),
-                    )
-                })
-                .collect(),
-        };
-        let path_spans = find_source_ids(
+    let needed_spans = if sites.is_empty() {
+        Vec::new()
+    } else {
+        let sites: Vec<(u32, u64)> = sites.into_iter().collect();
+        find_source_ids(
             &ctx.index_dir
                 .as_ref()
                 .join(schema::index_source_map::FILENAME),
-            &tainted,
+            &sites,
         )
-        .await?;
-        needed_spans.extend(path_spans);
-    }
+        .await?
+    };
 
     let mut results: Vec<SarifResult> = Vec::new();
     let mut source_data = SourceLocationData::default();
@@ -2799,22 +2550,26 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
     for (&id, name) in &ctx.facts.id_to_name {
         source_data.id_to_name.insert(id, name.clone());
     }
-    populate_source_info(ctx, profile, sarif_data, &mut source_data, &needed_spans).await?;
+    populate_source_info(ctx, sarif_data, &mut source_data, &needed_spans).await?;
+    let site_callees = site_callees(&ctx.facts.call, &source_data.id_to_name);
 
-    let mut span_to_location: BTreeMap<SpanKey, Location> = BTreeMap::new();
-    for (span_key, _, _, location) in &source_data.batch_data {
-        span_to_location.insert(*span_key, location.clone());
-    }
-
-    let mut code_flows_by_span: BTreeMap<SpanKey, Vec<CodeFlow>> = BTreeMap::new();
-    for (path, (span_key, details)) in &results_by_path {
+    // Each path's own code flow, and the instruction of its last located step, if any: the
+    // result's primary location. A path that writes no step has neither, and so has a flow path
+    // to an absorption, whose result names its ends and its length alone.
+    let mut code_flows: Vec<Option<(CodeFlow, Option<(u32, u64)>)>> =
+        Vec::with_capacity(paths.len());
+    for (path, (sources, sinks)) in paths.iter().zip(&path_ends) {
+        if path.absorbed.is_some() {
+            code_flows.push(None);
+            continue;
+        }
+        let nodes: Vec<FlowNode> = path.vertices().collect();
         let mut thread_flow_locations = Vec::new();
         // The previous step's location identity, and its instruction.
         let mut last_loc_id: Option<(String, Option<String>)> = None;
         let mut last_site: Option<(u32, u64)> = None;
         // Monotonic step counter for the whole flow, surfaced as SARIF `executionOrder`
-        // so a viewer/`jq` can order steps unambiguously across the (possibly several)
-        // code flows a result carries.
+        // so a viewer/`jq` can order steps unambiguously.
         let mut exec_order: i64 = 0;
         // Resolve a function id to its (possibly obfuscated) fully-qualified name so a
         // step reads as `... in LX/09h;->A02(...)` rather than a bare vertex token.
@@ -2829,9 +2584,10 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // previous step's location. An `endpoint` step (`source ...`/`sink ...`) is deduped
         // only against a step at the same instruction: a source-level location can be a
         // whole statement (a CIL sequence point), so in `Sink(F(Source()))` every call has
-        // the one location, and deduping by it alone would drop the sink step. `message`
-        // describes the step (the full vertex — variable *and* access path — its function,
-        // and the edge kind); `kinds` are the
+        // the one location, and deduping by it alone would drop the sink step. The message,
+        // `<word> <vertex> in <function>`, and the step's properties are both rendered from
+        // `step`, so they cannot disagree about the vertex; whether the step is written does
+        // not depend on it. `kinds` are the
         // SARIF well-known step categories (`call`/`return`/`taint`); `exec_order` is
         // bumped so every emitted step carries its temporal order.
         let push_site_step = |thread_flow_locations: &mut Vec<ThreadFlowLocation>,
@@ -2841,7 +2597,8 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                               site: &InsnSiteId,
                               endpoint: bool,
                               kinds: Vec<String>,
-                              message: String| {
+                              word: &str,
+                              step: FlowStep| {
             let Some(loc) = source_data
                 .all_locations
                 .get(&(site.func_id.id, site.insn_id.id))
@@ -2887,6 +2644,19 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
             *last_loc_id = current_loc_id;
             *last_site = current_site;
             *exec_order += 1;
+            let vertex = vertex_text(&step.var, &step.path);
+            let message = format!("{word} {vertex} in {}", fname(step.named));
+            let mut properties =
+                BTreeMap::from([("taintVertex".to_string(), serde_json::json!(vertex))]);
+            match step.callee {
+                StepCallee::Endpoint => {}
+                StepCallee::Named(f) => {
+                    properties.insert("callee".to_string(), serde_json::json!(fname(f)));
+                }
+                StepCallee::Summarized => {
+                    properties.insert("summarized".to_string(), serde_json::json!(true));
+                }
+            }
             let mut loc_with_msg = loc.clone();
             loc_with_msg.message = Some(Message::builder().text(message).build());
             thread_flow_locations.push(
@@ -2894,38 +2664,84 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     .location(loc_with_msg)
                     .execution_order(*exec_order)
                     .kinds(kinds)
+                    .properties(
+                        PropertyBag::builder()
+                            .additional_properties(properties)
+                            .build(),
+                    )
                     .build(),
             );
+        };
+        // Emit an endpoint step placed in `function` at no instruction: the function's logical
+        // location and no physical one. It is never deduplicated, and the next located step
+        // is not deduplicated against the one before it.
+        let push_function_step = |sarif_data: &mut SarifData,
+                                  thread_flow_locations: &mut Vec<ThreadFlowLocation>,
+                                  last_loc_id: &mut Option<(String, Option<String>)>,
+                                  exec_order: &mut i64,
+                                  word: &str,
+                                  function: FunctionId,
+                                  at: &FlowNode| {
+            *last_loc_id = None;
+            *exec_order += 1;
+            let vertex = vertex_text(&at.1, &at.2);
+            let name = fname(function);
+            let message = format!("{word} {vertex} in {name}");
+            let location = Location::builder()
+                .message(Message::builder().text(message).build())
+                .logical_locations(vec![named_logical_location(sarif_data, name, "member")])
+                .build();
+            thread_flow_locations.push(
+                ThreadFlowLocation::builder()
+                    .location(location)
+                    .execution_order(*exec_order)
+                    .kinds(vec!["taint".to_string()])
+                    .properties(
+                        PropertyBag::builder()
+                            .additional_properties(BTreeMap::from([(
+                                "taintVertex".to_string(),
+                                serde_json::json!(vertex),
+                            )]))
+                            .build(),
+                    )
+                    .build(),
+            );
+        };
+        // The callee a step at the call `site` names when the path enters none.
+        let site_callee = |site: InsnSiteId| -> Option<FunctionId> {
+            PackedInsnSiteId::try_from(site)
+                .ok()
+                .and_then(|packed| site_callees.get(&packed))
+                .and_then(|callees| callees.first().copied())
         };
 
         // Lead with the source endpoints' call sites: because the endpoints are
         // anchored at call sites, the source/sink call instructions are not on any
         // path edge (the path walks call-arg vertices via assign edges), so they
-        // would otherwise be absent from the code flow.
-        for (src, _sink, _lbl) in details {
-            if let Some(site) = src.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
-                let callee = endpoint_callee(src, &call_callee);
-                push_site_step(
-                    &mut thread_flow_locations,
-                    &mut last_loc_id,
-                    &mut last_site,
-                    &mut exec_order,
-                    &site,
-                    true,
-                    vec!["taint".to_string()],
-                    format!(
-                        "source {}{} in {}",
-                        src.vertex.0,
-                        src.vertex.1.to_dot_string(),
-                        fname(callee)
-                    ),
-                );
-            }
+        // would otherwise be absent from the code flow. One step per call site, not per
+        // endpoint: a step at a site with no location is not deduplicated.
+        for (site, src) in endpoint_sites_of(sources) {
+            push_site_step(
+                &mut thread_flow_locations,
+                &mut last_loc_id,
+                &mut last_site,
+                &mut exec_order,
+                &site,
+                true,
+                vec!["taint".to_string()],
+                "source",
+                FlowStep {
+                    var: src.vertex.0,
+                    path: src.vertex.1,
+                    callee: StepCallee::Endpoint,
+                    named: endpoint_callee(src, &site_callees),
+                },
+            );
         }
         // The source and sink endpoints are reported by the leading/trailing steps
         // above and below; interior call-arg steps must not collide with them.
         // `push_site_step` dedups by *location*, so an interior step must be skipped
-        // whenever it lands on a source/sink endpoint's node OR its call *instruction*
+        // whenever it lands on a source/sink endpoint's vertex OR its call *instruction*
         // -- otherwise, emitted first, its `call ...` message pre-empts the endpoint's
         // `source ...`/`sink ...` step (the code-flow integrity check keys on those).
         // The instruction guard matters because a call passes several actual-arg
@@ -2933,75 +2749,143 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
         // call the sink is anchored on (e.g. `call-arg(43, -2)` when the sink is
         // `call-arg(43, 0)`), which shares the sink's location and would otherwise
         // swallow its step.
-        let endpoint_node_ids: BTreeSet<u32> = details
+        let endpoint_vertices = [nodes[0], path.sink];
+        let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = sources
             .iter()
-            .flat_map(|(src, sink, _)| std::iter::once(src).chain(sink.as_ref()))
-            .filter_map(|ep| {
-                node_to_id
-                    .get(&(ep.infunc, ep.vertex.0, ep.vertex.1))
-                    .copied()
-            })
-            .collect();
-        let endpoint_sites: BTreeSet<(FunctionId, InsnId)> = details
-            .iter()
-            .flat_map(|(src, sink, _)| std::iter::once(src).chain(sink.as_ref()))
+            .chain(sinks)
             .filter_map(|ep| ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()))
             .map(|s| (s.func_id, s.insn_id))
             .collect();
 
-        // Walk the path edge-by-edge: each consecutive `(src_id, dst_id)` pair is
-        // a graph edge, and `site_by_edge` gives the call instruction that edge
-        // flowed through. Attributing per edge keeps each call site distinct even
-        // when the same variable participates in several calls.
-        for window in path.windows(2) {
-            let (src_id, dst_id) = (window[0], window[1]);
-            if let Some(site) = site_by_edge.get(&(src_id, dst_id)) {
-                let dst_node = &id_to_node[dst_id as usize];
-                let kind = match edge_by_edge.get(&(src_id, dst_id)) {
-                    Some(FlowEdge::Call(_)) => "call",
-                    Some(FlowEdge::Return(_)) => "return",
-                    _ => "taint",
+        // A global endpoint has no call site. Its step is where a function takes the taint out
+        // of a global source (the first step from a vertex on a global to one that is not) or
+        // puts it into a global sink (the last step the other way). The steps before a
+        // take-out step and after a put-in step are all between globals and write nothing, so
+        // these steps open and close the code flow.
+        let on_global = |i: usize| nodes[i].1.is_global();
+        let take_out = sources
+            .first()
+            .is_some_and(|s| s.vertex.0.is_global())
+            .then(|| (0..path.steps.len()).find(|&i| on_global(i) && !on_global(i + 1)))
+            .flatten();
+        let put_in = sinks
+            .first()
+            .is_some_and(|s| s.vertex.0.is_global())
+            .then(|| (0..path.steps.len()).rfind(|&i| !on_global(i) && on_global(i + 1)))
+            .flatten();
+        // An endpoint step whose function end is a call argument is at that call, and takes
+        // the place of the `call` step landing on that vertex.
+        let endpoint_landing: BTreeSet<FlowNode> = take_out
+            .map(|i| nodes[i + 1])
+            .into_iter()
+            .chain(put_in.map(|i| nodes[i]))
+            .filter(|v| call_arg_site(v).is_some())
+            .collect();
+
+        // Walk the path step by step: each step takes one edge, and a call or return edge
+        // carries the call instruction it flowed through. Attributing per edge keeps each
+        // call site distinct even when the same variable participates in several calls.
+        for (i, (edge, dst_node)) in path.steps.iter().enumerate() {
+            let src_node = &nodes[i];
+            let endpoint_step = if take_out == Some(i) {
+                Some(("source", *dst_node, *src_node))
+            } else if put_in == Some(i) {
+                Some(("sink", *src_node, *dst_node))
+            } else {
+                None
+            };
+            if let Some((word, function_end, global_end)) = endpoint_step {
+                match call_arg_site(&function_end) {
+                    // Named by the call's callee, as a source or sink at a call is. It is not
+                    // deduplicated: the step before it can be at the same call (the other end's
+                    // step, or a return from the call), and the code flow needs both ends.
+                    Some(site) => {
+                        last_loc_id = None;
+                        push_site_step(
+                            &mut thread_flow_locations,
+                            &mut last_loc_id,
+                            &mut last_site,
+                            &mut exec_order,
+                            &site,
+                            true,
+                            vec!["taint".to_string()],
+                            word,
+                            FlowStep {
+                                var: global_end.1,
+                                path: global_end.2,
+                                callee: StepCallee::Endpoint,
+                                named: site_callee(site).unwrap_or(function_end.0),
+                            },
+                        )
+                    }
+                    None => push_function_step(
+                        sarif_data,
+                        &mut thread_flow_locations,
+                        &mut last_loc_id,
+                        &mut exec_order,
+                        word,
+                        function_end.0,
+                        &global_end,
+                    ),
+                }
+            }
+            if let Some(site) = edge.site().and_then(|p| InsnSiteId::try_from(p).ok()) {
+                let (kind, callee) = match edge {
+                    FlowEdge::Call(_) => ("call", dst_node.0),
+                    // The function returned from; the message names the one returned into.
+                    FlowEdge::Return(_) => ("return", src_node.0),
+                    other => unreachable!("an edge with a call site is {other:?}"),
                 };
                 push_site_step(
                     &mut thread_flow_locations,
                     &mut last_loc_id,
                     &mut last_site,
                     &mut exec_order,
-                    site,
+                    &site,
                     false,
                     vec![kind.to_string()],
-                    format!(
-                        "{} {}{} in {}",
-                        kind,
-                        dst_node.1,
-                        dst_node.2.to_dot_string(),
-                        fname(dst_node.0)
-                    ),
+                    kind,
+                    FlowStep {
+                        var: dst_node.1,
+                        path: dst_node.2,
+                        callee: StepCallee::Named(callee),
+                        named: dst_node.0,
+                    },
                 );
             }
             // A summarized callee contributes no Call/Return edge, so its call line
-            // would be skipped by the `site_by_edge` walk above. Surface it from the
-            // destination *node* instead: an interior *call-arg* vertex is an actual
-            // argument at a call and encodes that call's instruction, so emitting a
-            // step there reports the summarized call (e.g. `transfer(&x.b, y)`) that
-            // the taint flowed through. Deduping by location collapses the call's
-            // several actual-arg vertices to one step.
+            // would be skipped by the edge walk above. Surface it from the destination
+            // *vertex* instead: an interior *call-arg* vertex is an actual argument at a
+            // call and encodes that call's instruction, so emitting a step there reports
+            // the summarized call (e.g. `transfer(&x.b, y)`) that the taint flowed
+            // through. Deduping by location collapses the call's several actual-arg
+            // vertices to one step.
             //
             // Restricting to call-arg vertices is what keeps this precise: the locals
             // and formals a summary threads through include ones that merely feed the
             // final sink, and surfacing those would both pre-empt that sink's
             // `sink ...` step and, in a case whose point is a *clean* sibling sink,
             // wrongly report its line.
-            let dst_node = &id_to_node[dst_id as usize];
-            if !endpoint_node_ids.contains(&dst_id)
+            //
+            // The path leaves the call-arg vertex either by a call edge, entering that edge's
+            // callee, or by an edge that stands for the call's effect (a summary or a model,
+            // to another argument of the call or to a global), entering none.
+            if !endpoint_vertices.contains(dst_node)
+                && !endpoint_landing.contains(dst_node)
                 && let Some(site) = call_arg_site(dst_node)
                 && !endpoint_sites.contains(&(site.func_id, site.insn_id))
             {
-                let callee = InsnSiteId::new(site.func_id, site.insn_id)
-                    .try_into()
-                    .ok()
-                    .and_then(|packed| call_callee.get(&packed).copied())
-                    .unwrap_or(dst_node.0);
+                let entered = path.steps.get(i + 1).and_then(|(next, to)| match next {
+                    FlowEdge::Call(_) => Some(to.0),
+                    _ => None,
+                });
+                let (callee, named) = match entered {
+                    Some(f) => (StepCallee::Named(f), f),
+                    None => (
+                        StepCallee::Summarized,
+                        site_callee(site).unwrap_or(dst_node.0),
+                    ),
+                };
                 push_site_step(
                     &mut thread_flow_locations,
                     &mut last_loc_id,
@@ -3010,255 +2894,176 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     &site,
                     false,
                     vec!["call".to_string()],
-                    format!(
-                        "call {}{} in {}",
-                        dst_node.1,
-                        dst_node.2.to_dot_string(),
-                        fname(callee)
-                    ),
+                    "call",
+                    FlowStep {
+                        var: dst_node.1,
+                        path: dst_node.2,
+                        callee,
+                        named,
+                    },
                 );
             }
         }
         // Close with the sink endpoints' call sites, for the same reason.
-        for (_src, sink, _lbl) in details {
-            if let Some(s) = sink.as_ref()
-                && let Some(site) = s.call_site.and_then(|p| InsnSiteId::try_from(&p).ok())
-            {
-                let callee = endpoint_callee(s, &call_callee);
-                push_site_step(
-                    &mut thread_flow_locations,
-                    &mut last_loc_id,
-                    &mut last_site,
-                    &mut exec_order,
-                    &site,
-                    true,
-                    vec!["taint".to_string()],
-                    format!(
-                        "sink {}{} in {}",
-                        s.vertex.0,
-                        s.vertex.1.to_dot_string(),
-                        fname(callee)
-                    ),
-                );
-            }
-        }
-
-        if !thread_flow_locations.is_empty() {
-            code_flows_by_span.entry(*span_key).or_default().push(
-                CodeFlow::builder()
-                    .thread_flows(vec![
-                        ThreadFlow::builder()
-                            .locations(thread_flow_locations)
-                            .build(),
-                    ])
-                    .build(),
+        for (site, s) in endpoint_sites_of(sinks) {
+            push_site_step(
+                &mut thread_flow_locations,
+                &mut last_loc_id,
+                &mut last_site,
+                &mut exec_order,
+                &site,
+                true,
+                vec!["taint".to_string()],
+                "sink",
+                FlowStep {
+                    var: s.vertex.0,
+                    path: s.vertex.1,
+                    callee: StepCallee::Endpoint,
+                    named: endpoint_callee(s, &site_callees),
+                },
             );
         }
+
+        code_flows.push((!thread_flow_locations.is_empty()).then(|| {
+            let code_flow = CodeFlow::builder()
+                .thread_flows(vec![
+                    ThreadFlow::builder()
+                        .locations(thread_flow_locations)
+                        .build(),
+                ])
+                .build();
+            (code_flow, last_site)
+        }));
     }
 
-    // Now build results for tainted instructions (only for Debug or Machine profiles)
-    if matches!(profile, SarifProfile::Debug | SarifProfile::Machine) {
-        let tainted_span_ids: BTreeSet<SpanKey> =
-            ctx.source_spans.iter().map(|s| s.key()).collect();
-
-        let mut results_by_span: BTreeMap<SpanKey, SarifResult> = BTreeMap::new();
-        for (span_key, func_id, insn_id, location) in &source_data.batch_data {
-            if !tainted_span_ids.contains(span_key) {
-                continue;
-            }
-            if results_by_span.contains_key(span_key) {
-                continue;
-            }
-
-            let mut all_labels = BTreeSet::new();
-            let mut labels_to_vertices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            if let Some(details) = ctx.details_by_span.get(span_key) {
-                for (lbl, _func_id, var, pth) in details {
-                    all_labels.insert(lbl.clone());
-                    let vertex = format!("{}{}", var, pth.to_dot_string());
-                    labels_to_vertices
-                        .entry(lbl.to_string())
-                        .or_default()
-                        .insert(vertex);
-                }
-            }
-
-            let mut sorted_labels: Vec<String> =
-                all_labels.into_iter().map(|l| l.to_string()).collect();
-            sorted_labels.sort();
-
-            let msg_text = if sorted_labels.is_empty() {
-                format!("span {}", span_key.1.0)
-            } else {
-                format!("Taint flow labelled '{}'", sorted_labels.join("', '"))
-            };
-
-            let mut final_msg_text = msg_text;
-            if matches!(profile, SarifProfile::Machine) {
-                const COMPACT_MAX_MESSAGE_CHARS: usize = 100;
-                if let Some((byte_idx, _)) =
-                    final_msg_text.char_indices().nth(COMPACT_MAX_MESSAGE_CHARS)
-                {
-                    final_msg_text.truncate(byte_idx);
-                }
-            }
-
-            let mut additional_properties = BTreeMap::from([
-                ("taintLabels".to_string(), serde_json::json!(sorted_labels)),
-                (
-                    "taintVertices".to_string(),
-                    serde_json::json!(labels_to_vertices),
-                ),
-            ]);
-            if profile == SarifProfile::Debug {
-                // The span id alone does not identify a location in a multi-import project --
-                // each import numbers its spans from zero -- so name the import beside it.
-                additional_properties
-                    .insert("fileSpanId".to_string(), serde_json::json!(span_key.1.0));
-                additional_properties.insert(
-                    "import".to_string(),
-                    serde_json::json!(import_name(ctx.imports, span_key.0)),
-                );
-                additional_properties.insert("funcId".to_string(), serde_json::json!(*func_id));
-                additional_properties.insert("insnId".to_string(), serde_json::json!(*insn_id));
-            }
-            let properties = PropertyBag::builder()
-                .additional_properties(additional_properties)
-                .build();
-
-            let result = SarifResult::builder()
-                .rule_id(TAINTED_INSTRUCTION_RULE_ID.to_string())
-                .kind(ResultKind::Informational)
-                .level(ResultLevel::None)
-                .message(Message::builder().text(final_msg_text).build())
-                .locations(vec![location.clone()])
-                .properties(properties)
-                .build();
-
-            results_by_span.insert(*span_key, result);
+    // Each global's declaring imports, for naming a source or sink on one. An index
+    // without the table (a test fixture) names a global by itself.
+    let globals = schema::globals::try_load(ctx.index_dir.as_ref()).unwrap_or_default();
+    let mut global_programs: BTreeMap<crate::facts::GlobalId, Vec<String>> = BTreeMap::new();
+    for (g, import, _) in &globals {
+        let programs = global_programs.entry(*g).or_default();
+        let name = import_name(ctx.imports, *import);
+        if !programs.contains(&name) {
+            programs.push(name);
         }
-        results.extend(results_by_span.into_values());
     }
-
+    // Only the globals a source or sink is on are located, so a project of many imports, each
+    // declaring globals, reads no source-info table for a query with no endpoint on a global.
+    let endpoint_globals: BTreeSet<crate::facts::GlobalId> = endpoints
+        .iter()
+        .filter_map(|ep| ep.vertex.0.as_global())
+        .collect();
+    let located: Vec<_> = globals
+        .iter()
+        .filter(|(g, _, _)| endpoint_globals.contains(g))
+        .cloned()
+        .collect();
+    let global_declarations = global_declarations(ctx, sarif_data, &located).await?;
+    let names = EndpointNames {
+        global_programs: &global_programs,
+        id_to_name: &source_data.id_to_name,
+        site_callees: &site_callees,
+    };
     // Which sources and sinks actually matched is part of what the run *did*, so it is
-    // reported in every profile rather than only where the extra detail was wanted. These
-    // stay `kind: "informational"` / `level: "none"`: they are context, not findings.
-    results.extend(format_source_sink_results(
+    // reported beside the paths. These stay `kind: "informational"` / `level: "none"`: they are
+    // context, not findings.
+    let (source_sink_results, ends) = format_source_sink_results(
         sarif_data,
         &endpoints,
-        &source_data.id_to_name,
-        &call_callee,
-        &site_by_var,
+        &names,
+        &global_declarations,
         &source_data.all_locations,
-    ));
+    );
+    results.extend(source_sink_results);
 
-    if profile == SarifProfile::Agent {
-        results.extend(format_absorbing_function_results(
-            sarif_data,
-            &ctx.taint_results.absorbing_functions,
-            &source_data.id_to_name,
-        ));
-    }
-
-    // Now build results for paths (for Human, Debug, or Agent profiles, one per path)
+    // Each absorbed end, built once: the results of `each source -> each absorbing` outnumber
+    // the call arguments they end at.
+    let mut absorbed_ends: HashMap<(FlowNode, FunctionId, FormalIndex), AbsorbedEnd> =
+        HashMap::new();
     let mut path_stats = PathStats::default();
-    if profile_finds_paths(profile) {
-        for (_path, (span_key, details)) in results_by_path {
-            let location = if let Some(loc) = span_to_location.get(&span_key) {
-                loc.clone()
+    for ((path, (sources, sinks)), code_flow) in paths.iter().zip(&path_ends).zip(code_flows) {
+        let taint_labels = distinct_labels(sources);
+
+        // Name the source and sink functions so consumers can match on them directly
+        // instead of reconstructing them from the taint statement vertex -- see
+        // `endpoint_callees`. `taintLabels` holds the kinds of the path's sources and
+        // `sinkLabels` those of its sinks, either possibly empty; these add the *function
+        // names* of the same endpoints.
+        let mut source_functions: BTreeSet<String> = BTreeSet::new();
+        let mut sink_functions: BTreeSet<String> = BTreeSet::new();
+        let function_names = |ep: &QueryEndpoint| -> Vec<String> {
+            endpoint_callees(ep, &site_callees)
+                .iter()
+                .filter_map(|f| source_data.id_to_name.get(&f.id).cloned())
+                .collect()
+        };
+        for src in sources {
+            source_functions.extend(function_names(src));
+        }
+        for sink in sinks {
+            sink_functions.extend(function_names(sink));
+        }
+        let source_functions: Vec<String> = source_functions.into_iter().collect();
+        let sink_functions: Vec<String> = sink_functions.into_iter().collect();
+
+        // Every source of the path is on its start node and every sink on its last vertex, so
+        // they agree in vertex and saturating flag; the call site follows from the vertex. Each
+        // list therefore names one end, written as its endpoint's result is.
+        debug_assert!(sources.iter().chain(sinks).all(|ep| {
+            let first = if ep.direction == crate::facts::TaintDirection::Forward {
+                sources[0]
             } else {
-                // A path was found but has nowhere to be reported. Counted so the run can
-                // say so via `CTADL0103` instead of dropping it in silence.
-                path_stats.dropped_no_location += 1;
-                continue;
+                sinks[0]
             };
+            (ep.infunc, ep.vertex, ep.saturating, ep.call_site)
+                == (
+                    first.infunc,
+                    first.vertex,
+                    first.saturating,
+                    first.call_site,
+                )
+        }));
+        let mut additional_properties = BTreeMap::from([
+            ("taintLabels".to_string(), serde_json::json!(taint_labels)),
+            ("source".to_string(), ends[sources[0]].clone()),
+        ]);
+        if !source_functions.is_empty() {
+            additional_properties.insert(
+                "sourceFunctions".to_string(),
+                serde_json::json!(source_functions),
+            );
+        }
 
-            let mut labels_set = BTreeSet::new();
-
-            for (src, _sink, _) in &details {
-                labels_set.insert(src.label.to_string());
-            }
-
-            let mut sorted_labels: Vec<String> = labels_set.into_iter().collect();
-            sorted_labels.sort();
-
-            let mut labels_to_vertices: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            if let Some(details) = ctx.details_by_span.get(&span_key) {
-                for (lbl, _func_id, var, pth) in details {
-                    let vertex = format!("{}{}", var, pth.to_dot_string());
-                    labels_to_vertices
-                        .entry(lbl.to_string())
-                        .or_default()
-                        .insert(vertex);
-                }
-            }
-
-            let msg_text = format!("Taint flow labelled '{}'", sorted_labels.join("', '"));
-
-            let mut final_msg_text = msg_text;
-            if matches!(profile, SarifProfile::Machine) {
-                const COMPACT_MAX_MESSAGE_CHARS: usize = 100;
-                if let Some((byte_idx, _)) =
-                    final_msg_text.char_indices().nth(COMPACT_MAX_MESSAGE_CHARS)
-                {
-                    final_msg_text.truncate(byte_idx);
-                }
-            }
-
-            // Resolve the source/sink callee name(s) so consumers can match on
-            // the function directly instead of reconstructing it from the taint
-            // statement vertex. The model attaches an endpoint to the callee
-            // method (e.g. `nvram_get` / `system`); after call-site anchoring the
-            // endpoint's `infunc` is the *caller*, so the modeled method is the
-            // callee at its `call_site` -- see `endpoint_callee`. `taintLabels`
-            // carries the source *kind*; this adds the source/sink *function names*.
-            let mut source_functions: BTreeSet<String> = BTreeSet::new();
-            let mut sink_functions: BTreeSet<String> = BTreeSet::new();
-            for (src, sink_opt, _lbl) in &details {
-                if let Some(name) = source_data
-                    .id_to_name
-                    .get(&endpoint_callee(src, &call_callee).id)
-                {
-                    source_functions.insert(name.clone());
-                }
-                if let Some(sink) = sink_opt
-                    && let Some(name) = source_data
-                        .id_to_name
-                        .get(&endpoint_callee(sink, &call_callee).id)
-                {
-                    sink_functions.insert(name.clone());
-                }
-            }
-            let source_functions: Vec<String> = source_functions.into_iter().collect();
-            let sink_functions: Vec<String> = sink_functions.into_iter().collect();
-
-            let mut additional_properties = BTreeMap::from([
-                ("taintLabels".to_string(), serde_json::json!(sorted_labels)),
-                (
-                    "taintVertices".to_string(),
-                    serde_json::json!(labels_to_vertices),
-                ),
-            ]);
-            if let Some(first) = source_functions.first() {
-                additional_properties.insert("sourceCallee".to_string(), serde_json::json!(first));
+        // A flow path to a sink is a `C0001` finding; a flow path to an absorption is a `C0007`
+        // result for a person to review, which names no sink.
+        let absorbed = path.absorbed.map(|absorbed| {
+            let end = absorbed_ends
+                .entry((path.sink, absorbed.callee, absorbed.argument))
+                .or_insert_with(|| {
+                    absorbed_end(
+                        sarif_data,
+                        path.sink,
+                        absorbed,
+                        &names,
+                        &source_data.all_locations,
+                    )
+                });
+            (absorbed, &*end)
+        });
+        let mut result = match absorbed {
+            None => {
                 additional_properties.insert(
-                    "sourceFunctions".to_string(),
-                    serde_json::json!(source_functions),
+                    "sinkLabels".to_string(),
+                    serde_json::json!(distinct_labels(sinks)),
                 );
-            }
-            if let Some(first) = sink_functions.first() {
-                additional_properties.insert("sinkCallee".to_string(), serde_json::json!(first));
-                additional_properties.insert(
-                    "sinkFunctions".to_string(),
-                    serde_json::json!(sink_functions),
-                );
-            }
-            let properties = PropertyBag::builder()
-                .additional_properties(additional_properties)
-                .build();
-
-            if let Some(code_flows) = code_flows_by_span.get(&span_key) {
-                let result = SarifResult::builder()
+                additional_properties.insert("sink".to_string(), ends[sinks[0]].clone());
+                if !sink_functions.is_empty() {
+                    additional_properties.insert(
+                        "sinkFunctions".to_string(),
+                        serde_json::json!(sink_functions),
+                    );
+                }
+                SarifResult::builder()
                     .rule_id(TAINTED_PATH_RULE_ID.to_string())
                     // A reported taint path is a finding, not a note: `kind: "fail"` puts
                     // it on the same axis as the `open`/`notApplicable` states the rule
@@ -3266,216 +3071,480 @@ async fn format_source_info_results<P: AsRef<path::Path>>(
                     // `open` here would be incoherent.
                     .kind(ResultKind::Fail)
                     .level(ResultLevel::Warning)
-                    .message(Message::builder().text(final_msg_text).build())
-                    .locations(vec![location])
-                    .properties(properties)
-                    .code_flows(code_flows.clone())
-                    .build();
-
-                results.push(result);
-                path_stats.reported += 1;
-            } else {
-                // Same silent drop as above, one step later: located, but no code flow
-                // survived to describe it.
-                path_stats.dropped_no_location += 1;
+                    .message(Message::builder().text("Taint flow").build())
+                    .build()
+            }
+            Some((absorbed, end)) => {
+                additional_properties.insert("absorbed".to_string(), end.end.clone());
+                if let Some(calls) = absorbed.call_sites {
+                    additional_properties
+                        .insert("callSitesReached".to_string(), serde_json::json!(calls));
+                }
+                additional_properties.insert(
+                    "flowPathLength".to_string(),
+                    serde_json::json!(absorbed.length),
+                );
+                SarifResult::builder()
+                    .rule_id(ABSORBING_FUNCTION_RULE_ID.to_string())
+                    // Not a flaw but a place where the analysis lost the data, which a person
+                    // should look at. §3.27.10: when `kind` is not "fail", `level` SHALL be
+                    // "none".
+                    .kind(ResultKind::Review)
+                    .level(ResultLevel::None)
+                    .message(
+                        Message::builder()
+                            .text(format!(
+                                "Taint reaches argument {} of {}, which has no body and no model",
+                                absorbed.argument, end.callee
+                            ))
+                            .build(),
+                    )
+                    .build()
+            }
+        };
+        match (absorbed, code_flow) {
+            // At the call whose argument absorbs the taint, or where its callee is named.
+            (Some((_, end)), _) => result.locations = Some(vec![end.location.clone()]),
+            (None, Some((code_flow, Some(site)))) => {
+                // The primary location is the last located step's.
+                let location = source_data.all_locations[&site].clone();
+                // The path's vertices at that location.
+                let mut at_location: BTreeSet<String> = BTreeSet::new();
+                for v in path.vertices() {
+                    if let Some(s) = call_arg_site(&v)
+                        && source_data
+                            .all_locations
+                            .get(&(s.func_id.id, s.insn_id.id))
+                            .is_some_and(|l| l.physical_location == location.physical_location)
+                    {
+                        at_location.insert(vertex_text(&v.1, &v.2));
+                    }
+                }
+                additional_properties
+                    .insert("taintVertices".to_string(), serde_json::json!(at_location));
+                result.locations = Some(vec![location]);
+                result.code_flows = Some(vec![code_flow]);
+            }
+            (None, code_flow) => {
+                // No step of the path has a line: it is located where its sink is named.
+                let (_, logical_location) = endpoint_logical_location(sarif_data, sinks[0], &names);
+                result.locations = Some(vec![
+                    Location::builder()
+                        .logical_locations(vec![logical_location])
+                        .build(),
+                ]);
+                match code_flow {
+                    Some((code_flow, _)) => result.code_flows = Some(vec![code_flow]),
+                    None => path_stats.without_code_flow += 1,
+                }
             }
         }
+        result.properties = Some(
+            PropertyBag::builder()
+                .additional_properties(additional_properties)
+                .build(),
+        );
+        results.push(result);
+        path_stats.reported += 1;
     }
 
     Ok((results, path_stats))
 }
 
-/// The callee function an endpoint denotes for source/sink *naming*.
+/// The distinct kinds of `endpoints`, sorted.
+fn distinct_labels(endpoints: &[&QueryEndpoint]) -> Vec<String> {
+    let labels: BTreeSet<String> = endpoints
+        .iter()
+        .flat_map(|ep| &ep.labels)
+        .map(|l| l.to_string())
+        .collect();
+    labels.into_iter().collect()
+}
+
+/// Each distinct call site of `endpoints`, in site order, with the first endpoint anchored
+/// at it.
+fn endpoint_sites_of<'a>(
+    endpoints: &[&'a QueryEndpoint],
+) -> BTreeMap<InsnSiteId, &'a QueryEndpoint> {
+    let mut sites = BTreeMap::new();
+    for ep in endpoints {
+        if let Some(site) = ep.call_site.and_then(|p| InsnSiteId::try_from(&p).ok()) {
+            sites.entry(site).or_insert(*ep);
+        }
+    }
+    sites
+}
+
+/// A vertex as it is written: its variable, then its access path (`call-arg(3, 0).foo`).
+fn vertex_text(var: &FlowVariable, path: &Path) -> String {
+    format!("{var}{}", path.to_dot_string())
+}
+
+/// A code-flow step before it is written: the one vertex it is at, what it says about the
+/// callee of its call, and the function its message names.
+struct FlowStep {
+    var: FlowVariable,
+    path: Path,
+    callee: StepCallee,
+    named: FunctionId,
+}
+
+/// What a code-flow step says about the callee of the call it is at.
+enum StepCallee {
+    /// A source or sink step says nothing: every callee of its call site is in its result's
+    /// `sourceFunctions` or `sinkFunctions`.
+    Endpoint,
+    /// `callee`: the function the path enters at the call, or, on a return step, the one it
+    /// returns from.
+    Named(FunctionId),
+    /// `summarized: true`: the path crosses the call by its effect (a summary or a model)
+    /// without entering a callee, so no callee is named.
+    Summarized,
+}
+
+/// Each call site's callees in the final call graph, sorted by the name that is written and
+/// then deduplicated by it, so the order depends on the program's names, not on its function
+/// ids or the order of the call list. A function with no name sorts as `func#<id>`, the text a
+/// step's message gives it. Functions with one name are one entry: nothing written tells them
+/// apart.
+fn site_callees(
+    call: &[(PackedInsnSiteId, FunctionId)],
+    id_to_name: &BTreeMap<u32, String>,
+) -> BTreeMap<PackedInsnSiteId, Vec<FunctionId>> {
+    let name = |f: &FunctionId| -> Cow<'_, str> {
+        match id_to_name.get(&f.id) {
+            Some(n) => Cow::Borrowed(n.as_str()),
+            None => Cow::Owned(format!("func#{}", f.id)),
+        }
+    };
+    let mut by_site: BTreeMap<PackedInsnSiteId, Vec<FunctionId>> = BTreeMap::new();
+    for (site, callee) in call {
+        by_site.entry(*site).or_default().push(*callee);
+    }
+    for callees in by_site.values_mut() {
+        // The id breaks ties between functions with one name, so the one kept does not
+        // depend on the order of the call list.
+        callees.sort_by(|a, b| name(a).cmp(&name(b)).then(a.id.cmp(&b.id)));
+        callees.dedup_by(|a, b| name(a) == name(b));
+    }
+    by_site
+}
+
+/// Every function an endpoint denotes for source/sink *naming*, in [`site_callees`] order.
 ///
 /// A source/sink is modeled on the framework method it calls (e.g.
 /// `ContentResolver.query`). A call-site-anchored endpoint's `infunc` is the
 /// *caller* (the app method containing the call) and `vertex` is the call-arg
-/// vertex; the modeled method is the callee at `call_site`. Recover it via the static call graph so reported source/sink callees stay the
-/// framework method, not the caller. Function-anchored endpoints (no call site:
+/// vertex; the modeled method is a callee at `call_site`, and the endpoint does not
+/// record which one, so this is all of them. Function-anchored endpoints (no call site:
 /// a local/global port or a callee with no callers) keep `infunc`.
-fn endpoint_callee(
-    ep: &QueryEndpoint,
-    call_callee: &BTreeMap<PackedInsnSiteId, FunctionId>,
-) -> FunctionId {
+fn endpoint_callees<'a>(
+    ep: &'a QueryEndpoint,
+    site_callees: &'a BTreeMap<PackedInsnSiteId, Vec<FunctionId>>,
+) -> &'a [FunctionId] {
     ep.call_site
-        .and_then(|site| call_callee.get(&site).copied())
-        .unwrap_or(ep.infunc)
+        .and_then(|site| site_callees.get(&site))
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&ep.infunc))
 }
 
-fn format_source_sink_results(
-    sarif_data: &mut SarifData,
-    endpoints: &BTreeSet<&QueryEndpoint>,
-    id_to_name: &BTreeMap<u32, String>,
-    call_callee: &BTreeMap<PackedInsnSiteId, FunctionId>,
-    site_by_var: &BTreeMap<(FunctionId, FlowVariable), (FunctionId, InsnId)>,
-    all_locations: &BTreeMap<(u32, u64), Location>,
-) -> Vec<SarifResult> {
-    let mut source_sink_results = Vec::new();
+/// The one function an endpoint is named by where one is written: the first of
+/// [`endpoint_callees`].
+fn endpoint_callee(
+    ep: &QueryEndpoint,
+    site_callees: &BTreeMap<PackedInsnSiteId, Vec<FunctionId>>,
+) -> FunctionId {
+    endpoint_callees(ep, site_callees)[0]
+}
 
-    // Collect all source and sink nodes with their endpoints
+/// What names a source or sink: the programs declaring each global, function names, and each
+/// call site's callees.
+struct EndpointNames<'a> {
+    global_programs: &'a BTreeMap<crate::facts::GlobalId, Vec<String>>,
+    id_to_name: &'a BTreeMap<u32, String>,
+    site_callees: &'a BTreeMap<PackedInsnSiteId, Vec<FunctionId>>,
+}
+
+/// The logical location naming `endpoint`, added to the run's logical locations if it is new,
+/// and the owner its message names: `function <name>`, or `global <programs>::<name>`.
+///
+/// A global is anchored at no function. It is named by a logical location naming the programs
+/// that declare it and the global, `<import>::$name`; a global several imports declare is one
+/// variable, named by each. Any other endpoint is named by the function it denotes (see
+/// [`endpoint_callee`]).
+fn endpoint_logical_location(
+    sarif_data: &mut SarifData,
+    endpoint: &QueryEndpoint,
+    names: &EndpointNames<'_>,
+) -> (String, LogicalLocation) {
+    let (owner, fully_qualified_name, kind) = match endpoint.vertex.0.as_global() {
+        Some(g) => {
+            let programs = names
+                .global_programs
+                .get(&g)
+                .map(|p| p.join(", "))
+                .unwrap_or_default();
+            let fq = if programs.is_empty() {
+                g.to_string()
+            } else {
+                format!("{programs}::{g}")
+            };
+            (format!("global {fq}"), fq, "variable")
+        }
+        None => {
+            let callee_id = endpoint_callee(endpoint, names.site_callees);
+            let name = names
+                .id_to_name
+                .get(&callee_id.id)
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string());
+            (format!("function {name}"), name, "member")
+        }
+    };
+    (
+        owner,
+        named_logical_location(sarif_data, fully_qualified_name, kind),
+    )
+}
+
+/// A reference to the run's logical location named `fully_qualified_name`, added if it is new.
+fn named_logical_location(
+    sarif_data: &mut SarifData,
+    fully_qualified_name: String,
+    kind: &str,
+) -> LogicalLocation {
+    let loc_idx = *sarif_data
+        .global_logical_locations_map
+        .entry(fully_qualified_name.clone())
+        .or_insert_with(|| {
+            let idx = sarif_data.global_logical_locations.len();
+            sarif_data.global_logical_locations.push(
+                LogicalLocation::builder()
+                    .kind(kind)
+                    .name(fully_qualified_name.clone())
+                    .fully_qualified_name(fully_qualified_name)
+                    .build(),
+            );
+            idx
+        });
+    LogicalLocation::builder().index(loc_idx as i64).build()
+}
+
+/// Where an endpoint is: its vertex as written, the owner its message names, the function that
+/// holds its call when it is at one, and its locations, each naming the endpoint's logical
+/// location. Its `C0003`/`C0004` result and a path's end on it are both written from this, so
+/// they agree.
+struct EndpointPlace {
+    vertex: String,
+    owner: String,
+    caller: Option<String>,
+    locations: Vec<Location>,
+}
+
+impl EndpointPlace {
+    /// A path result's `source` or `sink` property on this endpoint. `saturating` is a source's
+    /// flag, and `None` for a sink.
+    fn end(&self, saturating: Option<bool>) -> serde_json::Value {
+        let mut end = serde_json::Map::new();
+        end.insert("taintVertex".to_string(), serde_json::json!(self.vertex));
+        end.insert("owner".to_string(), serde_json::json!(self.owner));
+        if let Some(caller) = &self.caller {
+            end.insert("caller".to_string(), serde_json::json!(caller));
+        }
+        if let Some(saturating) = saturating {
+            end.insert("saturating".to_string(), serde_json::json!(saturating));
+        }
+        let physical: Vec<&PhysicalLocation> = self
+            .locations
+            .iter()
+            .filter_map(|l| l.physical_location.as_ref())
+            .collect();
+        if !physical.is_empty() {
+            end.insert("physicalLocations".to_string(), serde_json::json!(physical));
+        }
+        serde_json::Value::Object(end)
+    }
+}
+
+/// Where `endpoint` is (see [`EndpointPlace`]), adding its logical location to the run's if it
+/// is new.
+///
+/// It is located by its logical location, and by a physical location as well when there is one:
+/// a global's declaration in each import that recorded one, or a call-arg vertex's call.
+fn endpoint_place(
+    sarif_data: &mut SarifData,
+    endpoint: &QueryEndpoint,
+    names: &EndpointNames<'_>,
+    global_declarations: &BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>,
+    all_locations: &BTreeMap<(u32, u64), Location>,
+) -> EndpointPlace {
+    let node = (endpoint.infunc, endpoint.vertex.0, endpoint.vertex.1);
+    // Render the full vertex (variable *and* path) so distinct
+    // endpoints on the same variable -- e.g. a model that taints both
+    // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
+    // separate sources they are, instead of collapsing to identical
+    // "formal(1) in function main" lines.
+    let vertex = vertex_text(&node.1, &node.2);
+    let (owner, logical_location) = endpoint_logical_location(sarif_data, endpoint, names);
+    let caller = endpoint.call_site.map(|_| {
+        names
+            .id_to_name
+            .get(&endpoint.infunc.id)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string())
+    });
+    let mut locations = vec![
+        Location::builder()
+            .logical_locations(vec![logical_location.clone()])
+            .build(),
+    ];
+    if let Some(declared) = node.1.as_global().and_then(|g| global_declarations.get(&g)) {
+        locations = declared
+            .iter()
+            .map(|physical| {
+                Location::builder()
+                    .physical_location(physical.clone())
+                    .logical_locations(vec![logical_location.clone()])
+                    .build()
+            })
+            .collect();
+    } else if let Some(packed) = node.1.as_call_arg()
+        && let Ok(CallArgId { insn_id, .. }) = CallArgId::try_from(packed)
+        && let Some(physical_loc) = all_locations.get(&(node.0.id, insn_id.id))
+    {
+        // A call-arg vertex is at its call, an instruction of the vertex's function.
+        let mut loc_with_phys = physical_loc.clone();
+        loc_with_phys.logical_locations = Some(vec![logical_location]);
+        locations = vec![loc_with_phys];
+    }
+    EndpointPlace {
+        vertex,
+        owner,
+        caller,
+        locations,
+    }
+}
+
+/// An absorbing result's `absorbed` end, the name of its callee, and the result's location: the
+/// call's, or when the call has none, the logical location naming the callee.
+struct AbsorbedEnd {
+    end: serde_json::Value,
+    callee: String,
+    location: Location,
+}
+
+/// The end of an absorbing flow path at `node`, argument `absorbed.argument` of a call to
+/// `absorbed.callee`: written as an [`EndpointPlace`]'s end is, at the call's location, with the
+/// function holding the call as its `caller`, plus the `callee` and the `argument`.
+fn absorbed_end(
+    sarif_data: &mut SarifData,
+    node: FlowNode,
+    absorbed: Absorbed,
+    names: &EndpointNames<'_>,
+    all_locations: &BTreeMap<(u32, u64), Location>,
+) -> AbsorbedEnd {
+    let name = |f: FunctionId| {
+        names
+            .id_to_name
+            .get(&f.id)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    let callee = name(absorbed.callee);
+    let logical_location = named_logical_location(sarif_data, callee.clone(), "member");
+    let call_location = node
+        .1
+        .as_call_arg()
+        .and_then(|packed| CallArgId::try_from(packed).ok())
+        .and_then(|CallArgId { insn_id, .. }| all_locations.get(&(node.0.id, insn_id.id)))
+        .cloned();
+    let mut location = call_location.clone().unwrap_or_default();
+    location.logical_locations = Some(vec![logical_location.clone()]);
+    let place = EndpointPlace {
+        vertex: vertex_text(&node.1, &node.2),
+        owner: format!("function {callee}"),
+        caller: Some(name(node.0)),
+        locations: vec![location],
+    };
+    let mut end = place.end(None);
+    end["callee"] = serde_json::json!(callee);
+    end["argument"] = serde_json::json!(*absorbed.argument);
+    AbsorbedEnd {
+        end,
+        callee,
+        location: call_location.unwrap_or_else(|| {
+            Location::builder()
+                .logical_locations(vec![logical_location])
+                .build()
+        }),
+    }
+}
+
+/// A `C0003` result for each source and a `C0004` result for each sink, and each endpoint's
+/// end, the value of a path result's `source` or `sink` property on it.
+fn format_source_sink_results<'a>(
+    sarif_data: &mut SarifData,
+    endpoints: &[&'a QueryEndpoint],
+    names: &EndpointNames<'_>,
+    global_declarations: &BTreeMap<crate::facts::GlobalId, Vec<PhysicalLocation>>,
+    all_locations: &BTreeMap<(u32, u64), Location>,
+) -> (
+    Vec<SarifResult>,
+    HashMap<&'a QueryEndpoint, serde_json::Value>,
+) {
+    let mut source_sink_results = Vec::new();
+    let mut ends = HashMap::with_capacity(endpoints.len());
+
     for endpoint in endpoints {
         let is_source = endpoint.direction == crate::facts::TaintDirection::Forward;
-        let is_sink = endpoint.direction == crate::facts::TaintDirection::Backward;
+        let rule_id = if is_source {
+            TAINT_SOURCE_RULE_ID
+        } else {
+            TAINT_SINK_RULE_ID
+        };
+        let place = endpoint_place(
+            sarif_data,
+            endpoint,
+            names,
+            global_declarations,
+            all_locations,
+        );
+        // The endpoint's kinds are carried in `properties` below, not in the message.
+        let labels: Vec<String> = endpoint.labels.iter().map(|l| l.to_string()).collect();
+        let EndpointPlace { vertex, owner, .. } = &place;
+        let msg_text = if is_source {
+            format!("Source of tainted data: {vertex} in {owner}")
+        } else {
+            format!("Sink of tainted data: {vertex} in {owner}")
+        };
 
-        let node = (endpoint.infunc, endpoint.vertex.0, endpoint.vertex.1);
-        // Use the logical location of the source, and use the physical location additionally if it's available
-        if is_source || is_sink {
-            let rule_id = if is_source {
-                TAINT_SOURCE_RULE_ID
-            } else {
-                TAINT_SINK_RULE_ID
-            };
-            // Render the full vertex (variable *and* access path) so distinct
-            // endpoints on the same variable -- e.g. a model that taints both
-            // `Argument(1).deref` and `Argument(1).deref.deref` -- read as the
-            // separate sources they are, instead of collapsing to identical
-            // "formal(1) in function main" lines. The label (taint kind) is the
-            // other distinguishing field; carry it in `properties` below.
-            let vertex = format!("{}{}", node.1, node.2.to_dot_string());
-            // Name the source/sink by the framework method it models (the callee
-            // at its anchored call site), not the caller `infunc` holds.
-            let callee_id = endpoint_callee(endpoint, call_callee);
-            let func_name = id_to_name
-                .get(&callee_id.id)
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_string());
-            let label = endpoint.label.0.to_string();
-            let msg_text = if is_source {
-                format!("Source of tainted data: {vertex} in function {func_name} (kind '{label}')")
-            } else {
-                format!("Sink of tainted data: {vertex} in function {func_name} (kind '{label}')")
-            };
+        let mut properties = BTreeMap::from([
+            ("taintLabels".to_string(), serde_json::json!(labels)),
+            ("taintVertex".to_string(), serde_json::json!(vertex)),
+        ]);
+        // A saturating and a plain source on one vertex are two results, told apart by this.
+        let saturating = is_source.then_some(endpoint.saturating);
+        if let Some(saturating) = saturating {
+            properties.insert("saturating".to_string(), serde_json::json!(saturating));
+        }
+        ends.insert(*endpoint, place.end(saturating));
 
-            let fully_qualified_name = id_to_name
-                .get(&callee_id.id)
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_string());
-            let loc_idx = *sarif_data
-                .global_logical_locations_map
-                .entry(fully_qualified_name.clone())
-                .or_insert_with(|| {
-                    let idx = sarif_data.global_logical_locations.len();
-                    sarif_data.global_logical_locations.push(
-                        LogicalLocation::builder()
-                            .kind("member")
-                            .name(fully_qualified_name.clone())
-                            .fully_qualified_name(fully_qualified_name)
-                            .build(),
-                    );
-                    idx
-                });
-
-            let logical_location = LogicalLocation::builder().index(loc_idx as i64).build();
-            let mut locations = vec![
-                Location::builder()
-                    .logical_locations(vec![logical_location.clone()])
-                    .build(),
-            ];
-
-            if let Some(&site) = site_by_var.get(&(node.0, node.1))
-                && let Some(physical_loc) = all_locations.get(&(site.0.id, site.1.id))
-            {
-                let mut loc_with_phys = physical_loc.clone();
-                loc_with_phys.logical_locations = Some(vec![logical_location]);
-                locations = vec![loc_with_phys];
-            }
-
-            let properties = PropertyBag::builder()
-                .additional_properties(BTreeMap::from([
-                    ("taintLabels".to_string(), serde_json::json!([label])),
-                    ("taintVertex".to_string(), serde_json::json!(vertex)),
-                ]))
-                .build();
-
-            let result = SarifResult::builder()
+        source_sink_results.push(
+            SarifResult::builder()
                 .rule_id(rule_id.to_string())
                 .kind(ResultKind::Informational)
                 .level(ResultLevel::None)
                 .message(Message::builder().text(msg_text).build())
-                .locations(locations)
-                .properties(properties)
-                .build();
-
-            source_sink_results.push(result);
-        }
-    }
-    source_sink_results
-}
-
-fn format_absorbing_function_results(
-    sarif_data: &mut SarifData,
-    absorbing_functions: &[(FunctionId, QueryEndpoint, FormalIndex)],
-    id_to_name: &BTreeMap<u32, String>,
-) -> Vec<SarifResult> {
-    let mut results = Vec::new();
-
-    // Group by FunctionId, then map FormalIndex -> Set of Labels
-    let mut grouped: BTreeMap<FunctionId, BTreeMap<FormalIndex, BTreeSet<String>>> =
-        BTreeMap::new();
-
-    for (fid, qe, formal) in absorbing_functions {
-        grouped
-            .entry(*fid)
-            .or_default()
-            .entry(*formal)
-            .or_default()
-            .insert(qe.label.0.to_string());
-    }
-
-    for (fid, formals_map) in grouped {
-        let func_name = id_to_name
-            .get(&fid.id)
-            .cloned()
-            .unwrap_or_else(|| "unknown".to_string());
-
-        let msg_text = format!("Absorbing function: {} receives tainted data", func_name);
-
-        // Convert the BTreeMap<FormalIndex, BTreeSet<String>> into a format for JSON serialization
-        let mut tainted_formals_json: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (formal_idx, labels) in formals_map {
-            let sorted_labels: Vec<String> = labels.into_iter().collect();
-            tainted_formals_json.insert(formal_idx.to_string(), sorted_labels);
-        }
-
-        let properties = PropertyBag::builder()
-            .additional_properties(BTreeMap::from([(
-                "taintedFormals".to_string(),
-                serde_json::json!(tainted_formals_json),
-            )]))
-            .build();
-
-        // Logical location for the absorbing function
-        let loc_idx = *sarif_data
-            .global_logical_locations_map
-            .entry(func_name.clone())
-            .or_insert_with(|| {
-                let idx = sarif_data.global_logical_locations.len();
-                sarif_data.global_logical_locations.push(
-                    LogicalLocation::builder()
-                        .kind("function")
-                        .name(func_name.clone())
-                        .fully_qualified_name(func_name)
+                .locations(place.locations)
+                .properties(
+                    PropertyBag::builder()
+                        .additional_properties(properties)
                         .build(),
-                );
-                idx
-            });
-
-        let logical_location = LogicalLocation::builder().index(loc_idx as i64).build();
-        let location = Location::builder()
-            .logical_locations(vec![logical_location])
-            .build();
-
-        let result = SarifResult::builder()
-            .rule_id(ABSORBING_FUNCTION_RULE_ID.to_string())
-            .kind(ResultKind::Informational)
-            .level(ResultLevel::None)
-            .message(Message::builder().text(msg_text).build())
-            .locations(vec![location])
-            .properties(properties)
-            .build();
-        results.push(result);
+                )
+                .build(),
+        );
     }
-    results
+    (source_sink_results, ends)
 }
 
 /// Look up the sites in the index source map and return their source spans.
@@ -3484,12 +3553,12 @@ fn format_absorbing_function_results(
 /// project-wide (see [`SourceSpan`]).
 pub async fn find_source_ids(
     source_map: &path::Path,
-    tainted: &TaintedInstructions,
+    sites: &[(u32, u64)],
 ) -> Result<Vec<SourceSpan>, Error> {
     let mut ctx = SessionContext::new();
     register_parquet_checked(&ctx, "index_source_map", object_store_path(source_map)).await?;
 
-    build_selector_table(&mut ctx, tainted)
+    build_selector_table(&mut ctx, sites)
         .await
         .err_context(|| "building selector tables")?;
 
@@ -3592,18 +3661,12 @@ fn import_name(imports: &[ImportSource], id: ImportId) -> String {
         .unwrap_or_else(|| format!("import#{}", id.0))
 }
 
-/// Creates and registers a selector table 'site_id' with two columns: 'function_id' and 'insn_id'.
-/// There's one row per tainted instruction.
+/// Creates and registers a selector table 'site_id' with two columns: 'func_id' and 'insn_id',
+/// one row per instruction of `tuples`, which are distinct.
 async fn build_selector_table(
     ctx: &mut SessionContext,
-    tainted: &TaintedInstructions,
+    tuples: &[(u32, u64)],
 ) -> Result<(), Error> {
-    let mut sites = BTreeSet::new();
-    for (site_id, _, _, _) in &tainted.tainted_insn {
-        let site_id = InsnSiteId::unpack(site_id).expect("unpack error");
-        sites.insert((site_id.func_id.id, site_id.insn_id.id));
-    }
-    let tuples: Vec<_> = sites.into_iter().collect();
     let function_id_array =
         UInt32Array::from(tuples.iter().copied().map(|(id, _)| id).collect::<Vec<_>>());
     let insn_id_array =
@@ -3625,7 +3688,67 @@ async fn build_selector_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::FormalIndex;
+    use crate::facts::Label;
+    use crate::query_engine::search::tests::formal;
+
+    /// `CTADL0004` speaks Portcullis: a rule, its body, a local. A JSON file reaches the engine
+    /// as its migration, so these are the words for it too.
+    #[test]
+    fn unmatched_messages_name_rules_and_locals() {
+        let stats = |reasons: &[UnmatchedReason], functions| EndpointStats {
+            ports_declared: 1,
+            endpoints_matched: 0,
+            functions_matched: functions,
+            unmatched: reasons.iter().cloned().collect(),
+        };
+        let m = unmatched_message(
+            3,
+            "m.ctadl",
+            "sink",
+            &stats(&[UnmatchedReason::NoFunctionMatched], 0),
+        );
+        assert_eq!(m.message_id, DEAD_NO_FUNCTION);
+        assert_eq!(
+            m.text,
+            "Model rule 3 in 'm.ctadl' declares a sink, but its body matched no function in the \
+             program, so it contributes nothing to the query."
+        );
+        let m = unmatched_message(
+            3,
+            "m.ctadl",
+            "source",
+            &stats(&[UnmatchedReason::LocalNotFound("buf".to_string())], 2),
+        );
+        assert_eq!(m.message_id, DEAD_LOCAL_NOT_FOUND);
+        assert_eq!(m.arguments, ["3", "m.ctadl", "source", "buf", "2"]);
+        assert_eq!(
+            m.text,
+            "Model rule 3 in 'm.ctadl' declares a source on a local: its body matched 2 \
+             function(s), but none of them has a local 'buf', so it contributes nothing to the \
+             query."
+        );
+        assert_eq!(m.variable.as_deref(), Some("buf"));
+        for m in [
+            &m.text,
+            &unmatched_message(
+                0,
+                "m.ctadl",
+                "sink",
+                &stats(
+                    &[
+                        UnmatchedReason::NoFunctionMatched,
+                        UnmatchedReason::LocalNotFound("buf".to_string()),
+                    ],
+                    0,
+                ),
+            )
+            .text,
+        ] {
+            for json in ["generator", "'where'", "Variable("] {
+                assert!(!m.contains(json), "{m}");
+            }
+        }
+    }
 
     #[test]
     fn object_store_path_absolutizes_relative_input() {
@@ -3670,10 +3793,6 @@ mod tests {
         );
     }
 
-    fn formal(i: i16) -> FlowVariable {
-        FlowVariable::formal_index(FormalIndex::new(i))
-    }
-
     /// An endpoint on `formal(0)` of `func`.
     fn endpoint(func: u32, label: &str, dir: TaintDirection) -> QueryEndpoint {
         endpoint_on(func, formal(0), label, dir)
@@ -3688,237 +3807,88 @@ mod tests {
     ) -> QueryEndpoint {
         QueryEndpoint {
             infunc: FunctionId::new(func),
-            vertex: FlowVertex(var, Path::empty()),
-            label: Label(label.into()),
+            vertex: FlowVertex::new(var, Path::empty()),
+            labels: vec![Label(label.into())],
             direction: dir,
             call_site: None,
             saturating: false,
         }
     }
 
-    /// A taint fact placing endpoint `ep` on the vertex `(func, var)`. The taint
-    /// state is incidental (the graph nodes are bare vertices), so it is always
-    /// `Free`.
-    fn taint_fact(
-        func: u32,
-        var: FlowVariable,
-        ep: QueryEndpoint,
-    ) -> (FunctionId, TaintState, FlowVariable, Path, QueryEndpoint) {
-        (
-            FunctionId::new(func),
-            TaintState::Free,
-            var,
-            Path::empty(),
-            ep,
-        )
+    fn site(insn: u64) -> PackedInsnSiteId {
+        PackedInsnSiteId::try_from_parts(FunctionId::new(1), InsnId::new(insn)).unwrap()
     }
 
-    /// A graph vertex `(func, var)` (with the empty access path).
-    fn node(func: u32, var: FlowVariable) -> FlowNode {
-        (FunctionId::new(func), var, Path::empty())
+    fn names(pairs: &[(u32, &str)]) -> BTreeMap<u32, String> {
+        pairs.iter().map(|&(id, n)| (id, n.to_string())).collect()
     }
 
-    /// An arbitrary call instruction to anchor `Call`/`Return` edges in tests.
-    fn a_site() -> crate::facts::PackedInsnSiteId {
-        crate::facts::PackedInsnSiteId::try_from_parts(FunctionId::new(9), InsnId::new(1)).unwrap()
-    }
-
-    fn taint_results(
-        edges: Vec<(
-            FlowEdge,
-            FunctionId,
-            FlowVariable,
-            Path,
-            FunctionId,
-            FlowVariable,
-            Path,
-        )>,
-    ) -> TaintAnalysisResults {
-        TaintAnalysisResults {
-            edges,
-            tainted_insns: TaintedInstructions {
-                tainted_insn: vec![],
-            },
-            absorbing_functions: vec![],
-        }
-    }
-
-    /// A `label`-classified edge along which data flows `src -> dst`, in the same
-    /// execution / data-flow order the query engine persists.
-    #[allow(clippy::type_complexity)]
-    fn edge(
-        label: FlowEdge,
-        src: FlowNode,
-        dst: FlowNode,
-    ) -> (
-        FlowEdge,
-        FunctionId,
-        FlowVariable,
-        Path,
-        FunctionId,
-        FlowVariable,
-        Path,
-    ) {
-        (label, src.0, src.1, src.2, dst.0, dst.1, dst.2)
-    }
-
-    /// A source in function 1 connected by one propagation edge to a sink in
-    /// function 2 yields exactly one source -> sink path, anchored at the right
-    /// nodes.
+    /// A site's callees are sorted by name and deduplicated, whatever order the call list
+    /// gives them in.
     #[test]
-    fn finds_path_for_connected_source_and_sink() {
-        let source = endpoint(1, "X", TaintDirection::Forward);
-        let sink = endpoint(2, "X", TaintDirection::Backward);
-        let src_node = node(1, formal(0));
-        let sink_node = node(2, formal(0));
-
-        let facts = FormatFacts {
-            taint: vec![
-                // sink node is forward-tainted by the source endpoint
-                taint_fact(2, formal(0), source.clone()),
-                // source node is backward-tainted by the sink endpoint
-                taint_fact(1, formal(0), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // One edge, oriented as data flows: source node -> sink node.
-        let results = taint_results(vec![edge(FlowEdge::Intra, src_node, sink_node)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected exactly one source->sink path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.first(), Some(&fg.node_to_id[&src_node]));
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&sink_node]));
+    fn site_callees_sorted_by_name() {
+        let (s, t) = (site(1), site(2));
+        // Ids in the opposite order of the names, so a sort by id would fail.
+        let (f_a, f_b, f_c) = (
+            FunctionId::new(30),
+            FunctionId::new(20),
+            FunctionId::new(10),
+        );
+        let id_to_name = names(&[(30, "a"), (20, "b"), (10, "c")]);
+        let mut rows = vec![(s, f_b), (s, f_a), (s, f_a), (t, f_c)];
+        let expected = BTreeMap::from([(s, vec![f_a, f_b]), (t, vec![f_c])]);
+        assert_eq!(site_callees(&rows, &id_to_name), expected);
+        rows.reverse();
+        assert_eq!(site_callees(&rows, &id_to_name), expected);
     }
 
-    /// With no propagation edge, the source cannot reach the sink, so the human
-    /// profile reports no path.
+    /// A function with no name sorts, and is written, as `func#<id>`.
     #[test]
-    fn finds_no_path_when_disconnected() {
-        let source = endpoint(1, "X", TaintDirection::Forward);
-        let sink = endpoint(2, "X", TaintDirection::Backward);
+    fn site_callees_unnamed() {
+        let s = site(1);
+        // `func#7` sorts after `fun` and before `g`; by id, 7 would come first.
+        let (named_f, unnamed, named_g) =
+            (FunctionId::new(8), FunctionId::new(7), FunctionId::new(9));
+        let id_to_name = names(&[(8, "fun"), (9, "g")]);
+        let callees = site_callees(&[(s, named_g), (s, unnamed), (s, named_f)], &id_to_name);
+        assert_eq!(callees[&s], vec![named_f, unnamed, named_g]);
 
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(2, formal(0), source),
-                taint_fact(1, formal(0), sink),
-            ],
-            ..Default::default()
+        let ep = QueryEndpoint {
+            call_site: Some(s),
+            ..endpoint(1, "L", TaintDirection::Backward)
         };
-        let results = taint_results(vec![]);
+        let only_unnamed = site_callees(&[(s, unnamed)], &id_to_name);
+        assert_eq!(endpoint_callee(&ep, &only_unnamed), unnamed);
+        assert_eq!(endpoint_callees(&ep, &only_unnamed), [unnamed]);
+    }
 
-        let paths = find_endpoint_paths(&facts, &results);
-        assert!(
-            paths.is_empty(),
-            "disconnected endpoints must not yield a path"
+    /// Two functions with one name are one callee: nothing written tells them apart. The
+    /// one kept does not depend on the order of the call list.
+    #[test]
+    fn site_callees_same_name_once() {
+        let s = site(1);
+        let (f1, f2) = (FunctionId::new(1), FunctionId::new(2));
+        let id_to_name = names(&[(1, "same"), (2, "same")]);
+        assert_eq!(
+            site_callees(&[(s, f1), (s, f2)], &id_to_name),
+            BTreeMap::from([(s, vec![f1])])
+        );
+        assert_eq!(
+            site_callees(&[(s, f2), (s, f1)], &id_to_name),
+            BTreeMap::from([(s, vec![f1])])
         );
     }
 
-    /// Taint that enters a callee through a `Call` edge (moving the search's
-    /// [`TaintState`] annotation to `Restricted`) must not then be spliced onto a
-    /// `Return` edge: a `Restricted` return is exactly the unrealizable
-    /// call/return mismatch the annotation prunes.
-    ///
-    /// Layout (forward analysis): source `S` in func 1 flows through a `Call`
-    /// into callee formal `F` in func 2 (so the annotation becomes `Restricted`).
-    /// From `F` a `Return` edge leads to `T` in func 1, where the sink lives.
-    /// Because the annotation is `Restricted` at `F`, `TaintState::expand` prunes
-    /// the `Return`, so no source -> sink path exists.
+    /// An endpoint with no call site, or at a site with no callee, is named by `infunc`.
     #[test]
-    fn taint_state_blocks_unrealizable_call_return() {
-        let source = endpoint_on(1, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(1, formal(1), "X", TaintDirection::Backward);
-
-        // s: source in caller; f: callee formal; t: returned-to vertex in caller.
-        let s = node(1, formal(0));
-        let f = node(2, formal(0));
-        let t = node(1, formal(1));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(1, formal(0), source.clone()),
-                taint_fact(1, formal(1), sink.clone()),
-            ],
-            ..Default::default()
+    fn endpoint_callees_fall_back_to_infunc() {
+        let ep = endpoint(4, "L", TaintDirection::Forward);
+        let empty = BTreeMap::new();
+        assert_eq!(endpoint_callees(&ep, &empty), [FunctionId::new(4)]);
+        let at_site = QueryEndpoint {
+            call_site: Some(site(1)),
+            ..ep.clone()
         };
-        let results = taint_results(vec![
-            // call: S flows into the callee formal (annotation -> Restricted).
-            edge(FlowEdge::Call(a_site()), s, f),
-            // return: F flows back out to T, but a Restricted return is pruned.
-            edge(FlowEdge::Return(a_site()), f, t),
-        ]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert!(
-            paths.is_empty(),
-            "call/return mismatch must not surface as a realizable path"
-        );
-    }
-
-    /// The realizable counterpart: a source in the caller flows through a `Call`
-    /// into a callee, where the sink lives. The `Call` moves the annotation to
-    /// `Restricted` but the sink is right there, so the path is found.
-    #[test]
-    fn finds_realizable_path_through_call() {
-        let source = endpoint_on(1, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(2, formal(0), "X", TaintDirection::Backward);
-
-        let s = node(1, formal(0));
-        let f = node(2, formal(0));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(1, formal(0), source.clone()),
-                // The sink endpoint sits on the callee formal.
-                taint_fact(2, formal(0), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // call: S flows into the callee formal.
-        let results = taint_results(vec![edge(FlowEdge::Call(a_site()), s, f)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected the realizable call path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        // The path ends on the callee formal F.
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&f]));
-    }
-
-    /// A `Return` taken while still `Free` (the search has not descended through
-    /// a `Call`) is realizable: entering a callee's returned value and flowing
-    /// back to an unknown caller is allowed, and keeps the annotation `Free`.
-    #[test]
-    fn finds_realizable_return_path() {
-        let source = endpoint_on(2, formal(0), "X", TaintDirection::Forward);
-        let sink = endpoint_on(1, formal(1), "X", TaintDirection::Backward);
-
-        // f: source on a callee vertex; t: returned-to vertex in the caller.
-        let f = node(2, formal(0));
-        let t = node(1, formal(1));
-
-        let facts = FormatFacts {
-            taint: vec![
-                taint_fact(2, formal(0), source.clone()),
-                taint_fact(1, formal(1), sink.clone()),
-            ],
-            ..Default::default()
-        };
-        // return: F flows out to T while the annotation is still Free.
-        let results = taint_results(vec![edge(FlowEdge::Return(a_site()), f, t)]);
-
-        let paths = find_endpoint_paths(&facts, &results);
-        assert_eq!(paths.len(), 1, "expected the realizable return path");
-        assert_eq!(paths[0].source, source);
-        assert_eq!(paths[0].sink, sink);
-
-        let fg = build_taint_flow_graph(&facts, &results);
-        assert_eq!(paths[0].nodes.first(), Some(&fg.node_to_id[&f]));
-        assert_eq!(paths[0].nodes.last(), Some(&fg.node_to_id[&t]));
+        assert_eq!(endpoint_callee(&at_site, &empty), FunctionId::new(4));
     }
 }
