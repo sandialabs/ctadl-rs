@@ -193,9 +193,12 @@ fn kr_params_declared_out_of_order_in_one_declaration() {
     check_returns_param(&summary, 1, ".deref");
 }
 
+// tree-sitter-c 0.24 accepts an old-style declarator only directly under `function_definition`;
+// under a `pointer_declarator` the definition parses as a `declaration` holding an ERROR and a
+// stray body. `repair_kr_pointer_returns` blanks those `*`s and reparses -- the tests below pin
+// that the result is the definition, its formals, and its pointer return.
+
 #[test_log::test]
-#[ignore = "tree-sitter-c 0.24 only parses an old-style declarator directly under \
-            `function_definition`; under a `pointer_declarator` it is an ERROR (planning_ctdal-vvs)"]
 fn kr_pointer_return() {
     // A pointer return wraps the old-style `function_declarator` in a `pointer_declarator`
     // (`const char *get_error(h, code)`); the formals still bind.
@@ -212,6 +215,112 @@ fn kr_pointer_return() {
 
     let summary = get_summary(prog).unwrap().0;
     check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_void_pointer_return_has_arity_one() {
+    // Blanking the `*` leaves `void f(p)`; the return must still count as a value, as for
+    // `void *f(char *p)`.
+    let src = r"
+            void *kr_void_pointer_return_has_arity_one(p)
+            char *p;
+            {
+                return p;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields]);
+    check_return_arity(&prog, "kr_void_pointer_return_has_arity_one", 1);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_double_pointer_return_with_qualifier() {
+    // One `pointer_declarator` per `*`, a qualifier between them, and a typedef'd formal:
+    // the common `const char *get_error(h, code) handle h; int *code;` shape.
+    let src = r"
+            typedef struct S *handle;
+            const char * const *kr_double_pointer_return_with_qualifier(h, errnum)
+            handle h;
+            int *errnum;
+            {
+                return (const char * const *)h;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+    check_return_arity(&prog, "kr_double_pointer_return_with_qualifier", 1);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_pointer_return_next_to_ansi_definitions() {
+    // The repair touches only the K&R definition: the ANSI ones around it, pointer returns
+    // included, lower as they would alone.
+    let src = r"
+            char *before(char *s) { return s; }
+            char *kr(s)
+            char *s;
+            {
+                return s;
+            }
+            int after(int x) { return x; }
+        ";
+    let (prog, _) = program_from_string(src);
+    for name in ["before", "kr", "after"] {
+        let f = prog.functions.iter().find(|f| f.name == name);
+        let f = f.unwrap_or_else(|| panic!("`{name}` missing\n{prog}"));
+        assert_eq!(f.params.parameters.raw.len(), 1, "`{name}` params\n{prog}");
+        assert!(!f.blocks.is_empty(), "`{name}` has no body\n{prog}");
+    }
+    check_return_arity(&prog, "kr", 1);
+}
+
+#[test_log::test]
+fn kr_pointer_return_repair_preserves_offsets() {
+    // Spans are byte offsets into the file as written, so the repaired text must keep every
+    // byte where it was: same length, and the only change is `*` -> ` `.
+    let src =
+        "char **f(a, b)\nchar **a;\nint b;\n{\n  return a;\n}\nint g(int *p) { return *p; }\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_c::LANGUAGE.into())
+        .unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let (repaired, _, names) =
+        super::repair_kr_pointer_returns(&mut parser, src, &tree).expect("the K&R shape repairs");
+    assert_eq!(repaired.len(), src.len());
+    let changed: Vec<(usize, char)> = src
+        .char_indices()
+        .zip(repaired.chars())
+        .filter(|((_, a), b)| a != b)
+        .map(|((i, a), b)| {
+            assert_eq!((a, b), ('*', ' '), "only stars may change");
+            (i, a)
+        })
+        .collect();
+    // The two `*`s of the return type; not the `**a` declaration nor `int *p`.
+    assert_eq!(changed, vec![(5, '*'), (6, '*')]);
+    assert_eq!(names, vec![src.find("f(").unwrap()]);
+}
+
+#[test_log::test]
+fn non_kr_error_is_not_repaired() {
+    // A broken ANSI prototype with a pointer return is a `declaration` with an ERROR too, but
+    // no body follows it and its parameters are not bare names: not the K&R layout, so the
+    // source is left alone.
+    let src = "char *broken(int x, @);\n";
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_c::LANGUAGE.into())
+        .unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    assert!(tree.root_node().has_error());
+    assert!(super::repair_kr_pointer_returns(&mut parser, src, &tree).is_none());
 }
 
 #[test_log::test]
