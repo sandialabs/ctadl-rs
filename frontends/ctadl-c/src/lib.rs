@@ -1,38 +1,7 @@
 //! Tree-sitter C front end: lowers preprocessed C source to CTADL IR.
 //!
-//! # Known limitations
-//!
-//! ## Initializer in `if (int x = 0; x > 7)`
-//!
-//! Not standard C. Tree-sitter wraps it in an Error node; the error is dropped.
-//!
-//! ## Implicit `int` return type
-//!
-//! Old C allows a definition without an explicit return type; `foo() { return 1; }` lowers the
-//! same as `int foo() { return 1; }`.
-//!
-//! ## Non-constant subscript indices
-//!
-//! `a[n]` lowers to the bare dereference `a[0]` also produces (see [`DEREF_FIELD`]), so a
-//! write through `a[n]` is observed at `a[0]` but not at a nonzero constant index like
-//! `a[2]`.
-//!
-//! ## Addresses of struct members
-//!
-//! An address in the IR is a base variable plus numeric offsets, so `&a[1]` is expressible
-//! but `&s.f` is not (no type information, no byte offsets): `&s.f` falls back to the
-//! value-copy model and a callee's write through that pointer is dropped.
-//!
-//! ## Pointers and values look the same
-//!
-//! Returning `*x`, a value `x`, and a pointer `x` all lower identically.
-//!
-//! ## `asm goto`
-//!
-//! Inline assembly is an operand transfer ([`Context::flatten_gnu_asm`]); `asm goto`
-//! additionally gets a real CFG edge to each label plus the fall-through
-//! ([`Context::link_asm_goto_labels`]), and is not reported as a divergence.
-//!
+//! Known limitations, and why K&R definitions returning a pointer are repaired before
+//! lowering, are documented in `docs/c_language.md`.
 
 use hashbrown::hash_map::HashMap;
 use hashbrown::hash_set::HashSet;
@@ -711,11 +680,14 @@ fn addr_taken_scalars(
     // Every declaration of every name in `names`: is it scalar? A pointer, a non-record type,
     // or an array parameter (it decays to a pointer) is; a local array, a record or a function
     // is not. Keyed by name, so one non-scalar declaration anywhere in the function excludes it.
+    // `in_params` marks a walk over parameter declarations, K&R ones included: those are
+    // `declaration` nodes, but an array among them is a parameter and so a pointer.
     fn declared<'s>(
         node: Node<'_>,
         source: &'s str,
         names: &HashSet<&'s str>,
         layouts: &HashMap<String, Vec<MemberSlot>>,
+        in_params: bool,
         out: &mut HashMap<&'s str, bool>,
     ) {
         if matches!(node.kind(), "declaration" | "parameter_declaration") {
@@ -735,7 +707,7 @@ fn addr_taken_scalars(
                     let scalar = match nearest {
                         "pointer_declarator" => true,
                         // A parameter declared as an array is a pointer.
-                        "array_declarator" => node.kind() == "parameter_declaration",
+                        "array_declarator" => in_params || node.kind() == "parameter_declaration",
                         "function_declarator" => false,
                         _ => !record,
                     };
@@ -747,7 +719,7 @@ fn addr_taken_scalars(
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() != "function_definition" {
-                declared(child, source, names, layouts, out);
+                declared(child, source, names, layouts, in_params, out);
             }
         }
     }
@@ -757,8 +729,27 @@ fn addr_taken_scalars(
         return HashSet::new();
     }
     let mut scalar = HashMap::new();
-    declared(params, source, &names, struct_layouts, &mut scalar);
-    declared(body, source, &names, struct_layouts, &mut scalar);
+    declared(params, source, &names, struct_layouts, true, &mut scalar);
+    // A K&R definition declares its formals between the parameter list and the body, as
+    // `declaration` children of the `function_definition`; a formal none of them declares is
+    // an `int`, a scalar.
+    if let Some(def) = body.parent().filter(|d| d.kind() == "function_definition") {
+        let mut cursor = def.walk();
+        for kr_decl in def.children(&mut cursor) {
+            if kr_decl.kind() == "declaration" {
+                declared(kr_decl, source, &names, struct_layouts, true, &mut scalar);
+            }
+        }
+        let mut cursor = params.walk();
+        for formal in params.named_children(&mut cursor) {
+            if formal.kind() == "identifier"
+                && let Some(name) = names.get(to_str(&formal, source))
+            {
+                scalar.entry(name).or_insert(true);
+            }
+        }
+    }
+    declared(body, source, &names, struct_layouts, false, &mut scalar);
     scalar
         .into_iter()
         .filter(|(_, s)| *s)
@@ -798,6 +789,10 @@ struct Context<'a> {
     /// making all members one access path. Populated from `union_specifier`-typed local
     /// declarations; reset per function.
     union_vars: HashSet<VariableRef>,
+    /// Start byte of the name of each K&R definition in this unit whose pointer return
+    /// [`repair_kr_pointer_returns`] blanked: the declarator no longer shows the pointer, so
+    /// the return arity has to come from here (`void *f(p) ...` returns a value).
+    kr_pointer_returns: HashSet<usize>,
     /// Address-taken scalars of the current function; each one's value is at `.deref`.
     cells: HashSet<String>,
     /// Cell variables `&x` produced in the current function.
@@ -1056,14 +1051,34 @@ fn lower_units(
     parser
         .set_language(&tree_sitter_c::LANGUAGE.into())
         .expect("error loading C grammar");
-    let trees: Vec<Tree> = units
-        .iter()
-        .map(|unit| {
-            parser
-                .parse(&unit.source, None)
-                .expect("tree-sitter failed to parse")
-        })
-        .collect();
+    // Each unit's text as lowered: the file as written, or a copy with the K&R pointer
+    // returns repaired (byte offsets unchanged, see [`repair_kr_pointer_returns`]), plus the
+    // names whose pointer return that repair hid.
+    let mut sources: Vec<std::borrow::Cow<'_, str>> = Vec::with_capacity(units.len());
+    let mut trees: Vec<Tree> = Vec::with_capacity(units.len());
+    let mut kr_pointer_returns: Vec<HashSet<usize>> = Vec::with_capacity(units.len());
+    for unit in units {
+        let tree = parser
+            .parse(&unit.source, None)
+            .expect("tree-sitter failed to parse");
+        match repair_kr_pointer_returns(&mut parser, &unit.source, &tree) {
+            Some((repaired, repaired_tree, names)) => {
+                log::debug!(
+                    "{}: repaired {} K&R definition(s) returning a pointer",
+                    unit.path.as_deref().unwrap_or("<memory>"),
+                    names.len()
+                );
+                sources.push(repaired.into());
+                trees.push(repaired_tree);
+                kr_pointer_returns.push(names.into_iter().collect());
+            }
+            None => {
+                sources.push(unit.source.as_str().into());
+                trees.push(tree);
+                kr_pointer_returns.push(HashSet::new());
+            }
+        }
+    }
     let has_error = trees.iter().any(|tree| tree.root_node().has_error());
 
     // The link step: what is defined where, and what each definition is.
@@ -1073,7 +1088,7 @@ fn lower_units(
         collect_definitions(
             index,
             unit.path.as_deref(),
-            &unit.source,
+            &sources[index],
             tree,
             &query,
             &mut defs,
@@ -1086,9 +1101,9 @@ fn lower_units(
     let mut registries: Vec<UnitRegistry> = Vec::with_capacity(units.len());
     let mut type_names: HashSet<String> = HashSet::new();
     let mut declared_functions: HashSet<String> = HashSet::new();
-    for (unit, tree) in units.iter().zip(&trees) {
+    for (source, tree) in sources.iter().zip(&trees) {
         let mut registry = UnitRegistry::default();
-        collect_registry(&unit.source, tree.root_node(), &mut registry);
+        collect_registry(source, tree.root_node(), &mut registry);
         type_names.extend(registry.type_names.iter().cloned());
         declared_functions.extend(registry.declared_functions.iter().cloned());
         registries.push(registry);
@@ -1125,9 +1140,10 @@ fn lower_units(
             },
             unit_path: unit.path.clone(),
             source_info: builder.take(),
+            kr_pointer_returns: std::mem::take(&mut kr_pointer_returns[index]),
             ..Default::default()
         };
-        ctx.toplevel(&unit.source, tree, &mut program, &query)?;
+        ctx.toplevel(&sources[index], tree, &mut program, &query)?;
         builder = ctx.source_info.take();
         if dump {
             views.append(&mut ctx.scope_tree.blocks);
@@ -1648,6 +1664,149 @@ fn function_head(declarator: Node<'_>) -> Option<FunctionHead<'_>> {
         params: node.child_by_field_name("parameters")?,
         returns_pointer,
     })
+}
+
+// K&R pointer-return repair: `repair_kr_pointer_returns`, `kr_pointer_return_candidate`,
+// `find_kr_function_declarator` and `POINTER_QUALIFIERS`, plus `Context::kr_pointer_returns`.
+// Why this pre-lowering repair exists -- the tree-sitter-c grammar gap, the misparse shapes it
+// produces, the alternatives that were rejected, and how to retire the repair once the grammar
+// is fixed -- is written up in `docs/c_language.md`, section "K&R definitions that return a
+// pointer". Read it before changing anything here.
+
+/// Repairs the K&R definitions tree-sitter-c cannot parse: those returning a pointer.
+///
+/// The grammar accepts an old-style declarator (`f(a, b)` followed by the declarations of `a`
+/// and `b`) only directly under `function_definition`. Wrapped in the `pointer_declarator` a
+/// pointer return adds (`char *f(s) char *s; { ... }`), the definition is
+/// misparsed, and how depends on the text: an ERROR in the `declaration`, an ERROR deep in the
+/// declarator chain that swallows the first K&R declaration (`char **f(a) char **a;`), or no
+/// error at all -- the grammar takes trailing identifiers after a declarator for macros
+/// (`__THROW`), so `char *f(h) handle h;` is a prototype, and a top-level `compound_statement`
+/// is accepted on its own. Every shape loses the function.
+///
+/// What every shape keeps is the layout: a top-level `declaration` holding a function
+/// declarator with only bare names in its list, then K&R declarations, then the body as a
+/// top-level `compound_statement`. Blanking the return type's `*`s (`char  f(s) ...`) makes
+/// that text a definition the grammar accepts. Each `*` becomes one space, so every other byte
+/// keeps its offset and the spans recorded against the repaired text are spans of the file as
+/// written. A candidate is kept only if the reparse puts a `function_definition` at its name,
+/// so anything else the layout matches is left as it was.
+///
+/// Returns the repaired source, its tree, and the start byte of each repaired definition's
+/// name (the lowering re-adds the pointer return the blanking hid, see
+/// [`Context::kr_pointer_returns`]); `None` when there is nothing to repair.
+fn repair_kr_pointer_returns(
+    parser: &mut Parser,
+    source: &str,
+    tree: &Tree,
+) -> Option<(String, Tree, Vec<usize>)> {
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let items: Vec<Node<'_>> = root.named_children(&mut cursor).collect();
+    let mut candidates: Vec<(usize, Vec<usize>)> = items
+        .iter()
+        .enumerate()
+        .filter(|(i, decl)| {
+            decl.kind() == "declaration"
+                && items[i + 1..]
+                    .iter()
+                    .find(|next| next.kind() != "declaration")
+                    .is_some_and(|next| next.kind() == "compound_statement")
+        })
+        .filter_map(|(_, decl)| kr_pointer_return_candidate(*decl, source))
+        .collect();
+    // Dropping a candidate changes the text the others are parsed in, so check again until
+    // every one left is confirmed.
+    loop {
+        if candidates.is_empty() {
+            return None;
+        }
+        let mut bytes = source.as_bytes().to_vec();
+        for &star in candidates.iter().flat_map(|(_, stars)| stars) {
+            bytes[star] = b' ';
+        }
+        let repaired = String::from_utf8(bytes).expect("an ASCII byte replaced an ASCII byte");
+        let repaired_tree = parser.parse(&repaired, None)?;
+        let defined: HashSet<usize> = {
+            let root = repaired_tree.root_node();
+            let mut cursor = root.walk();
+            root.children(&mut cursor)
+                .filter(|def| def.kind() == "function_definition")
+                .filter_map(|def| function_head(def.child_by_field_name("declarator")?))
+                .map(|head| head.name.start_byte())
+                .collect()
+        };
+        let before = candidates.len();
+        candidates.retain(|(name, _)| defined.contains(name));
+        if candidates.len() == before {
+            let names = candidates.into_iter().map(|(name, _)| name).collect();
+            return Some((repaired, repaired_tree, names));
+        }
+    }
+}
+
+/// Type qualifiers that may sit between a pointer return's `*`s (`const char * const *f`).
+const POINTER_QUALIFIERS: &[&str] = &[
+    "const",
+    "volatile",
+    "restrict",
+    "_Atomic",
+    "__const",
+    "__volatile__",
+    "__restrict",
+    "__restrict__",
+];
+
+/// Whether top-level `decl` is the misparse [`repair_kr_pointer_returns`] repairs, and if so
+/// the start byte of the function's name and the offsets of the return type's `*`s.
+///
+/// The function is the first `function_declarator` in `decl` that names an identifier and
+/// whose parameter list holds only bare names -- all a K&R list can hold, which tree-sitter
+/// reads as `type_identifier`s, the types of nameless parameters. It is found by search, not by
+/// following `declarator` fields, because the misparse may bury it in an ERROR. The `*`s are
+/// read from the text between the return type and the name, which must hold nothing but `*`s,
+/// whitespace and qualifiers.
+fn kr_pointer_return_candidate(decl: Node<'_>, source: &str) -> Option<(usize, Vec<usize>)> {
+    let ty = decl.child_by_field_name("type")?;
+    let func = find_kr_function_declarator(decl)?;
+    let name = func.child_by_field_name("declarator")?;
+    let gap = source.get(ty.end_byte()..name.start_byte())?;
+    let qualifiers_only = gap
+        .split(|c: char| c == '*' || c.is_whitespace())
+        .all(|word| word.is_empty() || POINTER_QUALIFIERS.contains(&word));
+    let stars: Vec<usize> = gap
+        .match_indices('*')
+        .map(|(offset, _)| ty.end_byte() + offset)
+        .collect();
+    (qualifiers_only && !stars.is_empty()).then(|| (name.start_byte(), stars))
+}
+
+/// The first `function_declarator` under `node`, pre-order, that names an identifier and has a
+/// non-empty parameter list of bare names (see [`kr_pointer_return_candidate`]).
+fn find_kr_function_declarator(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() == "function_declarator"
+        && node
+            .child_by_field_name("declarator")
+            .is_some_and(|name| name.kind() == "identifier")
+        && let Some(params) = node.child_by_field_name("parameters")
+    {
+        let mut cursor = params.walk();
+        let formals: Vec<Node<'_>> = params.named_children(&mut cursor).collect();
+        let bare = |formal: &Node<'_>| {
+            formal.kind() == "identifier"
+                || (formal.kind() == "parameter_declaration"
+                    && formal.named_child_count() == 1
+                    && formal
+                        .child_by_field_name("type")
+                        .is_some_and(|t| t.kind() == "type_identifier"))
+        };
+        if !formals.is_empty() && formals.iter().all(bare) {
+            return Some(node);
+        }
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+    children.into_iter().find_map(find_kr_function_declarator)
 }
 
 /// The declarator inside any number of layers of parentheses: `(d)` declares exactly what `d`
@@ -3411,9 +3570,20 @@ impl<'a> Context<'a> {
         // subtree, which would bind a function pointer's own formals as this function's.
         let mut cursor = param_list.walk();
         for decl in param_list.named_children(&mut cursor) {
-            // `...` is a `variadic_parameter`, not a formal (clang does not count it either);
-            // an old-style `f(a, b)` list holds bare `identifier`s, whose types live in the
-            // declarations between the list and the body, and which this does not bind.
+            // An old-style (K&R) `f(a, b)` list holds bare `identifier`s. Each is a formal in
+            // its list position, whatever order the declarations between the list and the
+            // body name them in (and an undeclared one is an `int`), so the slot and the name
+            // come from the list alone; the types are only needed for the cell decision, which
+            // `addr_taken_scalars` reads from those declarations.
+            if decl.kind() == "identifier" {
+                fdat.params.push(ParameterType::SharedFields);
+                let pn = to_str(&decl, source);
+                param_names.push(pn);
+                self.scope_tree
+                    .add_variable(scope_view.sidx, pn.to_string(), VarKind::Parameter);
+                continue;
+            }
+            // `...` is a `variadic_parameter`, not a formal (clang does not count it either).
             if decl.kind() != "parameter_declaration" {
                 continue;
             }
@@ -4529,15 +4699,16 @@ impl<'a> Context<'a> {
         //return type, remember C can have an implicit int return type. boo
         // A pointer return is a return: `void *xmalloc(size_t)` has `type: void` and an
         // arity of 1, because the `void` describes the pointee, not the function.
-        let ret_ct = if head.returns_pointer {
-            1
-        } else if let Some(rt) = return_type
-            && to_str(&rt, source).eq_ignore_ascii_case("void")
-        {
-            0
-        } else {
-            1
-        };
+        let ret_ct =
+            if head.returns_pointer || self.kr_pointer_returns.contains(&head.name.start_byte()) {
+                1
+            } else if let Some(rt) = return_type
+                && to_str(&rt, source).eq_ignore_ascii_case("void")
+            {
+                0
+            } else {
+                1
+            };
 
         fdat.set_return_type(ReturnType { arity: ret_ct });
         let scope_name = format!("{}.params", func_name);
