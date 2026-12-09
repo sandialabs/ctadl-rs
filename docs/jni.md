@@ -62,6 +62,39 @@ name alone, and `--no-jni-bridge` disables the pass entirely (and implies the fi
 existed has none, and a re-import reuses the unchanged library without creating one — re-import
 with `ctadl import --force`.
 
+## Linking against a library indexed on its own
+
+A large app's Java half and each of its libraries can be indexed separately. Index the library
+into a project of its own, then index the app without its libraries and pass that project as a
+`--summary`:
+
+```bash
+ctadl import app.apk                          # app, app__arm64-v8a__libX, app__arm64-v8a__libY
+ctadl index  xproj app__arm64-v8a__libX       # the library, on its own
+ctadl index  appproj app --no-native-libs --summary xproj
+ctadl query  appproj -m models.ctadl          # Java -> libX -> Java flows are found
+```
+
+`index --no-native-libs` drops the native libraries naming an APK or XAPK would otherwise pull in
+(an `.xapk`'s split APKs stay), so `libY` is never loaded. An import named on the command line is
+always kept. `query`, `report` and `inspect` read the project's saved import list, so they see the
+same filtered set with no flag of their own.
+
+`--summary P` maps `P`'s saved function summaries into the project, keeping those for functions
+the project has. For the JNI bridge it also reads each of `P`'s libraries' symbol table and
+`RegisterNatives` tables (never their code), so a Java `native` implemented there is linked, and
+the summaries of the function it links to come in with it. The `jni bridge` line counts these
+links as `from summary`, and a warning names any linked function `P` has no summaries for. Another
+warning says when `P` may not describe this app: a library that is not one of this app's
+sub-imports (another ABI, app or version), or one that changed since `P` was indexed.
+
+The native half of such a flow is carried by the summaries alone, so its SARIF locates the Java
+steps only; co-index the library to see where the taint goes inside it. Only context-free summaries
+cross this way, so a flow in the library that depends on resolving an indirect call is lost. The
+library's flows between its globals cross too: a global is one variable for the whole project, so
+a value one library function stores in a global is there for another to read, with no call between
+them.
+
 ## Summarizing a library by hand
 
 Experimental. Instead of disassembling a library, its `native` methods can be given bodies
@@ -141,36 +174,3 @@ What this does not do:
 - A step inside a summarized method is located in the `.tnt` file, not in the library.
 - A Java field named on the wrong class is a field nothing else reads; `--against` warns only
   about a name the app uses nowhere.
-
-## Linking against a library indexed on its own
-
-A large app's Java half and each of its libraries can be indexed separately. Index the library
-into a project of its own, then index the app without its libraries and pass that project as a
-`--summary`:
-
-```bash
-ctadl import app.apk                          # app, app__arm64-v8a__libX, app__arm64-v8a__libY
-ctadl index  xproj app__arm64-v8a__libX       # the library, on its own
-ctadl index  appproj app --no-native-libs --summary xproj
-ctadl query  appproj -m models.ctadl          # Java -> libX -> Java flows are found
-```
-
-`index --no-native-libs` drops the native libraries naming an APK or XAPK would otherwise pull in
-(an `.xapk`'s split APKs stay), so `libY` is never loaded. An import named on the command line is
-always kept. `query`, `report` and `inspect` read the project's saved import list, so they see the
-same filtered set with no flag of their own.
-
-`--summary P` maps `P`'s saved function summaries into the project, keeping those for functions
-the project has. For the JNI bridge it also reads each of `P`'s libraries' symbol table and
-`RegisterNatives` tables (never their code), so a Java `native` implemented there is linked, and
-the summaries of the function it links to come in with it. The `jni bridge` line counts these
-links as `from summary`, and a warning names any linked function `P` has no summaries for. Another
-warning says when `P` may not describe this app: a library that is not one of this app's
-sub-imports (another ABI, app or version), or one that changed since `P` was indexed.
-
-The native half of such a flow is carried by the summaries alone, so its SARIF locates the Java
-steps only; co-index the library to see where the taint goes inside it. Only context-free summaries
-cross this way, so a flow in the library that depends on resolving an indirect call is lost. The
-library's flows between its globals cross too: a global is one variable for the whole project, so
-a value one library function stores in a global is there for another to read, with no call between
-them.
