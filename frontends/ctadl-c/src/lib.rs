@@ -1,38 +1,7 @@
 //! Tree-sitter C front end: lowers preprocessed C source to CTADL IR.
 //!
-//! # Known limitations
-//!
-//! ## Initializer in `if (int x = 0; x > 7)`
-//!
-//! Not standard C. Tree-sitter wraps it in an Error node; the error is dropped.
-//!
-//! ## Implicit `int` return type
-//!
-//! Old C allows a definition without an explicit return type; `foo() { return 1; }` lowers the
-//! same as `int foo() { return 1; }`.
-//!
-//! ## Non-constant subscript indices
-//!
-//! `a[n]` lowers to the bare dereference `a[0]` also produces (see [`DEREF_FIELD`]), so a
-//! write through `a[n]` is observed at `a[0]` but not at a nonzero constant index like
-//! `a[2]`.
-//!
-//! ## Addresses of struct members
-//!
-//! An address in the IR is a base variable plus numeric offsets, so `&a[1]` is expressible
-//! but `&s.f` is not (no type information, no byte offsets): `&s.f` falls back to the
-//! value-copy model and a callee's write through that pointer is dropped.
-//!
-//! ## Pointers and values look the same
-//!
-//! Returning `*x`, a value `x`, and a pointer `x` all lower identically.
-//!
-//! ## `asm goto`
-//!
-//! Inline assembly is an operand transfer ([`Context::flatten_gnu_asm`]); `asm goto`
-//! additionally gets a real CFG edge to each label plus the fall-through
-//! ([`Context::link_asm_goto_labels`]), and is not reported as a divergence.
-//!
+//! Known limitations, and why K&R definitions returning a pointer are repaired before
+//! lowering, are documented in `docs/c_language.md`.
 
 use hashbrown::hash_map::HashMap;
 use hashbrown::hash_set::HashSet;
@@ -1696,6 +1665,13 @@ fn function_head(declarator: Node<'_>) -> Option<FunctionHead<'_>> {
         returns_pointer,
     })
 }
+
+// K&R pointer-return repair: `repair_kr_pointer_returns`, `kr_pointer_return_candidate`,
+// `find_kr_function_declarator` and `POINTER_QUALIFIERS`, plus `Context::kr_pointer_returns`.
+// Why this pre-lowering repair exists -- the tree-sitter-c grammar gap, the misparse shapes it
+// produces, the alternatives that were rejected, and how to retire the repair once the grammar
+// is fixed -- is written up in `docs/c_language.md`, section "K&R definitions that return a
+// pointer". Read it before changing anything here.
 
 /// Repairs the K&R definitions tree-sitter-c cannot parse: those returning a pointer.
 ///
