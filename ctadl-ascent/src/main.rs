@@ -189,6 +189,14 @@ pub struct StubNativesArgs {
     /// `RegisterNatives` tables.
     #[arg(long = "lib", value_name = "IMPORT")]
     pub libs: Vec<String>,
+
+    /// Stub only the methods the taint of an absorbing query reaches: the callees the
+    /// `C0007.absorbing-function` results of this SARIF file name, as `ctadl query` writes it
+    /// for a model file with `query(source -> each absorbing);` and the sources of interest, on
+    /// a project of the Java import indexed without its libraries. Repeatable; the methods any
+    /// file names are stubbed. Without it, every `native` method is.
+    #[arg(long = "absorbed", value_name = "SARIF")]
+    pub absorbed: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1332,10 +1340,31 @@ fn stub_natives(args: &StubNativesArgs) -> anyhow::Result<()> {
         .iter()
         .map(|name| project::ArtifactImport::load_by_name(name))
         .collect::<Result<Vec<_>, _>>()?;
-    let stubs = cli::stub_natives::stub_natives(&import, &libs)?;
+    let reached = if args.absorbed.is_empty() {
+        None
+    } else {
+        let mut reached = std::collections::HashSet::new();
+        for path in &args.absorbed {
+            let bytes =
+                std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            reached.extend(
+                cli::stub_natives::absorbed_callees(&bytes)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
+            );
+        }
+        Some(reached)
+    };
+    let stubs = cli::stub_natives::stub_natives(&import, &libs, reached.as_ref())?;
     anyhow::ensure!(
         stubs.natives > 0,
         "import '{}' declares no native method (is it a Java import?)",
+        args.name
+    );
+    anyhow::ensure!(
+        stubs.unreached != Some(stubs.natives - stubs.skipped),
+        "the absorbing results name none of the {} native method(s) of '{}': its sources' taint \
+         reaches no `native` method",
+        stubs.natives - stubs.skipped,
         args.name
     );
     let bridge = args.output.with_extension("bridge.ctadl");
@@ -1349,9 +1378,13 @@ fn stub_natives(args: &StubNativesArgs) -> anyhow::Result<()> {
     std::fs::write(&args.output, stubs.flowy)?;
     std::fs::write(&bridge, stubs.bridge)?;
     println!(
-        "{}: {} native method(s) stubbed{}{}\n{}: the bridge rules, for `ctadl index --models`",
+        "{}: {} native method(s) stubbed{}{}{}\n{}: the bridge rules, for `ctadl index --models`",
         args.output.display(),
-        stubs.natives - stubs.skipped,
+        stubs.natives - stubs.skipped - stubs.unreached.unwrap_or(0),
+        match stubs.unreached {
+            Some(n) => format!(", {n} left out (no absorbing result names them)"),
+            None => String::new(),
+        },
         if stubs.skipped > 0 {
             format!(", {} skipped (unreadable descriptor)", stubs.skipped)
         } else {

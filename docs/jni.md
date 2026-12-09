@@ -101,6 +101,20 @@ overwrite either without `--force`.
   its `def` slot for slot. It is passed to `ctadl index --models` and never edited. The built-in
   pass does not link a Flowy import, and reports these methods as unresolved.
 
+By default every `native` method is stubbed. `--absorbed FILE.sarif` (repeatable) stubs only
+those whose argument the taint of some sources reaches and stops at: the callees of the
+`C0007.absorbing-function` results of a [`query(source -> each absorbing)`](query.md#absorbing-queries)
+run on the Java import indexed alone. A file whose runs record no absorbing query is refused.
+The file then holds a part of the methods, so check it with `ctadl check --against IMPORT
+--partial`. A method that only hands data back, such as one with no parameter that returns what
+another stored, is reached by no taint and is left out with the rest.
+
+```bash
+ctadl index p app --no-native-libs
+ctadl query p -m sources-absorbing.ctadl -o reached.sarif   # the sources, and query(source -> each absorbing);
+ctadl stub-natives app -o natives.tnt --absorbed reached.sarif
+```
+
 A body writes only what a caller can see. The header of the generated file repeats these:
 
 | to say | write |

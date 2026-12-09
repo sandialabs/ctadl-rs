@@ -26,6 +26,8 @@ pub struct Stubs {
     pub natives: usize,
     /// How many were left out because their descriptor could not be read.
     pub skipped: usize,
+    /// How many were left out because no absorbing result names them, when results were read.
+    pub unreached: Option<usize>,
     /// How many stubs name the library function that implements them, when libraries were read.
     pub implemented: Option<usize>,
 }
@@ -56,6 +58,13 @@ const HEADER: &str = r#"// Data-flow summaries of the native code behind the `na
 //   r.st = value(a0);  return r;           state behind a handle the function returns
 //
 // A function that moves no data keeps its empty body.
+"#;
+
+const REACHED_NOTE: &str = r#"//
+// Only the methods an absorbing query's taint reaches are here, those the results of
+// `ctadl stub-natives --absorbed` name. Check the file against the import with --partial:
+//
+//   ctadl check THIS_FILE --against {IMPORT} --partial
 "#;
 
 const NATIVE_NOTE: &str = r#"//
@@ -103,7 +112,13 @@ fn quoted(s: &str) -> String {
 ///
 /// `libs` are native library imports to read, beside the native imports under `import`: each
 /// `def` is commented with the library function that implements its method, if one does.
-pub fn stub_natives(import: &ArtifactImport, libs: &[ArtifactImport]) -> Result<Stubs, Error> {
+///
+/// `reached`, when given, keeps only the methods it holds (see [`absorbed_callees`]).
+pub fn stub_natives(
+    import: &ArtifactImport,
+    libs: &[ArtifactImport],
+    reached: Option<&HashSet<String>>,
+) -> Result<Stubs, Error> {
     let tables: Vec<_> = java_programs(import)?
         .into_iter()
         .map(|(info, slots)| (info.vmt, slots))
@@ -114,7 +129,51 @@ pub fn stub_natives(import: &ArtifactImport, libs: &[ArtifactImport]) -> Result<
     } else {
         Some(implementations(&tables, &natives)?)
     };
-    Ok(stubs_for(&import.name, &tables, implemented.as_ref()))
+    Ok(stubs_for(
+        &import.name,
+        &tables,
+        implemented.as_ref(),
+        reached,
+    ))
+}
+
+/// The callees the absorbing results of a SARIF file name, the functions whose argument the
+/// taint of the query's sources reached and stopped at, from the `C0007.absorbing-function`
+/// results of `ctadl query` with `query(source -> each absorbing)`.
+///
+/// It is an error when no run of the file records an absorbing query: the results of a sink
+/// query name no absorption, so a file of them would leave every method out.
+pub fn absorbed_callees(sarif: &[u8]) -> Result<HashSet<String>, String> {
+    let doc: serde_json::Value =
+        serde_json::from_slice(sarif).map_err(|e| format!("not JSON: {e}"))?;
+    let runs = doc["runs"]
+        .as_array()
+        .ok_or("not SARIF: it has no `runs` array")?;
+    let mut absorbing = false;
+    let mut callees = HashSet::new();
+    for run in runs {
+        let text = run["properties"]["query"]["text"].as_str().unwrap_or("");
+        if ctadl_query_diff::right_relation(text) != "absorbing" {
+            continue;
+        }
+        absorbing = true;
+        for result in run["results"].as_array().into_iter().flatten() {
+            if result["ruleId"] != ctadl_query_diff::ABSORBING_RULE {
+                continue;
+            }
+            if let Some(callee) = result["properties"]["absorbed"]["callee"].as_str() {
+                callees.insert(callee.to_string());
+            }
+        }
+    }
+    if !absorbing {
+        return Err(
+            "no run records an absorbing query; write it with a model file that says \
+             `query(source -> each absorbing);`"
+                .to_string(),
+        );
+    }
+    Ok(callees)
 }
 
 /// The native imports under `import` and among `libs` (and under them), once each.
@@ -320,14 +379,25 @@ fn native_stubs(tables: &[(VirtualMethodTable, SlotModel)]) -> (Vec<NativeStub>,
 /// [`stub_natives`] for the method tables of the imports under one named `import_name`, each
 /// with its front end's slot model. A method two tables declare is stubbed once.
 ///
-/// `implemented`, when libraries were read, holds a `native:` line per method.
+/// `implemented`, when libraries were read, holds a `native:` line per method. `reached`, when
+/// given, holds the methods to stub, by full name; the rest are left out.
 fn stubs_for(
     import_name: &str,
     tables: &[(VirtualMethodTable, SlotModel)],
     implemented: Option<&HashMap<String, (String, bool)>>,
+    reached: Option<&HashSet<String>>,
 ) -> Stubs {
-    let (stubs, skipped) = native_stubs(tables);
+    let (mut stubs, skipped) = native_stubs(tables);
+    let natives = stubs.len() + skipped;
+    let unreached = reached.map(|reached| {
+        let before = stubs.len();
+        stubs.retain(|s| reached.contains(&s.method));
+        before - stubs.len()
+    });
     let mut flowy = HEADER.replace("{IMPORT}", import_name);
+    if reached.is_some() {
+        flowy.push_str(&REACHED_NOTE.replace("{IMPORT}", import_name));
+    }
     if implemented.is_some() {
         flowy.push_str(NATIVE_NOTE);
     }
@@ -399,8 +469,9 @@ fn stubs_for(
     Stubs {
         flowy,
         bridge,
-        natives: stubs.len() + skipped,
+        natives,
         skipped,
+        unreached,
         implemented: implemented.map(|_| found),
     }
 }
@@ -443,7 +514,7 @@ mod tests {
             ("Lp/C;", "h", "(I)V", true),
             ("Lp/C;", "h", "(D)V", true),
         ]);
-        let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)], None);
+        let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)], None, None);
         assert_eq!((dex.natives, dex.skipped), (4, 0));
         for def in [
             "def Java_p_C_f(a0, a0_hi, a1 shared): 1 {",
@@ -477,6 +548,7 @@ mod tests {
             "app",
             &[(vmt.clone(), SlotModel::Register)],
             Some(&implemented),
+            None,
         );
         assert!(named.flowy.contains(
             "// Lp/C;->f(J[B)I  (static)\n//   native: FUN_1 in import 'lib' (RegisterNatives)\n"
@@ -488,7 +560,7 @@ mod tests {
         );
         assert_eq!(named.implemented, Some(1));
 
-        let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)], None);
+        let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)], None, None);
         assert!(jvm.flowy.contains("def Java_p_C_f(a0, a1 shared): 1 {"));
 
         // Two splits: a method both declare is stubbed once, and an overload in another split
@@ -498,10 +570,65 @@ mod tests {
             "app",
             &[(vmt, SlotModel::Register), (split, SlotModel::Register)],
             None,
+            None,
         );
         assert_eq!(both.natives, 5);
         assert_eq!(both.flowy.matches("def Java_p_C_f(").count(), 1);
         assert!(both.flowy.contains("def Java_p_C_g__Ljava_lang_String_2("));
         assert!(both.flowy.contains("def Java_p_C_g__I(a0) {"));
+    }
+
+    /// With the callees of absorbing results, only the methods among them are stubbed and
+    /// bridged, the rest are counted as left out, and the header says to check with --partial.
+    #[test]
+    fn absorbed_callees_choose_the_methods() {
+        let vmt = java(&[
+            ("Lp/C;", "f", "(J[B)I", true),
+            ("Lp/C;", "g", "(Ljava/lang/String;)V", false),
+        ]);
+        let sarif = serde_json::json!({"runs": [{
+            "properties": {"query": {
+                "text": "query(source -> each absorbing);", "eachSource": false, "eachSink": true
+            }},
+            "results": [
+                {"ruleId": "C0007.absorbing-function",
+                 "properties": {"absorbed": {"callee": "Lp/C;->f(J[B)I", "argument": 2}}},
+                {"ruleId": "C0007.absorbing-function",
+                 "properties": {"absorbed": {"callee": "Ljava/io/File;->delete()Z",
+                                             "argument": 0}}},
+                {"ruleId": "C0003.taint-source", "properties": {}}
+            ]
+        }]});
+        let reached = absorbed_callees(sarif.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            reached,
+            HashSet::from(["Lp/C;->f(J[B)I".into(), "Ljava/io/File;->delete()Z".into()])
+        );
+        let some = stubs_for("app", &[(vmt, SlotModel::Register)], None, Some(&reached));
+        assert_eq!((some.natives, some.unreached), (2, Some(1)));
+        assert!(some.flowy.contains("def Java_p_C_f("));
+        assert!(!some.flowy.contains("def Java_p_C_g("));
+        assert!(!some.bridge.contains("Java_p_C_g"));
+        assert!(some.flowy.contains("--against app --partial"));
+        let check = ctadl_flowy::check::check_source("stubs", &some.flowy);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+
+        // A sink query's results name no absorption: refused, not read as reaching nothing.
+        let sinks = serde_json::json!({"runs": [{
+            "properties": {"query": {"text": "query(each source -> each sink);"}},
+            "results": []
+        }]});
+        let err = absorbed_callees(sinks.to_string().as_bytes()).unwrap_err();
+        assert!(err.contains("no run records an absorbing query"), "{err}");
+        // An absorbing query whose taint reaches nothing is an answer: no callee.
+        let none = serde_json::json!({"runs": [{
+            "properties": {"query": {"text": "query(source -> absorbing);"}},
+            "results": []
+        }]});
+        assert!(
+            absorbed_callees(none.to_string().as_bytes())
+                .unwrap()
+                .is_empty()
+        );
     }
 }
