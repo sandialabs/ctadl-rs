@@ -711,11 +711,14 @@ fn addr_taken_scalars(
     // Every declaration of every name in `names`: is it scalar? A pointer, a non-record type,
     // or an array parameter (it decays to a pointer) is; a local array, a record or a function
     // is not. Keyed by name, so one non-scalar declaration anywhere in the function excludes it.
+    // `in_params` marks a walk over parameter declarations, K&R ones included: those are
+    // `declaration` nodes, but an array among them is a parameter and so a pointer.
     fn declared<'s>(
         node: Node<'_>,
         source: &'s str,
         names: &HashSet<&'s str>,
         layouts: &HashMap<String, Vec<MemberSlot>>,
+        in_params: bool,
         out: &mut HashMap<&'s str, bool>,
     ) {
         if matches!(node.kind(), "declaration" | "parameter_declaration") {
@@ -735,7 +738,7 @@ fn addr_taken_scalars(
                     let scalar = match nearest {
                         "pointer_declarator" => true,
                         // A parameter declared as an array is a pointer.
-                        "array_declarator" => node.kind() == "parameter_declaration",
+                        "array_declarator" => in_params || node.kind() == "parameter_declaration",
                         "function_declarator" => false,
                         _ => !record,
                     };
@@ -747,7 +750,7 @@ fn addr_taken_scalars(
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() != "function_definition" {
-                declared(child, source, names, layouts, out);
+                declared(child, source, names, layouts, in_params, out);
             }
         }
     }
@@ -757,8 +760,27 @@ fn addr_taken_scalars(
         return HashSet::new();
     }
     let mut scalar = HashMap::new();
-    declared(params, source, &names, struct_layouts, &mut scalar);
-    declared(body, source, &names, struct_layouts, &mut scalar);
+    declared(params, source, &names, struct_layouts, true, &mut scalar);
+    // A K&R definition declares its formals between the parameter list and the body, as
+    // `declaration` children of the `function_definition`; a formal none of them declares is
+    // an `int`, a scalar.
+    if let Some(def) = body.parent().filter(|d| d.kind() == "function_definition") {
+        let mut cursor = def.walk();
+        for kr_decl in def.children(&mut cursor) {
+            if kr_decl.kind() == "declaration" {
+                declared(kr_decl, source, &names, struct_layouts, true, &mut scalar);
+            }
+        }
+        let mut cursor = params.walk();
+        for formal in params.named_children(&mut cursor) {
+            if formal.kind() == "identifier"
+                && let Some(name) = names.get(to_str(&formal, source))
+            {
+                scalar.entry(name).or_insert(true);
+            }
+        }
+    }
+    declared(body, source, &names, struct_layouts, false, &mut scalar);
     scalar
         .into_iter()
         .filter(|(_, s)| *s)
@@ -3411,9 +3433,20 @@ impl<'a> Context<'a> {
         // subtree, which would bind a function pointer's own formals as this function's.
         let mut cursor = param_list.walk();
         for decl in param_list.named_children(&mut cursor) {
-            // `...` is a `variadic_parameter`, not a formal (clang does not count it either);
-            // an old-style `f(a, b)` list holds bare `identifier`s, whose types live in the
-            // declarations between the list and the body, and which this does not bind.
+            // An old-style (K&R) `f(a, b)` list holds bare `identifier`s. Each is a formal in
+            // its list position, whatever order the declarations between the list and the
+            // body name them in (and an undeclared one is an `int`), so the slot and the name
+            // come from the list alone; the types are only needed for the cell decision, which
+            // `addr_taken_scalars` reads from those declarations.
+            if decl.kind() == "identifier" {
+                fdat.params.push(ParameterType::SharedFields);
+                let pn = to_str(&decl, source);
+                param_names.push(pn);
+                self.scope_tree
+                    .add_variable(scope_view.sidx, pn.to_string(), VarKind::Parameter);
+                continue;
+            }
+            // `...` is a `variadic_parameter`, not a formal (clang does not count it either).
             if decl.kind() != "parameter_declaration" {
                 continue;
             }

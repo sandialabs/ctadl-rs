@@ -115,6 +115,180 @@ fn basic_params() {
     check_params(&prog, &[SharedFields, SharedFields]);
 }
 
+// ---- K&R (old-style) definitions: `int f(a, b) int a; char *b; { ... }` ----
+// The parameter list holds bare identifiers; their types live in the declarations between the
+// list and the body. Every formal still takes a slot in list order, exactly as in ANSI form.
+
+#[test_log::test]
+fn kr_params() {
+    // Two K&R formals bind as two parameters, and `return a;` is param 0 reaching the return.
+    let src = r"
+            int kr_params(a, b)
+            int a;
+            char *b;
+            {
+                return a;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_summary_count(&summary, 1);
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_param_deref() {
+    // A K&R pointer formal is read through like an ANSI one: `return *p;` is `@p1.deref`.
+    let src = r"
+            int kr_param_deref(n, p)
+            int n;
+            int *p;
+            {
+                return *p;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+    check_loads(&prog, "@p1.deref");
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 1, ".deref");
+}
+
+#[test_log::test]
+fn kr_param_undeclared_defaults_to_int() {
+    // A K&R formal with no declaration is an `int` (C89 6.7.1) -- still a parameter, in its
+    // list position, so `return a;` is param 0 although only `b` is declared.
+    let src = r"
+            int kr_param_undeclared_defaults_to_int(a, b)
+            int b;
+            {
+                return a;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_params_declared_out_of_order_in_one_declaration() {
+    // Declaration order does not decide the slot, the list does: `b` is declared first and
+    // shares a declaration with `a`, yet it is param 1.
+    let src = r"
+            int kr_params_declared_out_of_order_in_one_declaration(a, b)
+            int *b, a;
+            {
+                return *b;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 1, ".deref");
+}
+
+#[test_log::test]
+#[ignore = "tree-sitter-c 0.24 only parses an old-style declarator directly under \
+            `function_definition`; under a `pointer_declarator` it is an ERROR (planning_ctdal-vvs)"]
+fn kr_pointer_return() {
+    // A pointer return wraps the old-style `function_declarator` in a `pointer_declarator`
+    // (`const char *get_error(h, code)`); the formals still bind.
+    let src = r"
+            char *kr_pointer_return(s, n)
+            char *s;
+            int n;
+            {
+                return s;
+            }
+        ";
+    let prog = program_from_string(src).0;
+    check_params(&prog, &[SharedFields, SharedFields]);
+
+    let summary = get_summary(prog).unwrap().0;
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_function_pointer_param_is_not_a_function() {
+    // Calling a K&R function-pointer formal is an indirect call through the parameter, not a
+    // direct call to an undefined function named after it -- so no stub `cb` is created
+    // (a callback formal `in`, called as `in(desc, &buf)`, used to import as a bogus
+    // function `in`).
+    let src = r"
+            int kr_function_pointer_param_is_not_a_function(cb, x)
+            int (*cb)(int);
+            int x;
+            {
+                return cb(x);
+            }
+        ";
+    let prog = program_from_string(src).0;
+    // `check_params` asserts this is the only function in the program.
+    check_params(&prog, &[SharedFields, SharedFields]);
+}
+
+#[test_log::test]
+fn kr_address_taken_scalar_param() {
+    // `&x` of a K&R scalar formal moves it into a cell, as for an ANSI one; that needs the
+    // formal's type from the K&R declaration. Same IR as the ANSI spelling.
+    let kr = r"
+            int f(x)
+            int x;
+            {
+                int *p = &x;
+                return *p;
+            }
+        ";
+    let ansi = r"
+            int f(int x) {
+                int *p = &x;
+                return *p;
+            }
+        ";
+    let (kr_prog, kr_dump) = program_from_string(kr);
+    check_params(&kr_prog, &[SharedFields]);
+    assert_eq!(
+        kr_dump,
+        program_from_string(ansi).1,
+        "K&R and ANSI spellings lower differently"
+    );
+    let summary = get_summary(kr_prog).unwrap().0;
+    check_returns_param(&summary, 0, "");
+}
+
+#[test_log::test]
+fn kr_struct_param_is_not_a_cell() {
+    // The other half of the cell decision: a K&R formal declared with a record type is not a
+    // scalar, so `&s` does not make it a cell, exactly as for `int f(struct S s)`.
+    let kr = r"
+            struct S { int a; };
+            int f(s)
+            struct S s;
+            {
+                struct S *p = &s;
+                return p->a;
+            }
+        ";
+    let ansi = r"
+            struct S { int a; };
+            int f(struct S s) {
+                struct S *p = &s;
+                return p->a;
+            }
+        ";
+    assert_eq!(
+        program_from_string(kr).1,
+        program_from_string(ansi).1,
+        "K&R and ANSI spellings lower differently"
+    );
+}
+
 #[test_log::test]
 fn basic_param_flow() {
     // Returning a parameter unchanged (`return x;`). The function summary holds a single flow:
