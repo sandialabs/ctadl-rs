@@ -719,9 +719,7 @@ A field written as an identifier, such as `.st`, is the author's own name and is
 A field of the right name on the wrong class passes, as does one only native code or reflection
 touches.
 
-`ctadl check` checks only how a `source` or `sink` is written: one without a taint label, or a
-source on a global, is an error. It runs no query, so it does not say where their taint goes, nor
-check a path count such as the `2` in `sink(x, L, 2)`.
+`ctadl check` checks how a `source` or `sink` is written, not where its taint goes.
 
 ## Gaps
 
