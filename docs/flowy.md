@@ -672,6 +672,7 @@ reports, in one run:
   | id | the statement |
   | --- | --- |
   | `parameter-rebound` | assigns a parameter as a whole (`out = e;`), which the caller never sees |
+  | `unshared-write` | writes `p.#value` when `p` is not `shared`, or anything below a `copied` `p`: the callee's own copy, which the caller never sees (F4) |
   | `undefined-callee` | calls a bare name the file does not define and the function never assigns (F5) |
   | `call-arity` | passes a different number of arguments than the callee has parameters |
   | `undefined-function-reference` | `ptr<F>` of an `F` the file does not define |
@@ -691,6 +692,14 @@ writes the same as one document, with the summaries under each function. It inde
 store and never writes the user's. It finds a function by its `def` line, so a `def` must start
 a line of its own.
 
+`ctadl check A.tnt B.tnt ...` checks several files, each as the program of its own import, as
+`ctadl import` compiles one file: a call or a global reaches only within its file. A function two
+files define is a `duplicate-across-files` warning, since an index of both imports has two bodies
+of one name. Each file gets its own diagnostics, summaries and count line, then a line for all of
+them. With `--json` and more than one file the document is
+`{"ok", "counts", "diagnostics", "files": [...]}`, one entry of `files` per file in the
+one-file shape and `diagnostics` holding what concerns the files together.
+
 `--against IMPORT` also compares the file with a Java import of the store, the one whose
 `native` methods the file summarizes, and with the Java imports under it. It reads their IR,
 which takes seconds for a large app, so it is for now and then, not for every edit:
@@ -700,11 +709,17 @@ which takes seconds for a large app, so it is for now and then, not for every ed
 | `unknown-field` | a quoted field, other than `."[]"`, that no code of the import loads or stores, such as a mistyped Java field name; the fix names the closest field the import does use |
 | `stub-unknown` | a `def` named `Java_...` that is no `native` method's JNI name, so no bridge rule joins it |
 | `stub-signature` | a `def` whose parameter count or return differs from its method's slots |
-| `stub-missing` | `native` methods with no `def` in the file, as one count |
+| `stub-missing` | `native` methods with no `def` in any of the files checked, as one count |
+
+`--partial` leaves out `stub-missing`, for files that hold only part of the methods, such as one
+author's share of a `ctadl stub-natives` file. A part's renamed `def` is still `stub-unknown`; a
+deleted one shows as `stub-missing` when the whole set is checked without `--partial`.
 
 A field written as an identifier, such as `.st`, is the author's own name and is not compared.
 A field of the right name on the wrong class passes, as does one only native code or reflection
 touches.
+
+`ctadl check` checks how a `source` or `sink` is written, not where its taint goes.
 
 ## Gaps
 

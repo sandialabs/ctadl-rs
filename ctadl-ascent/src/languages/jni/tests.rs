@@ -606,6 +606,48 @@ fn resolve_against(
     (stats, linked)
 }
 
+/// `implementations` answers what `link` would link, per method, with no fact base: found by
+/// symbol, ambiguous, or not found.
+#[test]
+fn implementations_name_what_link_would_link() {
+    let mut obs = JniObserver::new();
+    obs.observe(
+        &java_program(&[
+            ("LFoo;", "f", "(I)V", true),
+            ("LFoo;", "g", "(I)V", true),
+            ("LFoo;", "g", "(J)V", true),
+            ("LFoo;", "h", "()V", true),
+        ]),
+        SlotModel::Register,
+        NativeAbi::Unknown,
+    );
+    obs.observe(
+        &native_program(&[
+            ("Java_Foo_f", "lib::Java_Foo_f"),
+            ("Java_Foo_g", "lib::Java_Foo_g"),
+        ]),
+        SlotModel::Argument,
+        NativeAbi::Unknown,
+    );
+    let found = implementations(&obs);
+    assert_eq!(
+        found[&java_method_name("LFoo;", "f", "(I)V")],
+        Implementation::Found {
+            function: "lib::Java_Foo_f".into(),
+            symbol: "Java_Foo_f".into(),
+            registered: false,
+        }
+    );
+    assert!(matches!(
+        found[&java_method_name("LFoo;", "g", "(J)V")],
+        Implementation::Ambiguous { .. }
+    ));
+    assert_eq!(
+        found[&java_method_name("LFoo;", "h", "()V")],
+        Implementation::NotFound
+    );
+}
+
 #[test]
 fn prefers_the_long_name_when_both_symbols_exist() {
     let (stats, linked) = resolve_against(

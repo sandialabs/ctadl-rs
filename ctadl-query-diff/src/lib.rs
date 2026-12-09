@@ -35,7 +35,9 @@ use std::path::PathBuf;
 pub use atoms::Atoms;
 pub use diff_report::{Sample, Samples};
 pub use driver::{ABSORBING_RULE, Mode, Options, PATH_RULE, diff_query};
-pub use parse::{Error as ParseError, Form, Owner as PropertyOwner, Parsed, RunForm, read_runs};
+pub use parse::{
+    Error as ParseError, Form, Owner as PropertyOwner, Parsed, RunForm, read_runs, right_relation,
+};
 pub use report::{Connections, Report};
 pub use sarif_canon::types::Error as CanonError;
 

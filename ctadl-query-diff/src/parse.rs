@@ -277,7 +277,7 @@ fn query_row(run: &sarif::Run) -> Result<(Option<String>, RunForm), Error> {
 
 /// The relation a query's text names on its right side: the name after the first `->` outside
 /// a string, past an `each` or `any`; empty when there is no `->`.
-fn right_relation(text: &str) -> &str {
+pub fn right_relation(text: &str) -> &str {
     let mut in_string = false;
     let mut escaped = false;
     let mut arrow = None;
