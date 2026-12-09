@@ -38,7 +38,11 @@ Inline assembly is lowered as an operand transfer (`Context::flatten_gnu_asm`). 
 additionally gets a real CFG edge to each label plus the fall-through
 (`Context::link_asm_goto_labels`), and is not reported as a divergence.
 
-## K&R definitions that return a pointer
+## K&R definitions that return a pointer  
+
+### Overview
+
+This whole section is a long explanation as to why we make a second pass to repair K&R syntax.   The TLDR is "Treesitter does not handle this well, and so we are starting out on the wrong foot." 
 
 The C frontend (`frontends/ctadl-c`) has a small pre-lowering step,
 `repair_kr_pointer_returns`, that edits a translation unit's text and parses it again before
