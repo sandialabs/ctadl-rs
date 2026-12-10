@@ -246,7 +246,6 @@ fn count_subsumed<K: Copy + Eq + Hash>(rows: &HashSet<(K, Path)>, ps: &PathSet) 
                 false
             } else if ps.contains(p) {
                 ps.splits(p)
-                    .exact
                     .iter()
                     .any(|(q, rest)| !rest.is_empty() && rows.contains(&(*k, *q)))
             } else {

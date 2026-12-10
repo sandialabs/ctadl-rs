@@ -49,9 +49,6 @@ pub struct IndexProfile {
     pub bytes_per_row: BTreeMap<String, usize>,
     pub sccs: Vec<SccProfile>,
     pub memory: MemoryProfile,
-    /// How many times a rule asked the path set to split a path that is not in it. Each is a
-    /// bug that drops rows, so this is 0.
-    pub split_misses: usize,
     /// The `locals` rows whose source is a site root, `Always` ones. Only when the run has
     /// deep sites, as are the next two.
     #[serde(skip_serializing_if = "Option::is_none")]

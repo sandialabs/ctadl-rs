@@ -450,8 +450,7 @@ impl Path {
     }
 
     /// Every component-wise split of this path, as `(key, rest)` with `self == key · rest`, so
-    /// that `match_prefix(self, key) == Some(rest)`. Together with [`Path::prefix_keys_wild`]
-    /// this spells out every prefix [`match_prefix`] accepts, as join keys.
+    /// that `match_prefix(self, key) == Some(rest)`.
     ///
     /// `rest` is a tail of this path, so it shares its storage; each `key` is interned anew.
     pub fn prefix_keys(&self) -> Vec<(Path, Path)> {
@@ -465,44 +464,6 @@ impl Path {
             rest = rest.tail();
         }
         out
-    }
-
-    /// The splits of this path at an offset component, as `(key, rest)` where `rest` begins
-    /// with that offset, `[n]`: a prefix `key.[m]` matches for **any** `m != n`, yielding the
-    /// suffix `[n - m] · tail` where `rest = [n] · tail` — the offset arithmetic
-    /// [`match_prefix`] performs on its last component. A rule that joins on the wild key
-    /// matches it with [`Path::wild_rest`]; the case `m == n` is the exact key `key.[n]` of
-    /// [`Path::prefix_keys`], so a wild match excludes it. A `#value` component splits the same
-    /// way, `rest` beginning with `#value`, and matches every `key.[m]`.
-    pub fn prefix_keys_wild(&self) -> Vec<(Path, Path)> {
-        let comps: Vec<cir::PathSegment> = self.iter().cloned().collect();
-        let mut out = Vec::new();
-        // `rest` is `comps[k..]`, a tail of this path.
-        let mut rest = *self;
-        for k in 0..comps.len() {
-            if matches!(
-                comps[k],
-                cir::PathSegment::Offset(_) | cir::PathSegment::Value
-            ) {
-                let key = Path::from_accesses(comps[..k].iter().cloned());
-                out.push((key, rest));
-            }
-            rest = rest.tail();
-        }
-        out
-    }
-
-    /// The match of a wild split's `rest` (see [`Path::prefix_keys_wild`]) against a prefix
-    /// `key.[m]`: the offset adjustment and the suffix after it. `[n]·tail` matches when
-    /// `n != m` (the case `n == m` is an exact key) and gives `(n - m, tail)`; `#value·tail`
-    /// matches any `m` and gives `(0, #value·tail)`, since `[m].#value = #value`.
-    #[inline]
-    pub fn wild_rest(&self, m: i64) -> Option<(i64, Path)> {
-        match self.head()? {
-            cir::PathSegment::Offset(Offset(n)) if *n != m => Some((n - m, self.tail())),
-            cir::PathSegment::Value => Some((0, *self)),
-            _ => None,
-        }
     }
 
     /// Splits off a trailing offset component: `key.[m]` gives `(key, m)`. `None` for the empty
@@ -3107,79 +3068,5 @@ mod tests {
             Path::parse(".[_elem_]").unwrap_err().kind,
             PathSyntaxErrorKind::InvalidOffset("_elem_".into())
         );
-    }
-}
-
-#[cfg(test)]
-mod prefix_key_tests {
-    use super::*;
-
-    fn p(s: &str) -> Path {
-        Path::parse(s).unwrap()
-    }
-
-    /// Every `(path, prefix)` pair agrees with `match_prefix`: the suffix it returns is exactly
-    /// what the keys of `path` reconstruct for `prefix`, and nothing else matches.
-    #[test]
-    fn prefix_keys_agree_with_match_prefix() {
-        let paths: Vec<Path> = [
-            "",
-            ".x",
-            ".y",
-            ".x.y",
-            ".x.[4]",
-            ".x.[1]",
-            ".x.[4].y",
-            ".x.[1].y",
-            ".[4]",
-            ".[1]",
-            ".[4].deref",
-            ".[7].deref.[2]",
-            ".x.y.z",
-            ".deref",
-            ".deref.[8]",
-            ".deref.[8].x",
-            ".#value",
-            ".x.#value",
-            ".[4].x.#value",
-        ]
-        .iter()
-        .map(|s| p(s))
-        .collect();
-        for path in &paths {
-            let keys = path.prefix_keys();
-            let wild_keys = path.prefix_keys_wild();
-            for prefix in &paths {
-                let expected = match_prefix(path, prefix);
-                // Reconstruct from the keys: an exact key equal to `prefix`, or a wild key whose
-                // `prefix` is `key.[m]`.
-                let mut found: Vec<Path> = Vec::new();
-                for (key, rest) in &keys {
-                    if key == prefix {
-                        found.push(*rest);
-                    }
-                }
-                for (key, rest) in &wild_keys {
-                    if let Some((pk, m)) = prefix.split_trailing_offset()
-                        && pk == *key
-                        && let Some((adj, tail)) = rest.wild_rest(m)
-                    {
-                        found.push(Path::from_accesses(
-                            std::iter::once(cir::PathSegment::Offset(cir::Offset(adj)))
-                                .chain(tail.iter().cloned()),
-                        ));
-                    }
-                }
-                found.sort();
-                found.dedup();
-                assert_eq!(
-                    found,
-                    expected.into_iter().collect::<Vec<_>>(),
-                    "path={} prefix={}",
-                    path.to_dot_string(),
-                    prefix.to_dot_string()
-                );
-            }
-        }
     }
 }

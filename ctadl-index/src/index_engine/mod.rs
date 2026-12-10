@@ -521,10 +521,10 @@ impl Parallelism {
     }
 }
 
-/// Where the index engine keeps `locals_key` and the next largest few relations. `locals`,
-/// `assign_like`, `edge_split` and `ext_dst` carry a [`Cond`] and are in the in-memory
-/// [`cond_trie`] stores under both; every other relation is an ordinary in-memory Ascent relation
-/// either way.
+/// Where the index engine keeps its largest relations. `locals`, `assign_like` and `ext_dst`
+/// carry a [`Cond`] and are in the in-memory [`cond_trie`] stores under both, but for the
+/// `Always` rows of the first two under `Lsm`; every other relation not held in an LSM store is
+/// an ordinary in-memory Ascent relation either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Storage {
     /// The in-memory trie of [`locals_trie`].
@@ -1206,14 +1206,13 @@ pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
 
 /// The store-backed relations every storage has, other than the [`CondStores`].
 pub struct StoreSizes {
-    pub locals_key: usize,
     /// The bytes each LSM-stored relation spends per row on its tuple, by relation name. Empty
     /// for the storages that hold no relation in LSM stores.
     pub bytes_per_row: Vec<(&'static str, usize)>,
 }
 
-/// What `run_engine!` does with the [`cond_trie`] stores of `locals`, `assign_like`, `edge_split`
-/// and `ext_dst`, serial or concurrent. Implemented by [`cond_stores!`](crate::cond_stores).
+/// What `run_engine!` does with the [`cond_trie`] stores of `locals`, `assign_like` and
+/// `ext_dst`, serial or concurrent. Implemented by [`cond_stores!`](crate::cond_stores).
 pub trait CondStores {
     /// Seeds `assign_like` with the program's assignments, `Always`, before the run.
     fn seed_assign_like(&mut self, rows: Vec<AssignLikeRow>);
@@ -1239,7 +1238,6 @@ pub trait CondStores {
 pub struct CondSizes {
     pub locals: (usize, usize),
     pub assign_like: (usize, usize),
-    pub edge_split: (usize, usize),
     pub ext_dst: (usize, usize),
     /// The distinct `(f, v)` an `Always` `locals` row reaches.
     pub reached_variables: usize,
@@ -1263,7 +1261,41 @@ pub fn site_source_counts(locals: &dyn Rows<LocalsCondRow>) -> (usize, usize) {
     (always, conditional)
 }
 
-/// Implements [`CondStores`] for a program whose four conditional relations are in the stores
+/// Panics unless every path the rules take as admissible without asking the path set is in
+/// it: every non-empty `critical_summary` path (rules 2.1 and 1.2 test membership, so one
+/// outside would silently resolve nothing), and every non-empty `locals` path and edge source
+/// path (the field rules match them against prefixes without asking).
+pub fn assert_admissible(
+    path_set: &PathSet,
+    critical_summary: &dyn Rows<CriticalSummaryRow>,
+    locals: &dyn Rows<LocalsCondRow>,
+    assign_like: &dyn Rows<AssignLikeCondRow>,
+) {
+    let admissible = |p: &Path| p.is_empty() || path_set.contains(p);
+    let mut rows = critical_summary.stream();
+    while let Some((f, n, p)) = rows.next() {
+        assert!(
+            admissible(p),
+            "critical_summary({f:?}, {n:?}, {p}) has a path outside the path set"
+        );
+    }
+    let mut rows = locals.stream();
+    while let Some((f, v, p, ..)) = rows.next() {
+        assert!(
+            admissible(p),
+            "locals({f:?}, {v:?}, {p}, ..) has a path outside the path set"
+        );
+    }
+    let mut rows = assign_like.stream();
+    while let Some((f, _, _, v, p, _)) = rows.next() {
+        assert!(
+            admissible(p),
+            "assign_like({f:?}, .., {v:?}, {p}, ..) reads a path outside the path set"
+        );
+    }
+}
+
+/// Implements [`CondStores`] for a program whose three conditional relations are in the stores
 /// of `$m`, [`cond_trie`] or [`c_cond_trie`].
 #[macro_export]
 macro_rules! cond_stores {
@@ -1287,10 +1319,6 @@ macro_rules! cond_stores {
                     assign_like: (
                         self.__assign_like_ind_common.len(),
                         self.__assign_like_ind_common.conditional_len(),
-                    ),
-                    edge_split: (
-                        self.__edge_split_ind_common.len(),
-                        self.__edge_split_ind_common.conditional_len(),
                     ),
                     ext_dst: (
                         self.__ext_dst_ind_common.len(),
@@ -1319,13 +1347,11 @@ macro_rules! cond_stores {
                 let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
                 format!(
                     "conditional rows: locals {} ({:.1} MB), assign_like {} ({:.1} MB), \
-                     edge_split {} ({:.1} MB), ext_dst {} ({:.1} MB)",
+                     ext_dst {} ({:.1} MB)",
                     self.__locals_ind_common.conditional_len(),
                     mb(self.__locals_ind_common.cond_heap_bytes()),
                     self.__assign_like_ind_common.conditional_len(),
                     mb(self.__assign_like_ind_common.cond_heap_bytes()),
-                    self.__edge_split_ind_common.conditional_len(),
-                    mb(self.__edge_split_ind_common.cond_heap_bytes()),
                     self.__ext_dst_ind_common.conditional_len(),
                     mb(self.__ext_dst_ind_common.cond_heap_bytes()),
                 )
@@ -1354,17 +1380,7 @@ macro_rules! cond_stores {
                     dump,
                     "assign_like",
                 );
-                dump_rows(
-                    &locals::AsRows(&self.__edge_split_ind_common),
-                    dump,
-                    "edge_split",
-                );
                 dump_rows(&assign::AsRows(&self.__ext_dst_ind_common), dump, "ext_dst");
-                dump_rows(
-                    &assign::AsRows(&self.__assign_sparse_ind_common),
-                    dump,
-                    "assign_sparse",
-                );
             }
         }
     };
@@ -1779,11 +1795,7 @@ fn with_value_paths(paths: Vec<(Path,)>) -> Vec<(Path,)> {
 /// path set, but it still has one split: a tag on the whole variable meets an edge out of it.
 pub fn tag_splits<'a>(ps: &'a PathSet, p: &Path) -> &'a [(Path, Path)] {
     const WHOLE: &[(Path, Path)] = &[(Path::EMPTY, Path::EMPTY)];
-    if p.is_empty() {
-        WHOLE
-    } else {
-        ps.splits(p).exact
-    }
+    if p.is_empty() { WHOLE } else { ps.splits(p) }
 }
 
 pub fn mime_matches(filter: &str, actual: &str) -> bool {
@@ -1892,24 +1904,13 @@ ascent_source! {
         if let Some(i) = v1.as_formal(),
         let p1 = Path::empty();
 
-    // The edges that read a non-empty source path or have a global end: what the split and
-    // global rules below scan `assign_like` for. Nearly every edge is a whole-variable copy
-    // between locals, so each of those rules scanning all of `assign_like` would do one pass
-    // per rule over rows none of them keeps; this is the one pass.
-    // Held in the `assign_like` store, so a condition that grows replaces the row.
-    #[ds($crate::index_engine::cond_trie::assign)]
-    relation assign_sparse(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
-    assign_sparse(f, v1, p1, v2, p2, *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
-        if !p2.is_empty() || v1.is_global() || v2.is_global();
-
     // Semantics: G2. A global is a root of local reachability like a formal, in every
     // function that mentions it: in its own text, or in an edge instantiated from a callee's
     // summary, or in the global frame, which mentions every global. The flows its paths reach
     // are summaries (with a formal) or program-level edges (with another global), below.
     relation global_mention(FunctionId, GlobalId);
     global_mention(f, g) <--
-        assign_sparse(f, v1, _, v2, _, _),
+        assign_like(f, v1, _, v2, _, _),
         for g in [v1.as_global(), v2.as_global()].into_iter().flatten();
     global_mention(f, g) <-- callee_info(f, _, v, _, _), if let Some(g) = v.as_global();
     global_mention(f, g) <--
@@ -1922,144 +1923,62 @@ ascent_source! {
         global_mention(f, g),
         let v = FlowVariable::global(*g);
 
-    // Forward field propagation (context-free), as exact-key joins.
+    // Field propagation (context-free).
     //
-    // A local propagation step extends a reachability row `v2.p23 <- a.p4` across an edge
-    // `v1.p1 = v2.p2` whose source path `p2` is a prefix of `p23`, deriving `v1.(p1·rest)` for
-    // the `rest` after the prefix -- or, in the other direction, extends the formal side when
-    // the edge reads a longer path than the row holds. Joining that on `(f, v2)` alone and
-    // testing the prefix afterwards visits every edge at the vertex for every row at it: on a
-    // dense function that is hundreds of pairs per row, a derived path allocated for a tenth
-    // of them and a tenth of those admissible -- billions of pairs per iteration for millions
-    // of rows, and the fixpoint never arrives. So every path is split ONCE at each point it
-    // could match a prefix, the join is keyed on the split, and the extension is tested by
-    // lookup (`path_set`) rather than by building it. Every retrieved pair matches, and nothing
-    // is allocated for a pair that fails.
+    // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
+    // `docs/limitations.md`). The rules below are S6, the forward rule: the suffix of an
+    // assignment's source carries to its destination. They deviate by computing suffixes only
+    // within the admissible path set (`path_set`; the "admissible paths" row of the
+    // approximations register, loses) and by rebasing an offset prefix only against an offset or
+    // `#value`, not against a field (S6 gives `x.[8]`'s suffix of `x.f` as `[-8].f`). They do not
+    // distinguish store from copy, so they carry no scope (S7).
     //
-    // A prefix may end in an offset that matches any offset (`match_prefix`'s arithmetic on its
-    // last component), so each side carries a `wild` key beside its exact keys: the exact key
-    // `.x.[4]` and the wild key `(.x, [4]·rest)`, matched by an edge path `.x.[m]` for `m != 4`
-    // with the suffix adjusted by `4 - m`. A `#value` component is wild too, since
-    // `[m].#value = #value` for every `m`. `Path::prefix_keys` spells out both, and
-    // `Path::wild_rest` matches a wild key.
+    // A path matches a prefix as `match_prefix_split` says: every component but the prefix's last
+    // equal, and the last either equal or, when it is an offset `[m]`, rebased against an offset
+    // `[n]` of the path (`n != m`, leaving the adjustment `[n - m]`) or absorbed by a `#value`
+    // (`[m].#value = #value`). The extended path is then built, and kept only if admissible, by
+    // `PathSet::concat`. Every non-empty `locals` path and edge source path is admissible, which
+    // `run_engine!` checks in debug builds.
 
-    // The distinct `(f, v, p)` reached under any condition, so the splits below run once per
-    // path, not once per row (rows outnumber paths thirty to one on a dense binary).
-    relation reach_vp(FunctionId, FlowVariable, Path);
-    reach_vp(f, v, p) <-- locals(f, v, p, _, _, _);
-    // The exact and wild keys of a `locals` path. Two relations rather than a flag column: a
-    // literal in a clause makes Ascent index that column alone, and the planner then drives
-    // whole-relation scans off a two-key index.
-    //
-    // Only the proper splits, with a non-empty `rest`: the whole-path split `(p, [])` of a
-    // `locals` path and that of an edge's source path are one match, an edge read whole at a
-    // path `locals` holds whole, which the edge rule below joins directly. Splitting both
-    // sides at it would derive every such step twice and materialize a copy of `assign_like`
-    // in `edge_split` and in `ext_dst`.
-    // Held in the `locals` store: same shape, `(f, v, key)` probed exactly, `(rest, p)` leaves.
-    #[ds($crate::index_engine::locals_trie)]
-    relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
-    locals_key(f, v, key, rest, p) <--
-        reach_vp(f, v, p),
-        path_set(ps),
-        for (key, rest) in ps.splits(p).proper();
-    relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
-    locals_key_wild(f, v, key, rest, p) <--
-        reach_vp(f, v, p),
-        path_set(ps),
-        for (key, rest) in ps.splits(p).wild;
-    // A `locals` path ending in an offset, keyed without it, for the wild match.
-    relation locals_wild(FunctionId, FlowVariable, Path, i64, Path);
-    locals_wild(f, v, key, m, p) <--
-        reach_vp(f, v, p),
-        path_set(ps),
-        if let Some((key, m)) = ps.split_trailing_offset(p);
-    // An edge whose source path ends in an offset, keyed without it, for the wild match. The
-    // edges and the expanded edges below carry the edge's condition.
-    lattice assign_wild(FunctionId, FlowVariable, Path, i64, FlowVariable, Path, Cond);
-    assign_wild(f, v2, key, m, v1, p1, *c) <--
-        assign_sparse(f, v1, p1, v2, p2, c),
-        path_set(ps),
-        if let Some((key, m)) = ps.split_trailing_offset(p2);
-    // The proper exact keys and the wild keys of an edge's source path.
-    // Held in the `locals` store's shape: `(f, v2, key)` probed exactly.
-    #[ds($crate::index_engine::cond_trie::locals)]
-    relation edge_split(FunctionId, FlowVariable, Path, Path, (FlowVariable, Path), Cond);
-    edge_split(f, v2, key, rest, (*v1, *p1), *c) <--
-        assign_sparse(f, v1, p1, v2, p2, c),
-        path_set(ps),
-        for (key, rest) in ps.splits(p2).proper();
-    lattice edge_split_wild(FunctionId, FlowVariable, Path, Path, FlowVariable, Path, Cond);
-    edge_split_wild(f, v2, key, rest, v1, p1, *c) <--
-        assign_sparse(f, v1, p1, v2, p2, c),
-        path_set(ps),
-        for (key, rest) in ps.splits(p2).wild;
-
-    // Semantics: S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from
-    // `a.p4` give `v1.p1` reached from `a.p4`: the whole-path split of both sides, joined on
-    // `(f, v2, p2)` with no split relation in between. A `locals` path is a member, so the
-    // `path_set` test the split rules make is already passed.
+    // S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from `a.p4` give
+    // `v1.p1` reached from `a.p4`.
     locals(f, v1, p1, a, p4, c) <--
         assign_like(f, v1, p1, v2, p2, c1),
         locals(f, v2, p2, a, p4, c2),
         if let Some(c) = c1.and(*c2);
 
-    // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
-    // `docs/limitations.md`). `ext_dst` is S6, the forward rule: the suffix `rest` of an
-    // assignment's source carries to its destination. It deviates by computing suffixes only within
-    // the admissible path set (the "admissible paths" row of the approximations register, loses)
-    // and by rebasing an offset prefix only against an offset or `#value` (`Path::wild_rest`), not
-    // against a field (S6 gives `x.[8]`'s suffix of `x.f` as `[-8].f`). It does not distinguish
-    // store from copy, so it carries no scope (S7).
-    //
-    // Destination side: `v1.p1 = v2.p2` and a `locals` path `p23 = p2·rest` give `v1.(p1·rest)`
-    // whatever `v2.p23` has. `ext_dst` is that expanded edge, derived once per (edge, path)
-    // rather than once per `locals` row, so the reachability step below is an exact join.
-    // Held in the `assign_like` store's shape: an edge, probed exactly by `(f, v2, p23)`.
+    // Destination side: an edge `v1.p1 = v2.p2` and a path `p23 = p2·rest` that `p2` matches
+    // with a non-empty suffix (`rest`, after any offset adjustment) give `v1.(p1·rest)` whatever
+    // `v2.p23` has. `ext_dst` is that expanded
+    // edge, under the condition of every edge that expands to it (a lattice, so edges that
+    // expand to one row join their conditions before the row meets `locals`; under a widening
+    // hybrid context, joining first is coarser than meeting each edge's condition alone, and
+    // this keeps that). Held in the `assign_like` store, which joins a row's conditions.
     #[ds($crate::index_engine::cond_trie::assign)]
     relation ext_dst(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
     ext_dst(f, v1, p13, v2, p23, *c) <--
-        locals_key(f, v2, key, rest, p23),
-        assign_like(f, v1, p1, v2, key, c),
+        assign_like(f, v1, p1, v2, p2, c),
+        locals(f, v2, p23, _, _, _),
+        if let Some((adj, rest)) = match_prefix_split(p23, p2),
+        if adj.is_some() || !rest.is_empty(),
         path_set(ps),
-        if let Some(p13) = ps.concat(p1, None, rest);
-    ext_dst(f, v1, p13, v2, p23, *c) <--
-        locals_key_wild(f, v2, key, rest, p23),
-        assign_wild(f, v2, key, m, v1, p1, c),
-        if let Some((adj, tail)) = rest.wild_rest(*m),
-        path_set(ps),
-        if let Some(p13) = ps.concat(p1, Some(adj), &tail);
+        if let Some(p13) = ps.concat(p1, adj, &rest);
     locals(f, v1, p13, a, p4, c) <--
         ext_dst(f, v1, p13, v2, p23, c1),
         locals(f, v2, p23, a, p4, c2),
         if let Some(c) = c1.and(*c2);
 
-    // Semantics: `edge_split` and `ext_fml` are S6 applied to a label's suffixes, so a label at
-    // `a.p4` on `v2.p2` extends by the `rest` the edge reads beyond `p2`. Same deviations as
-    // `ext_dst`.
-    //
-    // Formal side: `v1.p1 = v2.p23` with `p23 = p2·rest` and `v2.p2` reached from `a.p4` give
-    // `v1.p1` reached from `a.(p4·rest)`. The split is on the edge's source path, and the
-    // `locals` probe is exact.
+    // Source side: S6 applied to a label's suffixes. An edge `v1.p1 = v2.p23` and `v2.p2`
+    // reached from `a.p4`, where `p2` matches `p23 = p2·rest` with a non-empty suffix, give
+    // `v1.p1` reached from `a.(p4·rest)`.
     locals(f, v1, p1, a, p43, c) <--
-        edge_split(f, v2, key, rest, dst, c1),
-        locals(f, v2, key, a, p4, c2),
-        if let Some(c) = c1.and(*c2),
-        let (v1, p1) = dst,
-        path_set(ps),
-        if let Some(p43) = ps.concat(p4, None, rest);
-    // The wild half: the `locals` path is `key.[m]`, the edge reads `key.[n]·tail`.
-    lattice ext_fml(FunctionId, FlowVariable, Path, FlowVariable, Path, i64, Path, Cond);
-    ext_fml(f, v1, p1, v2, p2, adj, tail, *c) <--
-        edge_split_wild(f, v2, key, rest, v1, p1, c),
-        locals_wild(f, v2, key, m, p2),
-        if let Some((adj, tail)) = rest.wild_rest(*m);
-    locals(f, v1, p1, a, p43, c) <--
-        ext_fml(f, v1, p1, v2, p2, adj, rest, c1),
+        assign_like(f, v1, p1, v2, p23, c1),
         locals(f, v2, p2, a, p4, c2),
+        if let Some((adj, rest)) = match_prefix_split(p23, p2),
+        if adj.is_some() || !rest.is_empty(),
         if let Some(c) = c1.and(*c2),
         path_set(ps),
-        if let Some(p43) = ps.concat(p4, Some(*adj), rest);
+        if let Some(p43) = ps.concat(p4, adj, &rest);
 
     // Compute assignments from call sites
     //
@@ -2103,8 +2022,8 @@ ascent_source! {
     //
     // Each rule has at most two clauses in the `locals` SCC, written first and adjacent, since
     // Ascent keeps clause order in its semi-naive variants and reorders only a leading two-clause
-    // join. They probe `locals` and `locals_key` only on `(f, x, k)`, an index their stores
-    // already have; a literal or another key there would ask for an index the stores lack.
+    // join. They probe `locals` only on `(f, x)` or `(f, x, k)`, indices its store already has;
+    // a literal or another key there would ask for an index the store lacks.
     //
     // One row, present only when the run has a deep summary. The rule that scans `locals`
     // deltas is gated on it, so a run without deep summaries evaluates none of these rules.
@@ -2113,19 +2032,15 @@ ascent_source! {
     // rule's relations for emptiness only when it has more than a two-clause join, and
     // without that test an empty join still costs a parallel iteration in every round.
     relation deep_on(DeepOn);
-    // `x.k` with `k = key·rest` under `key`: the reached locations a site reads.
+    // `x.k` with `k = key·rest` under `key`, `x.key` itself included: the reached locations a
+    // site reads.
     relation deep_under(FunctionId, FlowVariable, Path, DeepResultId);
     deep_under(f, x, k, s) <--
         deep_assign(f, y, d, x, key),
-        locals_key(f, x, key, rest, k),
+        locals(f, x, k, _, _, _),
         deep_on(_),
+        if let Some(rest) = k.strip_exact_prefix(key),
         if rest.under(),
-        let s = DeepResultId::intern(&(*f, *y, *d));
-    // `x.key` itself, which `locals_key` leaves out: it holds only the proper splits.
-    deep_under(f, x, key, s) <--
-        deep_assign(f, y, d, x, key),
-        reach_vp(f, x, key),
-        deep_on(_),
         let s = DeepResultId::intern(&(*f, *y, *d));
     // `key = k·rest` with `rest` non-empty: the prefixes `k` of a site's key.
     relation deep_above(FunctionId, FlowVariable, Path, DeepResultId, Path);
@@ -2134,7 +2049,7 @@ ascent_source! {
         deep_on(_),
         let s = DeepResultId::intern(&(*f, *y, *d)),
         path_set(ps),
-        for (k, rest) in ps.splits(key).exact,
+        for (k, rest) in ps.splits(key),
         if !rest.is_empty();
     // The formal and global locations `n.q` whose labels a site reads.
     relation deep_out(FunctionId, DeepResultId, Root, Path);
@@ -2339,23 +2254,32 @@ ascent_source! {
         if let Some(n) = r.as_formal();
 
     // 1.2: Propagate Critical Summary (context-free) up the stack. `critical_reach` below
-    // already holds every caller formal path that reaches a callee's critical summary through
-    // a `call` or `fnptr_call` edge, under the `Always` filter, with the unmatched `rest` of
-    // the callee's path put back on; this is its projection to the caller.
+    // holds every caller formal path that reaches a callee's critical summary through a `call`
+    // or `fnptr_call` edge, under the `Always` filter, with the unmatched `rest` of the callee's
+    // path put back on; this is its projection to the caller.
     critical_summary(g, n2, p2r) <-- critical_reach(g, n2, p2r, _, _, _, _);
 
     // 2.1: Base Resolvent. A stored call target locally reaches a critical summary, so
     // instantiate the resolvent in the parameters of the summary. The target is carried
     // opaquely as a `CallTargetObject`; its variant is only tested later at call resolution.
-    // The target must be stored at the whole path `p`, so only the split with an empty `rest`
-    // matches; its `key` is then `p` itself. `critical_arg` has no split for a path outside
-    // `path_set`, so this relies on every non-empty `critical_summary` path being a member,
-    // which `run_engine!` checks in debug builds. The empty path needs no split here: a target
-    // is stored at it only if it is a member.
+    // The target must be stored at the whole path `p`, and `p` must be admissible: every
+    // non-empty `critical_summary` path is (`run_engine!` checks it in debug builds), and the
+    // empty path only when it is a member.
     establishes_direct(f, d, g, insn) <--
-        critical_arg(g, arg, key, rest, p, f, insn, n),
-        call_target_assign_like(g, arg, key, cto),
-        if rest.is_empty(),
+        critical_summary(f, n, p),
+        call(g, insn, f),
+        let arg = call_arg!(*insn, *n),
+        call_target_assign_like(g, arg, p, cto),
+        path_set(ps),
+        if ps.contains(p),
+        let d = DecisionId::of(Decision { formal: *n, path: *p, target: cto.clone() });
+    establishes_direct(f, d, g, insn) <--
+        critical_summary(f, n, p),
+        fnptr_call(g, insn, f),
+        let arg = call_arg!(*insn, *n),
+        call_target_assign_like(g, arg, p, cto),
+        path_set(ps),
+        if ps.contains(p),
         let d = DecisionId::of(Decision { formal: *n, path: *p, target: cto.clone() });
     resolvent(f, dec.formal, dec.path, dec.target.clone(), d) <--
         establishes_direct(f, d, _, _),
@@ -2365,40 +2289,36 @@ ascent_source! {
     // has one row per (function, formal, path, target), and nothing about the route is kept
     // beyond the one hop `establishes_via` records.
     //
-    // Two exact two-way joins. `critical_arg` names, in the caller `g`, the call-arg vertex
-    // `arg` (of site `insn`, formal `n`) whose callee `f` has a critical summary at `n.p`: the
-    // only vertices a resolvent can be passed on through, and the only ones 1.2 lifts a
-    // critical summary through and 2.1 finds a stored target at. `critical_reach` is those
-    // vertices' rows of `locals`, joined on `(g, arg, p)`, which is an index `locals` already
-    // has for the field rules; and only it meets `resolvent`. Joining `resolvent` with `locals` on the
-    // formal and testing `as_call_arg` and `critical_summary` afterwards would pair every local
-    // reaching a formal with every resolvent at it and keep a few percent of the pairs.
-    // Materializing the call-arg rows of `locals` instead would copy a large share of
-    // `locals`; keying the filter by the vertex needs nothing new.
-    // Keyed by every split `p = key · rest`: the caller may pass only a prefix `key` of the
-    // callee's path (`fwd(s) { call(s); }` never touches `s->op`), so the argument is matched
-    // at every split, and `critical_reach` puts `rest` back on.
-    relation critical_arg(FunctionId, FlowVariable, Path, Path, Path, FunctionId, InsnId, FormalIndex);
-    critical_arg(g, arg, *key, *rest, *p, f, insn, n) <--
+    // `critical_reach(g, n2, p2, f, insn, n, p)`: in the caller `g`, the call-arg vertex of
+    // site `insn` for formal `n` of a callee `f` with a critical summary at `n.p` holds a prefix
+    // `key` of `p` (segment by segment, `p = key·rest`) from `g`'s formal `n2.p2'`, so `n2.p2`
+    // with `p2 = p2'·rest` reaches the critical summary. Every prefix, since the caller may pass
+    // only a prefix of the callee's path (`fwd(s) { call(s); }` never touches `s->op`). These
+    // are the only vertices a resolvent can be passed on through, and the only ones 1.2 lifts a
+    // critical summary through.
+    relation critical_reach(FunctionId, FormalIndex, Path, FunctionId, InsnId, FormalIndex, Path);
+    critical_reach(g, n2, p2r, f, insn, n, p) <--
         critical_summary(f, n, p),
         call(g, insn, f),
         let arg = call_arg!(*insn, *n),
-        path_set(ps),
-        for (key, rest) in ps.splits(p).exact;
-    critical_arg(g, arg, *key, *rest, *p, f, insn, n) <--
-        critical_summary(f, n, p),
-        fnptr_call(g, insn, f),
-        let arg = call_arg!(*insn, *n),
-        path_set(ps),
-        for (key, rest) in ps.splits(p).exact;
-    relation critical_reach(FunctionId, FormalIndex, Path, FunctionId, InsnId, FormalIndex, Path);
-    critical_reach(g, n2, p2r, f, insn, n, p) <--
-        critical_arg(g, arg, key, rest, p, f, insn, n),
         locals(g, arg, key, r2, p2, c),
         if c.is_always(),
         if let Some(n2) = r2.as_formal(),
         path_set(ps),
-        if let Some(p2r) = ps.concat(p2, None, rest);
+        if ps.contains(p),
+        if let Some(rest) = p.strip_exact_prefix(key),
+        if let Some(p2r) = ps.concat(p2, None, &rest);
+    critical_reach(g, n2, p2r, f, insn, n, p) <--
+        critical_summary(f, n, p),
+        fnptr_call(g, insn, f),
+        let arg = call_arg!(*insn, *n),
+        locals(g, arg, key, r2, p2, c),
+        if c.is_always(),
+        if let Some(n2) = r2.as_formal(),
+        path_set(ps),
+        if ps.contains(p),
+        if let Some(rest) = p.strip_exact_prefix(key),
+        if let Some(p2r) = ps.concat(p2, None, &rest);
     establishes_via(f, d, g, insn, up) <--
         critical_reach(g, n2, p2, f, insn, n, p),
         resolvent(g, n2, p2, obj, up),
@@ -2518,49 +2438,23 @@ ascent_source! {
         resolvable_target(tgt),
         tag_closure_func(func_id);
 
-    // An edge `v1.p1 = v2.p2` carries a tag on `v2.(p2·rest)` to `v1.(p1·rest)`. As with
-    // `locals`, each tagged path is split once into `(p2, rest)`, the edge is expanded per
-    // tagged path (`call_target_edge`, like `ext_dst`), and the tags then cross it exactly.
-    // Every step is a two-way join, so whichever side is new probes the other by its key.
-    // Splitting paths rather than tags keeps the split relation small: a vertex often holds
-    // several targets.
+    // An edge `v1.p1 = v2.p2` carries a tag on `v2.p23` to `v1.(p1·rest)`, for `p23 = p2·rest`
+    // matched as the field rules match it (`match_prefix_split`, offsets and `#value`
+    // included), the empty `rest` too. A tagged path outside the path set is not carried.
     //
     // An edge carries tags only if it holds unconditionally, since a tag holds in every context
     // of its function; except an edge into a global: a tag at a global path holds in every
     // instance (G6), and a conditional edge exists only once some caller establishes its
     // decision, so the tag holds there in some execution.
-    relation call_target_vp(FunctionId, FlowVariable, Path);
-    call_target_vp(f, v, p) <--
+    call_target_assign_like(f, v1, p13, tgt) <--
+        call_target_assign_like(f, v2, p23, tgt),
         tag_closure_func(f),
-        call_target_assign_like(f, v, p, _);
-    relation call_target_key(FunctionId, FlowVariable, Path, Path, Path);
-    call_target_key(f, v, key, rest, p) <--
-        call_target_vp(f, v, p),
-        path_set(ps),
-        for (key, rest) in tag_splits(ps, p);
-    relation call_target_key_wild(FunctionId, FlowVariable, Path, Path, Path);
-    call_target_key_wild(f, v, key, rest, p) <--
-        call_target_vp(f, v, p),
-        path_set(ps),
-        for (key, rest) in ps.splits(p).wild;
-    relation call_target_edge(FunctionId, FlowVariable, Path, FlowVariable, Path);
-    call_target_edge(f, v1, p13, v2, p23) <--
-        call_target_key(f, v2, key, rest, p23),
-        assign_like(f, v1, p1, v2, key, c),
+        assign_like(f, v1, p1, v2, p2, c),
         if c.is_always() || v1.is_global(),
         path_set(ps),
-        if let Some(p13) = ps.concat(p1, None, rest);
-    // The wild half: the edge reads `key.[m]`, the tag sits on `key.[n]·tail`.
-    call_target_edge(f, v1, p13, v2, p23) <--
-        call_target_key_wild(f, v2, key, rest, p23),
-        assign_wild(f, v2, key, m, v1, p1, c),
-        if c.is_always() || v1.is_global(),
-        if let Some((adj, tail)) = rest.wild_rest(*m),
-        path_set(ps),
-        if let Some(p13) = ps.concat(p1, Some(adj), &tail);
-    call_target_assign_like(f, v1.clone(), p13.clone(), tgt) <--
-        call_target_edge(f, v1, p13, v2, p23),
-        call_target_assign_like(f, v2, p23, tgt);
+        if p23.is_empty() || ps.contains(p23),
+        if let Some((adj, rest)) = match_prefix_split(p23, p2),
+        if let Some(p13) = ps.concat(p1, adj, &rest);
 
     // Return-direction call-target propagation. Rule 2.1 pushes a caller's tag DOWN onto a
     // callee's formal; this is its missing twin, carrying a tag a callee holds on an
@@ -2621,7 +2515,7 @@ ascent_source! {
     // into every function.
     relation global_read(FunctionId, GlobalId, Path);
     global_read(f, g, p) <--
-        assign_sparse(f, _, _, v, p, _),
+        assign_like(f, _, _, v, p, _),
         if *f != GLOBAL_FRAME,
         if let Some(g) = v.as_global();
     global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
@@ -2942,6 +2836,7 @@ pub mod rules_prelude {
         IndexConfig, TYPE_PATH, decision, mime_matches, tag_splits,
     };
     pub use crate::call_arg;
+    pub use crate::facts::match_prefix_split;
     pub use crate::facts::{
         CallDispatchKey, CallTargetObject, DeepResultId, FlowVariable, FlowVertex, FormalIndex,
         FormalType, FunctionId, GLOBAL_FRAME, GlobalId, InsnId, InsnSiteId, IntentKind,
@@ -2958,23 +2853,18 @@ pub fn unpack_site(site: &PackedInsnSiteId) -> InsnSiteId {
     InsnSiteId::unpack_from_slice(&**site).unwrap()
 }
 
-/// Implements [`EngineStores`] for a program whose `locals_key` is stored in the serial or
-/// concurrent trie (`locals_trie` or `c_locals_trie`).
+/// Implements [`EngineStores`] for a program with no relation in an LSM store, serial or
+/// concurrent.
 #[macro_export]
 macro_rules! trie_stores {
     ($prog_ty:ty) => {
         impl $crate::index_engine::EngineStores for $prog_ty {
             fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
                 $crate::index_engine::StoreSizes {
-                    locals_key: self.__locals_key_ind_common.len(),
                     bytes_per_row: Vec::new(),
                 }
             }
-            fn dump_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
-                dump.relation("locals_key", |w| {
-                    self.__locals_key_ind_common.for_each_row(|r| w.row(&r))
-                });
-            }
+            fn dump_stores(&self, _dump: &mut $crate::index_engine::dump::RelationDump<'_>) {}
             fn take_call_target_assign_like(
                 &mut self,
             ) -> Vec<(
@@ -3000,7 +2890,7 @@ macro_rules! trie_stores {
 /// declaration). Each is `counting`, or `seeded` if it takes input rows, so none keeps its rows
 /// in its field; every one is read back, if at all, from its store. `locals` and `assign_like`
 /// keep their conditional rows in memory and their `Always` rows in an LSM store
-/// ([`lsm_cond`]); `edge_split` and `ext_dst` stay in the `$cond` stores.
+/// ([`lsm_cond`]); `ext_dst` stays in the `$cond` stores.
 #[macro_export]
 macro_rules! lsm_engine {
     ($ascent:path, $prog:ident, $cond:ident) => {
@@ -3009,12 +2899,6 @@ macro_rules! lsm_engine {
             #![generate_run_timeout]
             struct $prog;
             include_source!($crate::index_engine::index_rules);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation locals_key(FunctionId, FlowVariable, Path, Path, Path);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation reach_vp(FunctionId, FlowVariable, Path);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation locals_key_wild(FunctionId, FlowVariable, Path, Path, Path);
             #[ds(::lsm::ascent_provider::provider: seeded)]
             relation actual_param(PackedInsnSiteId, FormalIndex, FlowVertex);
             #[ds(::lsm::ascent_provider::provider: seeded)]
@@ -3023,10 +2907,6 @@ macro_rules! lsm_engine {
             relation prog_store(FunctionId, FlowVariable, Path);
             #[ds(::lsm::ascent_provider::provider: counting)]
             relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation call_target_edge(FunctionId, FlowVariable, Path, FlowVariable, Path);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation call_target_key(FunctionId, FlowVariable, Path, Path, Path);
             #[ds($crate::index_engine::lsm_cond::locals)]
             relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
             #[ds($crate::index_engine::lsm_cond::assign)]
@@ -3043,14 +2923,7 @@ macro_rules! lsm_engine {
         impl $crate::index_engine::EngineStores for $prog {
             fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
                 $crate::index_engine::StoreSizes {
-                    locals_key: self.locals_key.len(),
                     bytes_per_row: vec![
-                        ("locals_key", tuple_bytes(&self.__locals_key_ind_common)),
-                        ("reach_vp", tuple_bytes(&self.__reach_vp_ind_common)),
-                        (
-                            "locals_key_wild",
-                            tuple_bytes(&self.__locals_key_wild_ind_common),
-                        ),
                         ("actual_param", tuple_bytes(&self.__actual_param_ind_common)),
                         (
                             "alias_of_formal",
@@ -3061,14 +2934,6 @@ macro_rules! lsm_engine {
                             "call_target_assign_like",
                             tuple_bytes(&self.__call_target_assign_like_ind_common),
                         ),
-                        (
-                            "call_target_edge",
-                            tuple_bytes(&self.__call_target_edge_ind_common),
-                        ),
-                        (
-                            "call_target_key",
-                            tuple_bytes(&self.__call_target_key_ind_common),
-                        ),
                         ("locals", tuple_bytes(self.__locals_ind_common.always())),
                         (
                             "assign_like",
@@ -3078,17 +2943,6 @@ macro_rules! lsm_engine {
                 }
             }
             fn dump_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
-                dump.relation("locals_key", |w| {
-                    self.__locals_key_ind_common.iter().for_each(|r| w.row(&r))
-                });
-                dump.relation("reach_vp", |w| {
-                    self.__reach_vp_ind_common.iter().for_each(|r| w.row(&r))
-                });
-                dump.relation("locals_key_wild", |w| {
-                    self.__locals_key_wild_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
                 dump.relation("actual_param", |w| {
                     self.__actual_param_ind_common
                         .iter()
@@ -3104,16 +2958,6 @@ macro_rules! lsm_engine {
                 });
                 dump.relation("call_target_assign_like", |w| {
                     self.__call_target_assign_like_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
-                dump.relation("call_target_edge", |w| {
-                    self.__call_target_edge_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
-                dump.relation("call_target_key", |w| {
-                    self.__call_target_key_ind_common
                         .iter()
                         .for_each(|r| w.row(&r))
                 });
@@ -3244,21 +3088,14 @@ macro_rules! run_engine {
             stop_policy.reason().unwrap_or($crate::index_engine::stop::StopReason::Timeout)
         });
         let stop_footprint_bytes = stop_policy.stop_footprint_bytes();
-        // 2.1 finds a stored target only through a split, and a path outside `path_set` has none.
         #[cfg(debug_assertions)]
-        for (f, n, p) in prog.critical_summary.iter() {
-            assert!(
-                path_set.contains(p) || p.is_empty(),
-                "critical_summary({f:?}, {n:?}, {p}) has a path outside the path set"
-            );
-        }
+        $crate::index_engine::assert_admissible(
+            &path_set,
+            &prog.critical_summary,
+            &*prog.locals_rows(),
+            &*prog.assign_like_rows(),
+        );
         let interned_after = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
-        if path_set.split_misses() > 0 {
-            log::warn!(
-                "the path set was asked to split {} non-member path(s); their wild rows are missing",
-                path_set.split_misses()
-            );
-        }
         if reached_fixpoint {
             log::info!("index fixpoint reached in {fixpoint_secs:.1} s");
         } else if ran_to_fixpoint {
@@ -3291,8 +3128,8 @@ macro_rules! run_engine {
         // which, under `CTADL_INDEX_TIMEOUT_SECS`, is the partial state we are trying to
         // characterize.
         //
-        // `locals_key` reads 0 here and is reported separately on the next line: it lives in a
-        // BYODS store, so its physical relation holds no tuples.
+        // `locals`, `assign_like` and `ext_dst` read 0 here and are reported separately on the
+        // next line: they live in BYODS stores, so their physical relations hold no tuples.
         log::debug!(
             "[relsizes] index relation sizes:\n{}",
             prog.relation_sizes_summary()
@@ -3302,12 +3139,10 @@ macro_rules! run_engine {
         let cond_sizes = prog.cond_sizes(has_deep_sites);
         log::debug!(
             "[relsizes] byods-backed (rows, conditional): assign_like {:?}, locals {:?}, \
-             edge_split {:?}, ext_dst {:?}; locals_key size: {}; bytes per row: {:?}",
+             ext_dst {:?}; bytes per row: {:?}",
             cond_sizes.assign_like,
             cond_sizes.locals,
-            cond_sizes.edge_split,
             cond_sizes.ext_dst,
-            sizes.locals_key,
             sizes.bytes_per_row
         );
         let locals_heap = prog.locals_heap_report();
@@ -3329,8 +3164,6 @@ macro_rules! run_engine {
                 &[
                     ("assign_like", cond_sizes.assign_like.0),
                     ("locals", cond_sizes.locals.0),
-                    ("edge_split", cond_sizes.edge_split.0),
-                    ("locals_key", sizes.locals_key),
                     ("ext_dst", cond_sizes.ext_dst.0),
                 ],
             )
@@ -3338,19 +3171,6 @@ macro_rules! run_engine {
         log::debug!(
             "[mem cp] after relation census (nothing drained yet): {:.1} MB",
             $crate::index_engine::phys_footprint_mb()
-        );
-        log::debug!(
-            "propagation relations: reach_vp={} locals_key={} locals_key_wild={} locals_wild={} \
-             assign_wild={} edge_split={} edge_split_wild={} ext_dst={} ext_fml={}",
-            prog.reach_vp.len(),
-            sizes.locals_key,
-            prog.locals_key_wild.len(),
-            prog.locals_wild.len(),
-            prog.assign_wild.len(),
-            cond_sizes.edge_split.0,
-            prog.edge_split_wild.len(),
-            cond_sizes.ext_dst.0,
-            prog.ext_fml.len()
         );
         if let Some(locals_heap) = &locals_heap {
             log::debug!("{locals_heap}");
@@ -3368,7 +3188,6 @@ macro_rules! run_engine {
                 bytes: path_set.bytes(),
             },
         );
-        profile.split_misses = path_set.split_misses();
         // Counted before any store is drained, and only on a stopped run, so a run that reaches
         // its fixpoint pays nothing.
         let heavy = (!reached_fixpoint).then(|| {

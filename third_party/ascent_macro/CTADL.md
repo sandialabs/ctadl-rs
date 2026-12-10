@@ -16,7 +16,7 @@ Stock 0.8.0's `run_timeout` returns from inside the running SCC when the time is
 first moves its relations out of the program struct into locals and moves them back only after
 its loop, so that early return drops everything the running SCC derived. ctadl's fixpoint is
 one looping SCC, so under the release a timed-out index holds none of `locals`, `assign_like`,
-`edge_split` or the other stores of that SCC. With the change, a timeout folds the last delta
+`ext_dst` or the other stores of that SCC. With the change, a timeout folds the last delta
 into the totals, moves every relation back into the struct and adds the SCC's time before it
 returns `false`. A run with no timeout (`run()`, or `run_timeout(Duration::MAX)`) never takes
 that branch.

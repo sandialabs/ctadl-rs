@@ -19,7 +19,6 @@
 
 use std::hash::Hasher;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ctadl_ir::cir::{Offset, PathSegment};
 use hashbrown::HashTable;
@@ -31,23 +30,6 @@ use crate::facts::{Path, suffix_hash};
 #[inline]
 fn wide(h: u32) -> u64 {
     h as u64 | (h as u64) << 32
-}
-
-/// The splits of one admissible path: see [`PathSet::splits`].
-#[derive(Clone, Copy, Default)]
-pub struct Splits<'a> {
-    /// Every component-wise split `(key, rest)`, from `([], p)` to `(p, [])`.
-    pub exact: &'a [(Path, Path)],
-    /// The splits before an offset component, `(key, [n]·tail)`.
-    pub wild: &'a [(Path, Path)],
-}
-
-impl<'a> Splits<'a> {
-    /// The exact splits whose `rest` is not empty: all but the last, `(p, [])`.
-    #[inline]
-    pub fn proper(&self) -> &'a [(Path, Path)] {
-        self.exact.split_last().map_or(&[], |(_, init)| init)
-    }
 }
 
 /// The candidate `body[..n] · [junction] · base`: the first `n` segments of `body`, then an
@@ -142,24 +124,18 @@ pub struct PathSet {
     bits: Vec<u64>,
     /// The number of members in the words before each word of `bits`.
     ranks: Vec<u32>,
-    /// Each member's trailing-offset split `(key, m)`; `m == 0` when it has none, since no path
-    /// holds a zero offset.
-    trailing: Vec<(Path, i64)>,
-    /// Member `r`'s exact splits are `exact[exact_at[r]..exact_at[r + 1]]`.
+    /// The number of members.
+    len: usize,
+    /// Member `r`'s splits are `exact[exact_at[r]..exact_at[r + 1]]`.
     exact_at: Vec<u32>,
     exact: Vec<(Path, Path)>,
-    /// As `exact_at` and `exact`, for the wild splits.
-    wild_at: Vec<u32>,
-    wild: Vec<(Path, Path)>,
     /// The most segments any member has. A candidate with a longer new part is not a member.
     max_depth: usize,
-    /// Calls to [`PathSet::split_trailing_offset`] on a non-member, each a bug.
-    split_misses: AtomicUsize,
 }
 
 impl PathSet {
-    /// Freezes `paths`. Interns every split key, and so every trailing-offset split, that the
-    /// fixpoint will ask for; rests are tails of members, which are interned with them.
+    /// Freezes `paths`. Interns every split key that the fixpoint will ask for; rests are tails
+    /// of members, which are interned with them.
     pub fn from_paths(paths: impl IntoIterator<Item = Path>) -> Self {
         let mut members: Vec<Path> = paths.into_iter().collect();
         // Rank order is handle order.
@@ -170,13 +146,10 @@ impl PathSet {
             table: HashTable::with_capacity(members.len()),
             bits: vec![0; words],
             ranks: vec![0; words],
-            trailing: Vec::with_capacity(members.len()),
+            len: members.len(),
             exact_at: Vec::with_capacity(members.len() + 1),
             exact: Vec::new(),
-            wild_at: Vec::with_capacity(members.len() + 1),
-            wild: Vec::new(),
             max_depth: 0,
-            split_misses: AtomicUsize::new(0),
         };
         for &p in &members {
             set.bits[p.raw() as usize / 64] |= 1 << (p.raw() % 64);
@@ -204,7 +177,6 @@ impl PathSet {
         let mut keys = Vec::new();
         for (&p, &len) in members.iter().zip(&lens) {
             set.exact_at.push(set.exact.len() as u32);
-            set.wild_at.push(set.wild.len() as u32);
             // `chain` is `p`, its longest proper prefix, and so on, while each has a known one.
             chain.clear();
             let mut q = p;
@@ -219,30 +191,15 @@ impl PathSet {
             keys.extend_from_slice(prefixes(q, &mut memo));
             keys.extend(chain.iter().rev());
             debug_assert_eq!(keys.len(), len + 1);
-            // Split `k` is `(p[..k], p[k..])`: the exact splits are all of them, the wild ones
-            // those whose rest begins with an offset or `#value`, and the trailing-offset split
-            // the last one, when its rest is an offset.
-            let mut trailing = (Path::EMPTY, 0);
+            // Split `k` is `(p[..k], p[k..])`.
             let mut rest = p;
             for &key in &keys {
                 set.exact.push((key, rest));
-                match rest.uncons() {
-                    Some((PathSegment::Offset(Offset(m)), tail)) => {
-                        set.wild.push((key, rest));
-                        if tail.is_empty() {
-                            trailing = (key, *m);
-                        }
-                    }
-                    Some((PathSegment::Value, _)) => set.wild.push((key, rest)),
-                    _ => {}
-                }
                 rest = rest.tail();
             }
-            set.trailing.push(trailing);
             set.max_depth = set.max_depth.max(len);
         }
         set.exact_at.push(set.exact.len() as u32);
-        set.wild_at.push(set.wild.len() as u32);
         set
     }
 
@@ -278,52 +235,23 @@ impl PathSet {
             .then(|| self.ranks[b / 64] as usize + (word & (bit - 1)).count_ones() as usize)
     }
 
-    /// The splits of `p` ([`Path::prefix_keys`] and [`Path::prefix_keys_wild`]), precomputed.
-    /// A non-member has none, which is the right answer for a rule that gates on membership.
+    /// The component-wise splits `(key, rest)` of `p`, from `([], p)` to `(p, [])`
+    /// ([`Path::prefix_keys`]), precomputed. A non-member has none, which is the right answer for
+    /// a rule that gates on membership.
     #[inline]
-    pub fn splits(&self, p: &Path) -> Splits<'_> {
+    pub fn splits(&self, p: &Path) -> &[(Path, Path)] {
         match self.rank(*p) {
-            Some(r) => Splits {
-                exact: &self.exact[self.exact_at[r] as usize..self.exact_at[r + 1] as usize],
-                wild: &self.wild[self.wild_at[r] as usize..self.wild_at[r + 1] as usize],
-            },
-            None => Splits::default(),
+            Some(r) => &self.exact[self.exact_at[r] as usize..self.exact_at[r + 1] as usize],
+            None => &[],
         }
-    }
-
-    /// [`Path::split_trailing_offset`], precomputed. The rules ask it of `locals` paths and edge
-    /// source paths, which are members or empty. A non-member is a bug: debug builds panic, and
-    /// release builds count it and answer `None`.
-    #[inline]
-    pub fn split_trailing_offset(&self, p: &Path) -> Option<(Path, i64)> {
-        // The empty path need not be a member (codegen can leave it out), and has no split.
-        if p.is_empty() {
-            return None;
-        }
-        match self.rank(*p) {
-            Some(r) => {
-                let (key, m) = self.trailing[r];
-                (m != 0).then_some((key, m))
-            }
-            None => {
-                self.split_misses.fetch_add(1, Ordering::Relaxed);
-                debug_assert!(false, "split_trailing_offset of a non-member path {p}");
-                None
-            }
-        }
-    }
-
-    /// How many times [`PathSet::split_trailing_offset`] was asked about a non-member.
-    pub fn split_misses(&self) -> usize {
-        self.split_misses.load(Ordering::Relaxed)
     }
 
     pub fn len(&self) -> usize {
-        self.trailing.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.trailing.is_empty()
+        self.len == 0
     }
 
     #[inline]
@@ -337,9 +265,8 @@ impl PathSet {
         self.table.allocation_size()
             + self.bits.capacity() * size_of::<u64>()
             + self.ranks.capacity() * size_of::<u32>()
-            + self.trailing.capacity() * size_of::<(Path, i64)>()
-            + (self.exact_at.capacity() + self.wild_at.capacity()) * size_of::<u32>()
-            + (self.exact.capacity() + self.wild.capacity()) * size_of::<(Path, Path)>()
+            + self.exact_at.capacity() * size_of::<u32>()
+            + self.exact.capacity() * size_of::<(Path, Path)>()
     }
 
     /// The member equal to `prefix · [adjust] · rest`, normalized as [`Path::from_accesses`]
@@ -640,17 +567,12 @@ mod tests {
     fn splits_are_precomputed_per_member() {
         let set = PathSet::from_paths([p(".x.[4]"), p(".[2].y"), p(".y")]);
         let q = p(".x.[4]");
-        assert_eq!(set.splits(&q).exact, q.prefix_keys().as_slice());
-        assert_eq!(set.splits(&q).wild, q.prefix_keys_wild().as_slice());
-        // The last exact split is the whole path with an empty rest; 2.1 reads only that one.
-        assert_eq!(set.splits(&q).exact.last(), Some(&(q, Path::empty())));
-        assert_eq!(set.split_trailing_offset(&q), Some((p(".x"), 4)));
-        assert_eq!(set.split_trailing_offset(&p(".[2].y")), None);
-        assert!(set.splits(&p(".z")).exact.is_empty());
-        // The empty path is answered without being a member.
+        assert_eq!(set.splits(&q), q.prefix_keys().as_slice());
+        // The last split is the whole path with an empty rest.
+        assert_eq!(set.splits(&q).last(), Some(&(q, Path::empty())));
+        assert!(set.splits(&p(".z")).is_empty());
         assert!(!set.contains(&Path::empty()));
-        assert_eq!(set.split_trailing_offset(&Path::empty()), None);
-        assert_eq!(set.split_misses(), 0);
+        assert_eq!(set.len(), 3);
         assert!(set.bytes() > 0);
         // Members sharing tails share their prefixes' construction; each still gets its own.
         let members = [
@@ -663,14 +585,12 @@ mod tests {
         .map(p);
         let set = PathSet::from_paths(members);
         for q in members {
-            assert_eq!(set.splits(&q).exact, q.prefix_keys().as_slice());
-            assert_eq!(set.splits(&q).wild, q.prefix_keys_wild().as_slice());
-            assert_eq!(set.split_trailing_offset(&q), q.split_trailing_offset());
+            assert_eq!(set.splits(&q), q.prefix_keys().as_slice());
         }
         // An empty member splits only into itself.
         let empty = PathSet::from_paths([Path::empty()]);
         assert_eq!(
-            empty.splits(&Path::empty()).exact,
+            empty.splits(&Path::empty()),
             [(Path::empty(), Path::empty())]
         );
     }

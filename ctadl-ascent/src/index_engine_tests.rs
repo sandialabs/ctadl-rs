@@ -180,13 +180,8 @@ fn lsm_storage_matches_memory() {
                     ("alias_of_formal", 24),
                     ("assign_like", 40),
                     ("call_target_assign_like", 32),
-                    ("call_target_edge", 32),
-                    ("call_target_key", 24),
                     ("locals", 32),
-                    ("locals_key", 24),
-                    ("locals_key_wild", 24),
                     ("prog_store", 16),
-                    ("reach_vp", 16),
                 ]
             );
             assert_same_index(memory.clone(), on_lsm);
@@ -491,7 +486,6 @@ fn fixpoint_interns_nothing() {
                 result.stats.heavy_functions.is_empty(),
                 "{what}: a fixpoint run scanned"
             );
-            assert_eq!(profile.split_misses, 0, "{what}: split misses");
             let interned = &profile.memory.fixpoint_interned;
             assert_eq!(
                 interned.keys().copied().collect::<Vec<_>>(),

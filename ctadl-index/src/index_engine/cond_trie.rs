@@ -1,5 +1,5 @@
 //! A BYODS store for a relation of five columns and a [`Cond`], kept as a lattice on the
-//! condition: `locals`, `assign_like`, `edge_split` and `ext_dst`.
+//! condition: `locals`, `assign_like` and `ext_dst`.
 //!
 //! Ascent refuses a custom store on a `lattice`, so these are declared as plain `relation`s and
 //! the store keeps the lattice semantics itself. A row is a fact `k` (the five columns) and its
@@ -31,7 +31,7 @@
 //! `new` can hold a fact in both, and the merge resolves it.
 //!
 //! The store is generic over the five columns in its own order, `(K1, K2, P, A, B)`: the group
-//! key, the probed path, and the rest. `locals` and `edge_split` use that order ([`locals`]);
+//! key, the probed path, and the rest. `locals` uses that order ([`locals`]);
 //! `assign_like` and `ext_dst` are keyed on the edge's source, columns 0 and 3 ([`assign`]).
 //!
 //! The only real merge is on the ind_common, as in [`super::locals_trie`]: every index write
@@ -876,7 +876,7 @@ macro_rules! marker {
     };
 }
 
-/// `locals(F, V, P, M, Fp, Cond)` and `edge_split`: the store's own column order, grouped on
+/// `locals(F, V, P, M, Fp, Cond)`: the store's own column order, grouped on
 /// columns 0 and 1 and probed on 2. Indices `none`, `0_1`, `0_1_2` and the full index.
 pub mod locals {
     use super::*;
