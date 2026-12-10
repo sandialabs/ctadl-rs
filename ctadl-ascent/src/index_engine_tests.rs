@@ -423,50 +423,6 @@ fn assert_same_index_reports_const_reaches() {
     assert_same_index(a, b);
 }
 
-/// The three context joins are three ways to pair the same two relations, so they must
-/// agree on every relation, internal and returned. Same fixture and same checks as the
-/// engine test above.
-#[test_log::test]
-fn context_joins_agree() {
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    let id_map = Some(&source_info.sites);
-    let run = |context_join| {
-        taint_index_with_config(
-            facts.clone(),
-            IndexConfig {
-                context_join,
-                ..IndexConfig::default()
-            },
-            id_map,
-        )
-    };
-    let scan = run(ContextJoin::Scan);
-    for other in [ContextJoin::Sets, ContextJoin::Unfold] {
-        let r = run(other);
-        let (s, p) = (&scan.stats, &r.stats);
-        assert_eq!(s.final_locals, p.final_locals, "{other}: locals");
-        assert_eq!(s.hybrid_resolvent, p.hybrid_resolvent, "{other}: resolvent");
-        assert_eq!(
-            s.hybrid_context_assign, p.hybrid_context_assign,
-            "{other}: context_assign"
-        );
-        assert_eq!(
-            s.hybrid_context_locals, p.hybrid_context_locals,
-            "{other}: context_locals"
-        );
-        assert_eq!(
-            s.hybrid_context_summary, p.hybrid_context_summary,
-            "{other}: context_summary"
-        );
-        assert!(
-            s.hybrid_context_assign > 0,
-            "fixture derived no context_assign rows"
-        );
-        assert_same_rows(&format!("{other}: "), scan.clone(), r);
-    }
-}
-
 /// Offsets: arrays in a struct and pointer arithmetic, so paths end in offsets and the wild
 /// splits, the trailing-offset splits and the offset adjustments of the candidate test all run.
 const SRC_OFFSETS: &str = r"

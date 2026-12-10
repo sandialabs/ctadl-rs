@@ -293,7 +293,7 @@ pub fn check<P: AsRef<Path>>(
 }
 
 /// [`check`] under an explicit index configuration, so a fixture's assertions can be run under
-/// every hybrid-context mode and context join.
+/// every hybrid-context mode.
 pub fn check_with_config<P: AsRef<Path>>(
     file: P,
     dump_index_graph: Option<&Path>,

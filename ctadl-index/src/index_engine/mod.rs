@@ -372,8 +372,6 @@ pub struct IndexConfig {
     pub alias_rule: bool,
     /// How a critical call site's resolved summary is instantiated. See [`HybridContext`].
     pub hybrid_context: HybridContext,
-    /// How rule 3.2 finds the callers a conditional summary applies at. See [`ContextJoin`].
-    pub context_join: ContextJoin,
     /// Which engine computes the flow relation, and on how many threads. Serial by default; see
     /// [`Parallelism::from_jobs`] for the `-j N` convention.
     pub parallelism: Parallelism,
@@ -404,7 +402,6 @@ impl Default for IndexConfig {
         IndexConfig {
             alias_rule: true,
             hybrid_context: HybridContext::default(),
-            context_join: ContextJoin::default(),
             parallelism: Parallelism::Serial,
             storage: Storage::Memory,
             deref_paths: false,
@@ -413,52 +410,6 @@ impl Default for IndexConfig {
             index_memory_limit: None,
             force_partial: None,
         }
-    }
-}
-
-/// How rule 3.2 pairs a function's conditional summaries (the `summary` rows under a
-/// [`DecisionSet`]) with the calls that established a decision at it
-/// (`establishes_direct` / `establishes_via`, one row per call site and decision). All three
-/// compute the same fixpoint; they differ in how much of the pairing is wasted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum ContextJoin {
-    /// Join both sides on the function alone and test `ds.contains(d)` on every pair. The
-    /// work is `|summaries(f)| x |establishing calls(f)|` per function, most of which the
-    /// membership test throws away.
-    Scan,
-    /// Factor the pairing through the distinct decision sets the summaries carry: unfold each
-    /// set's members once (`set_member`), join those with the establishing calls on
-    /// `(f, d)`, and join the result back to the summary rows on `(f, set)`. Every join is an
-    /// exact probe, and the unfolding is per distinct set, not per summary row.
-    #[default]
-    Sets,
-    /// Unfold every summary row per decision in its set (`context_summary_d`) and join the
-    /// establishing calls on `(f, d)`. Exact probes too, but the unfolded relation has one row
-    /// per (summary row, decision): more memory than `Sets` wherever rows share a set.
-    Unfold,
-}
-
-impl std::str::FromStr for ContextJoin {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
-        match s {
-            "scan" => Ok(ContextJoin::Scan),
-            "sets" => Ok(ContextJoin::Sets),
-            "unfold" => Ok(ContextJoin::Unfold),
-            other => Err(format!(
-                "unknown context join '{other}'; expected 'scan', 'sets' or 'unfold'"
-            )),
-        }
-    }
-}
-
-impl std::fmt::Display for ContextJoin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            ContextJoin::Scan => "scan",
-            ContextJoin::Sets => "sets",
-            ContextJoin::Unfold => "unfold",
-        })
     }
 }
 
@@ -2524,17 +2475,8 @@ ascent_source! {
     // caller that received the target through its own formal (2.2's shape) inherits the summary
     // conditioned on that formal as well, and the walk continues at its callers. Every caller
     // on every route gets it, whichever was found first, so the result does not depend on
-    // iteration order.
-    //
-    // How the summaries are paired with the establishing calls is [`ContextJoin`]; the three
-    // variants below compute the same rows.
-    //
-    // `Scan`: join on the callee alone and test the decision by membership. Both semi-naive
-    // variants are exact probes by function, but the pairing is `|summaries(f)| x
-    // |establishing calls(f)|` and the test throws most of it away.
+    // iteration order. The decision is tested by membership in the summary's set.
     assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), *sc) <--
-        config(c),
-        if c.context_join == ContextJoin::Scan,
         summary(f, n1, p1_sum, n2, p2_sum, sum_c),
         if let Some(ds) = sum_c.set(),
         establishes_direct(f, d, caller, insn),
@@ -2543,109 +2485,12 @@ ascent_source! {
         let v1 = call_arg!(*insn, *n1),
         let v2 = call_arg!(*insn, *n2);
     assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), ac) <--
-        config(c),
-        if c.context_join == ContextJoin::Scan,
         summary(f, n1, p1_sum, n2, p2_sum, sum_c),
         if let Some(ds) = sum_c.set(),
         establishes_via(f, d, caller, insn, up),
         if ds.contains(*d),
         call_site(caller, insn, f, sc),
         if let Some(ac) = Cond::under(up.singleton(ds.is_collapsing())).and(*sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-
-    // `Sets`: the distinct sets a function's conditional summaries hold under (sets are
-    // interned and shared across rows, so there are far fewer sets than rows), each unfolded
-    // once into its members. The establishing calls are then joined on `(f, d)`, exactly, and
-    // the result is joined back to the summary rows on `(f, set)`, exactly. A set that grows
-    // (a lattice update) re-emits its summary row into the delta, which re-derives the set's
-    // row here; the stale `(f, old set)` rows stay and are harmless (they name a subset).
-    // ⊤ has no members to unfold: a function whose summaries hold under ⊤ takes every
-    // establishing call, through `context_summary_top`, keyed by the function alone.
-    relation context_summary_set(FunctionId, DecisionSet);
-    context_summary_set(f, ds) <--
-        config(c),
-        if c.context_join == ContextJoin::Sets,
-        summary(f, _, _, _, _, sum_c),
-        if let Some(ds) = sum_c.set();
-    relation set_member(FunctionId, DecisionId, DecisionSet);
-    set_member(f, d, *ds) <--
-        context_summary_set(f, ds),
-        if !ds.is_top(),
-        for d in ds.ids();
-    relation context_summary_top(FunctionId, DecisionSet);
-    context_summary_top(f, *ds) <--
-        context_summary_set(f, ds),
-        if ds.is_top();
-    relation set_establishes_direct(FunctionId, DecisionSet, FunctionId, InsnId);
-    set_establishes_direct(f, *ds, caller, insn) <--
-        set_member(f, d, ds),
-        establishes_direct(f, d, caller, insn);
-    set_establishes_direct(f, *ds, caller, insn) <--
-        context_summary_top(f, ds),
-        establishes_direct(f, _, caller, insn);
-    relation set_establishes_via(FunctionId, DecisionSet, FunctionId, InsnId, DecisionId);
-    set_establishes_via(f, *ds, caller, insn, up) <--
-        set_member(f, d, ds),
-        establishes_via(f, d, caller, insn, up);
-    set_establishes_via(f, *ds, caller, insn, up) <--
-        context_summary_top(f, ds),
-        establishes_via(f, _, caller, insn, up);
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), *sc) <--
-        config(c),
-        if c.context_join == ContextJoin::Sets,
-        summary(f, n1, p1_sum, n2, p2_sum, sum_c),
-        if let Some(ds) = sum_c.set(),
-        set_establishes_direct(f, ds, caller, insn),
-        call_site(caller, insn, f, sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), ac) <--
-        config(c),
-        if c.context_join == ContextJoin::Sets,
-        summary(f, n1, p1_sum, n2, p2_sum, sum_c),
-        if let Some(ds) = sum_c.set(),
-        set_establishes_via(f, ds, caller, insn, up),
-        call_site(caller, insn, f, sc),
-        if let Some(ac) = Cond::under(up.singleton(ds.is_collapsing())).and(*sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-
-    // `Unfold`: one row per (summary row, decision in its set), joined with the establishing
-    // calls on `(f, d)`. Monotone (a set only grows), so a plain relation. ⊤ unfolds to every
-    // decision at the function, through `resolvent`, gated by the small `top_summary_func`
-    // so a new resolvent never scans the summaries.
-    relation context_summary_d(FunctionId, DecisionId, Root, Path, Root, Path);
-    context_summary_d(f, d, n1, p1, n2, p2) <--
-        config(c),
-        if c.context_join == ContextJoin::Unfold,
-        summary(f, n1, p1, n2, p2, sum_c),
-        if let Some(ds) = sum_c.set(),
-        if !ds.is_top(),
-        for d in ds.ids();
-    relation top_summary_func(FunctionId);
-    top_summary_func(f) <--
-        config(c),
-        if c.context_join == ContextJoin::Unfold,
-        summary(f, _, _, _, _, sum_c),
-        if sum_c.set().is_some_and(DecisionSet::is_top);
-    context_summary_d(f, d, n1, p1, n2, p2) <--
-        top_summary_func(f),
-        resolvent(f, _, _, _, d),
-        summary(f, n1, p1, n2, p2, sum_c),
-        if sum_c.set().is_some_and(DecisionSet::is_top);
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), *sc) <--
-        context_summary_d(f, d, n1, p1_sum, n2, p2_sum),
-        establishes_direct(f, d, caller, insn),
-        call_site(caller, insn, f, sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), ac) <--
-        config(c),
-        context_summary_d(f, d, n1, p1_sum, n2, p2_sum),
-        establishes_via(f, d, caller, insn, up),
-        call_site(caller, insn, f, sc),
-        if let Some(ac) = Cond::under(up.singleton(c.hybrid_context == HybridContext::Collapse)).and(*sc),
         let v1 = call_arg!(*insn, *n1),
         let v2 = call_arg!(*insn, *n2);
 
@@ -3127,8 +2972,8 @@ impl<'a> EngineInput<'a> {
 /// included, so each engine crate glob-imports this.
 pub mod rules_prelude {
     pub use super::{
-        ACTION_PATH, COMPONENT_PATH, Cond, ContextJoin, Decision, DecisionId, DecisionSet,
-        HybridContext, IndexConfig, TYPE_PATH, decision, mime_matches, tag_splits,
+        ACTION_PATH, COMPONENT_PATH, Cond, Decision, DecisionId, DecisionSet, HybridContext,
+        IndexConfig, TYPE_PATH, decision, mime_matches, tag_splits,
     };
     pub use crate::call_arg;
     pub use crate::facts::{

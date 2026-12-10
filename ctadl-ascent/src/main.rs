@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
-use ctadl_ascent::index_engine::{ContextJoin, HybridContext, Parallelism, Storage};
+use ctadl_ascent::index_engine::{HybridContext, Parallelism, Storage};
 use ctadl_ascent::project;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
@@ -680,13 +680,6 @@ pub struct IndexArgs {
     #[arg(long, default_value = "decision")]
     pub hybrid_context: HybridContext,
 
-    /// How the index engine pairs a function's conditional summaries with the calls that
-    /// established a decision at it (rule 3.2 of hybrid inlining). `sets` (the default) and
-    /// `unfold` join on the decision exactly; `scan` joins on the function and filters, which
-    /// is quadratic on functions that many decisions reach. Same result under all three.
-    #[arg(long, default_value = "sets")]
-    pub context_join: ContextJoin,
-
     /// Number of threads to compute the flow relation with.
     ///
     /// Unset, the parallel engine runs on 4 threads, with either storage. `1` runs
@@ -1065,7 +1058,6 @@ fn main() -> anyhow::Result<()> {
                 prune_unreachable_cfg_nodes: None,
                 alias_rule: None,
                 hybrid_context: HybridContext::default(),
-                context_join: ContextJoin::default(),
                 jobs: args.jobs,
                 lsm: args.lsm,
                 lsm_memtable_limit: args.lsm_memtable_limit,
@@ -1999,7 +1991,6 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             prune_unreachable_cfg_nodes: args.prune_unreachable_cfg_nodes.unwrap_or(true),
             alias_rule: args.alias_rule.unwrap_or(true),
             hybrid_context: args.hybrid_context,
-            context_join: args.context_join,
             parallelism: index_parallelism(args.jobs),
             storage: if args.lsm {
                 Storage::Lsm

@@ -220,7 +220,6 @@ impl DumpCol for IndexConfig {
         let IndexConfig {
             alias_rule,
             hybrid_context,
-            context_join,
             parallelism: _,
             storage: _,
             deref_paths,
@@ -232,7 +231,7 @@ impl DumpCol for IndexConfig {
         write!(
             out,
             "alias_rule={alias_rule} hybrid_context={hybrid_context:?} \
-             context_join={context_join} deref_paths={deref_paths}"
+             deref_paths={deref_paths}"
         )
         .unwrap()
     }
@@ -441,9 +440,7 @@ macro_rules! dump_relations {
             critical_summary, critical_call, resolvent, establishes_direct, establishes_via,
             call_site, reach_vp, locals_key,
             locals_key_wild, locals_wild, assign_wild, edge_split, edge_split_wild, ext_dst,
-            ext_fml, critical_arg, critical_reach, context_summary_set, set_member,
-            context_summary_top, set_establishes_direct, set_establishes_via, context_summary_d,
-            top_summary_func, tag_closure_func, global_mention, alias_flow, global_read,
+            ext_fml, critical_arg, critical_reach, tag_closure_func, global_mention, alias_flow, global_read,
             global_label_key, global_label_read, deep_summary, deep_assign, deep_on,
             deep_under, deep_above, deep_out, site_out, site_nest, site_dst
         ])

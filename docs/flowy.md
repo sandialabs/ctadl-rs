@@ -606,7 +606,7 @@ s:
 
 | | semantics corpus | `.tnt` fixtures | `ctadl import`, `index`, `query` |
 | --- | --- | --- | --- |
-| runs on | the reference | the index and the query, under each context join | the index and the query |
+| runs on | the reference | the index and the query | the index and the query |
 | `sink`, `errsink` | reached, not reached | on a flow path, on none | a sink of the run |
 | `source`, `errsource` | seeds its taint label | on a flow path, on none | a source of the run |
 | flow-path count `n` | ignored | exactly `n` flow paths | ignored |
@@ -620,14 +620,14 @@ s:
   `// expect: none`, lists the whole observable, every sink each taint label reaches, `#<n>`
   numbering a function's sinks of one kind in source order. A file with a
   `// expect-error: <text>` line must fail to compile with an error that says `<text>`.
-- **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:37`) index each program
-  and query it, `each source -> each sink`, under each of the three context joins. A flow path
+- **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:32`) index each program
+  and query it, `each source -> each sink`. A flow path
   counts for an endpoint only when its other end is an endpoint of the same taint label
   (`ctadl-ascent/src/codegen/flowy.rs:141`). A `source` must be on a flow path, so a fixture gives
   every source a sink. A summary requirement holds when the index's summary relation has the row
   for the two ports, exactly: a flow into `p.f.g` does not satisfy one into `p.f`. Fixtures the
   engine cannot satisfy yet are listed in `is_known_limitation`
-  (`ctadl-ascent/tests/integration/flowy_tests.rs:80`). Run one with `RUST_LOG=warn cargo run -p
+  (`ctadl-ascent/tests/integration/flowy_tests.rs:74`). Run one with `RUST_LOG=warn cargo run -p
   ctadl-ascent --example flowy -- <file>.tnt` to see which check fails.
 - **The CLI** treats every endpoint of a `.tnt` import as a source or sink of the run, `err` or
   not, and reports a flow from any source to any sink, whatever their taint labels: the
