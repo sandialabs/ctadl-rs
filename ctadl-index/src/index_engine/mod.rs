@@ -63,7 +63,6 @@ use crate::index_engine::path_set::{PathSet, PathSetRef};
 pub mod c_cond_trie;
 pub mod c_locals_trie;
 pub mod cond_trie;
-pub mod copy_cycles;
 pub mod decision;
 pub mod deep_counts;
 pub mod dump;
@@ -380,9 +379,6 @@ pub struct IndexConfig {
     /// When set, every program path `p` also admits `p.deref`, as if a loaded summary mentioned
     /// `.deref`.
     pub deref_paths: bool,
-    /// Collapses cycles of whole copies before the fixpoint ([`copy_cycles`]). The result is the
-    /// same either way.
-    pub copy_cycles: bool,
     /// The fixpoint's wall-clock limit. `None` falls back to `CTADL_INDEX_TIMEOUT_SECS`, and
     /// without it the fixpoint runs to the end. See [`EngineInput::new`].
     pub index_timeout: Option<std::time::Duration>,
@@ -405,7 +401,6 @@ impl Default for IndexConfig {
             parallelism: Parallelism::Serial,
             storage: Storage::Memory,
             deref_paths: false,
-            copy_cycles: true,
             index_timeout: None,
             index_memory_limit: None,
             force_partial: None,
@@ -572,8 +567,6 @@ pub struct IndexStats {
     pub hybrid_context_assign: usize,
     pub hybrid_context_locals: usize,
     pub hybrid_context_summary: usize,
-    /// The copy-cycle members [`copy_cycles`] substituted away before the fixpoint.
-    pub copy_cycle_members: usize,
     /// The functions holding the most `locals` rows when the run stopped. Empty when it reached
     /// its fixpoint. See [`heavy_functions`].
     pub heavy_functions: Vec<HeavyFunction>,
@@ -1211,13 +1204,6 @@ pub trait EngineStores {
 
 pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
 
-/// Rows `R` to leave out of a store's output. A store asks [`Without::drops`] of a row only
-/// when [`Without::asks`] holds of its function `F`, once per group of rows.
-pub trait Without<F, R> {
-    fn asks(&self, f: &F) -> bool;
-    fn drops(&self, row: &R) -> bool;
-}
-
 /// The store-backed relations every storage has, other than the [`CondStores`].
 pub struct StoreSizes {
     pub locals_key: usize,
@@ -1231,11 +1217,8 @@ pub struct StoreSizes {
 pub trait CondStores {
     /// Seeds `assign_like` with the program's assignments, `Always`, before the run.
     fn seed_assign_like(&mut self, rows: Vec<AssignLikeRow>);
-    /// Takes `assign_like`'s `Always` rows out, after the run, less those `without` drops.
-    fn take_assign_like<W: Without<FunctionId, AssignLikeRow>>(
-        &mut self,
-        without: &W,
-    ) -> Vec<AssignLikeRow>;
+    /// Takes `assign_like`'s `Always` rows out, after the run.
+    fn take_assign_like(&mut self) -> Vec<AssignLikeRow>;
     /// The row counts. With `site_sources`, also counts the `locals` rows with a site source,
     /// which takes a pass over `locals`.
     fn cond_sizes(&self, site_sources: bool) -> CondSizes;
@@ -1290,19 +1273,10 @@ macro_rules! cond_stores {
                 self.__assign_like_ind_common =
                     $crate::index_engine::cond_trie::FromRows::from_rows(rows);
             }
-            fn take_assign_like<
-                W: $crate::index_engine::Without<
-                        $crate::facts::FunctionId,
-                        $crate::index_engine::AssignLikeRow,
-                    >,
-            >(
-                &mut self,
-                without: &W,
-            ) -> Vec<$crate::index_engine::AssignLikeRow> {
-                $crate::index_engine::$m::assign::into_always_vec(
-                    std::mem::take(&mut self.__assign_like_ind_common),
-                    without,
-                )
+            fn take_assign_like(&mut self) -> Vec<$crate::index_engine::AssignLikeRow> {
+                $crate::index_engine::$m::assign::into_always_vec(std::mem::take(
+                    &mut self.__assign_like_ind_common,
+                ))
             }
             fn cond_sizes(&self, site_sources: bool) -> $crate::index_engine::CondSizes {
                 $crate::index_engine::CondSizes {
@@ -2706,8 +2680,6 @@ pub struct EngineInput<'a> {
     pub alias_of_formal: Vec<(FunctionId, FlowVariable, Root)>,
     pub paths: Vec<(Path,)>,
     pub path_set: PathSetRef,
-    /// The substitution made in `assign_like` and `facts.callee_info`, undone in the output.
-    pub copy_cycles: copy_cycles::CopyCycles,
     pub index_timeout: std::time::Duration,
     pub index_memory_limit: Option<u64>,
     pub id_map: Option<&'a IdMap>,
@@ -2924,11 +2896,6 @@ impl<'a> EngineInput<'a> {
             paths.len(),
             phys_footprint_mb()
         );
-        let copy_cycles = if config.copy_cycles {
-            copy_cycles::CopyCycles::apply(&mut assign_like, &mut facts, &path_set)
-        } else {
-            copy_cycles::CopyCycles::default()
-        };
         log::info!("index engine: {parallelism}, {storage:?} storage");
 
         // The limits are checked between iterations, so a run stops at the first iteration
@@ -2954,7 +2921,6 @@ impl<'a> EngineInput<'a> {
             alias_of_formal,
             paths,
             path_set,
-            copy_cycles,
             index_timeout,
             index_memory_limit,
             id_map,
@@ -3199,7 +3165,6 @@ macro_rules! run_engine {
             alias_of_formal,
             paths,
             path_set,
-            copy_cycles,
             index_timeout,
             index_memory_limit,
             id_map,
@@ -3474,7 +3439,7 @@ macro_rules! run_engine {
             prog.dump_cond_stores(&mut dump);
             dump.finish(&prog.relation_sizes_summary());
         }
-        let mut call_target_assign_like_out = prog.take_call_target_assign_like();
+        let call_target_assign_like_out = prog.take_call_target_assign_like();
         log::trace!(
             "hybrid inlining relations:\n{}",
             $crate::index_engine::HybridInliningRelations {
@@ -3488,14 +3453,7 @@ macro_rules! run_engine {
             }
         );
 
-        let mut assign_like_out = prog.take_assign_like(&copy_cycles);
-        let mut const_reaches_out: Vec<_> = std::mem::take(&mut prog.const_reaches).into_iter().collect();
-        copy_cycles.restore(
-            &path_set,
-            &mut assign_like_out,
-            &mut call_target_assign_like_out,
-            &mut const_reaches_out,
-        );
+        let mut assign_like_out = prog.take_assign_like();
         let summary_out = $crate::index_engine::always_rows(&prog.summary);
         let global_flow_out = $crate::index_engine::global_flow_rows(&assign_like_out);
         // Saved grouped by function, so a reader can find one function's rows without the
@@ -3524,7 +3482,6 @@ macro_rules! run_engine {
             hybrid_context_assign: cond_sizes.assign_like.1,
             hybrid_context_locals: cond_sizes.locals.1,
             hybrid_context_summary: $crate::index_engine::conditional_count(&prog.summary),
-            copy_cycle_members: copy_cycles.len(),
             heavy_functions,
             locals_total,
             top_share_percent,
@@ -3542,7 +3499,7 @@ macro_rules! run_engine {
             assign_like: assign_like_out,
             call_target_assign_like: call_target_assign_like_out,
             resolved_call: prog.resolved_call.into_iter().collect(),
-            const_reaches: const_reaches_out,
+            const_reaches: prog.const_reaches.into_iter().collect(),
             intent_pair: prog.intent_pair.into_iter().collect(),
             paths: prog.paths.into_iter().collect(),
             external_function: facts.external_function,

@@ -1251,20 +1251,14 @@ pub mod assign {
         T3: CCol,
         T4: CCol,
         S: Always<T0, T1, T2, T3, T4>,
-        W: crate::index_engine::Without<T0, (T0, T1, T2, T3, T4)>,
     >(
         store: Store<T0, T1, T2, T3, T4, S>,
-        without: &W,
     ) -> Vec<(T0, T1, T2, T3, T4)> {
         let always = store.always;
         let mut out = Vec::with_capacity(always.len());
         always.drain_groups(|f, vs, group| {
-            let ask = without.asks(f);
             for (ps, vd, pd) in group {
-                let row = (f.clone(), vd, pd, vs.clone(), ps);
-                if !(ask && without.drops(&row)) {
-                    out.push(row);
-                }
+                out.push((f.clone(), vd, pd, vs.clone(), ps));
             }
         });
         out

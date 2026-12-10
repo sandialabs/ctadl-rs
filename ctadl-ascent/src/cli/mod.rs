@@ -915,7 +915,6 @@ pub fn index(
         parallelism,
         storage,
         deref_paths,
-        copy_cycles: true,
         index_timeout,
         index_memory_limit,
         force_partial,
