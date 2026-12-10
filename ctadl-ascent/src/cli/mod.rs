@@ -25,8 +25,7 @@ use crate::error::{Error, ErrorContext};
 use crate::facts;
 use crate::facts::FlowVariable;
 use crate::index_engine::{
-    HybridContext, IndexFacts, IndexResult, Parallelism, Storage, source_info::IndexSourceInfo,
-    taint_index_with_config,
+    HybridContext, IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
 };
 use crate::languages::{android_intent, android_manifest, jni};
 use crate::project::{AnalysisProject, ArtifactImport, ArtifactLanguage};
@@ -87,11 +86,9 @@ pub struct IndexOptions {
     pub alias_rule: bool,
     /// How a decided critical call site's summary is instantiated; see [`HybridContext`].
     pub hybrid_context: HybridContext,
-    /// Which engine computes the flow relation, and on how many threads. Serial by default; see
-    /// [`Parallelism::from_jobs`] for the `-j N` convention.
-    pub parallelism: Parallelism,
-    /// Where the large relations are stored; see [`Storage`].
-    pub storage: Storage,
+    /// The threads the IR passes before the index engine (SSA and its cleanups) run on. The
+    /// engine itself runs on one.
+    pub threads: usize,
     /// How stack slots are promoted before SSA; see [`ssa::Mem2Reg`]. `None` promotes none.
     pub mem2reg: Option<ssa::Mem2Reg>,
     /// The fixpoint's wall-clock limit (`--index-timeout`); see
@@ -115,8 +112,7 @@ impl Default for IndexOptions {
             prune_unreachable_cfg_nodes: true,
             alias_rule: true,
             hybrid_context: HybridContext::default(),
-            parallelism: Parallelism::Serial,
-            storage: Storage::Memory,
+            threads: 1,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
             index_memory_limit: None,
@@ -507,8 +503,7 @@ pub fn index(
         prune_unreachable_cfg_nodes,
         alias_rule,
         hybrid_context,
-        parallelism,
-        storage,
+        threads,
         mem2reg,
         index_timeout,
         index_memory_limit,
@@ -700,10 +695,7 @@ pub fn index(
             ssa::Pipeline::index_default()
                 .prune(prune_unreachable_cfg_nodes)
                 .mem2reg(mem2reg),
-            match parallelism {
-                Parallelism::Serial => 1,
-                Parallelism::Threads(n) => n.get(),
-            },
+            threads,
             &modes,
         ) {
             for note in &report.notes {
@@ -912,8 +904,6 @@ pub fn index(
     let config = crate::index_engine::IndexConfig {
         alias_rule,
         hybrid_context,
-        parallelism,
-        storage,
         deref_paths,
         index_timeout,
         index_memory_limit,

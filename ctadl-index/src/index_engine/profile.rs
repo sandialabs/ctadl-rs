@@ -1,6 +1,5 @@
 //! What the fixpoint did, in machine-readable form: every relation's tuple count and every SCC's
-//! iterations and time, with each rule's time, the heap bytes of the `locals` store and of every
-//! interner, and the process's peak memory footprint. `IndexResult::try_save` writes it next to
+//! iterations and time, with each rule's time, the heap bytes of every interner, and the process's peak memory footprint. `IndexResult::try_save` writes it next to
 //! the index as `profile.json`, so runs can be compared relation by relation (across commits, or
 //! against a run stopped at its time or memory limit) without rerunning them with logging on.
 //!
@@ -16,7 +15,6 @@ pub use immortal::Stats;
 
 use crate::facts::{CallDispatchKey, CallTargetObject, DeepResultId, PathId, Str};
 use crate::index_engine::decision;
-use crate::index_engine::locals_trie::HeapReport;
 use crate::index_engine::stop::StopReason;
 
 pub const PROFILE_FILE: &str = "profile.json";
@@ -44,9 +42,6 @@ pub struct IndexProfile {
     pub update_indices_secs: f64,
     /// Tuple count of every relation, by name.
     pub relations: BTreeMap<String, usize>,
-    /// The bytes each LSM-stored relation spends per row on its tuple, by name; empty unless the
-    /// run used `Storage::Lsm`.
-    pub bytes_per_row: BTreeMap<String, usize>,
     pub sccs: Vec<SccProfile>,
     pub memory: MemoryProfile,
     /// The `locals` rows whose source is a site root, `Always` ones. Only when the run has
@@ -141,12 +136,9 @@ pub struct BoundWorst {
     pub pairs: Option<usize>,
 }
 
-/// Where the index's bytes are, so a memory regression can be traced to a store.
+/// Where the interned values' bytes are.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MemoryProfile {
-    /// The `locals` store's heap report at the fixpoint. `None` under `Storage::Lsm`, whose
-    /// store is not on the heap.
-    pub locals: Option<HeapReport>,
     /// Entries and heap bytes of each store of interned values, by name. See
     /// [`MemoryProfile::read_interned`].
     pub interned: BTreeMap<&'static str, Stats>,
@@ -198,17 +190,9 @@ pub struct RuleProfile {
 
 impl IndexProfile {
     /// `relation_sizes` and `scc_times` are the program's `relation_sizes_summary()` and
-    /// `scc_times_summary()`. A relation held in a store of its own reads 0 in the first; pass its
-    /// real count in `store_sizes`, which takes precedence.
-    pub fn from_summaries(
-        relation_sizes: &str,
-        scc_times: &str,
-        store_sizes: &[(&str, usize)],
-    ) -> Self {
-        let mut relations = parse_relation_sizes(relation_sizes);
-        for (name, n) in store_sizes {
-            relations.insert((*name).to_string(), *n);
-        }
+    /// `scc_times_summary()`.
+    pub fn from_summaries(relation_sizes: &str, scc_times: &str) -> Self {
+        let relations = parse_relation_sizes(relation_sizes);
         let (update_indices_secs, sccs) = parse_scc_times(scc_times);
         IndexProfile {
             relations,
@@ -364,7 +348,7 @@ mod tests {
 
     #[test]
     fn summaries() {
-        let sizes = "edge size: 3\nreach size: 12\nassign_like size: 0\n";
+        let sizes = "edge size: 3\nreach size: 12\nassign_like size: 7\n";
         let times = "update_indices time: 2ms\n\
                      scc 0: iterations: 1, time: 1ms\n\
                      scc 1: iterations: 4, time: 1.5s\n  \
@@ -372,7 +356,7 @@ mod tests {
                      rule reach <-- edge\n    time: 400ms\n  \
                      rule reach <-- reach,\n  edge\n    time: 1s\n\
                      -----------------------------------------\n";
-        let p = IndexProfile::from_summaries(sizes, times, &[("assign_like", 7)]);
+        let p = IndexProfile::from_summaries(sizes, times);
         assert_eq!(p.relations["reach"], 12);
         assert_eq!(p.relations["assign_like"], 7);
         assert_eq!(p.update_indices_secs, 0.002);

@@ -431,32 +431,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ascent-byods-rels"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5545dbe7efaa6875f8c210456210e426e77bd1fbbf564f3b6ac9e385c8cfc18"
-dependencies = [
- "ascent",
- "derive_more",
- "hashbrown 0.14.5",
- "itertools 0.13.0",
- "paste",
- "rustc-hash",
- "syn 1.0.109",
-]
-
-[[package]]
-name = "ascent-tc-lsm-bench"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "ascent-byods-rels",
- "bytemuck",
- "criterion",
- "lsm",
-]
-
-[[package]]
 name = "ascent_base"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1104,7 +1078,6 @@ dependencies = [
  "anyhow",
  "arrow",
  "ascent",
- "ascent-byods-rels",
  "ascent_base",
  "ascent_macro",
  "bitcode",
@@ -1119,9 +1092,6 @@ dependencies = [
  "ctadl-import",
  "ctadl-index",
  "ctadl-index-diff",
- "ctadl-index-lsm",
- "ctadl-index-lsm-par",
- "ctadl-index-par",
  "ctadl-index-serial",
  "ctadl-ir",
  "ctadl-jvm",
@@ -1144,7 +1114,6 @@ dependencies = [
  "libc",
  "log",
  "log-once",
- "lsm",
  "memmap",
  "multiset-diff",
  "object",
@@ -1299,7 +1268,6 @@ version = "0.1.9"
 dependencies = [
  "arrow",
  "ascent",
- "ascent_base",
  "bitcode",
  "ctadl-flowy",
  "ctadl-import",
@@ -1316,11 +1284,9 @@ dependencies = [
  "lazy_static",
  "libc",
  "log",
- "lsm",
  "packed_struct",
  "parquet",
  "paste",
- "rayon",
  "regex",
  "rustc-hash",
  "serde",
@@ -1346,36 +1312,6 @@ dependencies = [
  "serde_json",
  "source-info",
  "tempfile",
-]
-
-[[package]]
-name = "ctadl-index-lsm"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "ctadl-index",
- "hashbrown 0.16.1",
- "log",
- "lsm",
-]
-
-[[package]]
-name = "ctadl-index-lsm-par"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "ctadl-index",
- "log",
- "lsm",
-]
-
-[[package]]
-name = "ctadl-index-par"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "ctadl-index",
- "log",
 ]
 
 [[package]]
@@ -2284,19 +2220,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive_more"
-version = "0.99.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6edb4b64a43d977b8e99788fe3a04d483834fba1215a7e02caa415b626497f7f"
-dependencies = [
- "convert_case",
- "proc-macro2",
- "quote",
- "rustc_version",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "dex-reader"
 version = "0.1.9"
 dependencies = [
@@ -3179,19 +3102,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d8a05e3879b317b1b6dbf353e5bba7062bedcc59815267bb23eaa0c576cebf0"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "lsm"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "bytemuck",
- "criterion",
- "hashbrown 0.16.1",
- "memmap2",
- "proptest",
- "smallvec",
 ]
 
 [[package]]

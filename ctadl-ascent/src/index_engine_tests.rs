@@ -9,7 +9,6 @@ use ctadl_ir::ProgramInfo;
 use ctadl_ir::cir::builder::FunctionBuilder;
 use ctadl_ir::cir::call::{CallEdges, CallObject, CallStyle};
 use ctadl_ir::cir::{AccessPath, Exp, FunctionData, Functions, ParameterType, Program, ReturnType};
-use std::num::NonZeroUsize;
 
 /// Lowers one C translation unit. This function and [`index_program`] are test helpers
 /// that belong to the engine. `ctadl-c` has almost the same helpers, but the engine keeps
@@ -81,170 +80,6 @@ fn with_deep_fact(facts: &mut IndexFacts, id_map: &IdMap) {
     ));
 }
 
-/// The two engines are one rule text under two macros, so they must agree on every
-/// relation they return, and on the sizes of the internal ones they do not. Run the parallel
-/// engine on more threads than the program has functions so the rules actually interleave.
-/// Both runs are treated as stopped, so they must also count the same `locals` rows per
-/// function.
-#[test_log::test]
-fn parallel_engine_matches_serial() {
-    let (program, _) = program_from_string(SRC);
-    let (mut facts, source_info) = index_program(program);
-    with_deep_fact(&mut facts, &source_info.sites);
-    let id_map = Some(&source_info.sites);
-
-    let config = stopped_config();
-    let serial = taint_index_with_config(facts.clone(), config.clone(), id_map);
-    let parallel = taint_index_with_config(
-        facts,
-        IndexConfig {
-            parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-            ..config
-        },
-        id_map,
-    );
-
-    // The fixture only proves anything if the hybrid machinery actually ran.
-    assert!(
-        serial.stats.hybrid_resolvent > 0,
-        "fixture derived no resolvents"
-    );
-    assert!(
-        serial.stats.hybrid_context_assign > 0,
-        "fixture derived no context_assign rows"
-    );
-    assert!(
-        !serial.stats.heavy_functions.is_empty(),
-        "fixture has no heavy function"
-    );
-    assert!(
-        !serial.deep_assign.is_empty(),
-        "fixture derived no deep site"
-    );
-    assert_eq!(
-        serial.stats.profile.site_source_locals_always,
-        parallel.stats.profile.site_source_locals_always
-    );
-    assert_same_index(serial, parallel);
-}
-
-/// The LSM storage holds the same relations as the tries, so the engine must derive the
-/// same index, serial or parallel. A tiny write buffer makes every index spill into several
-/// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
-/// buffer at all and writes every tuple as a run of its own, and a few KiB, which leaves
-/// room for a few.
-/// Every run is treated as stopped, so each must count the same `locals` rows per function.
-#[test_log::test]
-fn lsm_storage_matches_memory() {
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    let id_map = Some(&source_info.sites);
-
-    let config = stopped_config();
-    let memory = taint_index_with_config(facts.clone(), config.clone(), id_map);
-    assert!(memory.stats.profile.bytes_per_row.is_empty());
-    let default_limit = lsm::ascent_provider::DEFAULT_MEMTABLE_LIMIT;
-    for threads in [1, 2, 4] {
-        for (memtable_limit, budget) in [
-            (4, None),
-            (default_limit, Some(1)),
-            (default_limit, Some(4 << 10)),
-        ] {
-            lsm::ascent_provider::set_memtable_limit(memtable_limit);
-            lsm::set_memory_budget(budget);
-            let on_lsm = taint_index_with_config(
-                facts.clone(),
-                IndexConfig {
-                    storage: Storage::Lsm,
-                    parallelism: Parallelism::from_jobs(threads),
-                    ..config.clone()
-                },
-                id_map,
-            );
-            lsm::ascent_provider::set_memtable_limit(default_limit);
-            lsm::set_memory_budget(None);
-            // A change to a column type or an index list shows up here. `alias_of_formal` is
-            // read by its first two columns, whose 12 bytes pad to 16 before the third
-            // column's 4.
-            let bytes_per_row: Vec<_> = on_lsm
-                .stats
-                .profile
-                .bytes_per_row
-                .iter()
-                .map(|(rel, &bytes)| (rel.as_str(), bytes))
-                .collect();
-            assert_eq!(
-                bytes_per_row,
-                [
-                    ("actual_param", 32),
-                    ("alias_of_formal", 24),
-                    ("assign_like", 40),
-                    ("call_target_assign_like", 32),
-                    ("locals", 32),
-                    ("prog_store", 16),
-                ]
-            );
-            assert_same_index(memory.clone(), on_lsm);
-        }
-    }
-}
-
-/// Under a memory budget, the LSM's write buffers never hold more than the budget together,
-/// on one thread or several. The budget and the buffers' peak are process-wide, so the test
-/// re-runs itself as a child process that runs nothing else, and the child does the checking.
-#[test]
-fn lsm_budget_bounds_write_buffers() {
-    const CHILD_ENV: &str = "CTADL_TEST_LSM_BUDGET_BOUNDS_WRITE_BUFFERS";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "index_engine_tests::lsm_budget_bounds_write_buffers",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD_ENV, "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "the child failed");
-        return;
-    }
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    for threads in [1, 2, 4] {
-        // Unbudgeted, the buffers peak above every budget below, so each one bites.
-        let mut peaks = Vec::new();
-        for budget in [None, Some(4 << 10), Some(8 << 10)] {
-            lsm::set_memory_budget(budget);
-            lsm::reset_memory_peak();
-            taint_index_with_config(
-                facts.clone(),
-                IndexConfig {
-                    storage: Storage::Lsm,
-                    parallelism: Parallelism::from_jobs(threads),
-                    ..IndexConfig::default()
-                },
-                Some(&source_info.sites),
-            );
-            assert_eq!(lsm::memory_in_use(), 0, "-j {threads}: buffers left behind");
-            peaks.push(lsm::memory_peak());
-            if let Some(budget) = budget {
-                assert!(
-                    lsm::memory_peak() <= budget,
-                    "-j {threads}: the buffers peaked at {} bytes, over the budget of {budget}",
-                    lsm::memory_peak()
-                );
-            }
-        }
-        assert!(
-            peaks[0] > 8 << 10,
-            "-j {threads}: unbudgeted, the buffers peaked at only {} bytes",
-            peaks[0]
-        );
-    }
-    lsm::set_memory_budget(None);
-}
-
 /// The default configuration, with each run treated as stopped at its fixpoint and any function
 /// with a row able to be heavy.
 fn stopped_config() -> IndexConfig {
@@ -252,6 +87,32 @@ fn stopped_config() -> IndexConfig {
         force_partial: Some(1),
         ..IndexConfig::default()
     }
+}
+
+/// A run treated as stopped counts each function's `locals` rows, every row once, and names the
+/// heavy functions; the hybrid and deep machinery must have run for that to mean anything.
+#[test_log::test]
+fn a_stopped_run_counts_every_locals_row() {
+    let (program, _) = program_from_string(SRC);
+    let (mut facts, source_info) = index_program(program);
+    with_deep_fact(&mut facts, &source_info.sites);
+    let id_map = Some(&source_info.sites);
+    let a = taint_index_with_config(facts.clone(), stopped_config(), id_map);
+    assert!(
+        a.stats.hybrid_resolvent > 0,
+        "fixture derived no resolvents"
+    );
+    assert!(
+        a.stats.hybrid_context_assign > 0,
+        "fixture derived no context_assign rows"
+    );
+    assert!(
+        !a.stats.heavy_functions.is_empty(),
+        "fixture has no heavy function"
+    );
+    assert!(!a.deep_assign.is_empty(), "fixture derived no deep site");
+    let b = taint_index_with_config(facts, stopped_config(), id_map);
+    assert_same_index(a, b);
 }
 
 /// Asserts two runs of the same facts derived the same index: the same sizes of the internal
@@ -300,7 +161,7 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
             );
         }
     }
-    // Every engine hands `assign_like` over grouped by function, before the multiset
+    // The engine hands `assign_like` over grouped by function, before the multiset
     // comparison below throws the order away.
     for (side, result) in [("first", &a), ("second", &b)] {
         assert!(
@@ -450,8 +311,7 @@ const SRC_NESTED_TARGET: &str = r"
         return call(&c, x) + call(&b, x);
     }";
 
-/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`, on every
-/// engine. The interners are process-wide and the other tests in this binary intern into them
+/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The interners are process-wide and the other tests in this binary intern into them
 /// from other threads, so the test re-runs itself as a child process that runs nothing else,
 /// and the child does the checking.
 #[test]
@@ -477,117 +337,75 @@ fn fixpoint_interns_nothing() {
         if src == SRC {
             with_deep_fact(&mut facts, &source_info.sites);
         }
-        for config in every_engine() {
-            let what = format!("{:?} {:?}", config.parallelism, config.storage);
-            let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
-            let profile = &result.stats.profile;
-            assert!(profile.reached_fixpoint, "{what}");
-            assert!(
-                result.stats.heavy_functions.is_empty(),
-                "{what}: a fixpoint run scanned"
-            );
-            let interned = &profile.memory.fixpoint_interned;
-            assert_eq!(
-                interned.keys().copied().collect::<Vec<_>>(),
-                ["CallDispatchKey", "CallTargetObject", "Path", "Str"],
-                "{what}"
-            );
-            assert!(
-                interned.values().all(|&n| n == 0),
-                "{what}: the fixpoint interned {interned:?}"
-            );
-        }
+        let result = taint_index_with_config(
+            facts.clone(),
+            IndexConfig::default(),
+            Some(&source_info.sites),
+        );
+        let profile = &result.stats.profile;
+        assert!(profile.reached_fixpoint);
+        assert!(
+            result.stats.heavy_functions.is_empty(),
+            "a fixpoint run scanned"
+        );
+        let interned = &profile.memory.fixpoint_interned;
+        assert_eq!(
+            interned.keys().copied().collect::<Vec<_>>(),
+            ["CallDispatchKey", "CallTargetObject", "Path", "Str"],
+        );
+        assert!(
+            interned.values().all(|&n| n == 0),
+            "the fixpoint interned {interned:?}"
+        );
     }
 }
 
-/// The default configuration on each engine: in memory serial and on eight threads, and LSM
-/// storage serial and on two and four threads.
-fn every_engine() -> [IndexConfig; 5] {
-    let threads = |n| Parallelism::Threads(NonZeroUsize::new(n).unwrap());
-    [
-        IndexConfig::default(),
-        IndexConfig {
-            parallelism: threads(8),
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            parallelism: threads(2),
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            parallelism: threads(4),
-            ..IndexConfig::default()
-        },
-    ]
-}
-
-/// A memory limit stops every engine. A one-byte limit stops each run at its first check, so
-/// every engine keeps the same rows as the serial one; a limit no run reaches changes nothing.
+/// A memory limit stops the engine. A one-byte limit stops each run at its first check, so two
+/// such runs keep the same rows; a limit no run reaches changes nothing.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test_log::test]
-fn a_memory_limit_stops_every_engine() {
+fn a_memory_limit_stops_the_engine() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
-    let run = |config: &IndexConfig, index_memory_limit| {
+    let run = |index_memory_limit| {
         taint_index_with_config(
             facts.clone(),
             IndexConfig {
                 index_memory_limit,
-                ..config.clone()
+                ..IndexConfig::default()
             },
             Some(&source_info.sites),
         )
     };
-    let serial = IndexConfig::default();
-    for config in every_engine() {
-        let what = format!("{:?} {:?}", config.parallelism, config.storage);
-        let stopped = run(&config, Some(1));
-        let profile = &stopped.stats.profile;
-        assert!(!profile.reached_fixpoint, "{what}");
-        assert_eq!(
-            profile.stop_reason,
-            Some(stop::StopReason::MemoryLimit),
-            "{what}"
-        );
-        assert_eq!(profile.memory_limit_bytes, Some(1), "{what}");
-        assert!(profile.stop_footprint_bytes >= Some(1), "{what}");
-        assert_same_index(run(&serial, Some(1)), stopped);
+    let stopped = run(Some(1));
+    let profile = &stopped.stats.profile;
+    assert!(!profile.reached_fixpoint);
+    assert_eq!(profile.stop_reason, Some(stop::StopReason::MemoryLimit));
+    assert_eq!(profile.memory_limit_bytes, Some(1));
+    assert!(profile.stop_footprint_bytes >= Some(1));
+    assert_same_index(run(Some(1)), stopped);
 
-        let unreached = run(&config, Some(u64::MAX));
-        let profile = &unreached.stats.profile;
-        assert!(profile.reached_fixpoint, "{what}");
-        assert_eq!(profile.stop_reason, None, "{what}");
-        assert_eq!(profile.stop_footprint_bytes, None, "{what}");
-        assert_same_index(run(&config, None), unreached);
-    }
+    let unreached = run(Some(u64::MAX));
+    let profile = &unreached.stats.profile;
+    assert!(profile.reached_fixpoint);
+    assert_eq!(profile.stop_reason, None);
+    assert_eq!(profile.stop_footprint_bytes, None);
+    assert_same_index(run(None), unreached);
 }
 
-/// A program with a deep fact, dumped by the serial and the parallel engines, gives the same
-/// sorted dump of every relation: sites print by their key, not by the ids each engine
-/// numbered them with. A dump goes to the directory an environment variable names, so the test
-/// re-runs itself once per engine as a child process that runs nothing else.
+/// A program with a deep fact, dumped, prints its sites by their key, not by the ids the run
+/// numbered them with, so two runs' sorted dumps compare. A dump goes to the directory an
+/// environment variable names, so the test re-runs itself as a child process that runs nothing
+/// else.
 #[test]
-fn dumps_agree_across_engines() {
-    const CHILD_ENV: &str = "CTADL_TEST_DUMPS_AGREE_ENGINE";
-    if let Some(engine) = std::env::var_os(CHILD_ENV) {
+fn dumps_print_sites_by_key() {
+    const CHILD_ENV: &str = "CTADL_TEST_DUMPS_PRINT_SITES_BY_KEY";
+    if std::env::var_os(CHILD_ENV).is_some() {
         let (program, _) = program_from_string(SRC);
         let (mut facts, source_info) = index_program(program);
         with_deep_fact(&mut facts, &source_info.sites);
-        let config = if engine == "parallel" {
-            IndexConfig {
-                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-                ..IndexConfig::default()
-            }
-        } else {
-            IndexConfig::default()
-        };
-        let result = taint_index_with_config(facts, config, Some(&source_info.sites));
+        let result =
+            taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites));
         assert!(
             !result.deep_assign.is_empty(),
             "fixture derived no deep site"
@@ -595,54 +413,28 @@ fn dumps_agree_across_engines() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let dump = |engine: &str| {
-        let out = dir.path().join(engine);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "index_engine_tests::dumps_agree_across_engines",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD_ENV, engine)
-            .env(crate::index_engine::dump::DUMP_ENV, &out)
-            .status()
-            .unwrap();
-        assert!(status.success(), "the {engine} child failed");
-        let mut files: Vec<(String, Vec<String>)> = std::fs::read_dir(&out)
-            .unwrap()
-            .map(|e| {
-                let path = e.unwrap().path();
-                let mut lines: Vec<String> = std::fs::read_to_string(&path)
-                    .unwrap()
-                    .lines()
-                    .map(str::to_string)
-                    .collect();
-                lines.sort();
-                (
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    lines,
-                )
-            })
-            .collect();
-        files.sort();
-        files
-    };
-    let (serial, parallel) = (dump("serial"), dump("parallel"));
-    let names = |d: &[(String, Vec<String>)]| d.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&serial), names(&parallel));
-    let site_rows = serial
-        .iter()
-        .find(|(n, _)| n == "site_out.tsv")
-        .map(|(_, rows)| rows.clone())
-        .unwrap_or_default();
+    let out = dir.path().join("dump");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "index_engine_tests::dumps_print_sites_by_key",
+            "--test-threads",
+            "1",
+        ])
+        .env(CHILD_ENV, "1")
+        .env(crate::index_engine::dump::DUMP_ENV, &out)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child failed");
+    let site_rows: Vec<String> = std::fs::read_to_string(out.join("site_out.tsv"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
     assert!(
         !site_rows.is_empty() && site_rows.iter().all(|r| r.contains("site<")),
         "site_out prints its sites by key: {site_rows:?}"
     );
-    for ((name, a), (_, b)) in serial.iter().zip(&parallel) {
-        assert_eq!(a, b, "{name}");
-    }
 }
 
 /// The id codegen gave `name`. An exact lookup rather than a search: these programs are
@@ -1414,21 +1206,6 @@ mod deep {
         (facts, si)
     }
 
-    /// The serial, parallel and LSM engines.
-    fn engines() -> [IndexConfig; 3] {
-        [
-            IndexConfig::default(),
-            IndexConfig {
-                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-                ..IndexConfig::default()
-            },
-            IndexConfig {
-                storage: Storage::Lsm,
-                ..IndexConfig::default()
-            },
-        ]
-    }
-
     /// The profile's counts of rows with a site source.
     fn site_counts(r: &IndexResult) -> (Option<usize>, Option<usize>, Option<usize>) {
         let p = &r.stats.profile;
@@ -1459,30 +1236,12 @@ mod deep {
         )
     }
 
-    /// Runs every engine on `facts`, checks that they agree, and returns the serial run.
+    /// Indexes `facts` to its fixpoint.
     fn index_all(facts: &IndexFacts, si: &IndexSourceInfo) -> IndexResult {
-        index_on(engines(), facts, si)
-    }
-
-    /// [`index_all`] on just `configs`, the first of which is the serial engine.
-    fn index_on(
-        configs: impl IntoIterator<Item = IndexConfig>,
-        facts: &IndexFacts,
-        si: &IndexSourceInfo,
-    ) -> IndexResult {
-        let mut configs = configs.into_iter();
-        let serial = configs.next().unwrap();
-        let a = taint_index_with_config(facts.clone(), serial, Some(&si.sites));
-        assert!(a.stats.profile.reached_fixpoint);
-        for config in configs {
-            let what = format!("{:?} {:?}: ", config.parallelism, config.storage);
-            let b = taint_index_with_config(facts.clone(), config, Some(&si.sites));
-            assert_eq!(a.stats.final_locals, b.stats.final_locals, "{what}locals");
-            assert_eq!(site_counts(&a), site_counts(&b), "{what}site counts");
-            assert_eq!(deep_counts(&a), deep_counts(&b), "{what}deep counts");
-            assert_same_rows(&what, a.clone(), b);
-        }
-        a
+        let result =
+            taint_index_with_config(facts.clone(), IndexConfig::default(), Some(&si.sites));
+        assert!(result.stats.profile.reached_fixpoint);
+        result
     }
 
     /// The call sites in `caller` that call `callee`.
@@ -1670,9 +1429,7 @@ mod deep {
     }
 
     /// `sb = append(sb, o)`, `n` times, with `append: this.#value <-* arg1` returning `this`.
-    /// Returns the `locals` rows with a site source. Every engine indexes a chain of up to 100
-    /// calls; a longer one, all but the parallel in-memory engine, which takes minutes at a
-    /// thousand in a debug build.
+    /// Returns the `locals` rows with a site source.
     fn chained_appends(n: usize) -> usize {
         let body: String = (0..n).map(|_| "sb = append(sb, o);\n").collect();
         let src = format!(
@@ -1684,10 +1441,7 @@ mod deep {
         facts
             .summary
             .push((append, ret(), Path::EMPTY, arg(0), Path::EMPTY));
-        let configs = engines()
-            .into_iter()
-            .filter(|c| n <= 100 || c.parallelism == Parallelism::Serial);
-        let result = index_on(configs, &facts, &si);
+        let result = index_all(&facts, &si);
         assert_eq!(result.deep_assign.len(), n);
         let p = &result.stats.profile;
         assert_eq!(p.max_sites_per_function, Some(n));

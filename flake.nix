@@ -296,34 +296,6 @@
                   mkdir -p "$out"
                 '';
 
-            # The LSM property tests at many more cases than the 32 each PR runs.
-            lsm-property-tests = naersk-lib.buildPackage {
-              src = ./.;
-              version = workspaceVersion;
-              name = "lsm-property-tests";
-              mode = "test";
-              # A separate dependency build would get `--test mmap_props`
-              # too, and its stub sources have no such target.
-              singleStep = true;
-              cargoBuildOptions =
-                x:
-                x
-                ++ [
-                  "--package"
-                  "lsm"
-                ];
-              cargoTestOptions =
-                x:
-                x
-                ++ [
-                  "--package"
-                  "lsm"
-                  "--test"
-                  "mmap_props"
-                ];
-              PROPTEST_CASES = "4096";
-            };
-
             # The Verus proofs, as ./scripts/verus.sh runs them. Only the four crates' sources
             # are copied in, so an edit elsewhere in the tree does not rerun the proofs.
             verusCheck =
@@ -343,7 +315,7 @@
 
           in
           {
-            inherit regression lsm-property-tests;
+            inherit regression;
             verus = verusCheck;
             inherit (android) dex-reader-tests jvm-reader-tests;
           };

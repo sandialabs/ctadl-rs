@@ -908,7 +908,7 @@ fn check_reimport(work: &Path, state: &Path, store: &Path, apk: &Path) -> Result
 /// a deliberate change to any of them moves them; re-pin from `ctadl index app` and say in the commit
 /// message which change moved them. The index is the expensive part -- about two minutes on this
 /// app in a debug build, which is why this lives here and not under `cargo test`. It runs on every
-/// core (`-j 0`); the parallel engine derives the same relations as the serial one.
+/// core (`-j 0`), which only the IR passes before the engine use.
 fn check_manifest_and_intents(work: &Path, state: &Path, store: &Path) -> Result<()> {
     use ctadl_ascent::facts::IntentPairKind;
     use ctadl_ascent::languages::android_manifest::load_manifest;

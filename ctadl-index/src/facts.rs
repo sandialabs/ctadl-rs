@@ -225,7 +225,7 @@ impl Path {
     #[inline]
     fn id(self) -> Option<PathId> {
         // SAFETY: a `Path` other than `EMPTY` holds the bits of a `PathId` that `from_id` was
-        // given, or that the LSM provider copied out of such a `Path`.
+        // given.
         (self != Path::EMPTY).then(|| unsafe { PathId::from_raw_unchecked(self.0.get()) })
     }
 
@@ -884,7 +884,7 @@ impl Root {
         }
     }
 
-    /// The bits, for the LSM store.
+    /// The bits.
     pub fn raw(self) -> u32 {
         self.0
     }
@@ -1555,27 +1555,13 @@ impl TryFrom<&cir::VariableRef> for FlowVariable {
 }
 
 /// An access path: a variable and its path. The fact-level form of [`cir::AccessPath`].
-///
-/// The third field is padding: it makes the 4-byte [`Path`] fill the vertex's 16 bytes, so the
-/// LSM provider, which stores and compares a value's raw bytes, never reads an uninitialized one.
-/// Build a vertex with [`FlowVertex::new`]; patterns skip the pad with `..`.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Serialize, Deserialize)]
-pub struct FlowVertex(pub FlowVariable, pub Path, #[serde(skip)] pub VertexPad);
-
-/// [`FlowVertex`]'s padding: four bytes that are always zero.
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
-pub struct VertexPad(u32);
+pub struct FlowVertex(pub FlowVariable, pub Path);
 
 impl FlowVertex {
     #[inline]
     pub const fn new(var: FlowVariable, path: Path) -> Self {
-        FlowVertex(var, path, VertexPad(0))
-    }
-
-    /// Whether the handles in this vertex were handed out, for vertices read back from storage
-    /// that bypassed the interners.
-    pub fn is_valid(&self) -> bool {
-        self.0.is_valid() && self.1.is_valid() && self.2 == VertexPad(0)
+        FlowVertex(var, path)
     }
 }
 
@@ -2520,12 +2506,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Option<Path>>(), 4);
         assert_eq!(std::mem::size_of::<(Path, FormalIndex, Path)>(), 12);
         assert_eq!(std::mem::size_of::<FlowVertex>(), 16);
-        assert_eq!(
-            std::mem::size_of::<FlowVertex>(),
-            std::mem::size_of::<FlowVariable>()
-                + std::mem::size_of::<Path>()
-                + std::mem::size_of::<VertexPad>()
-        );
         // The empty path's bits are never a `PathId`'s.
         assert_eq!(PathId::from_raw(Path::EMPTY.0.get()), None);
         assert!(Path::EMPTY.is_valid());

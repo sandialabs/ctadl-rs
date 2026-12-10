@@ -191,9 +191,8 @@ Consequences for measurement:
 
 All of this holds for indexes that reached their fixpoint. Two indexes of one project that
 stopped at a time or memory limit (next section) also differ in where each run stopped: a time
-limit is wall-clock time, so a run on a busier machine, on another index engine or with
-another `-j` derives more or fewer rows in the same time, and the memory a run holds for the
-same rows differs between index engines and `-j`. `ctadl diff-index` then reports tables that
+limit is wall-clock time, so a run on a busier machine derives more or fewer rows in the same
+time. `ctadl diff-index` then reports tables that
 differ, the run that went on longer usually holding a superset of the other's rows.
 `ctadl diff-query` reports any result only one of them found, and their execution
 notifications differ even when the results do not, because their properties hold the row
@@ -218,7 +217,7 @@ last iteration took. Ascent runs the fixpoint as a sequence of SCCs; the one run
 limit passes stops after its iteration, and the SCCs after it never run.
 
 They also take `--index-memory-limit <SIZE>`, a limit on the process's memory footprint, in
-the syntax of `--lsm-memory-budget` (`12G`, `4096M`; powers of 1024, a bare number is bytes).
+`12G` or `4096M` (powers of 1024; a bare number is bytes).
 There is no default and no environment variable for it.
 
 ```
@@ -230,9 +229,7 @@ The footprint is read at the same checks as the time limit, and the run stops at
 check where it is at or over the limit. It is the whole process's footprint, not only the
 fixpoint's relations: the facts, the IR and the index's stores count too. On macOS it is
 `phys_footprint`; on Linux, anonymous memory, resident or swapped (`RssAnon` plus `VmSwap`).
-Neither counts the pages of files mapped for reading, so the run files of an `--lsm` run are
-not in it, and a limit an in-memory run reaches may never stop the same run under `--lsm`. A
-run whose footprint is already over the limit when the fixpoint starts stops at the first check
+A run whose footprint is already over the limit when the fixpoint starts stops at the first check
 and saves a nearly empty index.
 
 The memory limit is not a hard cap on the run. It decides where the fixpoint stops, and a run
@@ -710,17 +707,14 @@ in the program is missing from `dump_relations!` (`index_engine/dump.rs`).
 compares the dumps as sets:
 
 ```
-# Record a reference with the build on PATH, one per engine
-scripts/fact-dump-diff.sh record ref-serial -- ctadl index app -j 1
-scripts/fact-dump-diff.sh record ref-par    -- ctadl index app -j 8
-scripts/fact-dump-diff.sh record ref-lsm    -- ctadl index app --lsm
+# Record a reference with the build on PATH
+scripts/fact-dump-diff.sh record ref -- ctadl index app
 
 # Later, compare a candidate build against the reference
-scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 1
-scripts/fact-dump-diff.sh compare -k cand-par ref-par -- target/release/ctadl index app -j 8
+scripts/fact-dump-diff.sh compare -k cand ref -- target/release/ctadl index app
 
-# Or compare two saved dumps, for example two engines
-scripts/fact-dump-diff.sh diff ref-serial ref-par
+# Or compare two saved dumps
+scripts/fact-dump-diff.sh diff ref cand
 ```
 
 It exits 0 if every relation is the same set. Otherwise it exits 1 and prints, for each

@@ -1,11 +1,11 @@
 //! `CTADL_DUMP_RELATIONS=<dir>`: writes every relation of the index engine to `<dir>`, one
 //! `<relation>.tsv` per relation, once the fixpoint is reached. `scripts/fact-dump-diff.sh` sorts
-//! and compares these dumps to check that two builds or engines derive the same sets.
+//! and compares these dumps to check that two builds derive the same sets.
 //!
 //! A row is one line, its columns separated by tabs. Every column is printed by content, never by
 //! an intern id: a function by its name, a string, path or call target by its text, and a
 //! decision set by its decisions, sorted. Rows come out in whatever order the engine holds them,
-//! which differs between runs and engines; only the sorted file is comparable.
+//! which differs between runs; only the sorted file is comparable.
 //!
 //! Every relation in the program's `relation_sizes_summary` must be written, or the dump panics
 //! naming the ones that were not, so a relation added to `index_rules` and not to
@@ -213,15 +213,13 @@ impl DumpCol for DecisionSet {
     }
 }
 
-/// The settings that change what is derived. The engine and storage are left out: they must not
-/// change the result, and leaving them out lets two engines' dumps be compared.
+/// The settings that change what is derived. The limits are left out: they stop a run, and
+/// leaving them out lets a stopped run's dump be compared with another's.
 impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
             alias_rule,
             hybrid_context,
-            parallelism: _,
-            storage: _,
             deref_paths,
             index_timeout: _,
             index_memory_limit: _,
@@ -375,11 +373,7 @@ impl<'a> RelationDump<'a> {
     }
 }
 
-/// How a relation's field is dumped. A field holding its rows writes them. A store-backed
-/// relation's field holds no rows, so it writes nothing, and [`EngineStores::dump_stores`]
-/// writes the relation from its store instead.
-///
-/// [`EngineStores::dump_stores`]: super::EngineStores::dump_stores
+/// How a relation's field is dumped: it writes its rows.
 pub trait DumpField<Row> {
     fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str);
 }
@@ -398,34 +392,6 @@ impl<Row: DumpRow> DumpField<Row> for Vec<Row> {
         dump_rows::<Row>(self, dump, name)
     }
 }
-
-impl<Row: DumpRow> DumpField<Row> for ascent::boxcar::Vec<Row> {
-    fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str) {
-        dump_rows::<Row>(self, dump, name)
-    }
-}
-
-impl<Row: DumpRow> DumpField<Row> for ascent::boxcar::Vec<std::sync::RwLock<Row>> {
-    fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str) {
-        dump_rows::<Row>(self, dump, name)
-    }
-}
-
-macro_rules! store_backed {
-    ($($t:ty),*) => {$(
-        impl<Row> DumpField<Row> for $t {
-            fn dump_field(&self, _: &mut RelationDump<'_>, _: &str) {}
-        }
-    )*};
-}
-store_backed!(
-    super::locals_trie::CountingVec<Row>,
-    super::c_locals_trie::CCountingVec<Row>,
-    lsm::ascent_provider::CountingVec<Row>,
-    lsm::ascent_provider::SeedVec<Row>,
-    lsm::ascent_provider::CCountingVec<Row>,
-    lsm::ascent_provider::CSeedVec<Row>
-);
 
 /// Dumps every relation of `index_rules` held in its program field; see [`DumpField`].
 #[macro_export]

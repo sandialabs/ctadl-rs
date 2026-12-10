@@ -180,13 +180,11 @@ separately.
 
 ### 4.2 Analysis
 
-- **Engines.** Index and query rules are written once as Datalog in Rust with
-  [Ascent](https://s-arash.github.io/ascent/) and compiled into engines that differ only in
-  execution and storage: serial, parallel (rayon), and serial with large relations in
-  memory-mapped LSM stores.
+- **Engine.** Index and query rules are written as Datalog in Rust with
+  [Ascent](https://s-arash.github.io/ascent/) and run serially.
 - **Semantics.** What the analysis computes is [ir.md](ir.md)'s least labeling: local flow is
   its assignment rules, flow- and path-insensitive, with order kept only as far as SSA keeps
-  it. The engines approximate it, and every deviation is a row of the
+  it. The engine approximates it, and every deviation is a row of the
   [approximations register](limitations.md#approximations-register), measured by
   `tests/integration/reference_parity.rs`.
 - **Field propagation** is the forward and backward rules of [ir.md](ir.md#assignment) applied

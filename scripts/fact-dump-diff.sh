@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Check that two index runs derive the same set for every relation of the
-# index engine. The runs may be two builds (a reference such as main, and a
-# candidate) or two engines (serial, `-j N`, `--lsm`).
+# index engine. The runs are two builds: a reference such as main, and a
+# candidate.
 #
 # Usage:
 #   scripts/fact-dump-diff.sh record OUT -- CMD [ARG...]
@@ -19,13 +19,10 @@
 #   -n N     show the first N rows only on each side of a differing relation
 #            (default 5).
 #
-# CMD picks the build and the engine: `-j 1` is serial, `-j N` (N > 1) and the
-# default (4 threads) are the parallel engine, `--lsm` is Storage::Lsm. For
-# example:
+# CMD picks the build. For example:
 #
-#   scripts/fact-dump-diff.sh record ref-serial -- ctadl index app -j 1
-#   scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 1
-#   scripts/fact-dump-diff.sh compare ref-serial -- target/release/ctadl index app -j 8
+#   scripts/fact-dump-diff.sh record ref -- ctadl index app
+#   scripts/fact-dump-diff.sh compare ref -- target/release/ctadl index app
 #
 # The dump is written by the index engine (ctadl-index/src/index_engine/dump.rs).
 # Rows are compared as sets: each relation is sorted with `LC_ALL=C sort -u`,

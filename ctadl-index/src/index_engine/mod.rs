@@ -11,9 +11,8 @@ Generating facts is typically done with a mutable reference to [`IndexFacts`]. G
 done with the help of the [`source_info::IndexSourceInfo`] API. The source info may be persisted,
 but it is not used during indexing (only for fact generation).
 
-The rules are [`index_rules`]. Each engine is a crate of its own that runs them:
-`ctadl-index-serial`, `ctadl-index-par` and `ctadl-index-lsm`. `ctadl_ascent::index_engine` picks
-one and runs it.
+The rules are [`index_rules`]. The crate `ctadl-index-serial` runs them under `ascent!`, and
+`ctadl_ascent::index_engine` calls it.
 
 # Data Flow Analysis
 
@@ -39,7 +38,6 @@ reports each interner's size, and how much the read-only ones grew during the fi
 
 */
 
-use std::num::NonZeroUsize;
 use std::path;
 use std::sync::{Arc, LazyLock};
 
@@ -60,42 +58,14 @@ use crate::facts::{
 pub use crate::index_engine::decision::{Cond, Decision, DecisionId, DecisionSet};
 use crate::index_engine::path_set::{PathSet, PathSetRef};
 
-pub mod c_cond_trie;
-pub mod c_locals_trie;
-pub mod cond_trie;
 pub mod decision;
 pub mod deep_counts;
 pub mod dump;
-pub mod hybrid_set;
-pub mod locals_trie;
-pub mod lsm_cond;
-pub mod path_group;
 pub mod path_set;
 pub mod profile;
 pub mod site;
 pub mod source_info;
 pub mod stop;
-
-// Column encodings for the relations that `Storage::Lsm` moves onto the `lsm` provider. All of
-// them are `Copy`, fixed-width and free of padding. `Path` and a local `FlowVariable`'s `Str` are
-// 4-byte ids into interners that never free, so their bits stay valid for the whole process,
-// which is as long as the provider's run files live.
-lsm::lsm_col!(FunctionId, [u32]);
-lsm::lsm_col!(FlowVariable, [u64], valid = FlowVariable::is_valid);
-lsm::lsm_col!(Path, [std::num::NonZeroU32], valid = Path::is_valid);
-lsm::lsm_col!(FormalIndex, [i16]);
-lsm::lsm_col!(Root, [u32], valid = Root::is_valid);
-lsm::lsm_col!(PackedInsnSiteId, [[u8; 8]]);
-lsm::lsm_col!(
-    FlowVertex,
-    [FlowVariable, Path, crate::facts::VertexPad],
-    valid = FlowVertex::is_valid
-);
-lsm::lsm_col!(
-    CallTargetObject,
-    [u32],
-    valid = |c: &CallTargetObject| CallTargetObject::is_valid(*c)
-);
 
 /// An assignment statement. The order is destination vertex then source vertex.
 pub type AssignFlow = (PackedInsnSiteId, FlowVertex, FlowVertex);
@@ -371,11 +341,6 @@ pub struct IndexConfig {
     pub alias_rule: bool,
     /// How a critical call site's resolved summary is instantiated. See [`HybridContext`].
     pub hybrid_context: HybridContext,
-    /// Which engine computes the flow relation, and on how many threads. Serial by default; see
-    /// [`Parallelism::from_jobs`] for the `-j N` convention.
-    pub parallelism: Parallelism,
-    /// Where the large relations are stored. In memory by default.
-    pub storage: Storage,
     /// When set, every program path `p` also admits `p.deref`, as if a loaded summary mentioned
     /// `.deref`.
     pub deref_paths: bool,
@@ -398,8 +363,6 @@ impl Default for IndexConfig {
         IndexConfig {
             alias_rule: true,
             hybrid_context: HybridContext::default(),
-            parallelism: Parallelism::Serial,
-            storage: Storage::Memory,
             deref_paths: false,
             index_timeout: None,
             index_memory_limit: None,
@@ -490,56 +453,6 @@ impl std::str::FromStr for HybridContext {
                      'bounded:K', 'spill:K' (K >= 1) or 'none'"
                 )),
             },
-        }
-    }
-}
-
-/// Number of threads for the index engine
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum Parallelism {
-    #[default]
-    Serial,
-    Threads(NonZeroUsize),
-}
-
-impl Parallelism {
-    /// The `-j N` convention: `1` is the serial engine, `0` means every core the OS reports, and
-    /// anything else is the parallel engine on that many threads.
-    ///
-    /// A one-core machine asked for `0` gets the serial engine, since the parallel one buys
-    /// nothing there but its overhead.
-    pub fn from_jobs(jobs: usize) -> Self {
-        let jobs = if jobs == 0 {
-            std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
-        } else {
-            jobs
-        };
-        match NonZeroUsize::new(jobs) {
-            Some(n) if n.get() > 1 => Parallelism::Threads(n),
-            _ => Parallelism::Serial,
-        }
-    }
-}
-
-/// Where the index engine keeps its largest relations. `locals`, `assign_like` and `ext_dst`
-/// carry a [`Cond`] and are in the in-memory [`cond_trie`] stores under both, but for the
-/// `Always` rows of the first two under `Lsm`; every other relation not held in an LSM store is
-/// an ordinary in-memory Ascent relation either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum Storage {
-    /// The in-memory trie of [`locals_trie`].
-    #[default]
-    Memory,
-    /// The memory-mapped LSM maps of the `lsm` crate, which hold each index of a relation in
-    /// run files under `$TMPDIR` and only a write buffer in memory.
-    Lsm,
-}
-
-impl std::fmt::Display for Parallelism {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Parallelism::Serial => write!(f, "serial"),
-            Parallelism::Threads(n) => write!(f, "parallel on {n} threads"),
         }
     }
 }
@@ -940,19 +853,7 @@ impl IndexResult {
     }
 }
 
-/// One relation's rows, whatever the index engine happens to store them in.
-///
-/// Serial Ascent keeps a plain relation in a `Vec<Row>`. Parallel Ascent keeps a plain relation in
-/// a `boxcar::Vec<Row>` (a lock-free append-only vector) and a *lattice* in a
-/// `boxcar::Vec<RwLock<Row>>`. The three differ in how a row is reached — directly by reference,
-/// or through a read guard — so [`HybridInliningRelations`] reads them through this trait instead
-/// of a slice. That keeps the trace-dump call site identical under `ascent!` and `ascent_par!`,
-/// and it copies nothing in any of the three cases.
-///
-/// The count is its own method rather than something taken from the stream, because `boxcar::Vec`
-/// reports no upper size bound when iterated: the vector can be appended to mid-iteration, so its
-/// iterator cannot be an `ExactSizeIterator`. Nothing appends here — the fixpoint is over before we
-/// dump — but the type cannot know that.
+/// One relation's rows, streamed. Ascent keeps a relation, plain or lattice, in a `Vec<Row>`.
 pub trait Rows<Row> {
     fn len(&self) -> usize;
 
@@ -961,13 +862,6 @@ pub trait Rows<Row> {
     }
 
     /// Stream the rows, each borrowed for as long as it is looked at.
-    ///
-    /// A [`StreamingIterator`] rather than an `Iterator` because a lattice row lives behind an
-    /// `RwLock`: the only way to hand out a plain `&Row` without copying is to keep that row's read
-    /// guard alive for exactly the span of the borrow, which is what a streaming iterator's
-    /// `advance`/`get` split expresses and a plain iterator cannot. Yielding `&Row` uniformly is
-    /// also what keeps this trait object-safe, so [`HybridInliningRelations`] needs no type
-    /// parameters.
     fn stream(&self) -> Box<dyn StreamingIterator<Item = Row> + '_>;
 }
 
@@ -981,80 +875,13 @@ impl<Row> Rows<Row> for Vec<Row> {
     }
 }
 
-// The two parallel-engine cases. They are dead code under `ascent!` and live under `ascent_par!`;
-// keeping both compiled is what lets the switch between the macros touch nothing here.
-impl<Row> Rows<Row> for ascent::boxcar::Vec<Row> {
-    fn len(&self) -> usize {
-        ascent::boxcar::Vec::len(self)
-    }
-
-    fn stream(&self) -> Box<dyn StreamingIterator<Item = Row> + '_> {
-        Box::new(streaming_iterator::convert_ref(self.iter()))
-    }
-}
-
-/// A lattice's rows, each held under its own read guard while it is being looked at.
-struct GuardedRows<'a, I, Row> {
-    inner: I,
-    guard: Option<std::sync::RwLockReadGuard<'a, Row>>,
-}
-
-impl<'a, I, Row> StreamingIterator for GuardedRows<'a, I, Row>
-where
-    I: Iterator<Item = &'a std::sync::RwLock<Row>>,
-    Row: 'a,
-{
-    type Item = Row;
-
-    fn advance(&mut self) {
-        // Dropping the previous guard here is what bounds each row's lock to its own turn.
-        self.guard = self.inner.next().map(|lock| lock.read().unwrap());
-    }
-
-    fn get(&self) -> Option<&Row> {
-        self.guard.as_deref()
-    }
-}
-
-impl<Row> Rows<Row> for ascent::boxcar::Vec<std::sync::RwLock<Row>> {
-    fn len(&self) -> usize {
-        ascent::boxcar::Vec::len(self)
-    }
-
-    fn stream(&self) -> Box<dyn StreamingIterator<Item = Row> + '_> {
-        Box::new(GuardedRows {
-            inner: self.iter(),
-            guard: None,
-        })
-    }
-}
-
-/// Builds a lattice relation's field from its input rows, once each: a `Vec` under `ascent!`, a
-/// vector of locked rows under `ascent_par!`.
-pub trait FromLatticeRows<Row> {
-    fn from_lattice_rows(rows: impl Iterator<Item = Row>) -> Self;
-}
-
-impl<Row: Copy + Eq + std::hash::Hash> FromLatticeRows<Row> for Vec<Row> {
-    fn from_lattice_rows(rows: impl Iterator<Item = Row>) -> Self {
-        distinct(rows).collect()
-    }
-}
-
-impl<Row: Copy + Eq + std::hash::Hash> FromLatticeRows<Row>
-    for ascent::boxcar::Vec<std::sync::RwLock<Row>>
-{
-    fn from_lattice_rows(rows: impl Iterator<Item = Row>) -> Self {
-        distinct(rows).map(std::sync::RwLock::new).collect()
-    }
-}
-
-/// Ascent keeps a seeded field as given, and a lattice row seeded twice stays twice.
-fn distinct<Row: Copy + Eq + std::hash::Hash>(
+/// The rows of `rows`, each once, in their first order: Ascent keeps a seeded relation's field as
+/// given, and a lattice row seeded twice stays twice.
+pub fn distinct_seed<Row: Copy + Eq + std::hash::Hash>(
     rows: impl Iterator<Item = Row>,
-) -> impl Iterator<Item = Row> {
+) -> Vec<Row> {
     let mut seen = hashbrown::HashSet::new();
-    rows.filter(move |r| seen.insert(*r))
+    rows.filter(move |r| seen.insert(*r)).collect()
 }
 
 pub type CriticalSummaryRow = (FunctionId, FormalIndex, Path);
@@ -1188,61 +1015,26 @@ pub fn context_histogram(
     out
 }
 
-/// What `run_engine!` does with the stores of the large relations, which differ by [`Storage`]:
-/// each relation's tuples are in its `ind_common`, a trie or an `LsmStore`, and an LSM
-/// relation's field counts its rows and, when seeded, takes its input rows.
-pub trait EngineStores {
-    /// Row counts of the store-backed relations.
-    fn store_sizes(&self) -> StoreSizes;
-    /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
-    fn dump_stores(&self, dump: &mut dump::RelationDump<'_>);
-    /// Takes `call_target_assign_like`'s rows out, after the run.
-    fn take_call_target_assign_like(
-        &mut self,
-    ) -> Vec<(FunctionId, FlowVariable, Path, CallTargetObject)>;
-}
-
 pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
 
-/// The store-backed relations every storage has, other than the [`CondStores`].
-pub struct StoreSizes {
-    /// The bytes each LSM-stored relation spends per row on its tuple, by relation name. Empty
-    /// for the storages that hold no relation in LSM stores.
-    pub bytes_per_row: Vec<(&'static str, usize)>,
+/// The distinct `(f, v)` an `Always` `locals` row reaches.
+pub fn reached_variables(locals: &[LocalsCondRow]) -> usize {
+    locals
+        .iter()
+        .filter(|r| r.5.is_always())
+        .map(|&(f, v, ..)| (f, v))
+        .collect::<hashbrown::HashSet<_>>()
+        .len()
 }
 
-/// What `run_engine!` does with the [`cond_trie`] stores of `locals`, `assign_like` and
-/// `ext_dst`, serial or concurrent. Implemented by [`cond_stores!`](crate::cond_stores).
-pub trait CondStores {
-    /// Seeds `assign_like` with the program's assignments, `Always`, before the run.
-    fn seed_assign_like(&mut self, rows: Vec<AssignLikeRow>);
-    /// Takes `assign_like`'s `Always` rows out, after the run.
-    fn take_assign_like(&mut self) -> Vec<AssignLikeRow>;
-    /// The row counts. With `site_sources`, also counts the `locals` rows with a site source,
-    /// which takes a pass over `locals`.
-    fn cond_sizes(&self, site_sources: bool) -> CondSizes;
-    /// Each function's `locals` rows, `Always` and conditional, with room for the ids below
-    /// `functions`. One pass over the groups of the store, not its rows, when it is in memory.
-    fn locals_rows_by_function(&self, functions: usize) -> FunctionRows;
-    /// The heap of the `locals` store's `Always` rows, if they are in memory.
-    fn locals_heap_report(&self) -> Option<locals_trie::HeapReport>;
-    /// The heap of the conditional rows, one line.
-    fn cond_heap_report(&self) -> String;
-    fn locals_rows(&self) -> Box<dyn Rows<LocalsCondRow> + '_>;
-    fn assign_like_rows(&self) -> Box<dyn Rows<AssignLikeCondRow> + '_>;
-    /// Writes the store-backed relations, whose fields hold no rows, to `dump`.
-    fn dump_cond_stores(&self, dump: &mut dump::RelationDump<'_>);
-}
-
-/// Row counts of the [`CondStores`]: every row, and the conditional ones.
-pub struct CondSizes {
-    pub locals: (usize, usize),
-    pub assign_like: (usize, usize),
-    pub ext_dst: (usize, usize),
-    /// The distinct `(f, v)` an `Always` `locals` row reaches.
-    pub reached_variables: usize,
-    /// The `locals` rows whose source is a site root: `(Always, conditional)`, when asked for.
-    pub site_sources: Option<(usize, usize)>,
+/// Each function's `locals` rows, `Always` and conditional, with room for the ids below
+/// `functions`.
+pub fn locals_rows_by_function(locals: &[LocalsCondRow], functions: usize) -> FunctionRows {
+    let mut rows = FunctionRows::with_functions(functions);
+    for &(f, ..) in locals {
+        rows.add(f, 1);
+    }
+    rows
 }
 
 /// The rows of `locals` whose source is a site root: `(Always, conditional)`.
@@ -1293,97 +1085,6 @@ pub fn assert_admissible(
             "assign_like({f:?}, .., {v:?}, {p}, ..) reads a path outside the path set"
         );
     }
-}
-
-/// Implements [`CondStores`] for a program whose three conditional relations are in the stores
-/// of `$m`, [`cond_trie`] or [`c_cond_trie`].
-#[macro_export]
-macro_rules! cond_stores {
-    ($prog_ty:ty, $m:ident) => {
-        impl $crate::index_engine::CondStores for $prog_ty {
-            fn seed_assign_like(&mut self, rows: Vec<$crate::index_engine::AssignLikeRow>) {
-                self.__assign_like_ind_common =
-                    $crate::index_engine::cond_trie::FromRows::from_rows(rows);
-            }
-            fn take_assign_like(&mut self) -> Vec<$crate::index_engine::AssignLikeRow> {
-                $crate::index_engine::$m::assign::into_always_vec(std::mem::take(
-                    &mut self.__assign_like_ind_common,
-                ))
-            }
-            fn cond_sizes(&self, site_sources: bool) -> $crate::index_engine::CondSizes {
-                $crate::index_engine::CondSizes {
-                    locals: (
-                        self.__locals_ind_common.len(),
-                        self.__locals_ind_common.conditional_len(),
-                    ),
-                    assign_like: (
-                        self.__assign_like_ind_common.len(),
-                        self.__assign_like_ind_common.conditional_len(),
-                    ),
-                    ext_dst: (
-                        self.__ext_dst_ind_common.len(),
-                        self.__ext_dst_ind_common.conditional_len(),
-                    ),
-                    reached_variables: self.__locals_ind_common.always_groups(),
-                    site_sources: site_sources.then(|| {
-                        $crate::index_engine::site_source_counts(
-                            &$crate::index_engine::$m::locals::AsRows(&self.__locals_ind_common),
-                        )
-                    }),
-                }
-            }
-            fn locals_rows_by_function(
-                &self,
-                functions: usize,
-            ) -> $crate::index_engine::FunctionRows {
-                let mut rows = $crate::index_engine::FunctionRows::with_functions(functions);
-                self.__locals_ind_common.rows_by_k1(|f, n| rows.add(*f, n));
-                rows
-            }
-            fn locals_heap_report(&self) -> Option<$crate::index_engine::locals_trie::HeapReport> {
-                self.__locals_ind_common.always_heap()
-            }
-            fn cond_heap_report(&self) -> String {
-                let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
-                format!(
-                    "conditional rows: locals {} ({:.1} MB), assign_like {} ({:.1} MB), \
-                     ext_dst {} ({:.1} MB)",
-                    self.__locals_ind_common.conditional_len(),
-                    mb(self.__locals_ind_common.cond_heap_bytes()),
-                    self.__assign_like_ind_common.conditional_len(),
-                    mb(self.__assign_like_ind_common.cond_heap_bytes()),
-                    self.__ext_dst_ind_common.conditional_len(),
-                    mb(self.__ext_dst_ind_common.cond_heap_bytes()),
-                )
-            }
-            fn locals_rows(
-                &self,
-            ) -> Box<dyn $crate::index_engine::Rows<$crate::index_engine::LocalsCondRow> + '_> {
-                Box::new($crate::index_engine::$m::locals::AsRows(
-                    &self.__locals_ind_common,
-                ))
-            }
-            fn assign_like_rows(
-                &self,
-            ) -> Box<dyn $crate::index_engine::Rows<$crate::index_engine::AssignLikeCondRow> + '_>
-            {
-                Box::new($crate::index_engine::$m::assign::AsRows(
-                    &self.__assign_like_ind_common,
-                ))
-            }
-            fn dump_cond_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
-                use $crate::index_engine::dump::dump_rows;
-                use $crate::index_engine::$m::{assign, locals};
-                dump_rows(&locals::AsRows(&self.__locals_ind_common), dump, "locals");
-                dump_rows(
-                    &assign::AsRows(&self.__assign_like_ind_common),
-                    dump,
-                    "assign_like",
-                );
-                dump_rows(&assign::AsRows(&self.__ext_dst_ind_common), dump, "ext_dst");
-            }
-        }
-    };
 }
 
 pub struct HybridInliningRelations<'a> {
@@ -1548,8 +1249,8 @@ macro_rules! call_arg {
 
 /// Reads this process's current memory footprint in bytes: on macOS its `phys_footprint` (the
 /// same number Activity Monitor's "Memory" column and `footprint(1)` report), on Linux its
-/// anonymous memory plus swap (`anon_plus_swap_bytes`). Neither counts file-backed pages, so the
-/// LSM store's memory-mapped files are left out of both. `None` on other platforms or on error.
+/// anonymous memory plus swap (`anon_plus_swap_bytes`). Neither counts file-backed pages. `None`
+/// on other platforms or on error.
 /// Every reading also raises [`peak_footprint_bytes`].
 pub fn footprint_bytes() -> Option<u64> {
     let bytes = read_footprint_bytes()?;
@@ -1850,10 +1551,8 @@ ascent_source! {
     // not reason about context (call-target propagation, the critical summaries and resolvents,
     // the aliasing summary, `const_reaches`) and the outputs read only `Always` facts, except
     // that call targets also cross a conditional edge into a global.
-    #[ds($crate::index_engine::cond_trie::locals)]
-    relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
-    #[ds($crate::index_engine::cond_trie::assign)]
-    relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    lattice locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
+    lattice assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
     // Real program field-stores (`v.p = ...`, non-empty destination path). Gates the aliasing rule.
     relation prog_store(FunctionId, FlowVariable, Path);
     // A variable that whole-aliases a formal or a global through original program copies,
@@ -1953,9 +1652,8 @@ ascent_source! {
     // edge, under the condition of every edge that expands to it (a lattice, so edges that
     // expand to one row join their conditions before the row meets `locals`; under a widening
     // hybrid context, joining first is coarser than meeting each edge's condition alone, and
-    // this keeps that). Held in the `assign_like` store, which joins a row's conditions.
-    #[ds($crate::index_engine::cond_trie::assign)]
-    relation ext_dst(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
+    // this keeps that).
+    lattice ext_dst(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
     ext_dst(f, v1, p13, v2, p23, *c) <--
         assign_like(f, v1, p1, v2, p2, c),
         locals(f, v2, p23, _, _, _),
@@ -2020,17 +1718,12 @@ ascent_source! {
     // them the deep summaries of the function. These are the only rules that compute "under",
     // and nothing they derive enters `locals`.
     //
-    // Each rule has at most two clauses in the `locals` SCC, written first and adjacent, since
-    // Ascent keeps clause order in its semi-naive variants and reorders only a leading two-clause
-    // join. They probe `locals` only on `(f, x)` or `(f, x, k)`, indices its store already has;
-    // a literal or another key there would ask for an index the store lacks.
-    //
     // One row, present only when the run has a deep summary. The rule that scans `locals`
     // deltas is gated on it, so a run without deep summaries evaluates none of these rules.
     // Every other rule here, and the site seed above, has a relation in its body that is empty
     // without deep summaries; it also ends its joins with `deep_on`, since Ascent tests a
     // rule's relations for emptiness only when it has more than a two-clause join, and
-    // without that test an empty join still costs a parallel iteration in every round.
+    // without that test an empty join still costs an iteration in every round.
     relation deep_on(DeepOn);
     // `x.k` with `k = key·rest` under `key`, `x.key` itself included: the reached locations a
     // site reads.
@@ -2561,9 +2254,8 @@ ascent_source! {
         const_reaches(&GLOBAL_FRAME, v, p, s);
 }
 
-/// What one run of an index engine starts from: the facts, plus what is derived from them before
-/// the fixpoint. Each engine crate (`ctadl-index-serial`, `ctadl-index-par` and
-/// `ctadl-index-lsm`) hands it to [`run_engine!`](crate::run_engine).
+/// What one run of the index engine starts from: the facts, plus what is derived from them before
+/// the fixpoint. `ctadl-index-serial` hands it to [`run_engine!`](crate::run_engine).
 pub struct EngineInput<'a> {
     /// The facts, with `assign` taken out: it is in `assign_like`.
     pub facts: IndexFacts,
@@ -2588,8 +2280,6 @@ pub struct EngineInput<'a> {
 impl<'a> EngineInput<'a> {
     pub fn new(mut facts: IndexFacts, config: IndexConfig, id_map: Option<&'a IdMap>) -> Self {
         watch_peak_footprint();
-        let parallelism = config.parallelism;
-        let storage = config.storage;
         // The widening bound is process-global (sets are interned process-wide); one kind of set
         // per run.
         decision::set_widen_bound(match config.hybrid_context {
@@ -2706,7 +2396,7 @@ impl<'a> EngineInput<'a> {
         // `SharedFields` is S8's "the empty suffix moves forward only". `Shared` also writes the
         // whole variable back ("shared formals" row, adds), and `Copied` writes nothing back
         // ("copied formals" row, loses). They are facts, so they are built here, straight into
-        // the store, rather than derived in the fixpoint and merged through its delta.
+        // `assign_like`'s seed, rather than derived in the fixpoint and merged through its delta.
         assign_like.reserve(2 * facts.actual_param.len());
         for (site, n, FlowVertex(v, p, ..)) in &facts.actual_param {
             let InsnSiteId { func_id, insn_id } = InsnSiteId::unpack_from_slice(&**site).unwrap();
@@ -2790,7 +2480,6 @@ impl<'a> EngineInput<'a> {
             paths.len(),
             phys_footprint_mb()
         );
-        log::info!("index engine: {parallelism}, {storage:?} storage");
 
         // The limits are checked between iterations, so a run stops at the first iteration
         // boundary past one and keeps what it derived; `run_engine!` then marks the result
@@ -2853,153 +2542,18 @@ pub fn unpack_site(site: &PackedInsnSiteId) -> InsnSiteId {
     InsnSiteId::unpack_from_slice(&**site).unwrap()
 }
 
-/// Implements [`EngineStores`] for a program with no relation in an LSM store, serial or
-/// concurrent.
-#[macro_export]
-macro_rules! trie_stores {
-    ($prog_ty:ty) => {
-        impl $crate::index_engine::EngineStores for $prog_ty {
-            fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
-                $crate::index_engine::StoreSizes {
-                    bytes_per_row: Vec::new(),
-                }
-            }
-            fn dump_stores(&self, _dump: &mut $crate::index_engine::dump::RelationDump<'_>) {}
-            fn take_call_target_assign_like(
-                &mut self,
-            ) -> Vec<(
-                $crate::facts::FunctionId,
-                $crate::facts::FlowVariable,
-                $crate::facts::Path,
-                $crate::facts::CallTargetObject,
-            )> {
-                std::mem::take(&mut self.call_target_assign_like)
-                    .into_iter()
-                    .collect()
-            }
-        }
-    };
-}
-
-/// Declares `$prog`, the index rules under the Ascent macro `$ascent` (`ascent::ascent` or
-/// `ascent::ascent_par`), with the largest store-backed relations in the `lsm` crate's stores
-/// (`Storage::Lsm`), and implements [`EngineStores`] and [`CondStores`] for it, the latter with
-/// the conditional stores of `$cond` (`cond_trie` or `c_cond_trie`).
-///
-/// The relations are redeclared onto the LSM provider (Ascent keeps a relation's last
-/// declaration). Each is `counting`, or `seeded` if it takes input rows, so none keeps its rows
-/// in its field; every one is read back, if at all, from its store. `locals` and `assign_like`
-/// keep their conditional rows in memory and their `Always` rows in an LSM store
-/// ([`lsm_cond`]); `ext_dst` stays in the `$cond` stores.
-#[macro_export]
-macro_rules! lsm_engine {
-    ($ascent:path, $prog:ident, $cond:ident) => {
-        $ascent! {
-            #![measure_rule_times]
-            #![generate_run_timeout]
-            struct $prog;
-            include_source!($crate::index_engine::index_rules);
-            #[ds(::lsm::ascent_provider::provider: seeded)]
-            relation actual_param(PackedInsnSiteId, FormalIndex, FlowVertex);
-            #[ds(::lsm::ascent_provider::provider: seeded)]
-            relation alias_of_formal(FunctionId, FlowVariable, Root);
-            #[ds(::lsm::ascent_provider::provider: seeded)]
-            relation prog_store(FunctionId, FlowVariable, Path);
-            #[ds(::lsm::ascent_provider::provider: counting)]
-            relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
-            #[ds($crate::index_engine::lsm_cond::locals)]
-            relation locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
-            #[ds($crate::index_engine::lsm_cond::assign)]
-            relation assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
-        }
-
-        /// The tuple width of `store`, which its type fixes.
-        fn tuple_bytes<T: ::lsm::ascent_provider::LsmTuple, const P: u32, const W: usize>(
-            _store: &::lsm::ascent_provider::LsmStore<T, P, W>,
-        ) -> usize {
-            ::lsm::ascent_provider::LsmStore::<T, P, W>::tuple_bytes()
-        }
-
-        impl $crate::index_engine::EngineStores for $prog {
-            fn store_sizes(&self) -> $crate::index_engine::StoreSizes {
-                $crate::index_engine::StoreSizes {
-                    bytes_per_row: vec![
-                        ("actual_param", tuple_bytes(&self.__actual_param_ind_common)),
-                        (
-                            "alias_of_formal",
-                            tuple_bytes(&self.__alias_of_formal_ind_common),
-                        ),
-                        ("prog_store", tuple_bytes(&self.__prog_store_ind_common)),
-                        (
-                            "call_target_assign_like",
-                            tuple_bytes(&self.__call_target_assign_like_ind_common),
-                        ),
-                        ("locals", tuple_bytes(self.__locals_ind_common.always())),
-                        (
-                            "assign_like",
-                            tuple_bytes(self.__assign_like_ind_common.always()),
-                        ),
-                    ],
-                }
-            }
-            fn dump_stores(&self, dump: &mut $crate::index_engine::dump::RelationDump<'_>) {
-                dump.relation("actual_param", |w| {
-                    self.__actual_param_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
-                dump.relation("alias_of_formal", |w| {
-                    self.__alias_of_formal_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
-                dump.relation("prog_store", |w| {
-                    self.__prog_store_ind_common.iter().for_each(|r| w.row(&r))
-                });
-                dump.relation("call_target_assign_like", |w| {
-                    self.__call_target_assign_like_ind_common
-                        .iter()
-                        .for_each(|r| w.row(&r))
-                });
-            }
-            fn take_call_target_assign_like(
-                &mut self,
-            ) -> Vec<(
-                $crate::facts::FunctionId,
-                $crate::facts::FlowVariable,
-                $crate::facts::Path,
-                $crate::facts::CallTargetObject,
-            )> {
-                self.__call_target_assign_like_ind_common
-                    .iter()
-                    .map(|(f, v, p, t)| (*f, *v, *p, *t))
-                    .collect()
-            }
-        }
-
-        $crate::cond_stores!($prog, $cond);
-    };
-}
-
 /// Runs one engine: seeds the program `$prog_ty` from an [`EngineInput`], runs it to fixpoint, logs
 /// what it found, and returns the [`IndexResult`].
 ///
-/// Everything from seeding the inputs to extracting the result is written once, here, and
-/// expanded once per engine crate. The program types spell their fields identically, but each
-/// field's type differs by engine (`Vec` vs `boxcar::Vec`, `CondTrie` vs `CCondTrie`), so
-/// no one function signature covers them all and a trait would only restate every field.
+/// A macro because the program type is declared by `ascent!` in the engine crate
+/// (`ctadl-index-serial`), downstream of this one.
 //
 // Relation inputs are set here rather than as inline `= <init>` initializers, because the
 // declared struct's `Default::default()`, where ascent would place those, has no access to
-// these locals. They are `collect`ed rather than assigned, which costs
-// nothing under `ascent!` (`Vec` to `Vec` reuses the allocation) and is what `ascent_par!`
-// needs, where a plain relation's physical store is a `boxcar::Vec` (a lock-free append-only
-// vector) instead of a `std::vec::Vec`.
+// these locals.
 #[macro_export]
 macro_rules! run_engine {
     ($prog_ty:ty, $input:expr) => {{
-        use $crate::index_engine::CondStores as _;
-        use $crate::index_engine::EngineStores as _;
         let $crate::index_engine::EngineInput {
             facts,
             call,
@@ -3040,7 +2594,7 @@ macro_rules! run_engine {
             })
             .collect();
         prog.callee_resolvents = facts.callee_resolvents.into_iter().collect();
-        prog.summary = $crate::index_engine::FromLatticeRows::from_lattice_rows(
+        prog.summary = $crate::index_engine::distinct_seed(
             facts
                 .summary
                 .into_iter()
@@ -3065,7 +2619,11 @@ macro_rules! run_engine {
         prog.intent_component = facts.intent_component.into_iter().collect();
         let force_partial = config.force_partial;
         prog.config = vec![(config,)].into_iter().collect();
-        prog.seed_assign_like(assign_like);
+        prog.assign_like = $crate::index_engine::distinct_seed(
+            assign_like
+                .into_iter()
+                .map(|(f, v1, p1, v2, p2)| (f, v1, p1, v2, p2, $crate::index_engine::Cond::Always)),
+        );
         prog.prog_store = prog_store.into_iter().collect();
         prog.alias_of_formal = alias_of_formal.into_iter().collect();
         prog.paths = paths.iter().cloned().collect();
@@ -3092,8 +2650,8 @@ macro_rules! run_engine {
         $crate::index_engine::assert_admissible(
             &path_set,
             &prog.critical_summary,
-            &*prog.locals_rows(),
-            &*prog.assign_like_rows(),
+            &prog.locals,
+            &prog.assign_like,
         );
         let interned_after = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
         if reached_fixpoint {
@@ -3122,30 +2680,22 @@ macro_rules! run_engine {
         log::debug!("index scc times: {}", prog.scc_times_summary());
         // Every relation's tuple count, straight from ascent's own generated summary. This
         // is the census the rule-time ranking is normalized against (time per tuple), so it
-        // has to cover ALL relations, not the hand-picked few the `propagation relations:`
-        // line below lists. Logged BEFORE the `assign_like` store is drained into the output
-        // Vec, so the counts describe the fixpoint's state at the moment it stopped --
-        // which, under `CTADL_INDEX_TIMEOUT_SECS`, is the partial state we are trying to
-        // characterize.
-        //
-        // `locals`, `assign_like` and `ext_dst` read 0 here and are reported separately on the
-        // next line: they live in BYODS stores, so their physical relations hold no tuples.
+        // has to cover ALL relations. The counts describe the fixpoint's state at the moment it
+        // stopped -- which, under `CTADL_INDEX_TIMEOUT_SECS`, is the partial state we are trying
+        // to characterize.
         log::debug!(
             "[relsizes] index relation sizes:\n{}",
             prog.relation_sizes_summary()
         );
-        let sizes = prog.store_sizes();
         let has_deep_sites = !prog.deep_assign.is_empty();
-        let cond_sizes = prog.cond_sizes(has_deep_sites);
+        let conditional_locals = $crate::index_engine::conditional_count(&prog.locals);
+        let conditional_assign_like = $crate::index_engine::conditional_count(&prog.assign_like);
         log::debug!(
-            "[relsizes] byods-backed (rows, conditional): assign_like {:?}, locals {:?}, \
-             ext_dst {:?}; bytes per row: {:?}",
-            cond_sizes.assign_like,
-            cond_sizes.locals,
-            cond_sizes.ext_dst,
-            sizes.bytes_per_row
+            "[relsizes] conditional rows: assign_like {}, locals {}, ext_dst {}",
+            conditional_assign_like,
+            conditional_locals,
+            $crate::index_engine::conditional_count(&prog.ext_dst),
         );
-        let locals_heap = prog.locals_heap_report();
         let mut profile = $crate::index_engine::profile::IndexProfile {
             reached_fixpoint,
             timeout_secs: (index_timeout != std::time::Duration::MAX).then(|| index_timeout.as_secs()),
@@ -3153,30 +2703,15 @@ macro_rules! run_engine {
             stop_reason,
             stop_footprint_bytes,
             fixpoint_secs,
-            bytes_per_row: sizes
-                .bytes_per_row
-                .iter()
-                .map(|&(name, bytes)| (name.to_string(), bytes))
-                .collect(),
             ..$crate::index_engine::profile::IndexProfile::from_summaries(
                 &prog.relation_sizes_summary(),
                 &prog.scc_times_summary(),
-                &[
-                    ("assign_like", cond_sizes.assign_like.0),
-                    ("locals", cond_sizes.locals.0),
-                    ("ext_dst", cond_sizes.ext_dst.0),
-                ],
             )
         };
         log::debug!(
             "[mem cp] after relation census (nothing drained yet): {:.1} MB",
             $crate::index_engine::phys_footprint_mb()
         );
-        if let Some(locals_heap) = &locals_heap {
-            log::debug!("{locals_heap}");
-        }
-        log::debug!("{}", prog.cond_heap_report());
-        profile.memory.locals = locals_heap;
         profile.memory.fixpoint_interned = interned_after
             .into_iter()
             .map(|(name, n)| (name, n - interned_before[name]))
@@ -3188,13 +2723,14 @@ macro_rules! run_engine {
                 bytes: path_set.bytes(),
             },
         );
-        // Counted before any store is drained, and only on a stopped run, so a run that reaches
-        // its fixpoint pays nothing.
+        // Counted only on a stopped run, so a run that reaches its fixpoint pays nothing.
         let heavy = (!reached_fixpoint).then(|| {
             let scan_start = std::time::Instant::now();
-            let rows = prog.locals_rows_by_function(id_map.map_or(0, |m| m.functions().count()));
+            let rows = $crate::index_engine::locals_rows_by_function(
+                &prog.locals,
+                id_map.map_or(0, |m| m.functions().count()),
+            );
             let total = rows.total();
-            debug_assert_eq!(total, cond_sizes.locals.0, "the scan missed locals rows");
             let found = $crate::index_engine::heavy_functions(
                 &rows,
                 force_partial.unwrap_or($crate::index_engine::HEAVY_MIN_ROWS),
@@ -3226,7 +2762,8 @@ macro_rules! run_engine {
             })
             .collect();
         profile.site_out_scans = deep_on.scans();
-        if let Some((always, conditional)) = cond_sizes.site_sources {
+        if has_deep_sites {
+            let (always, conditional) = $crate::index_engine::site_source_counts(&prog.locals);
             profile.site_source_locals_always = Some(always);
             profile.site_source_locals_conditional = Some(conditional);
             profile.max_sites_per_function = Some($crate::index_engine::max_sites_per_function(
@@ -3234,7 +2771,6 @@ macro_rules! run_engine {
             ));
         }
         if has_deep_sites || !facts.deep_summary.is_empty() {
-            let locals = prog.locals_rows();
             $crate::index_engine::deep_counts::record(
                 &$crate::index_engine::deep_counts::DeepRelations {
                     deep_summary: &prog.deep_summary,
@@ -3245,7 +2781,7 @@ macro_rules! run_engine {
                     deep_out: &prog.deep_out,
                     site_out: &prog.site_out,
                     formal_param: &prog.formal_param,
-                    locals: &*locals,
+                    locals: &prog.locals,
                     path_set: &path_set,
                     id_map,
                 },
@@ -3254,30 +2790,28 @@ macro_rules! run_engine {
         }
         if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
             $crate::dump_relations!(&mut dump, prog);
-            prog.dump_stores(&mut dump);
-            prog.dump_cond_stores(&mut dump);
             dump.finish(&prog.relation_sizes_summary());
         }
-        let call_target_assign_like_out = prog.take_call_target_assign_like();
+        let call_target_assign_like_out = std::mem::take(&mut prog.call_target_assign_like);
         log::trace!(
             "hybrid inlining relations:\n{}",
             $crate::index_engine::HybridInliningRelations {
                 critical_summary: &prog.critical_summary,
                 resolvent: &prog.resolvent,
                 call_target_assign_like: &call_target_assign_like_out,
-                assign_like: &*prog.assign_like_rows(),
-                locals: &*prog.locals_rows(),
+                assign_like: &prog.assign_like,
+                locals: &prog.locals,
                 summary: &prog.summary,
                 id_map,
             }
         );
 
-        let mut assign_like_out = prog.take_assign_like();
+        let mut assign_like_out = $crate::index_engine::always_rows(&prog.assign_like);
         let summary_out = $crate::index_engine::always_rows(&prog.summary);
         let global_flow_out = $crate::index_engine::global_flow_rows(&assign_like_out);
         // Saved grouped by function, so a reader can find one function's rows without the
-        // whole table. The order within a function stays the drain's; nothing relies on it.
-        // Sorted after `global_flow_rows` so that table keeps the drain's order.
+        // whole table. The order within a function is the relation's; nothing relies on it.
+        // Sorted after `global_flow_rows` so that table keeps the relation's order.
         assign_like_out.sort_unstable_by_key(|r| r.0);
         let deep_assign_out = $crate::index_engine::distinct_rows(prog.deep_assign.iter());
 
@@ -3286,20 +2820,20 @@ macro_rules! run_engine {
             initial_assign,
             final_assign_like: assign_like_out.len(),
             initial_formals,
-            final_locals: cond_sizes.locals.0 - cond_sizes.locals.1,
+            final_locals: prog.locals.len() - conditional_locals,
             initial_call_target_assign,
             final_call_target_assign_like: call_target_assign_like_out.len(),
             initial_summary,
             final_summary: summary_out.len(),
             num_functions,
             num_variables,
-            reached_variables: cond_sizes.reached_variables,
+            reached_variables: $crate::index_engine::reached_variables(&prog.locals),
             initial_callee_info: prog.callee_info.len(),
             final_resolved_call: prog.resolved_call.len(),
             hybrid_critical_summary: prog.critical_summary.len(),
             hybrid_resolvent: prog.resolvent.len(),
-            hybrid_context_assign: cond_sizes.assign_like.1,
-            hybrid_context_locals: cond_sizes.locals.1,
+            hybrid_context_assign: conditional_assign_like,
+            hybrid_context_locals: conditional_locals,
             hybrid_context_summary: $crate::index_engine::conditional_count(&prog.summary),
             heavy_functions,
             locals_total,
@@ -3309,7 +2843,7 @@ macro_rules! run_engine {
         if stats.hybrid_context_locals > 0 {
             log::debug!(
                 "{}",
-                $crate::index_engine::context_histogram(&*prog.locals_rows(), &prog.resolvent, id_map).trim_end()
+                $crate::index_engine::context_histogram(&prog.locals, &prog.resolvent, id_map).trim_end()
             );
         }
 
@@ -3360,23 +2894,6 @@ mod tests {
             "footprint grew {grown} bytes after touching {BYTES}"
         );
         assert!(peak_footprint_bytes().unwrap() >= with_block);
-    }
-
-    #[test]
-    fn jobs_convention() {
-        assert_eq!(Parallelism::from_jobs(1), Parallelism::Serial);
-        assert_eq!(
-            Parallelism::from_jobs(3),
-            Parallelism::Threads(NonZeroUsize::new(3).unwrap())
-        );
-        // `0` is "all cores": serial on a single core, parallel on that many otherwise.
-        let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        let expected = if cores > 1 {
-            Parallelism::Threads(NonZeroUsize::new(cores).unwrap())
-        } else {
-            Parallelism::Serial
-        };
-        assert_eq!(Parallelism::from_jobs(0), expected);
     }
 
     /// With `deref_paths` (a native-language import), `compute_paths` mints `<program

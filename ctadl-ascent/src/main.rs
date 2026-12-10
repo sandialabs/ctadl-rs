@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
-use ctadl_ascent::index_engine::{HybridContext, Parallelism, Storage};
+use ctadl_ascent::index_engine::HybridContext;
 use ctadl_ascent::project;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
@@ -680,45 +680,12 @@ pub struct IndexArgs {
     #[arg(long, default_value = "decision")]
     pub hybrid_context: HybridContext,
 
-    /// Number of threads to compute the flow relation with.
+    /// Number of threads the IR passes before the index engine (SSA and its cleanups) run on.
     ///
-    /// Unset, the parallel engine runs on 4 threads, with either storage. `1` runs
-    /// the serial index engine. Any larger value runs the parallel engine on exactly that many
-    /// threads. `0`, or `-j` with no value, uses every core the OS reports. Both engines
-    /// evaluate the same rules and derive the same relations. The IR passes that run before the
-    /// engine (SSA and its cleanups) use the same number of threads.
+    /// Unset, 4. `0`, or `-j` with no value, uses every core the OS reports. The index engine
+    /// itself runs on one thread.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
-
-    /// Experimental: keep the largest relations in memory-mapped LSM files instead of in-memory
-    /// tries.
-    ///
-    /// The relations that dominate the index's memory (`locals`, `assign_like` and the
-    /// propagation relations built from them) then live mostly in run files under `$TMPDIR`,
-    /// read through the page cache, with only a write buffer per index in memory: a run that
-    /// would not fit in RAM can finish, at some cost in time. Runs on as many threads as `-j`
-    /// says, as the in-memory engine does.
-    #[arg(long)]
-    pub lsm: bool,
-
-    /// With `--lsm`, how many entries each index buffers in memory before writing them out as
-    /// a run file. Larger buffers mean fewer, larger runs (faster lookups) and more memory.
-    /// Under `-j`, an index's writes are buffered in shards, which together hold up to four
-    /// times this many.
-    #[arg(long, requires = "lsm", value_name = "ENTRIES")]
-    pub lsm_memtable_limit: Option<usize>,
-
-    /// With `--lsm`, the most memory the LSM's write buffers may hold at once, all of them
-    /// together, e.g. `512M` or `4G` (powers of 1024; a bare number is bytes).
-    ///
-    /// The buffers never hold more than this together, on any number of threads: a buffer
-    /// that needs more than the budget has left is written out as a run file first, so a
-    /// machine with little RAM can index a program that would otherwise not fit. The runs
-    /// themselves are read through the page cache, which the OS shrinks under pressure. The
-    /// budget does not cover the rest of the index: the relations kept in memory and the
-    /// program's facts still take what they take.
-    #[arg(long, requires = "lsm", value_name = "SIZE", value_parser = parse_size)]
-    pub lsm_memory_budget: Option<usize>,
 
     /// Stop the fixpoint after this many seconds of wall-clock time, and save what it derived by
     /// then.
@@ -906,22 +873,10 @@ pub struct GoArgs {
     pub include_framework: bool,
 
     /// Number of threads to import and index with. Unset, the import uses every core and the
-    /// index uses 4 threads, as `ctadl import` and `ctadl index` do by default.
+    /// index's IR passes use 4 threads, as `ctadl import` and `ctadl index` do by default.
     /// See `ctadl import --help` and `ctadl index --help`.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
-
-    /// Index with the LSM storage. See `ctadl index --help`.
-    #[arg(long)]
-    pub lsm: bool,
-
-    /// See `ctadl index --help`.
-    #[arg(long, requires = "lsm", value_name = "ENTRIES")]
-    pub lsm_memtable_limit: Option<usize>,
-
-    /// See `ctadl index --help`.
-    #[arg(long, requires = "lsm", value_name = "SIZE", value_parser = parse_size)]
-    pub lsm_memory_budget: Option<usize>,
 
     /// Stop the index's fixpoint after this many seconds; `CTADL_INDEX_TIMEOUT_SECS` when absent.
     /// The run can overshoot the limit. See `ctadl index --help`.
@@ -1059,9 +1014,6 @@ fn main() -> anyhow::Result<()> {
                 alias_rule: None,
                 hybrid_context: HybridContext::default(),
                 jobs: args.jobs,
-                lsm: args.lsm,
-                lsm_memtable_limit: args.lsm_memtable_limit,
-                lsm_memory_budget: args.lsm_memory_budget,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
                 index_timeout: args.index_timeout,
                 index_memory_limit: args.index_memory_limit,
@@ -1959,13 +1911,6 @@ fn check_flowy(args: &CheckArgs, store: Option<&Path>) -> anyhow::Result<i32> {
 ///
 /// If there are any loading or writing errors
 fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
-    if args.lsm {
-        log::warn!("--lsm is experimental");
-    }
-    if let Some(limit) = args.lsm_memtable_limit {
-        lsm::ascent_provider::set_memtable_limit(limit);
-    }
-    lsm::set_memory_budget(args.lsm_memory_budget);
     // Determine the list of program names to index. If the user did not supply any, use the project name.
     let import_names: Vec<String> = if args.progs.is_empty() {
         vec![args.name.clone()]
@@ -1991,12 +1936,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             prune_unreachable_cfg_nodes: args.prune_unreachable_cfg_nodes.unwrap_or(true),
             alias_rule: args.alias_rule.unwrap_or(true),
             hybrid_context: args.hybrid_context,
-            parallelism: index_parallelism(args.jobs),
-            storage: if args.lsm {
-                Storage::Lsm
-            } else {
-                Storage::Memory
-            },
+            threads: index_threads(args.jobs),
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
             index_memory_limit: args.index_memory_limit.map(|bytes| bytes as u64),
@@ -2006,15 +1946,16 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Threads `ctadl index` runs the engine and the SSA pipeline on when `-j` is not given. 4 was the
-/// fastest count on every input measured; it beats the serial engine on large inputs and costs
-/// little on small ones.
+/// Threads `ctadl index` runs the SSA pipeline on when `-j` is not given.
 const DEFAULT_INDEX_JOBS: usize = 4;
 
-/// The engine `ctadl index` runs: `-j` by the [`Parallelism::from_jobs`] convention, else
-/// [`DEFAULT_INDEX_JOBS`] threads, under either storage.
-fn index_parallelism(jobs: Option<usize>) -> Parallelism {
-    Parallelism::from_jobs(jobs.unwrap_or(DEFAULT_INDEX_JOBS))
+/// The threads `ctadl index` runs the SSA pipeline on: `-j`, with `0` meaning every core the OS
+/// reports, else [`DEFAULT_INDEX_JOBS`].
+fn index_threads(jobs: Option<usize>) -> usize {
+    match jobs.unwrap_or(DEFAULT_INDEX_JOBS) {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        n => n,
+    }
 }
 
 fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
@@ -2309,8 +2250,6 @@ mod tests {
         }
     }
 
-    /// With no `-j`, `index` and `go`'s index step run 4 threads (serial under `--lsm`); an
-    /// explicit `-j` keeps its meaning.
     /// `ctadl check --against` suggests a name only when one is a few edits away.
     #[test]
     fn the_closest_name_is_a_near_miss_or_nothing() {
@@ -2325,37 +2264,19 @@ mod tests {
 
     #[test]
     fn index_jobs_default_to_four() {
-        let parallelism = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
-            Command::Index(a) => index_parallelism(a.jobs),
-            Command::Go(a) => index_parallelism(a.jobs),
+        let threads = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
+            Command::Index(a) => index_threads(a.jobs),
+            Command::Go(a) => index_threads(a.jobs),
             _ => panic!("expected index or go"),
         };
-        let threads = |n| Parallelism::Threads(std::num::NonZeroUsize::new(n).unwrap());
-        assert_eq!(parallelism(&["ctadl", "index", "p"]), threads(4));
-        assert_eq!(parallelism(&["ctadl", "go", "a.apk"]), threads(4));
-        assert_eq!(parallelism(&["ctadl", "index", "p", "--lsm"]), threads(4));
-        assert_eq!(parallelism(&["ctadl", "go", "a.apk", "--lsm"]), threads(4));
-        assert_eq!(
-            parallelism(&["ctadl", "index", "p", "--lsm", "-j", "1"]),
-            Parallelism::Serial
-        );
-        assert_eq!(
-            parallelism(&["ctadl", "index", "p", "-j", "1"]),
-            Parallelism::Serial
-        );
-        assert_eq!(
-            parallelism(&["ctadl", "go", "a.apk", "-j", "1"]),
-            Parallelism::Serial
-        );
-        assert_eq!(parallelism(&["ctadl", "index", "p", "-j", "2"]), threads(2));
-        assert_eq!(
-            parallelism(&["ctadl", "index", "p", "-j", "0"]),
-            Parallelism::from_jobs(0)
-        );
-        assert_eq!(
-            parallelism(&["ctadl", "index", "p", "-j"]),
-            Parallelism::from_jobs(0)
-        );
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        assert_eq!(threads(&["ctadl", "index", "p"]), 4);
+        assert_eq!(threads(&["ctadl", "go", "a.apk"]), 4);
+        assert_eq!(threads(&["ctadl", "index", "p", "-j", "1"]), 1);
+        assert_eq!(threads(&["ctadl", "go", "a.apk", "-j", "1"]), 1);
+        assert_eq!(threads(&["ctadl", "index", "p", "-j", "2"]), 2);
+        assert_eq!(threads(&["ctadl", "index", "p", "-j", "0"]), cores);
+        assert_eq!(threads(&["ctadl", "index", "p", "-j"]), cores);
 
         let timeout = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
             Command::Index(a) => a.index_timeout,
