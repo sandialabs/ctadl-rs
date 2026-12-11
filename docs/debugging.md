@@ -697,7 +697,7 @@ compared until `diff-query` reads it.
 The parquet tables hold only the index's outputs. To check that a change derives the same
 fixpoint, including `locals`, the propagation relations and the contextual ones, set
 `CTADL_DUMP_RELATIONS=<dir>` on a `ctadl index` run. Once the fixpoint is reached, the engine
-writes every relation of `index_rules` to `<dir>/<relation>.tsv`, one row per line with tabs
+writes every relation of the index engine to `<dir>/<relation>.tsv`, one row per line with tabs
 between columns, and every column printed by content: a function by its name, a path, string
 or call target by its text, a decision set by its decisions, sorted. No intern id is printed, so
 two builds that intern in different orders print the same rows. The dump panics if a relation

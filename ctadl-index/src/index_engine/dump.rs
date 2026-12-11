@@ -8,7 +8,7 @@
 //! which differs between runs; only the sorted file is comparable.
 //!
 //! Every relation in the program's `relation_sizes_summary` must be written, or the dump panics
-//! naming the ones that were not, so a relation added to `index_rules` and not to
+//! naming the ones that were not, so a relation added to the rules and not to
 //! [`dump_relations!`](crate::dump_relations) is caught on its first dump.
 
 use std::fmt::Write as _;
@@ -393,7 +393,7 @@ impl<Row: DumpRow> DumpField<Row> for Vec<Row> {
     }
 }
 
-/// Dumps every relation of `index_rules` held in its program field; see [`DumpField`].
+/// Dumps every relation of the index rules held in its program field; see [`DumpField`].
 #[macro_export]
 macro_rules! dump_relations {
     ($dump:expr, $prog:expr) => {

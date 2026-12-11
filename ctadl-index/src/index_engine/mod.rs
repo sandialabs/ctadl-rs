@@ -11,7 +11,8 @@ Generating facts is typically done with a mutable reference to [`IndexFacts`]. G
 done with the help of the [`source_info::IndexSourceInfo`] API. The source info may be persisted,
 but it is not used during indexing (only for fact generation).
 
-The rules are [`index_rules`]. The crate `ctadl-index-serial` runs them under `ascent!`, and
+The rules are [`index_rules`] and [`hybrid_inlining_rules`], the call resolution by tracked call
+targets. The crate `ctadl-index-serial` runs them together under `ascent!`, and
 `ctadl_ascent::index_engine` calls it.
 
 # Data Flow Analysis
@@ -1513,7 +1514,8 @@ pub fn mime_matches(filter: &str, actual: &str) -> bool {
 }
 
 ascent_source! {
-    /// The index datalog: every relation and rule of the index engine, written exactly once.
+    /// The index datalog: every relation and rule of the index engine but hybrid inlining's
+    /// (`hybrid_inlining_rules`), written exactly once.
     index_rules:
     // Facts:
 
@@ -1560,37 +1562,12 @@ ascent_source! {
     // out inter-procedural / summary-derived copies and the write-backs onto the formal at the
     // return. Feeds the aliasing summary rule.
     relation alias_of_formal(FunctionId, FlowVariable, Root);
-    // Call targets propagated across `assign_like` to the receiver vertices of critical calls. A
-    // row holds in every context of its function.
-    relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
     relation const_reaches(FunctionId, FlowVariable, Path, Str);
 
     // Which indirect / virtual call sites resolved to what
     relation resolved_call(FunctionId, InsnId, FunctionId);
-    // The function-pointer subset of `resolved_call` (C, Lua, pcode, Flowy): edges a call target
-    // crosses as it crosses a direct `call`. Java and Dex virtual dispatch stays out.
-    relation fnptr_call(FunctionId, InsnId, FunctionId);
     relation intent_pair(FunctionId, InsnId, FunctionId, IntentPairKind);
 
-    // Hybrid Inlining relations: critical_summary(f, n, p). f(n.p = obj) invokes obj at some
-    // critical call site. The critical site itself is not tracked here; it can be recovered by
-    // the Contextual Assignment rule.
-    relation critical_summary(FunctionId, FormalIndex, Path);
-    // Critical call occurs inside this function
-    relation critical_call(FunctionId);
-    // A decision at a function: its formal `n.p` holds the call target, put there by some
-    // caller (2.1) or handed down from a caller's own decision (2.2). One row per decision,
-    // however many routes establish it; the last column is the decision's interned id. Derived
-    // from the two `establishes_*` relations below, which keep the one fact about the route
-    // rule 3.2 needs: which caller, at which site, and under which of its own decisions.
-    relation resolvent(FunctionId, FormalIndex, Path, CallTargetObject, DecisionId);
-    // `caller` establishes decision `d` at `f` through its call site `insn` by holding the
-    // target itself (2.1's shape) ...
-    relation establishes_direct(FunctionId, DecisionId, FunctionId, InsnId);
-    // ... or by passing its own formal, on which it holds decision `up` (2.2's shape). Two
-    // relations rather than an `Option` column: a literal in a clause would make Ascent index
-    // that column alone.
-    relation establishes_via(FunctionId, DecisionId, FunctionId, InsnId, DecisionId);
     // The condition under which call site `insn` of `caller` calls `callee`: `Always` for a
     // direct call or a target the caller holds itself, the resolving decision for a site
     // resolved through a resolvent (rule 3.1). A summary instantiated at the site holds under
@@ -1934,6 +1911,81 @@ ascent_source! {
         if n1 != n2 || *p1 != *bp,
         if !n2.is_site();
 
+    // Semantics: G6, the label exchange. A call-target or string label at a global
+    // path holds in every instance (G2), so it guards nothing: it goes up to the global frame
+    // from any function that holds it, crosses the frame's edges there, and comes down into a
+    // function at the global paths it reads (an edge's source, or an indirect call's callee)
+    // and their extensions, as an `Always` fact. A call through a global then resolves by the
+    // local-dispatch rule, in a function with no caller, without a decision. Labels come down
+    // by the paths a function reads, not by the globals it mentions: on a binary every function
+    // mentions the one memory global, and by mention every label in memory would be copied
+    // into every function.
+    relation global_read(FunctionId, GlobalId, Path);
+    global_read(f, g, p) <--
+        assign_like(f, _, _, v, p, _),
+        if *f != GLOBAL_FRAME,
+        if let Some(g) = v.as_global();
+    global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
+
+    intent_frame(GLOBAL_FRAME) <-- intent_frame(f), if *f != GLOBAL_FRAME;
+    const_reaches(GLOBAL_FRAME, v, p, s) <--
+        const_reaches(f, v, p, s),
+        if *f != GLOBAL_FRAME,
+        if v.is_global();
+
+    // The frame's labelled paths, keyed by every prefix a read can name.
+    relation global_label_key(GlobalId, Path, Path);
+    global_label_key(g, key, p) <--
+        const_reaches(&GLOBAL_FRAME, v, p, _),
+        if let Some(g) = v.as_global(),
+        path_set(ps),
+        for (key, _) in tag_splits(ps, p);
+    relation global_label_read(FunctionId, GlobalId, Path);
+    global_label_read(f, g, p) <--
+        global_label_key(g, key, p),
+        global_read(f, g, key);
+    const_reaches(f, v, p, s) <--
+        global_label_read(f, g, p),
+        intent_frame(f),
+        let v = FlowVariable::global(*g),
+        const_reaches(&GLOBAL_FRAME, v, p, s);
+}
+
+ascent_source! {
+    /// Hybrid inlining: call resolution by tracking call targets. Call targets propagate to
+    /// the receivers of indirect and virtual calls (`call_target_assign_like`); critical
+    /// summaries go up the stack from the calls they cannot resolve, resolvents come back down
+    /// to them, and conditional summaries are applied at the callers that established their
+    /// decisions. Included after `index_rules`, whose relations it reads and extends.
+    hybrid_inlining_rules:
+
+    // Call targets propagated across `assign_like` to the receiver vertices of critical calls. A
+    // row holds in every context of its function.
+    relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
+    // The function-pointer subset of `resolved_call` (C, Lua, pcode, Flowy): edges a call target
+    // crosses as it crosses a direct `call`. Java and Dex virtual dispatch stays out.
+    relation fnptr_call(FunctionId, InsnId, FunctionId);
+
+    // Hybrid Inlining relations: critical_summary(f, n, p). f(n.p = obj) invokes obj at some
+    // critical call site. The critical site itself is not tracked here; it can be recovered by
+    // the Contextual Assignment rule.
+    relation critical_summary(FunctionId, FormalIndex, Path);
+    // Critical call occurs inside this function
+    relation critical_call(FunctionId);
+    // A decision at a function: its formal `n.p` holds the call target, put there by some
+    // caller (2.1) or handed down from a caller's own decision (2.2). One row per decision,
+    // however many routes establish it; the last column is the decision's interned id. Derived
+    // from the two `establishes_*` relations below, which keep the one fact about the route
+    // rule 3.2 needs: which caller, at which site, and under which of its own decisions.
+    relation resolvent(FunctionId, FormalIndex, Path, CallTargetObject, DecisionId);
+    // `caller` establishes decision `d` at `f` through its call site `insn` by holding the
+    // target itself (2.1's shape) ...
+    relation establishes_direct(FunctionId, DecisionId, FunctionId, InsnId);
+    // ... or by passing its own formal, on which it holds decision `up` (2.2's shape). Two
+    // relations rather than an `Option` column: a literal in a clause would make Ascent index
+    // that column alone.
+    relation establishes_via(FunctionId, DecisionId, FunctionId, InsnId, DecisionId);
+
     // Hybrid Inlining Rules:
     // Phase 1: propagate up the stack from indirect calls
     // Phase 2: propagate resolvents back down, one row per decision and one hop of route
@@ -2157,7 +2209,8 @@ ascent_source! {
     // crosses a return when the returned value is reachable from an in-formal (pass-through,
     // via `summary`).
     //
-    // Clause order is load-bearing, same reason as the comment at the aliasing summary rule:
+    // Clause order is load-bearing, same reason as the comment at the aliasing summary rule in
+    // `index_rules`:
     // drive on the `call_target_assign_like` delta and probe `formal_param` by (func, var)
     // second, so we prune to tagged out-formals before fanning out over callers. Both probes
     // reuse indices existing rules already require -- `formal_param` by (func, var), `call` by
@@ -2197,22 +2250,7 @@ ascent_source! {
         critical_summary(tgt, _, _),
         call(func_id, _, tgt);
 
-    // Semantics: G6, the label exchange. A call-target or string label at a global
-    // path holds in every instance (G2), so it guards nothing: it goes up to the global frame
-    // from any function that holds it, crosses the frame's edges there, and comes down into a
-    // function at the global paths it reads (an edge's source, or an indirect call's callee)
-    // and their extensions, as an `Always` fact. A call through a global then resolves by the
-    // local-dispatch rule, in a function with no caller, without a decision. Labels come down
-    // by the paths a function reads, not by the globals it mentions: on a binary every function
-    // mentions the one memory global, and by mention every label in memory would be copied
-    // into every function.
-    relation global_read(FunctionId, GlobalId, Path);
-    global_read(f, g, p) <--
-        assign_like(f, _, _, v, p, _),
-        if *f != GLOBAL_FRAME,
-        if let Some(g) = v.as_global();
-    global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
-
+    // Semantics: G6, the label exchange for call targets (see `index_rules`).
     tag_closure_func(GLOBAL_FRAME);
     // A function that holds a target and names a global can store the one into the other.
     tag_closure_func(f) <-- call_target_assign(f, _, _), global_mention(f, _), if *f != GLOBAL_FRAME;
@@ -2220,38 +2258,16 @@ ascent_source! {
         call_target_assign_like(f, v, p, t),
         if *f != GLOBAL_FRAME,
         if v.is_global();
-    intent_frame(GLOBAL_FRAME) <-- intent_frame(f), if *f != GLOBAL_FRAME;
-    const_reaches(GLOBAL_FRAME, v, p, s) <--
-        const_reaches(f, v, p, s),
-        if *f != GLOBAL_FRAME,
-        if v.is_global();
-
-    // The frame's labelled paths, keyed by every prefix a read can name.
-    relation global_label_key(GlobalId, Path, Path);
     global_label_key(g, key, p) <--
         call_target_assign_like(&GLOBAL_FRAME, v, p, _),
         if let Some(g) = v.as_global(),
         path_set(ps),
         for (key, _) in tag_splits(ps, p);
-    global_label_key(g, key, p) <--
-        const_reaches(&GLOBAL_FRAME, v, p, _),
-        if let Some(g) = v.as_global(),
-        path_set(ps),
-        for (key, _) in tag_splits(ps, p);
-    relation global_label_read(FunctionId, GlobalId, Path);
-    global_label_read(f, g, p) <--
-        global_label_key(g, key, p),
-        global_read(f, g, key);
     call_target_assign_like(f, v, p, t),
     tag_closure_func(f) <--
         global_label_read(f, g, p),
         let v = FlowVariable::global(*g),
         call_target_assign_like(&GLOBAL_FRAME, v, p, t);
-    const_reaches(f, v, p, s) <--
-        global_label_read(f, g, p),
-        intent_frame(f),
-        let v = FlowVariable::global(*g),
-        const_reaches(&GLOBAL_FRAME, v, p, s);
 }
 
 /// What one run of the index engine starts from: the facts, plus what is derived from them before
@@ -2517,7 +2533,7 @@ impl<'a> EngineInput<'a> {
     }
 }
 
-/// The names `index_rules` uses. An included `ascent_source` resolves its names where it is
+/// The names `index_rules` and `hybrid_inlining_rules` use. An included `ascent_source` resolves its names where it is
 /// included, so each engine crate glob-imports this.
 pub mod rules_prelude {
     pub use super::{
