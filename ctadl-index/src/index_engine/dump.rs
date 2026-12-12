@@ -195,10 +195,6 @@ impl DumpCol for Cond {
 /// minted in the order the run first derives each decision.
 impl DumpCol for DecisionSet {
     fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
-        if self.is_top() {
-            out.push('⊤');
-            return;
-        }
         let mut ds: Vec<String> = self
             .decisions()
             .iter()
@@ -219,7 +215,7 @@ impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
             alias_rule,
-            hybrid_context,
+            context_insensitive,
             deref_paths,
             index_timeout: _,
             index_memory_limit: _,
@@ -227,7 +223,7 @@ impl DumpCol for IndexConfig {
         } = self;
         write!(
             out,
-            "alias_rule={alias_rule} hybrid_context={hybrid_context:?} \
+            "alias_rule={alias_rule} context_insensitive={context_insensitive} \
              deref_paths={deref_paths}"
         )
         .unwrap()
@@ -403,7 +399,7 @@ macro_rules! dump_relations {
             summary, config, intent_frame, locals, assign_like, prog_store, alias_of_formal,
             resolvable_target, call_target_assign_like, const_reaches, resolved_call, fnptr_call, intent_pair,
             critical_summary, critical_call, resolvent, establishes_direct, establishes_via,
-            call_site, ext_dst, critical_reach, tag_closure_func, global_mention, alias_flow, global_read,
+            call_site, critical_reach, tag_closure_func, global_mention, alias_flow, global_read,
             global_label_key, global_label_read, deep_summary, deep_assign, deep_on,
             deep_under, deep_above, deep_out, site_out, site_nest, site_dst
         ])

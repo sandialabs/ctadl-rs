@@ -70,10 +70,10 @@ struct DecisionTable {
 }
 
 static DECISIONS: LazyLock<RwLock<DecisionTable>> = LazyLock::new(Default::default);
-/// `{d}` as an exact and as a collapsing set, by id, interned once per decision: the rules ask
-/// for a decision's singleton once per row they derive from it, and read it here without a
-/// lock (an append-only vector; pushed in id order under the table's write lock).
-static SINGLETONS: LazyLock<ascent::boxcar::Vec<(DecisionSet, DecisionSet)>> =
+/// `{d}` by id, interned once per decision: the rules ask for a decision's singleton once per
+/// row they derive from it, and read it here without a lock (an append-only vector; pushed in
+/// id order under the table's write lock).
+static SINGLETONS: LazyLock<ascent::boxcar::Vec<DecisionSet>> =
     LazyLock::new(ascent::boxcar::Vec::new);
 
 impl DecisionId {
@@ -92,18 +92,14 @@ impl DecisionId {
         let id = DecisionId(u32::try_from(table.decisions.len()).expect("decision ids exhausted"));
         table.decisions.push(d.clone());
         table.ids.insert(d, id);
-        let slot = SINGLETONS.push((
-            DecisionSet::intern(&[id], false),
-            DecisionSet::intern(&[id], true),
-        ));
+        let slot = SINGLETONS.push(DecisionSet::intern(&[id]));
         debug_assert_eq!(slot, id.0 as usize);
         id
     }
 
-    /// `{self}`, exact or collapsing; a lock-free read, not an interning.
-    pub fn singleton(self, collapse: bool) -> DecisionSet {
-        let pair = SINGLETONS[self.0 as usize];
-        if collapse { pair.1 } else { pair.0 }
+    /// `{self}`; a lock-free read, not an interning.
+    pub fn singleton(self) -> DecisionSet {
+        SINGLETONS[self.0 as usize]
     }
 
     /// The decision this id was minted for.
@@ -126,19 +122,8 @@ impl Display for DecisionId {
 /// A set of decisions: a 4-byte handle to a sorted, duplicate-free slice. `Copy`; equal sets
 /// have equal handles. The lattice order is inclusion and the join is union.
 ///
-/// A set is either *exact* or *collapsing*, and the two never meet (one kind per index). An
-/// exact set is what it says. A collapsing set holds at most one decision: joining two
-/// different singletons gives [`DecisionSet::top`], "every decision of this function", which
-/// is above everything and absorbs every join. That is the flat lattice `⊥ < {d} < ⊤` -- a
-/// coarser, parameter-free abstraction under which a row changes at most once after it is
-/// created, where an exact set at a row changes once per decision that reaches the row after
-/// it.
-///
-/// **Encoding.** Each kind has its own interner, whose ids all fit in 31 bits; the top bit,
-/// [`COLLAPSING`], names the kind and so which interner the low bits index. The empty set and
-/// the two ⊤s take raw values below [`FIRST_INTERNED`], which neither interner issues. The kind
-/// is a property of each set, not of the process, so indexes of both kinds can be built side by
-/// side.
+/// **Encoding.** The empty set takes a raw value below [`FIRST_INTERNED`], which the interner
+/// never issues; every other set is the handle of its members.
 ///
 /// `Eq` and `Hash` act on the handle alone. There is no `Ord`: the order is the lattice's
 /// `PartialOrd`.
@@ -146,54 +131,18 @@ impl Display for DecisionId {
 pub struct DecisionSet(NonZeroU32);
 
 immortal::id_handle! {
-    /// The members of an exact set with at least one member.
-    struct ExactMembers([DecisionId]) in 256 shards, 31 bits;
+    /// The members of a set with at least one member.
+    struct Members([DecisionId]) in 256 shards;
 }
 
-immortal::id_handle! {
-    /// The members of a collapsing set with at least one member (so exactly one).
-    struct CollapsingMembers([DecisionId]) in 256 shards, 31 bits;
-}
-
-/// The bit of a [`DecisionSet`] that marks a collapsing set.
-const COLLAPSING: u32 = 1 << 31;
 const EMPTY: u32 = 1;
-const TOP_EXACT: u32 = 2;
-const TOP: u32 = TOP_EXACT | COLLAPSING;
-/// Raw values below this, with the kind bit cleared, are reserved: the members interners have
-/// 256 shards, and an id is `(local + 1) << 8 | shard`.
+/// Raw values below this are reserved: the members interner has 256 shards, and an id is
+/// `(local + 1) << 8 | shard`.
 const FIRST_INTERNED: u32 = 256;
 
-/// The interners' entries and heap bytes, for the profile.
-pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
-    [
-        ("DecisionSet.exact", ExactMembers::stats()),
-        ("DecisionSet.collapsing", CollapsingMembers::stats()),
-    ]
-}
-
-/// The widening bound on exact sets: an exact union with more members than this is ⊤. `0` is
-/// no bound. Process-global (one bound per run); set by [`set_widen_bound`] before the run.
-static WIDEN_BOUND: AtomicUsize = AtomicUsize::new(0);
-
-/// Sets the widening bound for exact sets (`HybridContext::Bounded(k)` and `Spill(k)`); `0`
-/// removes it.
-pub fn set_widen_bound(k: usize) {
-    WIDEN_BOUND.store(k, Ordering::Relaxed);
-}
-
-/// Whether a widened (⊤) row is `Always` instead of staying a conditional row
-/// (`HybridContext::Spill(k)`). Read on the closure's hot rules, so an atomic
-/// rather than a `config` clause.
-static SPILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_spill(on: bool) {
-    SPILL.store(on, Ordering::Relaxed);
-}
-
-/// `true` when `ds` is ⊤ and ⊤ rows spill: the row is `Always` instead ([`Cond::under`]).
-pub fn spills(ds: DecisionSet) -> bool {
-    ds.is_top() && SPILL.load(Ordering::Relaxed)
+/// The interner's entries and heap bytes, for the profile.
+pub fn interner_stats() -> [(&'static str, immortal::Stats); 1] {
+    [("DecisionSet", Members::stats())]
 }
 
 /// Unions computed (both operands non-trivial), how many of those produced a new set, and how
@@ -282,85 +231,44 @@ impl DecisionSet {
         DecisionSet(NonZeroU32::new(raw).unwrap())
     }
 
-    fn intern(sorted: &[DecisionId], collapse: bool) -> DecisionSet {
+    fn intern(sorted: &[DecisionId]) -> DecisionSet {
         debug_assert!(sorted.windows(2).all(|w| w[0] < w[1]));
         if sorted.is_empty() {
             return DecisionSet::empty();
         }
-        let raw = if collapse {
-            CollapsingMembers::intern(sorted).raw() | COLLAPSING
-        } else {
-            ExactMembers::intern(sorted).raw()
-        };
-        DecisionSet(NonZeroU32::new(raw).expect("ids are never 0"))
+        DecisionSet(NonZeroU32::new(Members::intern(sorted).raw()).expect("ids are never 0"))
     }
 
-    /// The members of an explicit set, read without a lock; empty for the empty set and ⊤.
+    /// The members, read without a lock.
     #[inline]
     fn members(self) -> &'static [DecisionId] {
         let raw = self.0.get();
-        let id = raw & !COLLAPSING;
-        if id < FIRST_INTERNED {
+        if raw < FIRST_INTERNED {
             return &[];
         }
         // SAFETY: a set at or above `FIRST_INTERNED` was made by `intern`, which put the bits
-        // of a handle of the kind its top bit names in the low bits, and the set's holder
-        // happens after that.
-        unsafe {
-            if raw & COLLAPSING != 0 {
-                CollapsingMembers::from_raw_unchecked(id).get()
-            } else {
-                ExactMembers::from_raw_unchecked(id).get()
-            }
-        }
+        // of a handle in it, and the set's holder happens after that.
+        unsafe { Members::from_raw_unchecked(raw).get() }
     }
 
-    /// The empty set: the lattice bottom (of either kind; it joins into anything).
+    /// The empty set: the lattice bottom.
     pub const fn empty() -> DecisionSet {
         DecisionSet::reserved(EMPTY)
-    }
-
-    /// `{d}`, exact or collapsing.
-    #[cfg(test)]
-    pub fn singleton(d: DecisionId, collapse: bool) -> DecisionSet {
-        DecisionSet::intern(&[d], collapse)
-    }
-
-    /// ⊤: every decision of the function the row belongs to. A collapsing join makes it, and
-    /// so does an exact union that passes the widening bound (`top_exact`).
-    pub const fn top() -> DecisionSet {
-        DecisionSet::reserved(TOP)
-    }
-
-    /// ⊤ of the exact kind: what a bounded exact union widens to. Absorbs every exact join.
-    pub const fn top_exact() -> DecisionSet {
-        DecisionSet::reserved(TOP_EXACT)
-    }
-
-    pub fn is_top(self) -> bool {
-        self == DecisionSet::top() || self == DecisionSet::top_exact()
-    }
-
-    /// Whether this is a collapsing set (see the type's doc). The empty set is exact.
-    pub fn is_collapsing(self) -> bool {
-        self.0.get() & COLLAPSING != 0
     }
 
     pub fn is_empty(self) -> bool {
         self == DecisionSet::empty()
     }
 
-    /// Elements of an explicit set; 0 for ⊤, which is not an explicit set.
     pub fn len(self) -> usize {
         self.members().len()
     }
 
-    /// The explicit elements; empty for ⊤, whose members are implicit.
     pub fn ids(self) -> impl Iterator<Item = DecisionId> + 'static {
         self.members().iter().copied()
     }
 
-    /// The decisions in an explicit set, looked up once per element.
+    /// The decisions in the set, looked up once per element.
     pub fn decisions(self) -> Vec<Decision> {
         let table = DECISIONS.read().unwrap();
         self.ids()
@@ -369,16 +277,13 @@ impl DecisionSet {
     }
 
     pub fn contains(self, d: DecisionId) -> bool {
-        self.is_top() || self.members().binary_search(&d).is_ok()
+        self.members().binary_search(&d).is_ok()
     }
 
     /// `self ⊆ other`, by a merge walk (both sorted).
     pub fn is_subset(self, other: DecisionSet) -> bool {
-        if self == other || self.is_empty() || other.is_top() {
+        if self == other || self.is_empty() {
             return true;
-        }
-        if self.is_top() {
-            return false;
         }
         let (a, b) = (self.members(), other.members());
         if a.len() > b.len() {
@@ -397,8 +302,7 @@ impl DecisionSet {
         true
     }
 
-    /// `self ∪ other`, interned. Returns `self` itself when nothing is added. Between
-    /// collapsing sets, two different singletons give ⊤.
+    /// `self ∪ other`, interned. Returns `self` itself when nothing is added.
     pub fn union(self, other: DecisionSet) -> DecisionSet {
         if self == other || other.is_empty() {
             return self;
@@ -406,24 +310,7 @@ impl DecisionSet {
         if self.is_empty() {
             return other;
         }
-        if self.is_collapsing() || other.is_collapsing() {
-            debug_assert!(self.is_collapsing() && other.is_collapsing());
-            UNIONS.fetch_add(1, Ordering::Relaxed);
-            if self.is_top() {
-                return self;
-            }
-            UNIONS_GREW.fetch_add(1, Ordering::Relaxed);
-            return DecisionSet::top();
-        }
         UNIONS.fetch_add(1, Ordering::Relaxed);
-        // Exact ⊤ (a widened set) absorbs.
-        if self.is_top() {
-            return self;
-        }
-        if other.is_top() {
-            UNIONS_GREW.fetch_add(1, Ordering::Relaxed);
-            return other;
-        }
         // The key is unordered: union is commutative.
         let key = {
             let (a, b) = (self.0.get() as u64, other.0.get() as u64);
@@ -475,23 +362,16 @@ impl DecisionSet {
         }
         out.extend_from_slice(&a[i..]);
         out.extend_from_slice(&b[j..]);
-        let bound = WIDEN_BOUND.load(Ordering::Relaxed);
-        if bound != 0 && out.len() > bound {
-            return DecisionSet::top_exact();
-        }
-        DecisionSet::intern(&out, false)
+        DecisionSet::intern(&out)
     }
 
     /// `self ∩ other`, interned.
     pub fn intersection(self, other: DecisionSet) -> DecisionSet {
-        if self == other || self.is_top() {
-            return other;
-        }
-        if other.is_top() {
+        if self == other {
             return self;
         }
         let out: Vec<DecisionId> = self.ids().filter(|d| other.contains(*d)).collect();
-        DecisionSet::intern(&out, self.is_collapsing())
+        DecisionSet::intern(&out)
     }
 }
 
@@ -541,18 +421,12 @@ impl Default for DecisionSet {
 
 impl fmt::Debug for DecisionSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_top() {
-            return write!(f, "⊤");
-        }
         f.debug_list().entries(self.ids()).finish()
     }
 }
 
 impl Display for DecisionSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.is_top() {
-            return write!(f, "⊤");
-        }
         let ds = self.decisions();
         write!(f, "{{")?;
         for (i, d) in ds.iter().enumerate() {
@@ -568,11 +442,7 @@ impl Display for DecisionSet {
 /// The condition a fact holds under: in every calling context, or only under the decisions in
 /// a set. It is the lattice column of `locals`, `assign_like` and `summary`, so a fact derived
 /// both ways is one row, `Always`, and nothing is copied under a decision that it already holds
-/// without.
-///
-/// `Always` is above every set, ⊤ included: ⊤ is every decision reaching the function, and a
-/// caller that establishes none of them is covered by `Always` alone. Under
-/// `HybridContext::Spill` a set widened to ⊤ is `Always` (see [`Cond::under`]).
+/// without. `Always` is above every set.
 ///
 /// Two operations: [`Lattice::join_mut`], for one fact derived several ways (union), and
 /// [`Cond::and`], for a fact composed of two (intersection, with `Always` as its identity).
@@ -583,15 +453,6 @@ pub enum Cond {
 }
 
 impl Cond {
-    /// The condition `ds`, or `Always` when `ds` is ⊤ and ⊤ spills.
-    pub fn under(ds: DecisionSet) -> Cond {
-        if spills(ds) {
-            Cond::Always
-        } else {
-            Cond::Under(ds)
-        }
-    }
-
     pub fn is_always(self) -> bool {
         self == Cond::Always
     }
@@ -612,7 +473,7 @@ impl Cond {
             (Cond::Always, c) | (c, Cond::Always) => Some(c),
             (Cond::Under(a), Cond::Under(b)) => {
                 let ds = a.intersection(b);
-                (!ds.is_empty()).then(|| Cond::under(ds))
+                (!ds.is_empty()).then_some(Cond::Under(ds))
             }
         }
     }
@@ -634,7 +495,7 @@ impl Lattice for Cond {
     fn join_mut(&mut self, other: Self) -> bool {
         let joined = match (*self, other) {
             (Cond::Always, _) | (_, Cond::Always) => Cond::Always,
-            (Cond::Under(a), Cond::Under(b)) => Cond::under(a.union(b)),
+            (Cond::Under(a), Cond::Under(b)) => Cond::Under(a.union(b)),
         };
         let changed = joined != *self;
         *self = joined;
@@ -696,24 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn collapsing_sets_meet_at_top() {
-        let a = DecisionSet::singleton(d(1), true);
-        let b = DecisionSet::singleton(d(2), true);
-        assert_eq!(a.union(a), a);
-        assert_eq!(a.union(DecisionSet::empty()), a);
-        let t = a.union(b);
-        assert!(t.is_top() && t.contains(d(7)) && t.union(a).is_top() && a.is_subset(t));
-        assert!(!t.is_subset(a));
-        assert_eq!(a.partial_cmp(&t), Some(std::cmp::Ordering::Less));
-        let mut x = a;
-        assert!(x.join_mut(b) && x.is_top());
-        assert!(!x.join_mut(a));
-    }
-
-    #[test]
     fn union_is_sorted_and_interned() {
-        let a = DecisionSet::intern(&[d(1), d(3)], false);
-        let b = DecisionSet::intern(&[d(2), d(3), d(9)], false);
+        let a = DecisionSet::intern(&[d(1), d(3)]);
+        let b = DecisionSet::intern(&[d(2), d(3), d(9)]);
         let u = a.union(b);
         assert_eq!(u.ids().collect::<Vec<_>>(), vec![d(1), d(2), d(3), d(9)]);
         assert_eq!(u, b.union(a));
@@ -729,30 +575,17 @@ mod tests {
         assert_eq!(a.intersection(b).ids().collect::<Vec<_>>(), vec![d(3)]);
     }
 
-    /// Both kinds live in one process, and a set's handle alone says which it is.
     #[test]
-    fn a_handle_names_its_kind() {
+    fn a_set_is_a_handle() {
         assert_eq!(size_of::<DecisionSet>(), 4);
         assert_eq!(size_of::<Option<DecisionSet>>(), 4);
-        let exact = DecisionSet::singleton(d(5), false);
-        let collapsing = DecisionSet::singleton(d(5), true);
-        assert_ne!(exact, collapsing);
-        assert!(!exact.is_collapsing() && collapsing.is_collapsing());
-        assert_eq!(exact.ids().collect::<Vec<_>>(), [d(5)]);
-        assert_eq!(collapsing.ids().collect::<Vec<_>>(), [d(5)]);
-        let grown = exact.union(DecisionSet::singleton(d(6), false));
-        assert!(!grown.is_collapsing() && grown.len() == 2);
-        assert_eq!(
-            collapsing.union(DecisionSet::singleton(d(6), true)),
-            DecisionSet::top()
-        );
-        assert!(DecisionSet::top().is_collapsing() && !DecisionSet::top_exact().is_collapsing());
-        assert!(DecisionSet::top_exact().is_top() && !DecisionSet::empty().is_top());
-        assert_eq!(DecisionSet::top_exact().len(), 0);
+        let one = DecisionSet::intern(&[d(5)]);
+        assert_eq!(one.ids().collect::<Vec<_>>(), [d(5)]);
+        assert_eq!(one.union(DecisionSet::intern(&[d(6)])).len(), 2);
         assert!(DecisionSet::empty().is_empty() && DecisionSet::empty().ids().next().is_none());
-        assert_eq!(DecisionSet::intern(&[], true), DecisionSet::empty());
+        assert_eq!(DecisionSet::intern(&[]), DecisionSet::empty());
         assert_eq!(
-            collapsing.intersection(DecisionSet::singleton(d(6), true)),
+            one.intersection(DecisionSet::intern(&[d(6)])),
             DecisionSet::empty()
         );
     }

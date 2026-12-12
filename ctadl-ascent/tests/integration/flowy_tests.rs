@@ -1,24 +1,7 @@
 use anyhow::Context;
 
 use ctadl_ascent::codegen::flowy;
-use ctadl_ascent::index_engine::{HybridContext, IndexConfig};
-
-/// The configuration every fixture must pass under. `CTADL_TEST_HYBRID_CONTEXT` (e.g.
-/// `collapse`, `bounded:2`) swaps in a coarser hybrid context, to see which fixtures a precision
-/// trade-off breaks; it is not set in CI.
-fn config() -> IndexConfig {
-    let hybrid_context = std::env::var("CTADL_TEST_HYBRID_CONTEXT")
-        .ok()
-        .map(|s| {
-            s.parse::<HybridContext>()
-                .expect("CTADL_TEST_HYBRID_CONTEXT")
-        })
-        .unwrap_or_default();
-    IndexConfig {
-        hybrid_context,
-        ..IndexConfig::default()
-    }
-}
+use ctadl_ascent::index_engine::IndexConfig;
 
 /// Indexes a .tnt file and ensures the summary requirements are met.
 ///
@@ -43,14 +26,11 @@ fn tnt_test<P: AsRef<std::path::Path>>(filename: P) -> anyhow::Result<()> {
 
 /// [`tnt_test`] with the model files given.
 fn tnt_test_with(filename: &std::path::Path, models: &[std::path::PathBuf]) -> anyhow::Result<()> {
-    let config = config();
-    flowy::check_with_config(filename, None, models, config.clone())
-        .map(|_| ())
+    flowy::check(filename, None, models)
         .with_context(|| {
             format!(
-                "Running test {} under {:?}. The per-check failures are logged at `warn`, and this test binary prints no log, so run the case on its own to see them: 'RUST_LOG=warn cargo run -p ctadl-ascent --example flowy -- {}'",
+                "Running test {}. The per-check failures are logged at `warn`, and this test binary prints no log, so run the case on its own to see them: 'RUST_LOG=warn cargo run -p ctadl-ascent --example flowy -- {}'",
                 filename.display(),
-                config,
                 filename.display()
             )
         })?;

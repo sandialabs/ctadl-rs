@@ -340,8 +340,16 @@ impl IndexFacts {
 pub struct IndexConfig {
     /// Enables the aliasing summary rule.
     pub alias_rule: bool,
-    /// How a critical call site's resolved summary is instantiated. See [`HybridContext`].
-    pub hybrid_context: HybridContext,
+    /// When set, a critical (indirect / virtual) call site's decided callee has its summary
+    /// instantiated at the site as plain edges, exactly as a directly resolved call's would be.
+    /// The resolvent machinery still decides *which* callees a site can have -- a target that
+    /// never flows to the site is never instantiated -- but the effect is shared by every
+    /// caller: the context-sensitive fixpoint derives a call graph, and the dataflow is computed
+    /// over it context-insensitively. No conditional row is ever derived.
+    ///
+    /// Bounded by the context-free analysis; but it unions the decisions at a site, which is
+    /// what hybrid inlining exists to avoid (`tests/tnt/hybrid_inlining.tnt`).
+    pub context_insensitive: bool,
     /// When set, every program path `p` also admits `p.deref`, as if a loaded summary mentioned
     /// `.deref`.
     pub deref_paths: bool,
@@ -363,97 +371,11 @@ impl Default for IndexConfig {
     fn default() -> Self {
         IndexConfig {
             alias_rule: true,
-            hybrid_context: HybridContext::default(),
+            context_insensitive: false,
             deref_paths: false,
             index_timeout: None,
             index_memory_limit: None,
             force_partial: None,
-        }
-    }
-}
-
-/// What the hybrid-inlining rules do once a resolvent has decided which function a critical
-/// (indirect / virtual) call site invokes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum HybridContext {
-    /// The decided callee's summary is instantiated at the site as edges conditioned on the
-    /// [`Decision`] that resolved it, closed into a summary of the enclosing function
-    /// conditioned on that decision, and applied one call site at a time at every caller whose
-    /// route established the decision, until it lands as a plain edge in a function that held
-    /// the call target. Two callers passing different targets get different flows.
-    ///
-    /// A row that several decisions reach is one row, with one [`Cond`], rather than repeated,
-    /// so there is one row per `(f, v, p, a, p4)` whatever the number of decisions reaching a
-    /// function.
-    /// Complete, deterministic (the fixpoint does not depend on the order routes are found in),
-    /// and the default.
-    #[default]
-    Decision,
-    /// As `Decision`, with the set collapsed to ⊤ -- "every decision of this function" -- the
-    /// moment a row is reached by two different decisions. A conditional summary row under ⊤
-    /// is applied at every caller that establishes any decision of the function. Coarser than
-    /// `Decision` exactly where two decisions' flows meet at a row and a third decision does
-    /// not share the flow; no parameter, and still a lattice, so the fixpoint is unique. A row
-    /// changes at most once after it is created, where an exact set changes once per decision
-    /// that reaches it later, and each change re-propagates everything downstream: on a
-    /// function that thousands of decisions reach through a feedback loop that is the
-    /// difference between minutes and the context-free closure's own cost.
-    Collapse,
-    /// As `Decision`, with the set widened to ⊤ the moment an exact union has more than `k`
-    /// members. `Bounded(1)` is `Collapse` on the same lattice (`⊥ < {d} < ⊤`), and every
-    /// `k` bounds the number of times a row can change to `k + 1`. Coarser than `Decision`
-    /// exactly where more than `k` decisions share a row and another decision does not.
-    Bounded(usize),
-    /// As `Bounded(k)`, but a row whose set widens to ⊤ is `Always` instead, so the flow is
-    /// shared by every caller through the unconditional `summary` (as under `None`), and
-    /// nothing conditional is derived from it. Coarser than `Bounded(k)` downstream of the
-    /// widened row (`Bounded` still conditions the callers' inherited flows on their own
-    /// decisions), but no ⊤ summary is ever applied at every establishing caller, which is what
-    /// makes `Bounded` feed back on itself.
-    Spill(usize),
-    /// The decided callee's summary is instantiated at the site as plain edges, exactly as a
-    /// directly resolved call's would be. The resolvent machinery still decides *which* callees
-    /// a site can have -- a target that never flows to the site is never instantiated -- but the
-    /// effect is shared by every caller: the context-sensitive fixpoint derives a call graph,
-    /// and the dataflow is computed over it context-insensitively. No `context_*` relation is
-    /// ever populated.
-    ///
-    /// Bounded by the context-free analysis; but it unions the decisions at a site, which is
-    /// what hybrid inlining exists to avoid (`tests/tnt/hybrid_inlining.tnt`).
-    None,
-}
-
-/// The spelling [`HybridContext::from_str`](std::str::FromStr) reads.
-impl std::fmt::Display for HybridContext {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            HybridContext::Decision => write!(f, "decision"),
-            HybridContext::Collapse => write!(f, "collapse"),
-            HybridContext::None => write!(f, "none"),
-            HybridContext::Bounded(k) => write!(f, "bounded:{k}"),
-            HybridContext::Spill(k) => write!(f, "spill:{k}"),
-        }
-    }
-}
-
-impl std::str::FromStr for HybridContext {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
-        match s {
-            "decision" => Ok(HybridContext::Decision),
-            "collapse" => Ok(HybridContext::Collapse),
-            "none" => Ok(HybridContext::None),
-            other => match (
-                other.strip_prefix("bounded:").map(str::parse::<usize>),
-                other.strip_prefix("spill:").map(str::parse::<usize>),
-            ) {
-                (Some(Ok(k)), _) if k > 0 => Ok(HybridContext::Bounded(k)),
-                (_, Some(Ok(k))) if k > 0 => Ok(HybridContext::Spill(k)),
-                _ => Err(format!(
-                    "unknown hybrid context '{other}'; expected 'decision', 'collapse', \
-                     'bounded:K', 'spill:K' (K >= 1) or 'none'"
-                )),
-            },
         }
     }
 }
@@ -960,7 +882,6 @@ pub fn context_histogram(
         max_set: usize,
         sets: hashbrown::HashSet<DecisionSet>,
         decisions: usize,
-        top: usize,
     }
     let mut per: HashMap<FunctionId, Per> = HashMap::new();
     let mut all_sets: hashbrown::HashSet<DecisionSet> = hashbrown::HashSet::new();
@@ -972,7 +893,6 @@ pub fn context_histogram(
         e.rows += 1;
         e.memberships += ds.len();
         e.max_set = e.max_set.max(ds.len());
-        e.top += usize::from(ds.is_top());
         e.sets.insert(*ds);
         all_sets.insert(*ds);
     }
@@ -1002,9 +922,8 @@ pub fn context_histogram(
         let name = func_name(id_map, *f);
         let _ = writeln!(
             out,
-            "  rows={:>9} top={:>9} memberships={:>10} sets={:>6} max_set={:>5} decisions={:>5} {}({})",
+            "  rows={:>9} memberships={:>10} sets={:>6} max_set={:>5} decisions={:>5} {}({})",
             p.rows,
-            p.top,
             p.memberships,
             p.sets.len(),
             p.max_set,
@@ -1625,23 +1544,15 @@ ascent_source! {
 
     // Destination side: an edge `v1.p1 = v2.p2` and a path `p23 = p2·rest` that `p2` matches
     // with a non-empty suffix (`rest`, after any offset adjustment) give `v1.(p1·rest)` whatever
-    // `v2.p23` has. `ext_dst` is that expanded
-    // edge, under the condition of every edge that expands to it (a lattice, so edges that
-    // expand to one row join their conditions before the row meets `locals`; under a widening
-    // hybrid context, joining first is coarser than meeting each edge's condition alone, and
-    // this keeps that).
-    lattice ext_dst(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
-    ext_dst(f, v1, p13, v2, p23, *c) <--
-        assign_like(f, v1, p1, v2, p2, c),
-        locals(f, v2, p23, _, _, _),
+    // `v2.p23` has.
+    locals(f, v1, p13, a, p4, c) <--
+        assign_like(f, v1, p1, v2, p2, c1),
+        locals(f, v2, p23, a, p4, c2),
         if let Some((adj, rest)) = match_prefix_split(p23, p2),
         if adj.is_some() || !rest.is_empty(),
+        if let Some(c) = c1.and(*c2),
         path_set(ps),
         if let Some(p13) = ps.concat(p1, adj, &rest);
-    locals(f, v1, p13, a, p4, c) <--
-        ext_dst(f, v1, p13, v2, p23, c1),
-        locals(f, v2, p23, a, p4, c2),
-        if let Some(c) = c1.and(*c2);
 
     // Source side: S6 applied to a label's suffixes. An edge `v1.p1 = v2.p23` and `v2.p2`
     // reached from `a.p4`, where `p2` matches `p23 = p2·rest` with a non-empty suffix, give
@@ -2074,7 +1985,7 @@ ascent_source! {
 
     // 3.1: a resolvent that reaches a call site resolves it, under the one decision that
     // resolved it. The target's unconditional summary is then instantiated there like any
-    // other callee's, under that decision. `HybridContext::None` records no context, so the
+    // other callee's, under that decision. `context_insensitive` records no context, so the
     // site is resolved for every caller that reaches it.
     call_site(caller, call_insn, resolvent_func, sc) <--
         callee_info(caller, call_insn, v_rec, p_rec, dispatch_key),
@@ -2084,10 +1995,7 @@ ascent_source! {
         resolvent(caller, n, p, resolvent_obj, d),
         callee_resolvents(resolvent_obj, dispatch_key, resolvent_func),
         config(c),
-        let sc = match c.hybrid_context {
-            HybridContext::None => Cond::Always,
-            h => Cond::under(d.singleton(h == HybridContext::Collapse)),
-        };
+        let sc = if c.context_insensitive { Cond::Always } else { Cond::Under(d.singleton()) };
 
     // The resolution the rule above performs, recorded.
     resolved_call(caller, call_insn, resolvent_func) <--
@@ -2129,15 +2037,13 @@ ascent_source! {
         establishes_via(f, d, caller, insn, up),
         if ds.contains(*d),
         call_site(caller, insn, f, sc),
-        if let Some(ac) = Cond::under(up.singleton(ds.is_collapsing())).and(*sc),
+        if let Some(ac) = Cond::Under(up.singleton()).and(*sc),
         let v1 = call_arg!(*insn, *n1),
         let v2 = call_arg!(*insn, *n2);
 
     // The contextual closure is the propagation rules above: a conditional edge or flow
     // composes with any other under `Cond::and`, and a conditional flow that reaches an
-    // out-formal is a conditional summary (3.4) through the summary rule. Under
-    // `HybridContext::Spill` a set widened to ⊤ is `Always` (3.5), so it joins the
-    // unconditional facts and every caller shares it through `summary`.
+    // out-formal is a conditional summary (3.4) through the summary rule.
 
     // Local virtual / indirect call: the caller holds the target itself, so the site is
     // resolved in every context, bypassing the resolvent machinery.
@@ -2296,13 +2202,6 @@ pub struct EngineInput<'a> {
 impl<'a> EngineInput<'a> {
     pub fn new(mut facts: IndexFacts, config: IndexConfig, id_map: Option<&'a IdMap>) -> Self {
         watch_peak_footprint();
-        // The widening bound is process-global (sets are interned process-wide); one kind of set
-        // per run.
-        decision::set_widen_bound(match config.hybrid_context {
-            HybridContext::Bounded(k) | HybridContext::Spill(k) => k,
-            _ => 0,
-        });
-        decision::set_spill(matches!(config.hybrid_context, HybridContext::Spill(_)));
         use hashbrown::hash_set::HashSet;
         let num_functions = facts
             .formal_param
@@ -2537,8 +2436,8 @@ impl<'a> EngineInput<'a> {
 /// included, so each engine crate glob-imports this.
 pub mod rules_prelude {
     pub use super::{
-        ACTION_PATH, COMPONENT_PATH, Cond, Decision, DecisionId, DecisionSet, HybridContext,
-        IndexConfig, TYPE_PATH, decision, mime_matches, tag_splits,
+        ACTION_PATH, COMPONENT_PATH, Cond, Decision, DecisionId, DecisionSet, IndexConfig,
+        TYPE_PATH, decision, mime_matches, tag_splits,
     };
     pub use crate::call_arg;
     pub use crate::facts::match_prefix_split;
@@ -2707,10 +2606,9 @@ macro_rules! run_engine {
         let conditional_locals = $crate::index_engine::conditional_count(&prog.locals);
         let conditional_assign_like = $crate::index_engine::conditional_count(&prog.assign_like);
         log::debug!(
-            "[relsizes] conditional rows: assign_like {}, locals {}, ext_dst {}",
+            "[relsizes] conditional rows: assign_like {}, locals {}",
             conditional_assign_like,
             conditional_locals,
-            $crate::index_engine::conditional_count(&prog.ext_dst),
         );
         let mut profile = $crate::index_engine::profile::IndexProfile {
             reached_fixpoint,

@@ -6,7 +6,6 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
-use ctadl_ascent::index_engine::HybridContext;
 use ctadl_ascent::project;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
@@ -668,17 +667,14 @@ pub struct IndexArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub alias_rule: Option<bool>,
 
-    /// How the flows of a resolved indirect or virtual call are kept apart by caller.
+    /// Share a resolved indirect or virtual call's flows among all its callers.
     ///
-    /// `decision` (the default) tags each flow with the set of decisions -- which formal held
-    /// which target -- it holds under, so every caller that passed that target gets the flow
-    /// and no other caller does. `collapse` does the same but gives up the set the moment two
-    /// decisions meet at a flow, sharing that flow among every caller that passed any target:
-    /// coarser, and far cheaper on a function that thousands of targets reach. `none` shares
-    /// the resolved callee's flows among all callers, which is the cheapest and the least
-    /// precise.
-    #[arg(long, default_value = "decision")]
-    pub hybrid_context: HybridContext,
+    /// By default each such flow is tagged with the set of decisions -- which formal held which
+    /// target -- it holds under, so every caller that passed that target gets the flow and no
+    /// other caller does. This flag still resolves the call the same way but shares the
+    /// resolved callee's flows among every caller: cheaper, and less precise.
+    #[arg(long)]
+    pub context_insensitive: bool,
 
     /// Number of threads the IR passes before the index engine (SSA and its cleanups) run on.
     ///
@@ -1012,7 +1008,7 @@ fn main() -> anyhow::Result<()> {
                 call: args.call.clone(),
                 prune_unreachable_cfg_nodes: None,
                 alias_rule: None,
-                hybrid_context: HybridContext::default(),
+                context_insensitive: false,
                 jobs: args.jobs,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
                 index_timeout: args.index_timeout,
@@ -1935,7 +1931,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             call_policy: args.call.call_policy(),
             prune_unreachable_cfg_nodes: args.prune_unreachable_cfg_nodes.unwrap_or(true),
             alias_rule: args.alias_rule.unwrap_or(true),
-            hybrid_context: args.hybrid_context,
+            context_insensitive: args.context_insensitive,
             threads: index_threads(args.jobs),
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),

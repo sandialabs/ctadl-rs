@@ -297,7 +297,7 @@ mod tests {
         ));
         CallDispatchKey::c();
         let path = crate::facts::Path::from_symbol_names(["memory_reports_each_interner"]);
-        // Mints the decision's singleton set of each kind.
+        // Mints the decision's singleton set.
         crate::index_engine::DecisionId::of(crate::index_engine::Decision {
             formal: crate::facts::FormalIndex::new(0),
             path,
@@ -311,8 +311,7 @@ mod tests {
             "CallTargetObject",
             "CallDispatchKey",
             "Path",
-            "DecisionSet.exact",
-            "DecisionSet.collapsing",
+            "DecisionSet",
         ] {
             let s = &json["memory"]["interned"][name];
             assert!(s["entries"].as_u64().unwrap() >= 1, "{name}");

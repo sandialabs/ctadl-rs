@@ -25,7 +25,7 @@ use crate::error::{Error, ErrorContext};
 use crate::facts;
 use crate::facts::FlowVariable;
 use crate::index_engine::{
-    HybridContext, IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
+    IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
 };
 use crate::languages::{android_intent, android_manifest, jni};
 use crate::project::{AnalysisProject, ArtifactImport, ArtifactLanguage};
@@ -84,8 +84,8 @@ pub struct IndexOptions {
     pub call_policy: crate::codegen::CallPolicy,
     pub prune_unreachable_cfg_nodes: bool,
     pub alias_rule: bool,
-    /// How a decided critical call site's summary is instantiated; see [`HybridContext`].
-    pub hybrid_context: HybridContext,
+    /// See [`crate::index_engine::IndexConfig::context_insensitive`].
+    pub context_insensitive: bool,
     /// The threads the IR passes before the index engine (SSA and its cleanups) run on. The
     /// engine itself runs on one.
     pub threads: usize,
@@ -111,7 +111,7 @@ impl Default for IndexOptions {
             call_policy: crate::codegen::CallPolicy::default(),
             prune_unreachable_cfg_nodes: true,
             alias_rule: true,
-            hybrid_context: HybridContext::default(),
+            context_insensitive: false,
             threads: 1,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
@@ -502,7 +502,7 @@ pub fn index(
         call_policy,
         prune_unreachable_cfg_nodes,
         alias_rule,
-        hybrid_context,
+        context_insensitive,
         threads,
         mem2reg,
         index_timeout,
@@ -903,7 +903,7 @@ pub fn index(
     });
     let config = crate::index_engine::IndexConfig {
         alias_rule,
-        hybrid_context,
+        context_insensitive,
         deref_paths,
         index_timeout,
         index_memory_limit,
@@ -989,7 +989,7 @@ pub fn index(
         )?),
         Some(ctadl_import::project::EngineRecord {
             alias_rule,
-            hybrid_context: hybrid_context.to_string(),
+            context_insensitive,
             deref_paths,
             mem2reg: mem2reg.map_or_else(|| "off".to_string(), |m| m.tag()),
             timeout_secs,
