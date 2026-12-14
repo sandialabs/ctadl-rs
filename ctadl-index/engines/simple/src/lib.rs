@@ -18,6 +18,8 @@ pub mod deep;
 pub mod dump;
 pub mod engine;
 pub mod families;
+pub mod figure1;
+pub mod figure5;
 pub mod ir;
 pub mod load;
 pub mod models;
