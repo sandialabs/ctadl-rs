@@ -392,7 +392,7 @@ pub enum Engine {
 
 impl Engine {
     /// The variable that sets the default engine, `legacy` or `simple`. Unset or empty, it is
-    /// `legacy`.
+    /// `simple`.
     pub const ENV_VAR: &'static str = "CTADL_INDEX_ENGINE";
 
     /// The engine's name, as `--index-engine` and [`Engine::ENV_VAR`] spell it.
@@ -403,19 +403,19 @@ impl Engine {
         }
     }
 
-    /// The engine [`Engine::ENV_VAR`] names, `legacy` when it is unset or empty.
+    /// The engine [`Engine::ENV_VAR`] names, `simple` when it is unset or empty.
     ///
     /// # Errors
     ///
     /// If the variable is set to anything else, or is not Unicode.
     pub fn from_env() -> Result<Engine, String> {
         match std::env::var(Self::ENV_VAR) {
-            Err(std::env::VarError::NotPresent) => Ok(Engine::Legacy),
+            Err(std::env::VarError::NotPresent) => Ok(Engine::Simple),
             Err(std::env::VarError::NotUnicode(v)) => Err(format!(
                 "{}: expected `legacy` or `simple`, not {v:?}",
                 Self::ENV_VAR
             )),
-            Ok(v) if v.is_empty() => Ok(Engine::Legacy),
+            Ok(v) if v.is_empty() => Ok(Engine::Simple),
             Ok(v) => v
                 .parse()
                 .map_err(|e: String| format!("{}: {e}", Self::ENV_VAR)),

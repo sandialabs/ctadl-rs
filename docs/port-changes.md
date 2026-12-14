@@ -270,6 +270,23 @@ derives, with these differences:
 
 ## Phase 22
 
+**The simple engine is the default.** With `CTADL_INDEX_ENGINE` unset or empty, and no
+`--index-engine`, `ctadl index` runs the simple engine; `CTADL_INDEX_ENGINE=legacy` or
+`--index-engine legacy` still runs the legacy one. Evidence:
+`simple_engine::the_default_engine_is_simple_unless_overridden` (was
+`the_default_engine_is_legacy_unless_overridden`).
+
+Tests that fail under the new default, marked for the triage phase that owns them:
+
+- `index_engine_tests::deep::site_roots_never_reach_the_output` (phase 25): it compares a legacy
+  run with the deep summary against a default-engine run without it; the simple engine's
+  `assign_like` has the self-edges `formal 0 ⊇ formal 0` and `formal -1 ⊇ formal -1` and lacks
+  the call-result edge `r ⊇ callarg(g, -1)` that the legacy run saves.
+- `cargo xtask regression` `apk:manifest-and-intents` (phase 26, `TRIAGE_PENDING` in
+  `xtask/src/regression.rs`, not run while listed): `ctadl index` of `com.noto_54.apk` under the
+  simple engine does not finish: still running after 20 minutes in release and 60 in debug, at
+  10.7 GiB, mostly in `Conds::minimal`; the legacy engine indexes it in 12 s at 3.3 GiB (release).
+
 ## Phase 23
 
 ## Phase 24

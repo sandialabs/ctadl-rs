@@ -473,12 +473,12 @@ fn the_engine_choice_is_recorded_in_index_config() {
     }
 }
 
-/// `ctadl index` runs the legacy engine unless `CTADL_INDEX_ENGINE` or `--index-engine` names
+/// `ctadl index` runs the simple engine unless `CTADL_INDEX_ENGINE` or `--index-engine` names
 /// another, and the flag wins over the variable. A variable that names no engine fails the run.
 /// Run as child processes, so the variable is set on each child and never on this shared
 /// process.
 #[test]
-fn the_default_engine_is_legacy_unless_overridden() {
+fn the_default_engine_is_simple_unless_overridden() {
     assert_eq!("legacy".parse::<Engine>(), Ok(Engine::Legacy));
     assert_eq!("simple".parse::<Engine>(), Ok(Engine::Simple));
     assert!("Simple".parse::<Engine>().is_err());
@@ -502,9 +502,9 @@ fn the_default_engine_is_legacy_unless_overridden() {
     for (var, flag) in [
         (None, None),
         (Some(""), None),
-        (Some("legacy"), None),
-        (None, Some("legacy")),
-        (Some("simple"), Some("legacy")),
+        (Some("simple"), None),
+        (None, Some("simple")),
+        (Some("legacy"), Some("simple")),
     ] {
         let out = index(var, flag);
         assert!(
@@ -514,7 +514,7 @@ fn the_default_engine_is_legacy_unless_overridden() {
         );
         assert_eq!(
             recorded_engine(&project).as_deref(),
-            Some("legacy"),
+            Some("simple"),
             "variable {var:?}, flag {flag:?}"
         );
     }

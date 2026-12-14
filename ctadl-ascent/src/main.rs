@@ -708,7 +708,7 @@ pub struct IndexArgs {
     pub index_memory_limit: Option<usize>,
 
     /// The engine that runs the fixpoint: `legacy` or `simple`. Without this flag it comes from
-    /// `CTADL_INDEX_ENGINE`; without either, `legacy`. The index record (`index_config.json`)
+    /// `CTADL_INDEX_ENGINE`; without either, `simple`. The index record (`index_config.json`)
     /// states which engine ran.
     #[arg(long, value_name = "ENGINE", value_parser = parse_engine)]
     pub index_engine: Option<Engine>,
