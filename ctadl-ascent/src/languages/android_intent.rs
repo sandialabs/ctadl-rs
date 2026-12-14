@@ -142,7 +142,7 @@ fn emit_intent_frames(facts: &mut IndexFacts, ids: &IdMap) -> usize {
     count
 }
 
-fn emit_send_sites(
+pub(crate) fn emit_send_sites(
     facts: &mut IndexFacts,
     source_info: &mut IndexSourceInfo,
     stats: &mut AndroidIntentStats,
