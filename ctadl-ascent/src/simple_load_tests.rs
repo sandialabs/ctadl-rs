@@ -275,7 +275,7 @@ read(setmetatable({}, Plain))
 /// Every `actual_param` row with a parameter's index is an `actual_arg` row, path and all, and
 /// the parameter slots hold nothing else. Its wiring to the call's argument vertex, both ways,
 /// is the analysis's rule: the loader adds no `assign` row for it, so `assign` is the facts'
-/// own. The special slots (`CALLEE_SLOT`, `INTENT_SLOT`) come from other facts and have their
+/// own, apart from the stores of loader temporaries. The special slots (`CALLEE_SLOT`, `INTENT_SLOT`) come from other facts and have their
 /// own tests.
 #[test]
 #[ignore = "red: phase 14"]
@@ -294,7 +294,15 @@ fn actual_param_wires_both_ways_onto_arg_vertices() {
         .filter(|r| r.1 < INTENT_SLOT)
         .collect();
     assert_eq!(params, expected);
-    assert_eq!(l.program.assign.len(), l.facts.assign.len());
+    // A tag or string stored at a path has no `alloc` or `const_assign` of its own: it goes
+    // into a loader temporary, which this statement then stores. Those stores are the only
+    // `assign` rows the loader adds.
+    let from_temp = |v: &FlowVariable| {
+        v.as_local()
+            .is_some_and(|s| s.to_string().starts_with("<tmp:"))
+    };
+    let added = l.program.assign.iter().filter(|r| from_temp(&r.3)).count();
+    assert_eq!(l.program.assign.len() - added, l.facts.assign.len());
 }
 
 /// An `actual_param` row with a negative index `-(i+1)` binds result slot `i`, and a
