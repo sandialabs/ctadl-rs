@@ -123,6 +123,32 @@ from ctadl's engine:
 
 ## Phase 16
 
+**The engine run and the saved tables (spec §4.1, §4.5, §2.12, §7.8).** `--index-engine simple`
+runs S's analysis (`ctadl-index/engines/simple/src/engine.rs`) on ctadl's computed path set, and
+builds the saved tables from S's relations (`ctadl-index/engines/simple/src/output.rs`). Schemas
+are unchanged. Differences from ctadl's engine:
+
+- **`summary` is `pub_edge` where it holds always.** It holds flows between formals, returns
+  and globals only; S publishes no unconditional flow between two globals (it is a frame edge)
+  and no allocation or constant (those are `pub_points`, which no saved table holds). Evidence:
+  `simple_engine::only_rows_that_hold_always_are_saved`.
+- **`assign` is `edge` where it holds always**: the program's assignments, the call-arg wiring,
+  summary instances between a call's own vertices, and the frame's edges, grouped by function
+  with `GLOBAL_FRAME` last. Evidence:
+  `simple_engine::assign_is_sorted_by_function_with_the_frame_last`,
+  `simple_engine::an_instantiated_summary_joins_two_call_arg_vertices_of_one_insn`.
+- **`resolved_call` is every `resolve` row, its condition dropped (§7.8)**, intent decisions
+  included. ctadl's "conditional resolutions are written too" carries over. Evidence:
+  `simple_engine::resolved_call_includes_conditional_resolutions`.
+- **`intent_pair` is the intent sends' `resolve` rows**, explicit when the component's name
+  decided them and implicit when a filter did. A send decided through its function's parameter,
+  from a caller's constant, is paired too; ctadl pairs only constants local to the sender (or in
+  globals). Evidence: `simple_engine::intent_pair_is_the_projection_of_intent_decisions`
+  (it needs model summaries, so it is red until models are seeded).
+- **Not yet attached**: model and `--summary` summaries, `global_flow` imports and deep reads are
+  not seeded, so `deep_summary` and `deep_assign` are empty; `IndexStats` has only the fact
+  counts, the final table sizes and the run's stop fields.
+
 ## Phase 17
 
 ## Phase 18

@@ -139,7 +139,6 @@ const APPLY: &str = r"
 /// return needs `f` to be `id`, so `apply` publishes no summary row for it and instantiates
 /// nothing at `f(x)`. At `use_id`, where the decision holds, the flow is a summary row.
 #[test]
-#[ignore = "red: phase 16"]
 fn only_rows_that_hold_always_are_saved() {
     let (facts, si, result) = index_c(APPLY);
     let id = |name| func_id(&si.sites, name);
@@ -179,7 +178,6 @@ fn only_rows_that_hold_always_are_saved() {
 /// `assign` is grouped by function, in ascending order, and the global frame's rows, which
 /// `b = a` makes, come last.
 #[test]
-#[ignore = "red: phase 16"]
 fn assign_is_sorted_by_function_with_the_frame_last() {
     let (_, _, result) = index_c(
         r"
@@ -210,7 +208,6 @@ fn assign_is_sorted_by_function_with_the_frame_last() {
 /// call's return vertex gets the actual's, and the variable bound to the result never gets the
 /// variable bound to the actual directly.
 #[test]
-#[ignore = "red: phase 16"]
 fn an_instantiated_summary_joins_two_call_arg_vertices_of_one_insn() {
     let (facts, si, result) = index_c(
         r"
@@ -258,7 +255,6 @@ fn an_instantiated_summary_joins_two_call_arg_vertices_of_one_insn() {
 /// A deep read makes a site root inside `f`; it flows there like a formal, but no saved table
 /// holds it. The encoder refuses one, so the save itself checks `summary`.
 #[test]
-#[ignore = "red: phase 16"]
 fn no_site_root_reaches_disk() {
     let (mut facts, si) = lower_c(
         r"
@@ -291,7 +287,6 @@ fn no_site_root_reaches_disk() {
 /// Every path in `assign`, `summary`, `deep_assign` and `deep_summary` is in `paths`, which
 /// gates every step of the query.
 #[test]
-#[ignore = "red: phase 16"]
 fn every_saved_path_is_in_paths() {
     let (_, _, result) = index_c(
         r"
@@ -325,7 +320,6 @@ fn every_saved_path_is_in_paths() {
 /// `apply`'s call `f(x)` resolves to `id` and to `zero`, each only under the decision its
 /// caller makes; both resolutions are in `resolved_call`, and so in the query's call graph.
 #[test]
-#[ignore = "red: phase 16"]
 fn resolved_call_includes_conditional_resolutions() {
     let (facts, si, result) = index_c(APPLY);
     let id = |name| func_id(&si.sites, name);
@@ -356,7 +350,7 @@ fn resolved_call_includes_conditional_resolutions() {
 /// the sender's parameter, from its caller. Each resolution is an `intent_pair` row, and a
 /// resolved call.
 #[test]
-#[ignore = "red: phase 16"]
+#[ignore = "red: phase 20"]
 fn intent_pair_is_the_projection_of_intent_decisions() {
     let (mut facts, si) = lower_c(
         r"
@@ -412,7 +406,6 @@ fn intent_pair_is_the_projection_of_intent_decisions() {
 /// `global_flow` is the global frame's `assign` rows between two globals: `b = a` in `copy`,
 /// and `d = c` through `set`, which `run` calls through a pointer that `main1` decides.
 #[test]
-#[ignore = "red: phase 16"]
 fn global_flow_is_the_frame_rows_between_globals() {
     let (_, _, result) = index_c(
         r"
@@ -459,7 +452,6 @@ fn recorded_engine(project: &AnalysisProject) -> Option<String> {
 
 /// The index record names the engine that ran: `legacy`, then `simple`.
 #[test]
-#[ignore = "red: phase 16"]
 fn the_engine_choice_is_recorded_in_index_config() {
     let project = imported_xfer("engine_record_xfer");
     for engine in [Engine::Legacy, Engine::Simple] {
