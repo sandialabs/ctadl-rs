@@ -8,8 +8,60 @@
 
 use std::collections::BTreeMap;
 
+use ctadl_index::facts::FlowVariable;
+use ctadl_index_simple::access_path::{Base, BaseExt, PtVal, Show};
+use ctadl_index_simple::analysis::HybridAnalysis;
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{alloc, proc_, sig, stmt, ty, var};
+use ctadl_index_simple::names::{cx, names};
+
+/// True for the per-call vertices: nodes that values flow through, never
+/// values themselves.
+fn is_placeholder(b: &FlowVariable) -> bool {
+    matches!(b.base(), Base::Arg(..) | Base::ArgRet(..))
+}
+
+/// Every `points` row whose value is a `PtVal::Path` rooted at a
+/// placeholder, rendered `proc: key ∋ value`. A placeholder may be the key
+/// of a row, never its value: only published roots (`par_i@p`, `ret@p`) are
+/// symbolic values.
+pub fn placeholder_values(h: &HybridAnalysis) -> Vec<String> {
+    h.points()
+        .iter()
+        .filter(|(_, _, v, _)| matches!(v, PtVal::Path(w) if is_placeholder(&w.base)))
+        .map(|(p, key, v, _)| {
+            format!(
+                "{}: {} ∋ {}",
+                names().function_name(*p),
+                key.show(cx(*p)),
+                v.show(cx(*p))
+            )
+        })
+        .collect()
+}
+
+/// Fails on the first program in `programs` whose analysis has a
+/// placeholder as a value, after counting the offenders in every program.
+pub fn assert_no_placeholder_values<'a>(
+    programs: impl IntoIterator<Item = (&'a str, HybridAnalysis)>,
+) {
+    let mut failures = Vec::new();
+    for (name, h) in programs {
+        let bad = placeholder_values(&h);
+        if !bad.is_empty() {
+            failures.push(format!(
+                "{name}: {} rows, e.g. {:?}",
+                bad.len(),
+                &bad[..bad.len().min(3)]
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "placeholders appear as points-to values:\n{}",
+        failures.join("\n")
+    );
+}
 
 fn p(x: &str) -> Proc {
     proc_(x)
