@@ -7,9 +7,9 @@
 //! decision set by its decisions, sorted. Rows come out in whatever order the engine holds them,
 //! which differs between runs; only the sorted file is comparable.
 //!
-//! Every relation in the program's `relation_sizes_summary` must be written, or the dump panics
-//! naming the ones that were not, so a relation added to the rules and not to
-//! [`dump_relations!`](crate::dump_relations) is caught on its first dump.
+//! Every relation of the program must be written, or [`RelationDump::finish`] panics naming the
+//! ones that were not, so a relation added to the rules and not to the engine's list of relations
+//! to dump (`ctadl-index-serial`'s `dump.rs`) is caught on its first dump.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -349,16 +349,15 @@ impl<'a> RelationDump<'a> {
         self.written.push(name.to_string());
     }
 
-    /// Checks that every relation in `relation_sizes` (the program's `relation_sizes_summary`)
-    /// was written.
-    pub fn finish(self, relation_sizes: &str) {
-        let missing: Vec<_> = super::profile::parse_relation_sizes(relation_sizes)
-            .into_keys()
-            .filter(|name| !self.written.contains(name))
+    /// Checks that every relation in `relations`, the program's, was written.
+    pub fn finish<'n>(self, relations: impl IntoIterator<Item = &'n str>) {
+        let missing: Vec<_> = relations
+            .into_iter()
+            .filter(|name| !self.written.iter().any(|w| w == name))
             .collect();
         assert!(
             missing.is_empty(),
-            "{DUMP_ENV}: relations not dumped: {}; list them in `dump_relations!`",
+            "{DUMP_ENV}: relations not dumped: {}; list them in the engine's dump",
             missing.join(", ")
         );
         log::info!(
@@ -387,30 +386,4 @@ impl<Row: DumpRow> DumpField<Row> for Vec<Row> {
     fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str) {
         dump_rows::<Row>(self, dump, name)
     }
-}
-
-/// Dumps every relation of the index rules held in its program field; see [`DumpField`].
-#[macro_export]
-macro_rules! dump_relations {
-    ($dump:expr, $prog:expr) => {
-        $crate::dump_relations!(@each $dump, $prog, [
-            formal_param, actual_param, call, call_target_assign, const_str_assign,
-            callee_info, callee_resolvents, intent_send, intent_filter, intent_component, paths, path_set,
-            summary, config, intent_frame, locals, assign_like, prog_store, alias_of_formal,
-            resolvable_target, call_target_assign_like, const_reaches, resolved_call, fnptr_call, intent_pair,
-            critical_summary, critical_call, resolvent, establishes_direct, establishes_via,
-            call_site, critical_reach, tag_closure_func, global_mention, alias_flow, global_read,
-            global_label_key, global_label_read, deep_summary, deep_assign, deep_on,
-            deep_under, deep_above, deep_out, site_out, site_nest, site_dst
-        ])
-    };
-    (@each $dump:expr, $prog:expr, [$($rel:ident),* $(,)?]) => {
-        $(
-            $crate::index_engine::dump::DumpField::dump_field(
-                &$prog.$rel,
-                $dump,
-                stringify!($rel),
-            );
-        )*
-    };
 }

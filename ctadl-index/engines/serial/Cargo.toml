@@ -6,7 +6,9 @@ edition = "2024"
 [dependencies]
 ascent = "0.8.0"
 ctadl-index.workspace = true
+hashbrown = "0.16"
 log = "0.4"
+streaming-iterator = { version = "0.1", features = ["alloc"] }
 
 [lints]
 workspace = true

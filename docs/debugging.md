@@ -701,7 +701,7 @@ writes every relation of the index engine to `<dir>/<relation>.tsv`, one row per
 between columns, and every column printed by content: a function by its name, a path, string
 or call target by its text, a decision set by its decisions, sorted. No intern id is printed, so
 two builds that intern in different orders print the same rows. The dump panics if a relation
-in the program is missing from `dump_relations!` (`index_engine/dump.rs`).
+in the program is missing from `dump_relations` (`ctadl-index/engines/serial/src/dump.rs`).
 
 `scripts/fact-dump-diff.sh` runs the command, sorts each relation (`LC_ALL=C sort -u`), and
 compares the dumps as sets:

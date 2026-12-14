@@ -11,7 +11,10 @@
     clippy::field_reassign_with_default
 )]
 
+mod diagnostics;
+mod dump;
 mod prepass;
+mod profile;
 
 use ascent::ascent;
 use ctadl_index::index_engine::rules_prelude::*;
@@ -141,7 +144,7 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
     });
     let stop_footprint_bytes = stop_policy.stop_footprint_bytes();
     #[cfg(debug_assertions)]
-    ctadl_index::index_engine::assert_admissible(
+    diagnostics::assert_admissible(
         &path_set,
         &prog.critical_summary,
         &prog.locals,
@@ -198,10 +201,7 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         stop_reason,
         stop_footprint_bytes,
         fixpoint_secs,
-        ..ctadl_index::index_engine::profile::IndexProfile::from_summaries(
-            &prog.relation_sizes_summary(),
-            &prog.scc_times_summary(),
-        )
+        ..profile::from_summaries(&prog.relation_sizes_summary(), &prog.scc_times_summary())
     };
     log::debug!(
         "[mem cp] after relation census (nothing drained yet): {:.1} MB",
@@ -286,13 +286,14 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         );
     }
     if let Some(mut dump) = ctadl_index::index_engine::dump::RelationDump::from_env(id_map) {
-        ctadl_index::dump_relations!(&mut dump, prog);
-        dump.finish(&prog.relation_sizes_summary());
+        dump::dump_relations(&mut dump, &prog);
+        let relations = profile::parse_relation_sizes(&prog.relation_sizes_summary());
+        dump.finish(relations.keys().map(String::as_str));
     }
     let call_target_assign_like_out = std::mem::take(&mut prog.call_target_assign_like);
     log::trace!(
         "hybrid inlining relations:\n{}",
-        ctadl_index::index_engine::HybridInliningRelations {
+        diagnostics::HybridInliningRelations {
             critical_summary: &prog.critical_summary,
             resolvent: &prog.resolvent,
             call_target_assign_like: &call_target_assign_like_out,
@@ -340,8 +341,7 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
     if stats.hybrid_context_locals > 0 {
         log::debug!(
             "{}",
-            ctadl_index::index_engine::context_histogram(&prog.locals, &prog.resolvent, id_map)
-                .trim_end()
+            diagnostics::context_histogram(&prog.locals, &prog.resolvent, id_map).trim_end()
         );
     }
 
