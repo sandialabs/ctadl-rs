@@ -121,6 +121,47 @@ from ctadl's engine:
 
 ## Phase 15
 
+**S parity on the whole corpus.** Fed S's own dumped programs (`HI_CONDS=dnf`), the port
+derives S's relations row for row on all 103 converged inputs: 84 `.tnt`, 10 C, 5 APK and 4
+firmware inputs (`AC15-bin-dhttpd` did not converge in S). Five runs gave the same result. No
+rule, helper or reader changed in this phase.
+
+**Time and memory (baseline only).** Summed analysis time was 16.1 s for the port against S's
+63.4 s, both serial `ascent!`. The largest inputs:
+
+| input | S s | port s | port peak MiB | S peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `cajino_baidu` | 42.9 | 10.0 | 2192 | 2014 |
+| `beita_com_beita_contact` | 6.1 | 1.8 | 521 | 587 |
+| `XR300-usr-sbin-upnpd` | 8.0 | 2.6 | 737 | 1585 |
+| `D-Link-878-usr-sbin-goahead` | 4.0 | 1.1 | 174 | 390 |
+
+Every `.tnt` and C input takes under 0.003 s.
+
+**Loader comparison (non-gating).** ctadl's import, through the loader and the port's rules
+(no models yet), against S's own front end on the same APKs and firmware (nine inputs; AC15
+excluded). Differences by class:
+
+| class | `pub_edge` only S | only port | conds differ | `resolve` only S | only port |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CHA threshold (codegen K=4, S K=1) | 8 | 504 | 107 | 1837 | 25 |
+| CHA target set | 0 | 0 | 0 | 2 | 0 |
+| front end: dex statics | 8334 | 36 | 0 | 0 | 0 |
+| front end: intent models | 253 | 113 | 0 | 69 | 0 |
+| front end: library models | 2 | 1 | 1 | 121 | 1 |
+| front end: a body lowered differently | 696 | 144 | 0 | 0 | 0 |
+| propagated from a callee | 41 | 371 | 117 | 0 | 0 |
+| bodiless `$fnptr` resolvents (spec §7.11) | 0 | 0 | 0 | 6 | 0 |
+| Lua mixed (§7.12; no Lua in the corpus) | 0 | 0 | 0 | 0 | 0 |
+| unexplained | 0 | 0 | 0 | 0 | 0 |
+
+The largest class is dex statics: ctadl's dex front end makes one global per class with the
+field as a path (`$Lc;.\e` at `.f`), where S makes one global per field. A path below a static
+is one segment longer in ctadl, and ctadl's path set does not admit it, so rows such as
+`ret.<g> ⊇ $Lc;.f.<g>` are lost (8,155 of `cajino_baidu`'s 8,757 S-only `pub_edge` rows). The
+"body lowered differently" class is weak evidence: S read imports by ctadl `b72bb5ed7`, the port
+by `7aeb4b51d`, so no procedure's facts are identical on both sides.
+
 ## Phase 16
 
 **The engine run and the saved tables (spec §4.1, §4.5, §2.12, §7.8).** `--index-engine simple`
