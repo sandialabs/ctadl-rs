@@ -91,6 +91,34 @@ now the index `foo`. Through `parse_segments` (models, front ends) it is still t
 
 ## Phase 14
 
+**The loader (spec §1.1, §2.9, §7.11, §7.12, §7.17, §10).** The simple engine reads
+`IndexFacts` into S's program relations (`ctadl-index/engines/simple/src/load.rs`). Differences
+from ctadl's engine:
+
+- **Lua under the mixed strategy is critical only (§7.12).** ctadl's codegen says "the sound CHA
+  set is always emitted, with `callee_info` on top" (`ctadl-ascent/src/codegen/mod.rs:1125-1131`).
+  The loader drops the `call` rows of every site that has `callee_info`, so S's witnesses alone
+  decide such a site. An undecided one has no callees, which loses flows ctadl finds through the
+  CHA edges. Evidence: `simple_load_tests::a_lua_mixed_site_keeps_callee_info_and_loses_its_cha_calls`.
+- **Bodiless resolvents are dropped (§7.11).** A `callee_resolvents` target with no
+  `formal_param` row (an abstract method), or an external function with no model summary, is
+  not a `lookup` row. ctadl lists abstract methods as resolvents. Evidence:
+  `simple_load_tests::a_bodiless_resolvent_is_dropped`.
+- **No CHA in the engine (§7.17).** `call` is taken as already resolved, and every
+  `callee_info` site is critical.
+- **Intents (§2.9).** `intent_send` becomes a critical statement at its bridge, with the intent
+  on `INTENT_SLOT`. `intent_frame` and `android_call_site` are not read, and `const_reaches` is
+  gone.
+- **Address destinations (§10).** The loader panics on an `assign` destination that ends in an
+  offset, as ctadl's verifier rejects one.
+- **Tags and strings stored at a path.** S's `alloc` and `const_assign` name a local. A
+  `call_target_assign` or `const_str_assign` row at `v.p` (with `p` not empty) or at a global
+  goes into a temporary `<tmp:insn:n>` that the same statement stores into `v.p`, as S's apks
+  front end lowers `y.d = new C`.
+- **Corpus.** All 104 corpus inputs (84 tnt, 10 C, 5 APKs, 5 firmware) load and validate. 21
+  of them need a loader temporary for a tag or string stored at a path, at most 21 rows
+  (`cajino_baidu`).
+
 ## Phase 15
 
 ## Phase 16
