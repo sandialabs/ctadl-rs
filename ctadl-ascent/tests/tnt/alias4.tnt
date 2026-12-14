@@ -52,15 +52,19 @@ s:
 }
 
 def recv_entry() {
+s:
   recv_init(r8v0);
   r8v0.mName = source(Taint);
   r2v2 = r8v0.mEng;
   r4v0 = r8v0.mName;
   engn_del(r2v2, u0, r4v0);
+  return;
 }
 
 // This is just here to add to the path set
 def Paths() {
+s:
   x.mEng.runnable.this0 = y;
   x.runnable.this0 = y;
+  return;
 }

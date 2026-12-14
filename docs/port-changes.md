@@ -289,6 +289,41 @@ Tests that fail under the new default, marked for the triage phase that owns the
 
 ## Phase 23
 
+The `.tnt` harness, `doc_examples_hold` and `reference_parity.rs` run the default engine: each
+indexes with `IndexConfig::default()` (`ctadl-ascent/src/codegen/flowy.rs:342`,
+`ctadl-ascent/tests/integration/flowy_tests.rs:175`,
+`ctadl-ascent/tests/integration/reference_parity.rs:100`), whose engine is `Engine::default()`,
+which is simple unless `CTADL_INDEX_ENGINE` says otherwise
+(`ctadl-index/src/index_engine/mod.rs:411-435`). No test pins the legacy engine. All three pass
+under simple with no `.tnt` expectation changed.
+
+- **`funcptr_field_forward.tnt`, `call` and `fwd`: `return </- b` (spec §6 step 7, the expected
+  `.tnt` entry).** `docs/spec.md`'s "Call resolution" keeps a flow through an undecided call out
+  of the intermediate frames' summaries and derives it at the deciding caller. The port keeps it
+  in those frames under a guard: `pub_edge` has `ret@call ⊇ par_1@call if par_0@call.op ⇝ id`
+  and `ret@fwd ⊇ par_1@fwd if par_0@fwd.op ⇝ id`, and `wrap`, which stores `ptr<id>` in `.op`,
+  has `ret ⊇ par_1` always. `summary` is `pub_edge` where it holds always, so the absence
+  requirements still hold and the file is unchanged; they now mean "no row that holds always".
+  Evidence: `CTADL_DUMP_RELATIONS` on the `flowy` example, `pub_edge.tsv`.
+- **`substitute_prefix_demo.tnt` is no longer skipped** (`is_known_limitation`,
+  `ctadl-ascent/tests/integration/flowy_tests.rs:46`). The skip said the `paths` gate stops the
+  offset-arithmetic flow `result.c.[50].b.[50] <- p_val.a.[100].b.[50]`; the sink is reached
+  under simple (4 checks pass), and under legacy too at `f6564e8a7`, so the entry was stale
+  before the port. The engines agree with the reference on it (`reference_parity.rs`, which reads
+  the file, has no `// parity:` line for it). The `admissible paths` register row still holds:
+  `s06_store_load_across_blocks.flowy`'s `admissible paths loses` line is still matched.
+- `path_composition_store.tnt` (`F`: `@p0.f.g <- @p1` absent) and `alias_cycle.tnt` (`F`:
+  `return.o <- @p0` absent) still fail under simple, as under legacy; they stay skipped.
+- **`tests/tnt-aspirational/` is wired in.** `alias3.tnt` (1 check) and `alias5.tnt` (2 checks)
+  pass under simple and move to `tests/tnt`. `alias4.tnt` did not parse (`recv_entry` and
+  `Paths` had no block label or `return`); with `s:` and `return;` added it passes (6 checks)
+  and moves too. Its goals left in comments still fail under simple, as under legacy:
+  - `alias4.tnt` `runnable_run`, `sink(r, Taint)` ("Eventual goal"): not reached; the taint is
+    at `r8v0.mName` and reaches `r` only through the alias `r8v0.mEng.runnable.this0 = r8v0.mEng`
+    that `recv_init` builds.
+  - `alias4.tnt` `recv_init`, `r3v0.mEng.runnable.this0 <- r3v0.mEng`: absent; the file calls it
+    "the summary that doesn't hold".
+
 ## Phase 24
 
 ## Phase 25

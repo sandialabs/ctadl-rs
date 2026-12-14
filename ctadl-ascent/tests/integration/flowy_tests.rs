@@ -39,14 +39,6 @@ fn tnt_test_with(filename: &std::path::Path, models: &[std::path::PathBuf]) -> a
 
 /// Fixtures the engine cannot satisfy yet.
 ///
-/// `substitute_prefix_demo.tnt` demonstrates offset-arithmetic path substitution through a
-/// field-to-field copy (`result.c.[10] = p_val.a.[60]`). Field reads lower to `Load`
-/// instructions, so the copy is `t = load p_val.a.[60]; store result.c.[10] := t`, and the
-/// intermediate taint path produced by the offset arithmetic (`.[40]...` = `[100]-[60]`) is not
-/// a syntactic program path, so the `paths` gate stops it. Widening the gate to admit
-/// arithmetic-derived paths would let the path set grow without bound; covering this case needs
-/// an analysis that reasons about heap objects instead of syntactic path composition.
-///
 /// `path_composition_store.tnt` and `alias_cycle.tnt` reproduce two misses `cil:taint` accepts as
 /// known: a path built by storing an object whose own field was stored, which no statement
 /// spells and so the index does not admit; and a cycle through a field, which the aliasing rule
@@ -54,7 +46,7 @@ fn tnt_test_with(filename: &std::path::Path, models: &[std::path::PathBuf]) -> a
 fn is_known_limitation(path: &std::path::Path) -> bool {
     matches!(
         path.file_name().and_then(|n| n.to_str()),
-        Some("substitute_prefix_demo.tnt" | "path_composition_store.tnt" | "alias_cycle.tnt")
+        Some("path_composition_store.tnt" | "alias_cycle.tnt")
     )
 }
 
