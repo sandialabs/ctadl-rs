@@ -13,7 +13,7 @@ but it is not used during indexing (only for fact generation).
 
 The rules are [`index_rules`] and [`hybrid_inlining_rules`], the call resolution by tracked call
 targets. The crate `ctadl-index-serial` runs them together under `ascent!`, and
-`ctadl_ascent::index_engine` calls it.
+`ctadl_ascent::index_engine` calls it with an [`EngineInput`].
 
 # Data Flow Analysis
 
@@ -1262,59 +1262,6 @@ fn anon_plus_swap_bytes(status: &str) -> Option<u64> {
     Some((kb("RssAnon")? + kb("VmSwap")?) * 1024)
 }
 
-/// Computes `alias_of_formal`: the whole-variable copy-closure of the formals and globals over
-/// ORIGINAL program copies. A variable `v` aliases formal `i` (in function `f`) when `v` is
-/// reachable FROM `f`'s formal `i`, following whole-variable copies (`copy_edge`) present in the
-/// original program in the direction of assignment only. The closure is inclusion-based
-/// (Andersen-style), not unification-based (Steensgaard-style): a copy `dst = src` lets `dst`
-/// inherit `src`'s formal-aliases and never the reverse, so a formal's alias set only ever grows
-/// downstream of the formal itself.
-///
-/// This depends only on `formal_param` and `copy_edge`, so it is computed in its own small fixpoint
-/// BEFORE the main ascent. Doing so keeps `copy_edge` out of the main engine entirely (one fewer
-/// relation + index there) and lets the aliasing summary rule consume `alias_of_formal` as a plain
-/// pre-populated input.
-fn compute_alias_of_formal(
-    formal_param: &[(FunctionId, FlowVariable, FormalType)],
-    mut copy_edge: Vec<(FunctionId, FlowVariable, FlowVariable)>,
-) -> Vec<(FunctionId, FlowVariable, Root)> {
-    // Base case: a formal whole-aliases itself. A `Copied` formal shares nothing with the caller,
-    // so a store through it or its aliases is no summary, and it gets no aliases at all. A
-    // global copied in a function aliases itself there too.
-    let mut alias_base: Vec<_> = formal_param
-        .iter()
-        .filter(|(_, _, ty)| *ty != FormalType::Copied)
-        .filter_map(|(infunc, v1, _)| v1.as_formal().map(|i| (*infunc, *v1, Root::formal(i))))
-        .collect();
-    alias_base.extend(
-        copy_edge
-            .iter()
-            .filter_map(|(f, _, src)| src.as_global().map(|g| (*f, *src, Root::global(g)))),
-    );
-    alias_base.sort_unstable();
-    alias_base.dedup();
-    // Keep only the copies that flow AWAY from a formal.
-    let before = copy_edge.len();
-    copy_edge.retain(|(_, dst, _)| dst.as_formal().is_none());
-    log::debug!(
-        "alias_of_formal: dropped {} formal-destination copy edges ({} of {} retained)",
-        before - copy_edge.len(),
-        copy_edge.len(),
-        before
-    );
-    let pre = ascent_run! {
-        relation alias_of_formal(FunctionId, FlowVariable, Root) = alias_base;
-        relation copy_edge(FunctionId, FlowVariable, FlowVariable) = copy_edge;
-        // A destination of an original copy inherits the source's formal-aliases. Recursive
-        // relation FIRST so the join drives by the `alias_of_formal` delta and probes `copy_edge`
-        // via its `0_2` index, rather than re-scanning all of `copy_edge` each iteration.
-        alias_of_formal(infunc, dst, i) <--
-            alias_of_formal(infunc, src, i),
-            copy_edge(infunc, dst, src);
-    };
-    pre.alias_of_formal
-}
-
 /// `<component>`, the path of an intent's target component.
 pub static COMPONENT_PATH: LazyLock<Path> =
     LazyLock::new(|| Path::from_symbol_names(["<component>"]));
@@ -1477,7 +1424,7 @@ ascent_source! {
     // Real program field-stores (`v.p = ...`, non-empty destination path). Gates the aliasing rule.
     relation prog_store(FunctionId, FlowVariable, Path);
     // A variable that whole-aliases a formal or a global through original program copies,
-    // precomputed by `compute_alias_of_formal`. Unlike `locals(v, empty, formal, empty)`, it leaves
+    // precomputed by `ctadl-index-serial`'s pre-pass. Unlike `locals(v, empty, formal, empty)`, it leaves
     // out inter-procedural / summary-derived copies and the write-backs onto the formal at the
     // return. Feeds the aliasing summary rule.
     relation alias_of_formal(FunctionId, FlowVariable, Root);
@@ -1533,7 +1480,7 @@ ascent_source! {
     // `[n]` of the path (`n != m`, leaving the adjustment `[n - m]`) or absorbed by a `#value`
     // (`[m].#value = #value`). The extended path is then built, and kept only if admissible, by
     // `PathSet::concat`. Every non-empty `locals` path and edge source path is admissible, which
-    // `run_engine!` checks in debug builds.
+    // `ctadl-index-serial` checks in debug builds.
 
     // S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from `a.p4` give
     // `v1.p1` reached from `a.p4`.
@@ -1568,7 +1515,8 @@ ascent_source! {
 
     // Compute assignments from call sites
     //
-    // The assignments from call sites are seeded with the program's own (`EngineInput::new`).
+    // The assignments from call sites are seeded with the program's own (`ctadl-index-serial`'s
+    // pre-pass).
 
     // Compute assignments from summaries: an unconditional summary at every site that calls
     // its function, under the site's condition. A conditional one is applied by rule 3.2.
@@ -1919,7 +1867,7 @@ ascent_source! {
     // instantiate the resolvent in the parameters of the summary. The target is carried
     // opaquely as a `CallTargetObject`; its variant is only tested later at call resolution.
     // The target must be stored at the whole path `p`, and `p` must be admissible: every
-    // non-empty `critical_summary` path is (`run_engine!` checks it in debug builds), and the
+    // non-empty `critical_summary` path is (`ctadl-index-serial` checks it in debug builds), and the
     // empty path only when it is a member.
     establishes_direct(f, d, g, insn) <--
         critical_summary(f, n, p),
@@ -2176,31 +2124,26 @@ ascent_source! {
         call_target_assign_like(&GLOBAL_FRAME, v, p, t);
 }
 
-/// What one run of the index engine starts from: the facts, plus what is derived from them before
-/// the fixpoint. `ctadl-index-serial` hands it to [`run_engine!`](crate::run_engine).
+/// What one run of an index engine starts from: the facts, plus what every engine derives from
+/// them before its fixpoint. An engine crate's `run` takes it; anything only one engine needs it
+/// derives itself.
 pub struct EngineInput<'a> {
-    /// The facts, with `assign` taken out: it is in `assign_like`.
     pub facts: IndexFacts,
+    /// `facts.call`, unpacked into `(caller, insn, callee)`.
     pub call: Vec<(FunctionId, InsnId, FunctionId)>,
     pub config: IndexConfig,
-    pub assign_like: Vec<AssignLikeRow>,
-    pub prog_store: Vec<(FunctionId, FlowVariable, Path)>,
-    pub alias_of_formal: Vec<(FunctionId, FlowVariable, Root)>,
+    /// The admissible paths, as rows and as a set.
     pub paths: Vec<(Path,)>,
     pub path_set: PathSetRef,
     pub index_timeout: std::time::Duration,
     pub index_memory_limit: Option<u64>,
     pub id_map: Option<&'a IdMap>,
-    pub initial_assign: usize,
-    pub initial_call_target_assign: usize,
-    pub initial_summary: usize,
-    pub initial_formals: usize,
     pub num_functions: usize,
     pub num_variables: usize,
 }
 
 impl<'a> EngineInput<'a> {
-    pub fn new(mut facts: IndexFacts, config: IndexConfig, id_map: Option<&'a IdMap>) -> Self {
+    pub fn new(facts: IndexFacts, config: IndexConfig, id_map: Option<&'a IdMap>) -> Self {
         watch_peak_footprint();
         use hashbrown::hash_set::HashSet;
         let num_functions = facts
@@ -2222,17 +2165,12 @@ impl<'a> EngineInput<'a> {
             .collect::<HashSet<_>>()
             .len();
 
-        let initial_assign = facts.assign.len();
-        let initial_call_target_assign = facts.call_target_assign.len();
-        let initial_summary = facts.summary.len();
-        let initial_formals = facts.formal_param.len();
-
         log::debug!(
             "[mem cp] entry (facts loaded): {:.1} MB | assign={} summary={} formals={}",
             phys_footprint_mb(),
-            initial_assign,
-            initial_summary,
-            initial_formals
+            facts.assign.len(),
+            facts.summary.len(),
+            facts.formal_param.len()
         );
 
         // The assign-derived paths and `facts.paths` overlap heavily, so unify them
@@ -2251,77 +2189,6 @@ impl<'a> EngineInput<'a> {
         log::debug!(
             "[mem cp] + program_paths ({} rows): {:.1} MB",
             program_paths.len(),
-            phys_footprint_mb()
-        );
-        // Whole-variable copies (`x = y`, both sides empty path) from the ORIGINAL program
-        // assignments only -- NOT the derived `assign_like` closure (which also contains
-        // inter-procedural argument copies and summary-induced edges). Used to compute
-        // `alias_of_formal` for the aliasing summary rule.
-        let copy_edge: Vec<_> = facts
-            .assign
-            .iter()
-            .filter(|(_, dst, src)| dst.1.is_empty() && src.1.is_empty())
-            .map(|(site, dst, src)| {
-                let InsnSiteId { func_id, .. } = InsnSiteId::unpack_from_slice(&**site).unwrap();
-                (func_id, dst.0, src.0)
-            })
-            .collect();
-        log::debug!(
-            "[mem cp] + copy_edge ({} rows): {:.1} MB",
-            copy_edge.len(),
-            phys_footprint_mb()
-        );
-        // Assignments from the original program whose destination path is non-empty.
-        let prog_store: Vec<_> = facts
-            .assign
-            .iter()
-            .filter(|(_, dst, _)| !dst.1.is_empty())
-            .map(|(site, dst, _)| {
-                let InsnSiteId { func_id, .. } = InsnSiteId::unpack_from_slice(&**site).unwrap();
-                (func_id, dst.0, dst.1)
-            })
-            .collect();
-        log::debug!(
-            "[mem cp] + prog_store ({} rows): {:.1} MB",
-            prog_store.len(),
-            phys_footprint_mb()
-        );
-        let mut assign_like: Vec<_> = std::mem::take(&mut facts.assign)
-            .into_iter()
-            .map(|(site, dst, src)| {
-                let InsnSiteId { func_id, .. } = InsnSiteId::unpack_from_slice(&*site).unwrap();
-                (func_id, dst.0, dst.1, src.0, src.1)
-            })
-            .collect();
-        // A `--summary` project's program-level flows are edges of the global frame.
-        assign_like.extend(std::mem::take(&mut facts.global_flow).into_iter().map(
-            |(dst, p1, src, p2)| {
-                (
-                    crate::facts::GLOBAL_FRAME,
-                    FlowVariable::global(dst),
-                    p1,
-                    FlowVariable::global(src),
-                    p2,
-                )
-            },
-        ));
-        // Semantics: S10's copies `p_i = a_i` and `r = ret`, written as edges in both directions
-        // between the actual and the call-arg vertex. The reverse edge stands for S8's backward
-        // rule through the copy, filtered by `isout` and the formal's `FormalType`:
-        // `SharedFields` is S8's "the empty suffix moves forward only". `Shared` also writes the
-        // whole variable back ("shared formals" row, adds), and `Copied` writes nothing back
-        // ("copied formals" row, loses). They are facts, so they are built here, straight into
-        // `assign_like`'s seed, rather than derived in the fixpoint and merged through its delta.
-        assign_like.reserve(2 * facts.actual_param.len());
-        for (site, n, FlowVertex(v, p, ..)) in &facts.actual_param {
-            let InsnSiteId { func_id, insn_id } = InsnSiteId::unpack_from_slice(&**site).unwrap();
-            let cv = call_arg!(insn_id, *n);
-            assign_like.push((func_id, *v, *p, cv, Path::empty()));
-            assign_like.push((func_id, cv, Path::empty(), *v, *p));
-        }
-        log::debug!(
-            "[mem cp] + assign_like ({} rows, facts.assign consumed): {:.1} MB",
-            assign_like.len(),
             phys_footprint_mb()
         );
         // Model paths = paths introduced by summaries ONLY. Do NOT fold `facts.paths` in here:
@@ -2351,12 +2218,6 @@ impl<'a> EngineInput<'a> {
             .collect();
         let deref_paths = config.deref_paths;
 
-        let alias_of_formal = compute_alias_of_formal(&facts.formal_param, copy_edge);
-        log::debug!(
-            "[mem cp] + alias_of_formal ({} rows), about to enter ascent_run: {:.1} MB",
-            alias_of_formal.len(),
-            phys_footprint_mb()
-        );
         let mut all_program_paths = program_paths;
         all_program_paths.extend(
             facts
@@ -2391,14 +2252,14 @@ impl<'a> EngineInput<'a> {
             LazyLock::force(p);
         }
         log::debug!(
-            "[mem cp] + paths ({} rows), about to enter ascent_run: {:.1} MB",
+            "[mem cp] + paths ({} rows): {:.1} MB",
             paths.len(),
             phys_footprint_mb()
         );
 
         // The limits are checked between iterations, so a run stops at the first iteration
-        // boundary past one and keeps what it derived; `run_engine!` then marks the result
-        // partial and logs the per-rule and per-SCC times. No time limit is `Duration::MAX`.
+        // boundary past one and keeps what it derived, marked partial. No time limit is
+        // `Duration::MAX`.
         let index_memory_limit = config.index_memory_limit;
         let index_timeout = config
             .index_timeout
@@ -2414,18 +2275,11 @@ impl<'a> EngineInput<'a> {
             facts,
             call,
             config,
-            assign_like,
-            prog_store,
-            alias_of_formal,
             paths,
             path_set,
             index_timeout,
             index_memory_limit,
             id_map,
-            initial_assign,
-            initial_call_target_assign,
-            initial_summary,
-            initial_formals,
             num_functions,
             num_variables,
         }
@@ -2451,331 +2305,10 @@ pub mod rules_prelude {
     pub use packed_struct::PackedStructSlice;
 }
 
-/// The function and instruction of a packed site, for [`run_engine!`](crate::run_engine), which
-/// expands where `packed_struct`'s traits need not be in scope.
+/// The function and instruction of a packed site, for the engine crates, which need not have
+/// `packed_struct`'s traits in scope.
 pub fn unpack_site(site: &PackedInsnSiteId) -> InsnSiteId {
     InsnSiteId::unpack_from_slice(&**site).unwrap()
-}
-
-/// Runs one engine: seeds the program `$prog_ty` from an [`EngineInput`], runs it to fixpoint, logs
-/// what it found, and returns the [`IndexResult`].
-///
-/// A macro because the program type is declared by `ascent!` in the engine crate
-/// (`ctadl-index-serial`), downstream of this one.
-//
-// Relation inputs are set here rather than as inline `= <init>` initializers, because the
-// declared struct's `Default::default()`, where ascent would place those, has no access to
-// these locals.
-#[macro_export]
-macro_rules! run_engine {
-    ($prog_ty:ty, $input:expr) => {{
-        let $crate::index_engine::EngineInput {
-            facts,
-            call,
-            config,
-            assign_like,
-            prog_store,
-            alias_of_formal,
-            paths,
-            path_set,
-            index_timeout,
-            index_memory_limit,
-            id_map,
-            initial_assign,
-            initial_call_target_assign,
-            initial_summary,
-            initial_formals,
-            num_functions,
-            num_variables,
-        } = $input;
-        let mut prog = <$prog_ty>::default();
-        prog.formal_param = facts.formal_param.into_iter().collect();
-        prog.actual_param = facts.actual_param.into_iter().collect();
-        prog.call = call.into_iter().collect();
-        prog.call_target_assign = facts
-            .call_target_assign
-            .into_iter()
-            .map(|(site_id, vx, obj)| {
-                let $crate::facts::InsnSiteId { func_id, .. } = $crate::index_engine::unpack_site(&site_id);
-                (func_id, vx, obj)
-            })
-            .collect();
-        prog.callee_info = facts
-            .callee_info
-            .into_iter()
-            .map(|(site_id, vx, dispatch_key)| {
-                let $crate::facts::InsnSiteId { func_id, insn_id } = $crate::index_engine::unpack_site(&site_id);
-                (func_id, insn_id, vx.0, vx.1, dispatch_key)
-            })
-            .collect();
-        prog.callee_resolvents = facts.callee_resolvents.into_iter().collect();
-        prog.summary = $crate::index_engine::distinct_seed(
-            facts
-                .summary
-                .into_iter()
-                .map(|(f, n1, p1, n2, p2)| (f, n1, p1, n2, p2, $crate::index_engine::Cond::Always)),
-        );
-        prog.deep_summary = facts.deep_summary.iter().copied().collect();
-        let deep_on = $crate::index_engine::site::DeepOn::default();
-        if !facts.deep_summary.is_empty() {
-            prog.deep_on = vec![(deep_on.clone(),)].into_iter().collect();
-        }
-        prog.const_str_assign = facts
-            .const_str_assign
-            .into_iter()
-            .map(|(site_id, vx, value)| {
-                let $crate::facts::InsnSiteId { func_id, .. } = $crate::index_engine::unpack_site(&site_id);
-                (func_id, vx.0, vx.1, value)
-            })
-            .collect();
-        prog.intent_frame = facts.intent_frame.into_iter().collect();
-        prog.intent_send = facts.intent_send.into_iter().collect();
-        prog.intent_filter = facts.intent_filter.into_iter().collect();
-        prog.intent_component = facts.intent_component.into_iter().collect();
-        let force_partial = config.force_partial;
-        prog.config = vec![(config,)].into_iter().collect();
-        prog.assign_like = $crate::index_engine::distinct_seed(
-            assign_like
-                .into_iter()
-                .map(|(f, v1, p1, v2, p2)| (f, v1, p1, v2, p2, $crate::index_engine::Cond::Always)),
-        );
-        prog.prog_store = prog_store.into_iter().collect();
-        prog.alias_of_formal = alias_of_formal.into_iter().collect();
-        prog.paths = paths.iter().cloned().collect();
-        prog.path_set = vec![(path_set.clone(),)].into_iter().collect();
-        // `fnptr_call` compares against `C`'s handle: intern it here, not mid-run.
-        $crate::facts::CallDispatchKey::c();
-
-        let interned_before = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
-        let fixpoint_start = std::time::Instant::now();
-        let mut stop_policy = $crate::index_engine::stop::StopPolicy::new(index_timeout, index_memory_limit);
-        let ran_to_fixpoint = prog.run_until(|| {
-            stop_policy
-                .check(fixpoint_start.elapsed(), $crate::index_engine::footprint_bytes)
-                .is_some()
-        });
-        let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
-        let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
-        // A run that `force_partial` treats as stopped reports a time stop.
-        let stop_reason = (!reached_fixpoint).then(|| {
-            stop_policy.reason().unwrap_or($crate::index_engine::stop::StopReason::Timeout)
-        });
-        let stop_footprint_bytes = stop_policy.stop_footprint_bytes();
-        #[cfg(debug_assertions)]
-        $crate::index_engine::assert_admissible(
-            &path_set,
-            &prog.critical_summary,
-            &prog.locals,
-            &prog.assign_like,
-        );
-        let interned_after = $crate::index_engine::profile::MemoryProfile::frozen_interner_entries();
-        if reached_fixpoint {
-            log::info!("index fixpoint reached in {fixpoint_secs:.1} s");
-        } else if ran_to_fixpoint {
-            log::warn!(
-                "index fixpoint reached in {fixpoint_secs:.1} s, but treated as stopped (force_partial)"
-            );
-        } else if let (Some(limit), Some(footprint)) = (index_memory_limit, stop_footprint_bytes) {
-            log::warn!(
-                "index run stopped at its memory limit ({:.1} GiB; footprint {:.1} GiB) without \
-                 reaching fixpoint; results and stats below are PARTIAL",
-                limit as f64 / (1u64 << 30) as f64,
-                footprint as f64 / (1u64 << 30) as f64,
-            );
-        } else {
-            log::warn!(
-                "index run TIMED OUT after {:?} without reaching fixpoint; results and stats below are PARTIAL",
-                index_timeout
-            );
-        }
-        log::debug!(
-            "[mem cp] ascent_run returned (transient input buffers dropped): {:.1} MB",
-            $crate::index_engine::phys_footprint_mb()
-        );
-        log::debug!("index scc times: {}", prog.scc_times_summary());
-        // Every relation's tuple count, straight from ascent's own generated summary. This
-        // is the census the rule-time ranking is normalized against (time per tuple), so it
-        // has to cover ALL relations. The counts describe the fixpoint's state at the moment it
-        // stopped -- which, under `CTADL_INDEX_TIMEOUT_SECS`, is the partial state we are trying
-        // to characterize.
-        log::debug!(
-            "[relsizes] index relation sizes:\n{}",
-            prog.relation_sizes_summary()
-        );
-        let has_deep_sites = !prog.deep_assign.is_empty();
-        let conditional_locals = $crate::index_engine::conditional_count(&prog.locals);
-        let conditional_assign_like = $crate::index_engine::conditional_count(&prog.assign_like);
-        log::debug!(
-            "[relsizes] conditional rows: assign_like {}, locals {}",
-            conditional_assign_like,
-            conditional_locals,
-        );
-        let mut profile = $crate::index_engine::profile::IndexProfile {
-            reached_fixpoint,
-            timeout_secs: (index_timeout != std::time::Duration::MAX).then(|| index_timeout.as_secs()),
-            memory_limit_bytes: index_memory_limit,
-            stop_reason,
-            stop_footprint_bytes,
-            fixpoint_secs,
-            ..$crate::index_engine::profile::IndexProfile::from_summaries(
-                &prog.relation_sizes_summary(),
-                &prog.scc_times_summary(),
-            )
-        };
-        log::debug!(
-            "[mem cp] after relation census (nothing drained yet): {:.1} MB",
-            $crate::index_engine::phys_footprint_mb()
-        );
-        profile.memory.fixpoint_interned = interned_after
-            .into_iter()
-            .map(|(name, n)| (name, n - interned_before[name]))
-            .collect();
-        profile.memory.interned.insert(
-            "PathSet",
-            $crate::index_engine::profile::Stats {
-                entries: path_set.len(),
-                bytes: path_set.bytes(),
-            },
-        );
-        // Counted only on a stopped run, so a run that reaches its fixpoint pays nothing.
-        let heavy = (!reached_fixpoint).then(|| {
-            let scan_start = std::time::Instant::now();
-            let rows = $crate::index_engine::locals_rows_by_function(
-                &prog.locals,
-                id_map.map_or(0, |m| m.functions().count()),
-            );
-            let total = rows.total();
-            let found = $crate::index_engine::heavy_functions(
-                &rows,
-                force_partial.unwrap_or($crate::index_engine::HEAVY_MIN_ROWS),
-            );
-            let functions: Vec<_> = found
-                .functions
-                .iter()
-                .map(|&(function, rows)| $crate::index_engine::HeavyFunction {
-                    function,
-                    name: $crate::index_engine::func_name(id_map, function).to_string(),
-                    rows,
-                })
-                .collect();
-            log::info!(
-                "counted each function's locals rows in {:.2} s: {total} rows, {} heavy, top share {:?}%",
-                scan_start.elapsed().as_secs_f64(),
-                functions.len(),
-                found.top_share_percent,
-            );
-            (total, functions, found.top_share_percent)
-        });
-        let (locals_total, heavy_functions, top_share_percent) = heavy.unwrap_or_default();
-        profile.heavy_functions = heavy_functions
-            .iter()
-            .map(|h| $crate::index_engine::profile::HeavyFunctionProfile {
-                name: h.name.clone(),
-                rows: h.rows,
-                share_percent: (h.rows as u128 * 100 / locals_total as u128) as u32,
-            })
-            .collect();
-        profile.site_out_scans = deep_on.scans();
-        if has_deep_sites {
-            let (always, conditional) = $crate::index_engine::site_source_counts(&prog.locals);
-            profile.site_source_locals_always = Some(always);
-            profile.site_source_locals_conditional = Some(conditional);
-            profile.max_sites_per_function = Some($crate::index_engine::max_sites_per_function(
-                prog.deep_assign.iter(),
-            ));
-        }
-        if has_deep_sites || !facts.deep_summary.is_empty() {
-            $crate::index_engine::deep_counts::record(
-                &$crate::index_engine::deep_counts::DeepRelations {
-                    deep_summary: &prog.deep_summary,
-                    deep_assign: &prog.deep_assign,
-                    call_site: &prog.call_site,
-                    deep_under: &prog.deep_under,
-                    deep_above: &prog.deep_above,
-                    deep_out: &prog.deep_out,
-                    site_out: &prog.site_out,
-                    formal_param: &prog.formal_param,
-                    locals: &prog.locals,
-                    path_set: &path_set,
-                    id_map,
-                },
-                &mut profile,
-            );
-        }
-        if let Some(mut dump) = $crate::index_engine::dump::RelationDump::from_env(id_map) {
-            $crate::dump_relations!(&mut dump, prog);
-            dump.finish(&prog.relation_sizes_summary());
-        }
-        let call_target_assign_like_out = std::mem::take(&mut prog.call_target_assign_like);
-        log::trace!(
-            "hybrid inlining relations:\n{}",
-            $crate::index_engine::HybridInliningRelations {
-                critical_summary: &prog.critical_summary,
-                resolvent: &prog.resolvent,
-                call_target_assign_like: &call_target_assign_like_out,
-                assign_like: &prog.assign_like,
-                locals: &prog.locals,
-                summary: &prog.summary,
-                id_map,
-            }
-        );
-
-        let mut assign_like_out = $crate::index_engine::always_rows(&prog.assign_like);
-        let summary_out = $crate::index_engine::always_rows(&prog.summary);
-        let global_flow_out = $crate::index_engine::global_flow_rows(&assign_like_out);
-        // Saved grouped by function, so a reader can find one function's rows without the
-        // whole table. The order within a function is the relation's; nothing relies on it.
-        // Sorted after `global_flow_rows` so that table keeps the relation's order.
-        assign_like_out.sort_unstable_by_key(|r| r.0);
-        let deep_assign_out = $crate::index_engine::distinct_rows(prog.deep_assign.iter());
-
-        let stats = $crate::index_engine::IndexStats {
-            profile,
-            initial_assign,
-            final_assign_like: assign_like_out.len(),
-            initial_formals,
-            final_locals: prog.locals.len() - conditional_locals,
-            initial_call_target_assign,
-            final_call_target_assign_like: call_target_assign_like_out.len(),
-            initial_summary,
-            final_summary: summary_out.len(),
-            num_functions,
-            num_variables,
-            reached_variables: $crate::index_engine::reached_variables(&prog.locals),
-            initial_callee_info: prog.callee_info.len(),
-            final_resolved_call: prog.resolved_call.len(),
-            hybrid_critical_summary: prog.critical_summary.len(),
-            hybrid_resolvent: prog.resolvent.len(),
-            hybrid_context_assign: conditional_assign_like,
-            hybrid_context_locals: conditional_locals,
-            hybrid_context_summary: $crate::index_engine::conditional_count(&prog.summary),
-            heavy_functions,
-            locals_total,
-            top_share_percent,
-        };
-        stats.log();
-        if stats.hybrid_context_locals > 0 {
-            log::debug!(
-                "{}",
-                $crate::index_engine::context_histogram(&prog.locals, &prog.resolvent, id_map).trim_end()
-            );
-        }
-
-        $crate::index_engine::IndexResult {
-            summary: summary_out,
-            assign_like: assign_like_out,
-            call_target_assign_like: call_target_assign_like_out,
-            resolved_call: prog.resolved_call.into_iter().collect(),
-            const_reaches: prog.const_reaches.into_iter().collect(),
-            intent_pair: prog.intent_pair.into_iter().collect(),
-            paths: prog.paths.into_iter().collect(),
-            external_function: facts.external_function,
-            global_flow: global_flow_out,
-            deep_summary: $crate::index_engine::distinct_rows(prog.deep_summary.iter()),
-            deep_assign: deep_assign_out,
-            stats,
-        }
-    }};
 }
 
 #[cfg(test)]
