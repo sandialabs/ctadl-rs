@@ -272,9 +272,11 @@ read(setmetatable({}, Acct))
 read(setmetatable({}, Plain))
 "#;
 
-/// Every `actual_param` row with a parameter's index is an `actual_arg` row, path and all. Its
-/// wiring to the call's argument vertex, both ways, is the analysis's rule: the loader adds no
-/// `assign` row for it, so `assign` is the facts' own.
+/// Every `actual_param` row with a parameter's index is an `actual_arg` row, path and all, and
+/// the parameter slots hold nothing else. Its wiring to the call's argument vertex, both ways,
+/// is the analysis's rule: the loader adds no `assign` row for it, so `assign` is the facts'
+/// own. The special slots (`CALLEE_SLOT`, `INTENT_SLOT`) come from other facts and have their
+/// own tests.
 #[test]
 #[ignore = "red: phase 14"]
 fn actual_param_wires_both_ways_onto_arg_vertices() {
@@ -287,7 +289,11 @@ fn actual_param_wires_both_ways_onto_arg_vertices() {
         .map(|(s, i, FlowVertex(v, p))| (site(s).insn_id, **i, *v, *p))
         .collect();
     assert!(!expected.is_empty(), "the fixture passes no argument");
-    assert_eq!(sorted(&l.program.actual_arg), expected);
+    let params: BTreeSet<_> = sorted(&l.program.actual_arg)
+        .into_iter()
+        .filter(|r| r.1 < INTENT_SLOT)
+        .collect();
+    assert_eq!(params, expected);
     assert_eq!(l.program.assign.len(), l.facts.assign.len());
 }
 
