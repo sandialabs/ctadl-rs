@@ -609,21 +609,18 @@ fn the_test_builder_accepts_the_rewritten_form() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 #[should_panic(expected = "address")]
 fn the_analysis_rejects_an_address_destination() {
     HybridAnalysis::for_program(&one_assign(&[o(8)], &[]));
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 #[should_panic(expected = "address")]
 fn the_analysis_with_a_path_set_rejects_an_address_destination() {
     HybridAnalysis::for_program_with_paths(&one_assign(&[f("f"), o(8)], &[]), PathSet::default());
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_analysis_accepts_the_rewritten_form() {
     run_hybrid(&one_assign(&[], &[o(-8)]));
     run_hybrid(&one_assign(&[o(8), DEREF], &[]));

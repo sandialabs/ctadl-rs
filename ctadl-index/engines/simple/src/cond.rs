@@ -577,8 +577,17 @@ impl Cond {
     /// The first guard not yet stated over `q`'s parameters — one that must
     /// be discharged or renamed against `q`'s own points-to sets before the
     /// fact can be used. `holder` is the procedure whose row holds `self`.
+    ///
+    /// First in S's order of guards, by content ([`guard_content_cmp`]), not in stored order:
+    /// the stored order compares paths by their interned ids, which depend on the order in
+    /// which the process interned them, and the guard chosen here decides which staged facts
+    /// are derived.
     pub fn first_open(&self, holder: FunctionId, q: FunctionId) -> Option<Guard> {
-        self.0.iter().find(|g| !g.is_closed_in(holder, q)).cloned()
+        self.0
+            .iter()
+            .filter(|g| !g.is_closed_in(holder, q))
+            .min_by(|a, b| guard_content_cmp(a, b))
+            .cloned()
     }
 
     /// Every guard is over one of `q`'s parameters.
@@ -918,6 +927,113 @@ pub type HybridSummary = BTreeSet<Guarded>;
 // path, then signature, then outcomes, and paths by root kind (local, parameter, return slot,
 // call argument, call result, global), then the root's name or index, then the accessors one by
 // one (field, index, `[π]`, offset, `deref`, `#value`), a proper prefix first.
+
+/// The order of two guards by content, as [`guard_cmp_in`] orders their names except that
+/// statements, functions and signatures compare by id: kind, then path ([`path_content_cmp`]),
+/// then signature and outcomes. Ids of functions and statements follow their names' order in
+/// a program the EDB reader read.
+fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
+    fn rank(g: &Guard) -> u8 {
+        match g {
+            Guard::Dispatch { .. } => 0,
+            Guard::IndexConst { .. } => 1,
+            Guard::IndexAlloc { .. } => 2,
+        }
+    }
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| path_content_cmp(a.path(), b.path()))
+        .then_with(|| match (a, b) {
+            (
+                Guard::Dispatch { sig, callees, .. },
+                Guard::Dispatch {
+                    sig: s2,
+                    callees: c2,
+                    ..
+                },
+            ) => sig
+                .content_cmp(s2)
+                .then_with(|| callees.as_slice().cmp(c2.as_slice())),
+            (Guard::IndexConst { values, .. }, Guard::IndexConst { values: v2, .. }) => {
+                let (x, y) = (values.as_slice(), v2.as_slice());
+                x.iter()
+                    .zip(y)
+                    .map(|(s, t)| s.content_cmp(t))
+                    .find(|o| o.is_ne())
+                    .unwrap_or_else(|| x.len().cmp(&y.len()))
+            }
+            _ => Ordering::Equal,
+        })
+}
+
+/// The order of two access paths by content, as [`path_cmp_in`] orders their names except
+/// that a call's vertices compare by statement id.
+fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
+    fn rank(b: &Base) -> u8 {
+        match b {
+            Base::Var(_) => 0,
+            Base::Param(_) => 1,
+            Base::Ret(_) => 2,
+            Base::Arg(..) => 3,
+            Base::ArgRet(..) => 4,
+            Base::Global(_) => 5,
+        }
+    }
+    let (x, y) = (a.base.base(), b.base.base());
+    let base = match (x, y) {
+        (Base::Var(u), Base::Var(v)) => u.content_cmp(&v),
+        (Base::Param(i), Base::Param(j)) | (Base::Ret(i), Base::Ret(j)) => i.cmp(&j),
+        (Base::Arg(s, i), Base::Arg(t, j)) | (Base::ArgRet(s, i), Base::ArgRet(t, j)) => {
+            s.cmp(&t).then(i.cmp(&j))
+        }
+        (Base::Global(g), Base::Global(h)) => g.content_cmp(&h),
+        _ => rank(&x).cmp(&rank(&y)),
+    };
+    base.then_with(|| accessors_cmp(a.accessors, b.accessors))
+}
+
+/// The order of two guarded constraints' names in `cx`, as S's derived order sorts them: the
+/// constraint's kind (path, allocation, constant), its destination, its value, then the
+/// condition.
+pub(crate) fn guarded_cmp_in(cx: Cx<'_>, a: &Guarded, b: &Guarded) -> Ordering {
+    fn rank(c: &Constraint) -> u8 {
+        match c {
+            Constraint::Path { .. } => 0,
+            Constraint::Tag { .. } => 1,
+            Constraint::Const { .. } => 2,
+        }
+    }
+    let n = cx.names;
+    let sup = |c: &Constraint| match c {
+        Constraint::Path { sup, .. }
+        | Constraint::Tag { sup, .. }
+        | Constraint::Const { sup, .. } => *sup,
+    };
+    let (x, y) = (&a.constraint, &b.constraint);
+    rank(x)
+        .cmp(&rank(y))
+        .then_with(|| path_cmp_in(cx, &sup(x), &sup(y)))
+        .then_with(|| match (x, y) {
+            (Constraint::Path { sub: s, .. }, Constraint::Path { sub: t, .. }) => {
+                path_cmp_in(cx, s, t)
+            }
+            (Constraint::Tag { sub: s, .. }, Constraint::Tag { sub: t, .. }) => {
+                n.object(*s).cmp(&n.object(*t))
+            }
+            (Constraint::Const { sub: s, .. }, Constraint::Const { sub: t, .. }) => {
+                s.as_str().cmp(t.as_str())
+            }
+            _ => Ordering::Equal,
+        })
+        .then_with(|| {
+            let (c, d) = (a.cond.sorted_in(cx), b.cond.sorted_in(cx));
+            c.iter()
+                .zip(&d)
+                .map(|(g, h)| guard_cmp_in(cx, g, h))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| c.len().cmp(&d.len()))
+        })
+}
 
 /// The order of two guards' names in `cx`.
 fn guard_cmp_in(cx: Cx<'_>, a: &Guard, b: &Guard) -> Ordering {

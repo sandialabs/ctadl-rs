@@ -218,7 +218,6 @@ fn both_store_program() -> Program {
 // alone, one of the set's outcomes, so it discharges the literal both at
 // `mcZ` and, through `mid`, at `mm`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_set_literal_is_discharged_by_an_allocation_of_one_outcome() {
     let l = lock();
     let prog = both_store_program();
@@ -265,7 +264,6 @@ fn entry_facts(h: &HybridAnalysis, entries: &[&str]) -> BTreeSet<(Proc, AccessPa
 // for one fact, and Cartesian has nothing to merge or lose: the decisions
 // and points-to sets at `mcY` and `mcZ` match DNF's.
 #[test]
-#[ignore = "red: phase 13"]
 fn cartesian_keeps_decisions_that_one_receiver_settles() {
     let l = lock();
     let prog = caller_decided_program(&["Y", "Z"]);
@@ -338,7 +336,6 @@ fn correlated_program() -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn cartesian_loses_only_the_correlation_between_receivers() {
     let l = lock();
     let prog = correlated_program();
@@ -418,7 +415,6 @@ fn programs() -> BTreeMap<String, Program> {
 // builds only one-outcome literals and never merges; Cartesian never holds
 // more than one conjunction per fact.
 #[test]
-#[ignore = "red: phase 13"]
 fn cartesian_points_and_resolve_include_dnfs() {
     let l = lock();
     let mut failures = Vec::new();

@@ -68,7 +68,6 @@ fn context_insensitive(_prog: &Program) -> HybridAnalysis {
 // =========================================================================
 
 #[test]
-#[ignore = "red: phase 13"]
 fn id_publishes_exactly_figure_2b() {
     // `X id(X x) { X tv = x; return tv; }` — both locals eliminated.
     let h = run_hybrid(&figure1::program());
@@ -79,7 +78,6 @@ fn id_publishes_exactly_figure_2b() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn published_summaries_never_mention_a_local() {
     let h = run_hybrid(&figure1::program());
     for (owner, summary) in h.summaries() {
@@ -148,7 +146,6 @@ fn dispatch(_q: &str, i: ArgIdx, callee: &str) -> Guard {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn service_verifies_both_assertions() {
     let h = run_hybrid(&figure1::program());
 
@@ -163,7 +160,6 @@ fn service_verifies_both_assertions() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn foo_and_mid_decide_the_critical_call_conditionally() {
     // Figure 3(a) and 3(b), with the deferred call written as what it does
     // under each outcome instead of a placeholder: one guarded constraint per
@@ -199,7 +195,6 @@ fn foo_and_mid_decide_the_critical_call_conditionally() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn bar1_and_bar2_match_figures_3c_and_3f() {
     // Once the receiver is pinned, the guard is discharged and only the
     // matching outcome survives. bar1 is the identity, bar2 always returns
@@ -220,7 +215,6 @@ fn bar1_and_bar2_match_figures_3c_and_3f() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_spurious_call_edge_is_never_derived() {
     // The precision claim of Figure 1: no path from bar1 reaches Z.poly, and
     // none from bar2 reaches Y.poly — not even conditionally.
@@ -255,7 +249,6 @@ fn the_spurious_call_edge_is_never_derived() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_receiver_is_what_keeps_a_decision_conditional() {
     // foo and mid cannot decide the call: the receiver holds a path rooted
     // at a parameter, i.e. `pt(recv) ∩ free(𝔞) ≠ ∅`. So every decision they
@@ -281,7 +274,6 @@ fn the_receiver_is_what_keeps_a_decision_conditional() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn resolution_happens_inside_the_one_fixpoint() {
     // `resolve` is ordinary IDB, derived in the same stratum as the `points`
     // fixpoint it reads and feeds. foo decides L25 for Y.poly under a guard,
@@ -309,7 +301,6 @@ fn resolution_happens_inside_the_one_fixpoint() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn there_is_one_decision_per_context_root_and_no_call_strings() {
     // The call-string design derived a fresh instance of L25 per callsite it
     // crossed, and duplicates at `service`. Here a decision settles at the
@@ -346,7 +337,6 @@ fn there_is_one_decision_per_context_root_and_no_call_strings() {
 // =========================================================================
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_monomorphic_virtual_call_is_devirtualized_not_deferred() {
     // Same shape as Figure 1's foo, but the interface has one implementor,
     // so `|dispatch(⊤, proc)| = 1` and the site is an ordinary direct call.
@@ -400,7 +390,6 @@ fn a_monomorphic_virtual_call_is_devirtualized_not_deferred() {
 /// summary. Nothing special is needed for that: S2 is monotone, so the
 /// Ascent fixpoint handles recursive summaries natively.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_recursive_summary_is_just_a_fixpoint() {
     let mut prog = Program::default();
     prog.procedure = vec![(p("rid"),)];
@@ -498,7 +487,6 @@ fn recursive_program() -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn recursion_terminates_without_a_k_limit() {
     let h = run_hybrid(&recursive_program());
     // `rec` holds the call conditionally, guarded on its own receiver, and
@@ -518,7 +506,6 @@ fn recursion_terminates_without_a_k_limit() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_receiver_the_recursion_passes_down_is_decided_at_main() {
     // The call-string design gave up at the k-limit inside `rec` and
     // ⊤-summarized, admitting Z.poly and leaking `l14`. Conditionally, the
@@ -538,7 +525,6 @@ fn a_receiver_the_recursion_passes_down_is_decided_at_main() {
 /// the result back through an *alias* of the base needs suffix congruence,
 /// `b ⊇ a ⟹ b.f ⊇ a.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn suffix_congruence_carries_a_store_through_an_alias() {
     let mut prog = Program::default();
     prog.procedure = vec![(p("through"),)];
@@ -572,7 +558,6 @@ fn suffix_congruence_carries_a_store_through_an_alias() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_constant_index_behaves_like_a_field() {
     let mut prog = Program::default();
     prog.procedure = vec![(p("cell"),)];
@@ -611,7 +596,6 @@ fn a_constant_index_behaves_like_a_field() {
 // =========================================================================
 
 #[test]
-#[ignore = "red: phase 13"]
 fn every_published_constraint_is_well_formed() {
     let h = run_hybrid(&figure1::program());
     let prog = figure1::program();
@@ -640,7 +624,6 @@ fn every_published_constraint_is_well_formed() {
 // =========================================================================
 
 #[test]
-#[ignore = "red: phase 13"]
 fn getp_and_setp_decide_their_map_access_per_candidate() {
     // Figure 6(a), conditionally: the index lives in `par_2`, so each access
     // is decided once per value some caller actually passes — `"cur"` for
@@ -672,7 +655,6 @@ fn getp_and_setp_decide_their_map_access_per_candidate() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn build_is_index_and_context_sensitive() {
     // Figure 6(d). `build` supplies the constants, which discharge exactly
     // one guard per access, and the summary relates `par_1@build["cur"]` to
@@ -719,7 +701,6 @@ fn k_zero_loses_index_sensitivity_to_pi() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn an_index_that_is_not_a_constant_is_undecidable() {
     // N4 proper: nothing free reaches the index in `build`, but `pt(key)`
     // holds an allocation site rather than constants, so the guard that
@@ -752,7 +733,6 @@ fn an_index_that_is_not_a_constant_is_undecidable() {
 /// load-only base `q` holds `src`'s symbolic `par_3["a"]` at `q["a"]`, as
 /// `u = q.f` would make `q.f` hold `par_3.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_variable_index_on_a_local_base_acts_as_a_field() {
     let mut b = common::B::default();
     b.proc_("cell", &["this", "arr", "x", "src"]);
@@ -822,7 +802,6 @@ fn a_variable_index_on_a_local_base_acts_as_a_field() {
 ///
 /// The facts are nonsense — this program is never run, only copied.
 #[test]
-#[ignore = "red: phase 13"]
 fn every_edb_relation_is_copied_into_the_analysis() {
     let mut prog = Program::default();
 
@@ -972,7 +951,6 @@ fn chained_critical_program() -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_chained_critical_resolves_from_what_actually_flows() {
     let h = run_hybrid(&chained_critical_program());
     let a = stmt("M2");
@@ -1098,7 +1076,6 @@ fn chained_guard_program() -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_chained_guard_is_rewritten_in_terms_of_the_feeder() {
     let h = run_hybrid(&chained_guard_program());
     assert_eq!(
@@ -1179,7 +1156,6 @@ fn cascade_program(n: usize) -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_cascade_of_decisions_is_one_fixpoint() {
     const N: usize = 24;
     let h = run_hybrid(&cascade_program(N));
@@ -1208,7 +1184,6 @@ fn a_cascade_of_decisions_is_one_fixpoint() {
 // value: only published roots (`par_i@p`, `ret@p`) are symbolic values.
 // Every program here has a critical call or map access.
 #[test]
-#[ignore = "red: phase 13"]
 fn no_program_holds_a_placeholder_as_a_value() {
     common::assert_no_placeholder_values([
         ("figure1", run_hybrid(&figure1::program())),
@@ -1312,7 +1287,6 @@ fn var_to_var_edges(h: &HybridAnalysis, proc_: &str) -> BTreeSet<String> {
 // the actuals. At `r = foo(a, b)`, `ret@foo ⊇ par_0@foo.f` becomes
 // `⟨M5⟩:res ⊇ ⟨M5⟩:arg0.f`, and the call is wired both ways to its actuals.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_known_call_instantiates_its_summary_between_its_argument_vertices() {
     let h = run_hybrid(&known_call_program());
     assert_eq!(rendered(&h.summaries(), "foo"), ["ret@foo ⊇ par_0@foo.f"]);
@@ -1408,7 +1382,6 @@ fn critical_call_program() -> Program {
 // condition, and `h` publishes what it always did. `h` itself, called from
 // `mY` at a known call, gets the same vertices at `mY5`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_decided_critical_call_instantiates_between_its_argument_vertices() {
     let h = run_hybrid(&critical_call_program());
     let s = stmt("H1");
@@ -1458,7 +1431,6 @@ fn a_decided_critical_call_instantiates_between_its_argument_vertices() {
 // `M3`, never on the actual variable. `main` reads the witness `new Y()`
 // from `⟨M3⟩:arg0` through the wiring.
 #[test]
-#[ignore = "red: phase 13"]
 fn demand_lifts_through_a_known_call_onto_its_argument_vertex() {
     let h = run_hybrid(&recursive_program());
     let r2 = stmt("R2");
@@ -1485,7 +1457,6 @@ fn demand_lifts_through_a_known_call_onto_its_argument_vertex() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_per_call_vertex_programs_hold_no_placeholder_value() {
     common::assert_no_placeholder_values([
         ("known_call", run_hybrid(&known_call_program())),
@@ -1550,7 +1521,6 @@ fn two_slot_program() -> Program {
 // `w`'s values and its catch variable only `v`'s, each through its own
 // result vertex.
 #[test]
-#[ignore = "red: phase 13"]
 fn exception_flows_through_its_own_slot() {
     let h = run_hybrid(&two_slot_program());
     assert_eq!(
@@ -1625,7 +1595,6 @@ fn rethrow_program() -> Program {
 // catches it from slot 1 and rethrows it through its own slot 1, and `a`'s
 // catch variable gets `v`. Nothing reaches slot 0 anywhere.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_thrown_value_reaches_an_outer_caller() {
     let h = run_hybrid(&rethrow_program());
     assert_eq!(rendered(&h.summaries(), "c"), ["ret1@c ⊇ par_0@c"]);
@@ -1646,7 +1615,6 @@ fn throwing_poly_lib() -> common::B {
 // x.poly(o, v)` catches `v`, a `Z` receiver catches nothing, and the
 // slot-0 result gets nothing either way.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_thrown_value_crosses_a_locally_decided_call() {
     for (main, ty, caught) in [("mY", "Y", &["{lv@mY}"][..]), ("mZ", "Z", &[][..])] {
         let mut b = throwing_poly_lib();
@@ -1685,7 +1653,6 @@ fn caller_decided_throw_program(types: &[&str]) -> Program {
 // rethrow under it. The `Y` caller discharges the guard and catches its
 // `v`; the `Z` caller catches nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_thrown_value_crosses_a_caller_decided_call_under_its_guard() {
     let h = run_hybrid(&caller_decided_throw_program(&["Y", "Z"]));
     let caught = pt_guarded(&h, "hc", "e@hc");
@@ -1730,7 +1697,6 @@ fn thrown_store_program() -> Program {
 // `⟨M2⟩:res1.f ⊇ ⟨M2⟩:arg0`, and suffix congruence through `e ⊇ ⟨M2⟩:res1`
 // gives the caller `v`'s value at `e.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_on_a_thrown_object_reaches_the_catch_variable() {
     let h = run_hybrid(&thrown_store_program());
     assert_eq!(
@@ -1766,7 +1732,6 @@ fn a_store_on_a_thrown_object_reaches_the_catch_variable() {
 // destination, must still be moved, to `par_0@t.f ⊇ d`; the `T1` store only
 // puts `.f` in the path set.
 #[test]
-#[ignore = "red: phase 13"]
 fn the_store_rule_skips_every_return_slot_of_its_own_procedure() {
     let mut b = common::B::default();
     b.proc_("t", &["a@t", "b@t", "c@t", "d@t"]);
@@ -1797,7 +1762,6 @@ fn the_store_rule_skips_every_return_slot_of_its_own_procedure() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_return_slot_programs_hold_no_placeholder_value() {
     common::assert_no_placeholder_values([
         ("two_slot", run_hybrid(&two_slot_program())),
@@ -1900,7 +1864,6 @@ fn unread_result_program(read: bool) -> Program {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn an_unread_result_vertex_gets_no_instantiated_rows() {
     let h = run_hybrid(&unread_result_program(false));
     assert_eq!(rows_at(&h, "main", &res("M2", 0)), set(&[]));
@@ -1919,7 +1882,6 @@ fn an_unread_result_vertex_gets_no_instantiated_rows() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_read_result_vertex_keeps_its_instantiated_rows() {
     let h = run_hybrid(&unread_result_program(true));
     assert_eq!(pt(&h, "main", "r"), set(&["{lx}"]));
@@ -1939,7 +1901,6 @@ fn a_read_result_vertex_keeps_its_instantiated_rows() {
 // The summaries, decisions and every row not at an unread result vertex are
 // the same whether or not the results are read.
 #[test]
-#[ignore = "red: phase 13"]
 fn reading_a_result_changes_nothing_but_its_own_rows() {
     let (u, r) = (
         run_hybrid(&unread_result_program(false)),
@@ -1997,13 +1958,11 @@ fn check_only_slot_bound(read: RetIdx, var: &str, value: &str) {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn an_unread_slot_0_is_skipped_while_slot_1_is_read() {
     check_only_slot_bound(1, "e", "{lv}");
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn an_unread_slot_1_is_skipped_while_slot_0_is_read() {
     check_only_slot_bound(0, "r", "{lw}");
 }
@@ -2043,7 +2002,6 @@ fn side_effect_program(read: bool) -> Program {
 // the store whether or not it reads `t`'s result, and `main`'s `x` gets both
 // fields.
 #[test]
-#[ignore = "red: phase 13"]
 fn side_effects_survive_an_unread_result() {
     let u = run_hybrid(&side_effect_program(false));
     let r = run_hybrid(&side_effect_program(true));
@@ -2064,7 +2022,6 @@ fn side_effects_survive_an_unread_result() {
 // onto `par_0@mid.f`, but `⟨D1⟩:arg0.f ⊇ ⟨D1⟩:arg1` already gives that, as
 // the equal summaries above check.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_through_an_unread_result_gets_no_rows() {
     let u = run_hybrid(&side_effect_program(false));
     assert_eq!(rows_at(&u, "mid", &res("D1", 0)), set(&[]));
@@ -2098,7 +2055,6 @@ fn guarded_return_program(types: &[&str], read: bool) -> Program {
 // A guarded summary instantiated onto an unread result is staged nowhere:
 // no `raw` row of the caller has its destination at the result vertex.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_guarded_summary_onto_an_unread_result_is_not_staged() {
     let u = run_hybrid(&guarded_return_program(&["Y", "Z"], false));
     for main in ["mcY", "mcZ"] {
@@ -2113,7 +2069,6 @@ fn a_guarded_summary_onto_an_unread_result_is_not_staged() {
 // Whether or not the guarded result is read, the summaries and decisions are
 // the same, and so are the guarded side effects through the arguments.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_unread_guarded_result_leaves_the_decisions_unchanged() {
     let types = ["Y", "Z"];
     let u = run_hybrid(&guarded_return_program(&types, false));
@@ -2160,7 +2115,6 @@ fn an_unread_guarded_result_leaves_the_decisions_unchanged() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_unread_result_programs_hold_no_placeholder_value() {
     common::assert_no_placeholder_values([
         ("unread_result", run_hybrid(&unread_result_program(false))),
@@ -2196,7 +2150,6 @@ fn store_into_param_lib() -> common::B {
 
 // `mid(x) { D1: t(x); }` publishes `t`'s store through its parameter.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_void_callees_store_into_its_parameter_reaches_the_callers_summary() {
     let mut b = store_into_param_lib();
     b.proc_("mid", &["x@mid"]);
@@ -2212,7 +2165,6 @@ fn a_void_callees_store_into_its_parameter_reaches_the_callers_summary() {
 
 // Two levels: `pass(p) { P1: t(p); }`, `mid(x) { D1: pass(x); }`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_void_callees_store_into_its_parameter_reaches_two_levels_up() {
     let mut b = store_into_param_lib();
     b.proc_("pass", &["p@pass"]);
@@ -2292,7 +2244,6 @@ fn merge_leaks(symbolic: bool) -> Vec<String> {
 // store `y.g`'s value into `x`'s object: `mid` publishes nothing at
 // `par_0@mid.g`, just as without the call.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_merged_argument_does_not_alias_its_objects_fields() {
     assert_eq!(merge_leaks(false), Vec::<String>::new());
 }
@@ -2300,7 +2251,6 @@ fn a_merged_argument_does_not_alias_its_objects_fields() {
 // The same with a symbolic value: `y.g = w` must not give
 // `par_0@mid.g ⊇ par_1@mid`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_merged_argument_does_not_alias_a_symbolic_field_value() {
     assert_eq!(merge_leaks(true), Vec::<String>::new());
 }
@@ -2418,14 +2368,12 @@ fn decides_like_a_java_one(key: &str) {
 
 // A Lua `o:poly(..)` key decides exactly as `poly(Obj)` does.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_lua_method_key_decides_like_a_java_one() {
     decides_like_a_java_one(LUA_KEY);
 }
 
 // A CIL `callvirt` key decides exactly as `poly(Obj)` does.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_cil_method_key_decides_like_a_java_one() {
     decides_like_a_java_one(CIL_KEY);
 }
@@ -2456,7 +2404,6 @@ fn edges_within_call(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Strin
 // there, and `o.f` stays empty. The same holds where the site is local:
 // `mY`'s `x = new Y` decides it, `mW`'s `x = new W` does not.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_undecided_critical_site_has_no_edges() {
     let mut b = common::poly_lib();
     b.proc_("hc", &["x@hc", "o@hc", "v@hc"]);

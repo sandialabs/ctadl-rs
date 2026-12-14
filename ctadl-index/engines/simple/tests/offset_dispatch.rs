@@ -122,7 +122,6 @@ fn assert_dispatched(h: &HybridAnalysis, w: &str) {
 // The `JNIEnv` layout itself: the environment points at the table, and the
 // entry is a function pointer at an offset of it. No adjustment.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_jnienv_shaped_table_entry_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
@@ -144,7 +143,6 @@ fn a_jnienv_shaped_table_entry_decides_the_call() {
 // The witness is at `Arg.[8].deref`, which only an adjusted match of
 // `e ⊇ tbl.[8]` against the key `tbl.[16].deref` fills.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_pointer_into_the_table_is_matched_with_an_adjustment() {
     let mut b = B::default();
     target(&mut b);
@@ -162,7 +160,6 @@ fn a_pointer_into_the_table_is_matched_with_an_adjustment() {
 // `[8].deref` is `[16].deref`, the entry is at `[20].deref`. Nothing is
 // witnessed or decided.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_entry_at_another_offset_decides_nothing() {
     let mut b = B::default();
     target(&mut b);
@@ -181,7 +178,6 @@ fn an_entry_at_another_offset_decides_nothing() {
 
 // `res = g(tbl.[8])`: an address actual instead of a copy.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_address_actual_into_the_table_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
@@ -198,7 +194,6 @@ fn an_address_actual_into_the_table_decides_the_call() {
 // The callee operand is itself a path actual, `(p.[8].deref)()`, with no
 // local copy in between.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_callee_operand_with_a_path_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
@@ -226,7 +221,6 @@ fn a_callee_operand_with_a_path_decides_the_call() {
 // Demand lifts through the forwarder with the offsets merged:
 // `par_0@g.[8].deref` becomes `par_0@h.[16].deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn demand_lifts_through_an_address_actual_with_the_offsets_merged() {
     let mut b = B::default();
     target(&mut b);
@@ -260,7 +254,6 @@ fn demand_lifts_through_an_address_actual_with_the_offsets_merged() {
 // The entry is written by a callee through an address actual, at
 // `tbl.[-8].[16].deref`, i.e. `tbl.[8].deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_entry_stored_through_an_address_actual_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
@@ -282,7 +275,6 @@ fn an_entry_stored_through_an_address_actual_decides_the_call() {
 // The entry is written through a parameter, so `h` holds it at the symbolic
 // `par_0@h.[16].deref` and `main` witnesses it through `h`'s summary.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_entry_stored_through_a_parameter_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
@@ -311,7 +303,6 @@ fn an_entry_stored_through_a_parameter_decides_the_call() {
 // pcode's layout: the table is in the one memory global, and `main` reads
 // it through the frame with the adjustment `[8]`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_table_in_the_global_frame_is_matched_with_an_adjustment() {
     let mut b = B::default();
     target(&mut b);

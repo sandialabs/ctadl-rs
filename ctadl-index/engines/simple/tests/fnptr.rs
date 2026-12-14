@@ -256,7 +256,6 @@ fn all_programs() -> Vec<(&'static str, Program)> {
 // is decided in `main` outright. `a` lands on `f`'s `par_0` — argument 0 is
 // the first real argument, not the callee — and `&f` does not.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_local_function_pointer_is_resolved_unconditionally() {
     let h = run_hybrid(&local_program());
     assert_eq!(
@@ -273,7 +272,6 @@ fn a_local_function_pointer_is_resolved_unconditionally() {
 // once per witnessed target, each under `par_0@g ⇝ target`, and each caller
 // discharges only its own. The two callers' arguments never mix.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_function_pointer_parameter_is_decided_per_caller() {
     let h = run_hybrid(&through_param_program());
     let g = p("g");
@@ -308,7 +306,6 @@ fn a_function_pointer_parameter_is_decided_per_caller() {
 // `o.cb = &f; g(o)` with `g(q) { t = q.cb; t() }`: the demand on
 // `par_0@g.cb` reaches `main`, which finds `&f` there and decides the call.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_function_pointer_in_a_field_is_decided_by_the_caller() {
     let h = run_hybrid(&field_program());
     assert_eq!(
@@ -335,7 +332,6 @@ fn a_function_pointer_in_a_field_is_decided_by_the_caller() {
 
 // Two addresses assigned into `x`: the call goes to both, unconditionally.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_pointer_with_two_targets_calls_both() {
     let h = run_hybrid(&two_targets_program());
     assert_eq!(
@@ -351,7 +347,6 @@ fn a_pointer_with_two_targets_calls_both() {
 // `x` the value `&f`, which decides the call outright. No guard or demand is
 // stated over a global.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_function_pointer_read_from_a_global_is_resolved() {
     let h = run_hybrid(&global_program());
     assert_eq!(
@@ -373,7 +368,6 @@ fn a_function_pointer_read_from_a_global_is_resolved() {
 // goes nowhere. The call through `x` in the same procedure still reaches
 // `f`. This catches an indirect call devirtualized by `sig_size == 1`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_call_through_a_non_function_value_reaches_nothing() {
     let h = run_hybrid(&never_reaches_program());
     assert_eq!(resolved(&h, "M4"), BTreeSet::new());
@@ -394,7 +388,6 @@ fn a_call_through_a_non_function_value_reaches_nothing() {
 // 0, so `f`'s `par_0` gets `&h`; `h` is never called; and the callee and
 // argument operands do not leak into each other through their vertices.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_callback_passed_as_argument_0_is_not_the_callee() {
     let h = run_hybrid(&callback_arg_program());
     assert_eq!(
@@ -411,7 +404,6 @@ fn a_callback_passed_as_argument_0_is_not_the_callee() {
 // `x = mk(); x(a)` where `mk` returns `&f`: the value arrives through the
 // known call's result vertex and decides the call outright.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_returned_function_pointer_is_resolved() {
     let h = run_hybrid(&returned_program());
     assert_eq!(
@@ -426,7 +418,6 @@ fn a_returned_function_pointer_is_resolved() {
 // `CALLEE_SLOT` actual without panicking, and no program holds a
 // placeholder as a value.
 #[test]
-#[ignore = "red: phase 13"]
 fn every_entry_point_takes_a_callee_slot_actual() {
     for (name, prog) in all_programs() {
         assert!(

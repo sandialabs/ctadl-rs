@@ -220,13 +220,11 @@ fn fixture_names() -> Vec<String> {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn s_parity_on_the_fixtures() {
     run_all("fixtures", &fixtures(), &fixture_names());
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn s_parity_on_the_corpus() {
     let Some(root) = std::env::var_os("SIMPLE_PARITY_CORPUS").map(PathBuf::from) else {
         return;

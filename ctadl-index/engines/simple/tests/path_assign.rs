@@ -163,7 +163,6 @@ fn store_then_load(foo_composed: bool, bar_composed: bool) -> Program {
 // caller that reads the same path back through another callee sees the
 // stored object. Under the old IR this needed a temporary per segment.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_two_segment_store_reaches_the_formal() {
     let h = run_hybrid(&store_then_load(true, false));
     let summaries = h.summaries();
@@ -177,7 +176,6 @@ fn a_two_segment_store_reaches_the_formal() {
 // publish the same summaries and give the caller the same points-to sets, in
 // every combination of the two forms.
 #[test]
-#[ignore = "red: phase 13"]
 fn load_chain_matches_composed_path() {
     let composed = run_hybrid(&store_then_load(true, true));
     assert_eq!(
@@ -203,7 +201,6 @@ fn load_chain_matches_composed_path() {
 // holds a symbolic path lands on that path extended by the whole
 // destination. `l` holds `par_0.f`, so `l.g = a` is `par_0.f.g ⊇ a`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_through_a_loaded_local_lands_on_the_formal_path() {
     let mut b = B::default();
     b.proc_("h", &["p", "a"]);
@@ -218,7 +215,6 @@ fn a_store_through_a_loaded_local_lands_on_the_formal_path() {
 // `par_0`, so the summary says `par_0.g ⊇ a`. A rule that only looks at what
 // the bare base `y` holds (the old one-segment store rule) misses it.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_below_a_stored_field_lands_on_what_the_field_holds() {
     let mut b = B::default();
     b.proc_("h", &["p", "a"]);
@@ -232,7 +228,6 @@ fn a_store_below_a_stored_field_lands_on_what_the_field_holds() {
 // it: `y = x.f.g` publishes `ret ⊇ par_0.f.g`, and in a caller that stored
 // `b` at `o.f` and `a` at `o.f.g`, the result holds `a` only.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_multi_segment_source_reads_the_whole_path() {
     let mut b = B::default();
     b.proc_("get", &["x"]);
@@ -257,7 +252,6 @@ fn a_multi_segment_source_reads_the_whole_path() {
 // `y = x.f.g` publishes `par_0.f.g.h`, a path no statement names whole.
 // Destination side: a value stored at `x.f.g.h` is read back through `y.h`.
 #[test]
-#[ignore = "red: phase 13"]
 fn suffix_congruence_extends_a_multi_segment_source() {
     let mut b = B::default();
     b.proc_("get", &["x"]);
@@ -321,7 +315,6 @@ fn conditional_base_program() -> Program {
 // guard. A caller passing a `Y` discharges it; a caller passing a `Z` must
 // not see the store at all.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_conditional_base_keeps_its_condition_through_the_store() {
     let h = run_hybrid(&conditional_base_program());
     assert_eq!(
@@ -353,7 +346,6 @@ fn conditional_summary_program() -> Program {
 // holds unconditionally, so `k` publishes the renamed guard alone. An entry
 // passing a `Y` sees the store; one passing a `Z` does not.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_conditional_summary_stores_through_a_formal_under_the_renamed_guard() {
     let h = run_hybrid(&conditional_summary_program());
     assert_eq!(
@@ -371,7 +363,6 @@ fn a_conditional_summary_stores_through_a_formal_under_the_renamed_guard() {
 // resolves through the wiring `⟨K1⟩:arg0 ⊇ x@k` onto `par_0@k`. `k`
 // publishes the same summary as before.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
     let h = run_hybrid(&conditional_summary_program());
     let s = stmt("K1");
@@ -447,7 +438,6 @@ fn conjoined_conditions_program() -> Program {
 // `par_0@k2 ⇝ Y.poly`. The published store needs both; neither alone is
 // sound. Of the four entries, only the one passing two `Y`s sees it.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_on_an_instantiated_edge_conjoins_both_conditions() {
     let h = run_hybrid(&conjoined_conditions_program());
     assert_eq!(
@@ -466,7 +456,6 @@ fn a_store_on_an_instantiated_edge_conjoins_both_conditions() {
 // locals, which the store rule moves onto its own formals, so all three
 // publish `par_0.f ⊇ par_1`, and an entry calling `outer` sees the store.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_publishes_through_a_chain_of_known_calls() {
     let mut b = B::default();
     b.proc_("leaf", &["p@leaf", "q@leaf"]);
@@ -498,7 +487,6 @@ fn a_store_publishes_through_a_chain_of_known_calls() {
 // instantiates `y.g.f ⊇ v`. `y` holds nothing symbolic, but `y.g` holds
 // `par_0@c`, so the split `.g · .f` lands the store on `par_0@c.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_on_an_instantiated_edge_lands_on_what_a_prefix_holds() {
     let mut b = B::default();
     b.proc_("leaf2", &["r@leaf2", "b@leaf2"]);
@@ -526,7 +514,6 @@ fn a_store_on_an_instantiated_edge_lands_on_what_a_prefix_holds() {
 // analysis must terminate, publish the one-step fact, and build no path the
 // set does not admit.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_of_a_variable_below_itself_terminates() {
     let mut b = B::default();
     b.proc_("cyc", &["y"]);
@@ -555,7 +542,6 @@ fn a_store_of_a_variable_below_itself_terminates() {
 // feeds back in with longer paths. Only the path set bounds that loop: the
 // analysis must terminate and build no path the set does not admit.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_recursive_store_through_a_parameter_terminates() {
     let mut b = B::default();
     b.proc_("rec", &["p", "v"]);
@@ -588,7 +574,6 @@ fn a_recursive_store_through_a_parameter_terminates() {
 // conditional-store programs holds a critical call's operand or result
 // placeholder as a value.
 #[test]
-#[ignore = "red: phase 13"]
 fn the_conditional_programs_hold_no_placeholder_value() {
     common::assert_no_placeholder_values([
         ("conditional_base", run_hybrid(&conditional_base_program())),

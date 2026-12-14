@@ -181,7 +181,6 @@ fn holds(q: &str, i: ArgIdx, field: &str, value: &str) -> String {
 // component "LR;" (activity) → R.onCreate
 // ```
 #[test]
-#[ignore = "red: phase 13"]
 fn an_explicit_intent_starts_the_named_component() {
     let mut b = B::default();
     activity(&mut b, "R.onCreate");
@@ -200,7 +199,6 @@ fn an_explicit_intent_starts_the_named_component() {
 
 // The component exists, but as a receiver: an activity send does not start it.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_component_of_another_kind_is_not_started() {
     let mut b = B::default();
     activity(&mut b, "R.onCreate");
@@ -215,7 +213,6 @@ fn a_component_of_another_kind_is_not_started() {
 
 // An intent with no string at its component or action is decided nowhere.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_intent_naming_nothing_is_not_delivered() {
     let mut b = B::default();
     activity(&mut b, "R.onCreate");
@@ -241,7 +238,6 @@ fn an_intent_naming_nothing_is_not_delivered() {
 // ```
 // A broadcast receiver gets the intent at `par_2`.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_implicit_intent_reaches_a_filter_for_its_action() {
     let mut b = B::default();
     receiver(&mut b, "Rcv.onReceive");
@@ -259,7 +255,6 @@ fn an_implicit_intent_reaches_a_filter_for_its_action() {
 // `text/plain`. A filter with no type matches whatever the intent's type,
 // as in T (`ctadl-index/src/index_engine/mod.rs:1728-1734`).
 #[test]
-#[ignore = "red: phase 13"]
 fn a_filter_s_mime_type_must_match_the_intent_s_type() {
     let mut b = B::default();
     for r in ["R1.onReceive", "R2.onReceive", "R3.onReceive"] {
@@ -293,7 +288,6 @@ fn a_filter_s_mime_type_must_match_the_intent_s_type() {
 
 // A filter that names a type needs the intent to have one.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_typed_filter_ignores_an_intent_with_no_type() {
     let mut b = B::default();
     receiver(&mut b, "R1.onReceive");
@@ -328,7 +322,6 @@ fn mime_matching_follows_t() {
 // that its parameter's `<component>` holds that name; each caller
 // discharges one.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_component_through_a_parameter_is_decided_per_caller() {
     let mut b = B::default();
     activity(&mut b, "R1.onCreate");
@@ -378,7 +371,6 @@ fn a_component_through_a_parameter_is_decided_per_caller() {
 // decision holds under either guard, and `main` discharges the one on
 // `par_1`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_component_name_passed_as_a_string_is_decided_by_the_caller() {
     let mut b = B::default();
     activity(&mut b, "R.onCreate");
@@ -417,7 +409,6 @@ fn a_component_name_passed_as_a_string_is_decided_by_the_caller() {
 // Both strings arrive through the parameter: the decision holds under the
 // conjunction of the two guards, and only `m1` meets both.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_action_and_a_type_through_a_parameter_are_a_conjunction() {
     let mut b = B::default();
     receiver(&mut b, "R1.onReceive");
@@ -457,7 +448,6 @@ fn an_action_and_a_type_through_a_parameter_are_a_conjunction() {
 // The type is local and the action arrives through the parameter: one
 // guard, on the action.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_local_type_and_an_action_through_a_parameter_need_one_guard() {
     let mut b = B::default();
     receiver(&mut b, "R1.onReceive");
@@ -508,7 +498,6 @@ fn writing_receivers(b: &mut B) {
 // The sender's own intent object: what the receiver writes into its copy
 // does not come back.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_receiver_s_writes_do_not_reach_a_local_intent() {
     let mut b = B::default();
     writing_receivers(&mut b);
@@ -529,7 +518,6 @@ fn a_receiver_s_writes_do_not_reach_a_local_intent() {
 // points to the symbolic `par_0@go`, and the store rule must not move the receiver's
 // write onto it, so `go` publishes nothing about `par_0.f` or `par_0.g`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_receiver_s_writes_do_not_reach_the_sender_s_parameter() {
     let mut b = B::default();
     writing_receivers(&mut b);

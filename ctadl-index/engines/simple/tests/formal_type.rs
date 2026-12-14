@@ -138,7 +138,6 @@ fn isout_mirrors_ctadl() {
 /// Rebinding writes the local `p` only, so nothing rooted at `par_0` is
 /// published, whatever its type. A caller's `o.f` keeps only its own value.
 #[test]
-#[ignore = "red: phase 13"]
 fn rebinding_a_parameter_never_reaches_the_caller() {
     for (name, ty) in [
         ("SharedFieldsRebind", SharedFields),
@@ -166,7 +165,6 @@ fn rebinding_a_parameter_never_reaches_the_caller() {
 /// `p.f <- v`. In SSA form, `p1 = q; p1.f = v`: the write lands on `q`'s
 /// object (`q` is undeclared, so `Shared`), not on `p`'s.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_write_after_rebinding_lands_on_the_new_object() {
     let mut b = B::default();
     let name = "SharedRebindThenWrite";
@@ -193,7 +191,6 @@ fn a_write_after_rebinding_lands_on_the_new_object() {
 /// `FieldWriteShared(p shared, v) { p.f = v; }`: `p.f <- v` in both, and a
 /// caller sees the write. Also with the formal undeclared (`Shared`).
 #[test]
-#[ignore = "red: phase 13"]
 fn a_field_write_reaches_the_caller_through_a_shared_parameter() {
     for ty in [Some(SharedFields), Some(Shared), None] {
         let mut b = B::default();
@@ -211,7 +208,6 @@ fn a_field_write_reaches_the_caller_through_a_shared_parameter() {
 /// still reaches the callee's own `p.f`, but neither its summary nor its
 /// caller.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_field_write_to_a_copied_parameter_is_not_published() {
     let mut b = B::default();
     proc_typed(&mut b, "fwc", &[("p", Some(Copied)), ("v", None)]);
@@ -228,7 +224,6 @@ fn a_field_write_to_a_copied_parameter_is_not_published() {
 /// `p.f </- v`, though the callee's write reaches `CallWritesCopied`'s own
 /// `p.f`. Its caller sees nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_callees_write_through_a_copied_parameter_is_not_published() {
     let mut b = B::default();
     proc_typed(
@@ -267,7 +262,6 @@ fn a_callees_write_through_a_copied_parameter_is_not_published() {
 /// `ca(p, v) { x = new A; p.f = x; p.g = v; }`: a copied `p` publishes
 /// neither the allocation nor the flow; a shared one publishes both.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_allocation_stored_below_a_copied_parameter_is_not_published() {
     for (ty, expect_summary, expect_f, expect_g) in [
         (
@@ -295,7 +289,6 @@ fn an_allocation_stored_below_a_copied_parameter_is_not_published() {
 /// The filter is per formal: `two(p copied, q, v) { p.f = v; q.f = v; }`
 /// publishes the write through `q` only.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_copied_parameter_does_not_filter_its_neighbours() {
     let mut b = B::default();
     proc_typed(
@@ -318,7 +311,6 @@ fn a_copied_parameter_does_not_filter_its_neighbours() {
 /// `rd(p copied) { $G.g = p; r = p.f; return r; }` publishes both, and the
 /// congruence row `$G.g.f ⊇ par_0.f` the read of `p.f` brings.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_copied_parameter_still_flows_to_the_return_and_globals() {
     let mut b = B::default();
     proc_typed(&mut b, "rd", &[("p", Some(Copied))]);
@@ -345,7 +337,6 @@ fn a_copied_parameter_still_flows_to_the_return_and_globals() {
 /// and a front end's rewrite writes the local. `isout_mirrors_ctadl`
 /// covers the empty path instead.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_whole_parameter_write_is_never_published() {
     for ty in [Copied, Shared, SharedFields] {
         let mut b = B::default();
@@ -361,7 +352,6 @@ fn a_whole_parameter_write_is_never_published() {
 /// in the parameter's own cell is not shared with the caller (T's S8), a
 /// value held in memory below it is.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_shared_fields_value_store_is_not_published() {
     let mut b = B::default();
     proc_typed(&mut b, "sv", &[("p", Some(SharedFields)), ("v", None)]);
@@ -381,7 +371,6 @@ fn a_shared_fields_value_store_is_not_published() {
 /// `main() { mid(o, v); }`. With `mid`'s `p` copied, the write reaches
 /// `mid`'s own `p.f` but not `main`'s `o.f`; with it shared, it does.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_copied_middle_frame_stops_write_back_to_the_top() {
     for (ty, expect) in [(Shared, vec!["{lv@main}"]), (Copied, vec![])] {
         let mut b = B::default();
@@ -414,7 +403,6 @@ fn a_copied_middle_frame_stops_write_back_to_the_top() {
 /// `setfp(p, a) { t = &g; p.fn = t; }`, `g(x) { }`,
 /// `main() { o = new Obj; v = new Obj; setfp(o, v); fp = o.fn; fp(v); }`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_function_value_stored_below_a_copied_parameter_resolves_nothing() {
     for (ty, expect) in [(Shared, vec!["g"]), (Copied, vec![])] {
         let mut b = B::default();

@@ -164,7 +164,6 @@ fn address_keyed_pub_rows(h: &HybridAnalysis) -> Vec<String> {
 // `default_for` must admit `[12].deref`, the normal form of the
 // concatenation of the program's `[8]` and `[4].deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn pointer_arithmetic_rebases() {
     let mut b = B::default();
     b.proc_("f", &["p"]);
@@ -183,7 +182,6 @@ fn pointer_arithmetic_rebases() {
 // x = new X; v = new V; x.[12].f = v; y = x.[8]; z = y.[4].f;   // z ∋ lv
 // ```
 #[test]
-#[ignore = "red: phase 13"]
 fn a_concrete_value_rebases_through_an_address_copy() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -200,7 +198,6 @@ fn a_concrete_value_rebases_through_an_address_copy() {
 // The adjusted key is an ordinary key afterwards: an exact copy of `y.[4]`
 // reads it on.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_adjusted_key_feeds_an_exact_copy() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -220,7 +217,6 @@ fn an_adjusted_key_feeds_an_exact_copy() {
 // `x.[8]` does not match `x.f`: S6 would give `y.[-8].f`, T rebases an
 // offset only against an offset or `#value`. Nothing reaches `y`.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_offset_source_does_not_match_a_field_key() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -242,7 +238,6 @@ fn an_offset_source_does_not_match_a_field_key() {
 // `[0]` vanishes, so `x.[0].f` is `x.f` and `y = x.[0]` is the copy `y = x`:
 // exact matching, no adjustment involved.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_zero_offset_is_the_base_itself() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -260,7 +255,6 @@ fn a_zero_offset_is_the_base_itself() {
 
 // A negative source offset: `x.[4].deref` matches `x.[-8]` with `[12]`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_negative_source_offset_adjusts_upward() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -275,7 +269,6 @@ fn a_negative_source_offset_adjusts_upward() {
 
 // A negative adjustment: `x.[4].deref` matches `x.[12]` with `[-8]`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_negative_adjustment() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -290,7 +283,6 @@ fn a_negative_adjustment() {
 // Offsets that cancel: `par_0.[8]` extended by `[-8].deref` is
 // `par_0.deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn offsets_that_cancel_leave_the_base() {
     let mut b = B::default();
     b.proc_("f", &["p"]);
@@ -318,7 +310,6 @@ fn chained_address_copies() -> Program {
 // With a path set that admits the intermediate `[-8]` and the result
 // `[8].f`, the junction merges and the flow is derived.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_extension_merges_with_the_value_s_trailing_offset() {
     let paths = PathSet::from_suffixes([path(".[-8]"), path(".[8].f")]);
     let h = run_hybrid_with_paths(&chained_address_copies(), paths);
@@ -331,7 +322,6 @@ fn an_extension_merges_with_the_value_s_trailing_offset() {
 // approximations register (ctadl-work/index-simplify/docs/limitations.md:70,
 // "loses").
 #[test]
-#[ignore = "red: phase 13"]
 fn the_default_set_drops_a_two_level_offset_merge() {
     let h = run_hybrid(&chained_address_copies());
     assert_eq!(rendered(&h, "f"), Vec::<String>::new());
@@ -346,7 +336,6 @@ fn the_default_set_drops_a_two_level_offset_merge() {
 // `z = y.[4]` matches the key `y.#value` with no adjustment (`[4].#value =
 // #value`), so `z.#value ∋ par_0`; `z` itself holds nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn value_is_terminal_and_absorbs_offsets() {
     let mut b = B::default();
     b.proc_("f", &["x"]);
@@ -366,7 +355,6 @@ fn value_is_terminal_and_absorbs_offsets() {
 // congruence gives `z ∋ par_0.#value.[4]`, which is `par_0.#value`, and
 // `y.#value.f` / `par_0.#value.f` are never built.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_value_source_absorbs_a_later_offset() {
     let mut b = B::default();
     b.proc_("f", &["x"]);
@@ -384,7 +372,6 @@ fn a_value_source_absorbs_a_later_offset() {
 // A `#value` key absorbs an offset source, concretely: `x.#value ∋ la` and
 // `y = x.[8]` give `y.#value ∋ la`, and nothing at `y`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_value_key_absorbs_an_offset_source() {
     let mut b = B::default();
     b.proc_("m", &[]);
@@ -406,7 +393,6 @@ fn a_value_key_absorbs_an_offset_source() {
 // - the store rule: `s` holds `par_0.#value` and `s.g = a` would give
 //   `par_0.#value.g`.
 #[test]
-#[ignore = "red: phase 13"]
 fn no_row_has_a_void_path() {
     let mut b = B::default();
     b.proc_("f", &["p"]);
@@ -457,7 +443,6 @@ fn the_test_builder_rejects_a_void_assign_path() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 #[should_panic(expected = "void")]
 fn the_analysis_rejects_a_void_assign_path() {
     let mut prog = Program::default();
@@ -496,7 +481,6 @@ fn validate_accepts_value_paths_that_are_not_void() {
 // and `isout` refuses `p.#value` for a `shared_fields` formal anyway
 // (facts.rs:1986).
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_at_value_is_not_shared_with_an_alias() {
     let mut b = B::default();
     b.proc_("f", &["p", "v"]);
@@ -509,7 +493,6 @@ fn a_store_at_value_is_not_shared_with_an_alias() {
 // The same through a field that holds the alias: `y.f ∋ par_0`, and the
 // store's rest past `y.f` is exactly `#value`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_at_value_below_a_field_alias_is_not_shared() {
     let mut b = B::default();
     b.proc_("f", &["p", "v"]);
@@ -524,7 +507,6 @@ fn a_store_at_value_below_a_field_alias_is_not_shared() {
 // not `#value`, so the store reaches the formal. Note this is narrower than
 // "skip every destination ending in `#value`".
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_at_a_value_held_in_memory_is_shared() {
     let mut b = B::default();
     b.proc_("f", &["p", "v"]);
@@ -558,7 +540,6 @@ fn ram_init(b: &mut B) {
 
 // The exact read is already there: `x = $ram.[100]; y = x.deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_frame_read_at_the_exact_address() {
     let mut b = B::default();
     ram_init(&mut b);
@@ -576,7 +557,6 @@ fn a_frame_read_at_the_exact_address() {
 // `z = $ram.[96]` sees `$ram.[100].deref ∋ la` at `z.[4].deref`. Neither
 // sees the other cell.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_frame_read_adjusts_an_offset() {
     let mut b = B::default();
     ram_init(&mut b);
@@ -600,7 +580,6 @@ fn a_frame_read_adjusts_an_offset() {
 
 // A frame key `$ram.#value` absorbs an offset read, as a local key does.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_frame_value_key_absorbs_an_offset_read() {
     let mut b = B::default();
     b.proc_("init", &[]);
@@ -621,7 +600,6 @@ fn a_frame_value_key_absorbs_an_offset_read() {
 // pcode's stack frame, `__stack_top.[k].deref` (pcode/lib.rs:1915-1932): a
 // local read through a stack pointer computed at another offset.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_stack_slot_read_through_an_adjusted_stack_pointer() {
     let mut b = B::default();
     b.proc_("f", &[]);
@@ -643,7 +621,6 @@ fn a_stack_slot_read_through_an_adjusted_stack_pointer() {
 // already carries its offset. Fails today only because `default_for` does
 // not normalize the concatenation `[4]·[8].deref` into `[12].deref`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_through_an_address_copy_lands_at_the_summed_offset() {
     let mut b = B::default();
     b.proc_("f", &["p", "v"]);
@@ -703,7 +680,6 @@ fn addr_two_aliases(b: &mut B) {
 // by exact source-side congruence, and publishing it is what lets an
 // address become an edge destination in the caller.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_callee_publishes_no_address_keyed_row() {
     let mut b = B::default();
     addr_callee(&mut b);
@@ -716,7 +692,6 @@ fn a_callee_publishes_no_address_keyed_row() {
 // nothing, so it publishes nothing (T: no summary, no `prog_store`).
 // Today: `par_0@m.[8] ⊇ par_1@m.[8]` and `par_1@m.[8] ⊇ par_0@m.[8]`.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_instantiated_address_edge_is_not_a_store() {
     let mut b = B::default();
     addr_callee(&mut b);
@@ -732,7 +707,6 @@ fn an_instantiated_address_edge_is_not_a_store() {
 // the exact read `x.[8].deref` sees and the read through `x.[4]` (exact
 // prefix `x`) does not; an adjusted source side would see it from both.
 #[test]
-#[ignore = "red: phase 13"]
 fn two_spellings_of_one_cell_read_the_same_set() {
     let mut b = B::default();
     addr_callee(&mut b);
@@ -756,7 +730,6 @@ fn two_spellings_of_one_cell_read_the_same_set() {
 // global's own path, `global_mention`, index_engine/mod.rs:1516-1518; frame
 // edges come only from `locals` keys, which are never addresses).
 #[test]
-#[ignore = "red: phase 13"]
 fn a_frame_address_edge_is_not_a_store() {
     let mut b = B::default();
     let (g, h1, h2, k) = (
@@ -798,7 +771,6 @@ fn a_frame_address_edge_is_not_a_store() {
 // concretely: `o.[12].deref ∋ la` comes back as `res.[12].deref`, and
 // `w = res.[4]` sees it at `w.[8].deref` (destination side, adjusted).
 #[test]
-#[ignore = "red: phase 13"]
 fn a_caller_reads_a_result_through_another_offset() {
     let mut b = B::default();
     addr_callee(&mut b);
@@ -822,7 +794,6 @@ fn a_caller_reads_a_result_through_another_offset() {
 // rule with S's general store rule. Needs `[12].deref` in the default path
 // set.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_caller_stores_through_a_result_at_another_offset() {
     let mut b = B::default();
     addr_callee(&mut b);
@@ -846,7 +817,6 @@ fn a_caller_stores_through_a_result_at_another_offset() {
 // `p_val.a.[100]` matches `p_val.a.[50]` with `[50]`, so the secret reaches
 // `result.c.[50].b.[50].contents`.
 #[test]
-#[ignore = "red: phase 13"]
 fn t_substitute_prefix_demo() {
     let mut b = B::default();
     b.proc_("Main", &[]);
@@ -880,7 +850,6 @@ fn t_substitute_prefix_demo() {
 // `[50]`. The paths are written as T's source has them, not normalized, so
 // the default path set must hold their normal forms.
 #[test]
-#[ignore = "red: phase 13"]
 fn t_complex_summary_test() {
     let mut b = B::default();
     b.proc_("C", &["input", "output"]);
@@ -913,7 +882,6 @@ fn t_complex_summary_test() {
 // `par_0.[2].deref`, the cell T's `sink(x.[2].deref)` reads. Needs
 // `[2].deref` (`[1]` · `[1].deref`) in the default path set.
 #[test]
-#[ignore = "red: phase 13"]
 fn t_numeric_transfer() {
     let mut b = B::default();
     b.proc_("Transfer", &["a", "b"]);
@@ -932,7 +900,6 @@ fn t_numeric_transfer() {
 
 // ctadl-ascent/tests/tnt/value_offset.tnt:4-22.
 #[test]
-#[ignore = "red: phase 13"]
 fn t_value_offset() {
     let mut b = B::default();
     // ValueThroughOffset: `x.#value = y; t = x.[8]; s.#value = t; sink(s)`.
@@ -956,7 +923,6 @@ fn t_value_offset() {
 // a.deref]`; and :141-150, `Fmt`: `where summaries [buf.deref.#value <-
 // n]`.
 #[test]
-#[ignore = "red: phase 13"]
 fn t_value_flow_summaries() {
     let mut b = B::default();
     b.proc_("Add", &["a", "b"]);
@@ -978,7 +944,6 @@ fn t_value_flow_summaries() {
 // ctadl-ascent/tests/tnt/value_flow.tnt:16-27 (ValueIsNotMemory) and
 // :152-160 (ValueReachesMemorySink).
 #[test]
-#[ignore = "red: phase 13"]
 fn t_value_flow_callers() {
     let mut b = B::default();
     // ValueIsNotMemory: `a.deref = source; t = value(a); x = t.deref`.
@@ -1011,7 +976,6 @@ fn t_value_flow_callers() {
 // S's allocations are not paths, so `p = new P; a = p.[8]` gives `a`
 // nothing and that half does not translate.)
 #[test]
-#[ignore = "red: phase 13"]
 fn t_offset_address() {
     let mut b = B::default();
     b.proc_("third", &["q"]);

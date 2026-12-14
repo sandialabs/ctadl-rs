@@ -43,7 +43,6 @@ fn assert_linear(family: &str, rows: &[BTreeMap<String, usize>]) {
 /// string any more, so every relation grows by a constant per level, and with
 /// no k-limit.
 #[test]
-#[ignore = "red: phase 13"]
 fn branching_is_linear_in_depth() {
     let rows: Vec<_> = (1..=10).map(|d| sizes(&branching(d, 2))).collect();
     assert_linear("branching", &rows);
@@ -53,7 +52,6 @@ fn branching_is_linear_in_depth() {
 /// Fifty implementations, one witnessed: only that one is ever decided,
 /// at any depth, and nothing scales with the CHA width.
 #[test]
-#[ignore = "red: phase 13"]
 fn fanout_materializes_only_the_witnessed_target() {
     let rows: Vec<_> = (1..=8).map(|d| sizes(&fanout(d, 50))).collect();
     assert_linear("fanout", &rows);
@@ -73,7 +71,6 @@ fn fanout_materializes_only_the_witnessed_target() {
 /// The answer is the precise one: `C0.poly` is the identity, so the entry's
 /// result is exactly its own argument.
 #[test]
-#[ignore = "red: phase 13"]
 fn fanout_and_branching_answer_precisely() {
     for prog in [fanout(6, 50), branching(6, 2)] {
         let h = run_hybrid(&prog);

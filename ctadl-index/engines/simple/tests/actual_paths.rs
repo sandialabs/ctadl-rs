@@ -103,7 +103,6 @@ fn entry_with_fresh_o_x(b: &mut B) {
 // `o.f ⊇ Arg(0)` carries it to `o.f.g` by destination-side congruence. The
 // store lands below `o.f`, not on `o` itself, so `o.g` stays empty.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_actual_with_a_path_receives_a_store() {
     let mut b = B::default();
     b.proc_("foo", &["p@foo", "v@foo"]);
@@ -122,7 +121,6 @@ fn an_actual_with_a_path_receives_a_store() {
 // give `lx ∈ Arg(0).g` by destination-side congruence, so `r` holds `lx`.
 // Reading `o.g` instead, as a bare actual `o` would, finds nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_actual_with_a_path_is_loaded_through() {
     let mut b = B::default();
     b.proc_("foo", &["p@foo"]);
@@ -147,7 +145,6 @@ fn an_actual_with_a_path_is_loaded_through() {
 // `Arg(0).deref ∋ lx` reaches `o.[8].deref`. The callee writes nothing at
 // `o.deref`, the start of the buffer.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_address_actual_receives_a_store_through_deref() {
     let mut b = B::default();
     b.proc_("f", &["p@f", "v@f"]);
@@ -170,7 +167,6 @@ fn an_address_actual_receives_a_store_through_deref() {
 // `.[4].deref` normalizes `o.[8].[4].deref` to `o.[12].deref`. Nothing
 // lands 4 past the buffer's start, as a bare actual `o` would put it.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_address_actual_receives_a_store_at_an_offset() {
     let mut b = B::default();
     b.proc_("f", &["p@f", "v@f"]);
@@ -195,7 +191,6 @@ fn an_address_actual_receives_a_store_at_an_offset() {
 // not equality: `g` may publish other sound rows about its vertices'
 // addresses, which this test is not about.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_through_an_address_actual_of_a_parameter_is_published() {
     let mut b = B::default();
     b.proc_("f", &["p@f", "v@f"]);
@@ -226,7 +221,6 @@ fn a_store_through_an_address_actual_of_a_parameter_is_published() {
 // in tests/write_back.rs, but the actual is `o.h`: the back edge
 // `o.h ⊇ Arg(1)` carries the decided `Arg(1).f ∋ lv` to `o.h.f`, not `o.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_locally_decided_call_stores_through_an_actual_with_a_path() {
     let mut b = poly_lib();
     b.entry_with_fresh_o_v("mF");

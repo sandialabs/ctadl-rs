@@ -530,7 +530,6 @@ fn all_programs() -> Vec<(&'static str, Program)> {
 // allocation-based `resolve` rule decides the call outright: `Y.poly`, under
 // no guard, with no demand raised and no `Z.poly` decision.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_static_receiver_decides_without_demand() {
     let h = run_hybrid(&static_receiver_program());
     let s = stmt("U3");
@@ -563,7 +562,6 @@ fn a_static_receiver_decides_without_demand() {
 // into `$C.f`, which pools in the frame, and `q`, which reads `$C.f`, gets it
 // back unconditionally.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_in_one_procedure_reaches_a_load_in_an_unrelated_one() {
     let h = run_hybrid(&store_and_unrelated_load_program());
     assert_eq!(
@@ -581,7 +579,6 @@ fn a_store_in_one_procedure_reaches_a_load_in_an_unrelated_one() {
 // at `$C.f`, which pools in the frame and reaches an unrelated reader. The
 // frame takes concrete values and globals only, never `set`'s `par_0`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_global_is_a_published_root() {
     let h = run_hybrid(&published_root_program());
     let cf = global("C", "f");
@@ -617,7 +614,6 @@ fn a_global_is_a_published_root() {
 // edge carries it to `$D.g`, and `r`, which reads `$D.g` and nothing else,
 // sees it.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_flow_between_globals_is_a_frame_edge() {
     let h = run_hybrid(&global_to_global_program());
     let frame_edge = h
@@ -647,7 +643,6 @@ fn a_flow_between_globals_is_a_frame_edge() {
 // nothing. So the frame, and a reader of `$C.f`, hold exactly `lo@mainY`.
 // More precise than ctadl-rs, which pools the guarded store unconditionally.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_conditional_store_to_a_global_pools_only_where_discharged() {
     let h = run_hybrid(&conditional_store_program());
     assert_eq!(
@@ -679,7 +674,6 @@ fn a_conditional_store_to_a_global_pools_only_where_discharged() {
 // `st` names `$D.g` only as a store destination, so it reads nothing: its
 // own `lO` is all it has at `$D.g`, never the frame's `lB`.
 #[test]
-#[ignore = "red: phase 13"]
 fn reads_are_keyed_by_path() {
     let h = run_hybrid(&keyed_by_path_program());
     let (cf, dg) = (gp("C", "f", &[]), gp("D", "g", &[]));
@@ -697,7 +691,6 @@ fn reads_are_keyed_by_path() {
 // which pools. `q` reads `$C.f.g`, gets `lA` there, and so `y = $C.f.g`
 // holds `lA`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_field_of_a_global_is_reached_through_congruence() {
     let h = run_hybrid(&field_of_global_program());
     assert_eq!(
@@ -761,7 +754,6 @@ fn global_guards(h: &HybridAnalysis) -> Vec<String> {
 // `global_and_param_receiver` is the sharp case, a receiver that holds both
 // `$C.f` and `par_0@k`, where the guard must name the parameter.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_global_never_appears_in_a_guard() {
     let mut failures = Vec::new();
     for (name, prog) in all_programs() {
@@ -792,7 +784,6 @@ fn a_global_never_appears_in_a_guard() {
 // holds the value `$C.f` itself, and no program here holds a per-call vertex
 // as a value.
 #[test]
-#[ignore = "red: phase 13"]
 fn globals_are_values_not_placeholders() {
     let h = run_hybrid(&static_receiver_program());
     let r = h.points().iter().find(|(q, k, v, _)| {
@@ -810,7 +801,6 @@ fn globals_are_values_not_placeholders() {
 // reads `$C.f` into `x`, so `x` holds `lA`, but `q` holds no row keyed at
 // `$C.f`, and so publishes nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_reader_holds_no_frame_value_at_the_global() {
     let h = run_hybrid(&store_and_unrelated_load_program());
     assert_eq!(always_objs(&h, &p("q"), &lv("x")), set(&["{lA}"]));
@@ -826,7 +816,6 @@ fn a_reader_holds_no_frame_value_at_the_global() {
 // A reader's callers do not inherit what it read: `q` publishes nothing
 // about `$C.f`, so `top`, which calls `q`, holds nothing keyed at `$C.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_reader_does_not_republish_to_its_callers() {
     let h = run_hybrid(&reader_called_program());
     assert_eq!(always_objs(&h, &p("q"), &lv("x")), set(&["{lA}"]));
@@ -838,7 +827,6 @@ fn a_reader_does_not_republish_to_its_callers() {
 // publishes no `pub_points` at `$C.f`, so its caller `top` holds nothing
 // keyed at `$C.f`. The frame has `lA`, and an unrelated reader sees it.
 #[test]
-#[ignore = "red: phase 13"]
 fn an_unconditional_store_into_a_global_is_not_published() {
     let h = run_hybrid(&storer_called_program());
     let cf = gp("C", "f", &[]);
@@ -858,7 +846,6 @@ fn an_unconditional_store_into_a_global_is_not_published() {
 //   holds `lo@h` at `$C.f` always, which pools, but publishes nothing at
 //   `$C.f`. `mainZ` holds nothing there.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_guarded_store_into_a_global_is_still_published() {
     let h = run_hybrid(&conditional_store_program());
     let cf = gp("C", "f", &[]);
@@ -895,7 +882,6 @@ fn a_guarded_store_into_a_global_is_still_published() {
 // It gives `$D.h.g ⊇ v` in `st`, which pools, and `rd`, reading `$D.h.g`,
 // sees `lV`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_store_through_a_global_held_in_the_frame() {
     let h = run_hybrid(&store_through_frame_alias_program());
     let alias = h.points().iter().find(|(q, k, v, cs)| {
@@ -917,7 +903,6 @@ fn a_store_through_a_global_held_in_the_frame() {
 // lands at `x.g`, so `y = x.g` holds `lA`. `q` holds nothing keyed at
 // `$C.f` or `$C.f.g`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_read_through_a_prefix_lands_at_the_extended_destination() {
     let h = run_hybrid(&read_through_prefix_program());
     assert_eq!(
@@ -935,7 +920,6 @@ fn a_read_through_a_prefix_lands_at_the_extended_destination() {
 // published guarded. `main` passes a `Y`, discharges it, and gets `lA` at
 // `o.f`. `q` holds nothing keyed at `$C.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_read_edge_keeps_its_condition() {
     let h = run_hybrid(&guarded_read_program());
     let pf = AccessPath::param(0).field("f");

@@ -48,7 +48,6 @@ fn max_suffix(h: &ctadl_index_simple::analysis::HybridAnalysis) -> usize {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_default_set_stops_a_list_walk_at_two_accessors() {
     let h = run_hybrid(&list_walk());
     assert_eq!(
@@ -60,7 +59,6 @@ fn the_default_set_stops_a_list_walk_at_two_accessors() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn a_supplied_set_admits_deeper_paths_and_no_others() {
     let paths = PathSet::from_suffixes([next(1), next(2), next(3)]);
     let h = run_hybrid_with_paths(&list_walk(), paths);
@@ -70,7 +68,6 @@ fn a_supplied_set_admits_deeper_paths_and_no_others() {
 }
 
 #[test]
-#[ignore = "red: phase 13"]
 fn the_program_s_own_accessors_are_always_admitted() {
     // An empty supplied set still admits `.next`, which the program itself
     // mentions; only composed paths are cut.
@@ -84,7 +81,6 @@ fn the_program_s_own_accessors_are_always_admitted() {
 // of a destination or source path. So the syntactic set holds every
 // non-empty suffix of every assign path, and checking one is not a miss.
 #[test]
-#[ignore = "red: phase 13"]
 fn every_suffix_of_an_assign_path_is_admitted() {
     let mut prog = Program::default();
     prog.procedure = vec![(p("q"),)];
@@ -130,7 +126,6 @@ fn every_suffix_of_an_assign_path_is_admitted() {
 /// congruence, and a store through an alias of a formal is checked by the
 /// store rule.
 #[test]
-#[ignore = "red: phase 13"]
 fn every_check_is_counted_against_its_rule() {
     let mut prog = list_walk();
     // st(p, v) { t = p; t.f = v; }

@@ -101,7 +101,6 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 // onto `o` itself, so the callee's `par_1.f ⊇ par_2` lands on `o.f ⊇ v`.
 // This already works, and is what the critical call must match.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_known_call_stores_through_its_actual() {
     let mut b = poly_lib();
     b.entry_with_fresh_o_v("mE");
@@ -119,7 +118,6 @@ fn a_known_call_stores_through_its_actual() {
 // `Arg(1).f` holds `lv`. Only the reverse edge `o ⊇ Arg(1)` lets
 // suffix congruence carry that to `o.f`, as `Y.poly(x, o, v)` would.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_locally_decided_call_stores_through_its_actual() {
     let mut b = poly_lib();
     b.entry_with_fresh_o_v("mF");
@@ -132,7 +130,6 @@ fn a_locally_decided_call_stores_through_its_actual() {
 // Precision: a `Z` receiver decides `Z.poly`, which stores nothing, so the
 // reverse edges must not invent a value at `o.f`.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_call_decided_to_a_non_storing_callee_stores_nothing() {
     let mut b = poly_lib();
     b.entry_with_fresh_o_v("mZ");
@@ -149,7 +146,6 @@ fn a_call_decided_to_a_non_storing_callee_stores_nothing() {
 // `par_1@hc.f` unconditionally, since `o` is `par_1@hc`; that is sound and
 // not what this test is about, so the check is membership, not equality.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_caller_decided_call_stores_through_its_actual_under_the_guard() {
     let h = caller_decided(&["Y", "Z"]);
     let of = pt_guarded(&h, "hc", "o@hc", &["f"]);
@@ -165,7 +161,6 @@ fn a_caller_decided_call_stores_through_its_actual_under_the_guard() {
 // with a destination path, and the vertex is not published. The `Y` caller
 // discharges the guard and sees `lv` at `o.f`; the `Z` caller sees nothing.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_caller_decided_call_stores_through_to_the_entry_caller() {
     let h = caller_decided(&["Y", "Z"]);
     assert_eq!(
@@ -182,7 +177,6 @@ fn a_caller_decided_call_stores_through_to_the_entry_caller() {
 // holds, `par_1@hd`, so `hd` publishes `par_1@hd.f ⊇ par_2@hd` (and only
 // that), and a caller of `hd` sees the store.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_known_call_through_a_formal_publishes_the_store() {
     let mut b = poly_lib();
     b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
@@ -204,7 +198,6 @@ fn a_known_call_through_a_formal_publishes_the_store() {
 // `⟨mK3⟩:arg0.f ⊇ ⟨mK3⟩:arg1`, not on `o.f ⊇ x`. The reverse edge
 // `o ⊇ ⟨mK3⟩:arg0` carries the store back to `o.f` by suffix congruence.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_known_call_writes_back_through_its_argument_vertex() {
     let mut b = B::default();
     b.proc_("foo", &["p@foo", "v@foo"]);
@@ -236,7 +229,6 @@ fn a_known_call_writes_back_through_its_argument_vertex() {
 // the instance is `⟨D1⟩:arg1.f ⊇ ⟨D1⟩:arg2`. The store rule moves it onto
 // what `⟨D1⟩:arg1` holds, `par_1@hd`, so `hd` still publishes the store.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_known_call_through_a_formal_publishes_the_store_from_its_argument_vertices() {
     let mut b = poly_lib();
     b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
@@ -278,7 +270,6 @@ fn a_known_call_through_a_formal_publishes_the_store_from_its_argument_vertices(
 // reads from, but the vertex is not a value: no `points` row of any program
 // here may hold an `Arg` or `ArgRet` path.
 #[test]
-#[ignore = "red: phase 13"]
 fn the_write_back_programs_hold_no_placeholder_value() {
     let known = {
         let mut b = poly_lib();
@@ -311,7 +302,6 @@ fn the_write_back_programs_hold_no_placeholder_value() {
 // reaches `o.f` and `w.f` through the slot as a node, and the slot keeps its
 // own rows as a key.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_locally_decided_actual_holds_only_allocations() {
     let h = locally_decided("mW", "Y");
     let o = AccessPath::var("o");
@@ -351,7 +341,6 @@ fn a_locally_decided_actual_holds_only_allocations() {
 // root, and no placeholder. The write-back still works through the slot as
 // a node: `o.f` holds `par_2@hc` under the `Y` guard.
 #[test]
-#[ignore = "red: phase 13"]
 fn a_caller_decided_actual_holds_its_formal_and_no_placeholder() {
     let h = caller_decided(&["Y", "Z"]);
     let o = AccessPath::var("o@hc");

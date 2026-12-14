@@ -369,12 +369,63 @@ impl HybridAnalysis {
     /// EDB's notation, [`write_edb_relations!`]), every derived relation
     /// ([`write_relation`]), and `path_set` as [`write_path_set`] writes it.
     /// See the module docs for the format.
-    ///
-    /// Not written yet: the rules fill it with one [`write_relation`] per
-    /// relation of the `ascent!` program.
     pub fn write_relations(&self, dir: impl AsRef<FsPath>) -> io::Result<()> {
-        let _ = dir.as_ref();
-        todo!()
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir)?;
+        write_edb_relations!(dir, self);
+        // Every derived relation of the `ascent!` program, in declaration
+        // order.
+        macro_rules! write_derived {
+            ($($name:ident),* $(,)?) => {
+                $(write_relation(dir, stringify!($name), &self.$name)?;)*
+            };
+        }
+        write_derived!(
+            eff_direct,
+            critical,
+            known_proc,
+            crit_origin,
+            call_crit,
+            load_crit,
+            store_crit,
+            index_crit,
+            intent_crit,
+            delivery_arg,
+            crit_sig,
+            decisive_slot,
+            decisive_key,
+            formal_ty,
+            edge,
+            points,
+            path_used,
+            edge_at_offset,
+            call_in,
+            pub_root,
+            out_root,
+            pub_edge,
+            pub_points,
+            call_site,
+            arg_points,
+            demand,
+            demand_arg,
+            witness,
+            witness_const,
+            witness_alloc,
+            resolve,
+            intent_str,
+            index_acc,
+            raw,
+            global_frame,
+            frame_key,
+            frame_offset_key,
+            global_store,
+            open_guard,
+            guard_alt,
+        );
+        let [(paths,)] = &self.path_set[..] else {
+            panic!("path_set holds {} rows, not one", self.path_set.len());
+        };
+        write_path_set(dir, paths.iter())
     }
 }
 
