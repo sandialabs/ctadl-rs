@@ -48,8 +48,9 @@ not comparable with the spec's firmware table, which used the command-injection 
 **Index segments in paths (spec §7.16).** `cir::PathSegment` gains `Index(Symbol)` (`[c]`) and
 `IndexUnknown` (`[π]`), S's `lv[c]` keys (`src/access_path.rs:163-176`). They are memory
 accesses like a field: no equation relates them to an offset, so normal form never merges them
-with one. They keep S's classification (`src/access_path.rs:259-266`): only a field or `deref`
-after `#value` is void, so `#value.[c]` and `#value.[π]` are not void. They are spelled `.[c]`
+with one. After `#value` an index is void, as a field or `deref` is: `#value.[c]` and
+`#value.[π]` denote nothing. (S treated an index after `#value` as a location; S was corrected
+to match, so parity holds.) They are spelled `.[c]`
 and `.[π]`; bracket contents that are decimal are an offset, as before, and a constant that
 would read as decimal, start with a sign, or read as `π` escapes its first character (`.[\8]`).
 `facts::Path::parse` reads them through `cir::parse_segments_with_index`; `cir::parse_segments`,

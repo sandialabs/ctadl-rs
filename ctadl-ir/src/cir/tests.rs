@@ -222,20 +222,18 @@ fn test_index_segments_normal_form() {
     );
     assert_eq!(classify(&[o(8), c()]), PathClass::Location);
     assert_eq!(classify(&[c(), o(8)]), PathClass::Address);
-    // `#value.[c]` and `#value.[π]` are not void: only a field or `deref` after `#value` is.
+    // An index is a memory access like a field: `#value.[c]` and `#value.[π]` are void.
     assert_eq!(
         normalize([PathSegment::Value, c()]),
         vec![PathSegment::Value, c()]
     );
-    assert_eq!(classify(&[PathSegment::Value, c()]), PathClass::Location);
+    assert_eq!(classify(&[PathSegment::Value, c()]), PathClass::Void);
     assert_eq!(
         classify(&[PathSegment::Value, PathSegment::IndexUnknown]),
-        PathClass::Location
+        PathClass::Void
     );
-    assert_eq!(
-        classify(&[PathSegment::Value, c(), o(8)]),
-        PathClass::Address
-    );
+    // Void is checked before address.
+    assert_eq!(classify(&[PathSegment::Value, c(), o(8)]), PathClass::Void);
     assert_eq!(
         classify(&[PathSegment::Value, c(), PathSegment::Deref]),
         PathClass::Void

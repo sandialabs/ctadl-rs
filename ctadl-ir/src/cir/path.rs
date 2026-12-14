@@ -14,8 +14,7 @@
 //!
 //! A normal-form path is exactly one of ([`classify`], checked in this order):
 //!
-//! - [`PathClass::Void`]: a field or `deref` follows `#value`. It denotes nothing. An index after
-//!   `#value` is not void.
+//! - [`PathClass::Void`]: a field, an index or `deref` follows `#value`. It denotes nothing.
 //! - [`PathClass::Address`]: it ends in an offset. It holds no labels of its own; its labels are
 //!   those of the path before the trailing offset.
 //! - [`PathClass::Location`]: everything else. A cell carrying labels.
@@ -25,8 +24,7 @@ use crate::cir::{Offset, PathSegment};
 /// What a normal-form path denotes (S3).
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum PathClass {
-    /// A field or `deref` after `#value`: holds nothing, propagates nothing. An index after
-    /// `#value` is not void.
+    /// A field, an index or `deref` after `#value`: holds nothing, propagates nothing.
     Void,
     /// Ends in an offset: not a cell; its labels are its base's.
     Address,
@@ -93,9 +91,7 @@ pub fn classify(segments: &[PathSegment]) -> PathClass {
     if let Some(v) = segments
         .iter()
         .position(|s| matches!(s, PathSegment::Value))
-        && segments[v + 1..]
-            .iter()
-            .any(|s| matches!(s, PathSegment::Field(_) | PathSegment::Deref))
+        && segments[v + 1..].iter().any(is_memory_access)
     {
         return PathClass::Void;
     }
@@ -103,6 +99,18 @@ pub fn classify(segments: &[PathSegment]) -> PathClass {
         Some(PathSegment::Offset(_)) => PathClass::Address,
         _ => PathClass::Location,
     }
+}
+
+/// True for a segment that reads memory: a field, an index or `deref`. After `#value` such a
+/// segment makes the path void.
+fn is_memory_access(s: &PathSegment) -> bool {
+    matches!(
+        s,
+        PathSegment::Field(_)
+            | PathSegment::Index(_)
+            | PathSegment::IndexUnknown
+            | PathSegment::Deref
+    )
 }
 
 /// True if the normal-form path is void.
@@ -321,11 +329,10 @@ mod tests {
             assert!(!np.contains(&o(0)));
             // Classification is total and in order.
             let c = classify(&np);
-            let has_void = np.iter().position(|s| *s == V).is_some_and(|i| {
-                np[i + 1..]
-                    .iter()
-                    .any(|s| matches!(s, PathSegment::Field(_) | PathSegment::Deref))
-            });
+            let has_void = np
+                .iter()
+                .position(|s| *s == V)
+                .is_some_and(|i| np[i + 1..].iter().any(is_memory_access));
             match c {
                 PathClass::Void => assert!(has_void),
                 PathClass::Address => {

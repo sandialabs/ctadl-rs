@@ -197,8 +197,8 @@ pub enum PathSegment {
     /// reads.
     Deref,
     /// What a variable's value was computed from, as opposed to what it holds. [`Exp::Value`]
-    /// lowers `t = value(v)` to `t.#value <- v`. Terminal: a field or `deref` after it is void,
-    /// and it absorbs itself and adjacent offsets. An index after it is not void.
+    /// lowers `t = value(v)` to `t.#value <- v`. Terminal: a field, an index or `deref` after
+    /// it is void, and it absorbs itself and adjacent offsets.
     Value,
     /// `[c]`: the cell of an `lv[c]` key, a memory access like a field. Not an offset: no
     /// equation relates it to [`PathSegment::Offset`]. No front end emits it yet.
