@@ -133,7 +133,6 @@ const F: &str = "void f(int **o, int *x) { put(o, x); }";
 /// summary the body publishes, `f` publishes the same rows, and the call's own vertices are
 /// joined by the model's instance.
 #[test]
-#[ignore = "red: phase 20"]
 fn a_model_summary_is_instantiated_like_a_body() {
     let (facts, si) = lower_c(&format!("{PUT}\n{F}"));
     let body = saved_tables(facts, &si.sites);
@@ -274,7 +273,6 @@ fn add_activity_sends(facts: &mut IndexFacts, si: &mut IndexSourceInfo) -> Vec<I
 /// call's argument vertex and reaches the caller's actual through its back edge, so both sends
 /// start `Recv`.
 #[test]
-#[ignore = "red: phase 20"]
 fn a_model_summary_writing_a_whole_parameter_reaches_the_caller_actual() {
     const CN: &str = "Landroid/content/ComponentName;";
     let mut fns = Vec::new();
@@ -404,7 +402,6 @@ fn a_model_summary_writing_a_whole_parameter_reaches_the_caller_actual() {
 /// `use`'s call, and the flow between the globals is an edge of the global frame, saved again
 /// as `global_flow`.
 #[test]
-#[ignore = "red: phase 20"]
 fn a_summary_import_seeds_frame_edges_and_pub_edge() {
     let (facts, lib_si) = lower_c(
         r"
@@ -468,7 +465,6 @@ fn a_summary_import_seeds_frame_edges_and_pub_edge() {
 /// `Lib.put` has no body, only a model: an external function. It is saved as one, and its
 /// model is its summary, as a body's would be.
 #[test]
-#[ignore = "red: phase 20"]
 fn an_external_function_passes_through() {
     const PUT_J: &str = "Lcom/x/Lib;->put(Ljava/lang/Object;Ljava/lang/Object;)V";
     const RUN: &str = "Lcom/x/Main;->run(Ljava/lang/Object;Ljava/lang/Object;)V";

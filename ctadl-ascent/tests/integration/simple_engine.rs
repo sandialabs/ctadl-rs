@@ -350,7 +350,6 @@ fn resolved_call_includes_conditional_resolutions() {
 /// the sender's parameter, from its caller. Each resolution is an `intent_pair` row, and a
 /// resolved call.
 #[test]
-#[ignore = "red: phase 20"]
 fn intent_pair_is_the_projection_of_intent_decisions() {
     let (mut facts, si) = lower_c(
         r"
