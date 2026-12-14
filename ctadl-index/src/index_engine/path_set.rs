@@ -259,6 +259,17 @@ impl PathSet {
         self.rank(*p).is_some()
     }
 
+    /// Every member, in rank order, read off the membership bitset.
+    pub fn iter(&self) -> impl Iterator<Item = Path> + '_ {
+        self.bits.iter().enumerate().flat_map(|(w, &word)| {
+            (0..64u32)
+                .filter(move |b| word & (1 << b) != 0)
+                .map(move |b| {
+                    Path::from_raw(w as u32 * 64 + b).expect("a member is a handed-out path")
+                })
+        })
+    }
+
     /// Heap bytes of the frozen table, its bitset and its splits. The paths themselves are in the
     /// global interner.
     pub fn bytes(&self) -> usize {

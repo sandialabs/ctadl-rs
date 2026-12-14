@@ -661,7 +661,7 @@ impl Show for FlowVariable {
 }
 
 /// One step of an access path's suffix, in S's notation.
-fn fmt_segment(a: &PathSegment, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+pub(crate) fn fmt_segment(a: &PathSegment, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match a {
         // `.f`
         PathSegment::Field(fld) => write!(f, ".{fld}"),
