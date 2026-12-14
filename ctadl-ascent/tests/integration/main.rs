@@ -27,6 +27,7 @@ mod query_contract;
 mod reference_parity;
 mod sarif_uris;
 mod shipped_deep_defaults;
+mod simple_deep;
 mod simple_engine;
 mod step_props;
 mod store_relocation;
