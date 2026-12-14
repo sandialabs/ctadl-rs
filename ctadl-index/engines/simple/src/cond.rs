@@ -977,6 +977,7 @@ fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
             Base::Arg(..) => 3,
             Base::ArgRet(..) => 4,
             Base::Global(_) => 5,
+            Base::Site(_) => 6,
         }
     }
     let (x, y) = (a.base.base(), b.base.base());
@@ -987,6 +988,7 @@ fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
             s.cmp(&t).then(i.cmp(&j))
         }
         (Base::Global(g), Base::Global(h)) => g.content_cmp(&h),
+        (Base::Site(s), Base::Site(t)) => s.cmp(&t),
         _ => rank(&x).cmp(&rank(&y)),
     };
     base.then_with(|| accessors_cmp(a.accessors, b.accessors))
@@ -1077,6 +1079,7 @@ fn path_cmp_in(cx: Cx<'_>, a: &AccessPath, b: &AccessPath) -> Ordering {
             Base::Arg(..) => 3,
             Base::ArgRet(..) => 4,
             Base::Global(_) => 5,
+            Base::Site(_) => 6,
         }
     }
     let n = cx.names;
@@ -1089,6 +1092,7 @@ fn path_cmp_in(cx: Cx<'_>, a: &AccessPath, b: &AccessPath) -> Ordering {
             stmt(s).cmp(&stmt(t)).then(i.cmp(&j))
         }
         (Base::Global(g), Base::Global(h)) => n.global(g).cmp(&n.global(h)),
+        (Base::Site(s), Base::Site(t)) => s.cmp(&t),
         _ => rank(&x).cmp(&rank(&y)),
     };
     base.then_with(|| accessors_cmp(a.accessors, b.accessors))

@@ -27,11 +27,14 @@ pub fn summary(h: &HybridAnalysis) -> Vec<FunctionSummary> {
 }
 
 /// `assign`: the edges that hold always, call-arg edges, summary instances and the global
-/// frame's edges included, in the relation's order.
+/// frame's edges included, in the relation's order. An edge at a deep-read site, which the
+/// store rule makes for a store through the site's result, stays inside the run: a site is
+/// never saved.
 pub fn assign(h: &HybridAnalysis) -> Vec<AssignLikeRow> {
     h.edge()
         .iter()
         .filter(|(.., cs)| cs.holds_always())
+        .filter(|(_, a, b, _)| !a.base.is_site() && !b.base.is_site())
         .map(|(p, a, b, _)| (*p, a.base, a.accessors, b.base, b.accessors))
         .collect()
 }

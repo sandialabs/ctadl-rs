@@ -97,6 +97,7 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
     let resolved_call = output::resolved_call(&h);
     let intent_pair = output::intent_pair(&h);
     let (deep_summary, deep_assign) = deep::output(&h);
+    deep::record(&h, &mut stats.profile, id_map);
 
     stats.final_summary = summary.len();
     stats.final_assign_like = assign_like.len();

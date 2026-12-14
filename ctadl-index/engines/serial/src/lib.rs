@@ -270,17 +270,23 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         ));
     }
     if has_deep_sites || !facts.deep_summary.is_empty() {
-        ctadl_index::index_engine::deep_counts::record(
-            &ctadl_index::index_engine::deep_counts::DeepRelations {
+        use ctadl_index::index_engine::deep_counts;
+        deep_counts::record(
+            &deep_counts::DeepRelations {
                 deep_summary: &prog.deep_summary,
                 deep_assign: &prog.deep_assign,
-                call_site: &prog.call_site,
+                call_site: &deep_counts::MapRows::new(
+                    &prog.call_site,
+                    |&(caller, insn, callee, c)| Some((caller, insn, callee, c.is_always())),
+                ),
                 deep_under: &prog.deep_under,
                 deep_above: &prog.deep_above,
                 deep_out: &prog.deep_out,
                 site_out: &prog.site_out,
                 formal_param: &prog.formal_param,
-                locals: &prog.locals,
+                points: &deep_counts::MapRows::new(&prog.locals, |&(f, x, p, n, q, c)| {
+                    Some((f, x, p, n, q, c.is_always()))
+                }),
                 path_set: &path_set,
                 id_map,
             },

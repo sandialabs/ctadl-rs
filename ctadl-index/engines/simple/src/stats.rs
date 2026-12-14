@@ -183,6 +183,16 @@ pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
         global_store,
         open_guard,
         guard_alt,
+        deep_on,
+        deep_summary,
+        deep_assign,
+        points_key,
+        deep_under,
+        deep_above,
+        deep_out,
+        site_out,
+        site_nest,
+        site_dst,
     );
     dump.relation("path_set", |w| {
         for (paths,) in &h.path_set {

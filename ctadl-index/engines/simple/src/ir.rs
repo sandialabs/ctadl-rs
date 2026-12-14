@@ -162,7 +162,7 @@ pub fn isout(base: &FlowVariable, formal_type: FormalType, path: &Path) -> bool 
             ctadl_index::facts::isout(&i, formal_type, path)
         }
         Base::Global(_) => true,
-        Base::Var(_) | Base::Arg(..) | Base::ArgRet(..) => false,
+        Base::Var(_) | Base::Arg(..) | Base::ArgRet(..) | Base::Site(_) => false,
     }
 }
 

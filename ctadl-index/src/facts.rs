@@ -1294,10 +1294,11 @@ pub struct ImportId(pub u32);
 
 /// A variable with metadata that relates it to functions and call sites
 ///
-/// Flow variables are crafted to be 8 bytes. There are five variants, four of them told apart by
+/// Flow variables are crafted to be 8 bytes. There are six variants, four of them told apart by
 /// the top 2 bits. The Local variable is represented with its [`Str`]'s 32-bit id, and the Global
 /// shares its tag, with bit 61 set, and is its name's 32-bit id. The Formal is an i16. And the
-/// Packed Call Arg similarly only requires 62 bits.
+/// Packed Call Arg similarly only requires 62 bits. A deep-read Site shares the Uninit tag, with
+/// its [`DeepResultId`]'s id, which is never zero, as the payload: Uninit is the zero payload.
 #[derive(Clone, Copy, Eq, PartialOrd, Ord, PartialEq, Hash, Default)]
 pub struct FlowVariable(u64);
 
@@ -1317,6 +1318,10 @@ pub enum FlowVariableKind {
     Formal(FormalIndex),
     CallArg(PackedCallArg),
     Global(GlobalId),
+    /// The root a deep read's result flows from inside its function, as a [`Root::site`] is in
+    /// `locals`. Symbolic but never published, so never saved: serializing one is an error.
+    #[serde(skip)]
+    Site(DeepResultId),
 }
 
 impl From<FlowVariableKind> for FlowVariable {
@@ -1334,6 +1339,7 @@ impl From<FlowVariableKind> for FlowVariable {
                 FlowVariable(val | TAG_CALL_ARG)
             }
             FlowVariableKind::Global(g) => FlowVariable(g.0.raw() as u64 | TAG_LOCAL | GLOBAL_BIT),
+            FlowVariableKind::Site(s) => FlowVariable(TAG_UNINIT | s.raw() as u64),
         }
     }
 }
@@ -1353,6 +1359,21 @@ impl FlowVariable {
 
     pub fn global(g: GlobalId) -> Self {
         FlowVariableKind::Global(g).into()
+    }
+
+    /// The deep-read site `s`. No local, formal, call vertex or global, and no root of
+    /// [`FlowVariable::as_root`]: it is never published.
+    pub fn site(s: DeepResultId) -> Self {
+        FlowVariableKind::Site(s).into()
+    }
+
+    /// The variable of root `r` in its own function: a formal, a global or a site.
+    pub fn from_root(r: Root) -> Self {
+        match r.kind() {
+            RootKind::Formal(i) => FlowVariable::formal_index(i),
+            RootKind::Global(g) => FlowVariable::global(g),
+            RootKind::Site(s) => FlowVariable::site(s),
+        }
     }
 
     /// The vertex of root `r` at the call `insn`: the actual of a formal, and a global itself,
@@ -1412,7 +1433,10 @@ impl FlowVariable {
 
     pub fn kind(&self) -> FlowVariableKind {
         match self.0 & TAG_MASK {
-            TAG_UNINIT => FlowVariableKind::Uninit,
+            TAG_UNINIT => match self.as_site() {
+                Some(s) => FlowVariableKind::Site(s),
+                None => FlowVariableKind::Uninit,
+            },
             TAG_LOCAL if self.is_global() => FlowVariableKind::Global(GlobalId(self.local_str())),
             TAG_LOCAL => FlowVariableKind::Local(self.local_str()),
             TAG_FORMAL => {
@@ -1428,7 +1452,19 @@ impl FlowVariable {
     }
 
     pub fn is_uninit(&self) -> bool {
-        (self.0 & TAG_MASK) == TAG_UNINIT
+        self.0 == TAG_UNINIT
+    }
+
+    /// True for a deep-read site ([`FlowVariable::site`]).
+    pub fn is_site(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_UNINIT && self.0 != TAG_UNINIT
+    }
+
+    pub fn as_site(&self) -> Option<DeepResultId> {
+        self.is_site().then(|| {
+            // SAFETY: the payload is `raw()` of a `DeepResultId` `FlowVariable::site` was handed.
+            unsafe { DeepResultId::from_raw_unchecked(self.0 as u32) }
+        })
     }
 
     pub fn is_local(&self) -> bool {
@@ -1446,6 +1482,9 @@ impl FlowVariable {
     /// Whether a `Local`'s or a `Global`'s [`Str`] was handed out, for variables read back from
     /// storage that bypassed the interner. True for every other variant.
     pub fn is_valid(&self) -> bool {
+        if self.is_site() {
+            return u32::try_from(self.0).is_ok_and(|raw| DeepResultId::from_raw(raw).is_some());
+        }
         (self.0 & TAG_MASK) != TAG_LOCAL || Str::from_raw(self.0 as u32).is_some()
     }
 }
@@ -1495,10 +1534,11 @@ impl FlowVariable {
             (Formal(a), Formal(b)) => a.cmp(&b),
             (CallArg(a), CallArg(b)) => a.0.cmp(&b.0),
             (Global(a), Global(b)) => a.content_cmp(&b),
+            (Site(a), Site(b)) => a.cmp(&b),
             // Different variants: order by the tag, which is what the derived `Ord` does too (a
-            // global after a local, as its bit 61 makes it).
+            // global after a local, as its bit 61 makes it, and a site after uninit).
             _ => {
-                let rank = |v: &FlowVariable| (v.0 & TAG_MASK, v.is_global());
+                let rank = |v: &FlowVariable| (v.0 & TAG_MASK, v.is_global(), v.is_site());
                 rank(self).cmp(&rank(other))
             }
         }
@@ -1509,6 +1549,7 @@ impl Display for FlowVariable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind() {
             FlowVariableKind::Uninit => write!(f, "uninit"),
+            FlowVariableKind::Site(s) => write!(f, "{s}"),
             FlowVariableKind::Local(name) => write!(f, "local({name})"),
             FlowVariableKind::Formal(index) => write!(f, "formal({index})"),
             FlowVariableKind::Global(g) => write!(f, "{g}"),
@@ -2335,6 +2376,40 @@ mod tests {
         let rows = vec![(FunctionId::new(1), g, Path::empty(), l, Path::empty())];
         schema::assign::try_save(dir.path(), rows.clone()).unwrap();
         assert_eq!(schema::assign::try_load(dir.path()).unwrap(), rows);
+    }
+
+    /// A deep-read site is a flow variable of its own kind: no local, formal, call vertex,
+    /// global or uninit variable, no root of `as_root`, and never serialized.
+    #[test]
+    fn site_flow_variable_round_trips() {
+        let (s1, s2) = (deep_result(1), deep_result(2));
+        let v = FlowVariable::site(s1);
+        assert!(v.is_site() && v.is_valid());
+        assert_eq!(v.as_site(), Some(s1));
+        assert_eq!(v.kind(), FlowVariableKind::Site(s1));
+        assert_eq!(FlowVariable::from(v.kind()), v);
+        assert!(!(v.is_local() || v.is_formal() || v.is_call_arg() || v.is_global()));
+        assert!(!v.is_uninit() && FlowVariable::default().is_uninit());
+        assert!(!FlowVariable::default().is_site());
+        assert_eq!(v.as_root(), None);
+        assert_eq!(FlowVariable::from_root(Root::site(s1)), v);
+        assert_eq!(format!("{v}"), format!("{s1}"));
+        assert_ne!(v, FlowVariable::site(s2));
+        assert_eq!(
+            v.content_cmp(&FlowVariable::site(s2)),
+            s1.cmp(&s2),
+            "sites order by id"
+        );
+        assert_eq!(
+            FlowVariable::default().content_cmp(&v),
+            std::cmp::Ordering::Less
+        );
+        assert!(serde_json::to_string(&v).is_err());
+        for r in [Root::formal(0i16.into()), Root::formal(RETURN_INDEX.into())] {
+            assert_eq!(FlowVariable::from_root(r).as_root(), Some(r));
+        }
+        let g = Root::global(GlobalId::new("x"));
+        assert_eq!(FlowVariable::from_root(g).as_root(), Some(g));
     }
 
     /// The deep tables read back what was written, a global root and a `#value` path

@@ -173,7 +173,6 @@ fn edges_with_a_site(rows: &[AssignLikeRow]) -> Vec<AssignLikeRow> {
 /// gets a `deep_assign` between its own vertices, which is no `assign` edge, and a deep read
 /// is no copy: neither `f` nor `h` has an ordinary summary.
 #[test]
-#[ignore = "red: phase 21"]
 fn a_deep_read_into_the_return_is_summarized() {
     let src = r"
         int g(int a);
@@ -223,7 +222,6 @@ fn a_deep_read_into_the_return_is_summarized() {
 /// its target makes no `deep_assign` there, however the decision is taken. A direct call of
 /// the same target does.
 #[test]
-#[ignore = "red: phase 21"]
 fn a_conditional_call_makes_no_deep_assign() {
     let src = r"
         int twice(int p) { return p + p; }
@@ -275,7 +273,6 @@ const SITE_SRC: &str = r"
 /// A site root flows like a formal inside its function, but it is no published root: neither
 /// `pub_edge` nor `pub_points` holds a row that carries one.
 #[test]
-#[ignore = "red: phase 21"]
 fn a_site_root_is_never_published() {
     let (facts, si) = lower(SITE_SRC, &[("g", ret(), "", arg(0), "")]);
     let h = analyze(facts, &si.sites);
@@ -311,7 +308,6 @@ fn a_site_root_is_never_published() {
 /// A site root never reaches a saved table: no summary, edge or deep row carries one, and
 /// the summaries, edges, global flows and paths are the run's without the deep summary.
 #[test]
-#[ignore = "red: phase 21"]
 fn a_site_root_never_reaches_the_output() {
     let (plain, plain_si) = lower(SITE_SRC, &[]);
     let without = index(plain, &plain_si.sites);
@@ -334,4 +330,27 @@ fn a_site_root_never_reaches_the_output() {
     assert_eq!(sorted(assign_like), sorted(without.assign_like));
     assert_eq!(sorted(global_flow), sorted(without.global_flow));
     assert_eq!(sorted(paths), sorted(without.paths));
+}
+
+/// A store through a deep read's result, `*r = v` with `r = g(o)`, lands on the site as the
+/// store rule lands any store on the symbolic paths its base holds. That edge stays inside the
+/// run: no saved table carries it, and the deep summary is still derived.
+#[test]
+fn a_store_through_a_site_stays_in_the_run() {
+    let src = r"
+        int *g(int *a);
+        void f(int *o, int v) { int *r = g(o); *r = v; }";
+    let (facts, si) = lower(src, &[("g", ret(), "", arg(0), "")]);
+    let f = func_id(&si.sites, "f");
+    let h = analyze(facts.clone(), &si.sites);
+    assert!(
+        h.edge()
+            .iter()
+            .any(|(p, sup, ..)| *p == f && is_site_path(sup)),
+        "no store landed on the site"
+    );
+    let result = index(facts, &si.sites);
+    assert_eq!(edges_with_a_site(&result.assign_like), vec![]);
+    assert_eq!(summaries_with_a_site(&result.summary), vec![]);
+    assert_eq!(result.deep_assign.len(), 1, "{:?}", result.deep_assign);
 }

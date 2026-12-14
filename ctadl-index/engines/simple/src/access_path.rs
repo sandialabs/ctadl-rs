@@ -35,8 +35,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use ctadl_index::facts::{
-    CallDispatchKey, CallTargetObject, FlowVariable, FlowVariableKind, FlowVertex, FormalIndex,
-    FunctionId, GlobalId, InsnId, Path, Str, match_prefix_split,
+    CallDispatchKey, CallTargetObject, DeepResultId, FlowVariable, FlowVariableKind, FlowVertex,
+    FormalIndex, FunctionId, GlobalId, InsnId, Path, Str, match_prefix_split,
 };
 use ctadl_index::index_engine::path_set::PathSet;
 use ctadl_ir::cir::{Offset, PathSegment};
@@ -99,6 +99,12 @@ pub enum Base {
     /// guard is ever stated over a global path. Facts about it pool in the
     /// global frame ([`ctadl_index::facts::GLOBAL_FRAME`]).
     Global(GlobalId),
+    /// A deep read's result in the procedure that makes it: the root its
+    /// destination `y.d` holds (see [`crate::deep`]). Not in the simple
+    /// design, which has no deep reads. It flows like a parameter inside its
+    /// procedure but is never a published root, so no caller ever sees it.
+    /// Stored as [`FlowVariable::site`].
+    Site(DeepResultId),
 }
 
 impl Base {
@@ -111,6 +117,7 @@ impl Base {
             Base::Arg(s, i) => FlowVariable::call_actual(s, FormalIndex::new(i)),
             Base::ArgRet(s, i) => FlowVariable::call_actual(s, FormalIndex::new(-(i + 1))),
             Base::Global(g) => FlowVariable::global(g),
+            Base::Site(s) => FlowVariable::site(s),
         }
     }
 }
@@ -172,6 +179,7 @@ impl BaseExt for FlowVariable {
                 }
             }
             FlowVariableKind::Global(g) => Base::Global(g),
+            FlowVariableKind::Site(s) => Base::Site(s),
             FlowVariableKind::Uninit => unreachable!("the analysis makes no uninit variable"),
         }
     }
@@ -656,6 +664,17 @@ impl Show for FlowVariable {
             Base::ArgRet(st, 0) => write!(f, "⟨{}⟩:res", s(st)),
             Base::ArgRet(st, i) => write!(f, "⟨{}⟩:res{i}", s(st)),
             Base::Global(g) => write!(f, "{}", cx.names.global(g)),
+            Base::Site(site) => {
+                let (q, y, d) = *site.get();
+                let at = AccessPath::with_accessors(y, d);
+                let names = cx.names;
+                write!(
+                    f,
+                    "site<{} {}>",
+                    names.function(q),
+                    at.show(Cx::new(names, q))
+                )
+            }
         }
     }
 }

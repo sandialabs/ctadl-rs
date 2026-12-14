@@ -3,9 +3,13 @@
 //! function's deep-read rows against their bounds. Nothing here feeds the fixpoint.
 //!
 //! The skips are counted here rather than by rules beside the ones that skip them. `call_site`
-//! and `locals` are lattices on [`Cond`], so a row that is conditional early and `Always` later
-//! would stay in a mirror relation and be counted, and a mirror of the `locals` matches would
-//! keep conditional `locals` rows, with indices, in a relation of their own.
+//! and `points` are lattices on their condition, so a row that is conditional early and holds
+//! always later would stay in a mirror relation and be counted, and a mirror of the `points`
+//! matches would keep conditional `points` rows, with indices, in a relation of their own.
+//!
+//! Each engine hands its relations over in one shape, [`PointsRow`] and [`CallSiteRow`], with
+//! the condition reduced to whether it holds always; [`MapRows`] maps a relation's rows into
+//! it as they stream.
 
 use std::hash::Hash;
 
@@ -17,10 +21,15 @@ use crate::facts::{
 };
 use crate::index_engine::path_set::PathSet;
 use crate::index_engine::profile::{BoundCheck, BoundWorst, DeepBounds, IndexProfile};
-use crate::index_engine::{AssignLikeRow, Cond, LocalsCondRow, Rows, func_name};
+use crate::index_engine::{AssignLikeRow, Rows, func_name};
 
 pub type DeepSummaryRow = (FunctionId, Root, Path, Root, Path);
-pub type CallSiteRow = (FunctionId, InsnId, FunctionId, Cond);
+/// A call `(caller, insn, callee)`, and whether its condition holds always.
+pub type CallSiteRow = (FunctionId, InsnId, FunctionId, bool);
+/// A `points` row whose value is an access path: `x.p` holds `n.q`, and whether its condition
+/// holds always. `n` is a formal, a global or a site. (The legacy engine's `locals` row
+/// `(f, x, p, n, q, c)` is the same fact.)
+pub type PointsRow = (FunctionId, FlowVariable, Path, Root, Path, bool);
 pub type DeepUnderRow = (FunctionId, FlowVariable, Path, DeepResultId);
 pub type DeepAboveRow = (FunctionId, FlowVariable, Path, DeepResultId, Path);
 pub type DeepOutRow = (FunctionId, DeepResultId, Root, Path);
@@ -37,12 +46,12 @@ pub struct DeepRelations<'a> {
     pub deep_out: &'a dyn Rows<DeepOutRow>,
     pub site_out: &'a dyn Rows<SiteOutRow>,
     pub formal_param: &'a dyn Rows<FormalParamRow>,
-    pub locals: &'a dyn Rows<LocalsCondRow>,
+    pub points: &'a dyn Rows<PointsRow>,
     pub path_set: &'a PathSet,
     pub id_map: Option<&'a IdMap>,
 }
 
-/// A skipped site/row match: `(function, site, locals row)`.
+/// A skipped site/row match: `(function, site, points row)`.
 type SkipKey = (FunctionId, DeepResultId, FlowVariable, Path, Root, Path);
 
 /// Sets the profile's deep counts from `r`, each `Some`.
@@ -65,9 +74,9 @@ pub fn record(r: &DeepRelations<'_>, profile: &mut IndexProfile) {
     let mut skip_calls: HashSet<(FunctionId, InsnId, FunctionId)> = HashSet::new();
     let mut eligible: HashSet<(FunctionId, InsnId, FunctionId)> = HashSet::new();
     let mut it = r.call_site.stream();
-    while let Some(&(caller, insn, callee, c)) = it.next() {
+    while let Some(&(caller, insn, callee, always)) = it.next() {
         if per_callee.contains_key(&callee) {
-            if c.is_always() {
+            if always {
                 eligible.insert((caller, insn, callee));
             } else {
                 skip_calls.insert((caller, insn, callee));
@@ -88,7 +97,7 @@ pub fn record(r: &DeepRelations<'_>, profile: &mut IndexProfile) {
         *assign_rows.entry(f).or_default() += 1;
     }
 
-    // The `locals` keys the two `deep_out` rules probe, with what each joins.
+    // The `points` keys the two `deep_out` rules probe, with what each joins.
     let mut under: HashMap<(FunctionId, FlowVariable, Path), Vec<DeepResultId>> = HashMap::new();
     let mut it = r.deep_under.stream();
     while let Some(&(f, x, k, s)) = it.next() {
@@ -128,17 +137,16 @@ pub fn record(r: &DeepRelations<'_>, profile: &mut IndexProfile) {
         }
     }
 
-    // One pass over `locals`, in the functions with a site: every row a deep-read rule reads
+    // One pass over `points`, in the functions with a site: every row a deep-read rule reads
     // there is in one.
     let mut skips: HashSet<SkipKey> = HashSet::new();
     let mut pairs: HashSet<(FunctionId, Root, Path)> = HashSet::new();
     let mut site_sources: HashMap<FunctionId, usize> = HashMap::new();
-    let mut it = r.locals.stream();
-    while let Some(&(f, x, p, n, q, c)) = it.next() {
+    let mut it = r.points.stream();
+    while let Some(&(f, x, p, n, q, always)) = it.next() {
         if !sites.contains_key(&f) {
             continue;
         }
-        let always = c.is_always();
         let under_sites = under.get(&(f, x, p)).map_or(&[][..], Vec::as_slice);
         if let Some(s2) = n.as_site() {
             *site_sources.entry(f).or_default() += 1;
@@ -221,6 +229,29 @@ pub fn record(r: &DeepRelations<'_>, profile: &mut IndexProfile) {
             id_map,
         ),
     });
+}
+
+/// A relation's rows, each mapped by `f` as they stream, and left out where it gives `None`.
+pub struct MapRows<'a, A, B> {
+    rows: &'a dyn Rows<A>,
+    f: fn(&A) -> Option<B>,
+}
+
+impl<'a, A, B> MapRows<'a, A, B> {
+    pub fn new(rows: &'a dyn Rows<A>, f: fn(&A) -> Option<B>) -> Self {
+        MapRows { rows, f }
+    }
+}
+
+impl<A, B> Rows<B> for MapRows<'_, A, B> {
+    /// The rows `f` keeps, counted by streaming them.
+    fn len(&self) -> usize {
+        self.stream().count()
+    }
+
+    fn stream(&self) -> Box<dyn StreamingIterator<Item = B> + '_> {
+        Box::new(self.rows.stream().filter_map(self.f))
+    }
 }
 
 /// The rows `(key, q·r)`, `r` non-empty, with `(key, q)` also among `rows`.

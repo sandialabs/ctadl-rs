@@ -184,8 +184,9 @@ use std::io;
 use std::path::Path as FsPath;
 
 use ctadl_index::facts::{
-    CallDispatchKey, CallTargetObject, FlowVariable, FunctionId, InsnId, Str,
+    CallDispatchKey, CallTargetObject, DeepResultId, FlowVariable, FunctionId, InsnId, Str,
 };
+use ctadl_index::index_engine::site::DeepOn;
 use ctadl_ir::cir::{Offset, PathSegment, Symbol};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Cx, PtVal, Show};
@@ -421,6 +422,16 @@ impl HybridAnalysis {
             global_store,
             open_guard,
             guard_alt,
+            deep_on,
+            deep_summary,
+            deep_assign,
+            points_key,
+            deep_under,
+            deep_above,
+            deep_out,
+            site_out,
+            site_nest,
+            site_dst,
         );
         let [(paths,)] = &self.path_set[..] else {
             panic!("path_set holds {} rows, not one", self.path_set.len());
@@ -865,6 +876,20 @@ impl Column for FlowVariable {
     }
 }
 
+/// A deep-read site, as the root it is.
+impl Column for DeepResultId {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        put_base(out, cx, &FlowVariable::site(*self));
+    }
+}
+
+/// The deep-read rules' gate: its presence is the row.
+impl Column for DeepOn {
+    fn put(&self, _: Cx<'_>, out: &mut String) {
+        out.push_str("on");
+    }
+}
+
 impl Column for Path {
     fn put(&self, _: Cx<'_>, out: &mut String) {
         put_path(out, *self);
@@ -1116,6 +1141,16 @@ pub fn put_base(out: &mut String, cx: Cx<'_>, b: &FlowVariable) {
         Base::Global(g) => {
             let (t, f) = names::global_parts(g);
             put_global(out, &t, &f);
+        }
+        // Not in the simple design's notation, which has no deep reads: by its key, as
+        // ctadl's dump prints a site, since ids follow the order the run found the sites.
+        Base::Site(s) => {
+            let (q, y, d) = *s.get();
+            out.push_str("site<");
+            put_name(out, &cx.names.function(q));
+            out.push(' ');
+            put_access_path(out, Cx::new(cx.names, q), &AccessPath::with_accessors(y, d));
+            out.push('>');
         }
     }
 }

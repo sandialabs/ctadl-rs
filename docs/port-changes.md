@@ -235,6 +235,39 @@ function at such a site (`resolve: inline` with a propagation) stays a direct ca
 
 ## Phase 21
 
+**Deep reads (spec §2.4, §7.9).** The simple engine reads deep summaries over `points`
+(`ctadl-index/engines/simple/src/deep.rs`). What a deep read derives is what ctadl's engine
+derives, with these differences:
+
+- **A site is a `FlowVariable`** (`FlowVariable::site`, a `DeepResultId` under the uninit tag
+  with a non-zero payload), not only a `Root`. It is no local, formal, call vertex or global,
+  `as_root` gives it no root, and `FlowVariable::is_uninit` is now true only for the zero
+  payload. Serializing one is an error, so no saved table can hold it. Evidence:
+  `facts::tests::site_flow_variable_round_trips`,
+  `simple_deep::a_site_root_never_reaches_the_output`.
+- **`deep_assign` is made only at a call whose condition holds always**, as in ctadl
+  (`limitations.md` row "deep reads unconditional" is unchanged). A call the analysis resolves
+  only under a guard makes none, even where the guard is discharged in a caller. Evidence:
+  `simple_deep::a_conditional_call_makes_no_deep_assign`.
+- **A site flows by S's rules, so a store through a deep read's result lands on the site**
+  (`*r = v` with `r = g(o)` gives the edge `site.deref ⊇ v`). ctadl's aliasing rule moved a
+  store only onto a formal its base aliases. The edge stays in the run: `assign` leaves out every edge at a site. Evidence:
+  `simple_deep::a_store_through_a_site_stays_in_the_run`.
+- **A site's out-roots are S's `out_root`**: a parameter by its formal type, a return, and every
+  global the function mentions outside the global frame, as for `pub_edge`. ctadl read
+  `formal_param` and globals; the sets are the same.
+- **`deep_summary` holds the input deep summaries and the derived ones**, each once, as ctadl's.
+  Evidence: `simple_deep::a_deep_read_into_the_return_is_summarized`.
+- **Profile.** `site_source_locals_always` and `site_source_locals_conditional` count the
+  `points` rows whose value is a site (the field names keep `locals`); `site_out_scans`,
+  `max_sites_per_function` and the `deep_counts` fields are computed as ctadl's, from `points`.
+  `deep_counts::record` now takes `points` rows (`PointsRow`) and calls reduced to whether they
+  hold always; the legacy engine maps `locals` and `call_site` into them.
+- **Dump.** Under `CTADL_DUMP_RELATIONS` the simple engine writes the deep relations (`deep_on`,
+  `deep_summary`, `deep_assign`, `points_key`, `deep_under`, `deep_above`, `deep_out`,
+  `site_out`, `site_nest`, `site_dst`), each access path in S's notation and a site as
+  `site<f y.d>`, by its key, as ctadl's dump prints one.
+
 ## Phase 22
 
 ## Phase 23

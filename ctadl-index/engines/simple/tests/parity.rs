@@ -23,7 +23,9 @@
 //! | `sig_target`, `sig_size`, `mono_target` | none: the port has no stratum A, and these are left out |
 //! | every other relation, `eff_direct`, `critical` and `path_set` included | the file of the same name |
 //!
-//! A relation file missing on either side is a failure.
+//! A relation file missing on either side is a failure. The deep-read
+//! relations are the port's own, outside the simple design: they are left out
+//! of the comparison, and each must be empty.
 //!
 //! # The two tests
 //!
@@ -57,6 +59,22 @@ use ctadl_index_simple::path_set::PathSet;
 
 /// The simple design's stratum A relations, which the port does not have.
 const STRATUM_A: &[&str] = &["sig_target", "sig_size", "mono_target"];
+
+/// The deep-read relations, which are T's additions outside the simple design:
+/// it has no deep reads, so its dumps have no such files. The port's must be
+/// empty, since a program with no deep summary derives no deep-read row.
+const DEEP_RELATIONS: &[&str] = &[
+    "deep_on",
+    "deep_summary",
+    "deep_assign",
+    "points_key",
+    "deep_under",
+    "deep_above",
+    "deep_out",
+    "site_out",
+    "site_nest",
+    "site_dst",
+];
 
 /// How many differing rows of each side a mismatch prints, per relation.
 const SHOWN: usize = 10;
@@ -185,12 +203,24 @@ fn parity(input: &Path, out: &Path) -> io::Result<Vec<String>> {
     h.run();
     let secs = start.elapsed().as_secs_f64();
     h.write_relations(out)?;
-    let port = read_dump(out)?;
+    let mut port = read_dump(out)?;
+    let mut deep = Vec::new();
+    for name in DEEP_RELATIONS {
+        match port.remove(*name) {
+            None => deep.push(format!("  {name}: no file in the port's dump")),
+            Some(text) if !text.is_empty() => deep.push(format!(
+                "  {name}: {} rows, with no deep summary",
+                text.lines().count()
+            )),
+            Some(_) => {}
+        }
+    }
     if let Some(stats) = std::env::var_os("SIMPLE_PARITY_STATS") {
         write_stats(Path::new(&stats), input, secs, &port)?;
     }
     let s = expected(read_dump(&input.join("relations"))?);
-    Ok(compare(&s, &port))
+    deep.extend(compare(&s, &port));
+    Ok(deep)
 }
 
 /// Appends `input`'s line to the `SIMPLE_PARITY_STATS` file (see the module

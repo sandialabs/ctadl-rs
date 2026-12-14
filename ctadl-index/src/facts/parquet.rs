@@ -1423,6 +1423,7 @@ impl EncodeColumn<facts::FlowVariable> for DefaultEncoder {
                 CallArg(packed) => (2, None, None, Some(u64::from_be_bytes(packed.0))),
                 Uninit => (3, None, None, None),
                 Global(g) => (4, Some(g.name().as_str()), None, None),
+                Site(s) => panic!("a deep-read site {s} is never saved"),
             };
             tags.push(tag);
             names.append_option(name);
