@@ -29,6 +29,7 @@ mod sarif_uris;
 mod shipped_deep_defaults;
 mod simple_deep;
 mod simple_engine;
+mod simple_models;
 mod step_props;
 mod store_relocation;
 mod xapk_bundle;
