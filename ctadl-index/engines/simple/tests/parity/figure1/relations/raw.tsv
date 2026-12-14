@@ -1,0 +1,10 @@
+FacadeImpl.bar1	⟨L31b⟩:res ∋ {l14}	⟨L31b⟩:arg1 ⇝ Z.poly
+FacadeImpl.bar1	⟨L31b⟩:res ⊇ ⟨L31b⟩:arg2	true
+FacadeImpl.bar1	⟨L31b⟩:res ⊇ ⟨L31b⟩:arg2	⟨L31b⟩:arg1 ⇝ Y.poly
+FacadeImpl.bar2	⟨L34b⟩:res ∋ {l14}	true
+FacadeImpl.bar2	⟨L34b⟩:res ∋ {l14}	⟨L34b⟩:arg1 ⇝ Z.poly
+FacadeImpl.bar2	⟨L34b⟩:res ⊇ ⟨L34b⟩:arg2	⟨L34b⟩:arg1 ⇝ Y.poly
+FacadeImpl.mid	⟨L28⟩:res ∋ {l14}	par_1@FacadeImpl.mid ⇝ Z.poly
+FacadeImpl.mid	⟨L28⟩:res ∋ {l14}	⟨L28⟩:arg1 ⇝ Z.poly
+FacadeImpl.mid	⟨L28⟩:res ⊇ ⟨L28⟩:arg2	par_1@FacadeImpl.mid ⇝ Y.poly
+FacadeImpl.mid	⟨L28⟩:res ⊇ ⟨L28⟩:arg2	⟨L28⟩:arg1 ⇝ Y.poly

@@ -1,0 +1,4 @@
+FacadeImpl.bar2	ret@FacadeImpl.bar2	{l14}	{true}
+FacadeImpl.foo	ret@FacadeImpl.foo	{l14}	{par_1@FacadeImpl.foo ⇝ Z.poly}
+FacadeImpl.mid	ret@FacadeImpl.mid	{l14}	{par_1@FacadeImpl.mid ⇝ Z.poly}
+Z.poly	ret@Z.poly	{l14}	{true}

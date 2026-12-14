@@ -1,0 +1,17 @@
+L24	0	this@foo	
+L24	1	x@foo	
+L25	0	tx	
+L25	1	obj@foo	
+L28	0	this@mid	
+L28	1	x@mid	
+L28	2	obj@mid	
+L31b	0	this@bar1	
+L31b	1	t31	
+L31b	2	obj@bar1	
+L34b	0	this@bar2	
+L34b	1	t34	
+L34b	2	obj@bar2	
+L38	0	this@service	
+L38	1	first	
+L39	0	this@service	
+L39	1	first	

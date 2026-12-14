@@ -648,10 +648,11 @@ impl Show for FlowVariable {
         let s = |s| cx.names.statement(cx.holder, s);
         match self.base() {
             Base::Var(v) => write!(f, "{}", cx.names.variable(v)),
-            Base::Param(i) => write!(f, "par_{i}@{}", p()),
+            // A special slot prints as S numbers it (`crate::ir::Slot`).
+            Base::Param(i) => write!(f, "par_{}@{}", crate::ir::Slot(i), p()),
             Base::Ret(0) => write!(f, "ret@{}", p()),
             Base::Ret(i) => write!(f, "ret{i}@{}", p()),
-            Base::Arg(st, i) => write!(f, "⟨{}⟩:arg{i}", s(st)),
+            Base::Arg(st, i) => write!(f, "⟨{}⟩:arg{}", s(st), crate::ir::Slot(i)),
             Base::ArgRet(st, 0) => write!(f, "⟨{}⟩:res", s(st)),
             Base::ArgRet(st, i) => write!(f, "⟨{}⟩:res{i}", s(st)),
             Base::Global(g) => write!(f, "{}", cx.names.global(g)),

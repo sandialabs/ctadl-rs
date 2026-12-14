@@ -1,0 +1,8 @@
+FacadeImpl.bar1	L31b	FacadeImpl.mid	{true}
+FacadeImpl.bar2	L34b	FacadeImpl.mid	{true}
+FacadeImpl.foo	L24	FacadeImpl.id	{true}
+FacadeImpl.foo	L25	Y.poly	{par_1@FacadeImpl.foo ⇝ Y.poly}
+FacadeImpl.foo	L25	Z.poly	{par_1@FacadeImpl.foo ⇝ Z.poly}
+FacadeImpl.mid	L28	FacadeImpl.foo	{true}
+FacadeImpl.service	L38	FacadeImpl.bar1	{true}
+FacadeImpl.service	L39	FacadeImpl.bar2	{true}

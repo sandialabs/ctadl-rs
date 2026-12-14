@@ -1,0 +1,5 @@
+FacadeImpl.bar1	ret@FacadeImpl.bar1	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.foo	ret@FacadeImpl.foo	par_2@FacadeImpl.foo	{par_1@FacadeImpl.foo ⇝ Y.poly}
+FacadeImpl.id	ret@FacadeImpl.id	par_1@FacadeImpl.id	{true}
+FacadeImpl.mid	ret@FacadeImpl.mid	par_2@FacadeImpl.mid	{par_1@FacadeImpl.mid ⇝ Y.poly}
+Y.poly	ret@Y.poly	par_1@Y.poly	{true}

@@ -1,0 +1,66 @@
+FacadeImpl.bar1	obj@bar1	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	r31	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	ret@FacadeImpl.bar1	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	t31	{l31}	{true}
+FacadeImpl.bar1	this@bar1	par_0@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	⟨L31b⟩:arg0	par_0@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	⟨L31b⟩:arg1	{l31}	{true}
+FacadeImpl.bar1	⟨L31b⟩:arg2	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.bar1	⟨L31b⟩:res	par_1@FacadeImpl.bar1	{true}
+FacadeImpl.bar2	obj@bar2	par_1@FacadeImpl.bar2	{true}
+FacadeImpl.bar2	r34	{l14}	{true}
+FacadeImpl.bar2	ret@FacadeImpl.bar2	{l14}	{true}
+FacadeImpl.bar2	t34	{l34}	{true}
+FacadeImpl.bar2	this@bar2	par_0@FacadeImpl.bar2	{true}
+FacadeImpl.bar2	⟨L34b⟩:arg0	par_0@FacadeImpl.bar2	{true}
+FacadeImpl.bar2	⟨L34b⟩:arg1	{l34}	{true}
+FacadeImpl.bar2	⟨L34b⟩:arg2	par_1@FacadeImpl.bar2	{true}
+FacadeImpl.bar2	⟨L34b⟩:res	{l14}	{true}
+FacadeImpl.foo	obj@foo	par_2@FacadeImpl.foo	{true}
+FacadeImpl.foo	r25	par_2@FacadeImpl.foo	{par_1@FacadeImpl.foo ⇝ Y.poly}
+FacadeImpl.foo	r25	{l14}	{par_1@FacadeImpl.foo ⇝ Z.poly}
+FacadeImpl.foo	ret@FacadeImpl.foo	par_2@FacadeImpl.foo	{par_1@FacadeImpl.foo ⇝ Y.poly}
+FacadeImpl.foo	ret@FacadeImpl.foo	{l14}	{par_1@FacadeImpl.foo ⇝ Z.poly}
+FacadeImpl.foo	this@foo	par_0@FacadeImpl.foo	{true}
+FacadeImpl.foo	tx	par_1@FacadeImpl.foo	{true}
+FacadeImpl.foo	x@foo	par_1@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L24⟩:arg0	par_0@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L24⟩:arg1	par_1@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L24⟩:res	par_1@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L25⟩:arg0	par_1@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L25⟩:arg1	par_2@FacadeImpl.foo	{true}
+FacadeImpl.foo	⟨L25⟩:res	par_2@FacadeImpl.foo	{par_1@FacadeImpl.foo ⇝ Y.poly}
+FacadeImpl.foo	⟨L25⟩:res	{l14}	{par_1@FacadeImpl.foo ⇝ Z.poly}
+FacadeImpl.id	ret@FacadeImpl.id	par_1@FacadeImpl.id	{true}
+FacadeImpl.id	this@id	par_0@FacadeImpl.id	{true}
+FacadeImpl.id	tv	par_1@FacadeImpl.id	{true}
+FacadeImpl.id	x@id	par_1@FacadeImpl.id	{true}
+FacadeImpl.mid	obj@mid	par_2@FacadeImpl.mid	{true}
+FacadeImpl.mid	r28	par_2@FacadeImpl.mid	{par_1@FacadeImpl.mid ⇝ Y.poly}
+FacadeImpl.mid	r28	{l14}	{par_1@FacadeImpl.mid ⇝ Z.poly}
+FacadeImpl.mid	ret@FacadeImpl.mid	par_2@FacadeImpl.mid	{par_1@FacadeImpl.mid ⇝ Y.poly}
+FacadeImpl.mid	ret@FacadeImpl.mid	{l14}	{par_1@FacadeImpl.mid ⇝ Z.poly}
+FacadeImpl.mid	this@mid	par_0@FacadeImpl.mid	{true}
+FacadeImpl.mid	x@mid	par_1@FacadeImpl.mid	{true}
+FacadeImpl.mid	⟨L28⟩:arg0	par_0@FacadeImpl.mid	{true}
+FacadeImpl.mid	⟨L28⟩:arg1	par_1@FacadeImpl.mid	{true}
+FacadeImpl.mid	⟨L28⟩:arg2	par_2@FacadeImpl.mid	{true}
+FacadeImpl.mid	⟨L28⟩:res	par_2@FacadeImpl.mid	{par_1@FacadeImpl.mid ⇝ Y.poly}
+FacadeImpl.mid	⟨L28⟩:res	{l14}	{par_1@FacadeImpl.mid ⇝ Z.poly}
+FacadeImpl.service	first	{l37}	{true}
+FacadeImpl.service	second	{l37}	{true}
+FacadeImpl.service	third	{l14}	{true}
+FacadeImpl.service	this@service	par_0@FacadeImpl.service	{true}
+FacadeImpl.service	⟨L38⟩:arg0	par_0@FacadeImpl.service	{true}
+FacadeImpl.service	⟨L38⟩:arg1	{l37}	{true}
+FacadeImpl.service	⟨L38⟩:res	{l37}	{true}
+FacadeImpl.service	⟨L39⟩:arg0	par_0@FacadeImpl.service	{true}
+FacadeImpl.service	⟨L39⟩:arg1	{l37}	{true}
+FacadeImpl.service	⟨L39⟩:res	{l14}	{true}
+Y.poly	obj@Y.poly	par_1@Y.poly	{true}
+Y.poly	ret@Y.poly	par_1@Y.poly	{true}
+Y.poly	this@Y.poly	par_0@Y.poly	{true}
+Z.poly	obj@Z.poly	par_1@Z.poly	{true}
+Z.poly	ret@Z.poly	{l14}	{true}
+Z.poly	t14	{l14}	{true}
+Z.poly	this@Z.poly	par_0@Z.poly	{true}
