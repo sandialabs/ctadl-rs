@@ -1093,6 +1093,7 @@ dependencies = [
  "ctadl-index",
  "ctadl-index-diff",
  "ctadl-index-serial",
+ "ctadl-index-simple",
  "ctadl-ir",
  "ctadl-jvm",
  "ctadl-lua",

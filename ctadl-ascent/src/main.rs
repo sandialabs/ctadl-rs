@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
+use ctadl_ascent::index_engine::Engine;
 use ctadl_ascent::project;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
@@ -706,6 +707,12 @@ pub struct IndexArgs {
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     pub index_memory_limit: Option<usize>,
 
+    /// The engine that runs the fixpoint: `legacy` or `simple`. Without this flag it comes from
+    /// `CTADL_INDEX_ENGINE`; without either, `legacy`. The index record (`index_config.json`)
+    /// states which engine ran.
+    #[arg(long, value_name = "ENGINE", value_parser = parse_engine)]
+    pub index_engine: Option<Engine>,
+
     /// How stack slots of native code are promoted to locals before SSA.
     ///
     /// A slot whose address escapes (passed to a call, stored, copied, returned) stays in
@@ -746,6 +753,11 @@ fn parse_mem2reg(s: &str) -> Result<Mem2RegFlag, String> {
 
 /// Parses a size like `512M`, `1.5G` or `4096`: a number with an optional `K`, `M`, `G` or
 /// `T` suffix (powers of 1024, any case, optionally followed by `B` or `iB`).
+/// `--index-engine`'s value: `legacy` or `simple`.
+fn parse_engine(s: &str) -> Result<Engine, String> {
+    s.parse()
+}
+
 fn parse_size(s: &str) -> Result<usize, String> {
     let s = s.trim();
     let digits = s
@@ -1013,6 +1025,7 @@ fn main() -> anyhow::Result<()> {
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
                 index_timeout: args.index_timeout,
                 index_memory_limit: args.index_memory_limit,
+                index_engine: None,
             })
             .with_context(|| format!("running 'index' artifacts: {:?}", imported_names))?;
 
@@ -1942,6 +1955,10 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
             index_memory_limit: args.index_memory_limit.map(|bytes| bytes as u64),
             force_partial: None,
+            engine: match args.index_engine {
+                Some(engine) => engine,
+                None => Engine::from_env().map_err(anyhow::Error::msg)?,
+            },
         },
     )?;
     Ok(())

@@ -220,6 +220,7 @@ impl DumpCol for IndexConfig {
             index_timeout: _,
             index_memory_limit: _,
             force_partial: _,
+            engine: _,
         } = self;
         write!(
             out,

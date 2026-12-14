@@ -365,6 +365,8 @@ pub struct IndexConfig {
     /// [`heavy_functions`].
     #[doc(hidden)]
     pub force_partial: Option<usize>,
+    /// The engine that runs the fixpoint. Its default is read from [`Engine::ENV_VAR`].
+    pub engine: Engine,
 }
 
 impl Default for IndexConfig {
@@ -376,7 +378,77 @@ impl Default for IndexConfig {
             index_timeout: None,
             index_memory_limit: None,
             force_partial: None,
+            engine: Engine::default(),
         }
+    }
+}
+
+/// The index engine that runs the fixpoint: the legacy (serial) engine, or the simple one.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum Engine {
+    Legacy,
+    Simple,
+}
+
+impl Engine {
+    /// The variable that sets the default engine, `legacy` or `simple`. Unset or empty, it is
+    /// `legacy`.
+    pub const ENV_VAR: &'static str = "CTADL_INDEX_ENGINE";
+
+    /// The engine's name, as `--index-engine` and [`Engine::ENV_VAR`] spell it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Legacy => "legacy",
+            Engine::Simple => "simple",
+        }
+    }
+
+    /// The engine [`Engine::ENV_VAR`] names, `legacy` when it is unset or empty.
+    ///
+    /// # Errors
+    ///
+    /// If the variable is set to anything else, or is not Unicode.
+    pub fn from_env() -> Result<Engine, String> {
+        match std::env::var(Self::ENV_VAR) {
+            Err(std::env::VarError::NotPresent) => Ok(Engine::Legacy),
+            Err(std::env::VarError::NotUnicode(v)) => Err(format!(
+                "{}: expected `legacy` or `simple`, not {v:?}",
+                Self::ENV_VAR
+            )),
+            Ok(v) if v.is_empty() => Ok(Engine::Legacy),
+            Ok(v) => v
+                .parse()
+                .map_err(|e: String| format!("{}: {e}", Self::ENV_VAR)),
+        }
+    }
+}
+
+/// [`Engine::from_env`].
+///
+/// # Panics
+///
+/// If [`Engine::ENV_VAR`] names no engine.
+impl Default for Engine {
+    fn default() -> Self {
+        Engine::from_env().unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+impl std::str::FromStr for Engine {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "legacy" => Ok(Engine::Legacy),
+            "simple" => Ok(Engine::Simple),
+            _ => Err(format!("expected `legacy` or `simple`, not {s:?}")),
+        }
+    }
+}
+
+impl std::fmt::Display for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

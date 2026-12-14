@@ -100,6 +100,9 @@ pub struct IndexOptions {
     /// Test only; see [`crate::index_engine::IndexConfig::force_partial`].
     #[doc(hidden)]
     pub force_partial: Option<usize>,
+    /// The engine that runs the fixpoint (`--index-engine`); see
+    /// [`crate::index_engine::IndexConfig::engine`].
+    pub engine: crate::index_engine::Engine,
 }
 
 impl Default for IndexOptions {
@@ -117,6 +120,7 @@ impl Default for IndexOptions {
             index_timeout: None,
             index_memory_limit: None,
             force_partial: None,
+            engine: crate::index_engine::Engine::default(),
         }
     }
 }
@@ -508,6 +512,7 @@ pub fn index(
         index_timeout,
         index_memory_limit,
         force_partial,
+        engine,
     } = opts;
     if index_memory_limit.is_some() {
         check_memory_limit_supported()?;
@@ -908,8 +913,9 @@ pub fn index(
         index_timeout,
         index_memory_limit,
         force_partial,
+        engine,
     };
-    log::info!("indexing (computing the flow relation)");
+    log::info!("indexing (computing the flow relation) with the {engine} engine");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.
     let static_calls = facts.call.clone();
     let indirect_calls: Vec<(crate::facts::PackedInsnSiteId, crate::facts::FlowVertex)> = facts
@@ -996,6 +1002,7 @@ pub fn index(
             memory_limit_bytes,
             reached_fixpoint,
             stop_reason,
+            engine: Some(engine.to_string()),
         }),
     )?;
     log::info!("wrote index to {}", path.display());

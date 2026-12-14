@@ -275,6 +275,10 @@ pub struct EngineRecord {
     /// fixpoint.
     #[serde(default)]
     pub stop_reason: Option<String>,
+    /// The engine that ran the fixpoint, `legacy` or `simple`; `None` for a record written
+    /// before this field existed.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 fn reached_fixpoint_default() -> bool {
@@ -1369,6 +1373,7 @@ mod tests {
         assert!(engine.reached_fixpoint);
         assert_eq!(engine.memory_limit_bytes, None);
         assert_eq!(engine.stop_reason, None);
+        assert_eq!(engine.engine, None);
     }
 
     /// Hashes an artifact as `hash_artifact` does, but reads each file whole: the reference

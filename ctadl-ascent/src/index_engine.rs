@@ -23,14 +23,18 @@ pub fn taint_index(facts: IndexFacts) -> IndexResult {
     taint_index_with_config(facts, IndexConfig::default(), None)
 }
 
-/// Creates a data flow graph for taint analysis, under `config`.
+/// Creates a data flow graph for taint analysis, under `config`, with the engine it names.
 pub fn taint_index_with_config(
     facts: IndexFacts,
     config: IndexConfig,
     id_map: Option<&IdMap>,
 ) -> IndexResult {
+    let engine = config.engine;
     let input = EngineInput::new(facts, config, id_map);
-    let result = ctadl_index_serial::run(input);
+    let result = match engine {
+        Engine::Legacy => ctadl_index_serial::run(input),
+        Engine::Simple => ctadl_index_simple::engine::run(input),
+    };
     log::trace!("index result: {}", result.display(id_map));
     log::debug!(
         "flow variable size: {}",
