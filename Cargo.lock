@@ -1326,6 +1326,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctadl-index-simple"
+version = "0.1.9"
+dependencies = [
+ "ascent",
+ "ctadl-index",
+ "log",
+]
+
+[[package]]
 name = "ctadl-ir"
 version = "0.1.9"
 dependencies = [

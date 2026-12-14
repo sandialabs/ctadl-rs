@@ -1,0 +1,28 @@
+//! The simple index engine: the simple Hybrid Inlining design's analysis, run on ctadl's index
+//! facts.
+
+// The `ascent!` block expands to code that trips several style lints (`.clone()` on Copy types,
+// auto-borrows, unit-valued lets, and Default field reassignment). These are artifacts of the
+// macro's generated code, not the hand-written rules.
+#![allow(
+    clippy::clone_on_copy,
+    clippy::needless_borrow,
+    clippy::let_unit_value,
+    clippy::field_reassign_with_default
+)]
+
+pub mod access_path;
+pub mod analysis;
+pub mod cond;
+pub mod deep;
+pub mod dump;
+pub mod engine;
+pub mod families;
+pub mod ir;
+pub mod load;
+pub mod models;
+pub mod names;
+pub mod output;
+pub mod path_set;
+pub mod report;
+pub mod stats;
