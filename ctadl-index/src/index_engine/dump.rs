@@ -9,7 +9,8 @@
 //!
 //! Every relation of the program must be written, or [`RelationDump::finish`] panics naming the
 //! ones that were not, so a relation added to the rules and not to the engine's list of relations
-//! to dump (`ctadl-index-serial`'s `dump.rs`) is caught on its first dump.
+//! to dump (`ctadl-index-serial`'s `dump.rs`, `ctadl-index-simple`'s `stats.rs`) is caught on its
+//! first dump.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -320,15 +321,22 @@ impl RelationWriter<'_, '_> {
 impl<'a> RelationDump<'a> {
     /// The dump `CTADL_DUMP_RELATIONS` asks for, if it is set. Creates the directory.
     pub fn from_env(id_map: Option<&'a IdMap>) -> Option<Self> {
-        let dir = PathBuf::from(std::env::var_os(DUMP_ENV)?);
+        Some(Self::new(
+            PathBuf::from(std::env::var_os(DUMP_ENV)?),
+            id_map,
+        ))
+    }
+
+    /// A dump to `dir`, whatever `CTADL_DUMP_RELATIONS` says. Creates the directory.
+    pub fn new(dir: PathBuf, id_map: Option<&'a IdMap>) -> Self {
         std::fs::create_dir_all(&dir)
             .unwrap_or_else(|e| panic!("{DUMP_ENV}: creating {}: {e}", dir.display()));
         log::info!("dumping the index relations to {}", dir.display());
-        Some(RelationDump {
+        RelationDump {
             dir,
             cx: Cx::new(id_map),
             written: Vec::new(),
-        })
+        }
     }
 
     /// Writes relation `name`, whose rows `fill` passes to the writer. Refuses to overwrite an

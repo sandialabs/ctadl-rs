@@ -365,8 +365,13 @@ fn push_zero_assignment_notes(
 /// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], by the limit
 /// that stopped it, then one [`notifications::HEAVY_FUNCTION`] per function the engine found
 /// heavy, most rows first. A run that reached its fixpoint adds none. A run that `force_partial`
-/// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit.
-fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
+/// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit. A heavy
+/// function's relation is the one `engine` counted rows of.
+fn push_stop_notes(
+    notes: &mut Notifications,
+    stats: &crate::index_engine::IndexStats,
+    engine: crate::index_engine::Engine,
+) {
     use crate::index_engine::stop::StopReason;
     let profile = &stats.profile;
     if profile.reached_fixpoint {
@@ -411,8 +416,11 @@ fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::Index
         arguments,
         properties,
     );
-    const RELATION: &str = "locals";
-    let total = stats.locals_total;
+    let relation = match engine {
+        crate::index_engine::Engine::Simple => "points",
+        crate::index_engine::Engine::Legacy => "locals",
+    };
+    let total = stats.points_total;
     for heavy in &stats.heavy_functions {
         let share = (heavy.rows as u128 * 100 / total as u128) as u64;
         let model = crate::models::portcullis::migrate::skip_analysis_line(&heavy.name);
@@ -425,13 +433,13 @@ fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::Index
                 heavy.rows.to_string(),
                 total.to_string(),
                 share.to_string(),
-                RELATION.to_string(),
+                relation.to_string(),
                 fixpoint_secs.clone(),
                 model.clone(),
             ],
             [
                 ("function", serde_json::json!(heavy.name)),
-                ("relation", serde_json::json!(RELATION)),
+                ("relation", serde_json::json!(relation)),
                 ("rows", serde_json::json!(heavy.rows)),
                 ("totalRows", serde_json::json!(total)),
                 ("sharePercent", serde_json::json!(share)),
@@ -934,7 +942,7 @@ pub fn index(
         &declared,
         &sites,
     );
-    push_stop_notes(&mut notes, &result.stats);
+    push_stop_notes(&mut notes, &result.stats, engine);
     if !result.intent_pair.is_empty() {
         let explicit = result
             .intent_pair

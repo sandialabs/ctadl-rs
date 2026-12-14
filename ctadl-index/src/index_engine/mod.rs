@@ -452,43 +452,55 @@ impl std::fmt::Display for Engine {
     }
 }
 
+/// What an index run derived, by count. The engine's points-to relation is `points` under the
+/// simple engine and `locals` under the legacy one; the `*_points` fields count whichever it is.
 #[derive(Debug, Clone, Default)]
 pub struct IndexStats {
     pub profile: profile::IndexProfile,
     pub initial_assign: usize,
     pub final_assign_like: usize,
     pub initial_formals: usize,
-    pub final_locals: usize,
+    /// The points-to rows that hold always.
+    pub final_points: usize,
     pub initial_call_target_assign: usize,
+    /// 0 under the simple engine, which has no `call_target_assign_like`.
     pub final_call_target_assign_like: usize,
     pub initial_callee_info: usize,
     pub final_resolved_call: usize,
     pub initial_summary: usize,
     pub final_summary: usize,
+    /// The rows of `resolve`, `demand` and `raw`, the simple engine's decisions, demanded
+    /// paths and raw facts; 0 under the legacy engine.
+    pub final_resolve: usize,
+    pub final_demand: usize,
+    pub final_raw: usize,
     pub num_functions: usize,
     pub num_variables: usize,
-    /// Distinct variables appearing as the subject of a `locals` row, i.e. reached by
-    /// some formal. Bounded above by `num_variables`.
+    /// Distinct `(function, variable)` that are the subject of a points-to row that holds
+    /// always. Bounded above by `num_variables`.
     pub reached_variables: usize,
+    /// The legacy engine's `critical_summary` and `resolvent` rows; 0 under the simple engine.
     pub hybrid_critical_summary: usize,
     pub hybrid_resolvent: usize,
-    /// The rows of `assign_like`, `locals` and `summary` that hold only under a decision set,
-    /// not `Always` ([`conditional_count`]).
+    /// The rows of `assign_like`, the points-to relation and `summary` that hold only under a
+    /// decision set or a condition, not always. Under the simple engine, `assign_like` is `edge`
+    /// and `summary` is `pub_edge`.
     pub conditional_assign_like: usize,
-    pub conditional_locals: usize,
+    pub conditional_points: usize,
     pub conditional_summary: usize,
-    /// The functions holding the most `locals` rows when the run stopped. Empty when it reached
+    /// The functions holding the most points-to rows when the run stopped. Empty when it reached
     /// its fixpoint. See [`heavy_functions`].
     pub heavy_functions: Vec<HeavyFunction>,
-    /// Every `locals` row when the run stopped, the global frame's included; 0 when it reached its
-    /// fixpoint.
-    pub locals_total: usize,
-    /// The largest share of `locals` one function held when the run stopped, in percent rounded
-    /// down. `None` when it reached its fixpoint, or no function but the global frame had a row.
+    /// Every points-to row when the run stopped, the global frame's included; 0 when it reached
+    /// its fixpoint.
+    pub points_total: usize,
+    /// The largest share of the points-to rows one function held when the run stopped, in
+    /// percent rounded down. `None` when it reached its fixpoint, or no function but the global
+    /// frame had a row.
     pub top_share_percent: Option<u32>,
 }
 
-/// A function that held a large share of the `locals` rows when the run stopped.
+/// A function that held a large share of the points-to rows when the run stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeavyFunction {
     pub function: FunctionId,
@@ -496,14 +508,14 @@ pub struct HeavyFunction {
     pub rows: usize,
 }
 
-/// The least share of the `locals` rows, in percent, that makes a function heavy.
+/// The least share of the points-to rows, in percent, that makes a function heavy.
 pub const HEAVY_SHARE_PERCENT: usize = 25;
-/// The fewest `locals` rows that make a function heavy.
+/// The fewest points-to rows that make a function heavy.
 pub const HEAVY_MIN_ROWS: usize = 1_000_000;
 /// The most heavy functions reported. At a quarter share no more than four can be heavy.
 pub const MAX_HEAVY_FUNCTIONS: usize = 5;
 
-/// The `locals` rows of each function.
+/// The points-to rows of each function (`points`, or the legacy engine's `locals`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionRows {
     /// Indexed by function id, which [`IdMap`] hands out densely.
@@ -587,14 +599,14 @@ impl IndexStats {
             self.initial_assign
         );
         log::debug!(
-            "relation increase: locals: {}, {} formals, {:.2} reached per formal, {:.1}% of variables reached ({}/{}), {:.2} rows per variable",
-            self.final_locals,
+            "relation increase: points: {}, {} formals, {:.2} reached per formal, {:.1}% of variables reached ({}/{}), {:.2} rows per variable",
+            self.final_points,
             self.initial_formals,
-            ratio(self.final_locals, self.initial_formals),
+            ratio(self.final_points, self.initial_formals),
             100.0 * ratio(self.reached_variables, self.num_variables),
             self.reached_variables,
             self.num_variables,
-            ratio(self.final_locals, self.num_variables)
+            ratio(self.final_points, self.num_variables)
         );
         log::debug!(
             "relation increase: call_target_assign_like: {:.2} ({}/{})",
@@ -617,17 +629,20 @@ impl IndexStats {
             self.num_functions
         );
         log::debug!(
-            "hybrid inlining: critical_summary: {:.2} ({}/{}), resolvent: {}, conditional assign_like: {:.2} ({}/{}) (ratio over final assign_like), conditional locals: {:.2} ({}/{}) (ratio over final locals), conditional summary: {}",
+            "hybrid inlining: critical_summary: {:.2} ({}/{}), resolvent: {}, resolve: {}, demand: {}, raw: {}, conditional assign_like: {:.2} ({}/{}) (ratio over final assign_like), conditional points: {:.2} ({}/{}) (ratio over final points), conditional summary: {}",
             ratio(self.hybrid_critical_summary, self.num_functions),
             self.hybrid_critical_summary,
             self.num_functions,
             self.hybrid_resolvent,
+            self.final_resolve,
+            self.final_demand,
+            self.final_raw,
             ratio(self.conditional_assign_like, self.final_assign_like),
             self.conditional_assign_like,
             self.final_assign_like,
-            ratio(self.conditional_locals, self.final_locals),
-            self.conditional_locals,
-            self.final_locals,
+            ratio(self.conditional_points, self.final_points),
+            self.conditional_points,
+            self.final_points,
             self.conditional_summary
         );
     }

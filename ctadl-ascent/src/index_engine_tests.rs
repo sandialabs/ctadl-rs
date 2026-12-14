@@ -133,7 +133,7 @@ fn assert_same_index(a: Run, b: Run) {
     // The internal relations first: a count that differs points straight at the rule group
     // that diverged, which the output diff below would only show as a symptom.
     let (s, p) = (&a.0.stats, &b.0.stats);
-    assert_eq!(s.final_locals, p.final_locals, "locals");
+    assert_eq!(s.final_points, p.final_points, "points");
     assert_eq!(
         s.reached_variables, p.reached_variables,
         "reached variables"
@@ -148,8 +148,8 @@ fn assert_same_index(a: Run, b: Run) {
         "conditional assign_like"
     );
     assert_eq!(
-        s.conditional_locals, p.conditional_locals,
-        "conditional locals"
+        s.conditional_points, p.conditional_points,
+        "conditional points"
     );
     assert_eq!(
         s.conditional_summary, p.conditional_summary,
@@ -157,16 +157,16 @@ fn assert_same_index(a: Run, b: Run) {
     );
     assert_eq!(s.heavy_functions, p.heavy_functions, "heavy functions");
     assert_eq!(
-        s.locals_total, p.locals_total,
-        "locals rows counted by function"
+        s.points_total, p.points_total,
+        "points rows counted by function"
     );
     assert_eq!(s.top_share_percent, p.top_share_percent, "top share");
     for stats in [s, p] {
         if !stats.profile.reached_fixpoint {
             assert_eq!(
-                stats.locals_total,
-                stats.final_locals + stats.conditional_locals,
-                "the count by function missed locals rows"
+                stats.points_total,
+                stats.final_points + stats.conditional_points,
+                "the count by function missed points rows"
             );
         }
     }
@@ -1736,7 +1736,7 @@ mod deep {
     #[test_log::test]
     fn skipped_conditional_row_is_counted() {
         let result = conditional_row(false);
-        assert!(result.stats.conditional_locals > 0, "no conditional row");
+        assert!(result.stats.conditional_points > 0, "no conditional row");
         assert_eq!(result.stats.profile.deep_skip_matches, Some(1));
     }
 
@@ -1797,7 +1797,7 @@ mod deep {
                 path(q),
             ));
             let result = index_all(&facts, &si);
-            assert!(result.stats.conditional_locals > 0, "no conditional row");
+            assert!(result.stats.conditional_points > 0, "no conditional row");
             assert_eq!(rows(&result, "deep_above"), 2);
             result.stats.profile.deep_skip_matches
         };

@@ -14,7 +14,6 @@
 mod diagnostics;
 mod dump;
 mod prepass;
-mod profile;
 
 use ascent::ascent;
 use ctadl_index::index_engine::rules_prelude::*;
@@ -201,7 +200,10 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         stop_reason,
         stop_footprint_bytes,
         fixpoint_secs,
-        ..profile::from_summaries(&prog.relation_sizes_summary(), &prog.scc_times_summary())
+        ..ctadl_index::index_engine::profile::IndexProfile::from_summaries(
+            &prog.relation_sizes_summary(),
+            &prog.scc_times_summary(),
+        )
     };
     log::debug!(
         "[mem cp] after relation census (nothing drained yet): {:.1} MB",
@@ -287,7 +289,9 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
     }
     if let Some(mut dump) = ctadl_index::index_engine::dump::RelationDump::from_env(id_map) {
         dump::dump_relations(&mut dump, &prog);
-        let relations = profile::parse_relation_sizes(&prog.relation_sizes_summary());
+        let relations = ctadl_index::index_engine::profile::parse_relation_sizes(
+            &prog.relation_sizes_summary(),
+        );
         dump.finish(relations.keys().map(String::as_str));
     }
     let call_target_assign_like_out = std::mem::take(&mut prog.call_target_assign_like);
@@ -318,7 +322,7 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         initial_assign: seeds.initial_assign,
         final_assign_like: assign_like_out.len(),
         initial_formals: seeds.initial_formals,
-        final_locals: prog.locals.len() - conditional_locals,
+        final_points: prog.locals.len() - conditional_locals,
         initial_call_target_assign: seeds.initial_call_target_assign,
         final_call_target_assign_like: call_target_assign_like_out.len(),
         initial_summary: seeds.initial_summary,
@@ -331,14 +335,18 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         hybrid_critical_summary: prog.critical_summary.len(),
         hybrid_resolvent: prog.resolvent.len(),
         conditional_assign_like,
-        conditional_locals,
+        conditional_points: conditional_locals,
         conditional_summary: ctadl_index::index_engine::conditional_count(&prog.summary),
         heavy_functions,
-        locals_total,
+        points_total: locals_total,
         top_share_percent,
+        // The simple engine's relations.
+        final_resolve: 0,
+        final_demand: 0,
+        final_raw: 0,
     };
     stats.log();
-    if stats.conditional_locals > 0 {
+    if stats.conditional_points > 0 {
         log::debug!(
             "{}",
             diagnostics::context_histogram(&prog.locals, &prog.resolvent, id_map).trim_end()

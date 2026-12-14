@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ctadl_index::index_engine::profile::MemoryProfile;
 use ctadl_index::index_engine::stop::{StopPolicy, StopReason};
 use ctadl_index::index_engine::{
     EngineInput, IndexResult, IndexStats, footprint_bytes, global_flow_rows,
@@ -49,6 +50,7 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
     models::seed(&mut h, rest.summary, rest.global_flow);
     deep::seed(&mut h, rest.deep_summary);
 
+    let interned_before = MemoryProfile::frozen_interner_entries();
     let fixpoint_start = Instant::now();
     let mut stop_policy = StopPolicy::new(index_timeout, index_memory_limit);
     let ran_to_fixpoint = h.run_until(|| {
@@ -59,6 +61,10 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
     let force_partial = config.force_partial;
     let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
     let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
+    let interned = stats::Interned {
+        before: interned_before,
+        after: MemoryProfile::frozen_interner_entries(),
+    };
     // A run that `force_partial` treats as stopped reports a time stop.
     let stop_reason =
         (!reached_fixpoint).then(|| stop_policy.reason().unwrap_or(StopReason::Timeout));
@@ -95,7 +101,14 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
     stats.final_summary = summary.len();
     stats.final_assign_like = assign_like.len();
     stats.final_resolved_call = resolved_call.len();
-    stats::collect(&h, &mut stats, id_map, reached_fixpoint);
+    stats::collect(
+        &h,
+        &mut stats,
+        id_map,
+        reached_fixpoint,
+        force_partial,
+        interned,
+    );
     drop(h);
     stats.log();
 

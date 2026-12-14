@@ -364,10 +364,10 @@ fn zero_assignment_calls_are_reported() {
 }
 
 /// An index stopped before its fixpoint says so in its `notifications.sarif` and names the
-/// function that holds most of its `locals` rows, with the model line that skips it; the query
-/// carries both into its SARIF. Indexed again with that line, the fixpoint is reached and
-/// neither is reported. `force_partial` makes the stop, which a program this small never
-/// reaches by time, and stands in for the million-row floor.
+/// function that holds most of its points-to rows (`points`, or the legacy engine's `locals`),
+/// with the model line that skips it; the query carries both into its SARIF. Indexed again with
+/// that line, the fixpoint is reached and neither is reported. `force_partial` makes the stop,
+/// which a program this small never reaches by time, and stands in for the million-row floor.
 #[test]
 fn heavy_function_is_reported_and_its_model_line_skips_it() {
     use ctadl_import::notifications::{self, Notifications};
@@ -406,15 +406,31 @@ fn heavy_function_is_reported_and_its_model_line_skips_it() {
         .additional_properties;
     assert_eq!(props["stopReason"], "timeout");
     assert_eq!(props["timeoutSecs"], 0);
+    let engine = project
+        .index_config()
+        .and_then(|c| c.engine)
+        .and_then(|e| e.engine)
+        .expect("index record with an engine name");
     let heavy: Vec<_> = stopped.of(&notifications::HEAVY_FUNCTION).collect();
-    assert_eq!(heavy.len(), 1, "{:?}", stopped.notifications());
+    // The simple engine's `points` rows are spread differently: the main chunk holds more than
+    // a quarter of them too, and is reported after `heavy`.
+    if engine == "simple" {
+        assert!(!heavy.is_empty(), "{:?}", stopped.notifications());
+    } else {
+        assert_eq!(heavy.len(), 1, "{:?}", stopped.notifications());
+    }
     let props = &heavy[0]
         .properties
         .as_ref()
         .expect("properties")
         .additional_properties;
     assert_eq!(props["function"], "heavy_fn.heavy");
-    assert_eq!(props["relation"], "locals");
+    let relation = if engine == "simple" {
+        "points"
+    } else {
+        "locals"
+    };
+    assert_eq!(props["relation"], relation, "under the {engine} engine");
     let model = props["model"].as_str().expect("model").to_string();
     assert_eq!(model, r#"skip_analysis("heavy_fn.heavy");"#);
     assert!(!reached_fixpoint(), "the record says the run stopped");
