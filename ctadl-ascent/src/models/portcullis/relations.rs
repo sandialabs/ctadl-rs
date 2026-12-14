@@ -705,6 +705,10 @@ fn scan_bodies(
                                         ctadl_ir::cir::path_syntax::DEREF
                                     }
                                     ctadl_ir::cir::PathSegment::Offset(_) => continue,
+                                    ctadl_ir::cir::PathSegment::Index(_)
+                                    | ctadl_ir::cir::PathSegment::IndexUnknown => {
+                                        unreachable!("no front end emits an index segment")
+                                    }
                                 };
                                 fields.push((caller, Str::from(name)));
                             }

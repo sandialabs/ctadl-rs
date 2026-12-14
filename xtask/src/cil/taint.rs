@@ -325,6 +325,9 @@ fn segments(path: &ctadl_ascent::facts::Path) -> Vec<String> {
             PathSegment::Offset(o) => format!("[{}]", o.0),
             PathSegment::Deref => ctadl_ir::cir::path_syntax::DEREF.to_string(),
             PathSegment::Value => ctadl_ir::cir::path_syntax::VALUE.to_string(),
+            PathSegment::Index(_) | PathSegment::IndexUnknown => {
+                ctadl_ir::cir::segment_to_string(s)
+            }
         })
         .collect()
 }

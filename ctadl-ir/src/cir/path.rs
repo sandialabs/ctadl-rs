@@ -9,11 +9,13 @@
 //! - Offsets add, and zero does nothing: `p.[i].[j] = p.[i+j]`, `p.[0] = p`.
 //! - `#value` absorbs itself and adjacent offsets: `p.#value.#value = p.#value`,
 //!   `p.[k].#value = p.#value`, `p.#value.[k] = p.#value`.
-//! - Fields and `deref` obey no equations.
+//! - Fields, `deref` and indexes (`[c]`, `[π]`) obey no equations. An index is a memory access
+//!   like a field, not an offset: no equation relates `[c]` to `.[k]`.
 //!
 //! A normal-form path is exactly one of ([`classify`], checked in this order):
 //!
-//! - [`PathClass::Void`]: a field or `deref` follows `#value`. It denotes nothing.
+//! - [`PathClass::Void`]: a field or `deref` follows `#value`. It denotes nothing. An index after
+//!   `#value` is not void.
 //! - [`PathClass::Address`]: it ends in an offset. It holds no labels of its own; its labels are
 //!   those of the path before the trailing offset.
 //! - [`PathClass::Location`]: everything else. A cell carrying labels.
@@ -23,7 +25,8 @@ use crate::cir::{Offset, PathSegment};
 /// What a normal-form path denotes (S3).
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum PathClass {
-    /// A field or `deref` after `#value`: holds nothing, propagates nothing.
+    /// A field or `deref` after `#value`: holds nothing, propagates nothing. An index after
+    /// `#value` is not void.
     Void,
     /// Ends in an offset: not a cell; its labels are its base's.
     Address,
@@ -64,7 +67,10 @@ pub fn push_normalized(out: &mut Vec<PathSegment>, seg: PathSegment) {
                 out.push(PathSegment::Value);
             }
         }
-        seg @ (PathSegment::Field(_) | PathSegment::Deref) => out.push(seg),
+        seg @ (PathSegment::Field(_)
+        | PathSegment::Deref
+        | PathSegment::Index(_)
+        | PathSegment::IndexUnknown) => out.push(seg),
     }
 }
 
@@ -267,11 +273,13 @@ mod tests {
             self.0 >> 33
         }
         fn segment(&mut self) -> PathSegment {
-            match self.next() % 6 {
+            match self.next() % 8 {
                 0 => f("a"),
                 1 => f("b"),
                 2 => D,
                 3 => V,
+                4 => PathSegment::Index("8".into()),
+                5 => PathSegment::IndexUnknown,
                 _ => o((self.next() % 5) as i64 * 4 - 8),
             }
         }

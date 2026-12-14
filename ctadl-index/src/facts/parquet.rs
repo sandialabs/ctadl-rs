@@ -1500,4 +1500,33 @@ mod tests {
         let expected: Vec<String> = paths.iter().map(facts::Path::to_dot_string).collect();
         assert_eq!(spelled, expected);
     }
+
+    /// The index segments `[c]` and `[π]` round-trip through a path column, beside an offset
+    /// and a field spelled like an index.
+    #[test]
+    fn path_column_round_trips_index_segments() {
+        use ctadl_ir::cir::PathSegment;
+        let paths = vec![
+            facts::Path::from_accesses([
+                PathSegment::field("a"),
+                PathSegment::Index("c".into()),
+                PathSegment::IndexUnknown,
+            ]),
+            facts::Path::from_accesses([
+                PathSegment::offset(8),
+                PathSegment::Index("8".into()),
+                PathSegment::Index("π".into()),
+                PathSegment::field("[c]"),
+                PathSegment::Deref,
+            ]),
+        ];
+        let (fields, arrays) =
+            <DefaultEncoder as EncodeColumn<facts::Path>>::encode_column("p", paths.clone());
+        let batch = RecordBatch::try_new(Arc::new(arrowd::Schema::new(fields)), arrays).unwrap();
+        let decoded: Vec<facts::Path> =
+            <DefaultDecoder as DecodeColumn<facts::Path>>::into_decode_array("p", &batch)
+                .into_iter()
+                .collect();
+        assert_eq!(decoded, paths);
+    }
 }

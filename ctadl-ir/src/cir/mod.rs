@@ -148,7 +148,7 @@ pub mod visit;
 
 pub use crate::cir::path_syntax::{
     PathSyntaxError, PathSyntaxErrorKind, parse_path, parse_segment, parse_segments,
-    path_to_string, segment_to_string, write_path, write_segment,
+    parse_segments_with_index, path_to_string, segment_to_string, write_path, write_segment,
 };
 
 // Index into basic blocks in `BasicBlocks`
@@ -198,8 +198,14 @@ pub enum PathSegment {
     Deref,
     /// What a variable's value was computed from, as opposed to what it holds. [`Exp::Value`]
     /// lowers `t = value(v)` to `t.#value <- v`. Terminal: a field or `deref` after it is void,
-    /// and it absorbs itself and adjacent offsets.
+    /// and it absorbs itself and adjacent offsets. An index after it is not void.
     Value,
+    /// `[c]`: the cell of an `lv[c]` key, a memory access like a field. Not an offset: no
+    /// equation relates it to [`PathSegment::Offset`]. No front end emits it yet.
+    Index(Symbol),
+    /// `[π]`: an index the analysis cannot decide under the current context. A memory access
+    /// like [`PathSegment::Index`].
+    IndexUnknown,
 }
 
 impl PathSegment {

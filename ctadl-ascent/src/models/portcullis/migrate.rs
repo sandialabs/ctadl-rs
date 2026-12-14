@@ -1503,6 +1503,9 @@ pub fn segment_text(seg: &PathSegment) -> String {
         PathSegment::Offset(off) => format!(".[{}]", off.0),
         PathSegment::Deref => ".deref".to_string(),
         PathSegment::Value => ".#value".to_string(),
+        PathSegment::Index(_) | PathSegment::IndexUnknown => {
+            unreachable!("a JSON model's path is parsed without index segments")
+        }
         PathSegment::Field(sym) => {
             let s: &str = sym;
             // A field spelled like a segment keyword is quoted, so it reads back as a field.

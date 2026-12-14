@@ -1376,6 +1376,11 @@ fn check_summaries(
                 PathSegment::Offset(offset) => out.push_str(&format!(".[{}]", offset.0)),
                 PathSegment::Deref => out.push_str(".deref"),
                 PathSegment::Value => out.push_str(".#value"),
+                // flowy has no index syntax: the canonical `.[c]`, `.[π]`.
+                PathSegment::Index(_) | PathSegment::IndexUnknown => {
+                    out.push('.');
+                    ctadl_ir::cir::write_segment(&mut out, segment);
+                }
                 PathSegment::Field(symbol) => {
                     let name: &str = symbol.as_ref();
                     let ident = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

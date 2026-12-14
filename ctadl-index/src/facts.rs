@@ -344,15 +344,16 @@ impl Path {
         )
     }
 
-    /// Parses a path in the canonical grammar ([`cir::path_syntax`]).
+    /// Parses a path in the canonical grammar ([`cir::path_syntax`]), index segments `[c]` and
+    /// `[π]` included ([`cir::parse_segments_with_index`]).
     ///
     /// Not injective, and deliberately so: parsing normalizes through [`Path::from_accesses`],
     /// which sums adjacent offset runs and drops `Offset(0)`. So `".[1].[2]"` and `".[3]"` both
     /// yield `Offset(3)`, and `".x.[0]"` yields just `.x`. That is a *semantic* property of this
-    /// type (see the type docs), not a parsing one -- [`cir::parse_segments`] gives the segments
+    /// type (see the type docs), not a parsing one -- [`cir::parse_segments_with_index`] gives the segments
     /// exactly as written if you need them.
     pub fn parse(s: &str) -> Result<Self, cir::PathSyntaxError> {
-        cir::parse_segments(s).map(Self::from_accesses)
+        cir::parse_segments_with_index(s).map(Self::from_accesses)
     }
 
     /// Returns the canonical string representation, e.g. `.foo.bar`, `.foo.[8]`, `.\[_elem_]`.
@@ -419,7 +420,9 @@ impl Path {
             cir::PathSegment::Field(_)
             | cir::PathSegment::Offset(_)
             | cir::PathSegment::Deref
-            | cir::PathSegment::Value => true,
+            | cir::PathSegment::Value
+            | cir::PathSegment::Index(_)
+            | cir::PathSegment::IndexUnknown => true,
         })
     }
 
@@ -3044,9 +3047,84 @@ mod tests {
             Path::parse(".a..b").unwrap_err().kind,
             PathSyntaxErrorKind::EmptySegment
         );
+        // Brackets that start like a number but are not decimal are neither an offset nor an
+        // index. (`.[_elem_]` is the index `_elem_`: see `test_path_index_segments`.)
         assert_eq!(
-            Path::parse(".[_elem_]").unwrap_err().kind,
-            PathSyntaxErrorKind::InvalidOffset("_elem_".into())
+            Path::parse(".[0x2a]").unwrap_err().kind,
+            PathSyntaxErrorKind::InvalidOffset("0x2a".into())
+        );
+    }
+
+    /// The index segments `[c]` and `[π]` parse and print as `.[c]` and `.[π]`, apart from an
+    /// offset and from a field spelled with brackets; and `match_prefix_split` treats an index
+    /// like a field: matched exactly, with no offset arithmetic.
+    #[test]
+    fn test_path_index_segments() {
+        use ctadl_ir::cir::PathSegment;
+        let idx = |c: &str| PathSegment::Index(c.into());
+
+        let path = Path::parse(".a.[c].[π]").unwrap();
+        assert_eq!(
+            path.iter().cloned().collect::<Vec<_>>(),
+            vec![PathSegment::field("a"), idx("c"), PathSegment::IndexUnknown]
+        );
+        assert_eq!(path.to_string(), ".a.[c].[π]");
+        assert_eq!(Path::parse(&path.to_string()).unwrap(), path);
+
+        // Constants that would read as an offset or as `π` escape their first character.
+        for (segs, text) in [
+            (vec![idx("8")], r".[\8]"),
+            (vec![idx("-1")], r".[\-1]"),
+            (vec![idx("π")], r".[\π]"),
+            (vec![idx("a]b"), idx(r"x\y")], r".[a\]b].[x\\y]"),
+            (vec![idx(r#""cur""#)], r#".["cur"]"#),
+            (vec![idx("a.b")], ".[a.b]"),
+            (vec![idx("_elem_")], ".[_elem_]"),
+            (
+                vec![PathSegment::offset(8), idx("8"), PathSegment::field("[8]")],
+                r".[8].[\8].\[8]",
+            ),
+        ] {
+            let path = Path::from_accesses(segs.clone());
+            assert_eq!(path.to_dot_string(), text, "{segs:?}");
+            assert_eq!(Path::parse(text).unwrap(), path, "{text}");
+        }
+
+        // An index is matched like a field: exactly, never rebased like an offset.
+        let path = Path::parse(".a.[c].f").unwrap();
+        let rest = Path::parse(".f").unwrap();
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[c]").unwrap()),
+            Some((None, rest))
+        );
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[d]").unwrap()),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[π]").unwrap()),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[\\8].f").unwrap(),
+                &Path::parse(".[8]").unwrap()
+            ),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[8].f").unwrap(),
+                &Path::parse(".[\\8]").unwrap()
+            ),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[π].f").unwrap(),
+                &Path::parse(".[π]").unwrap()
+            ),
+            Some((None, rest))
         );
     }
 }
