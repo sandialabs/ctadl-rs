@@ -15,7 +15,7 @@ mod prepass;
 
 use ascent::ascent;
 use ctadl_index::index_engine::rules_prelude::*;
-use ctadl_index::index_engine::{EngineInput, IndexResult};
+use ctadl_index::index_engine::{CallTargetAssignLikeRow, EngineInput, IndexResult};
 
 ascent! {
     #![measure_rule_times]
@@ -25,13 +25,28 @@ ascent! {
     include_source!(ctadl_index::index_engine::hybrid_inlining_rules);
 }
 
+/// Relations this engine derives that the index does not save. Tests read them.
+#[derive(Debug, Clone, Default)]
+pub struct UnsavedRelations {
+    /// The call targets each vertex holds.
+    pub call_target_assign_like: Vec<CallTargetAssignLikeRow>,
+    /// The constant strings each vertex holds, in an intent frame.
+    pub const_reaches: Vec<(FunctionId, FlowVariable, Path, Str)>,
+}
+
+/// Runs the index rules to fixpoint on the calling thread. See [`run_with_unsaved`].
+pub fn run(input: EngineInput<'_>) -> IndexResult {
+    run_with_unsaved(input).0
+}
+
 /// Runs the index rules to fixpoint on the calling thread: seeds the program from `input` and
-/// this engine's own pre-pass, runs it, logs what it found, and returns the [`IndexResult`].
+/// this engine's own pre-pass, runs it, logs what it found, and returns the [`IndexResult`] with
+/// the [`UnsavedRelations`].
 //
 // Relation inputs are set here rather than as inline `= <init>` initializers, because the
 // declared struct's `Default::default()`, where ascent would place those, has no access to
 // these locals.
-pub fn run(mut input: EngineInput<'_>) -> IndexResult {
+pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRelations) {
     let seeds = prepass::Seeds::take_from(&mut input);
     let EngineInput {
         facts,
@@ -330,12 +345,10 @@ pub fn run(mut input: EngineInput<'_>) -> IndexResult {
         );
     }
 
-    ctadl_index::index_engine::IndexResult {
+    let result = IndexResult {
         summary: summary_out,
         assign_like: assign_like_out,
-        call_target_assign_like: call_target_assign_like_out,
         resolved_call: prog.resolved_call.into_iter().collect(),
-        const_reaches: prog.const_reaches.into_iter().collect(),
         intent_pair: prog.intent_pair.into_iter().collect(),
         paths: prog.paths.into_iter().collect(),
         external_function: facts.external_function,
@@ -343,5 +356,10 @@ pub fn run(mut input: EngineInput<'_>) -> IndexResult {
         deep_summary: ctadl_index::index_engine::distinct_rows(prog.deep_summary.iter()),
         deep_assign: deep_assign_out,
         stats,
-    }
+    };
+    let unsaved = UnsavedRelations {
+        call_target_assign_like: call_target_assign_like_out,
+        const_reaches: prog.const_reaches.into_iter().collect(),
+    };
+    (result, unsaved)
 }

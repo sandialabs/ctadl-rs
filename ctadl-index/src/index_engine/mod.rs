@@ -560,13 +560,12 @@ impl IndexStats {
 }
 
 #[derive(Debug, Clone)]
+/// What an index engine derives that the index saves, and how the run went.
 pub struct IndexResult {
     /// Summary goes from formal parameter index to formal ret index.
     pub summary: Vec<FunctionSummary>,
     pub assign_like: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
-    pub call_target_assign_like: Vec<(FunctionId, FlowVariable, Path, CallTargetObject)>,
     pub resolved_call: Vec<(FunctionId, InsnId, FunctionId)>,
-    pub const_reaches: Vec<(FunctionId, FlowVariable, Path, Str)>,
     pub intent_pair: Vec<(FunctionId, InsnId, FunctionId, IntentPairKind)>,
     pub paths: Vec<(Path,)>,
     pub external_function: Vec<(FunctionId,)>,
@@ -653,9 +652,7 @@ impl IndexResult {
         Ok(IndexResult {
             summary,
             assign_like,
-            call_target_assign_like: Vec::new(),
             resolved_call,
-            const_reaches: Vec::new(),
             intent_pair,
             paths,
             external_function,

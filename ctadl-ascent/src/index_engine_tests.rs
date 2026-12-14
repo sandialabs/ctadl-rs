@@ -89,6 +89,15 @@ fn stopped_config() -> IndexConfig {
     }
 }
 
+/// An index run: what it saves, and the relations the engine derives but does not save.
+type Run = (IndexResult, ctadl_index_serial::UnsavedRelations);
+
+/// Indexes `facts` as [`taint_index_with_config`] does, keeping the relations the engine does not
+/// save as well.
+fn index_with_unsaved(facts: IndexFacts, config: IndexConfig, id_map: Option<&IdMap>) -> Run {
+    ctadl_index_serial::run_with_unsaved(EngineInput::new(facts, config, id_map))
+}
+
 /// A run treated as stopped counts each function's `locals` rows, every row once, and names the
 /// heavy functions; the hybrid and deep machinery must have run for that to mean anything.
 #[test_log::test]
@@ -97,33 +106,33 @@ fn a_stopped_run_counts_every_locals_row() {
     let (mut facts, source_info) = index_program(program);
     with_deep_fact(&mut facts, &source_info.sites);
     let id_map = Some(&source_info.sites);
-    let a = taint_index_with_config(facts.clone(), stopped_config(), id_map);
+    let a = index_with_unsaved(facts.clone(), stopped_config(), id_map);
     assert!(
-        a.stats.hybrid_resolvent > 0,
+        a.0.stats.hybrid_resolvent > 0,
         "fixture derived no resolvents"
     );
     assert!(
-        a.stats.hybrid_context_assign > 0,
+        a.0.stats.hybrid_context_assign > 0,
         "fixture derived no context_assign rows"
     );
     assert!(
-        !a.stats.heavy_functions.is_empty(),
+        !a.0.stats.heavy_functions.is_empty(),
         "fixture has no heavy function"
     );
-    assert!(!a.deep_assign.is_empty(), "fixture derived no deep site");
-    let b = taint_index_with_config(facts, stopped_config(), id_map);
+    assert!(!a.0.deep_assign.is_empty(), "fixture derived no deep site");
+    let b = index_with_unsaved(facts, stopped_config(), id_map);
     assert_same_index(a, b);
 }
 
 /// Asserts two runs of the same facts derived the same index: the same sizes of the internal
-/// relations, and the same rows in every returned relation, compared as multisets.
+/// relations, and the same rows in every returned relation, saved or not, compared as multisets.
 ///
 /// The rows are compared by their raw ids. Both runs share one process and one set of facts,
 /// so an id names the same function, variable, path or string in each.
-fn assert_same_index(a: IndexResult, b: IndexResult) {
+fn assert_same_index(a: Run, b: Run) {
     // The internal relations first: a count that differs points straight at the rule group
     // that diverged, which the output diff below would only show as a symptom.
-    let (s, p) = (&a.stats, &b.stats);
+    let (s, p) = (&a.0.stats, &b.0.stats);
     assert_eq!(s.final_locals, p.final_locals, "locals");
     assert_eq!(
         s.reached_variables, p.reached_variables,
@@ -163,7 +172,7 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
     }
     // The engine hands `assign_like` over grouped by function, before the multiset
     // comparison below throws the order away.
-    for (side, result) in [("first", &a), ("second", &b)] {
+    for (side, (result, _)) in [("first", &a), ("second", &b)] {
         assert!(
             result.assign_like.is_sorted_by_key(|r| r.0),
             "{side} run's assign_like is not in function order"
@@ -175,32 +184,42 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
 /// Asserts `a` and `b` hold the same rows in every returned relation, as multisets, and fails
 /// naming the first relation that differs, prefixed by `context`. Ids are compared raw, as in
 /// [`assert_same_index`].
-fn assert_same_rows(context: &str, a: IndexResult, b: IndexResult) {
-    // No `..`: a relation added to `IndexResult` has to be added here too.
-    let IndexResult {
-        summary,
-        assign_like,
-        call_target_assign_like,
-        resolved_call,
-        const_reaches,
-        intent_pair,
-        paths,
-        external_function,
-        global_flow,
-        deep_summary,
-        deep_assign,
-        stats: _,
-    } = a;
+fn assert_same_rows(context: &str, a: Run, b: Run) {
+    // No `..`: a relation added to `IndexResult` or `UnsavedRelations` has to be added here too.
+    let (
+        IndexResult {
+            summary,
+            assign_like,
+            resolved_call,
+            intent_pair,
+            paths,
+            external_function,
+            global_flow,
+            deep_summary,
+            deep_assign,
+            stats: _,
+        },
+        ctadl_index_serial::UnsavedRelations {
+            call_target_assign_like,
+            const_reaches,
+        },
+    ) = a;
+    let (b, b_unsaved) = b;
     assert_same_relation(context, "summary", summary, b.summary);
     assert_same_relation(context, "assign_like", assign_like, b.assign_like);
     assert_same_relation(
         context,
         "call_target_assign_like",
         call_target_assign_like,
-        b.call_target_assign_like,
+        b_unsaved.call_target_assign_like,
     );
     assert_same_relation(context, "resolved_call", resolved_call, b.resolved_call);
-    assert_same_relation(context, "const_reaches", const_reaches, b.const_reaches);
+    assert_same_relation(
+        context,
+        "const_reaches",
+        const_reaches,
+        b_unsaved.const_reaches,
+    );
     assert_same_relation(context, "intent_pair", intent_pair, b.intent_pair);
     assert_same_relation(context, "paths", paths, b.paths);
     assert_same_relation(
@@ -271,11 +290,14 @@ fn assert_same_index_reports_const_reaches() {
     facts
         .intent_frame
         .push((func_id(&source_info.sites, "consts"),));
-    let a = taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites));
+    let a = index_with_unsaved(facts, IndexConfig::default(), Some(&source_info.sites));
     // Not "const_reaches": the expected panic would match it.
-    assert!(!a.const_reaches.is_empty(), "fixture propagated no string");
+    assert!(
+        !a.1.const_reaches.is_empty(),
+        "fixture propagated no string"
+    );
     let mut b = a.clone();
-    b.const_reaches.pop();
+    b.1.const_reaches.pop();
     assert_same_index(a, b);
 }
 
@@ -368,7 +390,7 @@ fn a_memory_limit_stops_the_engine() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
     let run = |index_memory_limit| {
-        taint_index_with_config(
+        index_with_unsaved(
             facts.clone(),
             IndexConfig {
                 index_memory_limit,
@@ -378,7 +400,7 @@ fn a_memory_limit_stops_the_engine() {
         )
     };
     let stopped = run(Some(1));
-    let profile = &stopped.stats.profile;
+    let profile = &stopped.0.stats.profile;
     assert!(!profile.reached_fixpoint);
     assert_eq!(profile.stop_reason, Some(stop::StopReason::MemoryLimit));
     assert_eq!(profile.memory_limit_bytes, Some(1));
@@ -386,7 +408,7 @@ fn a_memory_limit_stops_the_engine() {
     assert_same_index(run(Some(1)), stopped);
 
     let unreached = run(Some(u64::MAX));
-    let profile = &unreached.stats.profile;
+    let profile = &unreached.0.stats.profile;
     assert!(profile.reached_fixpoint);
     assert_eq!(profile.stop_reason, None);
     assert_eq!(profile.stop_footprint_bytes, None);
@@ -710,7 +732,7 @@ fn class_tags_nothing_resolves_are_not_propagated() {
         "`Plain` must be tagged"
     );
 
-    let result = taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites));
+    let (result, unsaved) = index_with_unsaved(facts, IndexConfig::default(), Some(&si.sites));
     let (read, get) = (
         func_id(&si.sites, "m.read"),
         func_id(&si.sites, "m.Acct.get"),
@@ -722,7 +744,7 @@ fn class_tags_nothing_resolves_are_not_propagated() {
             .any(|r| (r.0, r.2) == (read, get)),
         "`o:get()` resolves"
     );
-    let wasted: Vec<_> = result
+    let wasted: Vec<_> = unsaved
         .call_target_assign_like
         .iter()
         .filter(|r| unnamed(&r.3))
@@ -921,8 +943,9 @@ mod globals {
     /// through a copy of it.
     #[test]
     fn labels_come_down_at_the_paths_a_function_reads() {
-        let (_, si, result) = index_c(
-            r"
+        let (facts, si) = index_program(
+            program_from_string(
+                r"
             void target(int x) {}
             struct T { void (*a)(int); void (*b)(int); };
             struct T t;
@@ -930,7 +953,11 @@ mod globals {
             void fire_a(int x) { t.a(x); }
             void fire_b(int x) { t.b(x); }
             void fire_copy(int x) { struct T l = t; l.a(x); }",
+            )
+            .0,
         );
+        // As `index_c` indexes, with no id map.
+        let (result, unsaved) = index_with_unsaved(facts, IndexConfig::default(), None);
         let target = func_id(&si.sites, "target");
         let fire_b = func_id(&si.sites, "fire_b");
         assert_eq!(
@@ -939,18 +966,18 @@ mod globals {
         );
         assert_eq!(resolved_in(&result, fire_b), vec![]);
         assert!(
-            result
+            unsaved
                 .call_target_assign_like
                 .iter()
                 .all(|(f, ..)| *f != fire_b),
             "a function that reads only `$t.deref.b` holds no label: {:#?}",
-            result.call_target_assign_like
+            unsaved.call_target_assign_like
         );
         assert_eq!(
             resolved_in(&result, func_id(&si.sites, "fire_copy")),
             vec![target],
             "{:#?}",
-            result.call_target_assign_like
+            unsaved.call_target_assign_like
         );
     }
 
@@ -1238,10 +1265,14 @@ mod deep {
 
     /// Indexes `facts` to its fixpoint.
     fn index_all(facts: &IndexFacts, si: &IndexSourceInfo) -> IndexResult {
-        let result =
-            taint_index_with_config(facts.clone(), IndexConfig::default(), Some(&si.sites));
-        assert!(result.stats.profile.reached_fixpoint);
-        result
+        index_all_with_unsaved(facts, si).0
+    }
+
+    /// [`index_all`], keeping the relations the engine does not save as well.
+    fn index_all_with_unsaved(facts: &IndexFacts, si: &IndexSourceInfo) -> super::Run {
+        let run = super::index_with_unsaved(facts.clone(), IndexConfig::default(), Some(&si.sites));
+        assert!(run.0.stats.profile.reached_fixpoint);
+        run
     }
 
     /// The call sites in `caller` that call `callee`.
@@ -2065,16 +2096,16 @@ mod deep {
             void f(void *i) {{ int sb = 7; int s = to_string(sb); set_action(i, s); send(i); }}"
         );
         let (facts, si) = intent_facts(&src, "f");
-        let result = index_all(&facts, &si);
+        let (result, unsaved) = index_all_with_unsaved(&facts, &si);
         let (f, recv) = (func_id(&si.sites, "f"), func_id(&si.sites, "recv"));
         let insn = calls(&facts, f, func_id(&si.sites, "to_string"))[0];
         assert!(
-            result.const_reaches.iter().any(|(g, v, p, s)| *g == f
+            unsaved.const_reaches.iter().any(|(g, v, p, s)| *g == f
                 && *v == FlowVariable::call_root(insn, ret())
                 && p.is_empty()
                 && s.as_ref() == "7"),
             "{:?}",
-            result.const_reaches
+            unsaved.const_reaches
         );
         assert!(
             result.intent_pair.iter().any(|r| (r.0, r.2) == (f, recv)),
@@ -2092,10 +2123,10 @@ mod deep {
             void f(void *i, struct o *o) {{ o->action = 7; int s = to_string(o); set_action(i, s); send(i); }}"
         );
         let (facts, si) = intent_facts(&src, "f");
-        let result = index_all(&facts, &si);
+        let (result, unsaved) = index_all_with_unsaved(&facts, &si);
         assert_eq!(result.deep_assign.len(), 1);
         assert!(
-            result
+            unsaved
                 .const_reaches
                 .iter()
                 .any(|(_, _, _, s)| s.as_ref() == "7"),
