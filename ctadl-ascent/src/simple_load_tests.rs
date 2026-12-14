@@ -278,7 +278,6 @@ read(setmetatable({}, Plain))
 /// own, apart from the stores of loader temporaries. The special slots (`CALLEE_SLOT`, `INTENT_SLOT`) come from other facts and have their
 /// own tests.
 #[test]
-#[ignore = "red: phase 14"]
 fn actual_param_wires_both_ways_onto_arg_vertices() {
     let l = load_c(SRC);
     let expected: BTreeSet<_> = l
@@ -308,7 +307,6 @@ fn actual_param_wires_both_ways_onto_arg_vertices() {
 /// An `actual_param` row with a negative index `-(i+1)` binds result slot `i`, and a
 /// `formal_param` row with one is return slot `i`. Neither is an argument or a formal.
 #[test]
-#[ignore = "red: phase 14"]
 fn negative_formals_are_return_slots() {
     let sf = [ParameterType::SharedFields];
     // `thrower(x) -> (normal, exception) { return ((), x); }`.
@@ -376,7 +374,6 @@ fn negative_formals_are_return_slots() {
 /// A parameter's `formal_param` row is its `formal` row, the variable being the formal itself,
 /// and its `FormalType` is its `formal_type` row.
 #[test]
-#[ignore = "red: phase 14"]
 fn formal_types_carry_over() {
     use crate::facts::FormalType;
     let types = [
@@ -429,7 +426,6 @@ fn formal_types_carry_over() {
 /// `assign` is the facts' own, row for row, and a global is the global root `$g`, on either
 /// side.
 #[test]
-#[ignore = "red: phase 14"]
 fn globals_are_global_roots() {
     let l = load_c(
         r"
@@ -471,7 +467,6 @@ fn globals_are_global_roots() {
 /// with a language's dispatch key is a `virtual_call`, which is critical, with its receiver,
 /// path and all, on the receiver's slot.
 #[test]
-#[ignore = "red: phase 14"]
 fn call_is_direct_and_callee_info_is_critical() {
     let l = java_fixture(CallResolutionStrategy::Hi);
     let deferred = l.callee_info_sites();
@@ -507,7 +502,6 @@ fn call_is_direct_and_callee_info_is_critical() {
 /// A `callee_info` row with the function-pointer key `C` is an `indirect_call`, and its callee
 /// operand, path and all, is the call's actual on the callee's slot.
 #[test]
-#[ignore = "red: phase 14"]
 fn a_function_pointer_call_puts_its_callee_on_callee_slot() {
     let l = load_c(SRC);
     let fp: Vec<_> = l
@@ -532,7 +526,6 @@ fn a_function_pointer_call_puts_its_callee_on_callee_slot() {
 /// A `call_target_assign` row is an `alloc` of its tag, which is also the type the tag
 /// allocates: a Java class, and a C function's pointer.
 #[test]
-#[ignore = "red: phase 14"]
 fn call_target_assign_is_an_alloc_of_its_tag() {
     for l in [java_fixture(CallResolutionStrategy::Hi), load_c(SRC)] {
         let rows: Vec<_> = l
@@ -561,7 +554,6 @@ fn call_target_assign_is_an_alloc_of_its_tag() {
 
 /// A `const_str_assign` row is a `const_assign` of its string.
 #[test]
-#[ignore = "red: phase 14"]
 fn const_str_assign_is_a_constant() {
     let l = java_fixture(CallResolutionStrategy::Hi);
     let rows: BTreeSet<_> = l
@@ -580,7 +572,6 @@ fn const_str_assign_is_a_constant() {
 /// Every `callee_resolvents` row whose target has a body is a `lookup` row: the identity rows of
 /// C function pointers, and the Lua classes' methods.
 #[test]
-#[ignore = "red: phase 14"]
 fn callee_resolvents_are_lookups() {
     for l in [
         load_c(SRC),
@@ -597,7 +588,6 @@ fn callee_resolvents_are_lookups() {
 /// `LA;->m()V` is abstract: codegen lists it as what an `LA;` runs, but it has no body, so it
 /// is no `lookup` row. Its implementations are.
 #[test]
-#[ignore = "red: phase 14"]
 fn a_bodiless_resolvent_is_dropped() {
     let l = java_fixture(CallResolutionStrategy::Hi);
     let key = java_key("m", "()V");
@@ -629,7 +619,6 @@ fn a_bodiless_resolvent_is_dropped() {
 /// row. It keeps the second, as a critical `virtual_call`, and loses the first; every other
 /// `call` row stays.
 #[test]
-#[ignore = "red: phase 14"]
 fn a_lua_mixed_site_keeps_callee_info_and_loses_its_cha_calls() {
     let l = load_lua(TWO_CLASSES_LUA, CallResolutionStrategy::Mixed);
     let deferred = l.callee_info_sites();
@@ -658,7 +647,6 @@ fn a_lua_mixed_site_keeps_callee_info_and_loses_its_cha_calls() {
 /// codegen adds beside the call, with the call's intent actual on the intent's slot. The
 /// manifest's components and filters carry over as they are.
 #[test]
-#[ignore = "red: phase 14"]
 fn intents_become_intent_send_component_and_filter() {
     let shared = [ParameterType::Shared, ParameterType::Shared];
     let send = function(
@@ -772,7 +760,6 @@ fn intents_become_intent_send_component_and_filter() {
 /// Every statement a relation names has exactly one `in_proc` row, naming the function whose
 /// facts hold it.
 #[test]
-#[ignore = "red: phase 14"]
 fn every_statement_has_one_in_proc_row() {
     for l in [
         load_c(SRC),
@@ -829,7 +816,6 @@ fn every_statement_has_one_in_proc_row() {
 /// An `assign` destination is never an address, as ctadl's verifier asserts: the loader
 /// panics on one, as [`Program::validate`] reports it.
 #[test]
-#[ignore = "red: phase 14"]
 #[should_panic(expected = "is an address")]
 fn an_address_assign_destination_is_rejected() {
     let (mut facts, si) = index_program(program_from_string(SRC).0);
@@ -880,7 +866,6 @@ fn tnt_facts(file: &std::path::Path) -> (IndexFacts, IdMap) {
 /// Every `tests/tnt` program, lowered by flowy's codegen and loaded, is a program the analysis
 /// accepts.
 #[test]
-#[ignore = "red: phase 14"]
 fn every_loaded_tnt_program_validates() {
     let dir: std::path::PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "tnt"]
         .iter()
