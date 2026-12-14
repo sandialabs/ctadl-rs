@@ -9,6 +9,12 @@ use ctadl_ir::ProgramInfo;
 use ctadl_ir::cir::builder::FunctionBuilder;
 use ctadl_ir::cir::call::{CallEdges, CallObject, CallStyle};
 use ctadl_ir::cir::{AccessPath, Exp, FunctionData, Functions, ParameterType, Program, ReturnType};
+use simple::access_path::PtVal;
+use simple::analysis::HybridAnalysis;
+use simple::ir::{Proc, Stmt};
+use simple::path_set::{PathSet, PathSetRef};
+
+use ctadl_index_simple as simple;
 
 /// Lowers one C translation unit. This function and [`index_program`] are test helpers
 /// that belong to the engine. `ctadl-c` has almost the same helpers, but the engine keeps
@@ -89,63 +95,158 @@ fn stopped_config() -> IndexConfig {
     }
 }
 
-/// An index run: what it saves, and the relations the engine derives but does not save.
+/// An index run under the legacy engine: what it saves, and the relations the engine derives but
+/// does not save. Only `mod deep` still uses it.
 type Run = (IndexResult, ctadl_index_serial::UnsavedRelations);
 
-/// Indexes `facts` as [`taint_index_with_config`] does, keeping the relations the engine does not
-/// save as well.
+/// Indexes `facts` with the legacy engine, keeping the relations the engine does not save as
+/// well. Only `mod deep` still uses it; the rest of this file indexes with [`index_simple`].
 fn index_with_unsaved(facts: IndexFacts, config: IndexConfig, id_map: Option<&IdMap>) -> Run {
     ctadl_index_serial::run_with_unsaved(EngineInput::new(facts, config, id_map))
 }
 
-/// A run treated as stopped counts each function's `locals` rows, every row once, and names the
-/// heavy functions; the hybrid and deep machinery must have run for that to mean anything.
+/// An index run under the simple engine: what it saves, and the analysis's relations, which it
+/// derives but does not save.
+type SimpleRun = (IndexResult, Relations);
+
+/// An access path of the analysis, a vertex with S's field names.
+type SimpleAccessPath = simple::access_path::AccessPath;
+
+/// A lattice row's conditions, as a sorted list, so that rows compare.
+type CondList = Vec<simple::cond::Cond>;
+
+/// The analysis's relations as a run leaves them: the points-to sets, the edges, the published
+/// summary, the calls, the resolutions, the demanded paths and the raw facts.
+///
+/// Rows compare by their raw ids, as in [`assert_same_index`].
+#[derive(Clone, Debug)]
+struct Relations {
+    points: Vec<(Proc, SimpleAccessPath, PtVal, CondList)>,
+    edge: Vec<(Proc, SimpleAccessPath, SimpleAccessPath, CondList)>,
+    pub_edge: Vec<(Proc, SimpleAccessPath, SimpleAccessPath, CondList)>,
+    pub_points: Vec<(Proc, SimpleAccessPath, PtVal, CondList)>,
+    call_site: Vec<(Proc, Stmt, Proc, CondList)>,
+    resolve: Vec<(Proc, Stmt, Proc, CondList)>,
+    demand: Vec<(Proc, Stmt, SimpleAccessPath)>,
+    raw: Vec<(Proc, simple::analysis::Fact, simple::cond::Cond)>,
+}
+
+impl Relations {
+    fn of(h: &HybridAnalysis) -> Self {
+        fn conds(c: &simple::cond::Conds) -> CondList {
+            c.iter().cloned().collect()
+        }
+        Relations {
+            points: h
+                .points()
+                .iter()
+                .map(|(f, w, v, c)| (*f, *w, *v, conds(c)))
+                .collect(),
+            edge: h
+                .edge()
+                .iter()
+                .map(|(f, d, s, c)| (*f, *d, *s, conds(c)))
+                .collect(),
+            pub_edge: h
+                .pub_edge()
+                .iter()
+                .map(|(f, d, s, c)| (*f, *d, *s, conds(c)))
+                .collect(),
+            pub_points: h
+                .pub_points()
+                .iter()
+                .map(|(f, w, v, c)| (*f, *w, *v, conds(c)))
+                .collect(),
+            call_site: h
+                .call_site()
+                .iter()
+                .map(|(f, s, g, c)| (*f, *s, *g, conds(c)))
+                .collect(),
+            resolve: h
+                .resolve()
+                .iter()
+                .map(|(f, s, g, c)| (*f, *s, *g, conds(c)))
+                .collect(),
+            demand: h.demand().to_vec(),
+            raw: h.raw().to_vec(),
+        }
+    }
+}
+
+/// Indexes `facts` with the simple engine, keeping the analysis's relations as well.
+///
+/// The engine drops its analysis, so the relations come from a second analysis of the same input,
+/// built, seeded and stopped as the engine does it. The two stop at the same point when a limit is
+/// reached at the first check or never, which is all the limits the tests here set.
+fn index_simple(facts: IndexFacts, config: IndexConfig, id_map: Option<&IdMap>) -> SimpleRun {
+    let result = simple::engine::run(EngineInput::new(facts.clone(), config.clone(), id_map));
+    let EngineInput {
+        facts,
+        call,
+        path_set,
+        index_timeout,
+        index_memory_limit,
+        ..
+    } = EngineInput::new(facts, config, id_map);
+    let (program, rest) = simple::load::load(facts, call);
+    let paths = PathSetRef(std::sync::Arc::new(PathSet::from_frozen(path_set)));
+    let mut h = HybridAnalysis::from_program(program, paths);
+    simple::models::seed(&mut h, rest.summary, rest.global_flow);
+    simple::deep::seed(&mut h, rest.deep_summary);
+    let start = std::time::Instant::now();
+    let mut stop_policy = stop::StopPolicy::new(index_timeout, index_memory_limit);
+    h.run_until(|| {
+        stop_policy
+            .check(start.elapsed(), footprint_bytes)
+            .is_some()
+    });
+    (result, Relations::of(&h))
+}
+
+/// A run treated as stopped counts each function's `points` rows, every row once, and names the
+/// heavy functions; the resolution and deep machinery must have run for that to mean anything.
 #[test_log::test]
-fn a_stopped_run_counts_every_locals_row() {
+fn a_stopped_run_counts_every_points_row() {
     let (program, _) = program_from_string(SRC);
     let (mut facts, source_info) = index_program(program);
     with_deep_fact(&mut facts, &source_info.sites);
     let id_map = Some(&source_info.sites);
-    let a = index_with_unsaved(facts.clone(), stopped_config(), id_map);
-    assert!(
-        a.0.stats.hybrid_resolvent > 0,
-        "fixture derived no resolvents"
-    );
+    let a = index_simple(facts.clone(), stopped_config(), id_map);
+    assert!(!a.1.resolve.is_empty(), "fixture derived no resolve rows");
     assert!(
         a.0.stats.conditional_assign_like > 0,
-        "fixture derived no conditional assign_like rows"
+        "fixture derived no conditional edge rows"
     );
     assert!(
         !a.0.stats.heavy_functions.is_empty(),
         "fixture has no heavy function"
     );
     assert!(!a.0.deep_assign.is_empty(), "fixture derived no deep site");
-    let b = index_with_unsaved(facts, stopped_config(), id_map);
+    let b = index_simple(facts, stopped_config(), id_map);
     assert_same_index(a, b);
 }
 
-/// Asserts two runs of the same facts derived the same index: the same sizes of the internal
-/// relations, and the same rows in every returned relation, saved or not, compared as multisets.
+/// Asserts two runs of the same facts derived the same index: the same counts in their stats, and
+/// the same rows in every returned relation and every relation of [`Relations`], compared as
+/// multisets.
 ///
 /// The rows are compared by their raw ids. Both runs share one process and one set of facts,
 /// so an id names the same function, variable, path or string in each.
-fn assert_same_index(a: Run, b: Run) {
-    // The internal relations first: a count that differs points straight at the rule group
-    // that diverged, which the output diff below would only show as a symptom.
+fn assert_same_index(a: SimpleRun, b: SimpleRun) {
+    // The counts first: a count that differs points straight at the rule group that diverged,
+    // which the row diff below would only show as a symptom.
     let (s, p) = (&a.0.stats, &b.0.stats);
     assert_eq!(s.final_points, p.final_points, "points");
     assert_eq!(
         s.reached_variables, p.reached_variables,
         "reached variables"
     );
-    assert_eq!(
-        s.hybrid_critical_summary, p.hybrid_critical_summary,
-        "critical_summary"
-    );
-    assert_eq!(s.hybrid_resolvent, p.hybrid_resolvent, "resolvent");
+    assert_eq!(s.final_resolve, p.final_resolve, "resolve");
+    assert_eq!(s.final_demand, p.final_demand, "demand");
+    assert_eq!(s.final_raw, p.final_raw, "raw");
     assert_eq!(
         s.conditional_assign_like, p.conditional_assign_like,
-        "conditional assign_like"
+        "conditional edge"
     );
     assert_eq!(
         s.conditional_points, p.conditional_points,
@@ -153,7 +254,7 @@ fn assert_same_index(a: Run, b: Run) {
     );
     assert_eq!(
         s.conditional_summary, p.conditional_summary,
-        "conditional summary"
+        "conditional pub_edge"
     );
     assert_eq!(s.heavy_functions, p.heavy_functions, "heavy functions");
     assert_eq!(
@@ -181,11 +282,11 @@ fn assert_same_index(a: Run, b: Run) {
     assert_same_rows("", a, b);
 }
 
-/// Asserts `a` and `b` hold the same rows in every returned relation, as multisets, and fails
-/// naming the first relation that differs, prefixed by `context`. Ids are compared raw, as in
-/// [`assert_same_index`].
-fn assert_same_rows(context: &str, a: Run, b: Run) {
-    // No `..`: a relation added to `IndexResult` or `UnsavedRelations` has to be added here too.
+/// Asserts `a` and `b` hold the same rows in every returned relation and every relation of
+/// [`Relations`], as multisets, and fails naming the first relation that differs, prefixed by
+/// `context`. Ids are compared raw, as in [`assert_same_index`].
+fn assert_same_rows(context: &str, a: SimpleRun, b: SimpleRun) {
+    // No `..`: a relation added to `IndexResult` or `Relations` has to be added here too.
     let (
         IndexResult {
             summary,
@@ -199,27 +300,21 @@ fn assert_same_rows(context: &str, a: Run, b: Run) {
             deep_assign,
             stats: _,
         },
-        ctadl_index_serial::UnsavedRelations {
-            call_target_assign_like,
-            const_reaches,
+        Relations {
+            points,
+            edge,
+            pub_edge,
+            pub_points,
+            call_site,
+            resolve,
+            demand,
+            raw,
         },
     ) = a;
-    let (b, b_unsaved) = b;
+    let (b, r) = b;
     assert_same_relation(context, "summary", summary, b.summary);
     assert_same_relation(context, "assign_like", assign_like, b.assign_like);
-    assert_same_relation(
-        context,
-        "call_target_assign_like",
-        call_target_assign_like,
-        b_unsaved.call_target_assign_like,
-    );
     assert_same_relation(context, "resolved_call", resolved_call, b.resolved_call);
-    assert_same_relation(
-        context,
-        "const_reaches",
-        const_reaches,
-        b_unsaved.const_reaches,
-    );
     assert_same_relation(context, "intent_pair", intent_pair, b.intent_pair);
     assert_same_relation(context, "paths", paths, b.paths);
     assert_same_relation(
@@ -231,6 +326,14 @@ fn assert_same_rows(context: &str, a: Run, b: Run) {
     assert_same_relation(context, "global_flow", global_flow, b.global_flow);
     assert_same_relation(context, "deep_summary", deep_summary, b.deep_summary);
     assert_same_relation(context, "deep_assign", deep_assign, b.deep_assign);
+    assert_same_relation(context, "points", points, r.points);
+    assert_same_relation(context, "edge", edge, r.edge);
+    assert_same_relation(context, "pub_edge", pub_edge, r.pub_edge);
+    assert_same_relation(context, "pub_points", pub_points, r.pub_points);
+    assert_same_relation(context, "call_site", call_site, r.call_site);
+    assert_same_relation(context, "resolve", resolve, r.resolve);
+    assert_same_relation(context, "demand", demand, r.demand);
+    assert_same_relation(context, "raw", raw, r.raw);
 }
 
 /// How many differing rows a failure of [`assert_same_relation`] prints.
@@ -269,11 +372,11 @@ fn assert_same_relation<T: Ord + std::fmt::Debug>(
     );
 }
 
-/// A run and a copy of it missing one `const_reaches` row differ, and the failure names the
-/// relation.
+/// A run and a copy of it missing one `points` row of a constant differ, and the failure names
+/// the relation.
 #[test]
-#[should_panic(expected = "const_reaches")]
-fn assert_same_index_reports_const_reaches() {
+#[should_panic(expected = "points differs")]
+fn assert_same_index_reports_points() {
     let mut f = FunctionData {
         name: "consts".to_string(),
         return_type: ReturnType { arity: 1 },
@@ -285,19 +388,16 @@ fn assert_same_index_reports_const_reaches() {
     let dst = b.new_local_var("dst");
     b.create_assign(dst.clone(), vec![Exp::new_str("hello")]);
     b.create_ret(vec![dst.into()]);
-    let (mut facts, source_info) = index_program(Program::new(Functions::new([f])));
-    // Strings propagate only in an intent frame.
-    facts
-        .intent_frame
-        .push((func_id(&source_info.sites, "consts"),));
-    let a = index_with_unsaved(facts, IndexConfig::default(), Some(&source_info.sites));
-    // Not "const_reaches": the expected panic would match it.
-    assert!(
-        !a.1.const_reaches.is_empty(),
-        "fixture propagated no string"
-    );
+    let (facts, source_info) = index_program(Program::new(Functions::new([f])));
+    let a = index_simple(facts, IndexConfig::default(), Some(&source_info.sites));
+    let constant =
+        a.1.points
+            .iter()
+            .position(|r| matches!(r.2, PtVal::Const(_)));
+    // Not "points": the expected panic would match it.
+    let constant = constant.expect("fixture derived no constant");
     let mut b = a.clone();
-    b.1.const_reaches.pop();
+    b.1.points.remove(constant);
     assert_same_index(a, b);
 }
 
@@ -390,7 +490,7 @@ fn a_memory_limit_stops_the_engine() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
     let run = |index_memory_limit| {
-        index_with_unsaved(
+        index_simple(
             facts.clone(),
             IndexConfig {
                 index_memory_limit,
@@ -705,8 +805,8 @@ read(setmetatable({}, Acct))
 read(setmetatable({}, Plain))
 "#;
 
-/// A target no `callee_resolvents` row names is not propagated, and dropping it loses no
-/// resolution: `Plain`'s tag goes nowhere, and `Acct`'s call still resolves.
+/// A target no `callee_resolvents` row names is not propagated, and that loses no resolution:
+/// `Plain`'s tag holds only in the function that tags it, and `Acct`'s call still resolves.
 #[test_log::test]
 fn class_tags_nothing_resolves_are_not_propagated() {
     let dir = tempfile::tempdir().unwrap();
@@ -731,8 +831,14 @@ fn class_tags_nothing_resolves_are_not_propagated() {
         facts.call_target_assign.iter().any(|r| unnamed(&r.2)),
         "`Plain` must be tagged"
     );
+    let tagging: std::collections::BTreeSet<_> = facts
+        .call_target_assign
+        .iter()
+        .filter(|r| unnamed(&r.2))
+        .map(|r| unpack_site(&r.0).func_id)
+        .collect();
 
-    let (result, unsaved) = index_with_unsaved(facts, IndexConfig::default(), Some(&si.sites));
+    let (result, relations) = index_simple(facts, IndexConfig::default(), Some(&si.sites));
     let (read, get) = (
         func_id(&si.sites, "m.read"),
         func_id(&si.sites, "m.Acct.get"),
@@ -744,11 +850,11 @@ fn class_tags_nothing_resolves_are_not_propagated() {
             .any(|r| (r.0, r.2) == (read, get)),
         "`o:get()` resolves"
     );
-    let wasted: Vec<_> = unsaved
-        .call_target_assign_like
+    let wasted: Vec<_> = relations
+        .points
         .iter()
-        .filter(|r| unnamed(&r.3))
-        .map(|(f, v, p, o)| format!("{}: {v:?}{p} {o}", func_name(Some(&si.sites), *f)))
+        .filter(|r| matches!(r.2, PtVal::Tag(o) if unnamed(&o)) && !tagging.contains(&r.0))
+        .map(|(f, w, v, _)| format!("{}: {w:?} {v:?}", func_name(Some(&si.sites), *f)))
         .collect();
     assert!(
         wasted.is_empty(),
@@ -957,7 +1063,7 @@ mod globals {
             .0,
         );
         // As `index_c` indexes, with no id map.
-        let (result, unsaved) = index_with_unsaved(facts, IndexConfig::default(), None);
+        let (result, relations) = index_simple(facts, IndexConfig::default(), None);
         let target = func_id(&si.sites, "target");
         let fire_b = func_id(&si.sites, "fire_b");
         assert_eq!(
@@ -966,18 +1072,18 @@ mod globals {
         );
         assert_eq!(resolved_in(&result, fire_b), vec![]);
         assert!(
-            unsaved
-                .call_target_assign_like
+            relations
+                .points
                 .iter()
-                .all(|(f, ..)| *f != fire_b),
+                .all(|r| r.0 != fire_b || !matches!(r.2, PtVal::Tag(_))),
             "a function that reads only `$t.deref.b` holds no label: {:#?}",
-            unsaved.call_target_assign_like
+            relations.points
         );
         assert_eq!(
             resolved_in(&result, func_id(&si.sites, "fire_copy")),
             vec![target],
             "{:#?}",
-            unsaved.call_target_assign_like
+            relations.points
         );
     }
 

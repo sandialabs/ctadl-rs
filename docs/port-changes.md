@@ -326,6 +326,33 @@ under simple with no `.tnt` expectation changed.
 
 ## Phase 24
 
+**`index_engine_tests.rs` runs the simple engine** (top level, `mod globals` and the shared
+helpers). The tests that called the legacy engine directly now call `index_simple`, which runs
+`ctadl_index_simple::engine::run` and reads the analysis's relations (`points`, `edge`,
+`pub_edge`, `pub_points`, `call_site`, `resolve`, `demand`, `raw`) off a second analysis of the
+same input. `assert_same_index` and `assert_same_rows` compare those relations and the counts
+`final_resolve`, `final_demand` and `final_raw` instead of `call_target_assign_like`,
+`const_reaches`, `critical_summary` and `resolvent`, which the simple engine does not have
+(spec §6 step 2, tests on internal relations). Restated over S's relations, same property:
+
+- `a_stopped_run_counts_every_locals_row` is `a_stopped_run_counts_every_points_row`: the
+  fixture's resolution check reads `resolve` (was the legacy `hybrid_resolvent` count, 0 under
+  the simple engine); `conditional_assign_like` counts conditional `edge` rows.
+- `assert_same_index_reports_const_reaches` is `assert_same_index_reports_points`: it drops a
+  `points` row whose value is a constant (was a `const_reaches` row). The fixture no longer needs
+  an intent frame: S's `points` holds constants in any function.
+- `class_tags_nothing_resolves_are_not_propagated`: "`Plain`'s tag goes nowhere" is now no
+  `points` row holding the tag outside the function that tags it (was no
+  `call_target_assign_like` row). S propagates every tag with no `tag_closure_func` gate (§7.6),
+  but `Plain`'s stays in the main chunk: at `read`'s call, resolution reads the caller's argument
+  (`witness`), and S copies no tag into `read`.
+- `globals::labels_come_down_at_the_paths_a_function_reads`: "`fire_b` holds no label" is now no
+  `points` row of `fire_b` with a tag value (was no `call_target_assign_like` row); `fire_a`'s and
+  `fire_copy`'s `points` hold the target's tag.
+- `a_memory_limit_stops_the_engine` runs the simple engine; its assertions are unchanged.
+
+No expected value changed and no test failed under the simple engine.
+
 ## Phase 25
 
 ## Phase 26
