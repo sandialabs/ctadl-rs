@@ -1,0 +1,17 @@
+ValueThenOffset#0.0	ValueThenOffset	1
+ValueThenOffset#0.0~0	ValueThenOffset	0
+ValueThenOffset#0.1	ValueThenOffset	2
+ValueThenOffset#0.2	ValueThenOffset	3
+ValueThenOffset#0.3	ValueThenOffset	4
+ValueThenOffset#0.4	ValueThenOffset	5
+ValueThenOffset#0.5	ValueThenOffset	7
+ValueThenOffset#0.5~0	ValueThenOffset	6
+ValueThroughOffset#0.0	ValueThroughOffset	1
+ValueThroughOffset#0.0~0	ValueThroughOffset	0
+ValueThroughOffset#0.1	ValueThroughOffset	2
+ValueThroughOffset#0.2	ValueThroughOffset	3
+ValueThroughOffset#0.3	ValueThroughOffset	4
+ValueThroughOffset#0.4	ValueThroughOffset	5
+ValueThroughOffset#0.5	ValueThroughOffset	6
+ValueThroughOffset#0.6	ValueThroughOffset	8
+ValueThroughOffset#0.6~0	ValueThroughOffset	7

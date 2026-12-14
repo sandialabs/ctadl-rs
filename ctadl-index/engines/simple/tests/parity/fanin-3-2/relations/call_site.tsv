@@ -1,0 +1,8 @@
+B0	C@B0	P0	{true}
+B1	C@B1	P0	{true}
+B2	C@B2	P0	{true}
+Entry	E@0	B0	{true}
+Entry	E@1	B1	{true}
+Entry	E@2	B2	{true}
+P0	S0	C0.poly	{par_1@P0 ⇝ C0.poly}
+P0	S0	C1.poly	{par_1@P0 ⇝ C1.poly}

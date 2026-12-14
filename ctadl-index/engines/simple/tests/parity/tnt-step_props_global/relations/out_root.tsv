@@ -1,0 +1,7 @@
+main	$g.\e	Shared
+main	ret@main	Shared
+put	$g.\e	Shared
+put	par_0@put	SharedFields
+put	ret@put	Shared
+snk	par_0@snk	SharedFields
+snk	ret@snk	Shared

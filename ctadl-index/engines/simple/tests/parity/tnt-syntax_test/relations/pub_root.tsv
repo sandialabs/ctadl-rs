@@ -1,0 +1,2 @@
+TestSyntaxOnly	$x.\e
+TestSyntaxOnly	ret@TestSyntaxOnly

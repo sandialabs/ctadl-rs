@@ -1,0 +1,3 @@
+main	ret@main	Shared
+my_target	par_0@my_target	SharedFields
+my_target	ret@my_target	Shared

@@ -1,0 +1,3 @@
+go	G1	R1.onReceive	{par_0@go.<action> ∋ A ∧ par_0@go.<type> ∋ image/png}
+m1	m1_2	go	{true}
+m2	m2_2	go	{true}

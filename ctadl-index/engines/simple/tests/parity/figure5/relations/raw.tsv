@@ -1,0 +1,4 @@
+build	⟨L9b⟩:res ⊇ ⟨L9b⟩:arg1["cur"]	true
+build	⟨L9b⟩:res ⊇ ⟨L9b⟩:arg1["cur"]	⟨L9b⟩:arg2 ∋ "cur"
+build	⟨L9d⟩:arg1["old"] ⊇ ⟨L9d⟩:arg3	true
+build	⟨L9d⟩:arg1["old"] ⊇ ⟨L9d⟩:arg3	⟨L9d⟩:arg2 ∋ "old"

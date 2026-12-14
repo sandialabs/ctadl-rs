@@ -1,0 +1,3 @@
+barD	ret@barD	{hi}	{true}
+foo	ret@foo	{hi}	{par_0@foo ⇝ polyD}
+polyD	ret@polyD	{hi}	{true}

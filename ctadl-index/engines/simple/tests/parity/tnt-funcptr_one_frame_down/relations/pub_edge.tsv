@@ -1,0 +1,4 @@
+get	ret@get	par_1@get	{par_0@get.get ⇝ get_strips | par_0@get.get ⇝ get_tiles}
+get_strips	ret@get_strips	par_1@get_strips	{true}
+get_tiles	ret@get_tiles	par_1@get_tiles	{true}
+put_never	ret@put_never	par_1@put_never	{true}

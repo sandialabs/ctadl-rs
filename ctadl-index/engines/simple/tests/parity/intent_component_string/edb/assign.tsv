@@ -1,0 +1,3 @@
+G1	i@go	.<component>	c@go	
+R.onCreate1	i@R.onCreate		this@R.onCreate	.<intent>
+R.onCreate2	$Seen.R\.onCreate		i@R.onCreate	

@@ -1,0 +1,7 @@
+Entry	⟨E2⟩:arg1 ⇝ C0.poly	None	{true}
+P1	⟨S1a⟩:arg1 ⇝ C0.poly	Some(par_1@P1 ⇝ C0.poly)	{true}
+P1	⟨S1b⟩:arg1 ⇝ C0.poly	Some(par_1@P1 ⇝ C0.poly)	{true}
+P2	⟨S2a⟩:arg1 ⇝ C0.poly	Some(par_1@P2 ⇝ C0.poly)	{true}
+P2	⟨S2b⟩:arg1 ⇝ C0.poly	Some(par_1@P2 ⇝ C0.poly)	{true}
+P3	⟨S3a⟩:arg1 ⇝ C0.poly	Some(par_1@P3 ⇝ C0.poly)	{true}
+P3	⟨S3b⟩:arg1 ⇝ C0.poly	Some(par_1@P3 ⇝ C0.poly)	{true}

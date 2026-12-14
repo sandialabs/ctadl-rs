@@ -134,13 +134,29 @@
 //!
 //! **`Option<T>`**: `None`, or `Some(<t>)`.
 //!
-//! The simple design's guards, conditions and facts are written by their own
-//! [`Column`] impls with the helpers here ([`put_sorted`], [`put_outcomes`]):
-//! a dispatch guard is `<recv> ⇝ <outcomes>`, an index guard `<index> ∋
-//! <outcomes>` or `<index> ∋ new`, where `<outcomes>` is the one outcome's
-//! escaped name or `{a, b}` sorted; a `Cond` is `true` or its guards sorted and
-//! joined by ` ∧ `; a `Conds` is `{`, its conditions sorted and joined by ` | `,
-//! and `}`; a fact is `<a> ⊇ <b>` or `<a> ∋ <v>`.
+//! **`Guard`**, where `<outcomes>` is the single outcome's escaped name when
+//! there is one, and otherwise `{`, the escaped names sorted and joined by
+//! `, ` (comma, space), and `}`:
+//! - a dispatch guard is `<recv> ⇝ <outcomes>` (U+21DD between single
+//!   spaces), e.g. `par_1@FacadeImpl.foo ⇝ Y.poly`, `par_1@f ⇝ {Y.poly,
+//!   Z.poly}`. The signature is not written;
+//! - an index guard on constants is `<index> ∋ <outcomes>` (U+220B);
+//! - an index guard on an allocation is `<index> ∋ new`.
+//!
+//! **`Cond`**: `true` for the empty conjunction; otherwise its guards, each
+//! written as above, sorted by their text and joined by ` ∧ ` (U+2227 between
+//! single spaces).
+//!
+//! **`Conds`** (a lattice column): `{`, its conditions, each written as a
+//! `Cond`, sorted by their text and joined by ` | `, and `}`. `{true}` holds
+//! always and `{}` never. The antichain is written as it is held, minimal
+//! elements only, so equal values are written equally.
+//!
+//! **`Fact`** (`raw`): an edge is `<a> ⊇ <b>` (U+2287) and a points-to fact
+//! `<a> ∋ <v>`, with `a` and `b` as `AccessPath`s and `v` as a `PtVal`.
+//!
+//! **`Decision`**, which the simple design never dumps: a callee is its
+//! escaped name, an accessor is written as an accessor (`["cur"]`, `[π]`).
 //!
 //! **`path_set`**, the one relation whose single row holds a set, is written
 //! as [`write_path_set`] writes a path set: `path_set.tsv` with one *suffix*
@@ -173,6 +189,8 @@ use ctadl_index::facts::{
 use ctadl_ir::cir::{Offset, PathSegment, Symbol};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Cx, PtVal, Show};
+use crate::analysis::{Decision, Fact, HybridAnalysis};
+use crate::cond::{Cond, Conds, Guard};
 use crate::ir::{FormalType, GLOBAL_FRAME, IntentKind, Path, Program, Slot};
 use crate::names;
 
@@ -343,6 +361,21 @@ pub fn read_path_set(dir: impl AsRef<FsPath>) -> io::Result<Vec<Path>> {
         .enumerate()
         .map(|(n, line)| parse_path(line).map_err(|e| bad_data(&file, n, e)))
         .collect()
+}
+
+impl HybridAnalysis {
+    /// Writes every relation of the analysis to `dir/<relation>.tsv`,
+    /// creating `dir` if needed: the EDB as the analysis holds it (in the
+    /// EDB's notation, [`write_edb_relations!`]), every derived relation
+    /// ([`write_relation`]), and `path_set` as [`write_path_set`] writes it.
+    /// See the module docs for the format.
+    ///
+    /// Not written yet: the rules fill it with one [`write_relation`] per
+    /// relation of the `ascent!` program.
+    pub fn write_relations(&self, dir: impl AsRef<FsPath>) -> io::Result<()> {
+        let _ = dir.as_ref();
+        todo!()
+    }
 }
 
 /// Writes `rows` to `dir/<name>.tsv`, each row in its columns' notation, sorted
@@ -878,6 +911,53 @@ impl<T: Column> Column for Option<T> {
     }
 }
 
+impl Column for Guard {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        put_guard(out, cx, self);
+    }
+}
+
+impl Column for Cond {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        put_cond(out, cx, self);
+    }
+}
+
+impl Column for Conds {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        let conds: Vec<&Cond> = self.iter().collect();
+        out.push('{');
+        put_sorted(out, &conds, " | ", |o, c| put_cond(o, cx, c));
+        out.push('}');
+    }
+}
+
+impl Column for Fact {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        match self {
+            Fact::Edge(a, b) => {
+                put_access_path(out, cx, a);
+                out.push_str(" ⊇ ");
+                put_access_path(out, cx, b);
+            }
+            Fact::Points(a, v) => {
+                put_access_path(out, cx, a);
+                out.push_str(" ∋ ");
+                put_pt_val(out, cx, v);
+            }
+        }
+    }
+}
+
+impl Column for Decision {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        match self {
+            Decision::Call(p) => put_name(out, &cx.names.function(*p)),
+            Decision::Index(a) => put_accessor(out, a),
+        }
+    }
+}
+
 // =========================================================================
 // Columns: writing
 // =========================================================================
@@ -1036,6 +1116,41 @@ pub fn put_outcomes<T: AsRef<str>>(out: &mut String, items: &[T]) {
             put_sorted(out, many, ", ", |o, t| put_name(o, t.as_ref()));
             out.push('}');
         }
+    }
+}
+
+/// Appends a guard, in `cx`.
+fn put_guard(out: &mut String, cx: Cx<'_>, g: &Guard) {
+    match g {
+        Guard::Dispatch { recv, callees, .. } => {
+            put_access_path(out, cx, recv);
+            out.push_str(" ⇝ ");
+            let names: Vec<_> = callees
+                .as_slice()
+                .iter()
+                .map(|p| cx.names.function(*p))
+                .collect();
+            put_outcomes(out, &names);
+        }
+        Guard::IndexConst { index, values } => {
+            put_access_path(out, cx, index);
+            out.push_str(" ∋ ");
+            let names: Vec<&str> = values.as_slice().iter().map(Str::as_str).collect();
+            put_outcomes(out, &names);
+        }
+        Guard::IndexAlloc { index } => {
+            put_access_path(out, cx, index);
+            out.push_str(" ∋ new");
+        }
+    }
+}
+
+/// Appends a condition, in `cx`.
+fn put_cond(out: &mut String, cx: Cx<'_>, c: &Cond) {
+    if c.is_always() {
+        out.push_str("true");
+    } else {
+        put_sorted(out, c.guards(), " ∧ ", |o, g| put_guard(o, cx, g));
     }
 }
 
@@ -1210,6 +1325,181 @@ mod tests {
         assert_eq!(read.virtual_call, prog.virtual_call);
         assert_eq!(read.direct_call, prog.direct_call);
         assert_eq!(read.virtual_call.len(), 1);
+    }
+
+    fn row(r: &dyn DumpRow) -> String {
+        let mut s = String::new();
+        r.put_row(&mut s);
+        s
+    }
+
+    /// Asserts that `line` is a row of `relation` in the simple design's
+    /// dump `fixture`.
+    fn assert_dumped(fixture: &str, relation: &str, line: &str) {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/parity")
+            .join(fixture)
+            .join("relations")
+            .join(format!("{relation}.{EXTENSION}"));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(
+            text.lines().any(|l| l == line),
+            "{line:?} is not a row of {}",
+            file.display()
+        );
+    }
+
+    /// Guards, conditions and facts are written as the simple design wrote
+    /// Figure 1's relations.
+    #[test]
+    fn guards_conditions_and_facts_are_written_as_in_figure1s_dump() {
+        names::reset_names();
+        let [foo, mid, bar1, y, z] = [
+            "FacadeImpl.foo",
+            "FacadeImpl.mid",
+            "FacadeImpl.bar1",
+            "Y.poly",
+            "Z.poly",
+        ]
+        .map(names::proc_);
+        let [l25, l28, l31b] = ["L25", "L28", "L31b"].map(names::stmt);
+        let to = |recv, callee| Guard::dispatch_to(recv, names::sig("poly(Obj)"), callee);
+        let when = |g| Conds::single(Cond::from_guards([g]));
+
+        let line = row(&(bar1, to(AccessPath::arg(l31b, 1), y)));
+        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:arg1 ⇝ Y.poly");
+        assert_dumped("figure1", "open_guard", &line);
+
+        let line = row(&(
+            mid,
+            to(AccessPath::arg(l28, 1), z),
+            Some(to(AccessPath::param(1), z)),
+            Conds::always(),
+        ));
+        assert_eq!(
+            line,
+            "FacadeImpl.mid\t⟨L28⟩:arg1 ⇝ Z.poly\tSome(par_1@FacadeImpl.mid ⇝ Z.poly)\t{true}"
+        );
+        assert_dumped("figure1", "guard_alt", &line);
+        let line = row(&(
+            bar1,
+            to(AccessPath::arg(l31b, 1), y),
+            None::<Guard>,
+            Conds::always(),
+        ));
+        assert_dumped("figure1", "guard_alt", &line);
+
+        let line = row(&(foo, l25, z, when(to(AccessPath::param(1), z))));
+        assert_eq!(
+            line,
+            "FacadeImpl.foo\tL25\tZ.poly\t{par_1@FacadeImpl.foo ⇝ Z.poly}"
+        );
+        assert_dumped("figure1", "resolve", &line);
+
+        let l14 = PtVal::Tag(names::alloc("l14"));
+        let line = row(&(
+            bar1,
+            Fact::Points(AccessPath::arg_ret(l31b), l14),
+            Cond::from_guards([to(AccessPath::arg(l31b, 1), z)]),
+        ));
+        assert_eq!(
+            line,
+            "FacadeImpl.bar1\t⟨L31b⟩:res ∋ {l14}\t⟨L31b⟩:arg1 ⇝ Z.poly"
+        );
+        assert_dumped("figure1", "raw", &line);
+        let line = row(&(
+            bar1,
+            Fact::Edge(AccessPath::arg_ret(l31b), AccessPath::arg(l31b, 2)),
+            Cond::always(),
+        ));
+        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:res ⊇ ⟨L31b⟩:arg2\ttrue");
+        assert_dumped("figure1", "raw", &line);
+
+        let line = row(&(foo, Decision::Call(y)));
+        assert_eq!(line, "FacadeImpl.foo\tY.poly");
+    }
+
+    /// Conjunctions and alternatives are written sorted by their text, not
+    /// in the order they are held (ids here are out of name order), and
+    /// index guards as the simple design wrote them.
+    #[test]
+    fn conditions_are_written_sorted_by_their_text() {
+        names::reset_names();
+        let [d, c, b, a] = ["polyD", "polyC", "polyB", "polyA"].map(names::proc_);
+        let foo = names::proc_("foo");
+        let sig = names::sig("$fnptr");
+        let to = |callee| Guard::dispatch_to(AccessPath::param(0), sig, callee);
+        let conds = Conds::from_conds([c, b, a].map(|x| Cond::from_guards([to(d), to(x)])));
+        let line = row(&(
+            foo,
+            AccessPath::ret().field("dst"),
+            AccessPath::param(1).field("src"),
+            conds,
+        ));
+        assert_eq!(
+            line,
+            "foo\tret@foo.dst\tpar_1@foo.src\t{par_0@foo ⇝ polyA ∧ par_0@foo ⇝ polyD \
+             | par_0@foo ⇝ polyB ∧ par_0@foo ⇝ polyD | par_0@foo ⇝ polyC ∧ par_0@foo ⇝ polyD}"
+        );
+        assert_dumped("tnt-decision_set_precision", "pub_edge", &line);
+
+        let go = names::proc_("go");
+        let has = |w: AccessPath, v: &str| Guard::index_is(w, names::cnst(v));
+        let line = row(&(
+            go,
+            names::stmt("G1"),
+            names::proc_("R1.onReceive"),
+            Conds::single(Cond::from_guards([
+                has(AccessPath::param(0).field("<type>"), "image/png"),
+                has(AccessPath::param(0).field("<action>"), "A"),
+            ])),
+        ));
+        assert_eq!(
+            line,
+            "go\tG1\tR1.onReceive\t{par_0@go.<action> ∋ A ∧ par_0@go.<type> ∋ image/png}"
+        );
+        assert_dumped("intent_filter_conjunction", "resolve", &line);
+
+        let line = row(&(
+            go,
+            names::stmt("G2"),
+            names::proc_("R.onCreate"),
+            Conds::from_conds([
+                Cond::from_guards([has(AccessPath::param(1), "LR;")]),
+                Cond::from_guards([has(AccessPath::param(0).field("<component>"), "LR;")]),
+            ]),
+        ));
+        assert_eq!(
+            line,
+            "go\tG2\tR.onCreate\t{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}"
+        );
+        assert_dumped("intent_component_string", "resolve", &line);
+
+        let get_p = names::proc_("getP");
+        let line = row(&(
+            get_p,
+            names::stmt("L2"),
+            PathSegment::IndexUnknown,
+            Conds::single(Cond::from_guards([Guard::index_alloc(AccessPath::param(
+                2,
+            ))])),
+        ));
+        assert_eq!(line, "getP\tL2\t[π]\t{par_2@getP ∋ new}");
+        assert_dumped("index_alloc", "index_acc", &line);
+        assert_eq!(
+            row(&(get_p, Decision::Index(PathSegment::IndexUnknown))),
+            "getP\t[π]"
+        );
+
+        // Several outcomes are written in braces, sorted by name. The rules
+        // build one outcome a guard, so no dump holds this.
+        let line = row(&(
+            foo,
+            Guard::dispatch_any(AccessPath::param(1), sig, [d, a]),
+            Guard::index_any(AccessPath::param(2), [names::cnst("b"), names::cnst("a")]),
+        ));
+        assert_eq!(line, "foo\tpar_1@foo ⇝ {polyA, polyD}\tpar_2@foo ∋ {a, b}");
+        assert_eq!(row(&(foo, Conds::default())), "foo\t{}");
     }
 
     #[test]

@@ -1,0 +1,3 @@
+get_strips	$fnptr
+get_tiles	$fnptr
+put_never	$fnptr

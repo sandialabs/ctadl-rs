@@ -1,0 +1,2 @@
+getP	L2	["cur"]	{par_2@getP ∋ "cur"}
+setP	L5	["old"]	{par_2@setP ∋ "old"}

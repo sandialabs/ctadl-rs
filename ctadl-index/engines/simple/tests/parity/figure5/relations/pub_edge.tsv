@@ -1,0 +1,3 @@
+build	ret@build["old"]	par_1@build["cur"]	{true}
+getP	ret@getP	par_1@getP["cur"]	{par_2@getP ∋ "cur"}
+setP	par_1@setP["old"]	par_3@setP	{par_2@setP ∋ "old"}

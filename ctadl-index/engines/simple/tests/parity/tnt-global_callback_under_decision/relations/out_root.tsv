@@ -1,0 +1,16 @@
+build	$g.\e	Shared
+build	par_0@build	SharedFields
+build	par_1@build	SharedFields
+build	ret@build	Shared
+cb	par_0@cb	SharedFields
+cb	ret@cb	Shared
+main	$g.\e	Shared
+main	ret@main	Shared
+main2	ret@main2	Shared
+nop	par_0@nop	SharedFields
+nop	par_1@nop	SharedFields
+nop	ret@nop	Shared
+store	$g.\e	Shared
+store	par_0@store	SharedFields
+store	par_1@store	SharedFields
+store	ret@store	Shared

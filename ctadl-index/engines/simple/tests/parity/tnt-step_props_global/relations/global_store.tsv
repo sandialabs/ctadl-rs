@@ -1,0 +1,2 @@
+main	$g.\e	$g.\e.deref
+put	$g.\e	$g.\e.deref

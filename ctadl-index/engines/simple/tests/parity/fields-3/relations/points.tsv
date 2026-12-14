@@ -1,0 +1,7 @@
+F	this@F	par_0@F	{true}
+F	x@F	par_1@F	{true}
+F	y0	par_1@F	{true}
+F	y0.f1	par_1@F.f1	{true}
+F	y1	par_1@F.f1	{true}
+F	y1.f2	par_1@F.f1.f2	{true}
+F	y2	par_1@F.f1.f2	{true}

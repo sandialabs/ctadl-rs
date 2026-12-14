@@ -1,0 +1,7 @@
+build	build#0.3	nop	{par_0@build ⇝ nop}
+build	build#0.3	store	{par_0@build ⇝ store}
+main	main#0.1	build	{true}
+main	main#0.2	source	{true}
+main	main#0.5	cb	{true}
+main2	main2#0.1	build	{true}
+main2	main2#0.2	source	{true}

@@ -1,0 +1,16 @@
+get#0.3	0	par0#0@get	
+get#0.3	1	par1#0@get	
+get#0.3	18446744073709551615	f#1@get	
+get_strips#0.2	0	par1#0@get_strips	
+get_tiles#0.2	0	par1#0@get_tiles	
+main#0.0	0	$t0@main#0.0	
+main#0.2	0	im#0@main	
+main#0.3	0	im#0@main	
+main#0.3	1	h#1@main	
+put_never#0.2	0	par1#0@put_never	
+sink_clean#0.2	0	t2?#1@sink_clean	
+sink_clean#0.2	1	$t0@sink_clean#0.2	
+sink_strips#0.2	0	t0?#1@sink_strips	
+sink_strips#0.2	1	$t0@sink_strips#0.2	
+sink_tiles#0.2	0	t1?#1@sink_tiles	
+sink_tiles#0.2	1	$t0@sink_tiles#0.2	

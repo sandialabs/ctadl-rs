@@ -1,0 +1,12 @@
+Y.poly	par_0@Y.poly
+Y.poly	par_1@Y.poly
+Y.poly	par_2@Y.poly
+Y.poly	ret@Y.poly
+Y.solo	par_0@Y.solo
+Y.solo	par_1@Y.solo
+Y.solo	ret@Y.solo
+Z.poly	par_0@Z.poly
+Z.poly	par_1@Z.poly
+Z.poly	par_2@Z.poly
+Z.poly	ret@Z.poly
+main	ret@main

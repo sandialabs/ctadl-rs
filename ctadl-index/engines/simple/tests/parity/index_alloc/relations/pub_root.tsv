@@ -1,0 +1,12 @@
+build	par_0@build
+build	par_1@build
+build	ret@build
+getP	par_0@getP
+getP	par_1@getP
+getP	par_2@getP
+getP	ret@getP
+setP	par_0@setP
+setP	par_1@setP
+setP	par_2@setP
+setP	par_3@setP
+setP	ret@setP

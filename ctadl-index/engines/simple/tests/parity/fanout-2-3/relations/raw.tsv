@@ -1,0 +1,6 @@
+Entry	⟨E2⟩:res ⊇ ⟨E2⟩:arg2	true
+Entry	⟨E2⟩:res ⊇ ⟨E2⟩:arg2	⟨E2⟩:arg1 ⇝ C0.poly
+P1	⟨S1⟩:res ⊇ ⟨S1⟩:arg2	par_1@P1 ⇝ C0.poly
+P1	⟨S1⟩:res ⊇ ⟨S1⟩:arg2	⟨S1⟩:arg1 ⇝ C0.poly
+P2	⟨S2⟩:res ⊇ ⟨S2⟩:arg2	par_1@P2 ⇝ C0.poly
+P2	⟨S2⟩:res ⊇ ⟨S2⟩:arg2	⟨S2⟩:arg1 ⇝ C0.poly

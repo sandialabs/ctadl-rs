@@ -1,0 +1,10 @@
+R.onCreate	$Seen.R\.onCreate	Shared
+R.onCreate	par_0@R.onCreate	Shared
+R.onCreate	par_1@R.onCreate	Shared
+R.onCreate	ret@R.onCreate	Shared
+go	$Seen.R\.onCreate	Shared
+go	par_0@go	Shared
+go	par_1@go	Shared
+go	ret@go	Shared
+main	$Seen.R\.onCreate	Shared
+main	ret@main	Shared

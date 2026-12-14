@@ -1,0 +1,11 @@
+barA	barA#0.1	foo	{true}
+barB	barB#0.1	foo	{true}
+barC	barC#0.1	foo	{true}
+barD	barD#0.1	foo	{true}
+foo	foo#0.2	polyA	{par_0@foo ⇝ polyA}
+foo	foo#0.2	polyB	{par_0@foo ⇝ polyB}
+foo	foo#0.2	polyC	{par_0@foo ⇝ polyC}
+foo	foo#0.2	polyD	{par_0@foo ⇝ polyD}
+service	service#0.0	source	{true}
+service	service#0.2	barA	{true}
+service	service#0.4	barD	{true}

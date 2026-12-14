@@ -1,0 +1,267 @@
+//! S parity: fed the simple design's own programs, the port's rules derive
+//! what the simple design's rules derive, relation for relation and row for
+//! row.
+//!
+//! Each input is a directory the simple design dumped (its `src/dump.rs`):
+//! `edb/` holds the program and `path_set.tsv`, the path set its analysis
+//! ran with, and `relations/` every relation after its run. The test reads
+//! `edb/` with [`Program::read_edb`] (which applies the simple design's CHA,
+//! [`Program::apply_cha_k1`]) and the path set with [`read_path_set`], runs
+//! the port's analysis with that path set as it is, writes every relation
+//! with [`HybridAnalysis::write_relations`], and compares the files with
+//! `relations/` as text.
+//!
+//! # Which file each relation is compared with
+//!
+//! The simple design devirtualizes in its rules (its stratum A); the port's
+//! reader does it before the rules run. So:
+//!
+//! | the port's file | the simple design's file |
+//! | --- | --- |
+//! | `direct_call` | `eff_direct`: its direct calls and the virtual calls with one CHA target |
+//! | `virtual_call` | `virtual_call`, only the rows whose statement is in `critical` (a call with no CHA target, or one, is not there) |
+//! | `sig_target`, `sig_size`, `mono_target` | none: the port has no stratum A, and these are left out |
+//! | every other relation, `eff_direct`, `critical` and `path_set` included | the file of the same name |
+//!
+//! A relation file missing on either side is a failure.
+//!
+//! # The two tests
+//!
+//! `s_parity_on_the_fixtures` runs every directory under `tests/parity/`.
+//! `s_parity_on_the_corpus` runs, when `SIMPLE_PARITY_CORPUS=<dir>` is set,
+//! every input `<dir>/<name>` listed in `<dir>/CONVERGED.txt` (one name a
+//! line), and otherwise does nothing.
+//!
+//! On a mismatch the test prints, per input and relation, how many rows only
+//! one side has and the first of them from each side, and keeps the port's
+//! dump (its directory is printed) for debugging.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ctadl_index_simple::analysis::HybridAnalysis;
+use ctadl_index_simple::cond::{CondMode, set_mode};
+use ctadl_index_simple::dump::{EDB_RELATIONS, EXTENSION, read_path_set};
+use ctadl_index_simple::ir::Program;
+use ctadl_index_simple::names;
+use ctadl_index_simple::path_set::PathSet;
+
+/// The simple design's stratum A relations, which the port does not have.
+const STRATUM_A: &[&str] = &["sig_target", "sig_size", "mono_target"];
+
+/// How many differing rows of each side a mismatch prints, per relation.
+const SHOWN: usize = 10;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/parity")
+}
+
+/// A fresh directory for the port's dumps.
+fn scratch(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("simple-parity-{}-{test}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every `<relation>.tsv` of `dir`, by relation name.
+fn read_dump(dir: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == EXTENSION)
+            && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+        {
+            files.insert(name.to_string(), fs::read_to_string(&path)?);
+        }
+    }
+    Ok(files)
+}
+
+/// The simple design's dump `relations`, as the port must write it: stratum
+/// A left out, `direct_call` from `eff_direct`, and `virtual_call` cut to
+/// the critical calls (see the module docs).
+fn expected(mut relations: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    for name in STRATUM_A {
+        relations.remove(*name);
+    }
+    if let Some(eff_direct) = relations.get("eff_direct").cloned() {
+        relations.insert("direct_call".into(), eff_direct);
+    }
+    if let (Some(critical), Some(virtual_call)) =
+        (relations.get("critical"), relations.get("virtual_call"))
+    {
+        let critical: std::collections::HashSet<&str> = critical.lines().collect();
+        let kept: String = virtual_call
+            .lines()
+            .filter(|l| critical.contains(l.split('\t').next().unwrap_or("")))
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        relations.insert("virtual_call".into(), kept);
+    }
+    relations
+}
+
+/// The rows of `a` and of `b` (each sorted) that the other lacks, counted
+/// with multiplicity.
+fn only_in<'a>(a: &'a str, b: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut a, mut b) = (a.lines().peekable(), b.lines().peekable());
+    let (mut only_a, mut only_b) = (Vec::new(), Vec::new());
+    loop {
+        match (a.peek(), b.peek()) {
+            (None, None) => break,
+            (Some(_), None) => only_a.push(a.next().unwrap()),
+            (None, Some(_)) => only_b.push(b.next().unwrap()),
+            (Some(x), Some(y)) => match x.cmp(y) {
+                std::cmp::Ordering::Less => only_a.push(a.next().unwrap()),
+                std::cmp::Ordering::Greater => only_b.push(b.next().unwrap()),
+                std::cmp::Ordering::Equal => {
+                    a.next();
+                    b.next();
+                }
+            },
+        }
+    }
+    (only_a, only_b)
+}
+
+/// One line per difference between `s` (expected) and `port`, by relation.
+fn compare(s: &BTreeMap<String, String>, port: &BTreeMap<String, String>) -> Vec<String> {
+    let mut report = Vec::new();
+    let names: std::collections::BTreeSet<&String> = s.keys().chain(port.keys()).collect();
+    for name in names {
+        let (s_text, port_text) = match (s.get(name), port.get(name)) {
+            (Some(a), Some(b)) => (a, b),
+            (None, _) => {
+                report.push(format!("  {name}: no file in the simple design's dump"));
+                continue;
+            }
+            (_, None) => {
+                report.push(format!("  {name}: no file in the port's dump"));
+                continue;
+            }
+        };
+        if s_text == port_text {
+            continue;
+        }
+        let (only_s, only_port) = only_in(s_text, port_text);
+        report.push(format!(
+            "  {name}: {} rows only in S, {} only in the port",
+            only_s.len(),
+            only_port.len()
+        ));
+        for l in only_s.iter().take(SHOWN) {
+            report.push(format!("    S:    {l}"));
+        }
+        for l in only_port.iter().take(SHOWN) {
+            report.push(format!("    port: {l}"));
+        }
+        if only_s.is_empty() && only_port.is_empty() {
+            report.push("    (same rows, different text: a missing final newline?)".into());
+        }
+    }
+    report
+}
+
+/// Runs the port on the dumped input `input`, writing its relations under
+/// `out`, and returns the differences from the simple design's.
+fn parity(input: &Path, out: &Path) -> io::Result<Vec<String>> {
+    names::reset_names();
+    set_mode(CondMode::Dnf);
+    let edb = input.join("edb");
+    let prog = Program::read_edb(&edb)?;
+    let paths = PathSet::from_suffixes(read_path_set(&edb)?);
+    let mut h = HybridAnalysis::for_program_with_paths(&prog, paths);
+    h.run();
+    h.write_relations(out)?;
+    let s = expected(read_dump(&input.join("relations"))?);
+    Ok(compare(&s, &read_dump(out)?))
+}
+
+/// Runs [`parity`] on each of `inputs`, by name under `root`, and fails
+/// with every difference.
+fn run_all(test: &str, root: &Path, inputs: &[String]) {
+    let out = scratch(test);
+    let mut failed = Vec::new();
+    for name in inputs {
+        let report = parity(&root.join(name), &out.join(name))
+            .unwrap_or_else(|e| vec![format!("  error: {e}")]);
+        if report.is_empty() {
+            eprintln!("parity: {name}: equal");
+        } else {
+            failed.push(format!("{name}:\n{}", report.join("\n")));
+        }
+    }
+    if failed.is_empty() {
+        fs::remove_dir_all(&out).unwrap();
+    } else {
+        panic!(
+            "{} of {} inputs differ from the simple design (the port's dumps are in {}):\n{}",
+            failed.len(),
+            inputs.len(),
+            out.display(),
+            failed.join("\n")
+        );
+    }
+}
+
+/// The input directories under `tests/parity/`.
+fn fixture_names() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(fixtures())
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+#[ignore = "red: phase 13"]
+fn s_parity_on_the_fixtures() {
+    run_all("fixtures", &fixtures(), &fixture_names());
+}
+
+#[test]
+#[ignore = "red: phase 13"]
+fn s_parity_on_the_corpus() {
+    let Some(root) = std::env::var_os("SIMPLE_PARITY_CORPUS").map(PathBuf::from) else {
+        return;
+    };
+    let list = root.join("CONVERGED.txt");
+    let inputs: Vec<String> = fs::read_to_string(&list)
+        .unwrap_or_else(|e| panic!("{}: {e}", list.display()))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    assert!(!inputs.is_empty(), "{} lists no input", list.display());
+    run_all("corpus", &root, &inputs);
+}
+
+/// The mapping above, checked on the EDB relations alone, which need no
+/// rules: the program the reader builds (CHA applied) writes back as the
+/// simple design's dump of those relations, mapped as the parity test maps
+/// them.
+#[test]
+fn the_reader_s_cha_matches_the_mapped_dump() {
+    let out = scratch("edb");
+    for name in fixture_names() {
+        names::reset_names();
+        let input = fixtures().join(&name);
+        let prog = Program::read_edb(input.join("edb")).unwrap();
+        let dir = out.join(&name);
+        prog.write_edb(&dir).unwrap();
+        let s: BTreeMap<String, String> = expected(read_dump(&input.join("relations")).unwrap())
+            .into_iter()
+            .filter(|(k, _)| EDB_RELATIONS.contains(&k.as_str()))
+            .collect();
+        let report = compare(&s, &read_dump(&dir).unwrap());
+        assert!(report.is_empty(), "{name}:\n{}", report.join("\n"));
+    }
+    fs::remove_dir_all(&out).unwrap();
+}

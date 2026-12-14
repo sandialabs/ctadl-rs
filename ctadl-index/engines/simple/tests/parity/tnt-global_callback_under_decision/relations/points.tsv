@@ -1,0 +1,53 @@
+<global>	$g.\e.deref	{l:build#0.2:0}	{true}
+build	$g.\e.deref	{l:build#0.2:0}	{par_0@build ⇝ store}
+build	k#1@build	{l:build#0.2:0}	{true}
+build	par0#0@build	par_0@build	{true}
+build	par0@build	par_0@build	{true}
+build	par1#0@build	par_1@build	{true}
+build	par1#0@build.cb	par_1@build.cb	{true}
+build	par1#0@build.cb	{l:build#0.2:0}	{par_0@build ⇝ store}
+build	par1@build	par_1@build	{true}
+build	par1@build.cb	par_1@build.cb	{true}
+build	par1@build.cb	{l:build#0.2:0}	{par_0@build ⇝ store}
+build	par_1@build.cb	{l:build#0.2:0}	{par_0@build ⇝ store}
+build	⟨build#0.3⟩:arg0	par_1@build	{true}
+build	⟨build#0.3⟩:arg0.cb	par_1@build.cb	{true}
+build	⟨build#0.3⟩:arg0.cb	{l:build#0.2:0}	{par_0@build ⇝ store}
+build	⟨build#0.3⟩:arg1	{l:build#0.2:0}	{true}
+build	⟨build#0.3⟩:arg18446744073709551615	par_0@build	{true}
+cb	\$t0@cb#0.2	{%Secret}	{true}
+cb	\$t0@cb#0.4	{%Other}	{true}
+cb	par0#0@cb	par_0@cb	{true}
+cb	par0@cb	par_0@cb	{true}
+cb	t0?#1@cb	par_0@cb	{true}
+cb	t1?#1@cb	par_0@cb	{true}
+main	$g.\e.deref	{l:build#0.2:0}	{true}
+main	\$t0@main#0.2	{%Secret}	{true}
+main	h#1@main	$g.\e.deref	{true}
+main	h#1@main	{l:build#0.2:0}	{true}
+main	o#0@main.cb	{l:build#0.2:0}	{true}
+main	s#1@main	{l:main#0.0:0}	{true}
+main	⟨main#0.1⟩:arg0	{l:main#0.0:0}	{true}
+main	⟨main#0.1⟩:arg1.cb	{l:build#0.2:0}	{true}
+main	⟨main#0.2⟩:arg0	{%Secret}	{true}
+main	⟨main#0.5⟩:arg18446744073709551615	$g.\e.deref	{true}
+main	⟨main#0.5⟩:arg18446744073709551615	{l:build#0.2:0}	{true}
+main2	\$t0@main2#0.2	{%Other}	{true}
+main2	\$t0@main2#0.5	{%Other}	{true}
+main2	n#1@main2	{l:main2#0.0:0}	{true}
+main2	⟨main2#0.1⟩:arg0	{l:main2#0.0:0}	{true}
+main2	⟨main2#0.2⟩:arg0	{%Other}	{true}
+nop	par0#0@nop	par_0@nop	{true}
+nop	par0@nop	par_0@nop	{true}
+nop	par1#0@nop	par_1@nop	{true}
+nop	par1@nop	par_1@nop	{true}
+store	$g.\e.deref	par_1@store	{true}
+store	par0#0@store	par_0@store	{true}
+store	par0#0@store.cb	par_0@store.cb	{true}
+store	par0#0@store.cb	par_1@store	{true}
+store	par0@store	par_0@store	{true}
+store	par0@store.cb	par_0@store.cb	{true}
+store	par0@store.cb	par_1@store	{true}
+store	par1#0@store	par_1@store	{true}
+store	par1@store	par_1@store	{true}
+store	par_0@store.cb	par_1@store	{true}

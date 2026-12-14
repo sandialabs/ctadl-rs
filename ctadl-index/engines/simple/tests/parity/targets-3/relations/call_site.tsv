@@ -1,0 +1,3 @@
+Entry	E2	P1	{true}
+P0	S0	C0.poly	{par_1@P0 ⇝ C0.poly}
+P1	S1	P0	{true}

@@ -1,0 +1,26 @@
+get#0.0	par1#0@get		par1@get	
+get#0.1	par0#0@get		par0@get	
+get#0.2	f#1@get		par0#0@get	.get
+get#0.4	r#1@get		t3?#1@get	
+get#0.5	_$ret0#1@get		r#1@get	
+get_strips#0.0	par1#0@get_strips		par1@get_strips	
+get_strips#0.1	par0#0@get_strips		par0@get_strips	
+get_strips#0.3	_$ret0#1@get_strips		par1#0@get_strips	
+get_tiles#0.0	par1#0@get_tiles		par1@get_tiles	
+get_tiles#0.1	par0#0@get_tiles		par0@get_tiles	
+get_tiles#0.3	_$ret0#1@get_tiles		par1#0@get_tiles	
+main#0.1	h#1@main		t4?#1@main	
+main#0.4	r#1@main		t5?#1@main	
+pick#0.0	par0#0@pick		par0@pick	
+pick#1.0	par0#0@pick	.get	\$t0@pick#1.0	
+pick#2.0	par0#0@pick	.get	\$t0@pick#2.0	
+pick#3.0	par0#0@pick	.put	\$t0@pick#3.0	
+put_never#0.0	par1#0@put_never		par1@put_never	
+put_never#0.1	par0#0@put_never		par0@put_never	
+put_never#0.3	_$ret0#1@put_never		par1#0@put_never	
+sink_clean#0.0	par0#0@sink_clean		par0@sink_clean	
+sink_clean#0.1	t2?#1@sink_clean		par0#0@sink_clean	
+sink_strips#0.0	par0#0@sink_strips		par0@sink_strips	
+sink_strips#0.1	t0?#1@sink_strips		par0#0@sink_strips	
+sink_tiles#0.0	par0#0@sink_tiles		par0@sink_tiles	
+sink_tiles#0.1	t1?#1@sink_tiles		par0#0@sink_tiles	

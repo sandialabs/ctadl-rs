@@ -1,0 +1,9 @@
+main	$Seen.R\.onCreate ⊇ ⟨M3⟩:arg0	true
+main	$Seen.R\.onCreate ⊇ ⟨M3⟩:arg0	⟨M3⟩:arg0.<component> ∋ LR;
+main	$Seen.R\.onCreate ⊇ ⟨M3⟩:arg0	⟨M3⟩:arg1 ∋ LR;
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg0.<component>	true
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg0.<component>	⟨M3⟩:arg0.<component> ∋ LR;
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg0.<component>	⟨M3⟩:arg1 ∋ LR;
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg1	true
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg1	⟨M3⟩:arg0.<component> ∋ LR;
+main	$Seen.R\.onCreate.<component> ⊇ ⟨M3⟩:arg1	⟨M3⟩:arg1 ∋ LR;

@@ -1,0 +1,45 @@
+C0.poly	obj@C0.poly	par_1@C0.poly	{true}
+C0.poly	ret@C0.poly	par_1@C0.poly	{true}
+C0.poly	this@C0.poly	par_0@C0.poly	{true}
+C1.poly	obj@C1.poly	par_1@C1.poly	{true}
+C1.poly	ret@C1.poly	{l@C1.poly}	{true}
+C1.poly	t@C1.poly	{l@C1.poly}	{true}
+C1.poly	this@C1.poly	par_0@C1.poly	{true}
+C2.poly	obj@C2.poly	par_1@C2.poly	{true}
+C2.poly	ret@C2.poly	{l@C2.poly}	{true}
+C2.poly	t@C2.poly	{l@C2.poly}	{true}
+C2.poly	this@C2.poly	par_0@C2.poly	{true}
+Entry	first	{lfirst}	{true}
+Entry	recv	{lrecv}	{true}
+Entry	res	{lfirst}	{true}
+Entry	this@Entry	par_0@Entry	{true}
+Entry	⟨E2⟩:arg0	par_0@Entry	{true}
+Entry	⟨E2⟩:arg1	{lrecv}	{true}
+Entry	⟨E2⟩:arg2	{lfirst}	{true}
+Entry	⟨E2⟩:res	{lfirst}	{true}
+P0	obj@P0	par_2@P0	{true}
+P0	r@P0	par_2@P0	{par_1@P0 ⇝ C0.poly}
+P0	ret@P0	par_2@P0	{par_1@P0 ⇝ C0.poly}
+P0	this@P0	par_0@P0	{true}
+P0	x@P0	par_1@P0	{true}
+P0	⟨S0⟩:arg0	par_1@P0	{true}
+P0	⟨S0⟩:arg1	par_2@P0	{true}
+P0	⟨S0⟩:res	par_2@P0	{par_1@P0 ⇝ C0.poly}
+P1	obj@P1	par_2@P1	{true}
+P1	r@P1	par_2@P1	{par_1@P1 ⇝ C0.poly}
+P1	ret@P1	par_2@P1	{par_1@P1 ⇝ C0.poly}
+P1	this@P1	par_0@P1	{true}
+P1	x@P1	par_1@P1	{true}
+P1	⟨S1⟩:arg0	par_0@P1	{true}
+P1	⟨S1⟩:arg1	par_1@P1	{true}
+P1	⟨S1⟩:arg2	par_2@P1	{true}
+P1	⟨S1⟩:res	par_2@P1	{par_1@P1 ⇝ C0.poly}
+P2	obj@P2	par_2@P2	{true}
+P2	r@P2	par_2@P2	{par_1@P2 ⇝ C0.poly}
+P2	ret@P2	par_2@P2	{par_1@P2 ⇝ C0.poly}
+P2	this@P2	par_0@P2	{true}
+P2	x@P2	par_1@P2	{true}
+P2	⟨S2⟩:arg0	par_0@P2	{true}
+P2	⟨S2⟩:arg1	par_1@P2	{true}
+P2	⟨S2⟩:arg2	par_2@P2	{true}
+P2	⟨S2⟩:res	par_2@P2	{par_1@P2 ⇝ C0.poly}

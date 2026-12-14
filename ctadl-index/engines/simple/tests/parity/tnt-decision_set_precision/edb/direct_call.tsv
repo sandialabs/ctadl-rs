@@ -1,0 +1,7 @@
+barA#0.1	foo
+barB#0.1	foo
+barC#0.1	foo
+barD#0.1	foo
+service#0.0	source
+service#0.2	barA
+service#0.4	barD

@@ -1,0 +1,14 @@
+Entry	par_0@Entry	Shared
+Entry	ret@Entry	Shared
+P0	par_0@P0	Shared
+P0	par_1@P0	Shared
+P0	ret@P0	Shared
+P1	par_0@P1	Shared
+P1	par_1@P1	Shared
+P1	ret@P1	Shared
+P2	par_0@P2	Shared
+P2	par_1@P2	Shared
+P2	ret@P2	Shared
+P3	par_0@P3	Shared
+P3	par_1@P3	Shared
+P3	ret@P3	Shared

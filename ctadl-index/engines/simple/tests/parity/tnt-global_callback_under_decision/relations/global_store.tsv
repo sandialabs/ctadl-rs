@@ -1,0 +1,2 @@
+build	$g.\e	$g.\e.deref
+store	$g.\e	$g.\e.deref

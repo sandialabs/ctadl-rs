@@ -1,0 +1,32 @@
+<global>	$Seen.R\.onCreate	{li}	{true}
+<global>	$Seen.R\.onCreate.<component>	{LR;}	{true}
+R.onCreate	$Seen.R\.onCreate	par_0@R.onCreate.<intent>	{true}
+R.onCreate	b@R.onCreate	par_1@R.onCreate	{true}
+R.onCreate	i@R.onCreate	par_0@R.onCreate.<intent>	{true}
+R.onCreate	this@R.onCreate	par_0@R.onCreate	{true}
+R.onCreate	this@R.onCreate.<intent>	par_0@R.onCreate.<intent>	{true}
+go	$Seen.R\.onCreate	par_0@go	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
+go	$Seen.R\.onCreate.<component>	par_0@go.<component>	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
+go	$Seen.R\.onCreate.<component>	par_1@go	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
+go	c@go	par_1@go	{true}
+go	i@go	par_0@go	{true}
+go	i@go.<component>	par_0@go.<component>	{true}
+go	i@go.<component>	par_1@go	{true}
+go	par_0@go.<component>	par_1@go	{true}
+go	⟨G2⟩:arg0.<intent>	par_0@go	{true}
+go	⟨G2⟩:arg0.<intent>.<component>	par_0@go.<component>	{true}
+go	⟨G2⟩:arg0.<intent>.<component>	par_1@go	{true}
+go	⟨G2⟩:arg1	par_0@go	{true}
+go	⟨G2⟩:arg1.<component>	par_0@go.<component>	{true}
+go	⟨G2⟩:arg1.<component>	par_1@go	{true}
+go	⟨G2⟩:arg18446744073709551614	par_0@go	{true}
+go	⟨G2⟩:arg18446744073709551614.<component>	par_0@go.<component>	{true}
+go	⟨G2⟩:arg18446744073709551614.<component>	par_1@go	{true}
+main	$Seen.R\.onCreate	{li}	{true}
+main	$Seen.R\.onCreate.<component>	{LR;}	{true}
+main	c	{LR;}	{true}
+main	i	{li}	{true}
+main	i.<component>	{LR;}	{true}
+main	⟨M3⟩:arg0	{li}	{true}
+main	⟨M3⟩:arg0.<component>	{LR;}	{true}
+main	⟨M3⟩:arg1	{LR;}	{true}

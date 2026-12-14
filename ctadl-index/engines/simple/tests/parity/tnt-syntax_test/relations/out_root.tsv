@@ -1,0 +1,2 @@
+TestSyntaxOnly	$x.\e	Shared
+TestSyntaxOnly	ret@TestSyntaxOnly	Shared

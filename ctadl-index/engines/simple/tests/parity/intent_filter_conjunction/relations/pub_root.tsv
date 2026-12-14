@@ -1,0 +1,11 @@
+R1.onReceive	$Seen.R1\.onReceive
+R1.onReceive	par_0@R1.onReceive
+R1.onReceive	par_1@R1.onReceive
+R1.onReceive	par_2@R1.onReceive
+R1.onReceive	ret@R1.onReceive
+go	$Seen.R1\.onReceive
+go	par_0@go
+go	ret@go
+m1	$Seen.R1\.onReceive
+m1	ret@m1
+m2	ret@m2

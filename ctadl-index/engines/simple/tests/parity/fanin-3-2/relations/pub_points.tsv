@@ -1,0 +1,3 @@
+B1	ret@B1	{l@C1.poly}	{true}
+C1.poly	ret@C1.poly	{l@C1.poly}	{true}
+P0	ret@P0	{l@C1.poly}	{par_1@P0 ⇝ C1.poly}

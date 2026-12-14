@@ -1,0 +1,9 @@
+B0	⟨C@B0⟩:res ∋ {l@C1.poly}	⟨C@B0⟩:arg1 ⇝ C1.poly
+B0	⟨C@B0⟩:res ⊇ ⟨C@B0⟩:arg2	true
+B0	⟨C@B0⟩:res ⊇ ⟨C@B0⟩:arg2	⟨C@B0⟩:arg1 ⇝ C0.poly
+B1	⟨C@B1⟩:res ∋ {l@C1.poly}	true
+B1	⟨C@B1⟩:res ∋ {l@C1.poly}	⟨C@B1⟩:arg1 ⇝ C1.poly
+B1	⟨C@B1⟩:res ⊇ ⟨C@B1⟩:arg2	⟨C@B1⟩:arg1 ⇝ C0.poly
+B2	⟨C@B2⟩:res ∋ {l@C1.poly}	⟨C@B2⟩:arg1 ⇝ C1.poly
+B2	⟨C@B2⟩:res ⊇ ⟨C@B2⟩:arg2	true
+B2	⟨C@B2⟩:res ⊇ ⟨C@B2⟩:arg2	⟨C@B2⟩:arg1 ⇝ C0.poly

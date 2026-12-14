@@ -1,0 +1,6 @@
+main	$g.\e.deref ∋ {l:build#0.2:0}	true
+main	$g.\e.deref ∋ {l:build#0.2:0}	⟨main#0.1⟩:arg0 ⇝ store
+main	⟨main#0.1⟩:arg1.cb ∋ {l:build#0.2:0}	true
+main	⟨main#0.1⟩:arg1.cb ∋ {l:build#0.2:0}	⟨main#0.1⟩:arg0 ⇝ store
+main2	$g.\e.deref ∋ {l:build#0.2:0}	⟨main2#0.1⟩:arg0 ⇝ store
+main2	⟨main2#0.1⟩:arg1.cb ∋ {l:build#0.2:0}	⟨main2#0.1⟩:arg0 ⇝ store

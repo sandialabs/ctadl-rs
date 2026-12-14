@@ -1,0 +1,70 @@
+barA	⟨barA#0.1⟩:arg1.dst ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res ∋ {hi}	⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res ⊇ ⟨barA#0.1⟩:arg1	true
+barA	⟨barA#0.1⟩:res ⊇ ⟨barA#0.1⟩:arg1	⟨barA#0.1⟩:arg0 ⇝ polyA
+barA	⟨barA#0.1⟩:res ⊇ ⟨barA#0.1⟩:arg1	⟨barA#0.1⟩:arg0 ⇝ polyB
+barA	⟨barA#0.1⟩:res ⊇ ⟨barA#0.1⟩:arg1	⟨barA#0.1⟩:arg0 ⇝ polyC
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.dst	true
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.dst	⟨barA#0.1⟩:arg0 ⇝ polyA
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.dst	⟨barA#0.1⟩:arg0 ⇝ polyB
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.dst	⟨barA#0.1⟩:arg0 ⇝ polyC
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyA ∧ ⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyB ∧ ⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyC ∧ ⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res.dst ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyD
+barA	⟨barA#0.1⟩:res.src ⊇ ⟨barA#0.1⟩:arg1.src	true
+barA	⟨barA#0.1⟩:res.src ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyA
+barA	⟨barA#0.1⟩:res.src ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyB
+barA	⟨barA#0.1⟩:res.src ⊇ ⟨barA#0.1⟩:arg1.src	⟨barA#0.1⟩:arg0 ⇝ polyC
+barB	⟨barB#0.1⟩:arg1.dst ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res ∋ {hi}	⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res ⊇ ⟨barB#0.1⟩:arg1	true
+barB	⟨barB#0.1⟩:res ⊇ ⟨barB#0.1⟩:arg1	⟨barB#0.1⟩:arg0 ⇝ polyA
+barB	⟨barB#0.1⟩:res ⊇ ⟨barB#0.1⟩:arg1	⟨barB#0.1⟩:arg0 ⇝ polyB
+barB	⟨barB#0.1⟩:res ⊇ ⟨barB#0.1⟩:arg1	⟨barB#0.1⟩:arg0 ⇝ polyC
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.dst	true
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.dst	⟨barB#0.1⟩:arg0 ⇝ polyA
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.dst	⟨barB#0.1⟩:arg0 ⇝ polyB
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.dst	⟨barB#0.1⟩:arg0 ⇝ polyC
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyA ∧ ⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyB ∧ ⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyC ∧ ⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res.dst ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyD
+barB	⟨barB#0.1⟩:res.src ⊇ ⟨barB#0.1⟩:arg1.src	true
+barB	⟨barB#0.1⟩:res.src ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyA
+barB	⟨barB#0.1⟩:res.src ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyB
+barB	⟨barB#0.1⟩:res.src ⊇ ⟨barB#0.1⟩:arg1.src	⟨barB#0.1⟩:arg0 ⇝ polyC
+barC	⟨barC#0.1⟩:arg1.dst ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res ∋ {hi}	⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res ⊇ ⟨barC#0.1⟩:arg1	true
+barC	⟨barC#0.1⟩:res ⊇ ⟨barC#0.1⟩:arg1	⟨barC#0.1⟩:arg0 ⇝ polyA
+barC	⟨barC#0.1⟩:res ⊇ ⟨barC#0.1⟩:arg1	⟨barC#0.1⟩:arg0 ⇝ polyB
+barC	⟨barC#0.1⟩:res ⊇ ⟨barC#0.1⟩:arg1	⟨barC#0.1⟩:arg0 ⇝ polyC
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.dst	true
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.dst	⟨barC#0.1⟩:arg0 ⇝ polyA
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.dst	⟨barC#0.1⟩:arg0 ⇝ polyB
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.dst	⟨barC#0.1⟩:arg0 ⇝ polyC
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyA ∧ ⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyB ∧ ⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyC ∧ ⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res.dst ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyD
+barC	⟨barC#0.1⟩:res.src ⊇ ⟨barC#0.1⟩:arg1.src	true
+barC	⟨barC#0.1⟩:res.src ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyA
+barC	⟨barC#0.1⟩:res.src ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyB
+barC	⟨barC#0.1⟩:res.src ⊇ ⟨barC#0.1⟩:arg1.src	⟨barC#0.1⟩:arg0 ⇝ polyC
+barD	⟨barD#0.1⟩:arg1.dst ⊇ ⟨barD#0.1⟩:arg1.src	true
+barD	⟨barD#0.1⟩:arg1.dst ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyD
+barD	⟨barD#0.1⟩:res ∋ {hi}	true
+barD	⟨barD#0.1⟩:res ∋ {hi}	⟨barD#0.1⟩:arg0 ⇝ polyD
+barD	⟨barD#0.1⟩:res ⊇ ⟨barD#0.1⟩:arg1	⟨barD#0.1⟩:arg0 ⇝ polyA
+barD	⟨barD#0.1⟩:res ⊇ ⟨barD#0.1⟩:arg1	⟨barD#0.1⟩:arg0 ⇝ polyB
+barD	⟨barD#0.1⟩:res ⊇ ⟨barD#0.1⟩:arg1	⟨barD#0.1⟩:arg0 ⇝ polyC
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.dst	⟨barD#0.1⟩:arg0 ⇝ polyA
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.dst	⟨barD#0.1⟩:arg0 ⇝ polyB
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.dst	⟨barD#0.1⟩:arg0 ⇝ polyC
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyA ∧ ⟨barD#0.1⟩:arg0 ⇝ polyD
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyB ∧ ⟨barD#0.1⟩:arg0 ⇝ polyD
+barD	⟨barD#0.1⟩:res.dst ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyC ∧ ⟨barD#0.1⟩:arg0 ⇝ polyD
+barD	⟨barD#0.1⟩:res.src ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyA
+barD	⟨barD#0.1⟩:res.src ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyB
+barD	⟨barD#0.1⟩:res.src ⊇ ⟨barD#0.1⟩:arg1.src	⟨barD#0.1⟩:arg0 ⇝ polyC

@@ -1,0 +1,6 @@
+get_strips#0.2	sink_strips
+get_tiles#0.2	sink_tiles
+main#0.0	source
+main#0.2	pick
+main#0.3	get
+put_never#0.2	sink_clean

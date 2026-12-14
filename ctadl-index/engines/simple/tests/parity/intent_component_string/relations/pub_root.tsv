@@ -1,0 +1,10 @@
+R.onCreate	$Seen.R\.onCreate
+R.onCreate	par_0@R.onCreate
+R.onCreate	par_1@R.onCreate
+R.onCreate	ret@R.onCreate
+go	$Seen.R\.onCreate
+go	par_0@go
+go	par_1@go
+go	ret@go
+main	$Seen.R\.onCreate
+main	ret@main

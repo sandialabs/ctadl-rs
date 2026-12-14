@@ -1,0 +1,12 @@
+build	par_0@build	Shared
+build	par_1@build	Shared
+build	ret@build	Shared
+getP	par_0@getP	Shared
+getP	par_1@getP	Shared
+getP	par_2@getP	Shared
+getP	ret@getP	Shared
+setP	par_0@setP	Shared
+setP	par_1@setP	Shared
+setP	par_2@setP	Shared
+setP	par_3@setP	Shared
+setP	ret@setP	Shared
