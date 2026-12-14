@@ -400,9 +400,11 @@ pub struct IndexStats {
     pub reached_variables: usize,
     pub hybrid_critical_summary: usize,
     pub hybrid_resolvent: usize,
-    pub hybrid_context_assign: usize,
-    pub hybrid_context_locals: usize,
-    pub hybrid_context_summary: usize,
+    /// The rows of `assign_like`, `locals` and `summary` that hold only under a decision set,
+    /// not `Always` ([`conditional_count`]).
+    pub conditional_assign_like: usize,
+    pub conditional_locals: usize,
+    pub conditional_summary: usize,
     /// The functions holding the most `locals` rows when the run stopped. Empty when it reached
     /// its fixpoint. See [`heavy_functions`].
     pub heavy_functions: Vec<HeavyFunction>,
@@ -548,13 +550,13 @@ impl IndexStats {
             self.hybrid_critical_summary,
             self.num_functions,
             self.hybrid_resolvent,
-            ratio(self.hybrid_context_assign, self.final_assign_like),
-            self.hybrid_context_assign,
+            ratio(self.conditional_assign_like, self.final_assign_like),
+            self.conditional_assign_like,
             self.final_assign_like,
-            ratio(self.hybrid_context_locals, self.final_locals),
-            self.hybrid_context_locals,
+            ratio(self.conditional_locals, self.final_locals),
+            self.conditional_locals,
             self.final_locals,
-            self.hybrid_context_summary
+            self.conditional_summary
         );
     }
 }

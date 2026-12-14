@@ -330,15 +330,15 @@ pub fn run_with_unsaved(mut input: EngineInput<'_>) -> (IndexResult, UnsavedRela
         final_resolved_call: prog.resolved_call.len(),
         hybrid_critical_summary: prog.critical_summary.len(),
         hybrid_resolvent: prog.resolvent.len(),
-        hybrid_context_assign: conditional_assign_like,
-        hybrid_context_locals: conditional_locals,
-        hybrid_context_summary: ctadl_index::index_engine::conditional_count(&prog.summary),
+        conditional_assign_like,
+        conditional_locals,
+        conditional_summary: ctadl_index::index_engine::conditional_count(&prog.summary),
         heavy_functions,
         locals_total,
         top_share_percent,
     };
     stats.log();
-    if stats.hybrid_context_locals > 0 {
+    if stats.conditional_locals > 0 {
         log::debug!(
             "{}",
             diagnostics::context_histogram(&prog.locals, &prog.resolvent, id_map).trim_end()

@@ -112,8 +112,8 @@ fn a_stopped_run_counts_every_locals_row() {
         "fixture derived no resolvents"
     );
     assert!(
-        a.0.stats.hybrid_context_assign > 0,
-        "fixture derived no context_assign rows"
+        a.0.stats.conditional_assign_like > 0,
+        "fixture derived no conditional assign_like rows"
     );
     assert!(
         !a.0.stats.heavy_functions.is_empty(),
@@ -144,16 +144,16 @@ fn assert_same_index(a: Run, b: Run) {
     );
     assert_eq!(s.hybrid_resolvent, p.hybrid_resolvent, "resolvent");
     assert_eq!(
-        s.hybrid_context_assign, p.hybrid_context_assign,
-        "context_assign"
+        s.conditional_assign_like, p.conditional_assign_like,
+        "conditional assign_like"
     );
     assert_eq!(
-        s.hybrid_context_locals, p.hybrid_context_locals,
-        "context_locals"
+        s.conditional_locals, p.conditional_locals,
+        "conditional locals"
     );
     assert_eq!(
-        s.hybrid_context_summary, p.hybrid_context_summary,
-        "context_summary"
+        s.conditional_summary, p.conditional_summary,
+        "conditional summary"
     );
     assert_eq!(s.heavy_functions, p.heavy_functions, "heavy functions");
     assert_eq!(
@@ -165,7 +165,7 @@ fn assert_same_index(a: Run, b: Run) {
         if !stats.profile.reached_fixpoint {
             assert_eq!(
                 stats.locals_total,
-                stats.final_locals + stats.hybrid_context_locals,
+                stats.final_locals + stats.conditional_locals,
                 "the count by function missed locals rows"
             );
         }
@@ -1372,7 +1372,7 @@ mod deep {
             result.resolved_call
         );
         assert!(
-            result.stats.hybrid_context_assign > 0,
+            result.stats.conditional_assign_like > 0,
             "the call is not conditional"
         );
         let expected: Vec<_> = calls(&facts, direct, twice)
@@ -1736,7 +1736,7 @@ mod deep {
     #[test_log::test]
     fn skipped_conditional_row_is_counted() {
         let result = conditional_row(false);
-        assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+        assert!(result.stats.conditional_locals > 0, "no conditional row");
         assert_eq!(result.stats.profile.deep_skip_matches, Some(1));
     }
 
@@ -1797,7 +1797,7 @@ mod deep {
                 path(q),
             ));
             let result = index_all(&facts, &si);
-            assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+            assert!(result.stats.conditional_locals > 0, "no conditional row");
             assert_eq!(rows(&result, "deep_above"), 2);
             result.stats.profile.deep_skip_matches
         };
