@@ -32,6 +32,12 @@
 //! every input `<dir>/<name>` listed in `<dir>/CONVERGED.txt` (one name a
 //! line), and otherwise does nothing.
 //!
+//! Two more variables are for measuring the corpus and change no result:
+//! `SIMPLE_PARITY_ONLY=<name>` runs that input alone (so a process's peak
+//! memory is one input's), and `SIMPLE_PARITY_STATS=<file>` appends one
+//! tab-separated line per input to `<file>`: the name, the seconds the
+//! port's analysis took, and `relation=rows` for every relation it wrote.
+//!
 //! On a mismatch the test prints, per input and relation, how many rows only
 //! one side has and the first of them from each side, and keeps the port's
 //! dump (its directory is printed) for debugging.
@@ -40,6 +46,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use ctadl_index_simple::analysis::HybridAnalysis;
 use ctadl_index_simple::cond::{CondMode, set_mode};
@@ -174,10 +181,37 @@ fn parity(input: &Path, out: &Path) -> io::Result<Vec<String>> {
     let prog = Program::read_edb(&edb)?;
     let paths = PathSet::from_suffixes(read_path_set(&edb)?);
     let mut h = HybridAnalysis::for_program_with_paths(&prog, paths);
+    let start = Instant::now();
     h.run();
+    let secs = start.elapsed().as_secs_f64();
     h.write_relations(out)?;
+    let port = read_dump(out)?;
+    if let Some(stats) = std::env::var_os("SIMPLE_PARITY_STATS") {
+        write_stats(Path::new(&stats), input, secs, &port)?;
+    }
     let s = expected(read_dump(&input.join("relations"))?);
-    Ok(compare(&s, &read_dump(out)?))
+    Ok(compare(&s, &port))
+}
+
+/// Appends `input`'s line to the `SIMPLE_PARITY_STATS` file (see the module
+/// docs).
+fn write_stats(
+    stats: &Path,
+    input: &Path,
+    secs: f64,
+    port: &BTreeMap<String, String>,
+) -> io::Result<()> {
+    use std::io::Write;
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    let mut line = format!("{name}\t{secs:.3}");
+    for (relation, text) in port {
+        line.push_str(&format!("\t{relation}={}", text.lines().count()));
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(stats)?;
+    writeln!(file, "{line}")
 }
 
 /// Runs [`parity`] on each of `inputs`, by name under `root`, and fails
@@ -229,6 +263,7 @@ fn s_parity_on_the_corpus() {
     let Some(root) = std::env::var_os("SIMPLE_PARITY_CORPUS").map(PathBuf::from) else {
         return;
     };
+    let only = std::env::var("SIMPLE_PARITY_ONLY").ok();
     let list = root.join("CONVERGED.txt");
     let inputs: Vec<String> = fs::read_to_string(&list)
         .unwrap_or_else(|e| panic!("{}: {e}", list.display()))
@@ -236,6 +271,7 @@ fn s_parity_on_the_corpus() {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(String::from)
+        .filter(|l| only.as_ref().is_none_or(|only| only == l))
         .collect();
     assert!(!inputs.is_empty(), "{} lists no input", list.display());
     run_all("corpus", &root, &inputs);
