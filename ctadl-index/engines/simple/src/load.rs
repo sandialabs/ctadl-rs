@@ -7,8 +7,9 @@
 //! - `callee_info` is a critical call: a `virtual_call` with its receiver on [`RECV_SLOT`], or,
 //!   under the function-pointer key, an `indirect_call` with its callee on [`CALLEE_SLOT`]. A
 //!   receiver that is already the call's first `actual_param` is not added again. A
-//!   site with `callee_info` loses its `call` rows (Lua under the mixed strategy emits both), so
-//!   it is decided by the analysis alone.
+//!   site with `callee_info` loses its `call` rows to the CHA targets of its key (Lua under the
+//!   mixed strategy emits both), so the analysis alone decides among them. Any other `call` row
+//!   there, such as one to a dispatch model's synthetic function, stays a direct call.
 //! - `actual_param` is `actual_arg`, or `bind_ret` for a negative (result) index; `formal_param`
 //!   is `formal` and `formal_type`, or `ret` for a negative index.
 //! - `assign` is itself. No destination is an address.
@@ -101,16 +102,20 @@ pub fn load(facts: IndexFacts, call: Vec<(FunctionId, InsnId, FunctionId)>) -> (
         }
     }
     with_body.retain(|f| !external.contains(f) || summarized.contains(f));
+    // Every CHA target of a key, bodiless or not: the `call` rows codegen emits for a site.
+    let cha_target: HashSet<(CallDispatchKey, FunctionId)> =
+        callee_resolvents.iter().map(|(_, k, f)| (*k, *f)).collect();
     l.p.lookup = callee_resolvents;
     l.p.lookup.retain(|(_, _, f)| with_body.contains(f));
     drop(with_body);
 
-    let mut critical: HashSet<InsnId> = HashSet::new();
+    // The keys of each site with `callee_info`.
+    let mut critical: HashMap<InsnId, Vec<CallDispatchKey>> = HashMap::new();
     // A receiver that is not already its call's first actual (a dex receiver is).
     let mut receivers: Vec<(Stmt, Var, Path)> = Vec::new();
     for (site, FlowVertex(v, p), k) in callee_info {
         let s = l.stmt(&site);
-        critical.insert(s);
+        critical.entry(s).or_default().push(k);
         if k == CallDispatchKey::c() {
             l.p.indirect_call.push((s, v));
             l.p.actual_arg.push((s, CALLEE_SLOT, v, p));
@@ -120,12 +125,16 @@ pub fn load(facts: IndexFacts, call: Vec<(FunctionId, InsnId, FunctionId)>) -> (
         }
     }
     for (f, s, callee) in call {
-        if !critical.contains(&s) {
+        let decided_by_the_analysis = critical
+            .get(&s)
+            .is_some_and(|keys| keys.iter().any(|k| cha_target.contains(&(*k, callee))));
+        if !decided_by_the_analysis {
             l.in_proc(f, s);
             l.p.direct_call.push((s, callee));
         }
     }
     drop(critical);
+    drop(cha_target);
 
     // The send's intent is one of its call's actuals.
     let mut intent: HashMap<(InsnId, FormalIndex), Option<FlowVertex>> = intent_send
