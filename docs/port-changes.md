@@ -45,6 +45,25 @@ not comparable with the spec's firmware table, which used the command-injection 
 
 ## Phase 3b
 
+**Index segments in paths (spec §7.16).** `cir::PathSegment` gains `Index(Symbol)` (`[c]`) and
+`IndexUnknown` (`[π]`), S's `lv[c]` keys (`src/access_path.rs:163-176`). They are memory
+accesses like a field: no equation relates them to an offset, so normal form never merges them
+with one. They keep S's classification (`src/access_path.rs:259-266`): only a field or `deref`
+after `#value` is void, so `#value.[c]` and `#value.[π]` are not void. They are spelled `.[c]`
+and `.[π]`; bracket contents that are decimal are an offset, as before, and a constant that
+would read as decimal, start with a sign, or read as `π` escapes its first character (`.[\8]`).
+`facts::Path::parse` reads them through `cir::parse_segments_with_index`; `cir::parse_segments`,
+which the front ends and model loaders use, still rejects every non-decimal bracket, so models
+and front ends cannot write them. No front end emits them.
+
+**Saved format change (for phase 29's version bump).** Parquet path columns are canonical path
+strings, so a saved path may now hold `.[c]` or `.[π]`. A reader from before this change rejects
+such a column ("corrupt access path ... re-run `ctadl index`"), and saved paths whose bracket
+held a non-decimal constant could not exist before. No format version was bumped here.
+
+**Grammar note.** Through `Path::parse`, `.[foo]` used to be an `InvalidOffset` error and is
+now the index `foo`. Through `parse_segments` (models, front ends) it is still the error.
+
 ## Phase 4
 
 ## Phase 5
