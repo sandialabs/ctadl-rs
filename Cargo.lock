@@ -1331,6 +1331,7 @@ version = "0.1.9"
 dependencies = [
  "ascent",
  "ctadl-index",
+ "ctadl-ir",
  "log",
 ]
 

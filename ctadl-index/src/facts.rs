@@ -241,6 +241,20 @@ impl Path {
         })))
     }
 
+    /// `head · tail` if that path was ever interned, which the caller has normalized as
+    /// [`Path::cons`] requires. Never inserts, so a miss leaves nothing behind: no interned path
+    /// is `head · tail`.
+    #[inline]
+    pub fn try_cons(head: &cir::PathSegment, tail: Path) -> Option<Path> {
+        let hash = suffix_hash(head, tail.suffix_hash());
+        PathId::try_get(&PathNode {
+            head: head.clone(),
+            tail: tail.id(),
+            hash,
+        })
+        .map(|id| Path::from_id(Some(id)))
+    }
+
     #[inline]
     fn node(self) -> Option<&'static PathNode> {
         self.id().map(PathId::get)
