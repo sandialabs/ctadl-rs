@@ -221,6 +221,18 @@ are unchanged. Differences from ctadl's engine:
 
 ## Phase 20
 
+**Model summaries and `--summary` imports (spec §2.2, §2.6).** ctadl seeded model `summary`
+rows into `summary` as Always and `global_flow` as frame edges. The port seeds them into
+`pub_edge` at always, and into frame `edge` rows of the global frame; S's call-site
+instantiation does the rest, with no new rule. A summary row has no tag column, so no model
+seeds `pub_points`. Evidence: `simple_models.rs` (4 tests) and
+`intent_pair_is_the_projection_of_intent_decisions` pass.
+
+A loader fix came with it: at a site with `callee_info`, only the `call` rows to the CHA
+targets of its key are dropped (Lua's mixed strategy). A `call` to a dispatch model's synthetic
+function at such a site (`resolve: inline` with a propagation) stays a direct call, so
+`dispatch_models::inline_with_a_propagation_also_carries_the_summary` passes under simple.
+
 ## Phase 21
 
 ## Phase 22
