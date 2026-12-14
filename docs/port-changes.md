@@ -196,6 +196,29 @@ are unchanged. Differences from ctadl's engine:
 
 ## Phase 19
 
+**Stats, profile, dump and the heavy-function notification (spec §2.12, §2.13, §4.3, §7.5).**
+
+- `IndexStats.final_locals` → `final_points`: rows of `points` that hold always (under legacy,
+  still the always-holding `locals` rows).
+- `IndexStats.locals_total` → `points_total`: every `points` row on a stopped run, by function,
+  the global frame included.
+- `IndexStats.conditional_locals` → `conditional_points`: `points` rows that don't hold always.
+- New `IndexStats.final_resolve`, `final_demand` and `final_raw`: row counts of `resolve`,
+  `demand` and `raw` (0 under legacy).
+- `hybrid_critical_summary`, `hybrid_resolvent` and `final_call_target_assign_like` are 0
+  under simple. Under simple, `conditional_assign_like` counts `edge` and
+  `conditional_summary` counts `pub_edge`.
+- The `HEAVY_FUNCTION` SARIF notification's `relation` property is `"points"` under simple
+  (`"locals"` under legacy); its share and total are over `points` rows per function. This is
+  SARIF-visible. On `jni_summary.rs`'s fixture the main chunk also crosses the 25% threshold
+  under simple, so two heavy functions are reported.
+- In `profile.json`, the `relations` keys are the simple program's relation names (`points`,
+  `edge`, `pub_edge`, `resolve`, ...) in place of `locals`, `assign_like`, `summary`, ....
+- `xtask deep_eval` reads `relations.points` where it read `relations.locals`.
+- Under `CTADL_DUMP_RELATIONS`, the simple engine writes one TSV per relation of the analysis
+  (`points.tsv` in place of `locals.tsv`, ...), in the simple design's notation, with functions
+  named from the id map and conditions printed by content.
+
 ## Phase 20
 
 ## Phase 21
