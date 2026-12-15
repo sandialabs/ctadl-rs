@@ -401,6 +401,130 @@ relations the engine does not save use the shared `index_simple`. Changes:
 
 ## Phase 27
 
+**The simple engine against phase 0's legacy indexes, on the phase 0 corpus** (104 inputs: 84
+`.tnt`, 10 C, 5 APKs, 5 firmware). Each input was indexed with `--index-engine simple` by a release
+build of this branch, and `ctadl diff-index` compared it with phase 0's index. Per-input tables,
+the classifying scripts and every differing row with its class are in the phase 27 run notes.
+
+- **Control.** The same binary's `--index-engine legacy` index equals phase 0's on all 104
+  inputs, so every difference below is the engine's.
+- **Convergence.** All 104 simple runs reach a fixpoint within `--index-timeout 900`.
+  `fw-AC15-bin-dhttpd` takes 647 s at 5.4 GiB peak (legacy: 3.9 s, 205 MiB). S does not converge
+  on it (spec §10; absent from phase 5's `CONVERGED.txt`). Without the store rules it converges
+  in 41 s at 0.9 GiB.
+- **Time and peak memory** (a record, not a gate), legacy → simple:
+
+  | input | legacy s | legacy MiB | simple s | simple MiB |
+  | --- | ---: | ---: | ---: | ---: |
+  | 84 `.tnt` (sum of times, largest peak) | 0.85 | 6.2 | 1.71 | 6.3 |
+  | 10 C (sum, largest) | 0.20 | 11.1 | 0.31 | 11.1 |
+  | `apk-roidsec` | 0.03 | 20.6 | 0.06 | 26.9 |
+  | `apk-death_ring_materialflow` | 0.13 | 74.9 | 0.34 | 90.3 |
+  | `apk-fakebank_android_samp` | 0.30 | 157.6 | 1.74 | 263.8 |
+  | `apk-beita_com_beita_contact` | 0.51 | 242.5 | 3.61 | 359.9 |
+  | `apk-cajino_baidu` | 2.09 | 780.1 | 24.81 | 1,215.3 |
+  | `fw-D-Link-878-sbin-fwupload-cgi` | 0.02 | 12.5 | 0.04 | 13.0 |
+  | `fw-D-Link-878-bin-web` | 0.05 | 28.3 | 0.09 | 34.4 |
+  | `fw-D-Link-878-usr-sbin-goahead` | 0.13 | 79.3 | 0.81 | 120.8 |
+  | `fw-XR300-usr-sbin-upnpd` | 1.42 | 398.8 | 3.32 | 524.1 |
+  | `fw-AC15-bin-dhttpd` | 3.93 | 205.1 | 647.03 | 5,536.1 |
+
+- **`diff-index`.** All 104 inputs differ. 85 differ in `assign` only and 17 in `summary` as
+  well. 7 differ in other tables too (`global_flow`, `resolved_call`, `intent_pair`, `deep_*`).
+  Of the 19 tables compared, `paths` and the fact tables are equal on all 104.
+
+**Every difference, by class.** "A" rows are only in legacy, "B" rows only in simple. Rows are
+printed as `diff-index` prints them: function, destination, source. Counts are summed over the
+inputs that have the class. "Instance" rows are a callee's `summary` row (or deep summary)
+copied between one call's vertices, so they take the callee row's class. Evidence for "store
+rule": the row is absent from an index built with S's three store rules turned off
+(`ctadl-index/engines/simple/src/analysis.rs:424,436,908`; an uncommitted experiment, all 104
+inputs). Evidence for "congruence": the row follows from a legacy row of the same table and
+function under `docs/ir.md`'s path semantics (S6 suffixes, offsets add, `#value` absorbs itself
+and adjacent offsets).
+
+| class | table, side: rows (inputs) | example |
+| --- | --- | --- |
+| More sound: the general store rule (§7.7) | `summary` B 747,252 (7); `assign` B 941,335 (37) and instances 1,436,476 (7), frame self-edges 747 (3); `global_flow` B 422 (3); `resolved_call` B 27 (2); `deep_summary` B 7,829 (2); `deep_assign` B 17,681 (2) | `tnt-alias_cycle` `F`: `formal(0).o ⊇ local(@p0_0)`; goahead `ejArgs`: `3.deref ⊇ 1.deref`; goahead `FUN_00415820 → FUN_004071f0` resolved |
+| Congruence: rows a legacy row implies (§4.4: `pub_edge` reads every key of `points`) | `summary` B 77,845 (17); `assign` B 107 (9) and instances 180,816 (13); `global_flow` B 60 (5); `deep_summary` B 762 (2), subsumed by a deep read of a prefix | `tnt-poly` `bar1`: `-1.a ⊇ 0.a`, from `-1 ⊇ 0`; AC15 `FUN_00031a68`: `-1.[1].deref ⊇ 1.[2].deref`, from `-1 ⊇ 1.[1]` |
+| Address destinations are not published (§10, S5; `pub_edge`, `analysis.rs:597-601`) | `summary` A 12,996 (1); `assign` A instances 26,062 (1) | AC15 `FUN_00031a68`: `-1.[1] ⊇ 1.[3]`. Simple has `-1 ⊇ 1.[2]` and `-1.[1].deref ⊇ 1.[3].deref` |
+| Through a global: the frame read (§2.1) | `summary` B 568 (5); `assign` B instances 989 (5); `deep_summary` B 2 (1) | goahead `websGetPort`: `-1.#value ⊇ $ram.[4390960].deref`. Legacy has the step through the global in `global_flow` only |
+| The parser cycle of AC15 (§10, the AC15 note) | `summary` B 4,024 (1); `assign` B instances 7,964 (1) | `FUN_0003241c`: `1.deref.[-145].deref ⊇ 0.[-100].deref` |
+| S's parameter and return rules (§4.4, the formal seed row) | `assign` B 110,983 (104) | `tnt-alias1` `F`: `formal(0) ⊇ formal(0)` |
+| The call-vertex wiring (§1.2): the result slot is wired one way | `assign` A 157,881 (85) | `tnt-basic1` `H`: `call-arg(H@source(..), -1) ⊇ local(%L3_1)` |
+| The call-vertex wiring (§1.2): a call with no callee has no vertices | `assign` A 2,692 (65) | `tnt-basic1` `H`: `call-arg(H@?(..), 0) ⊇ local(%L6_1)` and back |
+| A function-pointer callee is the actual of `CALLEE_SLOT` (§2.5) | `assign` B 1,194 (22) | goahead `websSetHost`: `call-arg(websSetHost@?() recv local(%L5_1) c_call, 32767) ⊇ local(%L5_1)` |
+| An intent is the actual of `INTENT_SLOT` (§2.9) | `assign` B 511 (5) | beita `c/b.run()`: `call-arg(..@<no facts>, 32766) ⊇ local(%L2_2)` |
+| σ skips an unread result vertex (§1.2, the instantiation row) | `assign` A 5,812 (5) | goahead `fmtAlloc`: `call-arg(fmtAlloc@FUN_0040bbdc(), -1) ⊇ call-arg(.., 1)` |
+| A tag or string stored at a path goes through a loader temporary (phase 14) | `assign` B 103 (21) | `c-example` `main`: `local(%L0_0).x ⊇ local(<tmp:0:0>)` |
+| Bodiless resolvents are dropped (§7.11) | `resolved_call` A 36 (4) | bin-web `FUN_004083b8 → <EXTERNAL>::get_lanif_name` |
+| Demand lifts through resolved Java calls (§7.4), written without its condition (§7.8) | `resolved_call` B 16 (2) | cajino `EntityUtils.consume`'s `close()` resolved, decided by a caller's argument |
+| Tags are `points` values, with no `tag_closure_func` gate (§7.6) | `resolved_call` B 7 (1) | cajino `BCSHttpClient.execute`'s `close()` → `EofSensorInputStream.close` |
+| Intent strings are `points` values (§2.9) | `resolved_call` B 22 (2); `intent_pair` B 24 (2) | death_ring `MainOsService.onDestroy` → `Service.onStartCommand`, implicit |
+| Deep reads: a key rooted at a global the function has no `points` row under | `deep_summary` A 48 (2); `deep_assign` A instances 40 (1) | beita `IMAPStore.idle()`: `-2.#contents.#value <-* $BODY.name.length` |
+| Deep reads: instances of the B deep summaries above | `deep_assign` B 1,153 (2) | cajino `JSONTokener.nextValue` at `parseObject` |
+
+No difference is more precise by conjunctions, keyed by callee (§7.3), or §7.12 (the corpus has
+no Lua). Nothing is unclassified.
+
+**Notes on the classes.**
+
+- **The known difference of `site_roots_never_reach_the_output`** (phase 22) is two of these
+  classes. Phase 22 printed the missing row backwards.
+  - The self-edges `formal 0 ⊇ formal 0` and `formal -1 ⊇ formal -1` come from S's parameter and
+    return rules (`ctadl-index/engines/simple/src/analysis.rs:445-449`). They write
+    `v ⊇ Formal(i)` and `Ret(i) ⊇ v`, and the loader's `v` is the formal itself. Legacy's formal
+    is its own vertex and needs no copy.
+  - The missing row is `call-arg(digest, -1) ⊇ local r`, the result slot's back edge. Legacy
+    wires every `actual_param` both ways, results included
+    (`ctadl-index/engines/serial/src/prepass.rs:80-85`). S wires actuals both ways but a result
+    one way, `r ⊇ ArgRet(s, i)` (`analysis.rs:526-529`).
+  - The self-edge is trivial. The back edge would carry a write into the result variable back to
+    the call's result slot, which no instance reads. No query connection differs (below).
+- **A call with no callee** (`H@?(…)` with no receiver) is neither known nor critical, so
+  `call_in` (`analysis.rs:515-517`) gives it no vertices. Legacy wires its actuals anyway.
+- **Address destinations on AC15.** Nothing is lost one `deref` down. For each of the 12,996
+  legacy rows `d.p.[a] ⊇ s.q.[b]`, simple has `d.p.[x].deref ⊇ s.q.[x+b-a].deref` for the same
+  offset difference. The bases' labels are equal, since an address's labels are its base's
+  (`docs/ir.md`).
+- **Congruence on AC15** needs offset arithmetic. The parser functions' legacy summaries hold
+  `ret.[a] ⊇ par_1.[b]` for about 6.7k pairs each, all address destinations. Read as an
+  address destination is read, each is `ret ⊇ par_1.[b-a]`. By congruence that gives
+  `ret.[x].t ⊇ par_1.[x+b-a].t` for every `x` in the path set. Legacy keeps only `x = a`;
+  simple has the other `x` too.
+- **The parser cycle** is the four functions spec §10 describes (`FUN_0003241c`, `FUN_000325b0`,
+  `FUN_000328ac`, `FUN_00032ea4`): `deref`-level flows between offsets of `par_0`, `par_1` and
+  `ret`. They are present without the store rules, and no legacy row implies them by congruence.
+  The spec leaves open whether these writes are real flow or a precision bug of the store rule.
+  This run does not settle it.
+- **Global deep keys lose rows.** Legacy makes every global a function mentions a root of
+  `locals` there (`ctadl-index/src/index_engine/mod.rs:1284-1297`). A deep read `y <-* $g.k` then
+  finds `$g.k` under its own key. The simple engine's `deep_under` joins `points_key`
+  (`ctadl-index/engines/simple/src/deep.rs:92-99`), and a function that reaches `$g` only through
+  the deep read has no `points` row rooted at `$g`. So it reads nothing, and the caller's deep
+  summary is lost. Example: `IMAPStore.idle()` gets `idleStart()`'s deep summaries at its call.
+  This is a soundness loss (48 deep summaries in beita and cajino).
+- **Tags (§7.6).** Legacy's `call_target_assign_like` has
+  `EofSensorInputStream` at `BasicManagedEntity.getContent`'s `formal(-1)`. It does not have it at
+  the caller's `call-arg(73796, -1)`, only on its fields. Simple's summary carries the returned
+  tag in `pub_points`, so the receiver of `close()` resolves.
+
+**Queries.** On the 5 APKs and 5 firmware binaries, `ctadl query` ran on both indexes, and then
+`ctadl diff-query` compared the outputs.
+- **With the default models.** No `--models`, so 0 sources and 0 sinks, and both runs exit 1.
+  The connections are equal (none). 5 inputs differ only in the counts of the
+  `CTADL0111.call-without-body` and `CTADL0110.unresolved-indirect-call` notifications.
+- **With ct-bench's models.** Each app's `taintbench/apps/<app>/model.json`, and
+  `firmware-eval/models/cmdi-firmware.json5` for the firmware. The connections are equal on all
+  10 inputs. The same 5 differ in the same notification counts. These are the inputs whose
+  `resolved_call` differs:
+  - §7.11's dropped bodiless resolvents leave calls unresolved;
+  - new resolutions resolve others.
+
+**`cargo xtask regression --compare-paths`** against phase 0's run root:
+613 passed, 7 skipped, 0 failed, 4 xfail of 624 cases, exit 0. The path sets of all 581 indexes
+equal phase 0's, and `diff-index` agrees with SQL on all 580 pairs.
+
 ## Phase 28
 
 ## Phase 29
