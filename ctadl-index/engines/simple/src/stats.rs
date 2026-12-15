@@ -180,6 +180,8 @@ pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
         frame_key,
         frame_offset_key,
         global_store,
+        store_at,
+        arg_store_at,
         open_guard,
         guard_alt,
         deep_on,

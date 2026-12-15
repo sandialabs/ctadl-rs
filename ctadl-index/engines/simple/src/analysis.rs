@@ -191,7 +191,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in the store rule |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -421,24 +421,16 @@ ascent_source! { hybrid_rules:
     // it returns, not a store), or at an intent's delivery argument (the
     // receiver's copy); and a rest of exactly `#value`, since a variable's
     // own value moves forward only. The frame's values count too (below).
+    // The stores and their prefixes are `store_at` (see *Keyed joins*).
     edge(p.clone(), wr, src.clone(), ce.and(cp)) <--
-        edge(p, dst, src, ce), if !dst.is_base(),
-        if !dst.base.is_param_of(*p, *p), if !matches!(dst.base.base(), Base::Ret(_)),
-        if !matches!(dst.base.base(), Base::ArgRet(..)),
-        !delivery_arg(dst.base.clone()),
-        path_set(ps),
-        for (k, rest) in dst.proper_prefixes(ps), if !rest.is_value(),
-        points(p, k, ?PtVal::Path(w), cp),
-        if let Some(wr) = admitted(ps, PathCheck::Store, w, None, &rest);
+        store_at(p, k, rest, src, ce), points(p, k, ?PtVal::Path(w), cp),
+        path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, rest);
     // The same for a value a callee's summary puts below an argument vertex,
     // `arg_points`, which no edge carries. Not every `points` row there: the
     // wiring also copies the actual's own fields onto the vertex.
     points(p.clone(), wr, v.clone(), cd.and(cp)) <--
-        arg_points(p, dst, v, cd), !delivery_arg(dst.base.clone()),
-        path_set(ps),
-        for (k, rest) in dst.proper_prefixes(ps), if !rest.is_value(),
-        points(p, k, ?PtVal::Path(w), cp),
-        if let Some(wr) = admitted(ps, PathCheck::Store, w, None, &rest);
+        arg_store_at(p, k, rest, v, cd), points(p, k, ?PtVal::Path(w), cp),
+        path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, rest);
 
     // -- 1. data flow: parameters and returns -----------------------------
 
@@ -910,6 +902,42 @@ ascent_source! { hybrid_rules:
         global_frame(fr), points(fr, k, ?PtVal::Path(w), cf),
         let rest = dst.strip_prefix(k).unwrap_or_default(), if !rest.is_value(),
         path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, &rest);
+
+    // -- keyed joins (performance) ----------------------------------------
+    //
+    // Ascent runs every delta variant of a rule in the order its clauses are
+    // written, except that it iterates the smaller of the first two clauses
+    // when they are plain clauses. A rule whose join key is computed from one
+    // clause (`for (k, rest) in dst.proper_prefixes(ps)`) therefore scans that
+    // whole relation each time the other one changes. Each relation here
+    // holds such a computed key as a column, so the rule that reads it is a
+    // two-clause join keyed the same way on both sides. Each holds nothing the
+    // analysis does not already know: it is a projection of the relations in
+    // its body.
+
+    /// `store_at(p, k, rest, src, C)`: the edge `k·rest ⊇ src` of `p`, under
+    /// `C`, is a store the store rule moves: `k` is a proper prefix of its
+    /// destination, `rest` is not `#value`, and the destination is not
+    /// rooted at `p`'s own parameter or return, a call's result, or an
+    /// intent's delivery argument. Keyed by `(p, k)` for the store rule.
+    lattice store_at(Proc, AccessPath, Path, AccessPath, Conds);
+    store_at(p.clone(), k, rest, src.clone(), ce.clone()) <--
+        edge(p, dst, src, ce), if !dst.is_base(),
+        if !dst.base.is_param_of(*p, *p), if !matches!(dst.base.base(), Base::Ret(_)),
+        if !matches!(dst.base.base(), Base::ArgRet(..)),
+        !delivery_arg(dst.base.clone()),
+        path_set(ps),
+        for (k, rest) in dst.proper_prefixes(ps), if !rest.is_value();
+
+    /// `arg_store_at(p, k, rest, v, C)`: the `arg_points` row
+    /// `k·rest ∋ v` of `p`, under `C`, with `k` a proper prefix of its path,
+    /// `rest` not `#value`, and the vertex not an intent's delivery argument.
+    /// Keyed by `(p, k)` for the store rule on `arg_points`.
+    lattice arg_store_at(Proc, AccessPath, Path, PtVal, Conds);
+    arg_store_at(p.clone(), k, rest, v.clone(), cd.clone()) <--
+        arg_points(p, dst, v, cd), !delivery_arg(dst.base.clone()),
+        path_set(ps),
+        for (k, rest) in dst.proper_prefixes(ps), if !rest.is_value();
 }
 
 // Step 6's resolution of an open guard against `q`'s points-to set: the
