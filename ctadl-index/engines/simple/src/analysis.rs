@@ -191,7 +191,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::edge_ext`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -465,12 +465,10 @@ ascent_source! { hybrid_rules:
     // Destination side: `sup ⊇ sub` and `v ∈ sub.rest` give `v ∈ sup.rest`.
     // Driven by `points`, not `path_used`: `ret@build ⊇ v` and an observed
     // `v["old"]` must yield `ret@build["old"]`, which nothing used before.
-    points(p.clone(), sup2, v.clone(), ce.and(cp)) <--
-        points(p, sub2, v, cp),
-        path_set(ps),
-        for (k, rest) in sub2.proper_prefixes(ps),
-        edge(p, sup, k, ce),
-        if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, None, &rest);
+    // The edges and the keys below their sources are `edge_ext` (see *Keyed
+    // joins*).
+    points(p.clone(), sup2.clone(), v.clone(), ce.and(cp)) <--
+        edge_ext(p, sub2, sup2, ce), points(p, sub2, v, cp);
     // The same when the edge's source is an address `k.[m]` and `sub2` is
     // `k.[n].rest`: the value lands at `sup.[n - m].rest`, so `y ⊇ x.[8]` and
     // `v ∈ x.[12].f` give `v ∈ y.[4].f`. `sub2 = k.#value·rest` matches with
@@ -977,6 +975,21 @@ ascent_source! { hybrid_rules:
     lattice pub_src(Proc, FlowVariable, AccessPath, AccessPath, Conds);
     pub_src(p.clone(), b.base, a.clone(), b.clone(), cs.clone()) <--
         out_key(p, a), points(p, a, ?PtVal::Path(b), cs);
+
+    /// `key_prefix(p, k, rest, a)`: `a = k·rest` is a key of `p`'s `points`
+    /// and `k` a proper prefix of it. Keyed by `(p, k)` for `edge_ext`.
+    relation key_prefix(Proc, AccessPath, Path, AccessPath);
+    key_prefix(p.clone(), k, rest, a.clone()) <--
+        root_key(p, _, a), path_set(ps), for (k, rest) in a.proper_prefixes(ps);
+
+    /// `edge_ext(p, sub2, sup2, C)`: the edge `sup ⊇ k` of `p`, under `C`,
+    /// extended to a key `sub2 = k·rest` of `p`'s `points`: `sup2 = sup·rest`
+    /// receives the values at `sub2` by destination-side congruence. Keyed by
+    /// `(p, sub2)` for that rule.
+    lattice edge_ext(Proc, AccessPath, AccessPath, Conds);
+    edge_ext(p.clone(), sub2.clone(), sup2, ce.clone()) <--
+        edge(p, sup, k, ce), key_prefix(p, k, rest, sub2),
+        path_set(ps), if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, None, rest);
 }
 
 // Step 6's resolution of an open guard against `q`'s points-to set: the

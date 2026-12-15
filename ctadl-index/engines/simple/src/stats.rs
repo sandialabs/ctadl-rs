@@ -187,6 +187,8 @@ pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
         root_key,
         out_key,
         pub_src,
+        key_prefix,
+        edge_ext,
         open_guard,
         guard_alt,
         deep_on,
