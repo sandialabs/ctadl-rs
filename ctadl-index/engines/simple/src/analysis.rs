@@ -191,7 +191,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -853,19 +853,11 @@ ascent_source! { hybrid_rules:
     // The read: closure and destination-side congruence, with the frame
     // supplying the values. A read edge `x ⊇ k` and the frame's `v ∈ k.rest`
     // give `v ∈ x.rest`. A global `x` reads only under a guard, since an
-    // unconditional edge between globals is already a frame edge.
-    points(q.clone(), x2, v.clone(), ce.and(cf)) <--
-        frame_key(k, w), edge(q, x, k, ce),
-        if !(x.base.is_global() && ce.holds_always()),
-        global_frame(fr), if q != fr,
-        points(fr, w, v, cf),
-        let rest = w.strip_prefix(k).unwrap_or_default(),
-        path_set(ps),
-        if let Some(x2) = if rest.is_empty() {
-            Some(*x)
-        } else {
-            admitted(ps, PathCheck::FrameRead, x, None, &rest)
-        };
+    // unconditional edge between globals is already a frame edge. The read
+    // edges are `frame_edge` and the frame's values `frame_points` (see
+    // *Keyed joins*).
+    points(q.clone(), x2.clone(), v.clone(), ce.and(cf)) <--
+        frame_edge(q, x2, w, ce), frame_points(w, v, cf);
 
     /// `frame_offset_key(k, w)`: `w` is a key of the frame's `points`, and
     /// an offset or `#value` follows its proper prefix `k`.
@@ -938,6 +930,30 @@ ascent_source! { hybrid_rules:
         arg_points(p, dst, v, cd), !delivery_arg(dst.base.clone()),
         path_set(ps),
         for (k, rest) in dst.proper_prefixes(ps), if !rest.is_value();
+
+    /// `frame_edge(q, x2, w, C)`: a read edge `x ⊇ k` of `q`, under `C`,
+    /// where `k` is `w` or a proper prefix of it, `w = k·rest` is a key of the
+    /// frame's `points`, and `x2 = x·rest` is where the frame's values at `w`
+    /// land in `q`. A global `x` reads only under a guard. Keyed by `w` for
+    /// the frame read.
+    lattice frame_edge(Proc, AccessPath, AccessPath, Conds);
+    frame_edge(q.clone(), x2, w.clone(), ce.clone()) <--
+        frame_key(k, w), edge(q, x, k, ce),
+        if !(x.base.is_global() && ce.holds_always()),
+        global_frame(fr), if q != fr,
+        let rest = w.strip_prefix(k).unwrap_or_default(),
+        path_set(ps),
+        if let Some(x2) = if rest.is_empty() {
+            Some(*x)
+        } else {
+            admitted(ps, PathCheck::FrameRead, x, None, &rest)
+        };
+
+    /// `frame_points(w, v, C)`: the frame's `points` row `w ∋ v` under `C`,
+    /// without the frame's name, so the frame read can key it by `w`.
+    lattice frame_points(AccessPath, PtVal, Conds);
+    frame_points(w.clone(), v.clone(), cf.clone()) <--
+        global_frame(fr), points(fr, w, v, cf);
 }
 
 // Step 6's resolution of an open guard against `q`'s points-to set: the
