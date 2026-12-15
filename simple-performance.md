@@ -3,51 +3,36 @@
 Scope: dex only (firmware is out of scope for now). Profiles are the `sccs` of
 `profile.json` (ascent's `scc_times_summary`, per rule with
 `#![measure_rule_times]`). Relation dumps are `CTADL_DUMP_RELATIONS`; a run
-stopped by `--index-timeout` dumps its partial relations.
+stopped by `--index-timeout` dumps its partial relations. Benchmarks are 17
+TaintBench apps, indexed with `--index-timeout 120`, one run at a time.
 
 ## Where the time goes
 
-One SCC, the analysis's stratum B (`hybrid_rules`, 129 rules), takes 89–100% of
-the fixpoint on every dex input. Its biggest relation is `points`, as it should
-be: it carries what legacy split across `locals`, `call_target_assign_like` and
-`const_reaches`. The goal is to make its evaluation fast, then its storage
-small; its size alone is not the problem.
+One SCC, the analysis's stratum B (`hybrid_rules`), takes 89–100% of the
+fixpoint on every dex input. Its biggest relation is `points`, as it should
+be: it carries what legacy split across `locals`, `call_target_assign_like`
+and `const_reaches`. The goal is to make its evaluation fast, then its
+storage small; its size alone is not the problem.
 
-| input | fixpoint | iterations | `points` | legacy |
+Fixpoint time, by commit (`*`: stopped at the timeout, partial):
+
+| input | `points` | legacy | port (`abf7c8b80`) | now (`9ceae3f84`) |
 | --- | ---: | ---: | ---: | ---: |
-| fakebank | 1.5 s | 57 | 315 K | 0.11 s |
-| beita | 3.3 s | 101 | 452 K | 0.19 s |
-| cajino_baidu | 21.6 s | 109 | 1.47 M | 0.86 s |
-| hummingbad | > 120 s | 54 | 7.1 M (partial) | 2.9 s |
-| vibleaker | > 120 s | 37 | 13.4 M (partial) | 4.7 s |
-| xbot | > 120 s | 31 | 11.0 M (partial) | 3.9 s |
-| com.noto_54 | > 738 s | 32 | 31.6 M (partial) | 5.5 s |
+| fakebank | 315 K | 0.11 s | 1.6 s | 0.6 s |
+| beita | 452 K | 0.19 s | 3.6 s | 1.3 s |
+| backflash | 400 K | | 1.8 s | 0.7 s |
+| overlaylocker2 | 946 K | | 8.8 s | 2.7 s |
+| save_me | 1.62 M | 1.8 s | 25.5 s | 7.3 s |
+| cajino_baidu | 1.47 M | 0.86 s | 23.7 s | 6.4 s |
+| remote_control_smack | 1.96 M | 1.1 s | 26.8 s | 8.2 s |
+| hummingbad | 7.25 M | 2.9 s | > 120 s* | 62 s |
+| vibleaker | 13.6 M (partial) | 4.7 s | > 120 s* | > 120 s* |
+| xbot | 4.3 M (partial) | 3.9 s | > 120 s* | > 120 s* |
+| com.noto_54 | 31.6 M (partial) | 5.5 s | > 738 s* | not measured |
 
-## Hot spots (share of the SCC's time)
-
-Line numbers are `ctadl-index/engines/simple/src/analysis.rs` at the commit
-that adds this file.
-
-1. **Destination-side suffix congruence** (`:476`), both delta variants. The
-   `edge`-delta variant rescans all of `points` every iteration, since the key
-   `k` is computed from the `points` row (`for (k, rest) in
-   sub2.proper_prefixes(ps)`). The `points`-delta variant is real work: every
-   proper prefix in the path set against `edge`. hummingbad 50%, vibleaker 64%,
-   xbot 50%, cajino 42%, noto 41%.
-2. **`pub_edge`** (`:597`), two variants that rescan all of `points` on a new
-   `out_root` or `pub_root` row. vibleaker 26%, cajino 21%, hummingbad 15%,
-   noto 5%, xbot 5%.
-3. **Plain closure** `points ⊇ edge ∘ points` (`:453`). Volume, not rescans:
-   ascent's simple join already iterates the smaller side. noto 38%, xbot 14%,
-   hummingbad 10%. Deferred.
-4. **Store rule** (`:424`, and its `arg_points` twin at `:436`): a new
-   `points` row rescans all of `edge`, since `k` is computed from the `edge`
-   row. cajino 14%, beita 12%, hummingbad 6%.
-5. **Frame read** (`:865`): `frame_key ⋈ edge` per new `edge` row, and a full
-   `frame_key ⋈ edge` per new frame `points` row. xbot 13%, hummingbad 9%,
-   noto 4.5%.
-6. Smaller: guarded staging from `raw` (xbot 6%, `raw` 4.2 M rows), source
-   congruence's `path_used` scan (≤ 3%), deep reads (≈ 2%).
+The port column for the smaller apps is the first reorder commit
+(`c451347a1`), within 10% of `abf7c8b80`. Legacy times are from older runs
+and are rough.
 
 ## How ascent orders a join
 
@@ -58,26 +43,72 @@ first's variables), ascent iterates the smaller of the two and indexes into the
 other (`third_party/ascent_macro/src/ascent_hir.rs:343`,
 `ascent_codegen.rs:905`). So reordering helps only where some clause can come
 first and bind the key the next is indexed on. When the key is computed from a
-clause (`for … in x.proper_prefixes(ps)`, `a.base`), it cannot.
+clause (`for … in x.proper_prefixes(ps)`, `a.base`), it cannot, and that
+clause's relation is scanned whole each time the other one changes.
 
-## Tried
+The fix used below: a relation that holds the computed key as a column, so
+the rule that reads it is a two-clause join keyed the same way on both sides.
+These relations live in their own section of the rules, *keyed joins
+(performance)*, at the end of `hybrid_rules`
+(`ctadl-index/engines/simple/src/analysis.rs:897`); each is a projection of
+the relations in its body and holds nothing new.
 
-- **Reorder `pub_points` and the frame store rule** (committed, `simple:
-  pub_points and the frame store rule start from the clause their delta joins
-  on`). `pub_points` now starts with `out_root`; 25–35× cheaper,
-  cajino 23.7 → 21.6 s, same relations. The frame store rule now starts with
-  `global_store ⋈ edge`; slightly more expensive on TaintBench (cajino
-  0.012 → 0.143 s), untested on noto where the frame is large.
-- **Do not seed enum constants as symbolic values** (reverted). On noto, 69%
-  of `points` values are global paths, mostly Kotlin enum constants
-  (`$C.\e.X`) and their source-congruence extensions (`$C.\e.X.\[]…`); one
-  enum has 2.08 M rows, against 149 legacy `locals` rows. The change kept
-  enum tags and dropped the seed `x ∋ $C.\e.X` for statics set to a fresh
-  `C` passed to `C;-><init>(Ljava/lang/String;I…)`. Effect on TaintBench
-  ≤ 3.4% of `points`, no time change; noto not measured. Unsound: the store
-  rule is the engine's only aliasing, so a write through an alias of the
-  constant after construction (the enum singleton idiom,
-  `INSTANCE.cache.put(k, secret)`) is lost.
+## Done (committed)
+
+1. **Reorder `pub_points` and the frame store rule** (`c451347a1`).
+   `pub_points` starts with `out_root`: 25–35× cheaper, cajino 23.7 → 21.6 s.
+   The frame store rule starts with `global_store ⋈ edge`: slightly more
+   expensive on TaintBench (cajino 0.012 → 0.143 s), untested on noto.
+2. **Store rule via `store_at` / `arg_store_at`** (`ff922df82`), keyed on
+   `(p, k)`. Store-rule time 2–26× lower; converging apps 7–16% faster.
+   `store_at` is up to 0.9× `edge`.
+3. **Frame read via `frame_edge` / `frame_points`** (`2252c659f`), keyed on
+   `w`. Frame-read time 2–3× lower where it mattered (hummingbad 9.8 → 3.1 s,
+   xbot 16.8 → 7.7 s); about 3% slower on cajino, where it cost 0.13 s.
+4. **`pub_edge` via `root_key` / `out_key` / `pub_src`** (`98511b972`), keyed
+   on `(p, r)`. The `pub_edge` rules' time 25–30× lower; 11 of 14 converging
+   apps 14–38% faster. The chain adds iterations (backflash 60 → 82).
+5. **Destination congruence via `key_prefix` / `edge_ext`** (`9ceae3f84`),
+   keyed on `(p, sub2)`. All converging apps 1.7–2.9×
+   faster; hummingbad converges. `key_prefix` and `edge_ext` are 0.1–0.25×
+   `points`.
+
+Every change kept `points` identical on every app that converges.
+
+## Tried and reverted
+
+- **Do not seed enum constants as symbolic values.** On noto, 69% of `points`
+  values are global paths, mostly Kotlin enum constants (`$C.\e.X`) and their
+  source-congruence extensions (`$C.\e.X.\[]…`); one enum has 2.08 M rows,
+  against 149 legacy `locals` rows. The change dropped the seed
+  `x ∋ $C.\e.X` for statics set to a fresh `C` passed to
+  `C;-><init>(Ljava/lang/String;I…)`, keeping the tags. Effect on TaintBench
+  ≤ 3.4% of `points`, no time change. Unsound: the store rule is the engine's
+  only aliasing, so a write through an alias of the constant after
+  construction is lost (`Registry.INSTANCE.cache.put(k, secret)`). The
+  reference is constant; the object is not.
+
+## Hot spots now
+
+- **Plain closure** `points ⊇ edge ∘ points` (`analysis.rs:445`). Volume, not
+  rescans: ascent already iterates the smaller side. vibleaker: 161 s of its
+  stopped run, one long iteration of new edges into huge `points` sets, from a
+  protobuf hub (`com/google/android/gms/internal/zzai$zz*;->zzc([B[B)V`, about
+  1 M used paths under one key in one function), which will be modeled.
+  Deferred.
+- **Closing guarded facts** (`raw` → `points`, `edge`, `arg_points`,
+  `analysis.rs:816-821`). xbot: 165 + 55 + 11 s of its stopped run; `raw`
+  reached 15.4 M rows after `pub_edge` got faster (5.6 M before), peak
+  9.6–13.6 GiB. The per-row cost is `Cond::is_closed_in` and the `Conds`
+  lattice join.
+- **Deep reads** (`ctadl-index/engines/simple/src/deep.rs`): hummingbad's top
+  rule now, 9.9 s of 58 s.
+- **Source congruence** (`path_used` scan, `analysis.rs:497`): cajino 1.1 s
+  of 4.7 s, now its top rule. Same shape as the ones fixed: the key `k` is
+  computed from `path_used`.
+- **Iterations.** Each keyed join adds a step before its consumer sees a row,
+  so runs take more, cheaper iterations (cajino 109 → 235). Ascent's
+  per-iteration overhead is now visible on the smallest apps.
 
 ## Findings
 
@@ -88,15 +119,4 @@ clause (`for … in x.proper_prefixes(ps)`, `a.base`), it cannot.
   store base, published, or a frame flow) are ≤ 4% of `points` for global
   paths, ≤ 13% for tags (an upper bound: use by call resolution not counted).
   The cost is how many places each value is held, not values that go nowhere.
-- vibleaker is 91% symbolic parameter paths, mostly in locals (8.9 M rows):
-  destination congruence pushing suffixes onto aliases.
-
-## Next
-
-- `pub_edge`: split by root kind. Parameter and return roots come from inputs,
-  so a non-recursive `param_out(p, base, t)` leaves `points` the only
-  recursive clause; global roots go first in their own rule.
-- Store rule: a keyed relation `store_at(p, k, rest, src, C)`, one row per
-  proper prefix of a store destination, joined with `points` on `(p, k)`.
-  Measure its size on the dumps first. If it works, the same shape applies to
-  destination congruence, keyed the other way over the much larger `points`.
+- vibleaker is 91% symbolic parameter paths, mostly in locals (8.9 M rows).
