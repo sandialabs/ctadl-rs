@@ -803,7 +803,7 @@ impl Display for GlobalId {
 
 /// The root of a reachability or summary row: a formal (the return is
 /// `Formal(RETURN_INDEX)`), a global, or a site. Packed in four bytes, since it is a column of
-/// `locals`: a formal's `i16` in the low 16 bits, the top bit and the global's name id, or
+/// `points`' rows: a formal's `i16` in the low 16 bits, the top bit and the global's name id, or
 /// `ROOT_SITE_BASE + s` for site `s`, which lies between the two.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Default)]
 #[repr(transparent)]
@@ -819,7 +819,7 @@ pub type SiteKey = (FunctionId, FlowVariable, Path);
 
 immortal::id_handle! {
     /// One deep result: the root a deep read's result flows from inside its function.
-    /// Only `locals` sources carry it, so it is never saved. Its ids stay below `2^30`, so
+    /// Only `points` values carry it, so it is never saved. Its ids stay below `2^30`, so
     /// `ROOT_SITE_BASE + id` fits under [`ROOT_GLOBAL`].
     pub struct DeepResultId(SiteKey) in 256 shards, 30 bits;
 }
@@ -1319,7 +1319,7 @@ pub enum FlowVariableKind {
     CallArg(PackedCallArg),
     Global(GlobalId),
     /// The root a deep read's result flows from inside its function, as a [`Root::site`] is in
-    /// `locals`. Symbolic but never published, so never saved: serializing one is an error.
+    /// `points`. Symbolic but never published, so never saved: serializing one is an error.
     #[serde(skip)]
     Site(DeepResultId),
 }

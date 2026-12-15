@@ -7,7 +7,7 @@
 //! always later would stay in a mirror relation and be counted, and a mirror of the `points`
 //! matches would keep conditional `points` rows, with indices, in a relation of their own.
 //!
-//! Each engine hands its relations over in one shape, [`PointsRow`] and [`CallSiteRow`], with
+//! The engine hands its relations over in one shape, [`PointsRow`] and [`CallSiteRow`], with
 //! the condition reduced to whether it holds always; [`MapRows`] maps a relation's rows into
 //! it as they stream.
 
@@ -27,8 +27,7 @@ pub type DeepSummaryRow = (FunctionId, Root, Path, Root, Path);
 /// A call `(caller, insn, callee)`, and whether its condition holds always.
 pub type CallSiteRow = (FunctionId, InsnId, FunctionId, bool);
 /// A `points` row whose value is an access path: `x.p` holds `n.q`, and whether its condition
-/// holds always. `n` is a formal, a global or a site. (The legacy engine's `locals` row
-/// `(f, x, p, n, q, c)` is the same fact.)
+/// holds always. `n` is a formal, a global or a site.
 pub type PointsRow = (FunctionId, FlowVariable, Path, Root, Path, bool);
 pub type DeepUnderRow = (FunctionId, FlowVariable, Path, DeepResultId);
 pub type DeepAboveRow = (FunctionId, FlowVariable, Path, DeepResultId, Path);

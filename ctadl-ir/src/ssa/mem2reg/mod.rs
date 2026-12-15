@@ -137,7 +137,7 @@ impl EscapePolicy {
 }
 
 /// The function-size threshold `full` takes when none is given: above any function of ordinary
-/// size, and well below the few that hold most of a native program's `locals` (thousands of
+/// size, and well below the few that hold most of a native program's `points` rows (thousands of
 /// direct accesses).
 pub const DEFAULT_FULL_THRESHOLD: usize = 1000;
 

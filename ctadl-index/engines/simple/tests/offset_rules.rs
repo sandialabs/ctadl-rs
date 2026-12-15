@@ -476,7 +476,7 @@ fn validate_accepts_value_paths_that_are_not_void() {
 // implementation skips a store whose path relative to the alias is exactly
 // `#value` (index_engine/mod.rs:1813-1814, `!p1.is_value()`; `Path::is_value`
 // is "exactly `#value`", facts.rs:486). T publishes nothing at `p.#value`
-// here by any other rule either: no locals key of `p` is ever `#value`
+// here by any other rule either: no points-to key of `p` is ever `#value`
 // (destination-side congruence moves `t = p` facts from `p` to `t` only),
 // and `isout` refuses `p.#value` for a `shared_fields` formal anyway
 // (facts.rs:1986).
@@ -651,7 +651,7 @@ fn a_store_through_an_address_copy_lands_at_the_summed_offset() {
 // are not `x`'s values extended by `[8]`, and exact and adjusted matching
 // disagree: `x.[8].deref` and `x.[4]`-then-`.[4].deref` name one cell but
 // read different sets. T derives none of these rows: its summary keys come
-// from `locals` keys, which are never addresses, and its alias rule moves
+// from its points-to keys, which are never addresses, and its alias rule moves
 // only program stores (`prog_store`, index_engine/mod.rs:1815-1818).
 // =========================================================================
 
@@ -675,7 +675,7 @@ fn addr_two_aliases(b: &mut B) {
 }
 
 // T's summary of `g` is `return <- b` alone (value_flow.tnt-style
-// expectations; no locals key of `r` is an address). `ret@g.[8] ⊇
+// expectations; no points-to key of `r` is an address). `ret@g.[8] ⊇
 // par_0@g.[8]` adds nothing a caller could not rebuild from `ret ⊇ par_0`
 // by exact source-side congruence, and publishing it is what lets an
 // address become an edge destination in the caller.
@@ -728,7 +728,7 @@ fn two_spellings_of_one_cell_read_the_same_set() {
 // `$g.[8] ⊇ $h1.[8]` and `$g.[8] ⊇ $h2.[8]`; as stores they merge `$h1.[8]`,
 // `$h2.[8]` and `$k.[8]`. T: `x = $h1.[8]` reads `$h1.[8]` alone (G2: the
 // global's own path, `global_mention`, index_engine/mod.rs:1516-1518; frame
-// edges come only from `locals` keys, which are never addresses).
+// edges come only from its points-to keys, which are never addresses).
 #[test]
 fn a_frame_address_edge_is_not_a_store() {
     let mut b = B::default();

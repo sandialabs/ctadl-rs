@@ -1,6 +1,7 @@
 //! The index engine: everything in [`ctadl_index::index_engine`], plus [`taint_index`] and
-//! [`taint_index_with_config`], which run it. The engine is a crate of its own that depends on
-//! `ctadl-index`, so these two live here, downstream of it.
+//! [`taint_index_with_config`], which run it. The engine is a crate of its own
+//! (`ctadl-index-simple`) that depends on `ctadl-index`, so these two live here, downstream of
+//! it.
 //!
 //! ```
 //! use ctadl_ascent::index_engine::{IndexFacts, taint_index};
@@ -23,18 +24,14 @@ pub fn taint_index(facts: IndexFacts) -> IndexResult {
     taint_index_with_config(facts, IndexConfig::default(), None)
 }
 
-/// Creates a data flow graph for taint analysis, under `config`, with the engine it names.
+/// Creates a data flow graph for taint analysis, under `config`.
 pub fn taint_index_with_config(
     facts: IndexFacts,
     config: IndexConfig,
     id_map: Option<&IdMap>,
 ) -> IndexResult {
-    let engine = config.engine;
     let input = EngineInput::new(facts, config, id_map);
-    let result = match engine {
-        Engine::Legacy => ctadl_index_serial::run(input),
-        Engine::Simple => ctadl_index_simple::engine::run(input),
-    };
+    let result = ctadl_index_simple::engine::run(input);
     log::trace!("index result: {}", result.display(id_map));
     log::debug!(
         "flow variable size: {}",

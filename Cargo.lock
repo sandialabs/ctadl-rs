@@ -1092,7 +1092,6 @@ dependencies = [
  "ctadl-import",
  "ctadl-index",
  "ctadl-index-diff",
- "ctadl-index-serial",
  "ctadl-index-simple",
  "ctadl-ir",
  "ctadl-jvm",
@@ -1313,17 +1312,6 @@ dependencies = [
  "serde_json",
  "source-info",
  "tempfile",
-]
-
-[[package]]
-name = "ctadl-index-serial"
-version = "0.1.9"
-dependencies = [
- "ascent",
- "ctadl-index",
- "hashbrown 0.16.1",
- "log",
- "streaming-iterator",
 ]
 
 [[package]]

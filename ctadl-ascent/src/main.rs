@@ -662,9 +662,8 @@ pub struct IndexArgs {
 
     /// Enable the aliasing summary rule during indexing.
     ///
-    /// On by default. The rule turns aliased stores into summaries that re-enter as assignments,
-    /// which can cause combinatorial blowup of the `locals` relation on pointer-heavy binaries.
-    /// Pass `--alias-rule=false` to disable it.
+    /// On by default. The index engine has no separate aliasing rule (its store rule always
+    /// applies), so it ignores this flag; the index record (`index_config.json`) still states it.
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub alias_rule: Option<bool>,
 
@@ -673,7 +672,8 @@ pub struct IndexArgs {
     /// By default each such flow is tagged with the set of decisions -- which formal held which
     /// target -- it holds under, so every caller that passed that target gets the flow and no
     /// other caller does. This flag still resolves the call the same way but shares the
-    /// resolved callee's flows among every caller: cheaper, and less precise.
+    /// resolved callee's flows among every caller: cheaper, and less precise. The index engine
+    /// ignores it; the index record (`index_config.json`) still states it.
     #[arg(long)]
     pub context_insensitive: bool,
 
@@ -707,7 +707,7 @@ pub struct IndexArgs {
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     pub index_memory_limit: Option<usize>,
 
-    /// The engine that runs the fixpoint: `legacy` or `simple`. Without this flag it comes from
+    /// The engine that runs the fixpoint: `simple`, the only one. Without this flag it comes from
     /// `CTADL_INDEX_ENGINE`; without either, `simple`. The index record (`index_config.json`)
     /// states which engine ran.
     #[arg(long, value_name = "ENGINE", value_parser = parse_engine)]
@@ -751,13 +751,13 @@ fn parse_mem2reg(s: &str) -> Result<Mem2RegFlag, String> {
         })
 }
 
-/// Parses a size like `512M`, `1.5G` or `4096`: a number with an optional `K`, `M`, `G` or
-/// `T` suffix (powers of 1024, any case, optionally followed by `B` or `iB`).
-/// `--index-engine`'s value: `legacy` or `simple`.
+/// `--index-engine`'s value: `simple`.
 fn parse_engine(s: &str) -> Result<Engine, String> {
     s.parse()
 }
 
+/// Parses a size like `512M`, `1.5G` or `4096`: a number with an optional `K`, `M`, `G` or
+/// `T` suffix (powers of 1024, any case, optionally followed by `B` or `iB`).
 fn parse_size(s: &str) -> Result<usize, String> {
     let s = s.trim();
     let digits = s

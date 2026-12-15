@@ -59,7 +59,7 @@ ascent_source! { deep_rules:
     // A string crosses a deep site `y.d <-* x.key` only when it is the object read, at `x.key`
     // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
     // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
-    // the string. This is ctadl's `const_reaches` rule for deep sites, on `points`'s constants.
+    // the string. This is ctadl's former constant-reach rule for deep sites, on `points`'s constants.
     points(*f, AccessPath::with_accessors(y.base, d2), PtVal::Const(*c), Conds::always()) <--
         deep_assign(f, y, x),
         points_key(f, x.base, k),
@@ -227,7 +227,7 @@ fn value_root(v: &FlowVariable) -> Option<Root> {
     v.as_root().or_else(|| v.as_site().map(Root::site))
 }
 
-/// Sets the profile's deep-read counts, as the serial engine does, when the run had a deep
+/// Sets the profile's deep-read counts, as ctadl's former engine did, when the run had a deep
 /// summary: the scans of `points` that `site_out` started, the `points` rows whose value is a
 /// site, the most sites in one function, and [`deep_counts::record`]'s counts.
 pub fn record(h: &HybridAnalysis, profile: &mut IndexProfile, id_map: Option<&IdMap>) {
@@ -245,8 +245,8 @@ pub fn record(h: &HybridAnalysis, profile: &mut IndexProfile, id_map: Option<&Id
             }
         }
     }
-    profile.site_source_locals_always = Some(always);
-    profile.site_source_locals_conditional = Some(conditional);
+    profile.site_source_points_always = Some(always);
+    profile.site_source_points_conditional = Some(conditional);
     let (deep_summary, deep_assign) = output(h);
     profile.max_sites_per_function = Some(ctadl_index::index_engine::max_sites_per_function(
         deep_assign.iter(),

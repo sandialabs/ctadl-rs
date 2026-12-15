@@ -1788,7 +1788,7 @@ fn index_version_gate_rejects_a_different_version() {
 /// both are given, and `--index-memory-limit` sets the memory limit. The index record states
 /// both limits, whether the fixpoint was reached and which limit stopped it. A run that stops
 /// says so in its notifications, by the limit that stopped it, with the largest share of
-/// `locals` one function held, and names no heavy function: none of this program's reaches a
+/// `points` one function held, and names no heavy function: none of this program's reaches a
 /// million rows. A memory limit the run never reaches leaves the tables as they are without it.
 /// Run as child processes, so the variable is set on each child and never on this shared
 /// process.

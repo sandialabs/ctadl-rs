@@ -533,4 +533,77 @@ equal phase 0's, and `diff-index` agrees with SQL on all 580 pairs.
 
 ## Phase 28
 
+**The legacy engine is deleted (spec §6 step 6, §1.2, §2.8, §2.9).** The simple engine is the
+only one.
+
+Deleted:
+
+- The crate `ctadl-index-serial` (`ctadl-index/engines/serial`: the run, the `alias_of_formal`
+  pre-pass, `HybridInliningRelations` and `context_histogram`, the dump list) and its workspace
+  and `ctadl-ascent` entries.
+- In `ctadl-index/src/index_engine/mod.rs`: `index_rules`, `hybrid_inlining_rules` and
+  `rules_prelude`, so every relation §1.2 lists as replaced (`locals`, the `assign_like` and
+  `summary` lattices, `call_target_assign_like`, `const_reaches`, the `intent_frame` relation,
+  `prog_store`, `alias_of_formal`, `critical_summary`, `resolvent`, `establishes_*`,
+  `critical_reach`, `tag_closure_func`, `resolvable_target`, `fnptr_call`, `critical_call`, the
+  aliasing rule, ...); the helpers only they or the serial crate used (`tag_splits`,
+  `call_arg!`, `COMPONENT_PATH`, `TYPE_PATH` and their pre-run interning, `always_rows`,
+  `conditional_count`, the function `reached_variables`, `locals_rows_by_function`,
+  `site_source_counts`, and the row types `LocalsCondRow`, `AssignLikeCondRow`,
+  `SummaryCondRow`, `CallTargetAssignLikeRow`, `CriticalSummaryRow`, `ResolventRow`).
+- `decision.rs`: `Decision`, `DecisionId`, `DecisionSet`, ctadl's `Cond`, their interner and
+  `interner_stats`, and their `DumpCol` impls. `profile.json`'s `memory.interned` no longer has
+  a `DecisionSet` entry. The simple crate's own `Cond`, `Conds` and `Decision` are S's and stay.
+- `IndexStats.final_call_target_assign_like`, `hybrid_critical_summary` and `hybrid_resolvent`.
+- `Engine::Legacy`. `legacy` is no longer a value of `--index-engine` or `CTADL_INDEX_ENGINE`;
+  either fails, and the message names only `simple`. Evidence:
+  `simple_engine::the_default_engine_is_simple_unless_overridden`.
+
+Renamed, so that no field says `locals`:
+
+- `profile.json` `site_source_locals_always` and `site_source_locals_conditional` →
+  `site_source_points_always` and `site_source_points_conditional` (they counted `points` rows
+  since phase 21). `xtask deep_eval` reads the new names.
+- `IndexStats.conditional_assign_like` → `conditional_edge` (it counted `edge` rows since
+  phase 19).
+- `xtask deep_eval` reads `relations.pub_edge` and `relations.edge` where it read
+  `relations.summary` and `relations.assign_like`, which the simple program has no relation of;
+  its report's columns are named after them.
+- The `IndexStats` debug log names `assign`, `edge` and `pub_edge`; the `--alias-rule` help no
+  longer names `locals`.
+
+Kept, and why:
+
+- `EngineRecord.engine`, which always records `simple`, with the `Engine` enum (one variant),
+  `--index-engine` and `CTADL_INDEX_ENGINE`, which accept `simple` only.
+- `IndexConfig.alias_rule` and `context_insensitive`, and `--alias-rule` and
+  `--context-insensitive`. Only the legacy rules read them, so they no longer change anything;
+  their docs say so. They are kept because the index record (`index_config.json`) states them;
+  removing them is a CLI and record change for the user to decide.
+- `IndexFacts.intent_frame`: codegen (`ctadl-ascent/src/languages/android_intent.rs`) still
+  emits it and its tests assert it; the simple loader ignores it.
+- `IndexResult.assign_like` and `IndexStats.final_assign_like`: the saved `assign` table and its
+  row count.
+- What the simple engine, its loader, output and stats, or the tests use: `EngineInput`,
+  `IndexResult`, `IndexFacts`, `compute_paths` and `with_value_paths`, the `Rows` trait,
+  `distinct_seed`, `distinct_rows`, `global_flow_rows`, `max_sites_per_function`,
+  `unpack_site`, `mime_matches`, `ACTION_PATH` (the tests' intent models), the heavy-function
+  helpers, `deep_counts`, `dump`, `profile`, `site::DeepOn` and `stop`.
+- `debugging.md` still cites `ctadl-index/engines/serial/src/dump.rs` as the dump list (`:704`);
+  ctadl's docs are not edited. The list is now `ctadl-index/engines/simple/src/stats.rs`.
+
+Tests that pinned the legacy engine, reduced to the simple case:
+
+- `simple_engine::the_engine_choice_is_recorded_in_index_config` indexes once, with `simple`.
+- `simple_engine::the_default_engine_is_simple_unless_overridden`: `"legacy"` no longer parses,
+  and `CTADL_INDEX_ENGINE=legacy`, like `fast`, fails naming only `simple`.
+- `jni_summary::heavy_function_is_reported_and_its_model_line_skips_it` loses its legacy arm
+  (`len == 1`, relation `"locals"`).
+- `profile::tests::memory_reports_each_interner` no longer mints a decision or expects a
+  `DecisionSet` interner; it checks `memory.points` is absent where it checked `memory.locals`.
+
+Renames only, in tests: `index_engine_tests.rs` (`conditional_edge`,
+`site_source_points_*`), `profile::tests::summaries` (a sample relation name),
+`xtask deep_eval`'s tests (the profile keys and column names above).
+
 ## Phase 29

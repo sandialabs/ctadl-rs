@@ -11,31 +11,16 @@ Generating facts is typically done with a mutable reference to [`IndexFacts`]. G
 done with the help of the [`source_info::IndexSourceInfo`] API. The source info may be persisted,
 but it is not used during indexing (only for fact generation).
 
-The rules are [`index_rules`] and [`hybrid_inlining_rules`], the call resolution by tracked call
-targets. The crate `ctadl-index-serial` runs them together under `ascent!`, and
+The engine is the crate `ctadl-index-simple`, a port of the simple Hybrid Inlining design;
 `ctadl_ascent::index_engine` calls it with an [`EngineInput`].
-
-# Data Flow Analysis
-
-The code handles direct data flows and some aliased data flows. The aliased flows look like,
-e.g.:
-
-```text
-this = 0;
-this.f = 1;
-```
-is a write to an alias of a formal. The aliasing rule turns this into a summary where 1 flows
-to 0.f.
 
 # Interned values
 
-`Path`, `Str`, `CallTargetObject`, `CallDispatchKey` and [`DecisionSet`] are 4-byte handles into
-process-wide interners that never free. Before the fixpoint starts, building an index interns
-every `Path`, `Str`, `CallTargetObject` and `CallDispatchKey` the rules can produce: the path
-set's members and their splits ([`path_set`]), the paths the intent rules match by name, and
-`CallDispatchKey::c()`. The fixpoint only reads them, without a lock. Decision sets are the
-exception: lattice joins intern new ones during the fixpoint ([`decision`]). `profile.json`
-reports each interner's size, and how much the read-only ones grew during the fixpoint.
+`Path`, `Str`, `CallTargetObject` and `CallDispatchKey` are 4-byte handles into process-wide
+interners that never free. Before the fixpoint starts, building an index interns every `Path`,
+`Str`, `CallTargetObject` and `CallDispatchKey` the rules can produce: the path set's members and
+their splits ([`path_set`]) and `CallDispatchKey::c()`. The fixpoint only reads them, without a
+lock. `profile.json` reports each interner's size, and how much they grew during the fixpoint.
 
 */
 
@@ -43,7 +28,6 @@ use std::path;
 use std::sync::{Arc, LazyLock};
 
 use ascent::ascent_run;
-use ascent::ascent_source;
 use ctadl_ir::cir::PathSegment;
 use derive_builder::Builder;
 use hashbrown::hash_map::HashMap;
@@ -56,10 +40,8 @@ use crate::facts::{
     FormalType, FunctionId, GlobalId, IdMap, ImportId, InsnId, InsnSiteId, IntentKind,
     IntentPairKind, PackedInsnSiteId, Path, Root, Str,
 };
-pub use crate::index_engine::decision::{Cond, Decision, DecisionId, DecisionSet};
 use crate::index_engine::path_set::{PathSet, PathSetRef};
 
-pub mod decision;
 pub mod deep_counts;
 pub mod dump;
 pub mod path_set;
@@ -338,17 +320,11 @@ impl IndexFacts {
 
 #[derive(Debug, Clone, Builder, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct IndexConfig {
-    /// Enables the aliasing summary rule.
+    /// Enables the aliasing summary rule. The engine has no separate aliasing rule (its store
+    /// rule always applies) and ignores this; it is kept for the index record.
     pub alias_rule: bool,
-    /// When set, a critical (indirect / virtual) call site's decided callee has its summary
-    /// instantiated at the site as plain edges, exactly as a directly resolved call's would be.
-    /// The resolvent machinery still decides *which* callees a site can have -- a target that
-    /// never flows to the site is never instantiated -- but the effect is shared by every
-    /// caller: the context-sensitive fixpoint derives a call graph, and the dataflow is computed
-    /// over it context-insensitively. No conditional row is ever derived.
-    ///
-    /// Bounded by the context-free analysis; but it unions the decisions at a site, which is
-    /// what hybrid inlining exists to avoid (`tests/tnt/hybrid_inlining.tnt`).
+    /// Shares a resolved indirect or virtual call's flows among all its callers. The engine
+    /// ignores this; it is kept for the index record.
     pub context_insensitive: bool,
     /// When set, every program path `p` also admits `p.deref`, as if a loaded summary mentioned
     /// `.deref`.
@@ -361,7 +337,7 @@ pub struct IndexConfig {
     /// this bounds where the fixpoint stops, not the run's peak. `None` is no limit.
     pub index_memory_limit: Option<u64>,
     /// Test only: a run that reaches its fixpoint is treated as stopped, so it counts each
-    /// function's `locals` rows, and a function needs only this many rows to be heavy. See
+    /// function's `points` rows, and a function needs only this many rows to be heavy. See
     /// [`heavy_functions`].
     #[doc(hidden)]
     pub force_partial: Option<usize>,
@@ -383,22 +359,20 @@ impl Default for IndexConfig {
     }
 }
 
-/// The index engine that runs the fixpoint: the legacy (serial) engine, or the simple one.
+/// The index engine that runs the fixpoint. The simple engine is the only one.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Engine {
-    Legacy,
     Simple,
 }
 
 impl Engine {
-    /// The variable that sets the default engine, `legacy` or `simple`. Unset or empty, it is
-    /// `simple`.
+    /// The variable that sets the default engine: `simple`, its only value. Unset or empty, it
+    /// is `simple`.
     pub const ENV_VAR: &'static str = "CTADL_INDEX_ENGINE";
 
     /// The engine's name, as `--index-engine` and [`Engine::ENV_VAR`] spell it.
     pub fn as_str(self) -> &'static str {
         match self {
-            Engine::Legacy => "legacy",
             Engine::Simple => "simple",
         }
     }
@@ -411,10 +385,9 @@ impl Engine {
     pub fn from_env() -> Result<Engine, String> {
         match std::env::var(Self::ENV_VAR) {
             Err(std::env::VarError::NotPresent) => Ok(Engine::Simple),
-            Err(std::env::VarError::NotUnicode(v)) => Err(format!(
-                "{}: expected `legacy` or `simple`, not {v:?}",
-                Self::ENV_VAR
-            )),
+            Err(std::env::VarError::NotUnicode(v)) => {
+                Err(format!("{}: expected `simple`, not {v:?}", Self::ENV_VAR))
+            }
             Ok(v) if v.is_empty() => Ok(Engine::Simple),
             Ok(v) => v
                 .parse()
@@ -439,9 +412,8 @@ impl std::str::FromStr for Engine {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "legacy" => Ok(Engine::Legacy),
             "simple" => Ok(Engine::Simple),
-            _ => Err(format!("expected `legacy` or `simple`, not {s:?}")),
+            _ => Err(format!("expected `simple`, not {s:?}")),
         }
     }
 }
@@ -452,25 +424,24 @@ impl std::fmt::Display for Engine {
     }
 }
 
-/// What an index run derived, by count. The engine's points-to relation is `points` under the
-/// simple engine and `locals` under the legacy one; the `*_points` fields count whichever it is.
+/// What an index run derived, by count. The `*_points` fields count the engine's points-to
+/// relation, `points`.
 #[derive(Debug, Clone, Default)]
 pub struct IndexStats {
     pub profile: profile::IndexProfile,
     pub initial_assign: usize,
+    /// The rows of the saved `assign` table.
     pub final_assign_like: usize,
     pub initial_formals: usize,
     /// The points-to rows that hold always.
     pub final_points: usize,
     pub initial_call_target_assign: usize,
-    /// 0 under the simple engine, which has no `call_target_assign_like`.
-    pub final_call_target_assign_like: usize,
     pub initial_callee_info: usize,
     pub final_resolved_call: usize,
     pub initial_summary: usize,
     pub final_summary: usize,
-    /// The rows of `resolve`, `demand` and `raw`, the simple engine's decisions, demanded
-    /// paths and raw facts; 0 under the legacy engine.
+    /// The rows of `resolve`, `demand` and `raw`: the engine's decisions, demanded paths and
+    /// raw facts.
     pub final_resolve: usize,
     pub final_demand: usize,
     pub final_raw: usize,
@@ -479,13 +450,9 @@ pub struct IndexStats {
     /// Distinct `(function, variable)` that are the subject of a points-to row that holds
     /// always. Bounded above by `num_variables`.
     pub reached_variables: usize,
-    /// The legacy engine's `critical_summary` and `resolvent` rows; 0 under the simple engine.
-    pub hybrid_critical_summary: usize,
-    pub hybrid_resolvent: usize,
-    /// The rows of `assign_like`, the points-to relation and `summary` that hold only under a
-    /// decision set or a condition, not always. Under the simple engine, `assign_like` is `edge`
-    /// and `summary` is `pub_edge`.
-    pub conditional_assign_like: usize,
+    /// The rows of `edge`, `points` and `pub_edge` (the source of `summary`) that hold only
+    /// under a condition, not always.
+    pub conditional_edge: usize,
     pub conditional_points: usize,
     pub conditional_summary: usize,
     /// The functions holding the most points-to rows when the run stopped. Empty when it reached
@@ -515,7 +482,7 @@ pub const HEAVY_MIN_ROWS: usize = 1_000_000;
 /// The most heavy functions reported. At a quarter share no more than four can be heavy.
 pub const MAX_HEAVY_FUNCTIONS: usize = 5;
 
-/// The points-to rows of each function (`points`, or the legacy engine's `locals`).
+/// The `points` rows of each function.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionRows {
     /// Indexed by function id, which [`IdMap`] hands out densely.
@@ -593,7 +560,7 @@ impl IndexStats {
             |final_val: usize, initial_val: usize| (final_val as f64) / (initial_val.max(1) as f64);
 
         log::debug!(
-            "relation increase: assign_like: {:.2} ({}/{})",
+            "relation increase: assign: {:.2} ({}/{})",
             ratio(self.final_assign_like, self.initial_assign),
             self.final_assign_like,
             self.initial_assign
@@ -609,15 +576,6 @@ impl IndexStats {
             ratio(self.final_points, self.num_variables)
         );
         log::debug!(
-            "relation increase: call_target_assign_like: {:.2} ({}/{})",
-            ratio(
-                self.final_call_target_assign_like,
-                self.initial_call_target_assign
-            ),
-            self.final_call_target_assign_like,
-            self.initial_call_target_assign
-        );
-        log::debug!(
             "call resolution: {} (site, target) pair(s) over {} indirect call site(s)",
             self.final_resolved_call,
             self.initial_callee_info
@@ -629,17 +587,11 @@ impl IndexStats {
             self.num_functions
         );
         log::debug!(
-            "hybrid inlining: critical_summary: {:.2} ({}/{}), resolvent: {}, resolve: {}, demand: {}, raw: {}, conditional assign_like: {:.2} ({}/{}) (ratio over final assign_like), conditional points: {:.2} ({}/{}) (ratio over final points), conditional summary: {}",
-            ratio(self.hybrid_critical_summary, self.num_functions),
-            self.hybrid_critical_summary,
-            self.num_functions,
-            self.hybrid_resolvent,
+            "hybrid inlining: resolve: {}, demand: {}, raw: {}, conditional edge: {}, conditional points: {:.2} ({}/{}) (ratio over final points), conditional pub_edge: {}",
             self.final_resolve,
             self.final_demand,
             self.final_raw,
-            ratio(self.conditional_assign_like, self.final_assign_like),
-            self.conditional_assign_like,
-            self.final_assign_like,
+            self.conditional_edge,
             ratio(self.conditional_points, self.final_points),
             self.conditional_points,
             self.final_points,
@@ -893,28 +845,6 @@ pub fn distinct_seed<Row: Copy + Eq + std::hash::Hash>(
     rows.filter(move |r| seen.insert(*r)).collect()
 }
 
-pub type CriticalSummaryRow = (FunctionId, FormalIndex, Path);
-pub type ResolventRow = (FunctionId, FormalIndex, Path, CallTargetObject, DecisionId);
-pub type CallTargetAssignLikeRow = (FunctionId, FlowVariable, Path, CallTargetObject);
-pub type AssignLikeCondRow = (FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
-pub type LocalsCondRow = (FunctionId, FlowVariable, Path, Root, Path, Cond);
-pub type SummaryCondRow = (FunctionId, Root, Path, Root, Path, Cond);
-
-/// The `Always` rows of a lattice relation of five columns and a [`Cond`], without the
-/// condition: the facts that hold in every calling context, which is what the output keeps.
-pub fn always_rows<A: Copy, B: Copy, C: Copy, D: Copy, E: Copy>(
-    rows: &dyn Rows<(A, B, C, D, E, Cond)>,
-) -> Vec<(A, B, C, D, E)> {
-    let mut out = Vec::new();
-    let mut it = rows.stream();
-    while let Some((a, b, c, d, e, cond)) = it.next() {
-        if cond.is_always() {
-            out.push((*a, *b, *c, *d, *e));
-        }
-    }
-    out
-}
-
 /// The edges of the global frame: the program-level flows between global paths.
 pub fn global_flow_rows(assign_like: &[AssignLikeRow]) -> Vec<GlobalFlow> {
     assign_like
@@ -941,62 +871,7 @@ pub fn max_sites_per_function<'a>(deep_assign: impl Iterator<Item = &'a AssignLi
     per.values().map(|s| s.len()).max().unwrap_or(0)
 }
 
-/// How many rows of a relation of five columns and a [`Cond`] are conditional.
-pub fn conditional_count<A, B, C, D, E>(rows: &dyn Rows<(A, B, C, D, E, Cond)>) -> usize {
-    let mut n = 0;
-    let mut it = rows.stream();
-    while let Some((.., cond)) = it.next() {
-        n += usize::from(!cond.is_always());
-    }
-    n
-}
-
 pub type AssignLikeRow = (FunctionId, FlowVariable, Path, FlowVariable, Path);
-
-/// The distinct `(f, v)` an `Always` `locals` row reaches.
-pub fn reached_variables(locals: &[LocalsCondRow]) -> usize {
-    locals
-        .iter()
-        .filter(|r| r.5.is_always())
-        .map(|&(f, v, ..)| (f, v))
-        .collect::<hashbrown::HashSet<_>>()
-        .len()
-}
-
-/// Each function's `locals` rows, `Always` and conditional, with room for the ids below
-/// `functions`.
-pub fn locals_rows_by_function(locals: &[LocalsCondRow], functions: usize) -> FunctionRows {
-    let mut rows = FunctionRows::with_functions(functions);
-    for &(f, ..) in locals {
-        rows.add(f, 1);
-    }
-    rows
-}
-
-/// The rows of `locals` whose source is a site root: `(Always, conditional)`.
-pub fn site_source_counts(locals: &dyn Rows<LocalsCondRow>) -> (usize, usize) {
-    let (mut always, mut conditional) = (0, 0);
-    let mut rows = locals.stream();
-    while let Some((_, _, _, r, _, cond)) = rows.next() {
-        if r.is_site() {
-            if cond.is_always() {
-                always += 1;
-            } else {
-                conditional += 1;
-            }
-        }
-    }
-    (always, conditional)
-}
-
-/// The vertex at call `insn` of a root, or of a formal: the actual of a formal, and a global
-/// itself (G5, [`FlowVariable::call_root`]).
-#[macro_export]
-macro_rules! call_arg {
-    ($insn:expr, $n:expr) => {
-        $crate::facts::FlowVariable::call_root($insn, $crate::facts::Root::from($n))
-    };
-}
 
 /// Reads this process's current memory footprint in bytes: on macOS its `phys_footprint` (the
 /// same number Activity Monitor's "Memory" column and `footprint(1)` report), on Linux its
@@ -1093,13 +968,8 @@ fn anon_plus_swap_bytes(status: &str) -> Option<u64> {
     Some((kb("RssAnon")? + kb("VmSwap")?) * 1024)
 }
 
-/// `<component>`, the path of an intent's target component.
-pub static COMPONENT_PATH: LazyLock<Path> =
-    LazyLock::new(|| Path::from_symbol_names(["<component>"]));
 /// `<action>`, the path of an intent's action.
 pub static ACTION_PATH: LazyLock<Path> = LazyLock::new(|| Path::from_symbol_names(["<action>"]));
-/// `<type>`, the path of an intent's MIME type.
-pub static TYPE_PATH: LazyLock<Path> = LazyLock::new(|| Path::from_symbol_names(["<type>"]));
 
 /// Computes `paths`, the admissible paths: the syntactic program paths, the paths the
 /// input summaries mention, and each one-level concatenation of the two. Its own small
@@ -1190,13 +1060,6 @@ fn with_value_paths(paths: Vec<(Path,)>) -> Vec<(Path,)> {
     out
 }
 
-/// The exact splits of a call-target tag's path. The empty path need not be a member of the
-/// path set, but it still has one split: a tag on the whole variable meets an edge out of it.
-pub fn tag_splits<'a>(ps: &'a PathSet, p: &Path) -> &'a [(Path, Path)] {
-    const WHOLE: &[(Path, Path)] = &[(Path::EMPTY, Path::EMPTY)];
-    if p.is_empty() { WHOLE } else { ps.splits(p) }
-}
-
 pub fn mime_matches(filter: &str, actual: &str) -> bool {
     if filter == actual || filter == "*/*" {
         return true;
@@ -1208,751 +1071,6 @@ pub fn mime_matches(filter: &str, actual: &str) -> bool {
         return false;
     };
     filter_sub == "*" && filter_top == actual_top
-}
-
-ascent_source! {
-    /// The index datalog: every relation and rule of the index engine but hybrid inlining's
-    /// (`hybrid_inlining_rules`), written exactly once.
-    index_rules:
-    // Facts:
-
-    relation formal_param(FunctionId, FlowVariable, FormalType);
-    relation actual_param(PackedInsnSiteId, FormalIndex, FlowVertex);
-    relation call(FunctionId, InsnId, FunctionId);
-    // A call target (`CallTargetObject`) stored at a vertex.
-    relation call_target_assign(FunctionId, FlowVertex, CallTargetObject);
-    relation const_str_assign(FunctionId, FlowVariable, Path, Str);
-    relation callee_info(FunctionId, InsnId, FlowVariable, Path, CallDispatchKey);
-    relation callee_resolvents(CallTargetObject, CallDispatchKey, FunctionId);
-    relation intent_send(FunctionId, InsnId, InsnId, FormalIndex, IntentKind);
-    relation intent_filter(Str, Str, IntentKind, FunctionId);
-    relation intent_component(Str, IntentKind, FunctionId);
-
-    // Analysis drivers:
-
-    // Set of syntactic paths. Computed before the run by `compute_paths`, and read by no
-    // rule: it is the output's copy. `path_set` holds the same set frozen as a [`PathSet`],
-    // which every rule that tests or splits a path asks.
-    relation paths(Path);
-    relation path_set(PathSetRef);
-    // A function's flow from root `n2.p2` to root `n1.p1` (a formal, the return or a global), under
-    // its condition: `Always` for one that holds in every calling context, or the decisions it
-    // holds under (rule 3.4's conditional summaries). The loaded models are `Always`.
-    lattice summary(FunctionId, Root, Path, Root, Path, Cond);
-    relation config(IndexConfig);
-    relation intent_frame(FunctionId);
-
-    // Derived:
-
-    // Local reachability, under its condition. The core, most expensive relation.
-    //
-    // Every fact of `locals`, `assign_like` and `summary` carries a [`Cond`]. The rules that do
-    // not reason about context (call-target propagation, the critical summaries and resolvents,
-    // the aliasing summary, `const_reaches`) and the outputs read only `Always` facts, except
-    // that call targets also cross a conditional edge into a global.
-    lattice locals(FunctionId, FlowVariable, Path, Root, Path, Cond);
-    lattice assign_like(FunctionId, FlowVariable, Path, FlowVariable, Path, Cond);
-    // Real program field-stores (`v.p = ...`, non-empty destination path). Gates the aliasing rule.
-    relation prog_store(FunctionId, FlowVariable, Path);
-    // A variable that whole-aliases a formal or a global through original program copies,
-    // precomputed by `ctadl-index-serial`'s pre-pass. Unlike `locals(v, empty, formal, empty)`, it leaves
-    // out inter-procedural / summary-derived copies and the write-backs onto the formal at the
-    // return. Feeds the aliasing summary rule.
-    relation alias_of_formal(FunctionId, FlowVariable, Root);
-    relation const_reaches(FunctionId, FlowVariable, Path, Str);
-
-    // Which indirect / virtual call sites resolved to what
-    relation resolved_call(FunctionId, InsnId, FunctionId);
-    relation intent_pair(FunctionId, InsnId, FunctionId, IntentPairKind);
-
-    // The condition under which call site `insn` of `caller` calls `callee`: `Always` for a
-    // direct call or a target the caller holds itself, the resolving decision for a site
-    // resolved through a resolvent (rule 3.1). A summary instantiated at the site holds under
-    // it.
-    lattice call_site(FunctionId, InsnId, FunctionId, Cond);
-
-    // Initialize locals with formals
-    locals(infunc, v1, p1.clone(), Root::formal(i), p1.clone(), Cond::Always) <--
-        formal_param(infunc, v1, _),
-        if let Some(i) = v1.as_formal(),
-        let p1 = Path::empty();
-
-    // Semantics: G2. A global is a root of local reachability like a formal, in every
-    // function that mentions it: in its own text, or in an edge instantiated from a callee's
-    // summary, or in the global frame, which mentions every global. The flows its paths reach
-    // are summaries (with a formal) or program-level edges (with another global), below.
-    relation global_mention(FunctionId, GlobalId);
-    global_mention(f, g) <--
-        assign_like(f, v1, _, v2, _, _),
-        for g in [v1.as_global(), v2.as_global()].into_iter().flatten();
-    global_mention(f, g) <-- callee_info(f, _, v, _, _), if let Some(g) = v.as_global();
-    global_mention(f, g) <--
-        call_target_assign(f, vx, _),
-        let FlowVertex(v, ..) = vx,
-        if let Some(g) = v.as_global();
-    global_mention(f, g) <-- const_str_assign(f, v, _, _), if let Some(g) = v.as_global();
-    global_mention(GLOBAL_FRAME, g) <-- global_mention(_, g);
-    locals(f, v, Path::empty(), Root::global(*g), Path::empty(), Cond::Always) <--
-        global_mention(f, g),
-        let v = FlowVariable::global(*g);
-
-    // Field propagation (context-free).
-    //
-    // Semantics (`docs/ir.md`; deviations are rows of the approximations register in
-    // `docs/limitations.md`). The rules below are S6, the forward rule: the suffix of an
-    // assignment's source carries to its destination. They deviate by computing suffixes only
-    // within the admissible path set (`path_set`; the "admissible paths" row of the
-    // approximations register, loses) and by rebasing an offset prefix only against an offset or
-    // `#value`, not against a field (S6 gives `x.[8]`'s suffix of `x.f` as `[-8].f`). They do not
-    // distinguish store from copy, so they carry no scope (S7).
-    //
-    // A path matches a prefix as `match_prefix_split` says: every component but the prefix's last
-    // equal, and the last either equal or, when it is an offset `[m]`, rebased against an offset
-    // `[n]` of the path (`n != m`, leaving the adjustment `[n - m]`) or absorbed by a `#value`
-    // (`[m].#value = #value`). The extended path is then built, and kept only if admissible, by
-    // `PathSet::concat`. Every non-empty `locals` path and edge source path is admissible, which
-    // `ctadl-index-serial` checks in debug builds.
-
-    // S6 with an empty suffix. An edge `v1.p1 = v2.p2` and `v2.p2` reached from `a.p4` give
-    // `v1.p1` reached from `a.p4`.
-    locals(f, v1, p1, a, p4, c) <--
-        assign_like(f, v1, p1, v2, p2, c1),
-        locals(f, v2, p2, a, p4, c2),
-        if let Some(c) = c1.and(*c2);
-
-    // Destination side: an edge `v1.p1 = v2.p2` and a path `p23 = p2·rest` that `p2` matches
-    // with a non-empty suffix (`rest`, after any offset adjustment) give `v1.(p1·rest)` whatever
-    // `v2.p23` has.
-    locals(f, v1, p13, a, p4, c) <--
-        assign_like(f, v1, p1, v2, p2, c1),
-        locals(f, v2, p23, a, p4, c2),
-        if let Some((adj, rest)) = match_prefix_split(p23, p2),
-        if adj.is_some() || !rest.is_empty(),
-        if let Some(c) = c1.and(*c2),
-        path_set(ps),
-        if let Some(p13) = ps.concat(p1, adj, &rest);
-
-    // Source side: S6 applied to a label's suffixes. An edge `v1.p1 = v2.p23` and `v2.p2`
-    // reached from `a.p4`, where `p2` matches `p23 = p2·rest` with a non-empty suffix, give
-    // `v1.p1` reached from `a.(p4·rest)`.
-    locals(f, v1, p1, a, p43, c) <--
-        assign_like(f, v1, p1, v2, p23, c1),
-        locals(f, v2, p2, a, p4, c2),
-        if let Some((adj, rest)) = match_prefix_split(p23, p2),
-        if adj.is_some() || !rest.is_empty(),
-        if let Some(c) = c1.and(*c2),
-        path_set(ps),
-        if let Some(p43) = ps.concat(p4, adj, &rest);
-
-    // Compute assignments from call sites
-    //
-    // The assignments from call sites are seeded with the program's own (`ctadl-index-serial`'s
-    // pre-pass).
-
-    // Compute assignments from summaries: an unconditional summary at every site that calls
-    // its function, under the site's condition. A conditional one is applied by rule 3.2.
-    call_site(caller, insn, callee, Cond::Always) <-- call(caller, insn, callee);
-    assign_like(caller, v1, p1, v2, p2, *sc) <--
-        summary(callee, n1, p1, n2, p2, c),
-        if c.is_always(),
-        call_site(caller, insn, callee, sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-
-    // Deep reads. This is a variant of a feature we don't support, the `*` access path. A deep
-    // summary `n1.p1 <-* n2.p2` of a callee says `n1.p1` gets the labels of every access path
-    // extension of `n2.p2`.
-    relation deep_summary(FunctionId, Root, Path, Root, Path);
-
-    // A callee's deep summary at an (unconditional) call, `(caller, y, d, x, key)`: the caller's
-    // `y.d <-* x.key` between the call-arg vertices. Like `assign_like`, but for the deep
-    // summaries' instantiations.
-    relation deep_assign(FunctionId, FlowVariable, Path, FlowVariable, Path);
-    deep_assign(caller, call_arg!(*insn, *n1), *p1, call_arg!(*insn, *n2), *p2) <--
-        deep_summary(callee, n1, p1, n2, p2),
-        call_site(caller, insn, callee, c),
-        if c.is_always();
-    // The deep result at `y.d`, as a root of local reachability: `y.d` holds all of it. The
-    // rules that read `locals` carry it wherever it flows, and the ones that make summaries or
-    // program-level edges skip it, so it never reaches the output. Its site is interned by its
-    // destination `(f, y, d)`, so the deep reads into one destination share a site.
-    locals(f, y, d, Root::site(s), Path::EMPTY, Cond::Always) <--
-        deep_assign(f, y, d, _, _),
-        deep_on(_),
-        let s = DeepResultId::intern(&(*f, *y, *d));
-
-    // What a deep site `y.d <-* x.key` reads: the roots whose labels are under `x.key`, and from
-    // them the deep summaries of the function. These are the only rules that compute "under",
-    // and nothing they derive enters `locals`.
-    //
-    // One row, present only when the run has a deep summary. The rule that scans `locals`
-    // deltas is gated on it, so a run without deep summaries evaluates none of these rules.
-    // Every other rule here, and the site seed above, has a relation in its body that is empty
-    // without deep summaries; it also ends its joins with `deep_on`, since Ascent tests a
-    // rule's relations for emptiness only when it has more than a two-clause join, and
-    // without that test an empty join still costs an iteration in every round.
-    relation deep_on(DeepOn);
-    // `x.k` with `k = key·rest` under `key`, `x.key` itself included: the reached locations a
-    // site reads.
-    relation deep_under(FunctionId, FlowVariable, Path, DeepResultId);
-    deep_under(f, x, k, s) <--
-        deep_assign(f, y, d, x, key),
-        locals(f, x, k, _, _, _),
-        deep_on(_),
-        if let Some(rest) = k.strip_exact_prefix(key),
-        if rest.under(),
-        let s = DeepResultId::intern(&(*f, *y, *d));
-    // `key = k·rest` with `rest` non-empty: the prefixes `k` of a site's key.
-    relation deep_above(FunctionId, FlowVariable, Path, DeepResultId, Path);
-    deep_above(f, x, *k, s, *rest) <--
-        deep_assign(f, y, d, x, key),
-        deep_on(_),
-        let s = DeepResultId::intern(&(*f, *y, *d)),
-        path_set(ps),
-        for (k, rest) in ps.splits(key),
-        if !rest.is_empty();
-    // The formal and global locations `n.q` whose labels a site reads.
-    relation deep_out(FunctionId, DeepResultId, Root, Path);
-    // `x.k` holds `n.q`, so `x.key` has `n.q`'s labels under it.
-    deep_out(f, s, n, q) <--
-        deep_under(f, x, k, s),
-        locals(f, x, k, n, q, c),
-        deep_on(_),
-        if c.is_always(),
-        if !n.is_site();
-    // `x.k` holds `n.q`, so `x.key = x.k·rest` holds `n.(q·rest)`.
-    deep_out(f, s, n, q2) <--
-        deep_above(f, x, k, s, rest),
-        locals(f, x, k, n, q, c),
-        deep_on(_),
-        if c.is_always(),
-        if !n.is_site(),
-        path_set(ps),
-        if let Some(q2) = ps.concat(q, None, rest);
-    // The locations that hold a site's whole result. A non-empty source path is a field of the
-    // result, which a deep read gives nothing.
-    relation site_out(FunctionId, DeepResultId, FlowVariable, Path);
-    site_out(f, s, x, p) <--
-        deep_on(on),
-        if on.scan(),
-        locals(f, x, p, r, q, c),
-        if let Some(s) = r.as_site(),
-        if q.is_empty(),
-        if c.is_always();
-    // Nested deep reads: a location under `s`'s key holds `s2`'s whole result, so `s` reads
-    // what `s2` read.
-    relation site_nest(FunctionId, DeepResultId, DeepResultId);
-    site_nest(f, s, s2) <--
-        deep_under(f, x, k, s),
-        site_out(f, s2, x, k),
-        deep_on(_);
-    deep_out(f, s, n, q) <--
-        site_nest(f, s, s2),
-        deep_out(f, s2, n, q),
-        deep_on(_);
-    // A site's result reaches an out-root: a formal, or a global path (which `formal_param`
-    // does not list).
-    relation site_dst(FunctionId, DeepResultId, Root, Path);
-    site_dst(f, s, n1, p1) <--
-        site_out(f, s, dst, p1),
-        formal_param(f, dst, ty),
-        deep_on(_),
-        if let Some(n1) = dst.as_root(),
-        if n1.isout(*ty, p1);
-    site_dst(f, s, Root::global(g), p1) <--
-        site_out(f, s, dst, p1),
-        deep_on(_),
-        if *f != GLOBAL_FRAME,
-        if let Some(g) = dst.as_global();
-    // Semantics: G6. A deep read between two globals is no function's summary.
-    deep_summary(f, n1, p1, n, q) <--
-        site_dst(f, s, n1, p1),
-        deep_out(f, s, n, q),
-        deep_on(_),
-        if !(n1.is_global() && n.is_global());
-
-    const_reaches(func_id, v.clone(), p.clone(), s) <--
-        intent_frame(func_id),
-        const_str_assign(func_id, v, p, s);
-
-    const_reaches(func_id, v1.clone(), p_new.clone(), s) <--
-        intent_frame(func_id),
-        const_reaches(func_id, v2, p_context, s),
-        assign_like(func_id, v1, p1, v2, p2, c),
-        if c.is_always(),
-        path_set(ps),
-        if let Some(p_new) = ps.substitute_prefix(p_context, p2, p1);
-
-    // A string crosses a deep site `y.d <-* x.key` only when it is the object read, at `x.key`
-    // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
-    // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
-    // the string.
-    const_reaches(f, y, d2, s) <--
-        deep_assign(f, y, d, x, key),
-        const_reaches(f, x, p, s),
-        intent_frame(f),
-        if let Some(rest) = p.strip_exact_prefix(key),
-        if rest.is_empty() || rest.is_value(),
-        let d2 = d.without_trailing_value(),
-        path_set(ps),
-        if d2.is_empty() || ps.contains(&d2);
-
-    intent_pair(func_id, bridge_insn, recv, IntentPairKind::Explicit) <--
-        intent_send(func_id, bridge_insn, send_insn, n, kind),
-        let component_path = *COMPONENT_PATH,
-        let arg = call_arg!(*send_insn, *n),
-        const_reaches(func_id, arg, component_path, cls),
-        intent_component(cls, kind, recv);
-
-    intent_pair(func_id, bridge_insn, recv, IntentPairKind::Implicit) <--
-        intent_send(func_id, bridge_insn, send_insn, n, kind),
-        let action_path = *ACTION_PATH,
-        let arg = call_arg!(*send_insn, *n),
-        const_reaches(func_id, arg, action_path, action),
-        intent_filter(action, filter_mime, kind, recv),
-        if filter_mime.as_ref().is_empty();
-
-    intent_pair(func_id, bridge_insn, recv, IntentPairKind::Implicit) <--
-        intent_send(func_id, bridge_insn, send_insn, n, kind),
-        let action_path = *ACTION_PATH,
-        let type_path = *TYPE_PATH,
-        let arg = call_arg!(*send_insn, *n),
-        const_reaches(func_id, arg, action_path, action),
-        const_reaches(func_id, arg, type_path, mime),
-        intent_filter(action, filter_mime, kind, recv),
-        if !filter_mime.as_ref().is_empty(),
-        if mime_matches(filter_mime.as_ref(), mime.as_ref());
-
-    resolved_call(func_id, bridge_insn, recv) <--
-        intent_pair(func_id, bridge_insn, recv, _);
-
-    // Compute summaries from local reachability, under the flow's condition (rule 3.4 for a
-    // conditional one).
-    summary(infunc, n1, p1, n2, p2, *c) <--
-        locals(infunc, dst_var, p1, n2, p2, c),
-        // join with formal_param here instead of using if so that we don't have to traverse all of
-        // locals
-        formal_param(infunc, dst_var, formal_ty),
-        if let Some(n1) = dst_var.as_root(),
-        if n1.isout(*formal_ty, p1),
-        if n1 != *n2 || p1 != p2,
-        if !n2.is_site();
-
-    // Semantics: G6. A flow into a global path is a summary when it comes from a
-    // formal, and from another global path only under a decision (rule 3.2 applies it at
-    // the callers that establish the decision, where it becomes `Always` and lands below). A flow
-    // between two global paths that holds in every calling context holds in every instance
-    // (G2), so it is no function's summary: it is an edge of the global frame, where the
-    // field rules close it.
-    summary(f, Root::global(g), p1, n2, p2, *c) <--
-        locals(f, v, p1, n2, p2, c),
-        if *f != GLOBAL_FRAME,
-        if let Some(g) = v.as_global(),
-        if !(n2.is_global() && c.is_always()),
-        if Root::global(g) != *n2 || p1 != p2,
-        if !n2.is_site();
-    assign_like(GLOBAL_FRAME, v, p1, FlowVariable::global(h), p2, Cond::Always) <--
-        locals(f, v, p1, n2, p2, c),
-        if *f != GLOBAL_FRAME,
-        if c.is_always(),
-        if let Some(g) = v.as_global(),
-        if let Some(h) = n2.as_global(),
-        if g != h || p1 != p2;
-
-    // aliasing summary rule (context-free flows only).
-    //
-    // Semantics: S8, the backward rule, restricted. A store's labels move backward to the
-    // formal `v1` copies only when `v1` is a whole-variable copy-chain alias of a formal
-    // (`alias_of_formal`) and `v1.p1` is a program store destination (`prog_store`); S8 moves
-    // them along every assignment. `l = p.f; l.g = a` reaches `p.f.g` only when `l` is a
-    // temporary the load-chain composition pass anchors on `p`, and `y.f = p; y.f.g = a` never
-    // reaches `p.g` (the "backward alias rule" row of the register, loses). A store at `#value`
-    // stays put, as S8 says.
-    // Clause order matters: `locals` FIRST so Ascent drives the join by the `locals` DELTA and
-    // probes `alias_of_formal` via its `0_1` index. Writing `alias_of_formal` first instead
-    // makes Ascent full-scan all of `alias_of_formal` every fixpoint iteration (a scan whose
-    // per-iteration cost is |alias_of_formal|, catastrophic on binaries with many SSA copies).
-    //
-    // Semantics, globals. `alias_of_formal` starts from the globals too, so a store
-    // through a whole copy of a global, `l = $g; l.f = v`, reaches `$g.f`. Between two globals it
-    // is an edge of the frame rather than a summary, as above.
-    relation alias_flow(FunctionId, Root, Path, Root, Path);
-    summary(f, n1, p1, n2, p2, Cond::Always) <--
-        alias_flow(f, n1, p1, n2, p2),
-        if !(n1.is_global() && n2.is_global());
-    assign_like(GLOBAL_FRAME, FlowVariable::global(g1), p1, FlowVariable::global(g2), p2, Cond::Always) <--
-        alias_flow(_, n1, p1, n2, p2),
-        if let Some(g1) = n1.as_global(),
-        if let Some(g2) = n2.as_global();
-    alias_flow(infunc, n1, p1.clone(), n2, bp) <--
-        // v1.p1 <- n2.bp  (delta driver)
-        locals(infunc, v1, p1, n2, bp, lc),
-        if lc.is_always(),
-        if !p1.is_empty(),
-        // `#value` moves forward only (S8): a store at `v1.#value` is not shared with v1's alias.
-        if !p1.is_value(),
-        // v1.p1 is actually stored through in the program (not just reachable): membership
-        // probe by (func,var,path). Restricts summaries to genuine aliased writes.
-        prog_store(infunc, v1, p1),
-        // this is the alias: v1 <- n1, established by original program copies only
-        alias_of_formal(infunc, v1, n1),
-        config(c),
-        if c.alias_rule,
-        if n1 != n2 || *p1 != *bp,
-        if !n2.is_site();
-
-    // Semantics: G6, the label exchange. A call-target or string label at a global
-    // path holds in every instance (G2), so it guards nothing: it goes up to the global frame
-    // from any function that holds it, crosses the frame's edges there, and comes down into a
-    // function at the global paths it reads (an edge's source, or an indirect call's callee)
-    // and their extensions, as an `Always` fact. A call through a global then resolves by the
-    // local-dispatch rule, in a function with no caller, without a decision. Labels come down
-    // by the paths a function reads, not by the globals it mentions: on a binary every function
-    // mentions the one memory global, and by mention every label in memory would be copied
-    // into every function.
-    relation global_read(FunctionId, GlobalId, Path);
-    global_read(f, g, p) <--
-        assign_like(f, _, _, v, p, _),
-        if *f != GLOBAL_FRAME,
-        if let Some(g) = v.as_global();
-    global_read(f, g, p) <-- callee_info(f, _, v, p, _), if let Some(g) = v.as_global();
-
-    intent_frame(GLOBAL_FRAME) <-- intent_frame(f), if *f != GLOBAL_FRAME;
-    const_reaches(GLOBAL_FRAME, v, p, s) <--
-        const_reaches(f, v, p, s),
-        if *f != GLOBAL_FRAME,
-        if v.is_global();
-
-    // The frame's labelled paths, keyed by every prefix a read can name.
-    relation global_label_key(GlobalId, Path, Path);
-    global_label_key(g, key, p) <--
-        const_reaches(&GLOBAL_FRAME, v, p, _),
-        if let Some(g) = v.as_global(),
-        path_set(ps),
-        for (key, _) in tag_splits(ps, p);
-    relation global_label_read(FunctionId, GlobalId, Path);
-    global_label_read(f, g, p) <--
-        global_label_key(g, key, p),
-        global_read(f, g, key);
-    const_reaches(f, v, p, s) <--
-        global_label_read(f, g, p),
-        intent_frame(f),
-        let v = FlowVariable::global(*g),
-        const_reaches(&GLOBAL_FRAME, v, p, s);
-}
-
-ascent_source! {
-    /// Hybrid inlining: call resolution by tracking call targets. Call targets propagate to
-    /// the receivers of indirect and virtual calls (`call_target_assign_like`); critical
-    /// summaries go up the stack from the calls they cannot resolve, resolvents come back down
-    /// to them, and conditional summaries are applied at the callers that established their
-    /// decisions. Included after `index_rules`, whose relations it reads and extends.
-    hybrid_inlining_rules:
-
-    // Call targets propagated across `assign_like` to the receiver vertices of critical calls. A
-    // row holds in every context of its function.
-    relation call_target_assign_like(FunctionId, FlowVariable, Path, CallTargetObject);
-    // The function-pointer subset of `resolved_call` (C, Lua, pcode, Flowy): edges a call target
-    // crosses as it crosses a direct `call`. Java and Dex virtual dispatch stays out.
-    relation fnptr_call(FunctionId, InsnId, FunctionId);
-
-    // Hybrid Inlining relations: critical_summary(f, n, p). f(n.p = obj) invokes obj at some
-    // critical call site. The critical site itself is not tracked here; it can be recovered by
-    // the Contextual Assignment rule.
-    relation critical_summary(FunctionId, FormalIndex, Path);
-    // Critical call occurs inside this function
-    relation critical_call(FunctionId);
-    // A decision at a function: its formal `n.p` holds the call target, put there by some
-    // caller (2.1) or handed down from a caller's own decision (2.2). One row per decision,
-    // however many routes establish it; the last column is the decision's interned id. Derived
-    // from the two `establishes_*` relations below, which keep the one fact about the route
-    // rule 3.2 needs: which caller, at which site, and under which of its own decisions.
-    relation resolvent(FunctionId, FormalIndex, Path, CallTargetObject, DecisionId);
-    // `caller` establishes decision `d` at `f` through its call site `insn` by holding the
-    // target itself (2.1's shape) ...
-    relation establishes_direct(FunctionId, DecisionId, FunctionId, InsnId);
-    // ... or by passing its own formal, on which it holds decision `up` (2.2's shape). Two
-    // relations rather than an `Option` column: a literal in a clause would make Ascent index
-    // that column alone.
-    relation establishes_via(FunctionId, DecisionId, FunctionId, InsnId, DecisionId);
-
-    // Hybrid Inlining Rules:
-    // Phase 1: propagate up the stack from indirect calls
-    // Phase 2: propagate resolvents back down, one row per decision and one hop of route
-    // Phase 3: propagate conditional summaries up till they're unconditional
-
-    // 1.1: Base Critical Summary. An indirect / virtual call site found. (context-free)
-    critical_summary(func_id, n, p_n) <--
-        callee_info(func_id, _, v, p_call, _),
-        locals(func_id, v, p_call, r, p_n, c),
-        if c.is_always(),
-        if let Some(n) = r.as_formal();
-
-    // 1.2: Propagate Critical Summary (context-free) up the stack. `critical_reach` below
-    // holds every caller formal path that reaches a callee's critical summary through a `call`
-    // or `fnptr_call` edge, under the `Always` filter, with the unmatched `rest` of the callee's
-    // path put back on; this is its projection to the caller.
-    critical_summary(g, n2, p2r) <-- critical_reach(g, n2, p2r, _, _, _, _);
-
-    // 2.1: Base Resolvent. A stored call target locally reaches a critical summary, so
-    // instantiate the resolvent in the parameters of the summary. The target is carried
-    // opaquely as a `CallTargetObject`; its variant is only tested later at call resolution.
-    // The target must be stored at the whole path `p`, and `p` must be admissible: every
-    // non-empty `critical_summary` path is (`ctadl-index-serial` checks it in debug builds), and the
-    // empty path only when it is a member.
-    establishes_direct(f, d, g, insn) <--
-        critical_summary(f, n, p),
-        call(g, insn, f),
-        let arg = call_arg!(*insn, *n),
-        call_target_assign_like(g, arg, p, cto),
-        path_set(ps),
-        if ps.contains(p),
-        let d = DecisionId::of(Decision { formal: *n, path: *p, target: cto.clone() });
-    establishes_direct(f, d, g, insn) <--
-        critical_summary(f, n, p),
-        fnptr_call(g, insn, f),
-        let arg = call_arg!(*insn, *n),
-        call_target_assign_like(g, arg, p, cto),
-        path_set(ps),
-        if ps.contains(p),
-        let d = DecisionId::of(Decision { formal: *n, path: *p, target: cto.clone() });
-    resolvent(f, dec.formal, dec.path, dec.target.clone(), d) <--
-        establishes_direct(f, d, _, _),
-        let dec = d.get();
-
-    // 2.2: Propagate Resolvent down the critical summaries. Finite by construction: `resolvent`
-    // has one row per (function, formal, path, target), and nothing about the route is kept
-    // beyond the one hop `establishes_via` records.
-    //
-    // `critical_reach(g, n2, p2, f, insn, n, p)`: in the caller `g`, the call-arg vertex of
-    // site `insn` for formal `n` of a callee `f` with a critical summary at `n.p` holds a prefix
-    // `key` of `p` (segment by segment, `p = key·rest`) from `g`'s formal `n2.p2'`, so `n2.p2`
-    // with `p2 = p2'·rest` reaches the critical summary. Every prefix, since the caller may pass
-    // only a prefix of the callee's path (`fwd(s) { call(s); }` never touches `s->op`). These
-    // are the only vertices a resolvent can be passed on through, and the only ones 1.2 lifts a
-    // critical summary through.
-    relation critical_reach(FunctionId, FormalIndex, Path, FunctionId, InsnId, FormalIndex, Path);
-    critical_reach(g, n2, p2r, f, insn, n, p) <--
-        critical_summary(f, n, p),
-        call(g, insn, f),
-        let arg = call_arg!(*insn, *n),
-        locals(g, arg, key, r2, p2, c),
-        if c.is_always(),
-        if let Some(n2) = r2.as_formal(),
-        path_set(ps),
-        if ps.contains(p),
-        if let Some(rest) = p.strip_exact_prefix(key),
-        if let Some(p2r) = ps.concat(p2, None, &rest);
-    critical_reach(g, n2, p2r, f, insn, n, p) <--
-        critical_summary(f, n, p),
-        fnptr_call(g, insn, f),
-        let arg = call_arg!(*insn, *n),
-        locals(g, arg, key, r2, p2, c),
-        if c.is_always(),
-        if let Some(n2) = r2.as_formal(),
-        path_set(ps),
-        if ps.contains(p),
-        if let Some(rest) = p.strip_exact_prefix(key),
-        if let Some(p2r) = ps.concat(p2, None, &rest);
-    establishes_via(f, d, g, insn, up) <--
-        critical_reach(g, n2, p2, f, insn, n, p),
-        resolvent(g, n2, p2, obj, up),
-        let d = DecisionId::of(Decision { formal: *n, path: *p, target: obj.clone() });
-    resolvent(f, dec.formal, dec.path, dec.target.clone(), d) <--
-        establishes_via(f, d, _, _, _),
-        let dec = d.get();
-
-    // 3.1: a resolvent that reaches a call site resolves it, under the one decision that
-    // resolved it. The target's unconditional summary is then instantiated there like any
-    // other callee's, under that decision. `context_insensitive` records no context, so the
-    // site is resolved for every caller that reaches it.
-    call_site(caller, call_insn, resolvent_func, sc) <--
-        callee_info(caller, call_insn, v_rec, p_rec, dispatch_key),
-        locals(caller, v_rec, p_rec, r, p, lc),
-        if lc.is_always(),
-        if let Some(n) = r.as_formal(),
-        resolvent(caller, n, p, resolvent_obj, d),
-        callee_resolvents(resolvent_obj, dispatch_key, resolvent_func),
-        config(c),
-        let sc = if c.context_insensitive { Cond::Always } else { Cond::Under(d.singleton()) };
-
-    // The resolution the rule above performs, recorded.
-    resolved_call(caller, call_insn, resolvent_func) <--
-        callee_info(caller, call_insn, v_rec, p_rec, dispatch_key),
-        locals(caller, v_rec, p_rec, r, p, lc),
-        if lc.is_always(),
-        if let Some(n) = r.as_formal(),
-        resolvent(caller, n, p, resolvent_obj, _),
-        callee_resolvents(resolvent_obj, dispatch_key, resolvent_func);
-
-    resolved_call(func_id, insn_id, resolve_tgt) <--
-        callee_info(func_id, insn_id, arg, arg_p, dispatch_key),
-        call_target_assign_like(func_id, arg, arg_p, cto),
-        callee_resolvents(cto, dispatch_key, resolve_tgt);
-
-    fnptr_call(caller, insn, callee) <--
-        resolved_call(caller, insn, callee),
-        callee_info(caller, insn, _, _, key),
-        if *key == CallDispatchKey::c();
-
-    // 3.2: apply a conditional summary at the callers whose route established its decision.
-    // The two rules mirror 2.1 and 2.2, which is what makes them complete: a caller that holds
-    // the target itself (2.1's shape) applies the summary under the site's own condition, and a
-    // caller that received the target through its own formal (2.2's shape) inherits the summary
-    // conditioned on that formal as well, and the walk continues at its callers. Every caller
-    // on every route gets it, whichever was found first, so the result does not depend on
-    // iteration order. The decision is tested by membership in the summary's set.
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), *sc) <--
-        summary(f, n1, p1_sum, n2, p2_sum, sum_c),
-        if let Some(ds) = sum_c.set(),
-        establishes_direct(f, d, caller, insn),
-        if ds.contains(*d),
-        call_site(caller, insn, f, sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-    assign_like(caller, v1, p1_sum.clone(), v2, p2_sum.clone(), ac) <--
-        summary(f, n1, p1_sum, n2, p2_sum, sum_c),
-        if let Some(ds) = sum_c.set(),
-        establishes_via(f, d, caller, insn, up),
-        if ds.contains(*d),
-        call_site(caller, insn, f, sc),
-        if let Some(ac) = Cond::Under(up.singleton()).and(*sc),
-        let v1 = call_arg!(*insn, *n1),
-        let v2 = call_arg!(*insn, *n2);
-
-    // The contextual closure is the propagation rules above: a conditional edge or flow
-    // composes with any other under `Cond::and`, and a conditional flow that reaches an
-    // out-formal is a conditional summary (3.4) through the summary rule.
-
-    // Local virtual / indirect call: the caller holds the target itself, so the site is
-    // resolved in every context, bypassing the resolvent machinery.
-    call_site(func_id, insn_id, resolve_tgt, Cond::Always) <--
-        callee_info(func_id, insn_id, arg, arg_p, dispatch_key),
-        call_target_assign_like(func_id, arg, arg_p, cto),
-        callee_resolvents(cto, dispatch_key, resolve_tgt);
-
-    // Functions whose tag closure we bother to compute. `critical_call` alone is too narrow:
-    // a pure factory (`h = lookup()`, `Account.new`) contains no indirect call and calls
-    // nothing with a critical summary, so its closure would be empty and the tag would never
-    // reach its own out-formal for the return-direction rule below to pick up. A called
-    // function that holds a call-target fact is exactly the shape that can export a tag.
-    // `critical_call` itself keeps its narrower meaning for its other consumers.
-    relation tag_closure_func(FunctionId);
-    tag_closure_func(f) <-- critical_call(f);
-    tag_closure_func(f) <-- call_target_assign(f, _, _), call(_, _, f);
-    tag_closure_func(f) <-- call_target_assign(f, _, _), fnptr_call(_, _, f);
-    // A caller of a function that exports a tag on an out-formal walks its tags too: the
-    // target may have been installed several frames down (`a(&o)` -> `b(o)` storing
-    // `o->f`) and has to climb through frames that make no indirect call of their own
-    // before it meets its call site. Driven by a tag actually reaching an out-formal, so only
-    // frames a tag enters are admitted.
-    tag_closure_func(caller) <--
-        call_target_assign_like(callee, v, p, _),
-        formal_param(callee, v, formal_ty),
-        if let Some(n) = v.as_formal(),
-        if isout(&n, *formal_ty, p),
-        call(caller, _, callee);
-
-    // A call target resolves a call only by joining `callee_resolvents` on its object, so one
-    // no row names can resolve nothing, and is not propagated. Codegen names every function
-    // tag (the identity `C` row); a class tag is named only if some site defers its method.
-    // `call_target_assign` itself stays whole, since `global_mention` reads it.
-    relation resolvable_target(CallTargetObject);
-    resolvable_target(o) <-- callee_resolvents(o, _, _);
-
-    // Call Target Propagation (every kind of target alike). The stored
-    // target is carried opaquely as a `CallTargetObject`; the variant is only tested
-    // downstream, where the call is actually resolved.
-    call_target_assign_like(func_id, v.clone(), p.clone(), tgt) <--
-        call_target_assign(func_id, vx, tgt), let FlowVertex(v, p, ..) = vx,
-        resolvable_target(tgt),
-        tag_closure_func(func_id);
-
-    // An edge `v1.p1 = v2.p2` carries a tag on `v2.p23` to `v1.(p1·rest)`, for `p23 = p2·rest`
-    // matched as the field rules match it (`match_prefix_split`, offsets and `#value`
-    // included), the empty `rest` too. A tagged path outside the path set is not carried.
-    //
-    // An edge carries tags only if it holds unconditionally, since a tag holds in every context
-    // of its function; except an edge into a global: a tag at a global path holds in every
-    // instance (G6), and a conditional edge exists only once some caller establishes its
-    // decision, so the tag holds there in some execution.
-    call_target_assign_like(f, v1, p13, tgt) <--
-        call_target_assign_like(f, v2, p23, tgt),
-        tag_closure_func(f),
-        assign_like(f, v1, p1, v2, p2, c),
-        if c.is_always() || v1.is_global(),
-        path_set(ps),
-        if p23.is_empty() || ps.contains(p23),
-        if let Some((adj, rest)) = match_prefix_split(p23, p2),
-        if let Some(p13) = ps.concat(p1, adj, &rest);
-
-    // Return-direction call-target propagation. Rule 2.1 pushes a caller's tag DOWN onto a
-    // callee's formal; this is its missing twin, carrying a tag a callee holds on an
-    // out-formal UP to the corresponding call-arg vertex in each caller. Without it a target
-    // manufactured inside a callee (a returned function pointer, a returned object whose
-    // concrete type drives dispatch) dies at the return boundary, and the tag only ever
-    // crosses a return when the returned value is reachable from an in-formal (pass-through,
-    // via `summary`).
-    //
-    // Clause order is load-bearing, same reason as the comment at the aliasing summary rule in
-    // `index_rules`:
-    // drive on the `call_target_assign_like` delta and probe `formal_param` by (func, var)
-    // second, so we prune to tagged out-formals before fanning out over callers. Both probes
-    // reuse indices existing rules already require -- `formal_param` by (func, var), `call` by
-    // its target column -- so no new indices are built.
-    //
-    // No context is needed: the head names the specific `insn`, so each call site of a
-    // factory gets its own tagged vertex; context sensitivity is inherent to this direction.
-    // `p` rides through unchanged (no `substitute_prefix`), so no path growth and no `paths`
-    // gate. `isout` holds for every negative formal index, so RETURN_INDEX and the multi-return
-    // slots all qualify, and by-ref out-params (a callee installing a target into a
-    // caller-owned object) fall out for free.
-    //
-    // Deliberately NOT seeding `resolvent` here: that is a callee-frame relation keyed on the
-    // callee's formals, so a tuple for a frame whose receiver is a local has no consumer, and
-    // it would bypass rule 2.1's record of the establishing site. Downstream needs no
-    // change -- the transitive rule above walks this tuple from `call_arg(insn, -1)` to the
-    // receiver over the symmetric call-site `assign_like` edges, the local-dispatch bypass
-    // resolves the indirect call exactly, and if the receiver is passed onward rule 2.1
-    // derives the resolvent with its establishing site recorded.
-    call_target_assign_like(caller, cv, p.clone(), tgt) <--
-        call_target_assign_like(callee, v, p, tgt),
-        formal_param(callee, v, formal_ty),
-        if let Some(n) = v.as_formal(),
-        if isout(&n, *formal_ty, p),
-        call(caller, insn, callee),
-        let cv = call_arg!(*insn, n);
-    call_target_assign_like(caller, cv, p.clone(), tgt) <--
-        call_target_assign_like(callee, v, p, tgt),
-        formal_param(callee, v, formal_ty),
-        if let Some(n) = v.as_formal(),
-        if isout(&n, *formal_ty, p),
-        fnptr_call(caller, insn, callee),
-        let cv = call_arg!(*insn, n);
-
-    critical_call(func_id) <-- callee_info(func_id, _, _, _, _);
-    critical_call(func_id) <--
-        critical_summary(tgt, _, _),
-        call(func_id, _, tgt);
-
-    // Semantics: G6, the label exchange for call targets (see `index_rules`).
-    tag_closure_func(GLOBAL_FRAME);
-    // A function that holds a target and names a global can store the one into the other.
-    tag_closure_func(f) <-- call_target_assign(f, _, _), global_mention(f, _), if *f != GLOBAL_FRAME;
-    call_target_assign_like(GLOBAL_FRAME, v, p, t) <--
-        call_target_assign_like(f, v, p, t),
-        if *f != GLOBAL_FRAME,
-        if v.is_global();
-    global_label_key(g, key, p) <--
-        call_target_assign_like(&GLOBAL_FRAME, v, p, _),
-        if let Some(g) = v.as_global(),
-        path_set(ps),
-        for (key, _) in tag_splits(ps, p);
-    call_target_assign_like(f, v, p, t),
-    tag_closure_func(f) <--
-        global_label_read(f, g, p),
-        let v = FlowVariable::global(*g),
-        call_target_assign_like(&GLOBAL_FRAME, v, p, t);
 }
 
 /// What one run of an index engine starts from: the facts, plus what every engine derives from
@@ -2057,8 +1175,8 @@ impl<'a> EngineInput<'a> {
                 .map(|(_, _, FlowVertex(_, p, ..))| (*p,)),
         );
         // The receiver's path in an indirect / virtual call is also a syntactic program path.
-        // Registering it lets `call_target_assign_like` propagate a stored target across an SSA
-        // version of the receiver (the transitive rules gate on the path set). Without this, a
+        // Registering it lets `points` carry a stored target across an SSA version of the
+        // receiver (the rules that extend a path gate on the path set). Without this, a
         // second store into the same aggregate (`o.a = id; o.b = id; o.a(s)` or
         // `fps[0]=id; fps[1]=id; fps[0](s)`) creates a new receiver version whose call path was
         // never an `actual_param`, so the binding fails to reach the call and taint is dropped.
@@ -2078,10 +1196,6 @@ impl<'a> EngineInput<'a> {
             path_set.len() == paths.len() && paths.iter().all(|(p,)| path_set.contains(p)),
             "the paths relation and the path set differ"
         );
-        // The paths the intent rules match by name: intern them here, not mid-run.
-        for p in [&COMPONENT_PATH, &ACTION_PATH, &TYPE_PATH] {
-            LazyLock::force(p);
-        }
         log::debug!(
             "[mem cp] + paths ({} rows): {:.1} MB",
             paths.len(),
@@ -2115,25 +1229,6 @@ impl<'a> EngineInput<'a> {
             num_variables,
         }
     }
-}
-
-/// The names `index_rules` and `hybrid_inlining_rules` use. An included `ascent_source` resolves its names where it is
-/// included, so each engine crate glob-imports this.
-pub mod rules_prelude {
-    pub use super::{
-        ACTION_PATH, COMPONENT_PATH, Cond, Decision, DecisionId, DecisionSet, IndexConfig,
-        TYPE_PATH, decision, mime_matches, tag_splits,
-    };
-    pub use crate::call_arg;
-    pub use crate::facts::match_prefix_split;
-    pub use crate::facts::{
-        CallDispatchKey, CallTargetObject, DeepResultId, FlowVariable, FlowVertex, FormalIndex,
-        FormalType, FunctionId, GLOBAL_FRAME, GlobalId, InsnId, InsnSiteId, IntentKind,
-        IntentPairKind, PackedInsnSiteId, Path, Root, Str, isout,
-    };
-    pub use crate::index_engine::path_set::PathSetRef;
-    pub use crate::index_engine::site::DeepOn;
-    pub use packed_struct::PackedStructSlice;
 }
 
 /// The function and instruction of a packed site, for the engine crates, which need not have

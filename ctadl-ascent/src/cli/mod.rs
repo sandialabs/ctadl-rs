@@ -366,12 +366,8 @@ fn push_zero_assignment_notes(
 /// that stopped it, then one [`notifications::HEAVY_FUNCTION`] per function the engine found
 /// heavy, most rows first. A run that reached its fixpoint adds none. A run that `force_partial`
 /// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit. A heavy
-/// function's relation is the one `engine` counted rows of.
-fn push_stop_notes(
-    notes: &mut Notifications,
-    stats: &crate::index_engine::IndexStats,
-    engine: crate::index_engine::Engine,
-) {
+/// function's relation is `points`, whose rows the engine counted.
+fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
     use crate::index_engine::stop::StopReason;
     let profile = &stats.profile;
     if profile.reached_fixpoint {
@@ -416,10 +412,7 @@ fn push_stop_notes(
         arguments,
         properties,
     );
-    let relation = match engine {
-        crate::index_engine::Engine::Simple => "points",
-        crate::index_engine::Engine::Legacy => "locals",
-    };
+    let relation = "points";
     let total = stats.points_total;
     for heavy in &stats.heavy_functions {
         let share = (heavy.rows as u128 * 100 / total as u128) as u64;
@@ -942,7 +935,7 @@ pub fn index(
         &declared,
         &sites,
     );
-    push_stop_notes(&mut notes, &result.stats, engine);
+    push_stop_notes(&mut notes, &result.stats);
     if !result.intent_pair.is_empty() {
         let explicit = result
             .intent_pair

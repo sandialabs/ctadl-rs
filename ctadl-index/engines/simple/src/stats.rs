@@ -1,8 +1,7 @@
 //! Stats, profile and the heavy-function notification for the analysis, and its relation dump.
 //!
-//! The analysis's points-to relation is `points`: the stats count its rows where the legacy
-//! engine counted `locals`, and a stopped run's heavy functions are the ones holding the most
-//! `points` rows.
+//! The analysis's points-to relation is `points`: the stats count its rows, and a stopped run's
+//! heavy functions are the ones holding the most `points` rows.
 //!
 //! `CTADL_DUMP_RELATIONS` dumps every relation of the analysis through ctadl's
 //! [`RelationDump`], one row at a time as the relation holds it. Each column is written by
@@ -68,7 +67,7 @@ pub fn collect(
     let conditional_points = h.points.iter().filter(|r| !r.3.holds_always()).count();
     stats.final_points = h.points.len() - conditional_points;
     stats.conditional_points = conditional_points;
-    stats.conditional_assign_like = h.edge.iter().filter(|r| !r.3.holds_always()).count();
+    stats.conditional_edge = h.edge.iter().filter(|r| !r.3.holds_always()).count();
     stats.conditional_summary = h.pub_edge.iter().filter(|r| !r.3.holds_always()).count();
     stats.reached_variables = h
         .points

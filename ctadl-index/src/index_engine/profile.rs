@@ -14,7 +14,6 @@ use serde::Serialize;
 pub use immortal::Stats;
 
 use crate::facts::{CallDispatchKey, CallTargetObject, DeepResultId, PathId, Str};
-use crate::index_engine::decision;
 use crate::index_engine::stop::StopReason;
 
 pub const PROFILE_FILE: &str = "profile.json";
@@ -44,28 +43,28 @@ pub struct IndexProfile {
     pub relations: BTreeMap<String, usize>,
     pub sccs: Vec<SccProfile>,
     pub memory: MemoryProfile,
-    /// The `locals` rows whose source is a site root, `Always` ones. Only when the run has
+    /// The `points` rows whose value is a site, ones that hold always. Only when the run has
     /// deep sites, as are the next two.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub site_source_locals_always: Option<usize>,
-    /// The conditional `locals` rows whose source is a site root.
+    pub site_source_points_always: Option<usize>,
+    /// The conditional `points` rows whose value is a site.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub site_source_locals_conditional: Option<usize>,
+    pub site_source_points_conditional: Option<usize>,
     /// The largest number of sites in one function.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_sites_per_function: Option<usize>,
-    /// How many scans of `locals` the rule that finds each site's whole result started. 0 when
+    /// How many scans of `points` the rule that finds each site's whole result started. 0 when
     /// the run has no deep summary: the rule is then never evaluated.
     #[serde(skip_serializing_if = "is_zero")]
     pub site_out_scans: usize,
-    /// The distinct `(caller, insn, callee)` whose call holds only under a decision, with a
+    /// The distinct `(caller, insn, callee)` whose call holds only under a condition, with a
     /// callee that has a deep summary: calls that got no deep site. This and the next five are
     /// present only when the run has a deep summary or a deep site, and are read from the final
     /// relations after the fixpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_skip_calls: Option<usize>,
-    /// The distinct `(function, site, locals row)` for which a deep-read rule would derive a row
-    /// if that conditional `locals` row held unconditionally, all its other premises holding.
+    /// The distinct `(function, site, points row)` for which a deep-read rule would derive a row
+    /// if that conditional `points` row held unconditionally, all its other premises holding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_skip_matches: Option<usize>,
     /// The `deep_out` rows `(f, s, n, q·r)`, `r` non-empty, with `(f, s, n, q)` also a row.
@@ -78,9 +77,8 @@ pub struct IndexProfile {
     /// Per-function checks of the bounds on the deep-read relations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_bounds: Option<DeepBounds>,
-    /// The functions that held the largest shares of the engine's points-to rows (`points`, or
-    /// the legacy engine's `locals`) when the run stopped, most rows first. Absent when it
-    /// reached its fixpoint.
+    /// The functions that held the largest shares of the `points` rows when the run stopped,
+    /// most rows first. Absent when it reached its fixpoint.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heavy_functions: Vec<HeavyFunctionProfile>,
 }
@@ -193,11 +191,11 @@ pub struct DeepBounds {
     /// `deep_assign` rows against the sum, over the function's unconditional call triples, of
     /// the callee's deep summaries.
     pub deep_assign: BoundCheck,
-    /// `site_out` rows against the function's `locals` rows with a site source.
+    /// `site_out` rows against the function's `points` rows with a site value.
     pub site_out: BoundCheck,
     /// `deep_out` rows against `sites × pairs`: the function's distinct site IDs, and the
     /// distinct formal or global source pairs `(n, q)` its deep-read rules could pair with a
-    /// site, counted from `locals` and `deep_above` without `deep_out`.
+    /// site, counted from `points` and `deep_above` without `deep_out`.
     pub deep_out: BoundCheck,
 }
 
@@ -249,7 +247,6 @@ impl MemoryProfile {
             ("Path", PathId::stats()),
             ("DeepResultId", DeepResultId::stats()),
         ]);
-        self.interned.extend(decision::interner_stats());
     }
 
     /// The entries of each interner that the fixpoint may not add to, by name.
@@ -284,32 +281,20 @@ mod tests {
     #[test]
     fn memory_reports_each_interner() {
         Str::intern("memory_reports_each_interner");
-        let target = CallTargetObject::intern(&crate::facts::CallTargetObjectKind::Symbol(
+        CallTargetObject::intern(&crate::facts::CallTargetObjectKind::Symbol(
             "memory_reports_each_interner".into(),
         ));
         CallDispatchKey::c();
-        let path = crate::facts::Path::from_symbol_names(["memory_reports_each_interner"]);
-        // Mints the decision's singleton set.
-        crate::index_engine::DecisionId::of(crate::index_engine::Decision {
-            formal: crate::facts::FormalIndex::new(0),
-            path,
-            target,
-        });
+        crate::facts::Path::from_symbol_names(["memory_reports_each_interner"]);
         let mut p = IndexProfile::default();
         p.memory.read_interned();
         let json = serde_json::to_value(&p).unwrap();
-        for name in [
-            "Str",
-            "CallTargetObject",
-            "CallDispatchKey",
-            "Path",
-            "DecisionSet",
-        ] {
+        for name in ["Str", "CallTargetObject", "CallDispatchKey", "Path"] {
             let s = &json["memory"]["interned"][name];
             assert!(s["entries"].as_u64().unwrap() >= 1, "{name}");
             assert!(s["bytes"].as_u64().unwrap() > 0, "{name}");
         }
-        assert!(json["memory"]["locals"].is_null());
+        assert!(json["memory"]["points"].is_null());
         // A run that reached its fixpoint keeps the keys it had; a stopped one lists its heavy
         // functions.
         assert!(json.get("heavy_functions").is_none());
@@ -348,7 +333,7 @@ mod tests {
 
     #[test]
     fn summaries() {
-        let sizes = "edge size: 3\nreach size: 12\nassign_like size: 7\n";
+        let sizes = "edge size: 3\nreach size: 12\npub_edge size: 7\n";
         let times = "update_indices time: 2ms\n\
                      scc 0: iterations: 1, time: 1ms\n\
                      scc 1: iterations: 4, time: 1.5s\n  \
@@ -358,7 +343,7 @@ mod tests {
                      -----------------------------------------\n";
         let p = IndexProfile::from_summaries(sizes, times);
         assert_eq!(p.relations["reach"], 12);
-        assert_eq!(p.relations["assign_like"], 7);
+        assert_eq!(p.relations["pub_edge"], 7);
         assert_eq!(p.update_indices_secs, 0.002);
         assert_eq!(p.sccs.len(), 2);
         assert_eq!(p.sccs[1].iterations, 4);

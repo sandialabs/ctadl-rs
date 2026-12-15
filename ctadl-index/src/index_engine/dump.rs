@@ -3,14 +3,13 @@
 //! and compares these dumps to check that two builds derive the same sets.
 //!
 //! A row is one line, its columns separated by tabs. Every column is printed by content, never by
-//! an intern id: a function by its name, a string, path or call target by its text, and a
-//! decision set by its decisions, sorted. Rows come out in whatever order the engine holds them,
-//! which differs between runs; only the sorted file is comparable.
+//! an intern id: a function by its name, and a string, path or call target by its text. Rows come
+//! out in whatever order the engine holds them, which differs between runs; only the sorted file
+//! is comparable.
 //!
 //! Every relation of the program must be written, or [`RelationDump::finish`] panics naming the
 //! ones that were not, so a relation added to the rules and not to the engine's list of relations
-//! to dump (`ctadl-index-serial`'s `dump.rs`, `ctadl-index-simple`'s `stats.rs`) is caught on its
-//! first dump.
+//! to dump (`ctadl-index-simple`'s `stats.rs`) is caught on its first dump.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -23,9 +22,7 @@ use crate::facts::{
 };
 use crate::index_engine::path_set::PathSetRef;
 use crate::index_engine::site::DeepOn;
-use crate::index_engine::{
-    Cond, Decision, DecisionId, DecisionSet, IndexConfig, Rows, unpack_site,
-};
+use crate::index_engine::{IndexConfig, Rows, unpack_site};
 
 /// The environment variable that turns the dump on and names its directory.
 pub const DUMP_ENV: &str = "CTADL_DUMP_RELATIONS";
@@ -165,48 +162,6 @@ impl DumpCol for CallTargetObject {
             }
             _ => write!(out, "{self}").unwrap(),
         }
-    }
-}
-
-/// As [`Decision`]'s `Display`, with the target's function by name.
-impl DumpCol for Decision {
-    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
-        write!(out, "[arg{}{} = ", self.formal, self.path.to_dot_string()).unwrap();
-        self.target.dump_col(cx, out);
-        out.push(']');
-    }
-}
-
-impl DumpCol for DecisionId {
-    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
-        self.get().dump_col(cx, out)
-    }
-}
-
-impl DumpCol for Cond {
-    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
-        match self {
-            Cond::Always => out.push_str("always"),
-            Cond::Under(ds) => ds.dump_col(cx, out),
-        }
-    }
-}
-
-/// Sorted by the decisions' text, since a set holds its decisions in id order, and ids are
-/// minted in the order the run first derives each decision.
-impl DumpCol for DecisionSet {
-    fn dump_col(&self, cx: &Cx<'_>, out: &mut String) {
-        let mut ds: Vec<String> = self
-            .decisions()
-            .iter()
-            .map(|d| {
-                let mut s = String::new();
-                d.dump_col(cx, &mut s);
-                s
-            })
-            .collect();
-        ds.sort_unstable();
-        write!(out, "{{{}}}", ds.join(", ")).unwrap()
     }
 }
 

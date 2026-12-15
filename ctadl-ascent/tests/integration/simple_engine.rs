@@ -449,37 +449,32 @@ fn recorded_engine(project: &AnalysisProject) -> Option<String> {
         .engine
 }
 
-/// The index record names the engine that ran: `legacy`, then `simple`.
+/// The index record names the engine that ran, `simple`.
 #[test]
 fn the_engine_choice_is_recorded_in_index_config() {
     let project = imported_xfer("engine_record_xfer");
-    for engine in [Engine::Legacy, Engine::Simple] {
-        cli::index(
-            &project,
-            &[],
-            &[c_fixture("xfer.json")],
-            false,
-            cli::IndexOptions {
-                engine,
-                ..cli::IndexOptions::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            recorded_engine(&project).as_deref(),
-            Some(engine.as_str()),
-            "{engine}"
-        );
-    }
+    cli::index(
+        &project,
+        &[],
+        &[c_fixture("xfer.json")],
+        false,
+        cli::IndexOptions {
+            engine: Engine::Simple,
+            ..cli::IndexOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(recorded_engine(&project).as_deref(), Some("simple"));
 }
 
-/// `ctadl index` runs the simple engine unless `CTADL_INDEX_ENGINE` or `--index-engine` names
-/// another, and the flag wins over the variable. A variable that names no engine fails the run.
+/// `ctadl index` runs the simple engine, the only one; `CTADL_INDEX_ENGINE` and `--index-engine`
+/// may name it, and the flag wins over the variable. A variable that names no engine, `legacy`
+/// included, fails the run, and the error names only `simple`.
 /// Run as child processes, so the variable is set on each child and never on this shared
 /// process.
 #[test]
 fn the_default_engine_is_simple_unless_overridden() {
-    assert_eq!("legacy".parse::<Engine>(), Ok(Engine::Legacy));
+    assert!("legacy".parse::<Engine>().is_err());
     assert_eq!("simple".parse::<Engine>(), Ok(Engine::Simple));
     assert!("Simple".parse::<Engine>().is_err());
 
@@ -518,13 +513,17 @@ fn the_default_engine_is_simple_unless_overridden() {
             "variable {var:?}, flag {flag:?}"
         );
     }
-    let out = index(Some("fast"), None);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "an unknown engine ran: {stderr}");
-    assert!(
-        stderr.contains(Engine::ENV_VAR) && stderr.contains("\"fast\""),
-        "{stderr}"
-    );
+    for var in ["fast", "legacy"] {
+        let out = index(Some(var), None);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "an unknown engine ran: {stderr}");
+        assert!(
+            stderr.contains(Engine::ENV_VAR)
+                && stderr.contains(&format!("\"{var}\""))
+                && stderr.contains("expected `simple`, not"),
+            "{stderr}"
+        );
+    }
     let out = index(None, Some("fast"));
     assert!(!out.status.success(), "an unknown engine flag was accepted");
 }

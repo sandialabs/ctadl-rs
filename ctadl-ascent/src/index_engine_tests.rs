@@ -179,7 +179,7 @@ fn a_stopped_run_counts_every_points_row() {
     let a = index_simple(facts.clone(), stopped_config(), id_map);
     assert!(!a.1.resolve.is_empty(), "fixture derived no resolve rows");
     assert!(
-        a.0.stats.conditional_assign_like > 0,
+        a.0.stats.conditional_edge > 0,
         "fixture derived no conditional edge rows"
     );
     assert!(
@@ -209,10 +209,7 @@ fn assert_same_index(a: SimpleRun, b: SimpleRun) {
     assert_eq!(s.final_resolve, p.final_resolve, "resolve");
     assert_eq!(s.final_demand, p.final_demand, "demand");
     assert_eq!(s.final_raw, p.final_raw, "raw");
-    assert_eq!(
-        s.conditional_assign_like, p.conditional_assign_like,
-        "conditional edge"
-    );
+    assert_eq!(s.conditional_edge, p.conditional_edge, "conditional edge");
     assert_eq!(
         s.conditional_points, p.conditional_points,
         "conditional points"
@@ -1308,8 +1305,8 @@ mod deep {
     fn site_counts(r: &IndexResult) -> (Option<usize>, Option<usize>, Option<usize>) {
         let p = &r.stats.profile;
         (
-            p.site_source_locals_always,
-            p.site_source_locals_conditional,
+            p.site_source_points_always,
+            p.site_source_points_conditional,
             p.max_sites_per_function,
         )
     }
@@ -1353,7 +1350,7 @@ mod deep {
     }
 
     /// The constants that `points` says `f`'s access paths hold always, as `(base, path,
-    /// constant)`: the legacy `const_reaches`.
+    /// constant)`.
     fn constants(r: &Relations, f: FunctionId) -> Vec<(FlowVariable, Path, String)> {
         r.points
             .iter()
@@ -1462,7 +1459,7 @@ mod deep {
             result.resolved_call
         );
         assert!(
-            result.stats.conditional_assign_like > 0,
+            result.stats.conditional_edge > 0,
             "the call is not conditional"
         );
         let expected: Vec<_> = calls(&facts, direct, twice)
@@ -1512,7 +1509,7 @@ mod deep {
         let result = index_all(&facts, &si);
         assert_eq!(result.deep_assign.len(), 1);
         assert!(
-            result.stats.profile.site_source_locals_always.unwrap() > 1,
+            result.stats.profile.site_source_points_always.unwrap() > 1,
             "the site root did not flow"
         );
         assert!(
@@ -1566,8 +1563,8 @@ mod deep {
         assert_eq!(result.deep_assign.len(), n);
         let p = &result.stats.profile;
         assert_eq!(p.max_sites_per_function, Some(n));
-        assert_eq!(p.site_source_locals_conditional, Some(0));
-        p.site_source_locals_always.unwrap()
+        assert_eq!(p.site_source_points_conditional, Some(0));
+        p.site_source_points_always.unwrap()
     }
 
     /// Each site reaches every later version of `sb`, so the rows with a site source grow as
