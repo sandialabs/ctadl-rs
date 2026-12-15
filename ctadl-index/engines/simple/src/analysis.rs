@@ -191,7 +191,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::edge_ext`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::edge_ext`], [`HybridAnalysis::used_prefix`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -489,13 +489,11 @@ ascent_source! { hybrid_rules:
     edge_at_offset(p.clone(), k, m, sup.clone(), ce.clone()) <--
         edge(p, sup, src, ce), path_set(ps), if let Some((k, m)) = src.split_last_offset(ps);
     // Source side: a used `w = k.rest` and `x ∈ k` give `x.rest ∈ w`, for the
-    // symbolic `x` that a caller resolves.
+    // symbolic `x` that a caller resolves. The used paths and their prefixes
+    // are `used_prefix` (see *Keyed joins*).
     points(p.clone(), w.clone(), PtVal::Path(x2), cp.clone()) <--
-        path_used(p, w),
-        path_set(ps),
-        for (k, rest) in w.proper_prefixes(ps),
-        points(p, k, ?PtVal::Path(x), cp),
-        if let Some(x2) = admitted(ps, PathCheck::CongruenceSrc, x, None, &rest);
+        used_prefix(p, k, rest, w), points(p, k, ?PtVal::Path(x), cp),
+        path_set(ps), if let Some(x2) = admitted(ps, PathCheck::CongruenceSrc, x, None, rest);
 
     // -- 1. data flow: the call vertices' wiring --------------------------
 
@@ -990,6 +988,13 @@ ascent_source! { hybrid_rules:
     edge_ext(p.clone(), sub2.clone(), sup2, ce.clone()) <--
         edge(p, sup, k, ce), key_prefix(p, k, rest, sub2),
         path_set(ps), if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, None, rest);
+
+    /// `used_prefix(p, k, rest, w)`: `w = k·rest` is a path used in `p` and
+    /// `k` a proper prefix of it. Keyed by `(p, k)` for source-side
+    /// congruence.
+    relation used_prefix(Proc, AccessPath, Path, AccessPath);
+    used_prefix(p.clone(), k, rest, w.clone()) <--
+        path_used(p, w), path_set(ps), for (k, rest) in w.proper_prefixes(ps);
 }
 
 // Step 6's resolution of an open guard against `q`'s points-to set: the

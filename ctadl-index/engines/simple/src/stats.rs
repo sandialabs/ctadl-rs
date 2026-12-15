@@ -181,6 +181,7 @@ macro_rules! derived_relations {
             pub_src,
             key_prefix,
             edge_ext,
+            used_prefix,
             open_guard,
             guard_alt,
             deep_on,
