@@ -660,10 +660,11 @@ pub struct IndexArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub prune_unreachable_cfg_nodes: Option<bool>,
 
-    /// Number of threads the IR passes before the index engine (SSA and its cleanups) run on.
+    /// Number of threads the IR passes before the index engine (SSA and its cleanups) and the
+    /// engine's fixpoint run on.
     ///
-    /// Unset, 4. `0`, or `-j` with no value, uses every core the OS reports. The index engine
-    /// itself runs on one thread.
+    /// Unset, the IR passes use 4 and the fixpoint 1. `0`, or `-j` with no value, uses every
+    /// core the OS reports.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
 
@@ -863,8 +864,9 @@ pub struct GoArgs {
     #[arg(long)]
     pub include_framework: bool,
 
-    /// Number of threads to import and index with. Unset, the import uses every core and the
-    /// index's IR passes use 4 threads, as `ctadl import` and `ctadl index` do by default.
+    /// Number of threads to import and index with. Unset, the import uses every core, the
+    /// index's IR passes use 4 threads and its fixpoint 1, as `ctadl import` and `ctadl index`
+    /// do by default.
     /// See `ctadl import --help` and `ctadl index --help`.
     #[arg(short = 'j', long, num_args = 0..=1, default_missing_value = "0", value_name = "N")]
     pub jobs: Option<usize>,
@@ -1930,6 +1932,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             call_policy: args.call.call_policy(),
             prune_unreachable_cfg_nodes: args.prune_unreachable_cfg_nodes.unwrap_or(true),
             threads: index_threads(args.jobs),
+            fixpoint_threads: fixpoint_threads(args.jobs),
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),
             index_memory_limit: args.index_memory_limit.map(|bytes| bytes as u64),
@@ -1953,6 +1956,12 @@ fn index_threads(jobs: Option<usize>) -> usize {
         0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         n => n,
     }
+}
+
+/// The threads `ctadl index` runs the fixpoint on: `-j`, with `0` meaning every core the OS
+/// reports, else one.
+fn fixpoint_threads(jobs: Option<usize>) -> usize {
+    jobs.map_or(1, |j| index_threads(Some(j)))
 }
 
 fn query_project(args: &QueryArgs) -> anyhow::Result<()> {

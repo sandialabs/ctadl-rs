@@ -1347,23 +1347,144 @@ pub fn render_summary(holder: &Proc, summary: &HybridSummary) -> Vec<String> {
     rows.into_iter().map(|g| g.show(cx).to_string()).collect()
 }
 
-/// The same rules under Ascent's *parallel* backend.
-///
-/// Nothing runs this — it exists so that a build fails if the program ever
-/// stops being parallelizable. Both programs include the one
-/// [`hybrid_rules`] source, so they cannot drift apart.
-#[cfg(test)]
-mod parallel {
-    use ascent::ascent_par;
+/// The same rules under Ascent's *parallel* backend, for a fixpoint on more
+/// than one thread. Both programs include the one [`hybrid_rules`] source,
+/// so they cannot drift apart.
+pub mod parallel {
+    use std::sync::RwLock;
+
+    use ascent::{ascent_par, boxcar};
 
     use super::*;
 
     ascent_par! {
+        #![measure_rule_times]
+        #![generate_run_timeout]
         pub struct ParallelHybridAnalysis;
 
         include_source!(crate::ir::edb);
         include_source!(crate::analysis::hybrid_rules);
         include_source!(crate::analysis::guard_rules);
         include_source!(crate::deep::deep_rules);
+    }
+
+    /// A relation's rows, moved between the serial program's `Vec` and the
+    /// parallel program's storage: a `boxcar::Vec` of rows, or of locked
+    /// rows for a lattice.
+    trait Rows<T>: Default {
+        fn from_rows(rows: Vec<T>) -> Self;
+        fn into_rows(self) -> Vec<T>;
+    }
+
+    impl<T> Rows<T> for boxcar::Vec<T> {
+        fn from_rows(rows: Vec<T>) -> Self {
+            rows.into_iter().collect()
+        }
+        fn into_rows(self) -> Vec<T> {
+            self.into_iter().collect()
+        }
+    }
+
+    impl<T> Rows<T> for boxcar::Vec<RwLock<T>> {
+        fn from_rows(rows: Vec<T>) -> Self {
+            rows.into_iter().map(RwLock::new).collect()
+        }
+        fn into_rows(self) -> Vec<T> {
+            self.into_iter()
+                .map(|r| r.into_inner().expect("no rule panicked holding a row"))
+                .collect()
+        }
+    }
+
+    macro_rules! edb_into_par {
+        ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+            $($to.$name = Rows::from_rows(std::mem::take(&mut $from.$name));)*
+        };
+    }
+    macro_rules! derived_into_par {
+        ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
+            $($to.$name = Rows::from_rows(std::mem::take(&mut $from.$name));)*
+        };
+    }
+    macro_rules! edb_from_par {
+        ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+            $($to.$name = Rows::into_rows(std::mem::take(&mut $from.$name));)*
+        };
+    }
+    macro_rules! derived_from_par {
+        ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
+            $($to.$name = Rows::into_rows(std::mem::take(&mut $from.$name));)*
+        };
+    }
+
+    /// Runs `h` to its fixpoint on `threads` threads, or until `stop`
+    /// returns true, as [`HybridAnalysis::run_until`] does. The relations
+    /// move into the parallel program and back, so `h` afterwards holds what
+    /// the run derived, without its indices. Returns whether the run reached
+    /// its fixpoint, and the run's [`HybridAnalysis::scc_times_summary`].
+    pub fn run_until(
+        h: &mut HybridAnalysis,
+        threads: usize,
+        stop: impl FnMut() -> bool + Send,
+    ) -> (bool, String) {
+        let mut par = ParallelHybridAnalysis::default();
+        crate::dump::edb_relations!(edb_into_par, par, h);
+        crate::stats::derived_relations!(derived_into_par, par, h);
+        par.path_set = Rows::from_rows(std::mem::take(&mut h.path_set));
+        let pool = ascent::rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("the fixpoint's thread pool");
+        let reached = pool.install(|| par.run_until(stop));
+        let scc_times = par.scc_times_summary();
+        crate::dump::edb_relations!(edb_from_par, h, par);
+        crate::stats::derived_relations!(derived_from_par, h, par);
+        h.path_set = Rows::into_rows(std::mem::take(&mut par.path_set));
+        (reached, scc_times)
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+
+    /// Every relation of `h`, each row printed and the rows sorted.
+    fn rows(h: &HybridAnalysis) -> Vec<(&'static str, Vec<String>)> {
+        let mut out = Vec::new();
+        macro_rules! edb {
+            ([$out:ident, $h:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+                $($out.push((stringify!($name), sorted(&$h.$name)));)*
+            };
+        }
+        macro_rules! derived {
+            ([$out:ident, $h:ident] $($name:ident),* $(,)?) => {
+                $($out.push((stringify!($name), sorted(&$h.$name)));)*
+            };
+        }
+        crate::dump::edb_relations!(edb, out, h);
+        crate::stats::derived_relations!(derived, out, h);
+        out
+    }
+
+    fn sorted<R: std::fmt::Debug>(rows: &[R]) -> Vec<String> {
+        let mut v: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_parallel_fixpoint_derives_what_the_serial_one_does() {
+        for prog in [
+            crate::figure1::program(),
+            crate::figure5::program(),
+            crate::families::fanin(3, 2),
+        ] {
+            let serial = run_hybrid(&prog);
+            let mut par = HybridAnalysis::for_program(&prog);
+            let (reached, scc_times) = parallel::run_until(&mut par, 4, || false);
+            assert!(reached);
+            assert!(!scc_times.is_empty());
+            assert_eq!(rows(&par), rows(&serial));
+        }
     }
 }

@@ -39,6 +39,7 @@ pub struct Interned {
 /// heavy.
 pub fn collect(
     h: &HybridAnalysis,
+    scc_times: &str,
     stats: &mut IndexStats,
     id_map: Option<&IdMap>,
     reached_fixpoint: bool,
@@ -46,14 +47,14 @@ pub fn collect(
     interned: Interned,
 ) {
     let relation_sizes = h.relation_sizes_summary();
-    log::debug!("index scc times: {}", h.scc_times_summary());
+    log::debug!("index scc times: {scc_times}");
     log::debug!("[relsizes] index relation sizes:\n{relation_sizes}");
     let IndexProfile {
         relations,
         sccs,
         update_indices_secs,
         ..
-    } = IndexProfile::from_summaries(&relation_sizes, &h.scc_times_summary());
+    } = IndexProfile::from_summaries(&relation_sizes, scc_times);
     let profile = &mut stats.profile;
     profile.relations = relations;
     profile.sccs = sccs;
@@ -126,6 +127,77 @@ pub fn collect(
     }
 }
 
+/// Applies `$m` to `[$args]` and the name of every relation the rules derive, apart from
+/// `path_set`, in declaration order. A relation added to the rules and not here makes
+/// [`RelationDump::finish`] panic.
+macro_rules! derived_relations {
+    ($m:ident $(, $args:tt)*) => {
+        $m! {
+            [$($args),*]
+            eff_direct,
+            critical,
+            known_proc,
+            crit_origin,
+            call_crit,
+            load_crit,
+            store_crit,
+            index_crit,
+            intent_crit,
+            delivery_arg,
+            crit_sig,
+            decisive_slot,
+            decisive_key,
+            formal_ty,
+            edge,
+            points,
+            path_used,
+            edge_at_offset,
+            call_in,
+            pub_root,
+            out_root,
+            pub_edge,
+            pub_points,
+            call_site,
+            arg_points,
+            demand,
+            demand_arg,
+            witness,
+            witness_const,
+            witness_alloc,
+            resolve,
+            intent_str,
+            index_acc,
+            raw,
+            global_frame,
+            frame_key,
+            frame_offset_key,
+            global_store,
+            store_at,
+            arg_store_at,
+            frame_edge,
+            frame_points,
+            root_key,
+            out_key,
+            pub_src,
+            key_prefix,
+            edge_ext,
+            open_guard,
+            guard_alt,
+            deep_on,
+            deep_summary,
+            deep_assign,
+            points_key,
+            deep_under,
+            deep_above,
+            deep_out,
+            site_out,
+            site_nest,
+            site_dst,
+        }
+    };
+}
+pub(crate) use derived_relations;
+
 /// Writes every relation of `h` to `dump`: the EDB, every derived relation, and `path_set` as
 /// one row per admissible suffix. A relation added to the rules and not here makes
 /// [`RelationDump::finish`] panic.
@@ -137,71 +209,11 @@ pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
     }
     crate::dump::edb_relations!(edb, dump, h);
     macro_rules! derived {
-        ($($name:ident),* $(,)?) => {
-            $(dump_relation(dump, stringify!($name), &h.$name);)*
+        ([$dump:ident, $h:ident] $($name:ident),* $(,)?) => {
+            $(dump_relation($dump, stringify!($name), &$h.$name);)*
         };
     }
-    derived!(
-        eff_direct,
-        critical,
-        known_proc,
-        crit_origin,
-        call_crit,
-        load_crit,
-        store_crit,
-        index_crit,
-        intent_crit,
-        delivery_arg,
-        crit_sig,
-        decisive_slot,
-        decisive_key,
-        formal_ty,
-        edge,
-        points,
-        path_used,
-        edge_at_offset,
-        call_in,
-        pub_root,
-        out_root,
-        pub_edge,
-        pub_points,
-        call_site,
-        arg_points,
-        demand,
-        demand_arg,
-        witness,
-        witness_const,
-        witness_alloc,
-        resolve,
-        intent_str,
-        index_acc,
-        raw,
-        global_frame,
-        frame_key,
-        frame_offset_key,
-        global_store,
-        store_at,
-        arg_store_at,
-        frame_edge,
-        frame_points,
-        root_key,
-        out_key,
-        pub_src,
-        key_prefix,
-        edge_ext,
-        open_guard,
-        guard_alt,
-        deep_on,
-        deep_summary,
-        deep_assign,
-        points_key,
-        deep_under,
-        deep_above,
-        deep_out,
-        site_out,
-        site_nest,
-        site_dst,
-    );
+    derived_relations!(derived, dump, h);
     dump.relation("path_set", |w| {
         for (paths,) in &h.path_set {
             for suffix in paths.0.iter() {

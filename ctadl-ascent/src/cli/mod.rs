@@ -83,9 +83,11 @@ pub struct IndexOptions {
     /// strategy, and recorded in the index config either way.
     pub call_policy: crate::codegen::CallPolicy,
     pub prune_unreachable_cfg_nodes: bool,
-    /// The threads the IR passes before the index engine (SSA and its cleanups) run on. The
-    /// engine itself runs on one.
+    /// The threads the IR passes before the index engine (SSA and its cleanups) run on.
     pub threads: usize,
+    /// The threads the index engine's fixpoint runs on; see
+    /// [`crate::index_engine::IndexConfig::fixpoint_threads`].
+    pub fixpoint_threads: usize,
     /// How stack slots are promoted before SSA; see [`ssa::Mem2Reg`]. `None` promotes none.
     pub mem2reg: Option<ssa::Mem2Reg>,
     /// The fixpoint's wall-clock limit (`--index-timeout`); see
@@ -111,6 +113,7 @@ impl Default for IndexOptions {
             call_policy: crate::codegen::CallPolicy::default(),
             prune_unreachable_cfg_nodes: true,
             threads: 1,
+            fixpoint_threads: 1,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
             index_memory_limit: None,
@@ -502,6 +505,7 @@ pub fn index(
         call_policy,
         prune_unreachable_cfg_nodes,
         threads,
+        fixpoint_threads,
         mem2reg,
         index_timeout,
         index_memory_limit,
@@ -905,6 +909,7 @@ pub fn index(
         index_memory_limit,
         force_partial,
         engine,
+        fixpoint_threads,
     };
     log::info!("indexing (computing the flow relation) with the {engine} engine");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.

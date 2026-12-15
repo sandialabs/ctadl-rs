@@ -334,6 +334,9 @@ pub struct IndexConfig {
     pub force_partial: Option<usize>,
     /// The engine that runs the fixpoint. Its default is read from [`Engine::ENV_VAR`].
     pub engine: Engine,
+    /// The threads the fixpoint runs on. `0` or `1` runs it serially; more runs it on
+    /// Ascent's parallel backend.
+    pub fixpoint_threads: usize,
 }
 
 /// The index engine that runs the fixpoint. The simple engine is the only one.

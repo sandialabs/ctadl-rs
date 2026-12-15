@@ -14,7 +14,7 @@ use ctadl_index::index_engine::{
     EngineInput, IndexResult, IndexStats, footprint_bytes, global_flow_rows,
 };
 
-use crate::analysis::HybridAnalysis;
+use crate::analysis::{self, HybridAnalysis};
 use crate::path_set::{PathSet, PathSetRef};
 use crate::{deep, load, models, output, stats};
 
@@ -59,11 +59,18 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     let interned_before = MemoryProfile::frozen_interner_entries();
     let fixpoint_start = Instant::now();
     let mut stop_policy = StopPolicy::new(index_timeout, index_memory_limit);
-    let ran_to_fixpoint = h.run_until(|| {
+    let stop = || {
         stop_policy
             .check(fixpoint_start.elapsed(), footprint_bytes)
             .is_some()
-    });
+    };
+    let (ran_to_fixpoint, scc_times) = if config.fixpoint_threads > 1 {
+        log::info!("index fixpoint on {} threads", config.fixpoint_threads);
+        analysis::parallel::run_until(&mut h, config.fixpoint_threads, stop)
+    } else {
+        let ran = h.run_until(stop);
+        (ran, h.scc_times_summary())
+    };
     let force_partial = config.force_partial;
     let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
     let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
@@ -110,6 +117,7 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     stats.final_resolved_call = resolved_call.len();
     stats::collect(
         &h,
+        &scc_times,
         &mut stats,
         id_map,
         reached_fixpoint,

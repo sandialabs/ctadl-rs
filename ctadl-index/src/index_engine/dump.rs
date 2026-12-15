@@ -166,7 +166,8 @@ impl DumpCol for CallTargetObject {
 }
 
 /// The settings that change what is derived. The limits are left out: they stop a run, and
-/// leaving them out lets a stopped run's dump be compared with another's.
+/// leaving them out lets a stopped run's dump be compared with another's. So is the thread
+/// count, which changes how the fixpoint runs, not what it derives.
 impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
@@ -175,6 +176,7 @@ impl DumpCol for IndexConfig {
             index_memory_limit: _,
             force_partial: _,
             engine: _,
+            fixpoint_threads: _,
         } = self;
         write!(out, "deref_paths={deref_paths}").unwrap()
     }
