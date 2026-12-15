@@ -56,9 +56,26 @@ ascent_source! { deep_rules:
         deep_on(_),
         let s = ctadl_index::facts::DeepResultId::intern(&(*f, y.base, y.accessors));
 
+    // A string crosses a deep site `y.d <-* x.key` only when it is the object read, at `x.key`
+    // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
+    // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
+    // the string. This is ctadl's `const_reaches` rule for deep sites, on `points`'s constants.
+    points(*f, AccessPath::with_accessors(y.base, d2), PtVal::Const(*c), Conds::always()) <--
+        deep_assign(f, y, x),
+        points_key(f, x.base, k),
+        deep_on(_),
+        if let Some(rest) = k.strip_exact_prefix(&x.accessors),
+        if rest.is_empty() || rest.is_value(),
+        let w = AccessPath::with_accessors(x.base, *k),
+        points(f, w, ?PtVal::Const(c), cs),
+        if cs.holds_always(),
+        let d2 = y.accessors.without_trailing_value(),
+        path_set(ps),
+        if d2.is_empty() || ps.contains(&d2);
+
     // What a deep site `y <-* x.key` reads: the values under `x.key`, and from them the deep
-    // summaries of the procedure. These are the only rules that compute "under", and nothing
-    // they derive enters `points` or `edge`.
+    // summaries of the procedure. These are the only rules that compute "under", and apart from
+    // the strings above nothing they derive enters `points` or `edge`.
 
     /// `points_key(f, x, k)`: `x.k` is a key of `points` in `f`. A key view, filled only when
     /// the run has a deep summary, so `deep_under` joins `deep_assign` with it on the key's
