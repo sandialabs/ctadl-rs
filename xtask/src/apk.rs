@@ -152,8 +152,8 @@ pub fn run_index_check(apk: &Path, work: &Path) -> Result<Vec<(String, Outcome)>
             (MERGED_CHECK.to_string(), Outcome::Fail(why)),
         ]);
     }
-    let index_outcome = match crate::regression::triage_pending(INDEX_CHECK) {
-        Some((phase, why)) => Outcome::Xfail(format!("triage: phase {phase}: {why}")),
+    let index_outcome = match crate::regression::apk_known_failure(INDEX_CHECK) {
+        Some(why) => Outcome::Xfail(why.to_string()),
         None => to_outcome(check_manifest_and_intents(work, &state, &store)),
     };
     Ok(vec![

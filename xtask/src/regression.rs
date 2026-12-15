@@ -87,23 +87,21 @@ const C_KNOWN_FAILURES: &[&str] = &[
 /// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
 const PCODE_KNOWN_FAILURES: &[&str] = &[];
 
-/// Cases that fail since the simple engine became the default, each with the triage phase of the
-/// port that owns it and what differs. They report as XFAIL. Delete an entry once its phase
-/// makes the case pass.
-const TRIAGE_PENDING: &[(&str, u8, &str)] = &[(
+/// APK checks known not to finish, each with why. They are not run and report as XFAIL. Delete an
+/// entry once the check finishes.
+const APK_KNOWN_FAILURES: &[(&str, &str)] = &[(
     "apk:manifest-and-intents",
-    26,
-    "not run: `ctadl index` of the app under the simple engine does not finish (still running \
-     after 20 minutes in release, 60 in debug, at 10 GiB, mostly in condition minimization); \
-     the legacy engine indexes it in 12 s (release)",
+    "not run: the simple design does not converge on this app; `ctadl index` and S itself were \
+     each stopped unconverged after 20 minutes or more (release, 7-20 GiB), where the legacy \
+     engine took 12 s. Revisit with performance work",
 )];
 
-/// The triage phase that owns `name` and what differs, if [`TRIAGE_PENDING`] lists it.
-pub(crate) fn triage_pending(name: &str) -> Option<(u8, &'static str)> {
-    TRIAGE_PENDING
+/// Why the APK check `name` is not run, if [`APK_KNOWN_FAILURES`] lists it.
+pub(crate) fn apk_known_failure(name: &str) -> Option<&'static str> {
+    APK_KNOWN_FAILURES
         .iter()
-        .find(|(case, ..)| *case == name)
-        .map(|&(_, phase, why)| (phase, why))
+        .find(|(case, _)| *case == name)
+        .map(|&(_, why)| why)
 }
 
 pub struct Options {
@@ -841,7 +839,7 @@ fn preflight_java() -> Result<()> {
 
 /// Convert a failure to XFAIL when the case is in a frontend's known-failure list
 /// ([`LUA_XFAIL`], [`PHP_KNOWN_FAILURES`], [`JVM_KNOWN_FAILURES`], [`C_KNOWN_FAILURES`],
-/// [`PCODE_KNOWN_FAILURES`], [`CIL_KNOWN_FAILURES`]) or in [`TRIAGE_PENDING`], leaving passes,
+/// [`PCODE_KNOWN_FAILURES`], [`CIL_KNOWN_FAILURES`]), leaving passes,
 /// skips, and enforced failures untouched. Applied to every case so a maturing
 /// frontend's known gaps keep the suite green without hiding regressions in the
 /// cases that are enforced.
@@ -861,10 +859,6 @@ fn apply_xfail_allowlists(name: &str, outcome: Outcome) -> Outcome {
         {
             Outcome::Xfail(why)
         }
-        Outcome::Fail(why) => match triage_pending(name) {
-            Some((phase, _)) => Outcome::Xfail(format!("triage: phase {phase}: {why}")),
-            None => Outcome::Fail(why),
-        },
         other => other,
     }
 }

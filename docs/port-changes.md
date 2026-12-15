@@ -388,7 +388,7 @@ relations the engine does not save use the shared `index_simple`. Changes:
 
 ## Phase 26
 
-- `cargo xtask regression` `apk:manifest-and-intents` stays in `TRIAGE_PENDING`. It is not a
+- `cargo xtask regression` `apk:manifest-and-intents` is a standing XFAIL (user, 2026-12-14): it moved from phase 22's `TRIAGE_PENDING` to `APK_KNOWN_FAILURES` (`xtask/src/regression.rs`), and the check is not run; `apk:merged-classes` still runs. It is not a
   port bug: S does not converge on `com.noto_54.apk` either. All runs below are release builds,
   under DNF. S's rules on the EDB and path set that T's loader builds (1,602,542 suffixes, without
   T's model and deep seeding) are not converged after 1,833 s, at 10.9 GiB peak, with 4.4 M
