@@ -8,8 +8,6 @@
 //! (its calls, `points`, `pub_edge`, `pub_points`) build the analysis the way the engine
 //! does and read it after its run.
 
-use std::sync::Arc;
-
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{FlowVariable, Function, FunctionId, IdMap, InsnId, Path, Root};
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
@@ -18,8 +16,7 @@ use ctadl_ascent::index_engine::{
 };
 use ctadl_index_simple::access_path::{AccessPath, PtVal};
 use ctadl_index_simple::analysis::HybridAnalysis;
-use ctadl_index_simple::path_set::{PathSet, PathSetRef};
-use ctadl_index_simple::{deep, engine, load, models};
+use ctadl_index_simple::engine;
 use ctadl_ir::ProgramInfo;
 
 fn ret() -> Root {
@@ -87,21 +84,15 @@ fn index(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
     result
 }
 
-/// The analysis of `facts`, after its run: built, seeded and run as [`engine::run`] does it,
-/// and kept, so a test can read the relations the engine does not save.
+/// The analysis of `facts` after the engine's run, so a test can read the relations the engine
+/// does not save.
 fn analyze(facts: IndexFacts, id_map: &IdMap) -> HybridAnalysis {
-    let EngineInput {
+    let (result, h) = engine::run_keeping_analysis(EngineInput::new(
         facts,
-        call,
-        path_set,
-        ..
-    } = EngineInput::new(facts, IndexConfig::default(), Some(id_map));
-    let (program, rest) = load::load(facts, call);
-    let paths = PathSetRef(Arc::new(PathSet::from_frozen(path_set)));
-    let mut h = HybridAnalysis::from_program(program, paths);
-    models::seed(&mut h, rest.summary, rest.global_flow);
-    deep::seed(&mut h, rest.deep_summary);
-    h.run();
+        IndexConfig::default(),
+        Some(id_map),
+    ));
+    assert!(result.stats.profile.reached_fixpoint);
     h
 }
 
