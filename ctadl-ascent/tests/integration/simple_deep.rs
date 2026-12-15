@@ -9,7 +9,9 @@
 //! does and read it after its run.
 
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
-use ctadl_ascent::facts::{FlowVariable, Function, FunctionId, IdMap, InsnId, Path, Root};
+use ctadl_ascent::facts::{
+    FlowVariable, Function, FunctionId, GlobalId, IdMap, InsnId, Path, Root,
+};
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{
     AssignLikeRow, EngineInput, FunctionSummary, IndexConfig, IndexFacts, IndexResult, unpack_site,
@@ -344,4 +346,29 @@ fn a_store_through_a_site_stays_in_the_run() {
     assert_eq!(edges_with_a_site(&result.assign_like), vec![]);
     assert_eq!(summaries_with_a_site(&result.summary), vec![]);
     assert_eq!(result.deep_assign.len(), 1, "{:?}", result.deep_assign);
+}
+
+/// A deep read keyed at a global composes up a chain of calls even where the caller never
+/// names the global: `g: ret <-* k` makes `f(){ return g(); }` and `h(){ return f(); }` read
+/// all of `k` too.
+#[test]
+fn a_deep_read_of_a_global_composes_up_the_calls() {
+    let src = r"
+        int k;
+        int g(void);
+        int f(void) { int r = g(); return r; }
+        int h(void) { return f(); }";
+    let k = Root::global(GlobalId::new("k"));
+    let (facts, si) = lower(src, &[("g", ret(), "", k, "")]);
+    let (g, f, h) = (
+        func_id(&si.sites, "g"),
+        func_id(&si.sites, "f"),
+        func_id(&si.sites, "h"),
+    );
+    let result = index(facts, &si.sites);
+    let expected: Vec<FunctionSummary> = [g, f, h]
+        .into_iter()
+        .map(|p| (p, ret(), Path::EMPTY, k, Path::EMPTY))
+        .collect();
+    assert_eq!(sorted(result.deep_summary), sorted(expected));
 }

@@ -117,6 +117,14 @@ ascent_source! { deep_rules:
         deep_on(_),
         if c.holds_always(),
         if !nq.base.is_site();
+    // A key rooted at a global is itself a published location the site reads, whether or not
+    // the procedure has a `points` row at that global: ctadl roots every global a procedure
+    // mentions at itself.
+    deep_out(*f, s, *x) <--
+        deep_assign(f, y, x),
+        deep_on(_),
+        if x.base.is_global(),
+        let s = ctadl_index::facts::DeepResultId::intern(&(*f, y.base, y.accessors));
     // `x.k` holds `n.q`, so `x.key = x.k·rest` holds `n.(q·rest)`.
     deep_out(*f, *s, nq2) <--
         deep_above(f, k, s, rest),

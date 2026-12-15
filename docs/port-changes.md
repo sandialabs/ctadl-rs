@@ -461,7 +461,7 @@ and adjacent offsets).
 | Demand lifts through resolved Java calls (§7.4), written without its condition (§7.8) | `resolved_call` B 16 (2) | cajino `EntityUtils.consume`'s `close()` resolved, decided by a caller's argument |
 | Tags are `points` values, with no `tag_closure_func` gate (§7.6) | `resolved_call` B 7 (1) | cajino `BCSHttpClient.execute`'s `close()` → `EofSensorInputStream.close` |
 | Intent strings are `points` values (§2.9) | `resolved_call` B 22 (2); `intent_pair` B 24 (2) | death_ring `MainOsService.onDestroy` → `Service.onStartCommand`, implicit |
-| Deep reads: a key rooted at a global the function has no `points` row under | `deep_summary` A 48 (2); `deep_assign` A instances 40 (1) | beita `IMAPStore.idle()`: `-2.#contents.#value <-* $BODY.name.length` |
+| Deep reads: a key rooted at a global the function has no `points` row under (fixed since; see below) | `deep_summary` A 48 (2); `deep_assign` A instances 40 (1) | beita `IMAPStore.idle()`: `-2.#contents.#value <-* $BODY.name.length` |
 | Deep reads: instances of the B deep summaries above | `deep_assign` B 1,153 (2) | cajino `JSONTokener.nextValue` at `parseObject` |
 
 No difference is more precise by conjunctions, keyed by callee (§7.3), or §7.12 (the corpus has
@@ -503,7 +503,13 @@ no Lua). Nothing is unclassified.
   (`ctadl-index/engines/simple/src/deep.rs:92-99`), and a function that reaches `$g` only through
   the deep read has no `points` row rooted at `$g`. So it reads nothing, and the caller's deep
   summary is lost. Example: `IMAPStore.idle()` gets `idleStart()`'s deep summaries at its call.
-  This is a soundness loss (48 deep summaries in beita and cajino).
+  This was a soundness loss (48 deep summaries in beita and cajino). Fixed after phase 27 (commit
+  "simple: a deep read keyed at a global reads the global"): a key rooted at a global is itself
+  a `deep_out` of its site. The fix keeps all 48, and goes further than legacy, which roots only the
+  globals a function mentions: a global read by a callee's deep summary now composes up every
+  caller (`a_deep_read_of_a_global_composes_up_the_calls`). After the fix, beita's `deep_summary`
+  has 0 rows only in legacy and 1,573 only in simple (was 40 and 93). Cajino's has 0 and 8,893
+  (was 8 and 8,500). Every other table is unchanged.
 - **Tags (§7.6).** Legacy's `call_target_assign_like` has
   `EofSensorInputStream` at `BasicManagedEntity.getContent`'s `formal(-1)`. It does not have it at
   the caller's `call-arg(73796, -1)`, only on its fields. Simple's summary carries the returned
