@@ -191,7 +191,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -585,11 +585,12 @@ ascent_source! { hybrid_rules:
     /// - a destination that is not out ([`HybridAnalysis::out_root`]): this,
     ///   not the wiring, keeps a write to a `Copied` parameter in `p`;
     /// - an unconditional edge between two globals, which is a frame edge.
+    ///
+    /// The candidates, out destinations with a symbolic value, are `pub_src`
+    /// (see *Keyed joins*).
     lattice pub_edge(Proc, AccessPath, AccessPath, Conds);
     pub_edge(p.clone(), a.clone(), b.clone(), cs.clone()) <--
-        points(p, a, ?PtVal::Path(b), cs), if a != b, if !a.is_address(),
-        out_root(p, a.base, t), if isout(&a.base, *t, &a.accessors),
-        pub_root(p, b.base),
+        pub_root(p, r), pub_src(p, r, a, b, cs), if a != b,
         if !(a.base.is_global() && b.base.is_global() && cs.holds_always());
 
     /// `pub_points(p, a, v, C)`: `a ∋ v` in `p`'s summary under `C`, for an
@@ -954,6 +955,28 @@ ascent_source! { hybrid_rules:
     lattice frame_points(AccessPath, PtVal, Conds);
     frame_points(w.clone(), v.clone(), cf.clone()) <--
         global_frame(fr), points(fr, w, v, cf);
+
+    /// `root_key(p, r, a)`: `a` is a key of `p`'s `points` and `r` is its
+    /// root. Keyed by `(p, r)` for `out_key`.
+    relation root_key(Proc, FlowVariable, AccessPath);
+    root_key(p.clone(), a.base, a.clone()) <-- points(p, a, _, _);
+
+    /// `out_key(p, a)`: `a` is a key of `p`'s `points` that `pub_edge` may
+    /// publish as a destination: not an address, and out
+    /// ([`crate::ir::isout`]) for its root's formal type. Keyed by `(p, a)`
+    /// for `pub_src`.
+    relation out_key(Proc, AccessPath);
+    out_key(p.clone(), a.clone()) <--
+        out_root(p, r, t), root_key(p, r, a),
+        if !a.is_address(), if isout(r, *t, &a.accessors);
+
+    /// `pub_src(p, r, a, b, C)`: the `points` row `a ∋ b` of `p`, under `C`,
+    /// with `a` an out key and `b` a symbolic value whose root is `r`. Keyed
+    /// by `(p, r)` for `pub_edge`, which checks `r` against `p`'s published
+    /// vocabulary.
+    lattice pub_src(Proc, FlowVariable, AccessPath, AccessPath, Conds);
+    pub_src(p.clone(), b.base, a.clone(), b.clone(), cs.clone()) <--
+        out_key(p, a), points(p, a, ?PtVal::Path(b), cs);
 }
 
 // Step 6's resolution of an open guard against `q`'s points-to set: the
