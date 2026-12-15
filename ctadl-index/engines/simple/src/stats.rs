@@ -145,6 +145,8 @@ macro_rules! derived_relations {
             intent_crit,
             delivery_arg,
             crit_sig,
+            dispatch_classes,
+            crit_dispatch,
             decisive_slot,
             decisive_key,
             formal_ty,
@@ -328,9 +330,9 @@ mod tests {
             assert!(dir.join(format!("{name}.tsv")).exists(), "{name}");
         }
         let pub_edge = std::fs::read_to_string(dir.join("pub_edge.tsv")).unwrap();
-        // A guarded summary edge prints its guard: a receiver, `⇝` and its callees.
+        // A guarded summary edge prints its guard: a receiver, `:` and its classes.
         assert!(
-            pub_edge.lines().any(|l| l.contains(" ⇝ ")),
+            pub_edge.lines().any(|l| l.contains(" : ")),
             "no guard in pub_edge: {pub_edge}"
         );
         assert!(

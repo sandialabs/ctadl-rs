@@ -142,14 +142,14 @@ fn a_call_decided_to_a_non_storing_callee_stores_nothing() {
 // A call decided by the caller, seen from inside `hc`. The callers witness
 // both `Y.poly` and `Z.poly`, and only `Y.poly` stores, so through the
 // reverse edge `o ⊇ Arg(1)` the local `o.f` holds `par_2@hc` under
-// `par_0@hc ⇝ Y.poly`, and never under the `Z` guard. It may also hold
+// `par_0@hc : Y`, and never under the `Z` guard. It may also hold
 // `par_1@hc.f` unconditionally, since `o` is `par_1@hc`; that is sound and
 // not what this test is about, so the check is membership, not equality.
 #[test]
 fn a_caller_decided_call_stores_through_its_actual_under_the_guard() {
     let h = caller_decided(&["Y", "Z"]);
     let of = pt_guarded(&h, "hc", "o@hc", &["f"]);
-    assert!(of.contains("par_2@hc if par_0@hc ⇝ Y.poly"), "{of:?}");
+    assert!(of.contains("par_2@hc if par_0@hc : Y"), "{of:?}");
     assert!(!of.iter().any(|v| v.contains("Z.poly")), "{of:?}");
 }
 
@@ -165,7 +165,7 @@ fn a_caller_decided_call_stores_through_to_the_entry_caller() {
     let h = caller_decided(&["Y", "Z"]);
     assert_eq!(
         rendered(&h.summaries(), "hc"),
-        ["par_1@hc.f ⊇ par_2@hc if par_0@hc ⇝ Y.poly"]
+        ["par_1@hc.f ⊇ par_2@hc if par_0@hc : Y"]
     );
     assert_eq!(pt(&h, "mcY", "o", &["f"]), set(&["{lv@mcY}"]));
     assert_eq!(pt(&h, "mcZ", "o", &["f"]), set(&[]));
@@ -353,5 +353,5 @@ fn a_caller_decided_actual_holds_its_formal_and_no_placeholder() {
     );
     assert!(!of.iter().any(|v| v.contains('⟨')), "{of:?}");
     let of = pt_guarded(&h, "hc", "o@hc", &["f"]);
-    assert!(of.contains("par_2@hc if par_0@hc ⇝ Y.poly"), "{of:?}");
+    assert!(of.contains("par_2@hc if par_0@hc : Y"), "{of:?}");
 }

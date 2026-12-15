@@ -23,6 +23,19 @@
 //! | `sig_target`, `sig_size`, `mono_target` | none: the port has no stratum A, and these are left out |
 //! | every other relation, `eff_direct`, `critical` and `path_set` included | the file of the same name |
 //!
+//! # Dispatch guards
+//!
+//! The simple design's dispatch guard names the call's callee, `p ⇝ Y.poly`;
+//! the port's names the receiver's classes that dispatch the call there,
+//! `p : Y`, so that every call on one receiver shares a key. The same
+//! requirement prints differently, so before comparing, each `p ⇝ f` of the
+//! simple design's dump is rewritten as `p : <the classes whose lookup is
+//! f>`, from its `lookup`, and each condition, set of conditions and file
+//! is sorted again, duplicates dropped ([`translate_guards`]). Where two of
+//! its guards on one receiver become one, it kept two alternatives or two
+//! rows where the port keeps one: those rows still differ, and are the
+//! sharing the port's guards are for.
+//!
 //! A relation file missing on either side is a failure. The deep-read
 //! relations are the port's own, outside the simple design: they are left out
 //! of the comparison, and each must be empty.
@@ -44,7 +57,7 @@
 //! one side has and the first of them from each side, and keeps the port's
 //! dump (its directory is printed) for debugging.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -106,11 +119,18 @@ fn read_dump(dir: &Path) -> io::Result<BTreeMap<String, String>> {
 }
 
 /// The simple design's dump `relations`, as the port must write it: stratum
-/// A left out, `direct_call` from `eff_direct`, and `virtual_call` cut to
-/// the critical calls (see the module docs).
+/// A left out, `direct_call` from `eff_direct`, `virtual_call` cut to
+/// the critical calls, and dispatch guards written as the port writes them
+/// (see the module docs).
 fn expected(mut relations: BTreeMap<String, String>) -> BTreeMap<String, String> {
     for name in STRATUM_A {
         relations.remove(*name);
+    }
+    let classes = classes_by_callee(relations.get("lookup").map_or("", String::as_str));
+    for text in relations.values_mut() {
+        if text.contains(" ⇝ ") {
+            *text = translate_guards(text, &classes);
+        }
     }
     if let Some(eff_direct) = relations.get("eff_direct").cloned() {
         relations.insert("direct_call".into(), eff_direct);
@@ -127,6 +147,83 @@ fn expected(mut relations: BTreeMap<String, String>) -> BTreeMap<String, String>
         relations.insert("virtual_call".into(), kept);
     }
     relations
+}
+
+/// For each callee in the simple design's `lookup` (`class, sig, callee`
+/// rows), the classes whose lookup is that callee. A callee here is looked
+/// up by one signature only, so the callee alone names the classes.
+fn classes_by_callee(lookup: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut sig_of: BTreeMap<String, String> = BTreeMap::new();
+    for l in lookup.lines() {
+        let [class, sig, callee] = l.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("a lookup row has three columns: {l:?}");
+        };
+        let first = sig_of.entry(callee.to_string()).or_insert_with(|| sig.to_string());
+        assert_eq!(first, sig, "{callee} is looked up by two signatures");
+        out.entry(callee.to_string()).or_default().insert(class.to_string());
+    }
+    out
+}
+
+/// `text`, a dump file, with every `p ⇝ f` written `p : <classes of f>` and
+/// then each condition's guards, each set's conditions and the file's rows
+/// sorted again, without duplicates.
+fn translate_guards(text: &str, classes: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let mut rows: BTreeSet<String> = BTreeSet::new();
+    for line in text.lines() {
+        let cols: Vec<String> = line
+            .split('\t')
+            .map(|col| {
+                if !col.contains(" ⇝ ") {
+                    return col.to_string();
+                }
+                let col = rewrite_dispatch(col, classes);
+                if let Some(inner) = col.strip_prefix('{').and_then(|c| c.strip_suffix('}')) {
+                    let conds: BTreeSet<String> = inner.split(" | ").map(sort_cond).collect();
+                    format!("{{{}}}", conds.into_iter().collect::<Vec<_>>().join(" | "))
+                } else if col.starts_with("Some(") {
+                    col
+                } else {
+                    sort_cond(&col)
+                }
+            })
+            .collect();
+        rows.insert(cols.join("\t"));
+    }
+    rows.into_iter().flat_map(|r| [r, "\n".to_string()]).collect()
+}
+
+/// A condition's guards sorted, without duplicates.
+fn sort_cond(c: &str) -> String {
+    let gs: BTreeSet<&str> = c.split(" ∧ ").collect();
+    gs.into_iter().collect::<Vec<_>>().join(" ∧ ")
+}
+
+/// `col` with each `⇝ f` (one callee; the simple design's dumps hold no
+/// other) replaced by `: C` or `: {C, D}`.
+fn rewrite_dispatch(col: &str, classes: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let mut out = String::new();
+    let mut rest = col;
+    while let Some(i) = rest.find(" ⇝ ") {
+        out.push_str(&rest[..i]);
+        out.push_str(" : ");
+        rest = &rest[i + " ⇝ ".len()..];
+        let end = rest.find([' ', '}', ')']).unwrap_or(rest.len());
+        let callee = &rest[..end];
+        assert!(!callee.starts_with('{'), "a guard with several callees: {col:?}");
+        let cs = classes
+            .get(callee)
+            .unwrap_or_else(|| panic!("{callee} is no callee in lookup"));
+        let names: Vec<&str> = cs.iter().map(String::as_str).collect();
+        match &names[..] {
+            [one] => out.push_str(one),
+            many => out.push_str(&format!("{{{}}}", many.join(", "))),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The rows of `a` and of `b` (each sorted) that the other lacks, counted

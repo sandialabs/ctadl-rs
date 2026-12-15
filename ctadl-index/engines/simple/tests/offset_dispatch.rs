@@ -110,7 +110,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 
 /// `g` decides `G2` to `f` under the guard over `w`, and `main` discharges it.
 fn assert_dispatched(h: &HybridAnalysis, w: &str) {
-    assert_eq!(resolved(h), set(&[&format!("g -> f {{{w} ⇝ f}}")]));
+    assert_eq!(resolved(h), set(&[&format!("g -> f {{{w} : $fn:f}}")]));
     assert_eq!(res(h), set(&["{lm@f}"]));
 }
 

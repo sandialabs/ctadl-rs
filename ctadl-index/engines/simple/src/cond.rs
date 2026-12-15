@@ -3,20 +3,20 @@
 //! A procedure whose critical statement cannot be decided from its own body
 //! does not defer the statement. It decides it *conditionally*, once per
 //! candidate outcome, and publishes each consequence under a [`Guard`] that
-//! names the outcome in terms of its own parameters: "if the object at
-//! `par_1@foo` dispatches `poly(Obj)` to `Y.poly`, then `ret@foo ⊇
-//! par_2@foo`". A caller instantiates the fact between the argument
-//! vertices of its call, and the guard moves with it onto those vertices.
+//! names the outcome in terms of its own parameters: "if `par_1@foo` holds
+//! an object of class `Y`, then `ret@foo ⊇ par_2@foo`". A caller
+//! instantiates the fact between the argument vertices of its call, and the
+//! guard moves with it onto those vertices.
 //! It is discharged by *presence* — an allocation of the right type, a
 //! constant — in the points-to set of the renamed path, or renamed again
 //! onto one of the caller's own parameters.
 //!
-//! A guard names a set of outcomes, `par_1@foo ⇝ {Y.poly, Z.poly}`, and is
-//! met when the points-to set holds a witness of any one of them. The rules
-//! build only one-outcome guards; sets come from merging alternatives in
+//! A guard names a set of outcomes, `par_1@foo : {Y, Z}`, and is met when
+//! the points-to set holds a witness of any one of them. An index guard's
+//! sets come only from merging alternatives in
 //! [`CondMode::Cartesian`]. Since points-to sets are may-sets, two guards on
-//! one path are two presence requirements, and `p ⇝ {Y, Z} ∧ p ⇝ {Z, W}` is
-//! weaker than `p ⇝ Z`: guards are never intersected.
+//! one path are two presence requirements, and `p : {Y, Z} ∧ p : {Z, W}` is
+//! weaker than `p : Z`: guards are never intersected.
 //!
 //! A [`Cond`] is a conjunction of guards, kept as a sorted set: two guards
 //! that came from different critical statements are simply both required,
@@ -29,8 +29,8 @@
 //! [`Lattice`], so a relation keyed on the fact keeps one tuple whose
 //! value grows, instead of one tuple per (redundant) condition.
 //!
-//! Guards, conjunctions and antichains are sorted by ids ([`AccessPath`]'s handles, a callee's
-//! [`FunctionId`]), a constant by its string. That order is canonical within a run but not
+//! Guards, conjunctions and antichains are sorted by ids ([`AccessPath`]'s handles, a class's
+//! [`CallTargetObject`]), a constant by its string. That order is canonical within a run but not
 //! reproducible across runs, and it is not the order of names, so printing ([`Show`]) sorts by
 //! name as the order of the names would.
 
@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::sync::atomic::{self, AtomicU8};
 
 use ascent::Lattice;
-use ctadl_index::facts::{CallDispatchKey, FlowVariable, FunctionId, Path, Root, Str};
+use ctadl_index::facts::{CallTargetObject, FlowVariable, FunctionId, Path, Root, Str};
 use ctadl_ir::cir::{Offset, PathSegment};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, IdNames, Names, Show};
@@ -76,23 +76,23 @@ pub fn mode() -> CondMode {
     }
 }
 
-/// What a guard's outcome can be: a callee or a constant.
+/// What a guard's outcome can be: a class or a constant.
 pub trait Outcome: Copy + Eq + Hash {
-    /// The order of outcomes within a guard: a constant by its string, a callee by its id, which
-    /// is all a [`FunctionId`] has without a [`Names`] table.
+    /// The order of outcomes within a guard: a constant by its string, a class by its id, which
+    /// is all a [`CallTargetObject`] has without a [`Names`] table.
     fn outcome_cmp(&self, other: &Self) -> Ordering;
 
     /// The outcome's name, as printed.
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str>;
 }
 
-impl Outcome for FunctionId {
+impl Outcome for CallTargetObject {
     fn outcome_cmp(&self, other: &Self) -> Ordering {
         self.cmp(other)
     }
 
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str> {
-        names.function(*self)
+        names.object(*self)
     }
 }
 
@@ -106,8 +106,8 @@ impl Outcome for Str {
     }
 }
 
-/// A sorted, non-empty set without duplicates. A single outcome, which is
-/// every guard the rules build, is stored inline.
+/// A sorted, non-empty set without duplicates. A single outcome is stored
+/// inline.
 #[derive(Clone)]
 pub struct Outcomes<T>(Repr<T>);
 
@@ -145,8 +145,18 @@ impl<T: Outcome> Outcomes<T> {
         }
     }
 
+    /// `t ∈ self`.
+    fn contains(&self, t: &T) -> bool {
+        self.as_slice()
+            .binary_search_by(|x| x.outcome_cmp(t))
+            .is_ok()
+    }
+
     /// `self ⊆ other`.
     fn is_subset(&self, other: &Self) -> bool {
+        if self.ptr_eq(other) {
+            return true;
+        }
         let mut it = other.as_slice().iter();
         self.as_slice()
             .iter()
@@ -210,9 +220,16 @@ impl<T: Outcome> Outcomes<T> {
     }
 }
 
+impl<T: Outcome> Outcomes<T> {
+    /// The same shared set: equal without comparing elements.
+    fn ptr_eq(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0), (Repr::Many(a), Repr::Many(b)) if Arc::ptr_eq(a, b))
+    }
+}
+
 impl<T: Outcome> PartialEq for Outcomes<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+        self.ptr_eq(other) || self.as_slice() == other.as_slice()
     }
 }
 
@@ -226,6 +243,9 @@ impl<T: Outcome> PartialOrd for Outcomes<T> {
 
 impl<T: Outcome> Ord for Outcomes<T> {
     fn cmp(&self, other: &Self) -> Ordering {
+        if self.ptr_eq(other) {
+            return Ordering::Equal;
+        }
         let (a, b) = (self.as_slice(), other.as_slice());
         a.iter()
             .zip(b)
@@ -255,19 +275,27 @@ impl<T: Outcome> fmt::Debug for Outcomes<T> {
     }
 }
 
+/// A set of classes.
+pub type Classes = Outcomes<CallTargetObject>;
+
+/// An Ascent aggregator: the set of the classes in its input, which is
+/// never empty.
+pub fn class_set<'a>(
+    inp: impl Iterator<Item = (&'a CallTargetObject,)>,
+) -> impl Iterator<Item = Classes> {
+    std::iter::once(Outcomes::collect(inp.map(|(t,)| *t)))
+}
+
 /// One requirement on the context a fact was derived in.
 ///
-/// The derived order sorts by kind, then by key — the path, and for dispatch
-/// the signature — then by outcomes, so the guards of one key are adjacent
-/// in a [`Cond`].
+/// The derived order sorts by kind, then by key — the path — then by
+/// outcomes, so the guards of one key are adjacent in a [`Cond`].
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Guard {
-    /// `pt(recv)` holds an object whose type dispatches `sig` to one of
-    /// `callees`.
-    Dispatch {
+    /// `pt(recv)` holds an object of one of `classes`.
+    Class {
         recv: AccessPath,
-        sig: CallDispatchKey,
-        callees: Outcomes<FunctionId>,
+        classes: Classes,
     },
     /// `pt(index)` holds one of the constants `values`: the `lv[v]` access
     /// resolves to `[value]` for it.
@@ -280,25 +308,27 @@ pub enum Guard {
 }
 
 impl Guard {
-    /// `pt(recv)` dispatches `sig` to `callee`.
-    pub fn dispatch_to(recv: AccessPath, sig: CallDispatchKey, callee: FunctionId) -> Guard {
-        Guard::Dispatch {
+    /// `pt(recv)` holds an object of class `t`.
+    pub fn class_is(recv: AccessPath, t: CallTargetObject) -> Guard {
+        Guard::Class {
             recv,
-            sig,
-            callees: Outcomes::one(callee),
+            classes: Outcomes::one(t),
         }
     }
 
-    /// `pt(recv)` dispatches `sig` to one of `callees`. Panics if empty.
-    pub fn dispatch_any(
+    /// `pt(recv)` holds an object of one of `classes`.
+    pub fn class_in(recv: AccessPath, classes: Classes) -> Guard {
+        Guard::Class { recv, classes }
+    }
+
+    /// `pt(recv)` holds an object of one of `classes`. Panics if empty.
+    pub fn class_any(
         recv: AccessPath,
-        sig: CallDispatchKey,
-        callees: impl IntoIterator<Item = FunctionId>,
+        classes: impl IntoIterator<Item = CallTargetObject>,
     ) -> Guard {
-        Guard::Dispatch {
+        Guard::Class {
             recv,
-            sig,
-            callees: Outcomes::collect(callees),
+            classes: Outcomes::collect(classes),
         }
     }
 
@@ -326,7 +356,7 @@ impl Guard {
     /// The path whose points-to set decides this guard.
     pub fn path(&self) -> &AccessPath {
         match self {
-            Guard::Dispatch { recv, .. } => recv,
+            Guard::Class { recv, .. } => recv,
             Guard::IndexConst { index, .. } | Guard::IndexAlloc { index } => index,
         }
     }
@@ -334,10 +364,9 @@ impl Guard {
     /// The same requirement, asked of a different path.
     pub fn with_path(&self, path: AccessPath) -> Guard {
         match self {
-            Guard::Dispatch { sig, callees, .. } => Guard::Dispatch {
+            Guard::Class { classes, .. } => Guard::Class {
                 recv: path,
-                sig: *sig,
-                callees: callees.clone(),
+                classes: classes.clone(),
             },
             Guard::IndexConst { values, .. } => Guard::IndexConst {
                 index: path,
@@ -347,20 +376,17 @@ impl Guard {
         }
     }
 
-    /// The signature a dispatch guard dispatches.
-    pub fn sig(&self) -> Option<&CallDispatchKey> {
+    /// A dispatch guard's classes, sorted by id; empty for the other kinds.
+    pub fn classes(&self) -> &[CallTargetObject] {
         match self {
-            Guard::Dispatch { sig, .. } => Some(sig),
-            _ => None,
+            Guard::Class { classes, .. } => classes.as_slice(),
+            _ => &[],
         }
     }
 
-    /// A dispatch guard's callees, sorted; empty for the other kinds.
-    pub fn callees(&self) -> &[FunctionId] {
-        match self {
-            Guard::Dispatch { callees, .. } => callees.as_slice(),
-            _ => &[],
-        }
+    /// A dispatch guard that an object of class `t` meets.
+    pub fn admits_class(&self, t: &CallTargetObject) -> bool {
+        matches!(self, Guard::Class { classes, .. } if classes.contains(t))
     }
 
     /// An index guard's constants, sorted; empty for the other kinds.
@@ -377,19 +403,14 @@ impl Guard {
 
     /// The number of outcomes: 1 for an allocation guard.
     fn width(&self) -> usize {
-        self.callees().len().max(self.consts().len()).max(1)
+        self.classes().len().max(self.consts().len()).max(1)
     }
 
     /// Orders by kind and key, ignoring the outcomes: a prefix of the
     /// derived order.
     fn key_cmp(&self, other: &Guard) -> Ordering {
         match (self, other) {
-            (
-                Guard::Dispatch { recv, sig, .. },
-                Guard::Dispatch {
-                    recv: r2, sig: s2, ..
-                },
-            ) => recv.cmp(r2).then_with(|| sig.cmp(s2)),
+            (Guard::Class { recv, .. }, Guard::Class { recv: r2, .. }) => recv.cmp(r2),
             (Guard::IndexConst { index, .. }, Guard::IndexConst { index: i2, .. })
             | (Guard::IndexAlloc { index }, Guard::IndexAlloc { index: i2 }) => index.cmp(i2),
             _ => self.cmp(other),
@@ -405,8 +426,8 @@ impl Guard {
     /// `other`'s outcomes are a subset of `self`'s. Both have one key.
     fn outcomes_within(&self, other: &Guard) -> bool {
         match (self, other) {
-            (Guard::Dispatch { callees, .. }, Guard::Dispatch { callees: c2, .. }) => {
-                c2.is_subset(callees)
+            (Guard::Class { classes, .. }, Guard::Class { classes: c2, .. }) => {
+                c2.is_subset(classes)
             }
             (Guard::IndexConst { values, .. }, Guard::IndexConst { values: v2, .. }) => {
                 v2.is_subset(values)
@@ -419,13 +440,10 @@ impl Guard {
     /// have one key.
     fn union(&self, other: &Guard) -> Guard {
         match (self, other) {
-            (Guard::Dispatch { recv, sig, callees }, Guard::Dispatch { callees: c2, .. }) => {
-                Guard::Dispatch {
-                    recv: *recv,
-                    sig: *sig,
-                    callees: callees.union(c2),
-                }
-            }
+            (Guard::Class { recv, classes }, Guard::Class { classes: c2, .. }) => Guard::Class {
+                recv: *recv,
+                classes: classes.union(c2),
+            },
             (Guard::IndexConst { index, values }, Guard::IndexConst { values: v2, .. }) => {
                 Guard::IndexConst {
                     index: *index,
@@ -451,9 +469,9 @@ impl Guard {
         f: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         match self {
-            Guard::Dispatch { callees, .. } => {
-                write!(f, "{path} ⇝ ")?;
-                callees.fmt_names(names, f)
+            Guard::Class { classes, .. } => {
+                write!(f, "{path} : ")?;
+                classes.fmt_names(names, f)
             }
             Guard::IndexConst { values, .. } => {
                 write!(f, "{path} ∋ ")?;
@@ -470,7 +488,7 @@ impl Show for Guard {
     }
 }
 
-/// T's notation for the path, and ids for the callees.
+/// T's notation for the path, and ids for the outcomes.
 impl fmt::Debug for Guard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_with(&IdNames, &DebugPath(self.path()), f)
@@ -935,7 +953,7 @@ pub type HybridSummary = BTreeSet<Guarded>;
 fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
     fn rank(g: &Guard) -> u8 {
         match g {
-            Guard::Dispatch { .. } => 0,
+            Guard::Class { .. } => 0,
             Guard::IndexConst { .. } => 1,
             Guard::IndexAlloc { .. } => 2,
         }
@@ -944,16 +962,14 @@ fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
         .cmp(&rank(b))
         .then_with(|| path_content_cmp(a.path(), b.path()))
         .then_with(|| match (a, b) {
-            (
-                Guard::Dispatch { sig, callees, .. },
-                Guard::Dispatch {
-                    sig: s2,
-                    callees: c2,
-                    ..
-                },
-            ) => sig
-                .content_cmp(s2)
-                .then_with(|| callees.as_slice().cmp(c2.as_slice())),
+            (Guard::Class { classes, .. }, Guard::Class { classes: c2, .. }) => {
+                let (x, y) = (classes.as_slice(), c2.as_slice());
+                x.iter()
+                    .zip(y)
+                    .map(|(s, t)| s.content_cmp(t))
+                    .find(|o| o.is_ne())
+                    .unwrap_or_else(|| x.len().cmp(&y.len()))
+            }
             (Guard::IndexConst { values, .. }, Guard::IndexConst { values: v2, .. }) => {
                 let (x, y) = (values.as_slice(), v2.as_slice());
                 x.iter()
@@ -1041,7 +1057,7 @@ pub(crate) fn guarded_cmp_in(cx: Cx<'_>, a: &Guarded, b: &Guarded) -> Ordering {
 fn guard_cmp_in(cx: Cx<'_>, a: &Guard, b: &Guard) -> Ordering {
     fn rank(g: &Guard) -> u8 {
         match g {
-            Guard::Dispatch { .. } => 0,
+            Guard::Class { .. } => 0,
             Guard::IndexConst { .. } => 1,
             Guard::IndexAlloc { .. } => 2,
         }
@@ -1051,17 +1067,9 @@ fn guard_cmp_in(cx: Cx<'_>, a: &Guard, b: &Guard) -> Ordering {
         .cmp(&rank(b))
         .then_with(|| path_cmp_in(cx, a.path(), b.path()))
         .then_with(|| match (a, b) {
-            (
-                Guard::Dispatch { sig, callees, .. },
-                Guard::Dispatch {
-                    sig: s2,
-                    callees: c2,
-                    ..
-                },
-            ) => names
-                .signature(*sig)
-                .cmp(&names.signature(*s2))
-                .then_with(|| callees.names(names).cmp(&c2.names(names))),
+            (Guard::Class { classes, .. }, Guard::Class { classes: c2, .. }) => {
+                classes.names(names).cmp(&c2.names(names))
+            }
             (Guard::IndexConst { values, .. }, Guard::IndexConst { values: v2, .. }) => {
                 values.names(names).cmp(&v2.names(names))
             }
@@ -1134,12 +1142,12 @@ fn accessors_cmp(a: Path, b: Path) -> Ordering {
 mod tests {
     use super::*;
 
-    use ctadl_index::facts::{CallDispatchKeyKind, InsnId, RootKind};
+    use ctadl_index::facts::{CallTargetObjectKind, InsnId, RootKind};
 
     use crate::access_path::ArgIdx;
 
-    /// Test names. A function's id is its position, so ids follow the names' order and a
-    /// guard's callees are stored in the order of their names.
+    /// Test names. A function's id is its position, so ids follow the names' order. A class
+    /// is a function's target object ([`cls`]), printed by the function's name.
     struct Table(&'static [&'static str]);
 
     static NAMES: Table = Table(&["W", "Y", "Z", "a", "bar", "foo"]);
@@ -1160,10 +1168,10 @@ mod tests {
             Cow::Owned(format!("L{}", s.id))
         }
 
-        fn signature(&self, k: CallDispatchKey) -> Cow<'_, str> {
-            match k.kind() {
-                CallDispatchKeyKind::Java(name, desc) => Cow::Owned(format!("{name}{desc}")),
-                _ => Cow::Owned(k.to_string()),
+        fn object(&self, t: CallTargetObject) -> Cow<'_, str> {
+            match t.kind() {
+                CallTargetObjectKind::FunctionId(f) => self.function(*f),
+                _ => Cow::Owned(t.to_string()),
             }
         }
     }
@@ -1178,15 +1186,14 @@ mod tests {
         Cx::new(&NAMES, f(holder))
     }
 
-    /// The signature `name(desc)`, e.g. `poly(Obj)`.
-    fn sig(s: &str) -> CallDispatchKey {
-        let (name, desc) = s.split_at(s.find('(').expect("a signature has a descriptor"));
-        CallDispatchKeyKind::Java(name.into(), desc.into()).into()
+    /// The class `name`.
+    fn cls(name: &str) -> CallTargetObject {
+        CallTargetObjectKind::FunctionId(f(name)).into()
     }
 
-    /// `par_i@p`; the holder is the row's, so `p` is only the name the test prints.
-    fn d(_p: &str, i: ArgIdx, callee: &str) -> Guard {
-        Guard::dispatch_to(AccessPath::param(i), sig("poly(Obj)"), f(callee))
+    /// `par_i@p : class`; the holder is the row's, so `p` is only the name the test prints.
+    fn d(_p: &str, i: ArgIdx, class: &str) -> Guard {
+        Guard::class_is(AccessPath::param(i), cls(class))
     }
 
     #[test]
@@ -1277,7 +1284,7 @@ mod tests {
         assert!(renamed.is_closed_in(f("bar"), f("bar")));
         assert_eq!(
             renamed.show(cx("bar")).to_string(),
-            "par_1@bar ⇝ Y ∧ par_2@bar ⇝ Y"
+            "par_1@bar : Y ∧ par_2@bar : Y"
         );
         // A root with no image means the fact cannot be instantiated.
         assert!(c.map_roots(|_| None).is_none());
@@ -1290,13 +1297,9 @@ mod tests {
     // through the pure `Conds::from_conds_in`; the global mode and the
     // lattice under it are checked in `tests/cartesian.rs`.
 
-    /// `par_i@p ⇝ {callees}` for `poly(Obj)`.
-    fn ds(_p: &str, i: ArgIdx, callees: &[&str]) -> Guard {
-        Guard::dispatch_any(
-            AccessPath::param(i),
-            sig("poly(Obj)"),
-            callees.iter().map(|c| f(c)),
-        )
+    /// `par_i@p : {classes}`.
+    fn ds(_p: &str, i: ArgIdx, classes: &[&str]) -> Guard {
+        Guard::class_any(AccessPath::param(i), classes.iter().map(|c| cls(c)))
     }
 
     /// `par_i@p ∋ {consts}`.
@@ -1331,7 +1334,7 @@ mod tests {
         assert_eq!(ds("foo", 1, &["Y"]), d("foo", 1, "Y"));
         assert_eq!(
             d("foo", 1, "Y").show(cx("foo")).to_string(),
-            "par_1@foo ⇝ Y"
+            "par_1@foo : Y"
         );
         assert_eq!(
             ic("foo", 1, &["a"]),
@@ -1349,20 +1352,22 @@ mod tests {
     fn a_set_literal_is_sorted_deduplicated_and_rendered_as_a_set() {
         let g = ds("foo", 1, &["Z", "Y", "Z"]);
         assert_eq!(g, ds("foo", 1, &["Y", "Z"]));
-        assert_eq!(g.callees(), &[f("Y"), f("Z")][..]);
+        let mut want = [cls("Y"), cls("Z")];
+        want.sort();
+        assert_eq!(g.classes(), &want[..]);
         assert!(g.consts().is_empty());
-        assert_eq!(g.show(cx("foo")).to_string(), "par_1@foo ⇝ {Y, Z}");
+        assert_eq!(g.show(cx("foo")).to_string(), "par_1@foo : {Y, Z}");
 
         let k = ic("foo", 1, &["b", "a"]);
         assert_eq!(k.consts(), &[Str::from("a"), Str::from("b")][..]);
-        assert!(k.callees().is_empty());
+        assert!(k.classes().is_empty());
         assert_eq!(k.show(cx("foo")).to_string(), "par_1@foo ∋ {a, b}");
-        assert!(ia("foo", 1).callees().is_empty() && ia("foo", 1).consts().is_empty());
+        assert!(ia("foo", 1).classes().is_empty() && ia("foo", 1).consts().is_empty());
     }
 
     #[test]
     #[should_panic]
-    fn a_dispatch_literal_needs_a_callee() {
+    fn a_dispatch_literal_needs_a_class() {
         ds("foo", 1, &[]);
     }
 
@@ -1373,8 +1378,7 @@ mod tests {
     }
 
     // `a` is implied by `b` when they agree on kind and key and `b`'s set is
-    // a subset of `a`'s. The key is `(path, sig)` for dispatch, `path` for
-    // the index kinds.
+    // a subset of `a`'s. The key is the path, for every kind.
     #[test]
     fn a_literal_is_implied_by_a_smaller_set_on_the_same_key() {
         let yz = ds("foo", 1, &["Y", "Z"]);
@@ -1382,10 +1386,8 @@ mod tests {
         assert!(yz.implied_by(&yz));
         assert!(!ds("foo", 1, &["Y"]).implied_by(&yz));
         assert!(!ds("foo", 1, &["Y"]).implied_by(&ds("foo", 1, &["Z"])));
-        // Another path, another signature: another key.
+        // Another path: another key.
         assert!(!yz.implied_by(&ds("foo", 2, &["Y"])));
-        let other_sig = Guard::dispatch_to(AccessPath::param(1), sig("other()"), f("Y"));
-        assert!(!yz.implied_by(&other_sig));
 
         let ab = ic("foo", 1, &["a", "b"]);
         assert!(ab.implied_by(&ic("foo", 1, &["b"])));
@@ -1423,7 +1425,7 @@ mod tests {
         let y = cond([ds("foo", 1, &["Y"])]);
         assert_eq!(cond([ds("foo", 1, &["Y", "Z"]), ds("foo", 1, &["Y"])]), y);
         assert_eq!(cond([ds("foo", 1, &["Y"]), ds("foo", 1, &["Y", "Z"])]), y);
-        assert_eq!(y.show(cx("foo")).to_string(), "par_1@foo ⇝ Y");
+        assert_eq!(y.show(cx("foo")).to_string(), "par_1@foo : Y");
         assert_eq!(y.with(ds("foo", 1, &["W", "Y"])), y);
         assert_eq!(cond([ds("foo", 1, &["W", "Y"])]).and(&y), y);
         assert_eq!(
@@ -1432,8 +1434,8 @@ mod tests {
         );
     }
 
-    // `p ⇝ {Y, Z} ∧ p ⇝ {Z, W}` says `pt(p)` holds an object of one pair and
-    // an object of the other, which is weaker than `p ⇝ Z`: never intersect.
+    // `p : {Y, Z} ∧ p : {Z, W}` says `pt(p)` holds an object of one pair and
+    // an object of the other, which is weaker than `p : Z`: never intersect.
     #[test]
     fn a_conjunction_keeps_incomparable_literals_on_one_key() {
         let c = cond([ds("foo", 1, &["Y", "Z"]), ds("foo", 1, &["W", "Z"])]);
@@ -1445,7 +1447,7 @@ mod tests {
     }
 
     // DNF keeps the minimal conditions, now under literal implication: of
-    // `p ⇝ Y` and `p ⇝ {Y, Z}` only the weaker survives, whatever the order.
+    // `p : Y` and `p : {Y, Z}` only the weaker survives, whatever the order.
     #[test]
     fn dnf_keeps_the_weakest_of_comparable_conditions() {
         let y = cond([ds("foo", 1, &["Y"])]);
@@ -1476,7 +1478,7 @@ mod tests {
         assert!(dnf([]).is_empty());
     }
 
-    // `(A ∧ p ⇝ Y) ∨ (A ∧ p ⇝ Z)` is `A ∧ p ⇝ {Y, Z}`.
+    // `(A ∧ p : Y) ∨ (A ∧ p : Z)` is `A ∧ p : {Y, Z}`.
     #[test]
     fn cartesian_unions_a_key_across_alternatives() {
         let a = ds("foo", 2, &["Y"]);
@@ -1490,7 +1492,7 @@ mod tests {
         );
         assert_eq!(
             cs.show(cx("foo")).to_string(),
-            "{par_1@foo ⇝ {Y, Z} ∧ par_2@foo ⇝ Y}"
+            "{par_1@foo : {Y, Z} ∧ par_2@foo : Y}"
         );
 
         let ks = cart([cond([ic("foo", 1, &["a"])]), cond([ic("foo", 1, &["b"])])]);
@@ -1499,7 +1501,7 @@ mod tests {
         assert_eq!(ns, Conds::single(cond([ia("foo", 1)])));
     }
 
-    // `(A ∧ p ⇝ Y) ∨ B` keeps no literal on `p`: `B` says nothing about it.
+    // `(A ∧ p : Y) ∨ B` keeps no literal on `p`: `B` says nothing about it.
     #[test]
     fn cartesian_drops_a_key_some_alternative_lacks() {
         let a = ds("foo", 2, &["Y"]);
@@ -1521,13 +1523,12 @@ mod tests {
         );
     }
 
-    // The key includes the signature and the kind: literals that differ in
+    // The key includes the path and the kind: literals that differ in
     // either never merge.
     #[test]
     fn cartesian_merges_only_literals_of_one_kind_and_key() {
-        let other_sig = Guard::dispatch_to(AccessPath::param(1), sig("other()"), f("Y"));
         assert_eq!(
-            cart([cond([ds("foo", 1, &["Y"])]), cond([other_sig])]),
+            cart([cond([ds("foo", 1, &["Y"])]), cond([ds("foo", 2, &["Y"])])]),
             Conds::always()
         );
         assert_eq!(
@@ -1537,7 +1538,7 @@ mod tests {
     }
 
     // Each alternative contributes its smallest set on the key: here
-    // `p ⇝ {Y, Z} ∧ p ⇝ {W, Y, Z}` is already `p ⇝ {Y, Z}`.
+    // `p : {Y, Z} ∧ p : {W, Y, Z}` is already `p : {Y, Z}`.
     #[test]
     fn cartesian_unions_each_alternatives_smallest_set() {
         let cs = cart([
@@ -1640,7 +1641,7 @@ mod tests {
 mod order_tests {
     use super::*;
 
-    use ctadl_index::facts::{CallDispatchKeyKind, InsnId};
+    use ctadl_index::facts::{CallTargetObjectKind, InsnId};
 
     /// Ids in the reverse of the names' order.
     struct Reversed;
@@ -1651,6 +1652,17 @@ mod order_tests {
         fn function(&self, f: FunctionId) -> Cow<'_, str> {
             Cow::Borrowed(FUNCTIONS[f.id as usize])
         }
+
+        fn object(&self, t: CallTargetObject) -> Cow<'_, str> {
+            match t.kind() {
+                CallTargetObjectKind::FunctionId(f) => self.function(*f),
+                _ => Cow::Owned(t.to_string()),
+            }
+        }
+    }
+
+    fn cls(name: &str) -> CallTargetObject {
+        CallTargetObjectKind::FunctionId(f(name)).into()
     }
 
     fn f(name: &str) -> FunctionId {
@@ -1661,34 +1673,31 @@ mod order_tests {
         Cx::new(&Reversed, f("foo"))
     }
 
-    fn ds(i: i16, callees: &[&str]) -> Guard {
-        let sig = CallDispatchKeyKind::Java("poly".into(), "(Obj)".into()).into();
-        Guard::dispatch_any(AccessPath::param(i), sig, callees.iter().map(|c| f(c)))
+    fn ds(i: i16, classes: &[&str]) -> Guard {
+        Guard::class_any(AccessPath::param(i), classes.iter().map(|c| cls(c)))
     }
 
     #[test]
     fn printing_sorts_outcomes_guards_and_conditions_by_name() {
         let g = ds(1, &["Y", "Z", "W"]);
-        assert_eq!(g.callees(), &[f("Z"), f("Y"), f("W")][..]);
-        assert_eq!(g.show(cx()).to_string(), "par_1@foo ⇝ {W, Y, Z}");
+        assert_eq!(g.show(cx()).to_string(), "par_1@foo : {W, Y, Z}");
 
         let c = Cond::from_guards([ds(1, &["Y", "Z"]), ds(1, &["W", "Z"])]);
         assert_eq!(
             c.show(cx()).to_string(),
-            "par_1@foo ⇝ {W, Z} ∧ par_1@foo ⇝ {Y, Z}"
+            "par_1@foo : {W, Z} ∧ par_1@foo : {Y, Z}"
         );
 
         let y = Cond::from_guards([ds(1, &["Y"])]);
         let z = Cond::from_guards([ds(1, &["Z"])]);
         let cs = Conds::from_conds_in(CondMode::Dnf, [y, z]);
-        assert_eq!(cs.show(cx()).to_string(), "{par_1@foo ⇝ Y | par_1@foo ⇝ Z}");
+        assert_eq!(cs.show(cx()).to_string(), "{par_1@foo : Y | par_1@foo : Z}");
     }
 
     #[test]
     fn printing_orders_paths_as_names_do() {
         // A return slot after every parameter, and a call's argument by its statement.
-        let sig = CallDispatchKeyKind::Java("poly".into(), "(Obj)".into()).into();
-        let on = |p: AccessPath| Guard::dispatch_to(p, sig, f("Y"));
+        let on = |p: AccessPath| Guard::class_is(p, cls("Y"));
         let c = Cond::from_guards([
             on(AccessPath::ret()),
             on(AccessPath::param(2)),
@@ -1699,8 +1708,8 @@ mod order_tests {
         ]);
         assert_eq!(
             c.show(cx()).to_string(),
-            "par_1@foo.g ⇝ Y ∧ par_1@foo[π] ⇝ Y ∧ par_2@foo ⇝ Y ∧ ret@foo ⇝ Y \
-             ∧ ⟨s10⟩:arg0 ⇝ Y ∧ ⟨s2⟩:arg0 ⇝ Y"
+            "par_1@foo.g : Y ∧ par_1@foo[π] : Y ∧ par_2@foo : Y ∧ ret@foo : Y \
+             ∧ ⟨s10⟩:arg0 : Y ∧ ⟨s2⟩:arg0 : Y"
         );
     }
 }

@@ -5,7 +5,7 @@
 //! real arguments at slots 0, 1, …. Every indirect call is critical, decided
 //! on its `CALLEE_SLOT` operand against `FNPTR_SIG`, with no CHA shortcut:
 //! a callee operand that holds an allocation decides it outright, a path
-//! over a parameter decides it under `dispatch_to(w, FNPTR_SIG, callee)`.
+//! over a parameter decides it under `w : $fn:callee`, the guard that `w` holds `&callee`.
 //!
 //! Most callees here are *targets*: `t(v) { $Seen.t = v; return v; }`. The
 //! global frame's `$Seen.t` then says what `t`'s `par_0` received over the
@@ -15,12 +15,12 @@ use std::collections::BTreeSet;
 
 use ctadl_index_simple::access_path::{AccessPath, Constraint, Show};
 use ctadl_index_simple::analysis::{
-    CALLEE_SLOT, FNPTR_SIG, HybridAnalysis, render_summary, run_hybrid,
+    CALLEE_SLOT, HybridAnalysis, render_summary, run_hybrid,
 };
 use ctadl_index_simple::cond::{Cond, Guard, Guarded};
 use ctadl_index_simple::families;
 use ctadl_index_simple::ir::*;
-use ctadl_index_simple::names::{self, alloc, cx, global_id, sig, stmt};
+use ctadl_index_simple::names::{self, alloc, cx, global_id, stmt};
 
 mod common;
 
@@ -79,9 +79,9 @@ fn call_sites(h: &HybridAnalysis, s: &str) -> BTreeSet<(Proc, Proc)> {
         .collect()
 }
 
-/// `dispatch_to(w, FNPTR_SIG, callee)` alone.
+/// `w : $fn:callee` alone: `w` holds `callee`'s function value.
 fn fn_guard(w: AccessPath, callee: &str) -> Cond {
-    Cond::from_guards([Guard::dispatch_to(w, sig(FNPTR_SIG), p(callee))])
+    Cond::from_guards([Guard::class_is(w, names::ty(&format!("$fn:{callee}")))])
 }
 
 fn entry(b: &mut B, name: &str) {
@@ -269,7 +269,7 @@ fn a_local_function_pointer_is_resolved_unconditionally() {
 }
 
 // `g(p, a) { p(a) }` called with `&f` and with `&h`: `g` decides its call
-// once per witnessed target, each under `par_0@g ⇝ target`, and each caller
+// once per witnessed target, each under `par_0@g : $fn:target`, and each caller
 // discharges only its own. The two callers' arguments never mix.
 #[test]
 fn a_function_pointer_parameter_is_decided_per_caller() {

@@ -140,9 +140,10 @@ fn l25() -> Stmt {
     stmt("L25")
 }
 
-/// `par_i@q ⇝ callee` for Figure 1's `poly(Obj)`.
+/// `par_i@q : C`, the class whose `poly(Obj)` is `callee`, `C.poly`, in Figure 1.
 fn dispatch(_q: &str, i: ArgIdx, callee: &str) -> Guard {
-    Guard::dispatch_to(AccessPath::param(i), sig("poly(Obj)"), p(callee))
+    let class = callee.split('.').next().unwrap();
+    Guard::class_is(AccessPath::param(i), ctadl_index_simple::names::ty(class))
 }
 
 #[test]
@@ -170,8 +171,8 @@ fn foo_and_mid_decide_the_critical_call_conditionally() {
     assert_eq!(
         rendered(&summaries, "FacadeImpl.foo"),
         [
-            "ret@FacadeImpl.foo ⊇ par_2@FacadeImpl.foo if par_1@FacadeImpl.foo ⇝ Y.poly",
-            "ret@FacadeImpl.foo ⊇ {l14} if par_1@FacadeImpl.foo ⇝ Z.poly",
+            "ret@FacadeImpl.foo ⊇ par_2@FacadeImpl.foo if par_1@FacadeImpl.foo : Y",
+            "ret@FacadeImpl.foo ⊇ {l14} if par_1@FacadeImpl.foo : Z",
         ]
     );
     // mid has no critical statement of its own; the guard was renamed onto
@@ -179,16 +180,16 @@ fn foo_and_mid_decide_the_critical_call_conditionally() {
     assert_eq!(
         rendered(&summaries, "FacadeImpl.mid"),
         [
-            "ret@FacadeImpl.mid ⊇ par_2@FacadeImpl.mid if par_1@FacadeImpl.mid ⇝ Y.poly",
-            "ret@FacadeImpl.mid ⊇ {l14} if par_1@FacadeImpl.mid ⇝ Z.poly",
+            "ret@FacadeImpl.mid ⊇ par_2@FacadeImpl.mid if par_1@FacadeImpl.mid : Y",
+            "ret@FacadeImpl.mid ⊇ {l14} if par_1@FacadeImpl.mid : Z",
         ]
     );
     for q in ["FacadeImpl.foo", "FacadeImpl.mid"] {
         assert_eq!(
             decisions(&h, q, "L25"),
             set(&[
-                &format!("Y.poly if par_1@{q} ⇝ Y.poly"),
-                &format!("Z.poly if par_1@{q} ⇝ Z.poly"),
+                &format!("Y.poly if par_1@{q} : Y"),
+                &format!("Z.poly if par_1@{q} : Z"),
             ]),
         );
     }
@@ -495,7 +496,7 @@ fn recursion_terminates_without_a_k_limit() {
     // and out to `main`.
     assert_eq!(
         decisions(&h, "rec", "R2"),
-        set(&["Y.poly if par_0@rec ⇝ Y.poly"])
+        set(&["Y.poly if par_0@rec : Y"])
     );
     assert!(
         h.demand()
@@ -1080,7 +1081,7 @@ fn a_chained_guard_is_rewritten_in_terms_of_the_feeder() {
     let h = run_hybrid(&chained_guard_program());
     assert_eq!(
         decisions(&h, "mid", "B"),
-        set(&["Y.poly if par_1@mid ⇝ P.get"]),
+        set(&["Y.poly if par_1@mid : P"]),
         "B's guard is restated over the operand that decides A"
     );
     // Q.get is never witnessed — nothing of type Q reaches A's receiver — so
@@ -1385,10 +1386,9 @@ fn critical_call_program() -> Program {
 fn a_decided_critical_call_instantiates_between_its_argument_vertices() {
     let h = run_hybrid(&critical_call_program());
     let s = stmt("H1");
-    let guard = Conds::single(Cond::from_guards([Guard::dispatch_to(
+    let guard = Conds::single(Cond::from_guards([Guard::class_is(
         AccessPath::param(0),
-        sig("poly(Obj)"),
-        p("Y.poly"),
+        ctadl_index_simple::names::ty("Y"),
     )]));
     let (arg0, arg1, res) = (
         AccessPath::arg(s, 0),
@@ -1656,10 +1656,10 @@ fn caller_decided_throw_program(types: &[&str]) -> Program {
 fn a_thrown_value_crosses_a_caller_decided_call_under_its_guard() {
     let h = run_hybrid(&caller_decided_throw_program(&["Y", "Z"]));
     let caught = pt_guarded(&h, "hc", "e@hc");
-    assert_eq!(caught, set(&["par_2@hc if par_0@hc ⇝ Y.poly"]));
+    assert_eq!(caught, set(&["par_2@hc if par_0@hc : Y"]));
     assert!(
         rendered(&h.summaries(), "hc")
-            .contains(&"ret1@hc ⊇ par_2@hc if par_0@hc ⇝ Y.poly".to_string()),
+            .contains(&"ret1@hc ⊇ par_2@hc if par_0@hc : Y".to_string()),
         "{:?}",
         rendered(&h.summaries(), "hc")
     );
@@ -2030,7 +2030,7 @@ fn a_store_through_an_unread_result_gets_no_rows() {
 /// [`common::poly_lib`] with `Y.poly` returning its `q`:
 /// `Y.poly(this, p, q) { p.f = q; return q; }`, `Z.poly(this, p, q) { }`.
 /// Then `g(x, o, v) { G1: r = x.poly(o, v); return r; }` publishes
-/// `ret@g ⊇ par_2@g if par_0@g ⇝ Y.poly`, and one entry per type in `types`,
+/// `ret@g ⊇ par_2@g if par_0@g : Y`, and one entry per type in `types`,
 /// `mc<T>() { o, v fresh; x = new T; mc<T>4: [r =] g(x, o, v); }`.
 fn guarded_return_program(types: &[&str], read: bool) -> Program {
     let mut b = common::poly_lib();
@@ -2075,7 +2075,7 @@ fn an_unread_guarded_result_leaves_the_decisions_unchanged() {
     let r = run_hybrid(&guarded_return_program(&types, true));
 
     assert!(
-        rendered(&r.summaries(), "g").contains(&"ret@g ⊇ par_2@g if par_0@g ⇝ Y.poly".to_string()),
+        rendered(&r.summaries(), "g").contains(&"ret@g ⊇ par_2@g if par_0@g : Y".to_string()),
         "{:?}",
         rendered(&r.summaries(), "g")
     );
@@ -2457,6 +2457,6 @@ fn an_undecided_critical_site_has_no_edges() {
     // In `hc` the call's only edge is `Y.poly`'s store, under its guard.
     assert_eq!(
         edges_within_call(&h, "hc", "C1"),
-        set(&["⟨C1⟩:arg1.f ⊇ ⟨C1⟩:arg2 if {par_0@hc ⇝ Y.poly}"])
+        set(&["⟨C1⟩:arg1.f ⊇ ⟨C1⟩:arg2 if {par_0@hc : Y}"])
     );
 }

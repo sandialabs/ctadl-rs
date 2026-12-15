@@ -2,7 +2,7 @@
 //!
 //! In [`CondMode::Cartesian`] every [`Conds`] is at most one conjunction:
 //! alternatives that differ in a literal's outcome merge into one set-valued
-//! literal, `p ⇝ {Y, Z}`, and a key some alternative says nothing about is
+//! literal, `p : {Y, Z}`, and a key some alternative says nothing about is
 //! dropped. These tests pin down what that keeps (the outcomes of every
 //! decision a single receiver settles), what it loses (correlations between
 //! two receivers), and that it is sound: every DNF fact is still there.
@@ -100,11 +100,11 @@ fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// `par_i@p : {C, ...}`, the classes of `C.poly, ...`.
 fn ds(_p: &str, i: ArgIdx, callees: &[&str]) -> Guard {
-    Guard::dispatch_any(
+    Guard::class_any(
         AccessPath::param(i),
-        names::sig("poly(Obj)"),
-        callees.iter().map(|c| p(c)),
+        callees.iter().map(|c| names::ty(c.split('.').next().unwrap())),
     )
 }
 
@@ -213,7 +213,7 @@ fn both_store_program() -> Program {
 }
 
 // In DNF `hc` publishes the store twice, once per callee. In Cartesian the
-// two merge into one literal, `par_0@hc ⇝ {Y.poly, Z.poly}`, which `mid`
+// two merge into one literal, `par_0@hc : {Y, Z}`, which `mid`
 // renames onto its own parameter. A `Z` allocation dispatches to `Z.poly`
 // alone, one of the set's outcomes, so it discharges the literal both at
 // `mcZ` and, through `mid`, at `mm`.
@@ -226,19 +226,19 @@ fn a_set_literal_is_discharged_by_an_allocation_of_one_outcome() {
     assert_eq!(
         rendered(&h, "hc"),
         [
-            "par_1@hc.f ⊇ par_2@hc if par_0@hc ⇝ Y.poly",
-            "par_1@hc.f ⊇ par_2@hc if par_0@hc ⇝ Z.poly",
+            "par_1@hc.f ⊇ par_2@hc if par_0@hc : Y",
+            "par_1@hc.f ⊇ par_2@hc if par_0@hc : Z",
         ]
     );
 
     let h = run_in(&l, CondMode::Cartesian, &prog);
     assert_eq!(
         rendered(&h, "hc"),
-        ["par_1@hc.f ⊇ par_2@hc if par_0@hc ⇝ {Y.poly, Z.poly}"]
+        ["par_1@hc.f ⊇ par_2@hc if par_0@hc : {Y, Z}"]
     );
     assert_eq!(
         rendered(&h, "mid"),
-        ["par_1@mid.f ⊇ par_2@mid if par_0@mid ⇝ {Y.poly, Z.poly}"]
+        ["par_1@mid.f ⊇ par_2@mid if par_0@mid : {Y, Z}"]
     );
     assert_eq!(pt(&h, "mcZ", "o", &["f"]), set(&["{lv@mcZ}"]));
     assert_eq!(pt(&h, "mcY", "o", &["f"]), set(&["{lv@mcY}"]));
@@ -304,8 +304,8 @@ fn cartesian_keeps_decisions_that_one_receiver_settles() {
 /// with the types their names give, and `u`, `v` fresh at `lu@m`, `lv@m`,
 /// and call `r = h(x1, x2, u, v)`.
 ///
-/// DNF keeps `ret@h ⊇ par_2@h if (x1 ⇝ Y ∧ x2 ⇝ Y) ∨ (x1 ⇝ Z ∧ x2 ⇝ Z)`.
-/// Cartesian merges that to `x1 ⇝ {Y, Z} ∧ x2 ⇝ {Y, Z}`, which `mYZ`'s
+/// DNF keeps `ret@h ⊇ par_2@h if (x1 : Y ∧ x2 : Y) ∨ (x1 : Z ∧ x2 : Z)`.
+/// Cartesian merges that to `x1 : {Y, Z} ∧ x2 : {Y, Z}`, which `mYZ`'s
 /// `(Y, Z)` satisfies, so `mYZ` gets `lu` too: the correlation is lost.
 fn correlated_program() -> Program {
     let mut b = B::default();
@@ -344,10 +344,10 @@ fn cartesian_loses_only_the_correlation_between_receivers() {
     assert_eq!(
         rendered(&dnf, "h"),
         [
-            "ret@h ⊇ par_2@h if par_0@h ⇝ Y.poly ∧ par_1@h ⇝ Y.poly",
-            "ret@h ⊇ par_2@h if par_0@h ⇝ Z.poly ∧ par_1@h ⇝ Z.poly",
-            "ret@h ⊇ par_3@h if par_0@h ⇝ Y.poly ∧ par_1@h ⇝ Z.poly",
-            "ret@h ⊇ par_3@h if par_0@h ⇝ Z.poly ∧ par_1@h ⇝ Y.poly",
+            "ret@h ⊇ par_2@h if par_0@h : Y ∧ par_1@h : Y",
+            "ret@h ⊇ par_2@h if par_0@h : Z ∧ par_1@h : Z",
+            "ret@h ⊇ par_3@h if par_0@h : Y ∧ par_1@h : Z",
+            "ret@h ⊇ par_3@h if par_0@h : Z ∧ par_1@h : Y",
         ]
     );
     assert_eq!(pt(&dnf, "mYY", "r", &[]), set(&["{lu@mYY}"]));
@@ -358,8 +358,8 @@ fn cartesian_loses_only_the_correlation_between_receivers() {
     assert_eq!(
         rendered(&cart, "h"),
         [
-            "ret@h ⊇ par_2@h if par_0@h ⇝ {Y.poly, Z.poly} ∧ par_1@h ⇝ {Y.poly, Z.poly}",
-            "ret@h ⊇ par_3@h if par_0@h ⇝ {Y.poly, Z.poly} ∧ par_1@h ⇝ {Y.poly, Z.poly}",
+            "ret@h ⊇ par_2@h if par_0@h : {Y, Z} ∧ par_1@h : {Y, Z}",
+            "ret@h ⊇ par_3@h if par_0@h : {Y, Z} ∧ par_1@h : {Y, Z}",
         ]
     );
     for m in ["mYY", "mZZ", "mYZ"] {
@@ -423,7 +423,7 @@ fn cartesian_points_and_resolve_include_dnfs() {
         for cs in all_conds(&dnf) {
             for g in cs.iter().flat_map(|c| c.guards().iter()) {
                 assert!(
-                    g.callees().len() <= 1 && g.consts().len() <= 1,
+                    g.classes().len() <= 1 && g.consts().len() <= 1,
                     "{name}: DNF built the set literal {g:?}"
                 );
             }

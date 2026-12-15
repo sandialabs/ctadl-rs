@@ -299,7 +299,7 @@ fn global_to_global_program() -> Program {
 }
 
 /// ```text
-/// h(x, v)  { t = x.poly(v); $C.f = t; }   // $C.f ⊇ v only if x ⇝ Y.poly
+/// h(x, v)  { t = x.poly(v); $C.f = t; }   // $C.f ⊇ v only if x : Y
 /// mainY()  { r = new Y; o = new Obj; h(r, o); }
 /// mainZ()  { r = new Z; o = new Obj; h(r, o); }
 /// reader() { y = $C.f; }
@@ -411,7 +411,7 @@ fn storer_called_program() -> Program {
 }
 
 /// ```text
-/// h(x)     { o = new Obj; t = x.poly(o); $C.f = t; }   // $C.f ∋ lo@h only if x ⇝ Y.poly
+/// h(x)     { o = new Obj; t = x.poly(o); $C.f = t; }   // $C.f ∋ lo@h only if x : Y
 /// mainY()  { r = new Y; h(r); }
 /// mainZ()  { r = new Z; h(r); }
 /// reader() { y = $C.f; }
@@ -471,12 +471,12 @@ fn read_through_prefix_program() -> Program {
 
 /// ```text
 /// w()    { a = new A; $C.f = a; }
-/// q(x)   { y = x.poly(x); y.f = $C.f; }   // y ∋ par_0@q only if x ⇝ Y.poly
+/// q(x)   { y = x.poly(x); y.f = $C.f; }   // y ∋ par_0@q only if x : Y
 /// main() { o = new Y; q(o); }             // entry
 /// ```
 ///
 /// The store rule turns `y.f ⊇ $C.f` into the read edge
-/// `par_0@q.f ⊇ $C.f if par_0@q ⇝ Y.poly`: a read of a global that is
+/// `par_0@q.f ⊇ $C.f if par_0@q : Y`: a read of a global that is
 /// itself guarded.
 fn guarded_read_program() -> Program {
     let mut b = poly_lib();
@@ -637,7 +637,7 @@ fn a_flow_between_globals_is_a_frame_edge() {
 }
 
 // A store into a global under a guard is published guarded, with the
-// global as one root: `$C.f ⊇ par_1@h if par_0@h ⇝ Y.poly`. It enters the
+// global as one root: `$C.f ⊇ par_1@h if par_0@h : Y`. It enters the
 // frame only where a caller discharges the guard: `mainY` (passing a `Y`)
 // makes it `$C.f ∋ lo@mainY` unconditionally, `mainZ` (passing a `Z`) gets
 // nothing. So the frame, and a reader of `$C.f`, hold exactly `lo@mainY`.
@@ -647,7 +647,7 @@ fn a_conditional_store_to_a_global_pools_only_where_discharged() {
     let h = run_hybrid(&conditional_store_program());
     assert_eq!(
         rendered(&h.summaries(), "h"),
-        ["$C.f ⊇ par_1@h if par_0@h ⇝ Y.poly"]
+        ["$C.f ⊇ par_1@h if par_0@h : Y"]
     );
     let cf = gp("C", "f", &[]);
     assert_eq!(always_objs(&h, &p("mainY"), &cf), set(&["{lo@mainY}"]));
@@ -840,7 +840,7 @@ fn an_unconditional_store_into_a_global_is_not_published() {
 // A guarded store into a global is still published, until a caller
 // discharges it; from there it pools and is published no further.
 // - The `pub_edge` case: `conditional_store_program`'s `h` still publishes
-//   `$C.f ⊇ par_1@h if par_0@h ⇝ Y.poly`, and it pools only at `mainY`.
+//   `$C.f ⊇ par_1@h if par_0@h : Y`, and it pools only at `mainY`.
 // - The `pub_points` case: `guarded_alloc_store_program`'s `h` publishes
 //   `$C.f ∋ lo@h` under its guard, never always. `mainY` discharges it and
 //   holds `lo@h` at `$C.f` always, which pools, but publishes nothing at
@@ -851,7 +851,7 @@ fn a_guarded_store_into_a_global_is_still_published() {
     let cf = gp("C", "f", &[]);
     assert_eq!(
         rendered(&h.summaries(), "h"),
-        ["$C.f ⊇ par_1@h if par_0@h ⇝ Y.poly"]
+        ["$C.f ⊇ par_1@h if par_0@h : Y"]
     );
     assert_eq!(always_objs(&h, &p("mainY"), &cf), set(&["{lo@mainY}"]));
     assert_eq!(objs(&h, &p("mainZ"), &cf), set(&[]));
@@ -915,7 +915,7 @@ fn a_read_through_a_prefix_lands_at_the_extended_destination() {
 }
 
 // A read edge keeps its condition: in `q`, the store rule makes
-// `par_0@q.f ⊇ $C.f` a read edge under `par_0@q ⇝ Y.poly`, so the frame's
+// `par_0@q.f ⊇ $C.f` a read edge under `par_0@q : Y`, so the frame's
 // `lA` lands at `par_0@q.f` under that guard, never always, and is
 // published guarded. `main` passes a `Y`, discharges it, and gets `lA` at
 // `o.f`. `q` holds nothing keyed at `$C.f`.

@@ -675,6 +675,8 @@ evidence.
     a conjunction (phase 27).
   - A guard is keyed by the callee, not by ctadl's target object (spec §7.3), so classes that
     share an implementation share a condition. No corpus row differed by it (phase 27).
+    *Changed after the port: a dispatch guard names the receiver's classes, keyed by the
+    receiver alone; see "After the port" below.*
   - The ladder: super calls, dispatch models and CHA stay in codegen (spec §7.17). The engine
     takes `call` as resolved and every `callee_info` site as critical. Lua's mixed strategy is
     critical only, and bodiless resolvents are dropped (phase 14; phase 27 `resolved_call` A 36
@@ -780,3 +782,29 @@ engine record with `alias_rule` and `context_insensitive`), run with this build:
 - `ctadl index tnt-basic1` on the same store (its import is still readable) writes a format-9
   index with `"engine":"simple"` and no `alias_rule` or `context_insensitive`, and `ctadl query`
   then runs (1 source, 1 sink, exit 0).
+
+## After the port: a dispatch guard names the receiver's classes
+
+S's dispatch guard `Dispatch { recv, sig, callees }` (`p ⇝ Y.poly`) was keyed by `(recv, sig)`,
+so calls of different methods on one receiver got independent guards, and a function making `n`
+such calls with two targets each held conditions of up to `2^n` alternatives, though the receiver
+has one dynamic class. The guard is now `Class { recv, classes }` (`p : Y`,
+`ctadl-index/engines/simple/src/cond.rs`): `pt(recv)` holds an object of one of `classes`. A
+critical call's dispatch to `f` is decided under the classes whose `lookup` of its signature is
+`f` (`dispatch_classes`, `analysis.rs`), and a guard is discharged by an allocation whose type is
+in the set. The key is `recv` alone, so guards from different calls on one receiver imply one
+another (`p : Y` implies `p : {Y, Y2}`) or are the same guard; the `2^n` alternatives become as
+many as the receiver's classes.
+
+This is the design of ctadl's legacy engine, whose `Decision` was "formal `n.p` holds call target
+`t`", keyed by the target object (the class), not the method (`decision.rs`, deleted in
+`b6ed94ca6`; S's spec §7.3 chose S's callee key instead). Unlike that `Decision`, a guard names
+the set of classes that dispatch to one callee, so classes sharing an implementation still share
+one condition.
+
+The requirement is the same as S's: "`pt(recv)` holds an object whose class dispatches `sig` to
+`f`" is "`pt(recv)` holds an object of a class in `{C | lookup(C, sig) = f}`". What changes is
+that the antichain can now see that two calls' guards agree. Parity with S
+(`simple/tests/parity.rs`) rewrites each of S's `p ⇝ f` as `p : <classes of f>` from S's own
+`lookup` before comparing; every fixture is equal after the rewrite. Tests whose expected text
+named a callee now name its class (`⇝ Y.poly` is `: Y`); no expected fact changed.

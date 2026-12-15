@@ -277,7 +277,7 @@ fn suffix_congruence_extends_a_multi_segment_source() {
 /// `Y.poly(this, obj) { return obj; }` and `Z.poly(this, obj) { return new
 /// Obj; }`, the lookup table that dispatches to them, and
 /// `h(x, p, a) { t = x.poly(p); t.g = a; }`, whose summary is the
-/// conditional `par_1@h.g ⊇ par_2@h if par_0@h ⇝ Y.poly`.
+/// conditional `par_1@h.g ⊇ par_2@h if par_0@h : Y`.
 fn conditional_store_lib() -> B {
     let mut b = B::default();
     b.prog.lookup = vec![
@@ -319,7 +319,7 @@ fn a_conditional_base_keeps_its_condition_through_the_store() {
     let h = run_hybrid(&conditional_base_program());
     assert_eq!(
         rendered(&h.summaries(), "h"),
-        ["par_1@h.g ⊇ par_2@h if par_0@h ⇝ Y.poly"]
+        ["par_1@h.g ⊇ par_2@h if par_0@h : Y"]
     );
     assert_eq!(pt(&h, "mainY", "o", &["g"]), set(&["{la@mainY}"]));
     assert_eq!(pt(&h, "mainZ", "o", &["g"]), set(&[]));
@@ -341,7 +341,7 @@ fn conditional_summary_program() -> Program {
 }
 
 // The store rule on an instantiated edge keeps that edge's condition.
-// `k(x, p, a) { h(x, p, a); }` instantiates `p.g ⊇ a` under `x ⇝ Y.poly`,
+// `k(x, p, a) { h(x, p, a); }` instantiates `p.g ⊇ a` under `x : Y`,
 // which resolves onto `par_0@k`. The store moves onto `par_1@k`, which `p`
 // holds unconditionally, so `k` publishes the renamed guard alone. An entry
 // passing a `Y` sees the store; one passing a `Z` does not.
@@ -350,14 +350,14 @@ fn a_conditional_summary_stores_through_a_formal_under_the_renamed_guard() {
     let h = run_hybrid(&conditional_summary_program());
     assert_eq!(
         rendered(&h.summaries(), "k"),
-        ["par_1@k.g ⊇ par_2@k if par_0@k ⇝ Y.poly"]
+        ["par_1@k.g ⊇ par_2@k if par_0@k : Y"]
     );
     assert_eq!(pt(&h, "mainY", "o", &["g"]), set(&["{la@mainY}"]));
     assert_eq!(pt(&h, "mainZ", "o", &["g"]), set(&[]));
 }
 
 // A guard renamed onto a per-call vertex. At the known call `K1: h(x, p, a)`
-// in `k`, `h`'s `par_1@h.g ⊇ par_2@h if par_0@h ⇝ Y.poly` lands between
+// in `k`, `h`'s `par_1@h.g ⊇ par_2@h if par_0@h : Y` lands between
 // K1's own vertices, `⟨K1⟩:arg1.g ⊇ ⟨K1⟩:arg2`, with its guard on
 // `⟨K1⟩:arg0`. That guard is open in `k`, so the fact is staged, and it
 // resolves through the wiring `⟨K1⟩:arg0 ⊇ x@k` onto `par_0@k`. `k`
@@ -366,7 +366,7 @@ fn a_conditional_summary_stores_through_a_formal_under_the_renamed_guard() {
 fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
     let h = run_hybrid(&conditional_summary_program());
     let s = stmt("K1");
-    let dispatch = |recv: AccessPath| Guard::dispatch_to(recv, sig("poly(Obj)"), p("Y.poly"));
+    let dispatch = |recv: AccessPath| Guard::class_is(recv, ctadl_index_simple::names::ty("Y"));
     let (sup, sub) = (AccessPath::arg(s, 1).field("g"), AccessPath::arg(s, 2));
 
     let open = Cond::from_guards([dispatch(AccessPath::arg(s, 0))]);
@@ -398,7 +398,7 @@ fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
 
     assert_eq!(
         rendered(&h.summaries(), "k"),
-        ["par_1@k.g ⊇ par_2@k if par_0@k ⇝ Y.poly"]
+        ["par_1@k.g ⊇ par_2@k if par_0@k : Y"]
     );
     assert_eq!(pt(&h, "mainY", "o", &["g"]), set(&["{la@mainY}"]));
     assert_eq!(pt(&h, "mainZ", "o", &["g"]), set(&[]));
@@ -434,15 +434,15 @@ fn conjoined_conditions_program() -> Program {
 
 // Both conditions at once: the instantiated edge's and the `points` row's.
 // In `k2(x, y, p, a) { t = x.poly(p); h(y, t, a); }`, `h` instantiates
-// `t.g ⊇ a` under `par_1@k2 ⇝ Y.poly`, and `t` holds `par_2@k2` only under
-// `par_0@k2 ⇝ Y.poly`. The published store needs both; neither alone is
+// `t.g ⊇ a` under `par_1@k2 : Y`, and `t` holds `par_2@k2` only under
+// `par_0@k2 : Y`. The published store needs both; neither alone is
 // sound. Of the four entries, only the one passing two `Y`s sees it.
 #[test]
 fn a_store_on_an_instantiated_edge_conjoins_both_conditions() {
     let h = run_hybrid(&conjoined_conditions_program());
     assert_eq!(
         rendered(&h.summaries(), "k2"),
-        ["par_2@k2.g ⊇ par_3@k2 if par_0@k2 ⇝ Y.poly ∧ par_1@k2 ⇝ Y.poly"]
+        ["par_2@k2.g ⊇ par_3@k2 if par_0@k2 : Y ∧ par_1@k2 : Y"]
     );
     assert_eq!(pt(&h, "mainYY", "o", &["g"]), set(&["{la@mainYY}"]));
     for main in ["mainYZ", "mainZY", "mainZZ"] {

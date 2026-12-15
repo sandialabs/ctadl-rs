@@ -137,9 +137,10 @@
 //! **`Guard`**, where `<outcomes>` is the single outcome's escaped name when
 //! there is one, and otherwise `{`, the escaped names sorted and joined by
 //! `, ` (comma, space), and `}`:
-//! - a dispatch guard is `<recv> ⇝ <outcomes>` (U+21DD between single
-//!   spaces), e.g. `par_1@FacadeImpl.foo ⇝ Y.poly`, `par_1@f ⇝ {Y.poly,
-//!   Z.poly}`. The signature is not written;
+//! - a dispatch guard is `<recv> : <outcomes>`, its classes, e.g.
+//!   `par_1@FacadeImpl.foo : Y`, `par_1@f : {Y, Z}`. The simple design
+//!   wrote `<recv> ⇝ <callees>` instead (U+21DD), its guard naming the
+//!   call's callee rather than the receiver's classes;
 //! - an index guard on constants is `<index> ∋ <outcomes>` (U+220B);
 //! - an index guard on an allocation is `<index> ∋ new`.
 //!
@@ -176,7 +177,7 @@
 //! of its `pub_edge.tsv` reads
 //!
 //! ```text
-//! FacadeImpl.foo→ret@FacadeImpl.foo→par_2@FacadeImpl.foo→{par_1@FacadeImpl.foo ⇝ Y.poly}
+//! FacadeImpl.foo→ret@FacadeImpl.foo→par_2@FacadeImpl.foo→{par_1@FacadeImpl.foo : Y}
 //! ```
 
 use std::fs;
@@ -191,7 +192,7 @@ use ctadl_ir::cir::{Offset, PathSegment, Symbol};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Cx, PtVal, Show};
 use crate::analysis::{Decision, Fact, HybridAnalysis};
-use crate::cond::{Cond, Conds, Guard};
+use crate::cond::{Classes, Cond, Conds, Guard};
 use crate::ir::{FormalType, GLOBAL_FRAME, IntentKind, Path, Program, Slot};
 use crate::names;
 
@@ -993,6 +994,13 @@ impl Column for Guard {
     }
 }
 
+/// Written as a guard's outcomes.
+impl Column for Classes {
+    fn put(&self, cx: Cx<'_>, out: &mut String) {
+        put_classes(out, cx, self.as_slice());
+    }
+}
+
 impl Column for Cond {
     fn put(&self, cx: Cx<'_>, out: &mut String) {
         put_cond(out, cx, self);
@@ -1208,15 +1216,10 @@ pub fn put_outcomes<T: AsRef<str>>(out: &mut String, items: &[T]) {
 /// Appends a guard, in `cx`.
 fn put_guard(out: &mut String, cx: Cx<'_>, g: &Guard) {
     match g {
-        Guard::Dispatch { recv, callees, .. } => {
+        Guard::Class { recv, classes } => {
             put_access_path(out, cx, recv);
-            out.push_str(" ⇝ ");
-            let names: Vec<_> = callees
-                .as_slice()
-                .iter()
-                .map(|p| cx.names.function(*p))
-                .collect();
-            put_outcomes(out, &names);
+            out.push_str(" : ");
+            put_classes(out, cx, classes.as_slice());
         }
         Guard::IndexConst { index, values } => {
             put_access_path(out, cx, index);
@@ -1229,6 +1232,12 @@ fn put_guard(out: &mut String, cx: Cx<'_>, g: &Guard) {
             out.push_str(" ∋ new");
         }
     }
+}
+
+/// Appends classes as a guard's outcomes, in `cx`.
+fn put_classes(out: &mut String, cx: Cx<'_>, classes: &[CallTargetObject]) {
+    let names: Vec<_> = classes.iter().map(|t| cx.names.object(*t)).collect();
+    put_outcomes(out, &names);
 }
 
 /// Appends a condition, in `cx`.
@@ -1436,7 +1445,9 @@ mod tests {
     }
 
     /// Guards, conditions and facts are written as the simple design wrote
-    /// Figure 1's relations.
+    /// Figure 1's relations, except that a dispatch guard names the
+    /// receiver's classes where the simple design named the callee: those
+    /// lines are checked against the text, not against its dump.
     #[test]
     fn guards_conditions_and_facts_are_written_as_in_figure1s_dump() {
         names::reset_names();
@@ -1449,50 +1460,41 @@ mod tests {
         ]
         .map(names::proc_);
         let [l25, l28, l31b] = ["L25", "L28", "L31b"].map(names::stmt);
-        let to = |recv, callee| Guard::dispatch_to(recv, names::sig("poly(Obj)"), callee);
+        let [ty, tz] = ["Y", "Z"].map(names::ty);
+        let to = |recv, class| Guard::class_is(recv, class);
         let when = |g| Conds::single(Cond::from_guards([g]));
 
-        let line = row(&(bar1, to(AccessPath::arg(l31b, 1), y)));
-        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:arg1 ⇝ Y.poly");
-        assert_dumped("figure1", "open_guard", &line);
+        let line = row(&(bar1, to(AccessPath::arg(l31b, 1), ty)));
+        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:arg1 : Y");
 
         let line = row(&(
             mid,
-            to(AccessPath::arg(l28, 1), z),
-            Some(to(AccessPath::param(1), z)),
+            to(AccessPath::arg(l28, 1), tz),
+            Some(to(AccessPath::param(1), tz)),
             Conds::always(),
         ));
         assert_eq!(
             line,
-            "FacadeImpl.mid\t⟨L28⟩:arg1 ⇝ Z.poly\tSome(par_1@FacadeImpl.mid ⇝ Z.poly)\t{true}"
+            "FacadeImpl.mid\t⟨L28⟩:arg1 : Z\tSome(par_1@FacadeImpl.mid : Z)\t{true}"
         );
-        assert_dumped("figure1", "guard_alt", &line);
         let line = row(&(
             bar1,
-            to(AccessPath::arg(l31b, 1), y),
+            to(AccessPath::arg(l31b, 1), ty),
             None::<Guard>,
             Conds::always(),
         ));
-        assert_dumped("figure1", "guard_alt", &line);
+        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:arg1 : Y\tNone\t{true}");
 
-        let line = row(&(foo, l25, z, when(to(AccessPath::param(1), z))));
-        assert_eq!(
-            line,
-            "FacadeImpl.foo\tL25\tZ.poly\t{par_1@FacadeImpl.foo ⇝ Z.poly}"
-        );
-        assert_dumped("figure1", "resolve", &line);
+        let line = row(&(foo, l25, z, when(to(AccessPath::param(1), tz))));
+        assert_eq!(line, "FacadeImpl.foo\tL25\tZ.poly\t{par_1@FacadeImpl.foo : Z}");
 
         let l14 = PtVal::Tag(names::alloc("l14"));
         let line = row(&(
             bar1,
             Fact::Points(AccessPath::arg_ret(l31b), l14),
-            Cond::from_guards([to(AccessPath::arg(l31b, 1), z)]),
+            Cond::from_guards([to(AccessPath::arg(l31b, 1), tz)]),
         ));
-        assert_eq!(
-            line,
-            "FacadeImpl.bar1\t⟨L31b⟩:res ∋ {l14}\t⟨L31b⟩:arg1 ⇝ Z.poly"
-        );
-        assert_dumped("figure1", "raw", &line);
+        assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:res ∋ {l14}\t⟨L31b⟩:arg1 : Z");
         let line = row(&(
             bar1,
             Fact::Edge(AccessPath::arg_ret(l31b), AccessPath::arg(l31b, 2)),
@@ -1511,10 +1513,9 @@ mod tests {
     #[test]
     fn conditions_are_written_sorted_by_their_text() {
         names::reset_names();
-        let [d, c, b, a] = ["polyD", "polyC", "polyB", "polyA"].map(names::proc_);
+        let [d, c, b, a] = ["polyD", "polyC", "polyB", "polyA"].map(names::ty);
         let foo = names::proc_("foo");
-        let sig = names::sig("$fnptr");
-        let to = |callee| Guard::dispatch_to(AccessPath::param(0), sig, callee);
+        let to = |class| Guard::class_is(AccessPath::param(0), class);
         let conds = Conds::from_conds([c, b, a].map(|x| Cond::from_guards([to(d), to(x)])));
         let line = row(&(
             foo,
@@ -1524,10 +1525,9 @@ mod tests {
         ));
         assert_eq!(
             line,
-            "foo\tret@foo.dst\tpar_1@foo.src\t{par_0@foo ⇝ polyA ∧ par_0@foo ⇝ polyD \
-             | par_0@foo ⇝ polyB ∧ par_0@foo ⇝ polyD | par_0@foo ⇝ polyC ∧ par_0@foo ⇝ polyD}"
+            "foo\tret@foo.dst\tpar_1@foo.src\t{par_0@foo : polyA ∧ par_0@foo : polyD \
+             | par_0@foo : polyB ∧ par_0@foo : polyD | par_0@foo : polyC ∧ par_0@foo : polyD}"
         );
-        assert_dumped("tnt-decision_set_precision", "pub_edge", &line);
 
         let go = names::proc_("go");
         let has = |w: AccessPath, v: &str| Guard::index_is(w, names::cnst(v));
@@ -1577,14 +1577,13 @@ mod tests {
             "getP\t[π]"
         );
 
-        // Several outcomes are written in braces, sorted by name. The rules
-        // build one outcome a guard, so no dump holds this.
+        // Several outcomes are written in braces, sorted by name.
         let line = row(&(
             foo,
-            Guard::dispatch_any(AccessPath::param(1), sig, [d, a]),
+            Guard::class_any(AccessPath::param(1), [d, a]),
             Guard::index_any(AccessPath::param(2), [names::cnst("b"), names::cnst("a")]),
         ));
-        assert_eq!(line, "foo\tpar_1@foo ⇝ {polyA, polyD}\tpar_2@foo ∋ {a, b}");
+        assert_eq!(line, "foo\tpar_1@foo : {polyA, polyD}\tpar_2@foo ∋ {a, b}");
         assert_eq!(row(&(foo, Conds::default())), "foo\t{}");
     }
 

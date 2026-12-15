@@ -53,10 +53,11 @@
 //!    witness only costs work.
 //! 5. **Conditional decisions.** The holder decides the statement *once
 //!    per witnessed outcome*, each under a [`Guard`] stated over its
-//!    parameter: "if `par_1@foo` dispatches `poly(Obj)` to `Y.poly`". The
-//!    consequences are instantiated at the statement's vertices under that
-//!    guard: the chosen callee's summary between the call's vertices, or
-//!    the edge through an `lv[v]` access's base. The guard is conjoined to
+//!    parameter: "if `par_1@foo` holds an object of class `Y`"
+//!    ([`HybridAnalysis::dispatch_classes`]). The consequences are
+//!    instantiated at the statement's vertices under that guard: the chosen
+//!    callee's summary between the call's vertices, or the edge through an
+//!    `lv[v]` access's base. The guard is conjoined to
 //!    the condition under which the operand points to that parameter path,
 //!    which is itself guarded when the path arrived through an earlier
 //!    decision: `r = par_1.m(); r.n()` decides `n` under the guard of `m`
@@ -205,7 +206,7 @@ use ctadl_index::facts::{FlowVariable, GLOBAL_FRAME};
 use ctadl_ir::cir::{PathSegment, Symbol};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, PtVal, Show, fmt_segment};
-use crate::cond::{Cond, Conds, Guard, Guarded, HybridSummary, guarded_cmp_in};
+use crate::cond::{Classes, Cond, Conds, Guard, Guarded, HybridSummary, class_set, guarded_cmp_in};
 use crate::ir::{
     ACTION_FIELD, Alloc, ArgIdx, COMPONENT_FIELD, Const, Field, FormalType, INTENT_FIELD,
     IntentKind, IntentKindExt, IntoRoot, Line, Path, Proc, Program, RetIdx, Root, Sig, Stmt,
@@ -357,6 +358,14 @@ ascent_source! { hybrid_rules:
     relation crit_sig(Stmt, Sig);
     crit_sig(s.clone(), sig.clone()) <-- call_crit(s), virtual_call(s, _, sig);
     crit_sig(s.clone(), fnptr_sig()) <-- call_crit(s), indirect_call(s, _);
+
+    /// `dispatch_classes(sig, callee, cs)`: `cs` is every class whose lookup
+    /// of the critical signature `sig` is `callee`.
+    relation dispatch_classes(Sig, Proc, Classes);
+    relation crit_dispatch(Sig, Proc);
+    crit_dispatch(sig.clone(), callee.clone()) <-- crit_sig(_, sig), lookup(_, sig, callee);
+    dispatch_classes(sig.clone(), callee.clone(), cs) <--
+        crit_dispatch(sig, callee), agg cs = class_set(t) in lookup(t, sig, callee);
 
     /// The operand whose points-to set decides the statement: the receiver
     /// of a virtual call, the callee operand of an indirect call, the index
@@ -712,11 +721,11 @@ ascent_source! { hybrid_rules:
         points(m, recv, ?PtVal::Tag(l), cs),
         alloc_type(l, t), crit_sig(s, sig), lookup(t, sig, callee);
     resolve(m.clone(), s.clone(), callee.clone(), cs.and_guard(
-            Guard::dispatch_to(w.clone(), sig.clone(), callee.clone()))) <--
+            Guard::class_in(w.clone(), classes.clone()))) <--
         call_crit(s), crit_origin(m, s), decisive_slot(s, i),
         let recv = AccessPath::arg(*s, *i),
         points(m, recv, ?PtVal::Path(w), cs), if w.base.is_param_of(*m, *m),
-        crit_sig(s, sig), witness(s, callee);
+        crit_sig(s, sig), witness(s, callee), dispatch_classes(sig, callee, classes);
 
     // -- 2, 5. deciding an intent send -----------------------------------
 
@@ -1012,9 +1021,9 @@ ascent_source! { guard_rules:
     /// requirement over one of `q`'s parameters.
     lattice guard_alt(Proc, Guard, Option<Guard>, Conds);
     guard_alt(q.clone(), g.clone(), None, cs.clone()) <--
-        open_guard(q, g), if let Some(sig) = g.sig(),
+        open_guard(q, g), if !g.classes().is_empty(),
         let w = g.path().clone(), points(q, w, ?PtVal::Tag(l), cs),
-        alloc_type(l, t), for callee in g.callees(), lookup(t, sig, callee);
+        alloc_type(l, t), if g.admits_class(t);
     guard_alt(q.clone(), g.clone(), None, cs.clone()) <--
         open_guard(q, g), for c in g.consts(),
         let w = g.path().clone(), points(q, w, ?PtVal::Const(c2), cs), if c2 == c;
