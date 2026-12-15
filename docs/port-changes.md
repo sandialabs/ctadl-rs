@@ -388,6 +388,17 @@ relations the engine does not save use the shared `index_simple`. Changes:
 
 ## Phase 26
 
+- `cargo xtask regression` `apk:manifest-and-intents` stays in `TRIAGE_PENDING`. It is not a
+  port bug: S does not converge on `com.noto_54.apk` either. All runs below are release builds,
+  under DNF. S's rules on the EDB and path set that T's loader builds (1,602,542 suffixes, without
+  T's model and deep seeding) are not converged after 1,833 s, at 10.9 GiB peak, with 4.4 M
+  `points` rows. With only the syntactic paths (24,675) it is still not converged after 1,266 s
+  (7.4 GiB). S's own front end with its default path set had not built the path set after 200 s,
+  at 19 GiB. With only syntactic paths (19,032) it ran 6,502 s, past a 900 s budget, because S
+  checks the budget only between rounds, and was stopped (9.5 GiB). T, stopped at 738 s with models,
+  holds 31.6 M `points` rows (20 GiB peak) and saves 8 explicit and 5 implicit intent pairs, where
+  legacy saves 5 and 1.
+
 ## Phase 27
 
 ## Phase 28
