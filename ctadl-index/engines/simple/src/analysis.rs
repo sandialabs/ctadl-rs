@@ -607,8 +607,8 @@ ascent_source! { hybrid_rules:
     /// - an unconditional value at a global path, which is in the frame.
     lattice pub_points(Proc, AccessPath, PtVal, Conds);
     pub_points(p.clone(), a.clone(), v.clone(), cs.clone()) <--
-        points(p, a, v, cs), if !v.is_path(), if !a.is_address(),
-        out_root(p, a.base, t), if isout(&a.base, *t, &a.accessors),
+        out_root(p, ab, t), points(p, a, v, cs), if a.base == *ab,
+        if !v.is_path(), if !a.is_address(), if isout(&a.base, *t, &a.accessors),
         if !(a.base.is_global() && cs.holds_always());
 
     // -- 1, 5. instantiating summaries ----------------------------------
@@ -906,8 +906,8 @@ ascent_source! { hybrid_rules:
     // `$C.f ∋ $D.h` give `$D.h.g ⊇ src` in `p`, though `p` never reads
     // `$C.f` itself.
     edge(p.clone(), wr, src.clone(), ce.and(cf)) <--
-        global_frame(fr), points(fr, k, ?PtVal::Path(w), cf),
         global_store(p, k, dst), edge(p, dst, src, ce),
+        global_frame(fr), points(fr, k, ?PtVal::Path(w), cf),
         let rest = dst.strip_prefix(k).unwrap_or_default(), if !rest.is_value(),
         path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, &rest);
 }
