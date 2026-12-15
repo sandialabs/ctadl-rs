@@ -431,6 +431,37 @@ fn kr_function_typed_param_is_not_a_cell() {
 }
 
 #[test_log::test]
+fn kr_pointer_param_plus_index_matches_ansi() {
+    // `buf + n` of a K&R pointer formal is pointer arithmetic, as for an ANSI one: which operand
+    // of `+` is the pointer is read off declarations, and a K&R formal's declaration sits between
+    // the parameter list and the body. Read as integer arithmetic, the memory behind `buf` is not
+    // reachable through the result, so what `read(fd, buf + n, len)` writes never reaches `buf`
+    // (zlib's `gz_load`, CVE-2022-37434 d_gzread false negative).
+    let kr = r"
+            char *at(buf, n)
+            char *buf;
+            int n;
+            {
+                return buf + n;
+            }
+        ";
+    let ansi = r"
+            char *at(char *buf, int n) {
+                return buf + n;
+            }
+        ";
+    let (kr_prog, kr_dump) = program_from_string(kr);
+    assert_eq!(
+        kr_dump,
+        program_from_string(ansi).1,
+        "K&R and ANSI spellings lower differently"
+    );
+    let (s, si) = get_summary(kr_prog).unwrap();
+    check_returns_param_in(&s, &si, "at", 0, "");
+    check_returns_param_value_in(&s, &si, "at", 1, "");
+}
+
+#[test_log::test]
 fn basic_param_flow() {
     // Returning a parameter unchanged (`return x;`). The function summary holds a single flow:
     // param 0 reaches the return.
