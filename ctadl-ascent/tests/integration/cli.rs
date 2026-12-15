@@ -1754,7 +1754,28 @@ fn index_version_gate_rejects_an_index_from_before_declared_globals() {
             Err(ctadl_import::Error::IncompatibleIndex {
                 found, expected, ..
             }) => {
-                assert_eq!((found.as_str(), expected.as_str()), ("7", "8"));
+                assert_eq!((found.as_str(), expected.as_str()), ("7", "9"));
+            }
+            other => panic!("expected IncompatibleIndex, got: {other:?}"),
+        }
+    });
+}
+
+/// An index the legacy engine wrote (format 8) is refused: its tables are that engine's results,
+/// and its engine record states options this build no longer has.
+#[test]
+fn index_version_gate_rejects_an_index_from_the_legacy_engine() {
+    run_store_test(|| {
+        let project =
+            AnalysisProject::try_create("gate_legacy", &["nonexistent_import"], SubImports::All)
+                .unwrap();
+        let path = project.index_path().unwrap().join(INDEX_CONFIG_FILE);
+        std::fs::write(&path, r#"{"version":"8"}"#).unwrap();
+        match project.check_index_config() {
+            Err(ctadl_import::Error::IncompatibleIndex {
+                found, expected, ..
+            }) => {
+                assert_eq!((found.as_str(), expected.as_str()), ("8", "9"));
             }
             other => panic!("expected IncompatibleIndex, got: {other:?}"),
         }

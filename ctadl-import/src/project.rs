@@ -199,7 +199,11 @@ pub const PROJECT_CONFIG_FILE: &str = "project_config.json";
 ///   `<root>_index` and `<root>_global`; a flow variable may be a global (tag 4); the index
 ///   gained `globals.parquet`, the project's globals by declaring import, and
 ///   `global_flow.parquet`, the program-level flows between globals.
-pub const INDEX_FORMAT_VERSION: &str = "8";
+/// - `9`: the index engine is the simple Hybrid Inlining design (`docs/port-changes.md`). A
+///   saved path may hold an index segment, `.[c]` or `.[π]`, which an older reader rejects;
+///   `index_config.json`'s engine record no longer has `alias_rule` or `context_insensitive`,
+///   which an older reader requires.
+pub const INDEX_FORMAT_VERSION: &str = "9";
 
 /// The front-end convention options set in the environment to something other than their
 /// default, for [`ArtifactImport::conventions`]. pcode's `CTADL_EXP_INT_ARITH` (`value` by
@@ -248,13 +252,6 @@ pub struct IndexConfig {
 /// to the approximations it was computed under.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EngineRecord {
-    /// Whether the alias summary rule ran (the backward rule's restriction to copy chains rooted
-    /// at a formal).
-    pub alias_rule: bool,
-    /// Whether hybrid inlining's decided call sites were instantiated context-insensitively
-    /// (`--context-insensitive`).
-    #[serde(default)]
-    pub context_insensitive: bool,
     /// Whether every program path gained its `.deref` extension.
     pub deref_paths: bool,
     /// The `--mem2reg` policy the IR passes ran with, `off` for none.

@@ -74,7 +74,6 @@ pub fn load(facts: IndexFacts, call: Vec<(FunctionId, InsnId, FunctionId)>) -> (
         summary,
         deep_summary,
         paths: _,
-        intent_frame: _,
         intent_send,
         intent_filter,
         intent_component,

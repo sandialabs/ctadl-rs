@@ -375,7 +375,6 @@ fn intent_pair_is_the_projection_of_intent_decisions() {
         let f = id(sender);
         let send = calls(&facts, f, id("send"));
         assert_eq!(send.len(), 1, "{sender} sends once");
-        facts.intent_frame.push((f,));
         facts.intent_send.push((
             f,
             send[0],

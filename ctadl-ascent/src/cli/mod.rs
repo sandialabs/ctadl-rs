@@ -83,9 +83,6 @@ pub struct IndexOptions {
     /// strategy, and recorded in the index config either way.
     pub call_policy: crate::codegen::CallPolicy,
     pub prune_unreachable_cfg_nodes: bool,
-    pub alias_rule: bool,
-    /// See [`crate::index_engine::IndexConfig::context_insensitive`].
-    pub context_insensitive: bool,
     /// The threads the IR passes before the index engine (SSA and its cleanups) run on. The
     /// engine itself runs on one.
     pub threads: usize,
@@ -113,8 +110,6 @@ impl Default for IndexOptions {
             strategy: CallResolutionStrategy::Mixed,
             call_policy: crate::codegen::CallPolicy::default(),
             prune_unreachable_cfg_nodes: true,
-            alias_rule: true,
-            context_insensitive: false,
             threads: 1,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
@@ -506,8 +501,6 @@ pub fn index(
         strategy,
         call_policy,
         prune_unreachable_cfg_nodes,
-        alias_rule,
-        context_insensitive,
         threads,
         mem2reg,
         index_timeout,
@@ -789,12 +782,11 @@ pub fn index(
         model_report.declared_paths,
         codegen_report.skipped_bodies
     );
-    if android_intent_stats.api_functions > 0 || android_intent_stats.intent_frames > 0 {
+    if android_intent_stats.api_functions > 0 {
         log::info!(
-            "android intent api: {} function(s), {} summary row(s), {} frame(s), {} keyed extras site(s), {} lumped extras site(s)",
+            "android intent api: {} function(s), {} summary row(s), {} keyed extras site(s), {} lumped extras site(s)",
             android_intent_stats.api_functions,
             android_intent_stats.api_summary_rows,
-            android_intent_stats.intent_frames,
             android_intent_stats.keyed_extra_sites,
             android_intent_stats.lumped_extra_sites,
         );
@@ -805,10 +797,10 @@ pub fn index(
         &mut facts,
         &mut source_info,
     )?;
-    if android_phase3_stats.intent_frames > 0 {
+    if android_phase3_stats.send_sites > 0 {
         log::info!(
-            "android intent linking: {} send frame(s)",
-            android_phase3_stats.intent_frames,
+            "android intent linking: {} send site(s)",
+            android_phase3_stats.send_sites,
         );
     }
     // Unconditionally, at info: without this line a mis-scoped dispatch model silently swallows
@@ -908,8 +900,6 @@ pub fn index(
         )
     });
     let config = crate::index_engine::IndexConfig {
-        alias_rule,
-        context_insensitive,
         deref_paths,
         index_timeout,
         index_memory_limit,
@@ -995,8 +985,6 @@ pub fn index(
             &files_declaring_endpoints,
         )?),
         Some(ctadl_import::project::EngineRecord {
-            alias_rule,
-            context_insensitive,
             deref_paths,
             mem2reg: mem2reg.map_or_else(|| "off".to_string(), |m| m.tag()),
             timeout_secs,

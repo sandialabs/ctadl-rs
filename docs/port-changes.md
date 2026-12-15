@@ -1,9 +1,30 @@
 # Changes made by the port of the simple design
 
-The index engine is being replaced by a port of the simple Hybrid Inlining design (S). ctadl's
+The index engine has been replaced by a port of the simple Hybrid Inlining design (S). ctadl's
 own docs (`spec.md`, `ir.md`, `limitations.md`, `debugging.md`, `portcullis.md`) are left as
 they are, except for the passages that define the condition domain. This file records instead
 every place where the port's behaviour departs from what those docs say.
+
+**The port in brief.** Everything between `IndexFacts` and the saved tables is now S's analysis,
+in the crate `ctadl-index-simple` (`ctadl-index/engines/simple`): S's relations (`points`,
+`edge`, `pub_edge`, `pub_points`, `resolve`, `demand`, `raw`, ...), its rules and comments, its
+path matching and its tests, with only names and types changed to ctadl's. A loader reads
+`IndexFacts` into S's program relations (phase 14), and the saved tables are projections of S's
+relations onto the schemas the query reads, which did not change (phase 16). ctadl's own
+features are attached to S's relations: models and `--summary` imports (phase 20), deep reads
+(phase 21), stats, profile and dump (phase 19). Front ends, codegen (CHA included), the path set
+and the query are ctadl's. The legacy engine, its hybrid inlining, `locals` and the decision
+machinery are deleted (phase 28), with the options only it read (phase 29). Conditions are S's:
+a `Cond` is a conjunction of guards and a fact holds under an antichain of them (`Conds`), which
+is now how `docs/ir.md` S14 and `docs/spec.md`'s "Call resolution" define the condition domain.
+On S's own programs the port derives S's relations row for row (phase 15). Against the legacy
+engine, every difference on the phase 0 corpus is classified (phase 27); query connections are
+equal on all 10 APKs and firmware with ct-bench's models. The index format is `9` (phase 29), so
+an index from before the port is refused. Phase 29's section indexes the entries by the doc
+they concern.
+
+Sections are by phase, in order, and each records what was true when its phase was done. Where a
+later phase changed it, the entry says so in an italic note; the history is not rewritten.
 
 Each step of the port writes only under its own heading. Each entry:
 
@@ -61,6 +82,7 @@ and front ends cannot write them. No front end emits them.
 strings, so a saved path may now hold `.[c]` or `.[π]`. A reader from before this change rejects
 such a column ("corrupt access path ... re-run `ctadl index`"), and saved paths whose bracket
 held a non-decimal constant could not exist before. No format version was bumped here.
+*(Phase 29 bumped `INDEX_FORMAT_VERSION` to `9` for this and the engine record.)*
 
 **Grammar note.** Through `Path::parse`, `.[foo]` used to be an `InvalidOffset` error and is
 now the index `foo`. Through `parse_segments` (models, front ends) it is still the error.
@@ -108,7 +130,7 @@ from ctadl's engine:
   `callee_info` site is critical.
 - **Intents (§2.9).** `intent_send` becomes a critical statement at its bridge, with the intent
   on `INTENT_SLOT`. `intent_frame` and `android_call_site` are not read, and `const_reaches` is
-  gone.
+  gone. *(Phase 29 deleted `IndexFacts.intent_frame` and its codegen.)*
 - **Address destinations (§10).** The loader panics on an `assign` destination that ends in an
   offset, as ctadl's verifier rejects one.
 - **Tags and strings stored at a path.** S's `alloc` and `const_assign` name a local. A
@@ -185,10 +207,11 @@ are unchanged. Differences from ctadl's engine:
   decided them and implicit when a filter did. A send decided through its function's parameter,
   from a caller's constant, is paired too; ctadl pairs only constants local to the sender (or in
   globals). Evidence: `simple_engine::intent_pair_is_the_projection_of_intent_decisions`
-  (it needs model summaries, so it is red until models are seeded).
+  (it needs model summaries, so it is red until models are seeded). *(It passes since phase 20.)*
 - **Not yet attached**: model and `--summary` summaries, `global_flow` imports and deep reads are
   not seeded, so `deep_summary` and `deep_assign` are empty; `IndexStats` has only the fact
-  counts, the final table sizes and the run's stop fields.
+  counts, the final table sizes and the run's stop fields. *(Attached since: stats in phase 19,
+  models, `--summary` and `global_flow` in phase 20, deep reads in phase 21.)*
 
 ## Phase 17
 
@@ -197,6 +220,8 @@ are unchanged. Differences from ctadl's engine:
 ## Phase 19
 
 **Stats, profile, dump and the heavy-function notification (spec §2.12, §2.13, §4.3, §7.5).**
+*(The legacy cases below went with the legacy engine in phase 28, and `conditional_assign_like`
+became `conditional_edge` there.)*
 
 - `IndexStats.final_locals` → `final_points`: rows of `points` that hold always (under legacy,
   still the always-holding `locals` rows).
@@ -262,7 +287,8 @@ derives, with these differences:
   `points` rows whose value is a site (the field names keep `locals`); `site_out_scans`,
   `max_sites_per_function` and the `deep_counts` fields are computed as ctadl's, from `points`.
   `deep_counts::record` now takes `points` rows (`PointsRow`) and calls reduced to whether they
-  hold always; the legacy engine maps `locals` and `call_site` into them.
+  hold always; the legacy engine maps `locals` and `call_site` into them. *(Phase 28 renamed the
+  two fields `site_source_points_*` and deleted the legacy mapping.)*
 - **Dump.** Under `CTADL_DUMP_RELATIONS` the simple engine writes the deep relations (`deep_on`,
   `deep_summary`, `deep_assign`, `points_key`, `deep_under`, `deep_above`, `deep_out`,
   `site_out`, `site_nest`, `site_dst`), each access path in S's notation and a site as
@@ -274,18 +300,23 @@ derives, with these differences:
 `--index-engine`, `ctadl index` runs the simple engine; `CTADL_INDEX_ENGINE=legacy` or
 `--index-engine legacy` still runs the legacy one. Evidence:
 `simple_engine::the_default_engine_is_simple_unless_overridden` (was
-`the_default_engine_is_legacy_unless_overridden`).
+`the_default_engine_is_legacy_unless_overridden`). *(Phase 28 deleted the legacy engine;
+`legacy` is no longer accepted.)*
 
 Tests that fail under the new default, marked for the triage phase that owns them:
 
 - `index_engine_tests::deep::site_roots_never_reach_the_output` (phase 25): it compares a legacy
   run with the deep summary against a default-engine run without it; the simple engine's
   `assign_like` has the self-edges `formal 0 ⊇ formal 0` and `formal -1 ⊇ formal -1` and lacks
-  the call-result edge `r ⊇ callarg(g, -1)` that the legacy run saves.
+  the call-result edge `r ⊇ callarg(g, -1)` that the legacy run saves. *(Phase 25 made both runs
+  simple and it passes; phase 27 explains the two rows, and notes the edge is printed backwards
+  here.)*
 - `cargo xtask regression` `apk:manifest-and-intents` (phase 26, `TRIAGE_PENDING` in
   `xtask/src/regression.rs`, not run while listed): `ctadl index` of `com.noto_54.apk` under the
   simple engine does not finish: still running after 20 minutes in release and 60 in debug, at
   10.7 GiB, mostly in `Conds::minimal`; the legacy engine indexes it in 12 s at 3.3 GiB (release).
+  *(Phase 26 moved it from `TRIAGE_PENDING` to `APK_KNOWN_FAILURES`, a standing XFAIL: S does not
+  converge on that APK either.)*
 
 ## Phase 23
 
@@ -380,7 +411,8 @@ relations the engine does not save use the shared `index_simple`. Changes:
   `a_constant_object_crosses_a_deep_read` is left marked (reported as a port bug): the simple
   engine has no rule that carries a string across a deep site, as the legacy rule
   `ctadl-index/src/index_engine/mod.rs:1486-1498` does, so `to_string(7)` holds only the site
-  and the implicit intent's action never resolves (`intent_pair` empty).
+  and the implicit intent's action never resolves (`intent_pair` empty). *(Superseded by the next
+  item.)*
 - `a_constant_object_crosses_a_deep_read` now passes, unchanged: the deep-site constant rule was
   ported (`ctadl-index/engines/simple/src/deep.rs`). S has no deep reads, so the rule is
   ctadl's: a string at `x.key` or `x.key.#value` crosses a deep site `y.d <-* x.key` onto `y.d`
@@ -579,9 +611,9 @@ Kept, and why:
 - `IndexConfig.alias_rule` and `context_insensitive`, and `--alias-rule` and
   `--context-insensitive`. Only the legacy rules read them, so they no longer change anything;
   their docs say so. They are kept because the index record (`index_config.json`) states them;
-  removing them is a CLI and record change for the user to decide.
+  removing them is a CLI and record change for the user to decide. *(Phase 29 deleted them.)*
 - `IndexFacts.intent_frame`: codegen (`ctadl-ascent/src/languages/android_intent.rs`) still
-  emits it and its tests assert it; the simple loader ignores it.
+  emits it and its tests assert it; the simple loader ignores it. *(Phase 29 deleted it.)*
 - `IndexResult.assign_like` and `IndexStats.final_assign_like`: the saved `assign` table and its
   row count.
 - What the simple engine, its loader, output and stats, or the tests use: `EngineInput`,
@@ -607,3 +639,144 @@ Renames only, in tests: `index_engine_tests.rs` (`conditional_edge`,
 `xtask deep_eval`'s tests (the profile keys and column names above).
 
 ## Phase 29
+
+**The condition domain (spec §6 step 7, the one exception to not editing ctadl's docs).** Only
+the passages that define it are rewritten, for S's `Cond` (a conjunction of guards) and `Conds`
+(an antichain of them, read as a disjunction), `ctadl-index/engines/simple/src/cond.rs:1-35`:
+
+- `docs/ir.md` S14 said a flow that exists only because a target label reaches a formal path "is
+  *guarded* by that requirement. Instantiating the summary at a call site substitutes actuals
+  for formals and fires a guarded flow only when the actuals carry its targets." It now says
+  what a guard names, that a flow's condition is a conjunction of guards, that a flow keeps only
+  its weakest conditions and holds when any one holds, and that instantiation drops each guard
+  the caller meets and renames the rest onto the caller's formals.
+- `docs/spec.md` §4.2 "Call resolution" said such a flow "is kept in the summary, conditional on
+  that target (a *decision*), and applied at callers that establish it." It now says the flow is
+  kept under a condition, a conjunction of guards, possibly under several, and that a caller
+  drops the guards it meets, carries the rest onto its parameters, and applies the flow where
+  none is left.
+
+Everything else in both passages is unchanged; behaviour changes there are the entries below.
+
+**Index of the entries spec §6 step 7 expects.** Each points at the phase entries that hold its
+evidence.
+
+- **`docs/spec.md` §4.2 "Call resolution", beyond the condition domain.**
+  - "applied at callers that establish it": the port keeps the flow in every intermediate
+    frame's `pub_edge` under a guard and saves only rows that hold always. The `.tnt` absence
+    requirements now mean "no row that holds always". Evidence: phase 23,
+    `funcptr_field_forward.tnt`.
+  - Conjunctions. ctadl's `Cond::and` dropped a flow that needed two decisions at once (deleted
+    with `decision.rs`, phase 28). The port keeps it. Evidence:
+    `simple/tests/path_assign.rs` `a_store_on_an_instantiated_edge_conjoins_both_conditions`
+    (`par_2@k2.g ⊇ par_3@k2 if par_0@k2 ⇝ Y.poly ∧ par_1@k2 ⇝ Y.poly`),
+    `simple/tests/intents.rs` `an_action_and_a_type_through_a_parameter_are_a_conjunction`, and
+    the parity fixture `tnt-decision_set_precision` (`pub_edge.tsv`). No corpus row differed by
+    a conjunction (phase 27).
+  - A guard is keyed by the callee, not by ctadl's target object (spec §7.3), so classes that
+    share an implementation share a condition. No corpus row differed by it (phase 27).
+  - The ladder: super calls, dispatch models and CHA stay in codegen (spec §7.17). The engine
+    takes `call` as resolved and every `callee_info` site as critical. Lua's mixed strategy is
+    critical only, and bodiless resolvents are dropped (phase 14; phase 27 `resolved_call` A 36
+    rows). Demand lifts through every resolved critical call, Java included (spec §7.4; phase 27
+    `resolved_call` B 16 rows).
+  - `resolved_call` holds every resolution, its condition dropped, intents included (phase 16,
+    `simple_engine::resolved_call_includes_conditional_resolutions`).
+- **`docs/ir.md` S8 (the store rule), `docs/spec.md` §4.2 "Aliasing", and the register row
+  `backward alias rule`.** The row says the backward rule runs "only along whole-variable copy
+  chains from a formal and at program-store destinations: `l = p.f; l.g = a` reaches `p.f.g`
+  only when `l` is a temporary [...] `y.f = p; y.f.g = a` never reaches `p.g`", and spec §4.2
+  calls it "a local Andersen-style analysis of each formal's and global's copy aliases". The
+  port has no aliasing rule of its own. S's store rule
+  (`ctadl-index/engines/simple/src/analysis.rs:414-432`, and the frame's at `:904`) moves a
+  store `y.d ⊇ src` onto every symbolic path `w.rest` for each prefix `k` of `d` with
+  `w ∈ points(k)`, so both of the row's examples reach the formal, and it also runs on
+  instantiated edges. Evidence: `tests/tnt/alias3.tnt` (`this = p.f; this.g = q` summarizes
+  `p.f.g <- q`), which was aspirational and passes since phase 23; `simple/tests/hybrid_inlining.rs`
+  `suffix_congruence_carries_a_store_through_an_alias`; phase 27's largest class, "More sound:
+  the general store rule" (747,252 `summary` rows only in simple on 7 inputs). It is not S8
+  itself: `path_composition_store.tnt` and `alias_cycle.tnt` still fail and stay skipped
+  (phase 23), and spec §10 leaves open whether AC15's parser-cycle rows are real flow
+  (phase 27).
+- **The register row `hybrid context`.** It left `docs/limitations.md` before the port (ctadl
+  `67eadcc47`, which deleted the widening modes). Its one remaining mode,
+  `--context-insensitive` (`IndexConfig.context_insensitive`), was read only by the legacy
+  rules, was inert from phase 28 and is deleted here. The port has no widening: conditions are
+  exact (`CondMode::Dnf`, `cond.rs:51-60`; no engine path sets `Cartesian`).
+- **The register row `deep reads unconditional`.** Unchanged in substance: a deep read is
+  instantiated only at a call whose condition holds always, and a call resolved only under a
+  guard (the row's "hybrid-inlining decision") makes none. Evidence: phase 21,
+  `simple_deep::a_conditional_call_makes_no_deep_assign`. The row's report still exists:
+  `deep_skip_calls` and `deep_skip_matches` are computed from `points`
+  (`ctadl-index/src/index_engine/deep_counts.rs:202-203`). Phase 27's global-key fix
+  (`simple_deep::a_deep_read_of_a_global_composes_up_the_calls`) is outside the row.
+- **`docs/debugging.md`'s relation names and dump list.** Each passage that names a legacy
+  relation, and what it now is:
+  - `:80-81`, "`call_target_assign_like` and `const_reaches`, the labels pooled at global
+    paths": the frame's `points` rows (`<globals>`), whose values include tags and strings.
+  - `:271` (`topSharePercent`), `:281-298` (heavy functions): rows are `points` rows, and the
+    notification's `relation` property is `"points"` (phase 19; `ctadl-ascent/src/cli/mod.rs:430`).
+  - `:698-704` (the relation dump): the relations are S's (`points.tsv`, `edge.tsv`,
+    `pub_edge.tsv`, ...), a condition prints by its guards instead of "a decision set by its
+    decisions", and the list is `dump_relations` at
+    `ctadl-index/engines/simple/src/stats.rs:132`. `debugging.md:704` still points at
+    `ctadl-index/engines/serial/src/dump.rs`, which phase 28 deleted. The `config` relation now
+    prints only `deref_paths` (`ctadl-index/src/index_engine/dump.rs:170`), since
+    `alias_rule` and `context_insensitive` are gone.
+  - `:725`, "`locals` alone is tens of millions of rows": `points` is the largest relation.
+  - `:752-757` (the deep dump): phase 21's list, which adds `deep_on`, `deep_summary` and
+    `points_key`.
+  - `:764-768` (profile keys): `site_source_locals_*` is `site_source_points_*` (phase 28), and
+    `site_out_scans` and `deep_skip_matches` count `points` rows.
+- **Format version and the saved tables**: below.
+
+**Legacy leftovers deleted.** Backward compatibility with ctadl is not a goal, so the options
+and facts only the legacy engine read go:
+
+- `--alias-rule` and `--context-insensitive` (`ctadl-ascent/src/main.rs`, `IndexArgs`), with
+  `IndexConfig.alias_rule` and `context_insensitive` (`ctadl-index/src/index_engine/mod.rs:319`,
+  which now derives `Default`), `cli::IndexOptions`'s two fields, and `EngineRecord.alias_rule`
+  and `context_insensitive` (`ctadl-import/src/project.rs:254`). `ctadl index` rejects either
+  flag as unknown, `index_config.json` no longer states them, and the dump's `config` row is
+  `deref_paths=…` only. A record that still has them parses (serde ignores the fields;
+  `project.rs` `an_index_config_without_import_hashes_loads` still feeds one), but the version
+  gate refuses its index first. The `cil:taint` known-miss kind `engine:alias-rule` is a label,
+  not the flag, and stays.
+- `IndexFacts.intent_frame` (`mod.rs:62`), read by nothing since phase 28 (the loader ignored it
+  since phase 14), with codegen's `emit_intent_frames` and the two predicates only it used,
+  `is_intent_api` and `is_send_api` (`ctadl-ascent/src/languages/android_intent.rs`). It was
+  never saved: `IndexFacts` is built by codegen at index time and is in no import or index
+  format, so `IMPORT_FORMAT_VERSION` is unchanged. `AndroidIntentStats.intent_frames` becomes
+  `send_sites`, the number of send sites `emit_send_sites` found
+  (`android_intent.rs:32,150`); the `android intent api` log line loses its frame count and the
+  `android intent linking` line counts send sites.
+- `ACTION_PATH` stays: `simple_engine.rs` and `index_engine_tests.rs` build intent models with
+  it.
+
+Test changes for this cleanup: `android_intent::tests::observed_send_sites_emit_intent_send_and_delivery`
+asserted `facts.intent_frame.contains(&(caller,))` and now asserts `stats.send_sites == 1`.
+`simple_engine::intent_pair_is_the_projection_of_intent_decisions`,
+`simple_models.rs`'s `add_activity_sends` and `index_engine_tests.rs`'s `intent_facts` no longer
+push `intent_frame` rows. No expected value changed.
+
+**Format version.** `INDEX_FORMAT_VERSION` is `9` (`ctadl-import/src/project.rs:206`, with its
+history comment), bumped once for the port: phase 3b's index segments in saved paths, and the
+engine record without `alias_rule` and `context_insensitive`. Every other saved table keeps its
+schema. Tests: `cli.rs` `index_version_gate_rejects_an_index_from_before_declared_globals` now
+expects `("7", "9")`, and the new `index_version_gate_rejects_an_index_from_the_legacy_engine`
+expects a format-8 index to be refused with `("8", "9")`.
+
+**An index from before the port is refused, as the gate refuses any other format.** A copy of
+phase 0's index of `tnt-basic1`, written by the legacy engine at `7aeb4b51d` (format `8`, its
+engine record with `alias_rule` and `context_insensitive`), run with this build:
+
+- `ctadl inspect tnt-basic1` exits 0 and reports "Status: unreadable -- index format 8, this
+  build expects 9; re-run `ctadl index tnt-basic1`", listing the tables' row counts;
+- `ctadl query tnt-basic1` exits 1: "the index for project 'tnt-basic1' was created by an
+  incompatible version of ctadl (index format 8, this build expects 9); re-run `ctadl index
+  tnt-basic1`";
+- `ctadl diff-index` of the copy against itself exits 2: "… is in index format 8, and this
+  build reads only format 9; re-run `ctadl index` to compare it";
+- `ctadl index tnt-basic1` on the same store (its import is still readable) writes a format-9
+  index with `"engine":"simple"` and no `alias_rule` or `context_insensitive`, and `ctadl query`
+  then runs (1 source, 1 sink, exit 0).

@@ -96,9 +96,6 @@ pub struct IndexFacts {
     pub deep_summary: Vec<FunctionSummary>,
     #[builder(default)]
     pub paths: Vec<(Path,)>,
-    /// Functions where string-constant propagation is worth computing.
-    #[builder(default)]
-    pub intent_frame: Vec<(FunctionId,)>,
     #[builder(default)]
     pub intent_send: Vec<(FunctionId, InsnId, InsnId, FormalIndex, IntentKind)>,
     #[builder(default)]
@@ -318,14 +315,8 @@ impl IndexFacts {
     }
 }
 
-#[derive(Debug, Clone, Builder, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Default, Builder, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct IndexConfig {
-    /// Enables the aliasing summary rule. The engine has no separate aliasing rule (its store
-    /// rule always applies) and ignores this; it is kept for the index record.
-    pub alias_rule: bool,
-    /// Shares a resolved indirect or virtual call's flows among all its callers. The engine
-    /// ignores this; it is kept for the index record.
-    pub context_insensitive: bool,
     /// When set, every program path `p` also admits `p.deref`, as if a loaded summary mentioned
     /// `.deref`.
     pub deref_paths: bool,
@@ -343,20 +334,6 @@ pub struct IndexConfig {
     pub force_partial: Option<usize>,
     /// The engine that runs the fixpoint. Its default is read from [`Engine::ENV_VAR`].
     pub engine: Engine,
-}
-
-impl Default for IndexConfig {
-    fn default() -> Self {
-        IndexConfig {
-            alias_rule: true,
-            context_insensitive: false,
-            deref_paths: false,
-            index_timeout: None,
-            index_memory_limit: None,
-            force_partial: None,
-            engine: Engine::default(),
-        }
-    }
 }
 
 /// The index engine that runs the fixpoint. The simple engine is the only one.

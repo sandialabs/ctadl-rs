@@ -170,20 +170,13 @@ impl DumpCol for CallTargetObject {
 impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
-            alias_rule,
-            context_insensitive,
             deref_paths,
             index_timeout: _,
             index_memory_limit: _,
             force_partial: _,
             engine: _,
         } = self;
-        write!(
-            out,
-            "alias_rule={alias_rule} context_insensitive={context_insensitive} \
-             deref_paths={deref_paths}"
-        )
-        .unwrap()
+        write!(out, "deref_paths={deref_paths}").unwrap()
     }
 }
 

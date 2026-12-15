@@ -248,7 +248,6 @@ fn add_activity_sends(facts: &mut IndexFacts, si: &mut IndexSourceInfo) -> Vec<I
     let mut bridges = Vec::new();
     for send in sends {
         let bridge = si.add_insn_site(send.func_id);
-        facts.intent_frame.push((send.func_id,));
         facts.intent_send.push((
             send.func_id,
             bridge.insn_id,

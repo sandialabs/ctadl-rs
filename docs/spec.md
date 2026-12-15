@@ -222,8 +222,11 @@ separately.
   fixpoint. Virtual calls go through a ladder: super calls, dispatch models, class hierarchy
   analysis for sites with few targets, hybrid inlining for the rest. Hybrid inlining is the
   compositional answer to virtual calls: a flow that depends on a call target passed in as a
-  parameter is kept in the summary, conditional on that target (a *decision*), and applied at
-  callers that establish it. The summary is still computed once, without knowing the callers,
+  parameter is kept in the summary under a *condition*, a conjunction of guards each naming a
+  parameter path and the targets that meet it, and a flow may hold under several such
+  conditions, any one of which suffices; a caller instantiating the summary drops each guard its
+  own targets meet, carries the rest onto its parameters, and applies the flow where none is
+  left. The summary is still computed once, without knowing the callers,
   and context sensitivity appears only where needed.
 - **Aliasing** is [ir.md](ir.md#assignment)'s backward rule. The index implements it as a local
   Andersen-style analysis of each formal's and global's copy aliases, so a store through an

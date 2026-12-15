@@ -660,23 +660,6 @@ pub struct IndexArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub prune_unreachable_cfg_nodes: Option<bool>,
 
-    /// Enable the aliasing summary rule during indexing.
-    ///
-    /// On by default. The index engine has no separate aliasing rule (its store rule always
-    /// applies), so it ignores this flag; the index record (`index_config.json`) still states it.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    pub alias_rule: Option<bool>,
-
-    /// Share a resolved indirect or virtual call's flows among all its callers.
-    ///
-    /// By default each such flow is tagged with the set of decisions -- which formal held which
-    /// target -- it holds under, so every caller that passed that target gets the flow and no
-    /// other caller does. This flag still resolves the call the same way but shares the
-    /// resolved callee's flows among every caller: cheaper, and less precise. The index engine
-    /// ignores it; the index record (`index_config.json`) still states it.
-    #[arg(long)]
-    pub context_insensitive: bool,
-
     /// Number of threads the IR passes before the index engine (SSA and its cleanups) run on.
     ///
     /// Unset, 4. `0`, or `-j` with no value, uses every core the OS reports. The index engine
@@ -1019,8 +1002,6 @@ fn main() -> anyhow::Result<()> {
                 no_jni_registry: args.no_jni_registry,
                 call: args.call.clone(),
                 prune_unreachable_cfg_nodes: None,
-                alias_rule: None,
-                context_insensitive: false,
                 jobs: args.jobs,
                 mem2reg: Mem2RegFlag(ctadl_ir::ssa::Pipeline::index_default().mem2reg),
                 index_timeout: args.index_timeout,
@@ -1948,8 +1929,6 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
             strategy: args.call.strategy,
             call_policy: args.call.call_policy(),
             prune_unreachable_cfg_nodes: args.prune_unreachable_cfg_nodes.unwrap_or(true),
-            alias_rule: args.alias_rule.unwrap_or(true),
-            context_insensitive: args.context_insensitive,
             threads: index_threads(args.jobs),
             mem2reg: args.mem2reg.0,
             index_timeout: args.index_timeout.map(std::time::Duration::from_secs),

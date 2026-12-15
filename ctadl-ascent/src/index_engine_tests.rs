@@ -2164,7 +2164,6 @@ mod deep {
         facts
             .summary
             .push((id("set_action"), arg(0), *ACTION_PATH, arg(1), Path::EMPTY));
-        facts.intent_frame.push((f,));
         let send = calls(&facts, f, id("send"))[0];
         facts
             .intent_send
