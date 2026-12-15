@@ -272,8 +272,8 @@ pub struct EngineRecord {
     /// fixpoint.
     #[serde(default)]
     pub stop_reason: Option<String>,
-    /// The engine that ran the fixpoint, `legacy` or `simple`; `None` for a record written
-    /// before this field existed.
+    /// The engine that ran the fixpoint, always `simple`; `None` for a record written before
+    /// this field existed.
     #[serde(default)]
     pub engine: Option<String>,
 }
