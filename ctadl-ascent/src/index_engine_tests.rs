@@ -2216,7 +2216,6 @@ mod deep {
     /// `sb` holds the constant itself, so `to_string(sb)` is that string: it crosses the deep
     /// read, onto `ret` rather than `ret.#value`, and resolves the intent.
     #[test_log::test]
-    #[ignore = "triage: phase 25; port bug: no rule carries a string across a deep site (legacy `mod.rs:1486-1498`)"]
     fn a_constant_object_crosses_a_deep_read() {
         let src = format!(
             "{INTENT_DECLS}

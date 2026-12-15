@@ -381,6 +381,10 @@ relations the engine does not save use the shared `index_simple`. Changes:
   engine has no rule that carries a string across a deep site, as the legacy rule
   `ctadl-index/src/index_engine/mod.rs:1486-1498` does, so `to_string(7)` holds only the site
   and the implicit intent's action never resolves (`intent_pair` empty).
+- `a_constant_object_crosses_a_deep_read` now passes, unchanged: the deep-site constant rule was
+  ported (`ctadl-index/engines/simple/src/deep.rs`). S has no deep reads, so the rule is
+  ctadl's: a string at `x.key` or `x.key.#value` crosses a deep site `y.d <-* x.key` onto `y.d`
+  without the trailing `#value`, and the new `points` row holds always.
 
 ## Phase 26
 
