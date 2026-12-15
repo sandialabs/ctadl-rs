@@ -12,7 +12,6 @@ use ctadl_ir::cir::{AccessPath, Exp, FunctionData, Functions, ParameterType, Pro
 use simple::access_path::PtVal;
 use simple::analysis::HybridAnalysis;
 use simple::ir::{Proc, Stmt};
-use simple::path_set::{PathSet, PathSetRef};
 
 use ctadl_index_simple as simple;
 
@@ -164,32 +163,8 @@ impl Relations {
 }
 
 /// Indexes `facts` with the simple engine, keeping the analysis's relations as well.
-///
-/// The engine drops its analysis, so the relations come from a second analysis of the same input,
-/// built, seeded and stopped as the engine does it. The two stop at the same point when a limit is
-/// reached at the first check or never, which is all the limits the tests here set.
 fn index_simple(facts: IndexFacts, config: IndexConfig, id_map: Option<&IdMap>) -> SimpleRun {
-    let result = simple::engine::run(EngineInput::new(facts.clone(), config.clone(), id_map));
-    let EngineInput {
-        facts,
-        call,
-        path_set,
-        index_timeout,
-        index_memory_limit,
-        ..
-    } = EngineInput::new(facts, config, id_map);
-    let (program, rest) = simple::load::load(facts, call);
-    let paths = PathSetRef(std::sync::Arc::new(PathSet::from_frozen(path_set)));
-    let mut h = HybridAnalysis::from_program(program, paths);
-    simple::models::seed(&mut h, rest.summary, rest.global_flow);
-    simple::deep::seed(&mut h, rest.deep_summary);
-    let start = std::time::Instant::now();
-    let mut stop_policy = stop::StopPolicy::new(index_timeout, index_memory_limit);
-    h.run_until(|| {
-        stop_policy
-            .check(start.elapsed(), footprint_bytes)
-            .is_some()
-    });
+    let (result, h) = simple::engine::run_keeping_analysis(EngineInput::new(facts, config, id_map));
     (result, Relations::of(&h))
 }
 

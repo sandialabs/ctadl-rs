@@ -20,6 +20,12 @@ use crate::{deep, load, models, output, stats};
 
 /// Runs the analysis on `input` and returns the tables the index saves.
 pub fn run(input: EngineInput<'_>) -> IndexResult {
+    run_keeping_analysis(input).0
+}
+
+/// [`run`], also returning the analysis after its run, so a caller can read the relations the
+/// index does not save.
+pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnalysis) {
     let EngineInput {
         facts,
         call,
@@ -110,10 +116,9 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
         force_partial,
         interned,
     );
-    drop(h);
     stats.log();
 
-    IndexResult {
+    let result = IndexResult {
         summary,
         assign_like,
         resolved_call,
@@ -124,5 +129,6 @@ pub fn run(input: EngineInput<'_>) -> IndexResult {
         deep_summary,
         deep_assign,
         stats,
-    }
+    };
+    (result, h)
 }
