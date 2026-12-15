@@ -355,6 +355,33 @@ No expected value changed and no test failed under the simple engine.
 
 ## Phase 25
 
+**`index_engine_tests::deep` runs the simple engine.** Every test there called the legacy engine
+(`ctadl_index_serial`); they now run `ctadl_index_simple::engine::run`, and the ones that read
+relations the engine does not save use the shared `index_simple`. Changes:
+
+- `site_roots_never_reach_the_output`: no expectation changed. It compared a legacy run with the
+  deep summary against a default-engine run without it, so it differed by every legacy/simple
+  difference in `assign_like` (phase 22's entry). Both runs are now the simple engine's, and the
+  saved tables with and without the deep summary are equal.
+- `deep_out_redundancy_is_measured`, `subsumed_rows_are_counted` (S more sound; spec §4.4, the
+  "S6 source" row: source congruence driven by used paths). With `x = self; x->a = self->b`,
+  `points` holds `x.deref.a ∋ self.deref.a`, which the legacy `locals` lacked, so a deep read
+  of `x` has one more `deep_out` row and `f` one more deep summary, `ret <-* self.deref.a`, both
+  subsumed by `(self, [])`: `deep_out` 3 → 4, `f`'s deep summaries gain `.deref.a`,
+  `deep_out_subsumed` and `deep_summary_subsumed` 2 → 3.
+- `a_failed_concatenation_is_not_counted` (fixture, no expectation changed; §7.11): its
+  resolvent `id` is a C declaration with a hand-pushed model summary and no `formal_param` row,
+  which the loader drops (phase 14, "Bodiless resolvents are dropped"), so the indirect call
+  never resolved and no conditional row existed. The test now gives `id` `formal_param` rows,
+  so its model summary is its body.
+- `a_constant_object_crosses_a_deep_read`, `a_constant_field_does_not_cross` (legacy
+  internals): `const_reaches` is gone (§2.9); they state the property over `points` string
+  values held always. `a_constant_field_does_not_cross` passes.
+  `a_constant_object_crosses_a_deep_read` is left marked (reported as a port bug): the simple
+  engine has no rule that carries a string across a deep site, as the legacy rule
+  `ctadl-index/src/index_engine/mod.rs:1486-1498` does, so `to_string(7)` holds only the site
+  and the implicit intent's action never resolves (`intent_pair` empty).
+
 ## Phase 26
 
 ## Phase 27
