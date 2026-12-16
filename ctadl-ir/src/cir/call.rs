@@ -449,6 +449,10 @@ pub enum Dispatch {
         /// - Fully qualified method name
         /// - Whether the method is `static` (it has no `this` parameter)
         natives: Vec<(JavaClass, JavaSimpleName, JavaSignature, JavaMethod, bool)>,
+        /// The instance fields each class declares, whether or not any code loads or stores
+        /// them: a field only native code uses has no other record. Each is the field segment
+        /// an access of it has, `<Lcls;->name:type>`.
+        instance_fields: Vec<(JavaClass, Symbol)>,
     },
     /// Table for native / binary frontends (pcode today, clang later). There is no class
     /// hierarchy, so nothing to resolve; the functions' names are in
@@ -829,6 +833,7 @@ impl VirtualMethodTable {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })
     }
 
@@ -913,6 +918,7 @@ impl Display for Dispatch {
                 interfaces,
                 abstract_methods,
                 natives,
+                instance_fields,
             } => {
                 writeln!(f, "java virtual method table")?;
                 for (cls, name, sig, method) in methods {
@@ -931,6 +937,9 @@ impl Display for Dispatch {
                         "native"
                     };
                     writeln!(f, "{cls}.{name} has signature {sig}: {method} ({kind})")?;
+                }
+                for (cls, field) in instance_fields {
+                    writeln!(f, "{cls} declares field {field}")?;
                 }
                 for (subclass, superclasses) in hierarchy {
                     for superclass in superclasses {
@@ -1219,6 +1228,7 @@ mod type_facts_tests {
                 })
                 .collect(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })
     }
 

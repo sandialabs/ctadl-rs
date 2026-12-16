@@ -1823,6 +1823,7 @@ mod tests {
                 JavaSignature("()V".into()),
             )],
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         });
 
         let mut f = FunctionData {

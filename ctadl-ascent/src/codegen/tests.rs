@@ -805,6 +805,7 @@ fn rta_keeps_only_allocated_implementers() {
             JavaSignature(desc.clone()),
         )],
         natives: Default::default(),
+        instance_fields: Vec::new(),
     });
 
     // A function whose body is `x = new A; x.m()`.
@@ -917,6 +918,7 @@ mod ladder {
                 JavaSignature("()V".into()),
             )],
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })
     }
 
@@ -1414,6 +1416,7 @@ mod super_resolution {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         });
         ClassHierarchyAnalysis::new(&vmt, Default::default())
     }
@@ -1544,6 +1547,7 @@ mod super_resolution {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         });
 
         let mut f = FunctionData {

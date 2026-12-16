@@ -538,6 +538,7 @@ mod dispatch {
                     interfaces: vec![JavaClass("Ljava/util/Iterator;".into())],
                     abstract_methods: Vec::new(),
                     natives: Vec::new(),
+                    instance_fields: Vec::new(),
                 },
             )),
             program: Program::new(Functions::new(vec![caller, impl_fn])),

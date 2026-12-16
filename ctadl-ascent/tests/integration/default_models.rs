@@ -224,6 +224,7 @@ fn java_program() -> ProgramInfo {
             interfaces: Default::default(),
             abstract_methods: Default::default(),
             natives: Default::default(),
+            instance_fields: Vec::new(),
         })),
         &names,
         vec![dispatch_caller()],

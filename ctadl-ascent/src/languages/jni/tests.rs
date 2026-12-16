@@ -218,6 +218,7 @@ fn java_program(natives: &[(&str, &str, &str, bool)]) -> ProgramInfo {
                     )
                 })
                 .collect(),
+            instance_fields: Vec::new(),
         }),
         ..Default::default()
     }

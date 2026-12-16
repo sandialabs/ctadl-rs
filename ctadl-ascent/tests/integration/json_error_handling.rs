@@ -312,6 +312,7 @@ fn java_program() -> ProgramInfo {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         ..Default::default()
     }

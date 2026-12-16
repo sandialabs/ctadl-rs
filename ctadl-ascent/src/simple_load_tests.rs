@@ -174,6 +174,7 @@ fn java_fixture(strategy: CallResolutionStrategy) -> Loaded {
             JavaSignature("()V".into()),
         )],
         natives: Vec::new(),
+        instance_fields: Vec::new(),
     });
     let shared = [ParameterType::Shared];
     let leaf = |name: &str| {
