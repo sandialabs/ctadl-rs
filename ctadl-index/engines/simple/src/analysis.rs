@@ -404,7 +404,7 @@ ascent_source! { hybrid_rules:
 
     /// `edge(p, sup, sub, C)`: the constraint `sup ⊇ sub` of `p`'s abstract
     /// state, holding under any of the conditions in `C`.
-    #[ds($crate::lat)]
+    #[ds($crate::lat::edge)]
     relation edge(Proc, AccessPath, AccessPath, Conds);
 
     /// `points(p, ω, v, C)`: `v ∈ pt(ω)` under any of `C`. It is reachability

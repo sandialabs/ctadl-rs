@@ -20,7 +20,8 @@
 //! primary index is the group; `[]` walks every group; and an index on the first column of a
 //! two-column primary key (`points [0]`) walks that column's groups, which the store lists by
 //! first column for it ([`ByFirst`]). Only an index whose columns are no prefix of the primary
-//! key (`edge [0, 2]` and `[2]`, `edge_at_offset [1]`) keeps its own copy ([`LatIndex`]). The
+//! key (`edge_at_offset [1]`) keeps its own copy ([`LatIndex`]); `edge` has a store of its own
+//! ([`edge`]) that serves its two key orders. The
 //! provider's macros pick the primary key and each index's kind from the relation's list of
 //! indices, and a list they do not know is a compile error, so a rule that adds an index is
 //! noticed.
@@ -2492,14 +2493,11 @@ macro_rules! lat_rel_ind_common {
     ($name:ident, $ft:ty, [[], [0], [$($f:tt),*]], $par:ident, ()) => {
         $crate::lat::rel_ind_common!(@ $ft, C0, $crate::lat::NoFirsts, $par)
     };
-    // `edge` keeps `[0, 2]` and `[2]` as copies, `edge_at_offset` `[1]`.
+    // `edge_at_offset` keeps `[1]` as a copy.
     ($name:ident, $ft:ty, [[0, 1], [$($f:tt),*]], $par:ident, ()) => {
         $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
     };
     ($name:ident, $ft:ty, [[], [0, 1], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
-    };
-    ($name:ident, $ft:ty, [[], [0, 1], [0, 1, 2, 3], [0, 2], [2]], $par:ident, ()) => {
         $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
     };
     ($name:ident, $ft:ty, [[0, 1], [0, 1, 2, 3, 4], [1]], $par:ident, ()) => {
@@ -2551,3 +2549,5 @@ macro_rules! lat_rel_ind {
     };
 }
 pub(crate) use lat_rel_ind as rel_ind;
+
+pub mod edge;
