@@ -233,9 +233,14 @@ impl<R, G: Split<R>, M: Mode> Default for Common<R, G, M> {
 }
 
 impl<R, G: Split<R>, M: Mode> Common<R, G, M> {
+    /// The shard of `gk`; with one shard, no hash.
     #[inline]
     fn shard_of(&self, gk: &G::Key) -> usize {
-        shard_index(gk, self.shards.len())
+        if M::PAR {
+            shard_index(gk, self.shards.len())
+        } else {
+            0
+        }
     }
 
     #[inline]
