@@ -28,9 +28,12 @@
 //! # How Ascent drives it
 //!
 //! A derived row `(k, l)` reaches `new` unless `total` or `delta` already holds a value at `k`
-//! that covers `l`; the full index of `new` joins `l` into its value at `k` and says whether it
-//! grew. Ascent then inserts the row into every other index of `new`, which here does nothing,
-//! except in an index with its own copy, which joins it there too.
+//! that covers `l`; the full index of `new` takes it and says whether it was news. A top `l` is
+//! joined into the value at `k` at once. Any other is only added to the values `new` has for
+//! `k`, which are joined once, when the merge flushes `new` ([`LatTop::join_all`]), so a row
+//! that many rules reach in one iteration does not normalize its value once per rule. Ascent
+//! then inserts the row into every other index of `new`, which here does nothing, except in an
+//! index with its own copy, which joins it there too.
 //!
 //! Between iterations only the store merges ([`RelIndexMerge::merge_delta_to_total_new_to_delta`]
 //! on [`Common`]); the merges of the views do nothing. It moves `delta` into `total` and then
@@ -163,6 +166,17 @@ pub trait LatTop: Lattice + Clone + Send + Sync + 'static {
     fn is_top(&self) -> bool;
     /// The top, which a read of a row at the top borrows.
     fn top() -> &'static Self;
+
+    /// The join of `ls`, which is not empty, as joining them into the first one at a time
+    /// would give it. `new` collects a row's values and joins them here once, at the merge.
+    fn join_all(ls: Vec<Self>) -> Self {
+        let mut ls = ls.into_iter();
+        let mut l = ls.next().expect("a value to join");
+        for x in ls {
+            l.join_mut(x);
+        }
+        l
+    }
 }
 
 /// The columns of a row that key its group in a [`Common`], given as a marker type ([`C0`],
@@ -495,11 +509,13 @@ impl<'a, K, L: LatTop> Iterator for GroupIter<'a, K, L> {
     }
 }
 
-/// One shard of a [`Common`]: its groups, and the groups written through `&self` since the
-/// last `freeze` or merge.
+/// One shard of a [`Common`]: its groups, the groups written through `&self` since the
+/// last `freeze` or merge, and in `new`, each row's values below the top, which a rule derived
+/// and which are joined only when the shard is flushed ([`LatTop::join_all`]).
 pub struct Shard<GK, K, L> {
     groups: Map<GK, Group<K, L>>,
     pending: Mutex<Map<GK, Group<K, L>>>,
+    batch: Mutex<Map<(GK, K), Vec<L>>>,
 }
 
 impl<GK, K, L> Default for Shard<GK, K, L> {
@@ -507,6 +523,7 @@ impl<GK, K, L> Default for Shard<GK, K, L> {
         Self {
             groups: Map::default(),
             pending: Mutex::default(),
+            batch: Mutex::default(),
         }
     }
 }
@@ -530,7 +547,43 @@ impl<GK: Clone + Hash + Eq, K: Clone + Hash + Eq, L: LatTop> Shard<GK, K, L> {
                 }
             }
         }
+        let batch = self
+            .batch
+            .get_mut()
+            .expect("no rule panicked holding a shard");
+        for ((gk, k), ls) in batch.drain() {
+            let g = match self.groups.entry(gk) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    if rec {
+                        added.push(e.key().clone());
+                    }
+                    e.insert(Group::default())
+                }
+            };
+            g.join(k, L::join_all(ls));
+        }
         added
+    }
+
+    /// Adds `l` to the values of `(gk, k)` to join at the flush, unless the group holds `k` at
+    /// the top or `l` is there already; whether it added it.
+    fn defer(
+        groups: &Map<GK, Group<K, L>>,
+        batch: &mut Map<(GK, K), Vec<L>>,
+        gk: GK,
+        k: K,
+        l: L,
+    ) -> bool {
+        if groups.get(&gk).is_some_and(|g| g.always.contains(&k)) {
+            return false;
+        }
+        let ls = batch.entry((gk, k)).or_default();
+        if ls.contains(&l) {
+            return false;
+        }
+        ls.push(l);
+        true
     }
 }
 
@@ -712,6 +765,33 @@ where
         }
     }
 
+    /// A rule's row into `new`, which no rule reads before the merge: a value at the top is
+    /// joined now, and any other is deferred to the flush ([`Shard::defer`]). Whether the row
+    /// is news to `new`.
+    fn insert_new(&mut self, mut row: R) -> bool {
+        if row.lat_mut().is_top() {
+            return self.insert(row);
+        }
+        let (gk, k, l) = G::split(row);
+        let i = self.shard_of(&gk);
+        let s = &mut self.shards[i];
+        let batch = s.batch.get_mut().expect("no rule panicked holding a shard");
+        Shard::defer(&s.groups, batch, gk, k, l)
+    }
+
+    /// [`Common::insert_new`] through `&self`, under `ascent_par!`, where `new`'s groups are
+    /// empty and its rows at the top are pending.
+    fn insert_shared_new(&self, row: &R) -> bool {
+        let (gk, k, l) = G::split(row.clone());
+        let s = &self.shards[self.shard_of(&gk)];
+        let mut pending = s.pending.lock().expect("no rule panicked holding a shard");
+        if l.is_top() {
+            return pending.entry(gk).or_default().join(k, l);
+        }
+        let mut batch = s.batch.lock().expect("no rule panicked holding a shard");
+        Shard::defer(&pending, &mut batch, gk, k, l)
+    }
+
     /// Joins `row` into its shard's pending groups; whether its value there grew. Under
     /// `ascent_par!` a version written through `&self` (`new`) is not read until the merge, and
     /// its groups are empty, so that says whether the row is news to it.
@@ -745,11 +825,10 @@ where
     }
 
     fn flush(&mut self) {
-        if self
-            .shards
-            .iter_mut()
-            .all(|s| s.pending.get_mut().expect("unpoisoned").is_empty())
-        {
+        if self.shards.iter_mut().all(|s| {
+            s.pending.get_mut().expect("unpoisoned").is_empty()
+                && s.batch.get_mut().expect("unpoisoned").is_empty()
+        }) {
             return;
         }
         for gks in Self::for_shards(&mut self.shards, |s| s.flush(P::ON)) {
@@ -1023,7 +1102,7 @@ where
     type Value = ();
     #[inline]
     fn insert_if_not_present(&self, row: &R, _: ()) -> bool {
-        self.0.insert_shared(row)
+        self.0.insert_shared_new(row)
     }
 }
 
@@ -1053,7 +1132,7 @@ where
     type Value = ();
     #[inline]
     fn insert_if_not_present(&mut self, row: &R, _: ()) -> bool {
-        self.0.insert(row.clone())
+        self.0.insert_new(row.clone())
     }
 }
 

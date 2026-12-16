@@ -1089,6 +1089,29 @@ impl crate::lat::LatTop for Conds {
         static TOP: Conds = Conds::always();
         &TOP
     }
+
+    /// In [`CondMode::Dnf`], the minimal members of the union, found once. A Cartesian merge
+    /// depends on the order of the joins, so it joins them one at a time.
+    fn join_all(ls: Vec<Self>) -> Self {
+        let mut ls = ls.into_iter();
+        let mut l = ls.next().expect("a value to join");
+        if ls.len() == 0 {
+            return l;
+        }
+        if mode() == CondMode::Dnf {
+            return Self::from_conds_in(
+                CondMode::Dnf,
+                std::iter::once(l)
+                    .chain(ls)
+                    .flat_map(|x| x.members())
+                    .cloned(),
+            );
+        }
+        for x in ls {
+            l.join_mut(x);
+        }
+        l
+    }
 }
 
 /// Each condition's guards sorted by name, and the conditions sorted by their guards, in
@@ -1840,6 +1863,13 @@ mod tests {
                 assert!(*a <= j && *b <= j, "{msg}");
                 assert_eq!(*a <= *b, j == *b, "{msg}");
             }
+        }
+        // Joining them all at once is joining them one at a time.
+        let mut fold = Conds::default();
+        for (n, a) in samples.iter().enumerate() {
+            fold.join_mut(a.clone());
+            let all = <Conds as crate::lat::LatTop>::join_all(samples[..=n].to_vec());
+            assert_eq!(all, fold, "{}", all.show(cx));
         }
     }
 }
