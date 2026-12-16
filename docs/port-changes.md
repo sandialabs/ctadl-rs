@@ -290,7 +290,7 @@ derives, with these differences:
   hold always; the legacy engine maps `locals` and `call_site` into them. *(Phase 28 renamed the
   two fields `site_source_points_*` and deleted the legacy mapping.)*
 - **Dump.** Under `CTADL_DUMP_RELATIONS` the simple engine writes the deep relations (`deep_on`,
-  `deep_summary`, `deep_assign`, `points_key`, `deep_under`, `deep_above`, `deep_out`,
+  `deep_summary`, `deep_assign`, `deep_under`, `deep_above`, `deep_out`,
   `site_out`, `site_nest`, `site_dst`), each access path in S's notation and a site as
   `site<f y.d>`, by its key, as ctadl's dump prints one.
 
@@ -531,8 +531,8 @@ no Lua). Nothing is unclassified.
   This run does not settle it.
 - **Global deep keys lose rows.** Legacy makes every global a function mentions a root of
   `locals` there (`ctadl-index/src/index_engine/mod.rs:1284-1297`). A deep read `y <-* $g.k` then
-  finds `$g.k` under its own key. The simple engine's `deep_under` joins `points_key`
-  (`ctadl-index/engines/simple/src/deep.rs:92-99`), and a function that reaches `$g` only through
+  finds `$g.k` under its own key. The simple engine's `deep_under` joins `root_key`
+  (`ctadl-index/engines/simple/src/deep.rs:85-91`), and a function that reaches `$g` only through
   the deep read has no `points` row rooted at `$g`. So it reads nothing, and the caller's deep
   summary is lost. Example: `IMAPStore.idle()` gets `idleStart()`'s deep summaries at its call.
   This was a soundness loss (48 deep summaries in beita and cajino). Fixed after phase 27 (commit
@@ -726,8 +726,7 @@ evidence.
     prints only `deref_paths` (`ctadl-index/src/index_engine/dump.rs:170`), since
     `alias_rule` and `context_insensitive` are gone.
   - `:725`, "`locals` alone is tens of millions of rows": `points` is the largest relation.
-  - `:752-757` (the deep dump): phase 21's list, which adds `deep_on`, `deep_summary` and
-    `points_key`.
+  - `:752-757` (the deep dump): phase 21's list, which adds `deep_on` and `deep_summary`.
   - `:764-768` (profile keys): `site_source_locals_*` is `site_source_points_*` (phase 28), and
     `site_out_scans` and `deep_skip_matches` count `points` rows.
 - **Format version and the saved tables**: below.

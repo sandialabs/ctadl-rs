@@ -62,12 +62,11 @@ ascent_source! { deep_rules:
     // the string. This is ctadl's former constant-reach rule for deep sites, on `points`'s constants.
     points(*f, AccessPath::with_accessors(y.base, d2), PtVal::Const(*c), Conds::always()) <--
         deep_assign(f, y, x),
-        points_key(f, x.base, k),
+        root_key(f, x.base, a),
         deep_on(_),
-        if let Some(rest) = k.strip_exact_prefix(&x.accessors),
+        if let Some(rest) = a.accessors.strip_exact_prefix(&x.accessors),
         if rest.is_empty() || rest.is_value(),
-        let w = AccessPath::with_accessors(x.base, *k),
-        points(f, w, ?PtVal::Const(c), cs),
+        points(f, a, ?PtVal::Const(c), cs),
         if cs.holds_always(),
         let d2 = y.accessors.without_trailing_value(),
         path_set(ps),
@@ -77,23 +76,17 @@ ascent_source! { deep_rules:
     // summaries of the procedure. These are the only rules that compute "under", and apart from
     // the strings above nothing they derive enters `points` or `edge`.
 
-    /// `points_key(f, x, k)`: `x.k` is a key of `points` in `f`. A key view, filled only when
-    /// the run has a deep summary, so `deep_under` joins `deep_assign` with it on the key's
-    /// root: the path set cannot list a key's extensions, and going from `points` to each
-    /// prefix of its keys would scan all of `points` in every round where `deep_assign` grows.
-    relation points_key(Proc, FlowVariable, Path);
-    points_key(*f, w.base, w.accessors) <--
-        deep_on(_),
-        points(f, w, _, _);
-
     /// `deep_under(f, x.k, s)`: `x.k` with `k = key·rest` is under site `s`'s key `x.key`,
-    /// `x.key` itself included: a reached location the site reads.
+    /// `x.key` itself included: a reached location the site reads. It joins `deep_assign` with
+    /// `root_key` on the key's root: the path set cannot list a key's extensions, and going from
+    /// `points` to each prefix of its keys would scan all of `points` in every round where
+    /// `deep_assign` grows.
     relation deep_under(Proc, AccessPath, ctadl_index::facts::DeepResultId);
-    deep_under(*f, AccessPath::with_accessors(x.base, *k), s) <--
+    deep_under(*f, *a, s) <--
         deep_assign(f, y, x),
-        points_key(f, x.base, k),
+        root_key(f, x.base, a),
         deep_on(_),
-        if let Some(rest) = k.strip_exact_prefix(&x.accessors),
+        if let Some(rest) = a.accessors.strip_exact_prefix(&x.accessors),
         if rest.under(),
         let s = ctadl_index::facts::DeepResultId::intern(&(*f, y.base, y.accessors));
 

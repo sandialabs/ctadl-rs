@@ -979,7 +979,7 @@ ascent_source! { hybrid_rules:
         global_frame(fr), points(fr, w, v, cf);
 
     /// `root_key(p, r, a)`: `a` is a key of `p`'s `points` and `r` is its
-    /// root. Keyed by `(p, r)` for `out_key`.
+    /// root. Keyed by `(p, r)` for `out_key` and the deep reads.
     relation root_key(Proc, FlowVariable, AccessPath);
     root_key(p.clone(), a.base, a.clone()) <-- points(p, a, _, _);
 

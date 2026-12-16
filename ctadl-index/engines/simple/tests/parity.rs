@@ -80,7 +80,6 @@ const DEEP_RELATIONS: &[&str] = &[
     "deep_on",
     "deep_summary",
     "deep_assign",
-    "points_key",
     "deep_under",
     "deep_above",
     "deep_out",
