@@ -269,10 +269,9 @@ dumps the same set; new -j 1 against -j 4 is IDENTICAL too. Peak drops
 7–28% (hummingbad 3.0 → 2.6–2.7 GiB, vibleaker 3.7–3.9 → 3.3). Fixpoint time
 is unchanged within noise when base and new run back to back (hummingbad -j 1
 ~24.5 s both; vibleaker -j 1 ~12 s both). Walking `deep_assign`'s `[]` costs
-about 0.2 s more on hummingbad -j 1 (groups instead of one flat list). Runs:
-`/Volumes/Shampoo/tmp/ctadl-index-simplify-grouped/check/` (`compare.tsv`,
-`b2b2.log`). Left for later: `lat`'s shard pick hashes the group key once more
-than needed under `ascent!`, a one-line fix that `grouped` already has.
+about 0.2 s more on hummingbad -j 1 (groups instead of one flat list). The
+runs have been deleted. `lat`'s shard pick under `ascent!` no longer hashes the
+group key, as `grouped` already did.
 
 The proposal as written:
 
@@ -381,14 +380,13 @@ set, new -j 1 against -j 4 IDENTICAL.
 | remote_control_smack | 4 | 52.6 → 50.9 | 2.12 → 1.90 |
 
 The "before" times were taken under load (back to back, §4.2's base and new
-were both ~24.5 s on hummingbad -j 1 and ~12 s on vibleaker -j 1). Runs:
-`/Volumes/Shampoo/tmp/ctadl-index-simplify-conds/check2/`.
+were both ~24.5 s on hummingbad -j 1 and ~12 s on vibleaker -j 1). The runs
+have been deleted.
 
 xbot, -j 1 against `35a9bbe43`, no dumps (neither reaches fixpoint): to
 iteration 45 of the main SCC, 137.6 s / 16.5 GiB before, 91–93 s / 9.3–9.7 GiB
-after. `points <-- raw` 20.9 → 7.3 s, `edge <-- raw` 77.9 → 53.4 s. Notes:
-`/Volumes/Shampoo/tmp/ctadl-index-simplify-conds/check/xbot-iter45.txt`,
-`xbot-300.txt`.
+after. `points <-- raw` 20.9 → 7.3 s, `edge <-- raw` 77.9 → 53.4 s. (Runs
+deleted.)
 
 The proposal as written:
 
