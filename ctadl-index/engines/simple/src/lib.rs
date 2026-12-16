@@ -20,6 +20,7 @@ pub mod engine;
 pub mod families;
 pub mod figure1;
 pub mod figure5;
+pub mod grouped;
 pub mod ir;
 pub mod lat;
 pub mod load;

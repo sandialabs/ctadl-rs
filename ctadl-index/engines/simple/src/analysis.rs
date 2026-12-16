@@ -313,6 +313,7 @@ ascent_source! { hybrid_rules:
 
     /// Callsites whose callee is statically known, and so may be summarized
     /// and inlined outright.
+    #[ds($crate::grouped)]
     relation eff_direct(Stmt, Proc);
     eff_direct(s.clone(), p.clone()) <-- direct_call(s, p);
 
@@ -334,6 +335,7 @@ ascent_source! { hybrid_rules:
 
     /// `crit_origin(p, s)`: the critical statement `s` sits in `p`. It is
     /// decided there and nowhere else.
+    #[ds($crate::grouped)]
     relation crit_origin(Proc, Stmt);
     crit_origin(p.clone(), s.clone()) <-- critical(s), in_proc(s, p, _);
 
@@ -363,7 +365,9 @@ ascent_source! { hybrid_rules:
 
     /// `dispatch_classes(sig, callee, cs)`: `cs` is every class whose lookup
     /// of the critical signature `sig` is `callee`.
+    #[ds($crate::grouped)]
     relation dispatch_classes(Sig, Proc, Classes);
+    #[ds($crate::grouped)]
     relation crit_dispatch(Sig, Proc);
     crit_dispatch(sig.clone(), callee.clone()) <-- crit_sig(_, sig), lookup(_, sig, callee);
     dispatch_classes(sig.clone(), callee.clone(), cs) <--
@@ -372,6 +376,7 @@ ascent_source! { hybrid_rules:
     /// The operand whose points-to set decides the statement: the receiver
     /// of a virtual call, the callee operand of an indirect call, the index
     /// of an `lv[v]` access.
+    #[ds($crate::grouped)]
     relation decisive_slot(Stmt, ArgIdx);
     decisive_slot(s.clone(), RECV_SLOT) <-- call_crit(s), virtual_call(s, _, _);
     decisive_slot(s.clone(), CALLEE_SLOT) <-- call_crit(s), indirect_call(s, _);
@@ -380,12 +385,14 @@ ascent_source! { hybrid_rules:
     /// `decisive_key(s, k)`: the points-to set of `k` decides `s`. A
     /// decisive slot's vertex, or for an intent send each string field of
     /// its intent.
+    #[ds($crate::grouped)]
     relation decisive_key(Stmt, AccessPath);
     decisive_key(s.clone(), AccessPath::arg(*s, *i)) <-- decisive_slot(s, i);
     decisive_key(s.clone(), arg_field(s, INTENT_SLOT, f)) <-- intent_crit(s), for f in INTENT_KEYS;
 
     /// `formal_ty(p, i, t)`: `par_i@p` passes its argument as `t`, the
     /// declared [`FormalType`] or [`FormalType::Shared`] if none is declared.
+    #[ds($crate::grouped)]
     relation formal_ty(Proc, ArgIdx, FormalType);
     formal_ty(p.clone(), *i, *t) <-- formal_type(p, i, t);
     formal_ty(p.clone(), *i, FormalType::Shared) <-- formal(p, i, _), !formal_type(p, i, _);
@@ -468,6 +475,7 @@ ascent_source! { hybrid_rules:
     /// Suffix congruence, `ω ⊇ ω′ ⟹ ω.a ⊇ ω′.a`, applied to `points` rather
     /// than to `edge`. `path_used` is the demand for its source side: only
     /// paths some fact in `p` mentions get extended symbolic values.
+    #[ds($crate::grouped)]
     relation path_used(Proc, AccessPath);
     path_used(p.clone(), a.clone()) <-- edge(p, a, _, _);
     path_used(p.clone(), b.clone()) <-- edge(p, _, b, _);
@@ -513,6 +521,7 @@ ascent_source! { hybrid_rules:
 
     /// `call_in(q, s)`: `s` is a call in `q`, known or critical, and so has
     /// its own argument and result vertices.
+    #[ds($crate::grouped)]
     relation call_in(Proc, Stmt);
     call_in(q.clone(), s.clone()) <-- eff_direct(s, _), in_proc(s, q, _);
     call_in(q.clone(), s.clone()) <-- call_crit(s), in_proc(s, q, _);
@@ -565,6 +574,7 @@ ascent_source! { hybrid_rules:
     /// callee's summary brought it in. Placeholders are not in it — a caller
     /// sees a critical statement only through the guarded constraints it
     /// produced. The global frame publishes nothing: it has no callers.
+    #[ds($crate::grouped)]
     relation pub_root(Proc, FlowVariable);
     pub_root(p.clone(), Base::Param(*i).pack()) <-- formal(p, i, _);
     pub_root(p.clone(), Base::Ret(0).pack()) <-- known_proc(p);
@@ -673,6 +683,7 @@ ascent_source! { hybrid_rules:
 
     /// `demand(q, s, w)`: the path `w`, rooted at one of `q`'s parameters,
     /// flows into the decisive operand of the critical statement `s`.
+    #[ds($crate::grouped)]
     relation demand(Proc, Stmt, AccessPath);
     demand(m.clone(), s.clone(), w.clone()) <--
         crit_origin(m, s), decisive_key(s, k),
@@ -696,12 +707,14 @@ ascent_source! { hybrid_rules:
 
     /// `witness(s, callee)`: some object that reaches the decisive operand
     /// of the call `s` dispatches to `callee`.
+    #[ds($crate::grouped)]
     relation witness(Stmt, Proc);
     witness(s.clone(), callee.clone()) <--
         demand_arg(q, s, w), call_crit(s), points(q, w, ?PtVal::Tag(l), _),
         alloc_type(l, t), crit_sig(s, sig), lookup(t, sig, callee);
 
     /// `witness_const(s, c)`: the constant `c` reaches the index of `s`.
+    #[ds($crate::grouped)]
     relation witness_const(Stmt, Const);
     witness_const(s.clone(), c.clone()) <--
         demand_arg(q, s, w), index_crit(s), points(q, w, ?PtVal::Const(c), _);
@@ -862,6 +875,7 @@ ascent_source! { hybrid_rules:
 
     /// `frame_key(k, w)`: `w` is a key of the frame's `points`, and `k` is
     /// `w` or a proper prefix of it, so a read of `k` sees the frame at `w`.
+    #[ds($crate::grouped)]
     relation frame_key(AccessPath, AccessPath);
     frame_key(k, w.clone()) <--
         global_frame(fr), points(fr, w, _, _),
@@ -879,6 +893,7 @@ ascent_source! { hybrid_rules:
 
     /// `frame_offset_key(k, w)`: `w` is a key of the frame's `points`, and
     /// an offset or `#value` follows its proper prefix `k`.
+    #[ds($crate::grouped)]
     relation frame_offset_key(AccessPath, AccessPath);
     frame_offset_key(k, w.clone()) <--
         global_frame(fr), points(fr, w, _, _), path_set(ps), for k in w.offset_prefixes(ps);
@@ -896,6 +911,7 @@ ascent_source! { hybrid_rules:
 
     /// `global_store(p, k, dst)`: an edge of `p` stores at the global path
     /// `dst`, and `k` is a proper prefix of it.
+    #[ds($crate::grouped)]
     relation global_store(Proc, AccessPath, AccessPath);
     global_store(p.clone(), k, dst.clone()) <--
         edge(p, dst, _, _), if dst.base.is_global(),
@@ -979,6 +995,7 @@ ascent_source! { hybrid_rules:
 
     /// `root_key(p, r, a)`: `a` is a key of `p`'s `points` and `r` is its
     /// root. Keyed by `(p, r)` for `out_key` and the deep reads.
+    #[ds($crate::grouped)]
     relation root_key(Proc, FlowVariable, AccessPath);
     root_key(p.clone(), a.base, a.clone()) <-- points(p, a, _, _);
 
@@ -986,6 +1003,7 @@ ascent_source! { hybrid_rules:
     /// publish as a destination: not an address, and out
     /// ([`crate::ir::isout`]) for its root's formal type. Keyed by `(p, a)`
     /// for `pub_src`.
+    #[ds($crate::grouped)]
     relation out_key(Proc, AccessPath);
     out_key(p.clone(), a.clone()) <--
         out_root(p, r, t), root_key(p, r, a),
@@ -1002,6 +1020,7 @@ ascent_source! { hybrid_rules:
 
     /// `key_prefix(p, k, rest, a)`: `a = k·rest` is a key of `p`'s `points`
     /// and `k` a proper prefix of it. Keyed by `(p, k)` for `edge_ext`.
+    #[ds($crate::grouped)]
     relation key_prefix(Proc, AccessPath, Path, AccessPath);
     key_prefix(p.clone(), k, rest, a.clone()) <--
         root_key(p, _, a), path_set(ps), for (k, rest) in a.proper_prefixes(ps);
@@ -1019,6 +1038,7 @@ ascent_source! { hybrid_rules:
     /// `used_prefix(p, k, rest, w)`: `w = k·rest` is a path used in `p` and
     /// `k` a proper prefix of it. Keyed by `(p, k)` for source-side
     /// congruence.
+    #[ds($crate::grouped)]
     relation used_prefix(Proc, AccessPath, Path, AccessPath);
     used_prefix(p.clone(), k, rest, w.clone()) <--
         path_used(p, w), path_set(ps), for (k, rest) in w.proper_prefixes(ps);
@@ -1032,6 +1052,7 @@ ascent_source! { hybrid_rules:
 ascent_source! { guard_rules:
     /// `open_guard(q, g)`: a staged fact in `q` must resolve the guard `g`
     /// next. Each program that includes these rules says what is staged.
+    #[ds($crate::grouped)]
     relation open_guard(Proc, Guard);
 
     /// `guard_alt(q, g, by, C)`: in `q`, the open guard `g` is met under `C`.
@@ -1242,8 +1263,9 @@ impl HybridAnalysis {
     }
 }
 
-/// Every `#[ds(crate::lat)]` relation of [`hybrid_rules`] and [`guard_rules`], with its
-/// store, for [`crate::lat::collect_rows!`] on either program.
+/// Every `#[ds(crate::lat)]` and `#[ds(crate::grouped)]` relation of [`hybrid_rules`],
+/// [`guard_rules`] and [`crate::deep::deep_rules`], with its store, for
+/// [`crate::lat::collect_rows!`] on either program.
 macro_rules! lat_relations {
     ($s:ident) => {
         crate::lat::collect_rows!(
@@ -1265,16 +1287,46 @@ macro_rules! lat_relations {
             pub_src __pub_src_ind_common,
             edge_ext __edge_ext_ind_common,
             guard_alt __guard_alt_ind_common,
+            eff_direct __eff_direct_ind_common,
+            crit_origin __crit_origin_ind_common,
+            dispatch_classes __dispatch_classes_ind_common,
+            crit_dispatch __crit_dispatch_ind_common,
+            decisive_slot __decisive_slot_ind_common,
+            decisive_key __decisive_key_ind_common,
+            formal_ty __formal_ty_ind_common,
+            path_used __path_used_ind_common,
+            call_in __call_in_ind_common,
+            pub_root __pub_root_ind_common,
+            demand __demand_ind_common,
+            witness __witness_ind_common,
+            witness_const __witness_const_ind_common,
+            frame_key __frame_key_ind_common,
+            frame_offset_key __frame_offset_key_ind_common,
+            global_store __global_store_ind_common,
+            root_key __root_key_ind_common,
+            out_key __out_key_ind_common,
+            key_prefix __key_prefix_ind_common,
+            used_prefix __used_prefix_ind_common,
+            open_guard __open_guard_ind_common,
+            deep_summary __deep_summary_ind_common,
+            deep_assign __deep_assign_ind_common,
+            deep_str_at __deep_str_at_ind_common,
+            deep_under __deep_under_ind_common,
+            deep_above __deep_above_ind_common,
+            deep_out __deep_out_ind_common,
+            site_out __site_out_ind_common,
+            site_nest __site_nest_ind_common,
+            site_dst __site_dst_ind_common,
         )
     };
 }
 
 /// Relations, read-only after `run()`: each the generated field of its name.
 impl HybridAnalysis {
-    /// Moves the rows of every `#[ds(crate::lat)]` relation out of its store into its field,
-    /// where the accessors below and the other modules read them: call it after a run, even
-    /// one stopped early. A relation whose store is empty keeps its rows: a run moves the seeds
-    /// into the store, so only one that never ran keeps its seeds.
+    /// Moves the rows of every `#[ds(crate::lat)]` and `#[ds(crate::grouped)]` relation out of
+    /// its store into its field, where the accessors below and the other modules read them:
+    /// call it after a run, even one stopped early. A relation whose store is empty keeps its
+    /// rows: a run moves the seeds into the store, so only one that never ran keeps its seeds.
     pub fn collect_lat_rows(&mut self) {
         lat_relations!(self);
     }

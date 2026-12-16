@@ -71,7 +71,7 @@ use ascent::rayon::prelude::*;
 use rustc_hash::FxHasher;
 
 type Fx = BuildHasherDefault<FxHasher>;
-type Map<K, V> = HashMap<K, V, Fx>;
+pub(crate) type Map<K, V> = HashMap<K, V, Fx>;
 type Set<K> = HashSet<K, Fx>;
 
 /// A row of a lattice relation, or the tail of one an index holds: every column but the last is
@@ -259,7 +259,7 @@ impl Mode for Par {
 }
 
 /// The keys of a group that store no value, in the cheapest form for their number.
-enum Small<K> {
+pub(crate) enum Small<K> {
     One(K),
     Few(Vec<K>),
     Many(Set<K>),
@@ -276,7 +276,7 @@ impl<K> Default for Small<K> {
 
 impl<K: Hash + Eq> Small<K> {
     #[inline]
-    fn contains(&self, k: &K) -> bool {
+    pub(crate) fn contains(&self, k: &K) -> bool {
         match self {
             Small::One(x) => x == k,
             Small::Few(v) => v.contains(k),
@@ -285,7 +285,7 @@ impl<K: Hash + Eq> Small<K> {
     }
 
     #[inline]
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Small::One(_) => 1,
             Small::Few(v) => v.len(),
@@ -294,7 +294,7 @@ impl<K: Hash + Eq> Small<K> {
     }
 
     /// Adds `k`, which it does not hold.
-    fn add(&mut self, k: K) {
+    pub(crate) fn add(&mut self, k: K) {
         match self {
             Small::One(_) => {
                 let Small::One(x) = std::mem::take(self) else {
@@ -315,7 +315,7 @@ impl<K: Hash + Eq> Small<K> {
         }
     }
 
-    fn iter(&self) -> SmallIter<'_, K> {
+    pub(crate) fn iter(&self) -> SmallIter<'_, K> {
         match self {
             Small::One(x) => SmallIter::One(Some(x)),
             Small::Few(v) => SmallIter::Few(v.iter()),
@@ -323,7 +323,7 @@ impl<K: Hash + Eq> Small<K> {
         }
     }
 
-    fn into_vec(self) -> Vec<K> {
+    pub(crate) fn into_vec(self) -> Vec<K> {
         match self {
             Small::One(x) => vec![x],
             Small::Few(v) => v,
@@ -901,7 +901,7 @@ pub struct View<'a, I, C>(&'a C, PhantomData<I>);
 pub struct FullMut<'a, C>(&'a mut C);
 
 /// A view written through `&mut`: Ascent's insert into it does nothing, and so does its merge.
-pub struct Noop<K, V>(PhantomData<(K, V)>);
+pub struct Noop<K, V>(pub(crate) PhantomData<(K, V)>);
 
 impl<K, V> RelIndexWrite for Noop<K, V> {
     type Key = K;
@@ -1081,7 +1081,7 @@ impl<C> RelIndexMerge for FullMut<'_, C> {
 
 /// A sequential iterator as a parallel one that does not split: a small group's rows.
 #[derive(Clone)]
-pub struct SeqPar<I>(I);
+pub struct SeqPar<I>(pub(crate) I);
 
 impl<I> ParallelIterator for SeqPar<I>
 where
@@ -1094,7 +1094,7 @@ where
 }
 
 /// The fewest rows a group splits among threads at; a smaller one is read on one.
-const PAR_MIN: usize = 64;
+pub(crate) const PAR_MIN: usize = 64;
 
 /// A group's rows, in parallel if it is large: the groups of a hub function hold hundreds.
 fn group_par<'a, K: Clone + Hash + Eq + Sync, L: LatTop>(
@@ -2087,7 +2087,7 @@ to_rel_index_self!([IK, V: LatRow] CLatIndex<IK, V>);
 /// The shard of `k` among `n`, a power of two: the bits just below the top 7, which
 /// hashbrown keeps for its control bytes, so a shard's keys still spread over its buckets.
 #[inline]
-fn shard_index<K: Hash>(k: &K, n: usize) -> usize {
+pub(crate) fn shard_index<K: Hash>(k: &K, n: usize) -> usize {
     let h = Fx::default().hash_one(k);
     (h << 7).checked_shr(64 - n.trailing_zeros()).unwrap_or(0) as usize
 }

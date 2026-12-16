@@ -34,12 +34,14 @@ ascent_source! { deep_rules:
     /// `deep_summary(p, a, b)`: `a <-* b` in `p`'s deep summary, `a` gets the labels of every
     /// extension of `b`. Input (the models' deep summaries), and derived below for every
     /// procedure whose deep reads reach its out-roots.
+    #[ds($crate::grouped)]
     relation deep_summary(Proc, AccessPath, AccessPath);
 
     /// `deep_assign(q, y, x)`: a callee's deep summary at a call of `q` whose condition holds
     /// always, `y <-* x` between the call's vertices. Like `edge`, but for deep summaries'
     /// instances. A call that holds only under a condition makes none: deep reads stay
     /// unconditional.
+    #[ds($crate::grouped)]
     relation deep_assign(Proc, AccessPath, AccessPath);
     deep_assign(*q, a.rebase(ta), b.rebase(tb)) <--
         deep_summary(p, a, b),
@@ -68,6 +70,7 @@ ascent_source! { deep_rules:
     /// `deep_str_at(f, a, y.d)`: a deep site `y.d <-* x.key` of `f` reads the strings at the
     /// key `a`, `x.key` or `x.key.#value`, onto `y.d` without a trailing `#value`. Keyed by
     /// `(f, a)` for the string rule.
+    #[ds($crate::grouped)]
     relation deep_str_at(Proc, AccessPath, AccessPath);
     deep_str_at(*f, *a, AccessPath::with_accessors(y.base, d2)) <--
         deep_assign(f, y, x),
@@ -88,6 +91,7 @@ ascent_source! { deep_rules:
     /// `root_key` on the key's root: the path set cannot list a key's extensions, and going from
     /// `points` to each prefix of its keys would scan all of `points` in every round where
     /// `deep_assign` grows.
+    #[ds($crate::grouped)]
     relation deep_under(Proc, AccessPath, ctadl_index::facts::DeepResultId);
     deep_under(*f, *a, s) <--
         deep_assign(f, y, x),
@@ -99,6 +103,7 @@ ascent_source! { deep_rules:
 
     /// `deep_above(f, x.k, s, rest)`: `key = k·rest` with `rest` non-empty: a proper prefix
     /// `x.k` of site `s`'s key `x.key`.
+    #[ds($crate::grouped)]
     relation deep_above(Proc, AccessPath, ctadl_index::facts::DeepResultId, Path);
     deep_above(*f, k, s, rest) <--
         deep_assign(f, y, x),
@@ -109,6 +114,7 @@ ascent_source! { deep_rules:
 
     /// `deep_out(f, s, n.q)`: the published location `n.q`, a parameter, return or global,
     /// whose labels site `s` reads.
+    #[ds($crate::grouped)]
     relation deep_out(Proc, ctadl_index::facts::DeepResultId, AccessPath);
     // `x.k` holds `n.q`, so `x.key` has `n.q`'s labels under it.
     deep_out(*f, *s, *nq) <--
@@ -138,6 +144,7 @@ ascent_source! { deep_rules:
 
     /// `site_out(f, s, a)`: `a` holds site `s`'s whole result. A non-empty path below the site
     /// is a field of the result, which a deep read gives nothing.
+    #[ds($crate::grouped)]
     relation site_out(Proc, ctadl_index::facts::DeepResultId, AccessPath);
     site_out(*f, s, *a) <--
         deep_on(on),
@@ -149,6 +156,7 @@ ascent_source! { deep_rules:
 
     /// `site_nest(f, s, s2)`: nested deep reads: a location under `s`'s key holds `s2`'s whole
     /// result, so `s` reads what `s2` read.
+    #[ds($crate::grouped)]
     relation site_nest(Proc, ctadl_index::facts::DeepResultId, ctadl_index::facts::DeepResultId);
     site_nest(*f, *s, *s2) <--
         deep_under(f, k, s),
@@ -161,6 +169,7 @@ ascent_source! { deep_rules:
 
     /// `site_dst(f, s, a)`: site `s`'s result reaches `a`, a location of `f`'s published
     /// vocabulary that is out ([`HybridAnalysis::out_root`]), as a `pub_edge` destination is.
+    #[ds($crate::grouped)]
     relation site_dst(Proc, ctadl_index::facts::DeepResultId, AccessPath);
     site_dst(*f, *s, *a) <--
         site_out(f, s, a),
@@ -192,7 +201,9 @@ pub fn seed(h: &mut HybridAnalysis, deep_summary: Vec<FunctionSummary>) {
         deep_summary
             .into_iter()
             .map(|(f, n1, p1, n2, p2)| (f, side(n1, p1), side(n2, p2))),
-    );
+    )
+    .into_iter()
+    .collect();
 }
 
 /// The saved `deep_summary` and `deep_assign` tables, each distinct. `deep_summary` holds the
