@@ -1069,7 +1069,9 @@ fn test_cli_check_against_knows_declared_fields() {
             );
             assert_eq!(unknown[1].0, 10, "{name}");
             assert!(
-                unknown[1].1.starts_with("spell the field `<Lcls;->name:type>`"),
+                unknown[1]
+                    .1
+                    .starts_with("spell the field `<Lcls;->name:type>`"),
                 "{name}: {}",
                 unknown[1].1
             );
