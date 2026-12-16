@@ -393,17 +393,17 @@ impl<K, L> Default for Group<K, L> {
 
 impl<K: Clone + Hash + Eq, L: LatTop> Group<K, L> {
     #[inline]
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.always.len() + self.cond.as_ref().map_or(0, |c| c.len())
     }
 
     #[inline]
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     #[inline]
-    fn get(&self, k: &K) -> Option<&L> {
+    pub(crate) fn get(&self, k: &K) -> Option<&L> {
         if self.always.contains(k) {
             Some(L::top())
         } else {
@@ -412,7 +412,7 @@ impl<K: Clone + Hash + Eq, L: LatTop> Group<K, L> {
     }
 
     /// Joins `l` into the value at `k`; whether that changed it.
-    fn join(&mut self, k: K, l: L) -> bool {
+    pub(crate) fn join(&mut self, k: K, l: L) -> bool {
         if self.always.contains(&k) {
             return false;
         }
@@ -449,7 +449,7 @@ impl<K: Clone + Hash + Eq, L: LatTop> Group<K, L> {
     }
 
     /// Adds `k` at `l`, which it does not hold.
-    fn put(&mut self, k: K, l: L) {
+    pub(crate) fn put(&mut self, k: K, l: L) {
         if l.is_top() {
             self.always.add(k);
         } else {
@@ -467,14 +467,14 @@ impl<K: Clone + Hash + Eq, L: LatTop> Group<K, L> {
         }
     }
 
-    fn iter(&self) -> GroupIter<'_, K, L> {
+    pub(crate) fn iter(&self) -> GroupIter<'_, K, L> {
         GroupIter {
             always: self.always.iter(),
             cond: self.cond.as_ref().map(|c| c.iter()),
         }
     }
 
-    fn into_rows(self) -> impl Iterator<Item = (K, L)> {
+    pub(crate) fn into_rows(self) -> impl Iterator<Item = (K, L)> {
         let always = self
             .always
             .into_vec()
@@ -514,9 +514,9 @@ impl<'a, K, L: LatTop> Iterator for GroupIter<'a, K, L> {
 /// last `freeze` or merge, and in `new`, each row's values below the top, which a rule derived
 /// and which are joined only when the shard is flushed ([`LatTop::join_all`]).
 pub struct Shard<GK, K, L> {
-    groups: Map<GK, Group<K, L>>,
-    pending: Mutex<Map<GK, Group<K, L>>>,
-    batch: Mutex<Map<(GK, K), Vec<L>>>,
+    pub(crate) groups: Map<GK, Group<K, L>>,
+    pub(crate) pending: Mutex<Map<GK, Group<K, L>>>,
+    pub(crate) batch: Mutex<Map<(GK, K), Vec<L>>>,
 }
 
 impl<GK, K, L> Default for Shard<GK, K, L> {
@@ -531,7 +531,7 @@ impl<GK, K, L> Default for Shard<GK, K, L> {
 
 impl<GK: Clone + Hash + Eq, K: Clone + Hash + Eq, L: LatTop> Shard<GK, K, L> {
     /// Folds the pending groups in; the group keys that are new, if `rec`.
-    fn flush(&mut self, rec: bool) -> Vec<GK> {
+    pub(crate) fn flush(&mut self, rec: bool) -> Vec<GK> {
         let pending = self
             .pending
             .get_mut()
@@ -569,7 +569,7 @@ impl<GK: Clone + Hash + Eq, K: Clone + Hash + Eq, L: LatTop> Shard<GK, K, L> {
 
     /// Adds `l` to the values of `(gk, k)` to join at the flush, unless the group holds `k` at
     /// the top or `l` is there already; whether it added it.
-    fn defer(
+    pub(crate) fn defer(
         groups: &Map<GK, Group<K, L>>,
         batch: &mut Map<(GK, K), Vec<L>>,
         gk: GK,
@@ -1182,7 +1182,7 @@ where
 pub(crate) const PAR_MIN: usize = 64;
 
 /// A group's rows, in parallel if it is large: the groups of a hub function hold hundreds.
-fn group_par<'a, K: Clone + Hash + Eq + Sync, L: LatTop>(
+pub(crate) fn group_par<'a, K: Clone + Hash + Eq + Sync, L: LatTop>(
     g: &'a Group<K, L>,
 ) -> impl ParallelIterator<Item = (&'a K, &'a L)> + 'a {
     use ascent::rayon::iter::Either;

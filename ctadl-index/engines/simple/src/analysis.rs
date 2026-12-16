@@ -410,7 +410,7 @@ ascent_source! { hybrid_rules:
     /// `points(p, ω, v, C)`: `v ∈ pt(ω)` under any of `C`. It is reachability
     /// from values (allocations, constants, symbolic paths) along `edge`, not
     /// a closure of `edge` over all pairs of vertices.
-    #[ds($crate::lat)]
+    #[ds($crate::ptset)]
     relation points(Proc, AccessPath, PtVal, Conds);
 
     // -- 1. data flow: intraprocedural constraints ------------------------
