@@ -731,9 +731,14 @@ where
     P: Firsts<G::Key>,
     M: Mode,
 {
+    /// The shard of `gk`; with one shard, no hash.
     #[inline]
     fn shard_of(&self, gk: &G::Key) -> usize {
-        shard_index(gk, self.shards.len())
+        if M::PAR {
+            shard_index(gk, self.shards.len())
+        } else {
+            0
+        }
     }
 
     #[inline]
