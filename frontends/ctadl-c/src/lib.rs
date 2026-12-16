@@ -787,6 +787,8 @@ fn declares_pointer(declarator: Node<'_>) -> Option<(Node<'_>, bool)> {
 
 /// A function's locals and parameters by name, each mapped to whether every declaration of
 /// that name in the function declares a pointer or an array (see [`Context::pointer_operand`]).
+/// A K&R definition's formals are declared between the parameter list and the body, and one
+/// none of those declarations names is an `int`.
 fn pointer_locals(params: Node<'_>, body: Node<'_>, source: &str) -> HashMap<String, bool> {
     fn walk(node: Node<'_>, source: &str, out: &mut HashMap<String, bool>) {
         if matches!(node.kind(), "declaration" | "parameter_declaration") {
@@ -806,6 +808,24 @@ fn pointer_locals(params: Node<'_>, body: Node<'_>, source: &str) -> HashMap<Str
     }
     let mut out = HashMap::new();
     walk(params, source, &mut out);
+    // A K&R definition declares its formals as `declaration` children of the
+    // `function_definition`, outside both `params` and `body`. A formal none of them declares
+    // is an `int`: record it, so it does not fall through to a pointer global of that name.
+    if let Some(def) = body.parent().filter(|d| d.kind() == "function_definition") {
+        let mut cursor = def.walk();
+        for kr_decl in def.children(&mut cursor) {
+            if kr_decl.kind() == "declaration" {
+                walk(kr_decl, source, &mut out);
+            }
+        }
+        let mut cursor = params.walk();
+        for formal in params.named_children(&mut cursor) {
+            if formal.kind() == "identifier" {
+                out.entry(to_str(&formal, source).to_string())
+                    .or_insert(false);
+            }
+        }
+    }
     walk(body, source, &mut out);
     out
 }

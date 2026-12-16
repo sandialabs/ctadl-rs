@@ -462,6 +462,31 @@ fn kr_pointer_param_plus_index_matches_ansi() {
 }
 
 #[test_log::test]
+fn kr_undeclared_param_plus_index_is_integer_arithmetic() {
+    // A K&R formal no declaration names is an `int`, even where a pointer global has its name:
+    // `g + n` adds two integers, exactly as for `int f(int g, int n)`.
+    let kr = r"
+            char *g;
+            int f(g, n)
+            int n;
+            {
+                return g + n;
+            }
+        ";
+    let ansi = r"
+            char *g;
+            int f(int g, int n) {
+                return g + n;
+            }
+        ";
+    assert_eq!(
+        program_from_string(kr).1,
+        program_from_string(ansi).1,
+        "K&R and ANSI spellings lower differently"
+    );
+}
+
+#[test_log::test]
 fn basic_param_flow() {
     // Returning a parameter unchanged (`return x;`). The function summary holds a single flow:
     // param 0 reaches the return.
