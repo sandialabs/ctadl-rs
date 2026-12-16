@@ -1,0 +1,396 @@
+# BYODS layouts for the simple engine's heavy relations - Do-NOT-MERGE
+
+Goal: change only how relations are stored and indexed, so that the
+`diff-index` output stays identical and the rule text in `analysis.rs` and
+`deep.rs` stays as it is. Staging relations (`raw`, `open_guard`,
+`guard_alt`) may hold different rows. Nothing here was rerun. The evidence is
+the stored runs under `/Volumes/Shampoo/blowups/simple-perf`, the vibleaker
+relation dump `vib-instr-dump/dump` (same 13.59 M `points` rows as the
+current runs), the index list Ascent embedded in the release binary
+(`/Volumes/Shampoo/cargo-target/ctadl-index-simplify/release/ctadl`, built
+after `4ff8bcded`), and the legacy engine on `main`.
+
+## 1. Which indices Ascent builds, and why
+
+How `ascent_macro` 0.8 picks indices (`third_party/ascent_macro/src/ascent_hir.rs:336-484`):
+
+- **An index is the set of columns bound when the clause is reached.** A
+  column counts as bound if it holds a variable that is already grounded,
+  including one from an earlier `let`, or any non-variable expression.
+  `?PtVal::Path(w)` and `_` bind nothing. So
+  `let recv = …, points(m, recv, ?PtVal::Tag(l), cs)` uses `points [0,1]`,
+  and a clause that comes first in its body uses `[]` (`*_indices_none`).
+- **Simple join.** If the first two body items are plain clauses, the first
+  is re-indexed on the variables it shares with the second. At run time
+  Ascent iterates whichever side has the smaller `len_estimate()`
+  (`ascent_hir.rs:462-482`, `ascent_codegen.rs:905-925`). So
+  `len_estimate` steers join order: a new layout must keep its meaning
+  (rows or groups) or joins will flip.
+- **Semi-naive versions.** A rule with two dynamic clauses runs as
+  `[Delta, Total+Delta]` and `[Total, Delta]` (`ascent_mir.rs:323-336`).
+  `Total+Delta` is a `RelIndexCombined` over both
+  (`ascent_codegen.rs:1348`).
+- **Every index exists in all three versions** (`total`, `delta`, `new`)
+  and is merged every iteration, whether or not any rule reads that
+  version (`ascent_codegen.rs:471-516`). Indices read only through
+  `delta` still keep a full copy in `total`.
+- **Head insert.** A derived row checks `contains_key` on the full index of
+  `total` and of `delta`, then calls `insert_if_not_present` on the full
+  index of `new`. If that succeeds, Ascent pushes the row to the relation's
+  field (`rel!`) and calls `index_insert` on every index of `new`
+  (`ascent_codegen.rs:1229-1238`).
+- **Shared storage: `rel_ind_common`.** Each relation version has one
+  `__<rel>_ind_common` value (`ascent_codegen.rs:28-37`). Every index and
+  the full index reach it through
+  `ToRelIndex::to_rel_index(&self, &common)` /
+  `to_rel_index_write(&mut common)`, and under `ascent_par!` writes get
+  `&common`, so it needs interior locking (`ascent_codegen.rs:1340-1381`).
+  The common value is merged before that relation's indices
+  (`ascent_codegen.rs:471-475`). An index can therefore be a zero-sized
+  view whose merge does nothing. `ascent-byods-rels`' `eqrel` works this
+  way, and so did main's `locals`.
+- **The provider sees the whole index list.** `rel_ind!` receives the
+  literal column list (`[0, 1]`) along with every index list of the
+  relation, so a provider can pick a layout per index by `macro_rules`
+  matching. Main's `cond_trie` does exactly this, and an index it does not
+  offer is a compile error, which is a useful guard. The `rel!` field can be
+  a counter (main's `CountingVec`, `ascent-byods-rels`' `FakeVec`).
+
+### The heavy relations' indices today
+
+From the release binary's rule summaries. "δ only" means no rule reads that
+index's `total`.
+
+| relation | rows, vibleaker / hummingbad | indices | note |
+|---|---:|---|---|
+| `points` | 13.6 M / 7.25 M | `[0_1]`, `[0]`, `[]` | `[]` total read once: offset congruence, `analysis.rs:492-498` |
+| `edge` | 1.67 M / 1.93 M | `[0_1]`, `[0_2]`, `[2]`, `[]` | `[]` δ only |
+| `path_used` | 1.32 M / 1.44 M | `[]` | δ only, so `total` matters only for dedup |
+| `root_key` | 0.84 M | `[0_1]`, `[]` | `[]` δ only |
+| `points_key` | 0.84 M | `[0_1]` | same content as `root_key` (deep rules) |
+| `store_at` | 1.19 M / 1.70 M | `[0_1]` | |
+| `edge_ext`, `key_prefix`, `used_prefix`, `pub_src`, `arg_store_at` | 0.4–1.2 M each | `[0_1]` | one index each |
+| `arg_points` | | `[]` | δ only |
+| `raw` | 47 K vib; 4.3 M partial xbot (15.4 M recorded) | `[]` | `total` read only by the discharge rule (`analysis.rs:831-833`) |
+
+`points [0]` comes from `pub_points <-- out_root(p, ab, t), points(p, a, v, cs)`
+(`analysis.rs:616`). It is a simple join on `p` alone, and each `out_root`
+row walks all of `p`'s points. It also comes from the frame rules, which join
+on `global_frame`.
+
+### What one `points` row costs now (`lat.rs`)
+
+`lat.rs` gives every index its own copy (`LatFull` `lat.rs:160`, `LatIndex`
+`lat.rs:212`; the commit says "no special indexing yet"), plus the
+`LatVec` field (`lat.rs:370`), which keeps both `Vec<row>` and a
+`Map<key, usize>`. Type sizes: `Proc` 4 B, `AccessPath` 16 B (8 + 4 +
+padding), `PtVal` 24 B, `Conds` 16 B (fat `Arc`). `Conds::always()` makes a
+new `Arc` on every call (`cond.rs:721`).
+
+| copy in `total` | layout | ≈ bytes/row (hashbrown at about 1.5× load slack) |
+|---|---|---:|
+| full | `Map<(Proc,AP,PtVal), Conds>` | ~95 |
+| `[0_1]` | `Map<(Proc,AP), Map<PtVal,Conds>>`; 73% of keys hold one value, but an inner table holds at least 4 buckets | ~80 |
+| `[0]` | `Map<Proc, Map<(AP,PtVal),Conds>>` | ~85 |
+| `[]` | `Map<(), Map<(Proc,AP,PtVal),Conds>>` | ~95 |
+| field `LatVec` | `Vec<64 B row>` + `Map<48 B key, usize>` | ~165 |
+| `Conds` `Arc` | shared by the copies of a row | ~32 |
+
+That comes to about 550 B per row, or roughly 7 GB for vibleaker's
+`points`. This is an estimate from type sizes, not a measurement: no stored
+run records bytes per relation, and the stored 6.0 GiB vibleaker peak is from
+`832c3588b`, which still used Ascent's own lattices. Even so, `points` is
+most of the peak, and four of its five copies are redundant.
+
+## 2. What the stored data says about `points` and `edge`
+
+From `vib-instr-dump/dump/points.tsv` (scripts in the session scratchpad;
+about 40 s each):
+
+- **Almost every row is unconditional.** 99.9% of `points` rows are
+  `{true}`; `simple-performance.md` records 97% on noto. In `edge` it is
+  72%, and the conditional rows repeat: one `Conds` value appears on 57 K
+  edge rows.
+- **Groups are small.** There are 844 K `(p, a)` keys, 16.1 rows per key on
+  average, but 73% of keys hold one value and 90% hold at most four.
+  Distinct values: 205 K.
+- **Points-to sets repeat.** The 844 K keys hold only **208 K distinct
+  sets**, and those sets total **437 K elements, 3.2% of the rows**.
+  Counting distinct sets per function instead gives 3.8%: nearly all the
+  sharing is within one function. The protobuf hub dominates (39
+  `zzai$*;->zzc` functions hold 10.7 M rows; one 327-value set is shared by
+  3 349 keys). Without those functions it is still **16% per function**,
+  about a 6× reduction.
+- **`edge` groups are tiny.** 1.67 M rows over 745 K `(p, sup)` and 781 K
+  `(p, sub)` keys, about 2.2 per key either way.
+
+## 3. What main's `locals` store did, and how it carries over
+
+Main's `cond_trie::locals` over `locals_trie` (all `path:line` on `main`):
+
+1. **One store, indices as views.** The `ind_common` is the only real
+   storage. `[]`, `[0,1]` and `[0,1,2]` are zero-sized views
+   (`locals_trie.rs:683-715`), their merges do nothing, and the relation
+   field is a `CountingVec` (`locals_trie.rs:157-198`). The documented
+   reason: the default provider would store each tuple about 6 times
+   (`locals_trie.rs:3-10`). → **Applies directly.** It is the largest and
+   safest win here (§4.1).
+2. **Unconditional and conditional halves** (`cond_trie.rs:159-170`). An
+   `Always` row stores no condition, and reads hand back a static `ALWAYS`
+   (`cond_trie.rs:56`). Only conditional rows sit in a side map, and a join
+   that reaches `Always` moves the row over. This cut peaks 3–6× on
+   firmware (`e1ad45c2d`). → **Applies:** 99.9% / 97% of `points` and 72%
+   of `edge` are `{true}`.
+3. **Group regimes** (`path_group.rs:43-55`). One inline leaf, then a flat
+   small set up to 64, then a map by path. The commit reports that in the
+   nested layout 53% of bytes were inner-map overhead and 13% were data
+   (`locals_trie.rs:14-24`). → **Applies:** 73% of `points` keys and most
+   `edge` keys hold one row. Inner hashbrown tables are the overhead
+   `lat.rs` pays now.
+4. **4-byte handles** (`fad6af6a2`: store 2.61 → 1.41 GB). → **Partly
+   applies.** `Path` is already 4 B, but `PtVal` is 24 B and `Conds` is a
+   16 B `Arc`. A provider can intern values to `u32` internally and still
+   hand Ascent `&PtVal` from an append-only arena.
+5. **The layout per index is chosen by matching index lists in
+   `rel_ind!`**, and an index the provider does not offer fails to compile.
+   → **Applies**, and it turns "a rule edit added an index" into a compile
+   error instead of a silent extra copy.
+6. **What main did not need:** two key orders in one relation (`edge`),
+   sharing of whole points-to sets, and the guard queue.
+
+## 4. Suggestions, in order of payoff over risk
+
+### 4.1 `lat` v2: the store is the `ind_common`, and every index is a view
+
+Applies to every `#[ds(crate::lat)]` relation. It is the same pattern as
+`eqrel` and main's `locals`.
+
+- **`ind_common`** holds `Map<GroupKey, Group>`, keyed by the relation's
+  primary index columns (the longest index list, e.g. `[0,1]` for
+  `points`). Each `Group` has an unconditional half (`One(v)`, a flat small
+  set, or a set) and an optional conditional side map `v → Conds`.
+- **Indices:**
+  - full index: probe the group, then the value;
+  - `[0_1]`: the group;
+  - `[]`: iterate the groups. This makes `[]` free, including the δ-only
+    `[]` indices of `edge`, `path_used`, `root_key` and `arg_points`, whose
+    `total` copies are never read today.
+- **A prefix of the primary key** (`points [0]`) needs the groups for `p`:
+  either nest `Map<Proc, Map<AccessPath, Group>>`, or keep a per-`p` list
+  of keys. Nesting by `p` also gives the shard key for `ascent_par!`
+  (below).
+- **Merges.** Index merges do nothing. Only the common merges, keeping
+  today's semantics: `delta` holds the rows whose value grew, each with its
+  whole value (`lat.rs` module doc).
+- **The field** becomes a counter. A `HybridAnalysis` method in
+  `analysis.rs` (the generated `__points_ind_common` field is private to
+  that module) collects the rows after a run, for `report.rs`, `stats.rs`,
+  `deep.rs` and the dumps. The patched macro already moves totals back on
+  timeout (`third_party/ascent_macro/CTADL.md`), so partial dumps keep
+  working.
+- **Keep `len_estimate` meaning what it does today.** `LatIndex` reports
+  the number of keys (`lat.rs:310`), and the simple joins on `points`
+  (closure `analysis.rs:459-460`, frame read) choose their side by it.
+- **`ascent_par!`:** shard the common by the group's hash, as `lat.rs`
+  already does per index (`6e10ce6a3`), with writes locking one shard. With
+  one store instead of four, the parallel merge has a quarter of the
+  work.
+
+Rough effect: `points` goes from ~550 B/row to roughly 30–40 B/row (a 4-byte
+value id plus a share of the group and key overhead, with no `Conds` per
+row). One insert per derived row replaces five: full, three indices and the
+field.
+
+### 4.2 A generic `grouped` provider for the plain projections
+
+`store_at`, `edge_ext` (lattice), `key_prefix`, `used_prefix`, `root_key`,
+`points_key`, `pub_src`, `out_key`, `arg_store_at` and `path_used` each have
+exactly one keyed index, plus `[]` at most. Ascent's default provider keeps a
+`Vec<row>`, a full `HashMap<row, ()>` and `HashMap<K, Vec<V>>`
+(`ascent-0.8.1/src/internal.rs:20,90`), which is three copies.
+
+One provider, keyed by the relation's single index, serving that index, `[]`
+and the full index, with a counter for the field, brings this to one copy.
+Together these relations hold about 1.7× `points`' row count across the
+benchmarks (by the earlier table: `path_used` 11.5 M, `root_key` /
+`points_key` 7.5 M each, `edge_ext` 6.9 M, …).
+
+The lattice version (`store_at`, `edge_ext`, `pub_src`) is §4.1's provider,
+so both can be one crate module parameterized by the group columns.
+
+### 4.3 `points`: interned values and shared points-to sets
+
+The §2 numbers point to the classic remedy: hash-consed points-to sets.
+Keys point at an interned, immutable set, and keys with equal sets share it.
+(Barbar and Sui, "Hash Consed Points-To Sets", SAS 2021, is the reference.)
+
+- **`total`:** `(p, a) → SetRef`. `SetRef` is either `One(value id)`
+  inline (73% of keys) or the id of an interned sorted `u32` set held in a
+  per-shard arena. The conditional half stays a side map (0.1% of rows).
+- **`delta` and `new`:** ordinary small groups. They are read by key, and
+  Ascent iterates them row by row.
+- **Merge:** for each key in `new`, compute `old ∪ added` and intern it.
+  Memoize `(old set, added) → new set` for the merge, so the thousands of
+  keys that receive the same additions to the same set cost one union.
+  Without the memo, growing a 300-value set means each key copies 300
+  elements.
+- **`contains_key`:** look up the key, then find the value in the set
+  (binary search).
+- **Index reads** hand Ascent `&PtVal` from the value arena and `&ALWAYS`.
+- **Sharding:** shard and intern by `p`. Sharing across functions adds
+  almost nothing (3.2% vs 3.8%), so no cross-shard interner is needed.
+
+Expected size for vibleaker's `total`: about 845 K keys × ~24 B + 437 K set
+elements × 4 B + 208 K set headers + 205 K values × 24 B, which is tens of
+MB, against gigabytes now. Without the hub the ratio is about 6× better than
+§4.1 alone.
+
+Two limits. First, this does not reduce time: Ascent still enumerates every
+`(p, a, v)` row in the closure (`analysis.rs:459-460`). That is the "volume,
+not rescans" hot spot, and no layout removes it while the rules stay as
+they are. Second, it is the most complex item, so do it after §4.1 and only
+if memory still matters. It also needs `stats.rs`' heavy-function count and
+the dumps to iterate through the sets.
+
+### 4.4 `edge`: two key orders over one store
+
+`edge` needs `(p, sup)`, `(p, sub)` and `sub` alone. A layout that serves
+all three:
+
+- **Primary:** `(p, sub) → Group<sup>` with the unconditional and
+  conditional halves (`[0_2]`, full index, and `[]` as iteration).
+- **Secondary:** `(p, sup) → small set of sub` (`[0_1]`). The
+  condition is looked up in the primary, and it is `ALWAYS` for 72% of
+  rows.
+- **`[2]`, by `sub` alone:** read only by `frame_edge`
+  (`analysis.rs:963`), whose key `k` is always a prefix of a frame
+  `points` key, which is global-rooted. The index only needs rows whose
+  `sub` is global-rooted, which is far fewer.
+  - This builds a rule invariant into the provider.
+  - Make it `debug_assert!` on lookups, or skip it and keep a full `[2]`.
+
+`edge` is about an eighth of `points`, so this matters after §4.1 for
+memory, and for `ascent_par!` merge time.
+
+### 4.5 Conditions: intern them, and join them in batches
+
+- **Interning.** Hash-cons `Cond` and `Conds` to 4-byte ids, as main's
+  `DecisionSet` does (`decision.rs:7-11` on main). Make `Conds::always()` a
+  constant, not a fresh `Arc` per call (`cond.rs:721`), and memoize `and`.
+  This touches `cond.rs`, not the rules.
+- **Batched joins.** `Conds::join_mut` rebuilds the antichain on every
+  growth (`cond.rs:874-882`), so a fact that receives many conditions in one
+  iteration pays quadratically. That is the per-row cost
+  `simple-performance.md` names for closing `raw` on xbot (165 s into
+  `points`). In the provider's `new`, append incoming conditions
+  unminimized; check coverage against `total` and `delta` only; minimize
+  once per fact at merge. The joined value is the same, because the join is
+  associative and commutative.
+
+### 4.6 `raw` as a worklist provider
+
+The rules read `raw` as follows: `open_guard` and the three closing rules
+read only `delta`. The discharge rule (`analysis.rs:831-833`) reads
+`total`, and only rows with an open guard (`first_open` is `Some`), which
+closed rows never satisfy.
+
+- **Closed rows never enter `total`.** A raw provider can keep them in
+  `delta` for their one iteration and then drop them. Its full index then
+  no longer dedups them, so a closed row derived again is closed again into
+  `edge`/`points`, where it is absorbed. Same results; `raw` dumps shrink.
+  In the vibleaker dump 13% of `raw` rows look closed. For xbot, where
+  `raw` is big, no dump is stored, so this is unmeasured.
+- **Not safe as stated: dropping a raw row whose condition is a superset of
+  another row's for the same `(q, f)`.** The closed results it leads to
+  would be absorbed. But its first open guard also derives an `open_guard`
+  row, and `open_guard` feeds `path_used` (`analysis.rs:477`), which can
+  change `points`. Leave this out unless that link is shown not to matter.
+- **Not reachable from a provider: the discharge rule's full scan.**
+  Whenever `guard_alt` has a delta, the `[Total, Delta]` variant iterates
+  all of `raw` `total` (the first clause has an `if let`, so it is not a
+  simple join). Only a keyed relation, i.e. a rule change, removes that
+  scan.
+
+### 4.7 Smaller items
+
+- **A packed key inside the provider.** `(Proc, AccessPath)` as
+  `{ base: u64, acc: u32, p: u32 }` is 16 B where the tuple is 24 B.
+- **Report bytes per index.** Give each provider a `bytes()` and log it in
+  `profile.json` next to `relations`. No stored run has bytes per relation
+  or index, so §1's cost table cannot be checked against data today.
+
+## 5. Rule changes, done first so the rules stay fixed while providers change
+
+Rule time from the stored `-recv` profiles: hummingbad 58 s, vibleaker 23 s,
+xbot 39 s (partial run), cajino 5.5 s.
+
+1. **Done (`80899300c`): drop `points_key`; the deep rules read `root_key`.** Both hold
+   `(p, root, key)` for every key of `points` (`root_key(p, a.base, a)`,
+   `analysis.rs:984`; `points_key(f, w.base, w.accessors)`, `deep.rs:85`).
+   The two deep rules (`deep.rs:63-75`, `deep.rs:93-100`) become
+   `root_key(f, x.base, a)` with `k` replaced by `a.accessors` and
+   `AccessPath::with_accessors(x.base, *k)` replaced by `*a`. The index
+   stays `[0_1]` (`x.base` is an expression, so the column is bound), and
+   these rules were not simple joins before either. `root_key` is filled
+   with or without `deep_on`, so the deep rules see the same rows. This
+   removes a relation of 0.84 M rows on vibleaker, 7.5 M over the
+   benchmarks, plus its derivation (0.1–0.6 s). It also touches
+   `stats.rs:192`, `dump.rs:429`, `tests/parity.rs:83` and the mentions in
+   `docs/port-changes.md`.
+2. **Decided against: keying the `raw` discharge** (`analysis.rs:831-833`). Add
+   `raw_open(q, g, f, c) <-- raw(q, f, c), if let Some(g) = c.first_open(q, q)`,
+   and rewrite the discharge as
+   `raw_open(q, g, f, c), guard_alt(q, g, by, ds), for d in ds.iter()`, a
+   simple join on `(q, g)`. **Keep `open_guard` and the closing rules on
+   `raw`.** Moving `open_guard` would give `raw_open` a `[]` index, a whole
+   extra copy that is only read through delta.
+   - **What it buys:** time, not memory. The full scan of `raw` `total`
+     costs 3.45 s of xbot's 38.6 s and about 0 elsewhere. xbot has only
+     ~10 K `(q, g)` keys (`open_guard` 9.9 K).
+   - **Memory, estimated by the checking agent:**
+     - today, about 240 B per `raw` row: field, full index and `[]`;
+     - with this rule change on default storage, about 510;
+     - with providers for both `raw` (open rows in `delta` only) and
+       `raw_open` (one store), about 85–90;
+     - with a provider on `raw` alone and no rule change, about 85.
+
+     So the change pays back its copy only once `raw_open` also has a
+     single-store provider, and it never saves memory over the
+     provider-only path.
+   - **Dedup of `raw`:** not needed for correctness or termination, since
+     `raw_open` dedups the discharge loop and the lattices absorb repeated
+     closed rows. But dropping it re-runs the closing path, xbot's hottest
+     cost, on every re-emitted row. Keep closed rows in `total` as the dedup
+     set; open rows may live in `delta` only.
+   - **Side effects:**
+     - each discharge takes one more iteration, so partial (timed-out) dumps
+       change;
+     - `raw_open` must join `stats::derived_relations` (`stats.rs:133`);
+     - changing `raw`'s field means making `to_par`/`from_par` generic
+       (`analysis.rs:1403-1413`) and repointing `h.raw()`, `final_raw`, the
+       dump and the tests that read `raw`.
+3. **Skip for now: `pub_points` through `root_key`.** Its scan of
+   `points [0]` costs 0.1–0.5 s. The rewrite would not retire `points [0]`,
+   which the frame rules use (`analysis.rs:868`, `:885`, `frame_points`).
+4. **Skip for dex: keyed offset congruence.** It takes 0.00 s on every stored
+   dex run, since offsets are rare in dex. Revisit for firmware.
+
+Not a rule change, but nearby: the deep rules' probe of `points_key`
+(`root_key` after change 1) is hummingbad's top cost, 11.7 s of 58 s. It
+walks every key under `x.base` to find those under `x.key`. Change 1 leaves
+that cost as it is.
+
+## 6. Order and checks
+
+0. **Rule changes: §5.1 (done) and the keyed deep string rule (in progress).** Check `diff-index`,
+   then freeze the rules.
+1. **§4.1 (`lat` v2)**, then **§4.2 (`grouped`)**: mechanical, and they
+   reuse main's design.
+   - Check `diff-index` on the 8 TaintBench apps used for `4ff8bcded`, plus
+     hummingbad and vibleaker; every dump should match except `raw`.
+   - Watch fixpoint time for join-order changes (`len_estimate`).
+2. **§4.5** (condition interning, batched join) and **§4.6** (closed rows
+   kept out of `raw` `total`). Measure on xbot.
+3. **§4.4** (`edge`), then **§4.3** (shared sets), if memory still matters
+   after step 1.
+4. With **§4.7**'s `bytes()`, measure before and after each step.
