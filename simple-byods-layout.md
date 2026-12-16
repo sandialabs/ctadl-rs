@@ -12,7 +12,7 @@ after `4ff8bcded`), and the legacy engine on `main`.
 
 **Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
 (`fc842e29a`) and §4.1 (`35a9bbe43`). Next: §4.2. Sections 1–3 describe the
-layout before §4.1, with line numbers as of `871c618dc`.
+layout before §4.1, with line numbers as of `871c618dc`. Every change here must pass §7.
 
 ## 1. Which indices Ascent builds, and why
 
@@ -443,3 +443,45 @@ that cost as it is.
 3. **§4.4** (`edge`), then **§4.3** (shared sets), if memory still matters
    after step 1.
 4. With **§4.7**'s `bytes()`, measure before and after each step.
+
+## 7. Acceptance checks for each provider change
+
+A change is done only when it passes all of these. Put them in the brief of
+any agent doing the work.
+
+1. **No Ascent rule changes.** Nothing inside an `ascent!`, `ascent_par!` or
+   `ascent_source!` block may change: no rule's head, body, clause order or
+   guards, and no rules added or removed. A relation's `#[ds(...)]` and the
+   provider code may change. If a rule change seems needed, stop and ask.
+   Check it independently of the agent's report: pull every rule out of each
+   block at the parent and at the new commit, with whitespace, comments,
+   `#[ds]` and relation declarations removed, and diff the two.
+2. **`ctadl diff-index` is IDENTICAL.** Compare base and new on the 8
+   TaintBench apps of `4ff8bcded` and on vibleaker, at -j 1 and -j 4. Base is
+   a release build of the parent commit.
+   - A run counts only if it reached its fixpoint (`reached_fixpoint` in
+     `profile.json`). Run each once with a generous timeout; don't rerun with
+     longer ones.
+   - Base didn't finish: exempt. Both finished: must be IDENTICAL, or fix the
+     provider and rerun every app. Base finished and new didn't: a
+     regression; flag it and diagnose it.
+   - Rerun `diff-index` yourself on every pair before accepting; don't rely on
+     the agent's summary.
+3. **Also checked so far** (added by the lead, not asked for): new -j 1
+   against -j 4 with `diff-index`; relation dumps (`CTADL_DUMP_RELATIONS`)
+   as sorted sets, allowed to differ only in `raw`, `open_guard` and
+   `guard_alt`; the binary used for the runs matches the committed tree;
+   fixpoint time and peak footprint for base and new.
+4. **Builds hit sccache.**
+   - Every worktree gets a copy of `.envrc.local` and `direnv allow`.
+   - Every cargo command runs as `direnv exec <worktree> cargo`, with no
+     `CARGO_TARGET_DIR` or `--target-dir` override.
+   - Build the base binary in a worktree that is at the parent commit, not
+     in a second target dir.
+   - After the first build, `sccache --show-stats` must show no dependency
+     (datafusion, arrow, …) misses.
+   - If you stop a build, check within 2 minutes that the next one makes
+     progress.
+
+Harness: `/Volumes/Shampoo/tmp/ctadl-index-simplify-lat-v2/check/`
+(`run.sh`, `compare.sh`, `setdiff.sh`; imported stores per app).
