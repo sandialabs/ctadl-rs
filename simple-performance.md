@@ -72,6 +72,9 @@ the relations in its body and holds nothing new.
    keyed on `(p, sub2)`. All converging apps 1.7–2.9×
    faster; hummingbad converges. `key_prefix` and `edge_ext` are 0.1–0.25×
    `points`.
+6. **Deep string rule via `deep_str_at`** (`fc842e29a`), keyed on `(f, a)`.
+   The rule 12.8 → 1.0 s on hummingbad, fixpoint 50.4 → 40.2 s; peak up at
+   most 0.06 GiB.
 
 Every change kept `points` identical on every app that converges.
 
@@ -101,8 +104,9 @@ Every change kept `points` identical on every app that converges.
   reached 15.4 M rows after `pub_edge` got faster (5.6 M before), peak
   9.6–13.6 GiB. The per-row cost is `Cond::is_closed_in` and the `Conds`
   lattice join.
-- **Deep reads** (`ctadl-index/engines/simple/src/deep.rs`): hummingbad's top
-  rule now, 9.9 s of 58 s.
+- **Deep reads** (`ctadl-index/engines/simple/src/deep.rs`): were hummingbad's
+  top rule, 9.9 s of 58 s; the string rule is keyed now (Done, 6), and the
+  remaining `deep_assign ⋈ root_key` joins take about 0.26 s.
 - **Source congruence** (`path_used` scan, `analysis.rs:497`): cajino 1.1 s
   of 4.7 s, now its top rule. Same shape as the ones fixed: the key `k` is
   computed from `path_used`.
