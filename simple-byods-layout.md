@@ -453,9 +453,9 @@ any agent doing the work.
    `ascent_source!` block may change: no rule's head, body, clause order or
    guards, and no rules added or removed. A relation's `#[ds(...)]` and the
    provider code may change. If a rule change seems needed, stop and ask.
-   Check it independently of the agent's report: pull every rule out of each
-   block at the parent and at the new commit, with whitespace, comments,
-   `#[ds]` and relation declarations removed, and diff the two.
+   Check it yourself, not from the agent's report:
+   `scripts/ascent-rules-diff.py <parent> <new>` must print
+   `rules unchanged`.
 2. **`ctadl diff-index` is IDENTICAL.** Compare base and new on the 8
    TaintBench apps of `4ff8bcded` and on vibleaker, at -j 1 and -j 4. Base is
    a release build of the parent commit.
