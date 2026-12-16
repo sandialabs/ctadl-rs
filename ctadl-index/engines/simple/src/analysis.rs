@@ -194,7 +194,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::edge_ext`], [`HybridAnalysis::used_prefix`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::offset_key`], [`HybridAnalysis::edge_ext`], [`HybridAnalysis::used_prefix`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -487,22 +487,11 @@ ascent_source! { hybrid_rules:
     // Destination side: `sup ⊇ sub` and `v ∈ sub.rest` give `v ∈ sup.rest`.
     // Driven by `points`, not `path_used`: `ret@build ⊇ v` and an observed
     // `v["old"]` must yield `ret@build["old"]`, which nothing used before.
-    // The edges and the keys below their sources are `edge_ext` (see *Keyed
+    // The edges and the keys below their sources, including the adjusted
+    // matches of an address source `k.[m]`, are `edge_ext` (see *Keyed
     // joins*).
     points(p.clone(), sup2.clone(), v.clone(), ce.and(cp)) <--
         edge_ext(p, sub2, sup2, ce), points(p, sub2, v, cp);
-    // The same when the edge's source is an address `k.[m]` and `sub2` is
-    // `k.[n].rest`: the value lands at `sup.[n - m].rest`, so `y ⊇ x.[8]` and
-    // `v ∈ x.[12].f` give `v ∈ y.[4].f`. `sub2 = k.#value·rest` matches with
-    // no adjustment, and an offset never matches a field. Paths without
-    // offsets or `#value` never reach the join.
-    points(p.clone(), sup2, v.clone(), ce.and(cp)) <--
-        points(p, sub2, v, cp),
-        path_set(ps),
-        for k in sub2.offset_prefixes(ps),
-        edge_at_offset(p, k, m, sup, ce),
-        if let Some((adjust, rest)) = sub2.adjusted_rest(&k, *m),
-        if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, adjust, &rest);
 
     /// `edge_at_offset(p, k, m, sup, C)`: the edge `sup ⊇ k.[m]` of `p`,
     /// keyed by its source without the trailing offset, for the adjusted
@@ -1027,15 +1016,34 @@ ascent_source! { hybrid_rules:
     key_prefix(p.clone(), k, rest, a.clone()) <--
         root_key(p, _, a), path_set(ps), for (k, rest) in a.proper_prefixes(ps);
 
-    /// `edge_ext(p, sub2, sup2, C)`: the edge `sup ⊇ k` of `p`, under `C`,
-    /// extended to a key `sub2 = k·rest` of `p`'s `points`: `sup2 = sup·rest`
-    /// receives the values at `sub2` by destination-side congruence. Keyed by
-    /// `(p, sub2)` for that rule.
+    /// `offset_key(p, k, sub2)`: `sub2` is a key of `p`'s `points` and `k` a
+    /// proper prefix of it that an offset or `#value` follows. Keyed by
+    /// `(p, k)` for `edge_ext`.
+    #[ds($crate::grouped)]
+    relation offset_key(Proc, AccessPath, AccessPath);
+    offset_key(p.clone(), k, sub2.clone()) <--
+        root_key(p, _, sub2), path_set(ps), for k in sub2.offset_prefixes(ps);
+
+    /// `edge_ext(p, sub2, sup2, C)`: an edge of `p`, under `C`, extended to
+    /// a key `sub2` of `p`'s `points`: `sup2` receives the values at `sub2`
+    /// by destination-side congruence. Keyed by `(p, sub2)` for that rule.
+    /// It holds two kinds of rows: for an edge `sup ⊇ k` and `sub2 = k·rest`,
+    /// `sup2 = sup·rest`; and for an edge whose source is an address `k.[m]`
+    /// and `sub2 = k.[n].rest`, the adjusted `sup2 = sup.[n - m].rest`.
     #[ds($crate::lat)]
     relation edge_ext(Proc, AccessPath, AccessPath, Conds);
     edge_ext(p.clone(), sub2.clone(), sup2, ce.clone()) <--
         edge(p, sup, k, ce), key_prefix(p, k, rest, sub2),
         path_set(ps), if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, None, rest);
+    // The adjusted matches: `y ⊇ x.[8]` and a key `x.[12].f` give
+    // `y.[4].f ⊇ x.[12].f`, so `v ∈ x.[12].f` gives `v ∈ y.[4].f`.
+    // `sub2 = k.#value·rest` matches with no adjustment, and an offset never
+    // matches a field. Keys without offsets or `#value` are not in
+    // `offset_key`.
+    edge_ext(p.clone(), sub2.clone(), sup2, ce.clone()) <--
+        edge_at_offset(p, k, m, sup, ce), offset_key(p, k, sub2),
+        if let Some((adjust, rest)) = sub2.adjusted_rest(k, *m),
+        path_set(ps), if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, adjust, &rest);
 
     /// `used_prefix(p, k, rest, w)`: `w = k·rest` is a path used in `p` and
     /// `k` a proper prefix of it. Keyed by `(p, k)` for source-side
@@ -1308,6 +1316,7 @@ macro_rules! lat_relations {
             root_key __root_key_ind_common,
             out_key __out_key_ind_common,
             key_prefix __key_prefix_ind_common,
+            offset_key __offset_key_ind_common,
             used_prefix __used_prefix_ind_common,
             open_guard __open_guard_ind_common,
             deep_summary __deep_summary_ind_common,

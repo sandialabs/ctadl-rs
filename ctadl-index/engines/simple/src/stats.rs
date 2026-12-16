@@ -186,6 +186,7 @@ macro_rules! derived_relations {
             out_key,
             pub_src,
             key_prefix,
+            offset_key,
             edge_ext,
             used_prefix,
             open_guard,
