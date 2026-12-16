@@ -119,6 +119,17 @@ fn covers<K: Hash + Eq, L: Lattice>(map: &Map<K, L>, k: &K, l: &L) -> bool {
     map.get(k).is_some_and(|t| l <= t)
 }
 
+/// Joins every row of `from` into `to`, emptying `from`. The smaller map is the one drained:
+/// at the start of an SCC `delta` holds every row so far and `total` none.
+fn join_rows<K: Hash + Eq, L: Lattice>(from: &mut Map<K, L>, to: &mut Map<K, L>) {
+    if from.len() > to.len() {
+        std::mem::swap(from, to);
+    }
+    for (k, l) in from.drain() {
+        join_at(to, k, l);
+    }
+}
+
 /// The merge of the module doc, on one map of rows: `delta` into `total`, then `new` onto
 /// `total`, leaving in `delta` the rows that changed.
 fn merge_rows<K: Clone + Hash + Eq, L: Lattice + Clone>(
@@ -126,9 +137,7 @@ fn merge_rows<K: Clone + Hash + Eq, L: Lattice + Clone>(
     delta: &mut Map<K, L>,
     total: &mut Map<K, L>,
 ) {
-    for (k, l) in delta.drain() {
-        join_at(total, k, l);
-    }
+    join_rows(delta, total);
     for (k, l) in new.drain() {
         match total.get_mut(&k) {
             Some(t) => {
@@ -189,9 +198,7 @@ impl<'a, T: LatRow> RelFullIndexRead<'a> for LatFull<T> {
 
 impl<T: LatRow> RelIndexMerge for LatFull<T> {
     fn move_index_contents(from: &mut Self, to: &mut Self) {
-        for (k, l) in from.map.drain() {
-            join_at(&mut to.map, k, l);
-        }
+        join_rows(&mut from.map, &mut to.map);
     }
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
         merge_rows(&mut new.map, &mut delta.map, &mut total.map);
@@ -231,10 +238,15 @@ impl<IK: Clone + Hash + Eq, V: LatRow> RelIndexWrite for LatIndex<IK, V> {
 
 impl<IK: Clone + Hash + Eq, V: LatRow> RelIndexMerge for LatIndex<IK, V> {
     fn move_index_contents(from: &mut Self, to: &mut Self) {
-        for (ik, rows) in from.map.drain() {
-            let t = to.map.entry(ik).or_default();
-            for (k, l) in rows {
-                join_at(t, k, l);
+        if from.map.len() > to.map.len() {
+            std::mem::swap(&mut from.map, &mut to.map);
+        }
+        for (ik, mut rows) in from.map.drain() {
+            match to.map.entry(ik) {
+                Entry::Occupied(mut e) => join_rows(&mut rows, e.get_mut()),
+                Entry::Vacant(e) => {
+                    e.insert(rows);
+                }
             }
         }
     }
@@ -443,44 +455,74 @@ impl<T: LatRow + std::fmt::Debug> std::fmt::Debug for LatVec<T> {
 
 // ---------------------------------------------------------------------------------------------
 // Parallel. A version is written (`new`, through `&self`) or read (`delta`, `total`), never
-// both in one iteration. Writes go to shards behind locks; `freeze` and the merge move them
-// into the map the reads see.
+// both in one iteration. Each version is split into shards by the hash of the key a row is
+// found by; a write locks its shard's pending rows, and `freeze` and the merge fold them in,
+// every shard on its own thread.
 // ---------------------------------------------------------------------------------------------
 
-fn shards<S: Default>() -> Box<[Mutex<S>]> {
-    (0..ascent::internal::shards_count()).map(|_| Mutex::default()).collect()
+/// The shard of `k` among `n`, a power of two: the bits just below the top 7, which
+/// hashbrown keeps for its control bytes, so a shard's keys still spread over its buckets.
+#[inline]
+fn shard_index<K: Hash>(k: &K, n: usize) -> usize {
+    let h = Fx::default().hash_one(k);
+    (h << 7).checked_shr(64 - n.trailing_zeros()).unwrap_or(0) as usize
 }
 
-#[inline]
-fn shard_of<'a, K: Hash, S>(shards: &'a [Mutex<S>], k: &K) -> &'a Mutex<S> {
-    let h = Fx::default().hash_one(k) as usize;
-    &shards[(h >> 7) % shards.len()]
+fn shards<S: Default>() -> Box<[S]> {
+    let n = ascent::internal::shards_count();
+    debug_assert!(n.is_power_of_two());
+    (0..n).map(|_| S::default()).collect()
+}
+
+/// One shard of a [`CLatFull`]: its rows, and the rows written this iteration.
+pub struct FullShard<T: LatRow> {
+    rows: LatFull<T>,
+    pending: Mutex<Map<T::Key, T::Lat>>,
+}
+
+impl<T: LatRow> Default for FullShard<T> {
+    fn default() -> Self {
+        Self { rows: LatFull::default(), pending: Mutex::default() }
+    }
+}
+
+impl<T: LatRow> FullShard<T> {
+    fn flush(&mut self) {
+        let pending = self.pending.get_mut().expect("no rule panicked holding a shard");
+        join_rows(pending, &mut self.rows.map);
+    }
 }
 
 /// [`LatFull`] for `ascent_par!`.
 pub struct CLatFull<T: LatRow> {
-    inner: LatFull<T>,
-    pending: Box<[Mutex<Map<T::Key, T::Lat>>]>,
+    shards: Box<[FullShard<T>]>,
 }
 
 impl<T: LatRow> Default for CLatFull<T> {
     fn default() -> Self {
-        Self { inner: LatFull::default(), pending: shards() }
+        Self { shards: shards() }
     }
 }
 
 impl<T: LatRow> CLatFull<T> {
-    fn flush(&mut self) {
-        for s in self.pending.iter_mut() {
-            for (k, l) in s.get_mut().expect("no rule panicked holding a shard").drain() {
-                join_at(&mut self.inner.map, k, l);
-            }
-        }
+    #[inline]
+    fn shard(&self, k: &T::Key) -> &FullShard<T> {
+        &self.shards[shard_index(k, self.shards.len())]
     }
 
     fn insert(&self, k: T::Key, l: T::Lat) -> bool {
-        let mut s = shard_of(&self.pending, &k).lock().expect("no rule panicked holding a shard");
-        join_at(&mut s, k, l)
+        let mut p = self.shard(&k).pending.lock().expect("no rule panicked holding a shard");
+        join_at(&mut p, k, l)
+    }
+}
+
+impl<T: LatRow + Send> CLatFull<T>
+where
+    T::Key: Send,
+    T::Lat: Send,
+{
+    fn flush(&mut self) {
+        self.shards.par_iter_mut().for_each(FullShard::flush);
     }
 }
 
@@ -509,7 +551,9 @@ impl<T: LatRow> RelIndexWrite for CLatFull<T> {
     type Value = ();
     #[inline]
     fn index_insert(&mut self, row: T, _: ()) {
-        self.inner.index_insert(row, ());
+        let (k, l) = row.split();
+        let i = shard_index(&k, self.shards.len());
+        join_at(&mut self.shards[i].rows.map, k, l);
     }
 }
 
@@ -517,49 +561,93 @@ impl<'a, T: LatRow> RelFullIndexRead<'a> for CLatFull<T> {
     type Key = T;
     #[inline]
     fn contains_key(&'a self, row: &T) -> bool {
-        self.inner.contains_key(row)
+        let (k, l) = row.split_ref();
+        covers(&self.shard(&k).rows.map, &k, l)
     }
 }
 
-impl<T: LatRow> RelIndexMerge for CLatFull<T> {
+impl<T: LatRow + Send> RelIndexMerge for CLatFull<T>
+where
+    T::Key: Send,
+    T::Lat: Send,
+{
     fn move_index_contents(from: &mut Self, to: &mut Self) {
-        from.flush();
-        to.flush();
-        LatFull::move_index_contents(&mut from.inner, &mut to.inner);
+        from.shards.par_iter_mut().zip(to.shards.par_iter_mut()).for_each(|(f, t)| {
+            f.flush();
+            t.flush();
+            LatFull::move_index_contents(&mut f.rows, &mut t.rows);
+        });
     }
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
-        new.flush();
-        delta.flush();
-        total.flush();
-        LatFull::merge_delta_to_total_new_to_delta(&mut new.inner, &mut delta.inner, &mut total.inner);
+        new.shards
+            .par_iter_mut()
+            .zip(delta.shards.par_iter_mut())
+            .zip(total.shards.par_iter_mut())
+            .for_each(|((n, d), t)| {
+                n.flush();
+                d.flush();
+                t.flush();
+                LatFull::merge_delta_to_total_new_to_delta(&mut n.rows, &mut d.rows, &mut t.rows);
+            });
     }
 }
 
-impl<T: LatRow> Freezable for CLatFull<T> {
+impl<T: LatRow + Send> Freezable for CLatFull<T>
+where
+    T::Key: Send,
+    T::Lat: Send,
+{
     fn freeze(&mut self) {
         self.flush();
     }
 }
 
+/// One shard of a [`CLatIndex`]: its rows, and the rows written this iteration.
+pub struct IndexShard<IK, V: LatRow> {
+    rows: LatIndex<IK, V>,
+    pending: Mutex<Vec<(IK, V)>>,
+}
+
+impl<IK, V: LatRow> Default for IndexShard<IK, V> {
+    fn default() -> Self {
+        Self { rows: LatIndex::default(), pending: Mutex::default() }
+    }
+}
+
+impl<IK: Clone + Hash + Eq, V: LatRow> IndexShard<IK, V> {
+    fn flush(&mut self) {
+        let pending = self.pending.get_mut().expect("no rule panicked holding a shard");
+        for (ik, v) in pending.drain(..) {
+            self.rows.insert(ik, v);
+        }
+    }
+}
+
 /// [`LatIndex`] for `ascent_par!`.
 pub struct CLatIndex<IK, V: LatRow> {
-    inner: LatIndex<IK, V>,
-    pending: Box<[Mutex<Vec<(IK, V)>>]>,
+    shards: Box<[IndexShard<IK, V>]>,
 }
 
 impl<IK, V: LatRow> Default for CLatIndex<IK, V> {
     fn default() -> Self {
-        Self { inner: LatIndex::default(), pending: shards() }
+        Self { shards: shards() }
     }
 }
 
-impl<IK: Clone + Hash + Eq, V: LatRow> CLatIndex<IK, V> {
+impl<IK: Hash, V: LatRow> CLatIndex<IK, V> {
+    #[inline]
+    fn shard(&self, ik: &IK) -> &IndexShard<IK, V> {
+        &self.shards[shard_index(ik, self.shards.len())]
+    }
+}
+
+impl<IK: Clone + Hash + Eq + Send, V: LatRow + Send> CLatIndex<IK, V>
+where
+    V::Key: Send,
+    V::Lat: Send,
+{
     fn flush(&mut self) {
-        for s in self.pending.iter_mut() {
-            for (ik, v) in s.get_mut().expect("no rule panicked holding a shard").drain(..) {
-                self.inner.insert(ik, v);
-            }
-        }
+        self.shards.par_iter_mut().for_each(IndexShard::flush);
     }
 }
 
@@ -568,7 +656,8 @@ impl<IK: Clone + Hash + Eq, V: LatRow> CRelIndexWrite for CLatIndex<IK, V> {
     type Value = V;
     #[inline]
     fn index_insert(&self, ik: IK, v: V) {
-        shard_of(&self.pending, &ik)
+        self.shard(&ik)
+            .pending
             .lock()
             .expect("no rule panicked holding a shard")
             .push((ik, v));
@@ -580,25 +669,42 @@ impl<IK: Clone + Hash + Eq, V: LatRow> RelIndexWrite for CLatIndex<IK, V> {
     type Value = V;
     #[inline]
     fn index_insert(&mut self, ik: IK, v: V) {
-        self.inner.insert(ik, v);
+        let i = shard_index(&ik, self.shards.len());
+        self.shards[i].rows.insert(ik, v);
     }
 }
 
-impl<IK: Clone + Hash + Eq, V: LatRow> RelIndexMerge for CLatIndex<IK, V> {
+impl<IK: Clone + Hash + Eq + Send, V: LatRow + Send> RelIndexMerge for CLatIndex<IK, V>
+where
+    V::Key: Send,
+    V::Lat: Send,
+{
     fn move_index_contents(from: &mut Self, to: &mut Self) {
-        from.flush();
-        to.flush();
-        LatIndex::move_index_contents(&mut from.inner, &mut to.inner);
+        from.shards.par_iter_mut().zip(to.shards.par_iter_mut()).for_each(|(f, t)| {
+            f.flush();
+            t.flush();
+            LatIndex::move_index_contents(&mut f.rows, &mut t.rows);
+        });
     }
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
-        new.flush();
-        delta.flush();
-        total.flush();
-        LatIndex::merge_delta_to_total_new_to_delta(&mut new.inner, &mut delta.inner, &mut total.inner);
+        new.shards
+            .par_iter_mut()
+            .zip(delta.shards.par_iter_mut())
+            .zip(total.shards.par_iter_mut())
+            .for_each(|((n, d), t)| {
+                n.flush();
+                d.flush();
+                t.flush();
+                LatIndex::merge_delta_to_total_new_to_delta(&mut n.rows, &mut d.rows, &mut t.rows);
+            });
     }
 }
 
-impl<IK: Clone + Hash + Eq, V: LatRow> Freezable for CLatIndex<IK, V> {
+impl<IK: Clone + Hash + Eq + Send, V: LatRow + Send> Freezable for CLatIndex<IK, V>
+where
+    V::Key: Send,
+    V::Lat: Send,
+{
     fn freeze(&mut self) {
         self.flush();
     }
@@ -614,16 +720,31 @@ where
 
     #[inline]
     fn index_get(&'a self, ik: &IK) -> Option<Self::IteratorType> {
-        self.inner.index_get(ik)
+        self.shard(ik).rows.index_get(ik)
     }
     #[inline]
     fn len_estimate(&'a self) -> usize {
-        self.inner.len_estimate()
+        self.shards.iter().map(|s| s.rows.map.len()).sum()
     }
     #[inline]
     fn is_empty(&'a self) -> bool {
-        RelIndexRead::is_empty(&self.inner)
+        self.shards.iter().all(|s| s.rows.map.is_empty())
     }
+}
+
+type ShardAllIter<'a, IK, V> = std::iter::FlatMap<
+    std::slice::Iter<'a, IndexShard<IK, V>>,
+    AllIter<'a, IK, V>,
+    fn(&'a IndexShard<IK, V>) -> AllIter<'a, IK, V>,
+>;
+
+fn shard_iter_all<'a, IK: Hash + Eq + 'a, V: LatRow + 'a>(
+    s: &'a IndexShard<IK, V>,
+) -> AllIter<'a, IK, V>
+where
+    V::Refs<'a>: 'a,
+{
+    s.rows.iter_all()
 }
 
 impl<'a, IK: Hash + Eq + 'a, V: LatRow + 'a> RelIndexReadAll<'a> for CLatIndex<IK, V>
@@ -633,11 +754,11 @@ where
     type Key = &'a IK;
     type Value = V::Refs<'a>;
     type ValueIteratorType = ValIter<'a, V>;
-    type AllIteratorType = AllIter<'a, IK, V>;
+    type AllIteratorType = ShardAllIter<'a, IK, V>;
 
     #[inline]
     fn iter_all(&'a self) -> Self::AllIteratorType {
-        self.inner.iter_all()
+        self.shards.iter().flat_map(shard_iter_all::<IK, V> as fn(_) -> _)
     }
 }
 
@@ -658,7 +779,7 @@ where
 
     #[inline]
     fn c_index_get(&'a self, ik: &IK) -> Option<Self::IteratorType> {
-        let rows = self.inner.map.get(ik)?;
+        let rows = self.shard(ik).rows.map.get(ik)?;
         Some(rows.par_iter().map(val_refs::<V> as fn(_) -> _))
     }
 }
@@ -679,7 +800,24 @@ where
     (ik, rows.par_iter().map(val_refs::<V> as fn(_) -> _))
 }
 
-impl<'a, IK: Hash + Eq + Sync + 'a, V: LatRow + 'a> CRelIndexReadAll<'a> for CLatIndex<IK, V>
+fn par_shard_iter_all<'a, IK: Hash + Eq + Sync + 'a, V: LatRow + 'a>(
+    s: &'a IndexShard<IK, V>,
+) -> ParAllIter<'a, IK, V>
+where
+    V::Key: Sync + Send,
+    V::Lat: Sync + Send,
+    V::Refs<'a>: Send,
+{
+    s.rows.map.par_iter().map(par_key_rows::<IK, V> as fn(_) -> _)
+}
+
+type ParShardAllIter<'a, IK, V> = ascent::rayon::iter::FlatMap<
+    ascent::rayon::slice::Iter<'a, IndexShard<IK, V>>,
+    fn(&'a IndexShard<IK, V>) -> ParAllIter<'a, IK, V>,
+>;
+
+impl<'a, IK: Hash + Eq + Sync + Send + 'a, V: LatRow + Send + 'a> CRelIndexReadAll<'a>
+    for CLatIndex<IK, V>
 where
     V::Key: Sync + Send,
     V::Lat: Sync + Send,
@@ -688,11 +826,11 @@ where
     type Key = &'a IK;
     type Value = V::Refs<'a>;
     type ValueIteratorType = ParValIter<'a, V>;
-    type AllIteratorType = ParAllIter<'a, IK, V>;
+    type AllIteratorType = ParShardAllIter<'a, IK, V>;
 
     #[inline]
     fn c_iter_all(&'a self) -> Self::AllIteratorType {
-        self.inner.map.par_iter().map(par_key_rows::<IK, V> as fn(_) -> _)
+        self.shards.par_iter().flat_map(par_shard_iter_all::<IK, V> as fn(_) -> _)
     }
 }
 
