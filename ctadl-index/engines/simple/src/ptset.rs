@@ -1478,8 +1478,7 @@ impl<'a, A: Col, B: Col, V: Col, L: LatTop, M: Mode> ParallelIterator
     type Item = (&'a B, &'a V, &'a L);
     fn drive_unindexed<Cn: UnindexedConsumer<Self::Item>>(self, consumer: Cn) -> Cn::Result {
         let (c, a) = (self.c, self.a);
-        self.bs
-            .par_iter()
+        lat::groups_par(self.bs)
             .flat_map(|b| {
                 let k = c
                     .key(&(a.clone(), b.clone()))

@@ -1139,8 +1139,7 @@ impl<'a, P: Col, A: Col, L: LatTop, M: Mode> ParallelIterator for SubPar<'a, P, 
     type Item = (&'a P, &'a A, &'a L);
     fn drive_unindexed<C: UnindexedConsumer<Self::Item>>(self, consumer: C) -> C::Result {
         let (c, sub) = (self.c, self.sub);
-        self.ps
-            .par_iter()
+        groups_par(self.ps)
             .flat_map(|p| {
                 let g = c
                     .group(&(p.clone(), sub.clone()))

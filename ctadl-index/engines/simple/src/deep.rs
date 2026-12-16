@@ -29,6 +29,7 @@ ascent_source! { deep_rules:
     /// join, and without that test an empty join still costs an iteration in every round. The
     /// rules that read all of `points` start from it, so without deep summaries they never
     /// scan it.
+    #[ds($crate::small_scan)]
     relation deep_on(ctadl_index::index_engine::site::DeepOn);
 
     /// `deep_summary(p, a, b)`: `a <-* b` in `p`'s deep summary, `a` gets the labels of every

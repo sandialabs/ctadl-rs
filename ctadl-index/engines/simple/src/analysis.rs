@@ -305,6 +305,7 @@ ascent_source! { hybrid_rules:
     /// `path_set(ps)`: the admissible accessor suffixes (one row). Input,
     /// filled by [`HybridAnalysis::for_program_with_paths`]. Every rule that
     /// lengthens a suffix derives its fact only if the new suffix is in it.
+    #[ds($crate::small_scan)]
     relation path_set(PathSetRef);
 
     // =====================================================================
@@ -855,6 +856,7 @@ ascent_source! { hybrid_rules:
     // -- the global frame (see the module doc) -------------------------------
 
     /// `global_frame(fr)`: the frame's name, [`ctadl_index::facts::GLOBAL_FRAME`].
+    #[ds($crate::small_scan)]
     relation global_frame(Proc);
     global_frame(GLOBAL_FRAME);
 

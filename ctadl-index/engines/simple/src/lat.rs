@@ -1201,6 +1201,20 @@ pub(crate) fn group_par<'a, K: Clone + Hash + Eq + Sync, L: LatTop>(
     Either::Right(always.chain(cond))
 }
 
+pub(crate) type GroupsParT<'a, T> =
+    ascent::rayon::iter::Either<SeqPar<std::slice::Iter<'a, T>>, ascent::rayon::slice::Iter<'a, T>>;
+
+/// The groups one key of a coarser index lists, in parallel if there are many: a keyed read
+/// runs once per row of the clause before it, and rayon splits even a two-element slice.
+pub(crate) fn groups_par<T: Sync>(s: &[T]) -> GroupsParT<'_, T> {
+    use ascent::rayon::iter::Either;
+    if s.len() < PAR_MIN {
+        Either::Left(SeqPar(s.iter()))
+    } else {
+        Either::Right(s.par_iter())
+    }
+}
+
 /// One group's rows, each mapped by `f`, in parallel if the group is large.
 pub struct GroupPar<'a, K, L, O> {
     g: &'a Group<K, L>,
@@ -1787,8 +1801,7 @@ where
     type Item = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
     fn drive_unindexed<C: UnindexedConsumer<Self::Item>>(self, consumer: C) -> C::Result {
         let (c, a) = (self.c, self.a);
-        self.bs
-            .par_iter()
+        groups_par(self.bs)
             .flat_map(|b| {
                 let g = c.group(&(a.clone(), b.clone())).expect("a listed group is held");
                 group_par(g).map(move |(k, l)| <G::Val as Prepend<B>>::refs(b, k, l))

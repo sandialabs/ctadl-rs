@@ -30,4 +30,5 @@ pub mod output;
 pub mod path_set;
 pub mod ptset;
 pub mod report;
+pub mod small_scan;
 pub mod stats;
