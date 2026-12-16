@@ -10,6 +10,10 @@ current runs), the index list Ascent embedded in the release binary
 (`/Volumes/Shampoo/cargo-target/ctadl-index-simplify/release/ctadl`, built
 after `4ff8bcded`), and the legacy engine on `main`.
 
+**Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
+(`fc842e29a`) and §4.1 (`35a9bbe43`). Next: §4.2. Sections 1–3 describe the
+layout before §4.1, with line numbers as of `871c618dc`.
+
 ## 1. Which indices Ascent builds, and why
 
 How `ascent_macro` 0.8 picks indices (`third_party/ascent_macro/src/ascent_hir.rs:336-484`):
@@ -56,7 +60,7 @@ How `ascent_macro` 0.8 picks indices (`third_party/ascent_macro/src/ascent_hir.r
   offer is a compile error, which is a useful guard. The `rel!` field can be
   a counter (main's `CountingVec`, `ascent-byods-rels`' `FakeVec`).
 
-### The heavy relations' indices today
+### The heavy relations' indices before §4.1
 
 From the release binary's rule summaries. "δ only" means no rule reads that
 index's `total`.
@@ -67,7 +71,7 @@ index's `total`.
 | `edge` | 1.67 M / 1.93 M | `[0_1]`, `[0_2]`, `[2]`, `[]` | `[]` δ only |
 | `path_used` | 1.32 M / 1.44 M | `[]` | δ only, so `total` matters only for dedup |
 | `root_key` | 0.84 M | `[0_1]`, `[]` | `[]` δ only |
-| `points_key` | 0.84 M | `[0_1]` | same content as `root_key` (deep rules) |
+| `points_key` | 0.84 M | `[0_1]` | same content as `root_key` (deep rules); dropped in `80899300c` |
 | `store_at` | 1.19 M / 1.70 M | `[0_1]` | |
 | `edge_ext`, `key_prefix`, `used_prefix`, `pub_src`, `arg_store_at` | 0.4–1.2 M each | `[0_1]` | one index each |
 | `arg_points` | | `[]` | δ only |
@@ -78,9 +82,9 @@ index's `total`.
 row walks all of `p`'s points. It also comes from the frame rules, which join
 on `global_frame`.
 
-### What one `points` row costs now (`lat.rs`)
+### What one `points` row cost before §4.1 (`lat.rs` at `4ff8bcded`)
 
-`lat.rs` gives every index its own copy (`LatFull` `lat.rs:160`, `LatIndex`
+`lat.rs` gave every index its own copy (`LatFull` `lat.rs:160`, `LatIndex`
 `lat.rs:212`; the commit says "no special indexing yet"), plus the
 `LatVec` field (`lat.rs:370`), which keeps both `Vec<row>` and a
 `Map<key, usize>`. Type sizes: `Proc` 4 B, `AccessPath` 16 B (8 + 4 +
@@ -160,7 +164,47 @@ Main's `cond_trie::locals` over `locals_trie` (all `path:line` on `main`):
 
 ## 4. Suggestions, in order of payoff over risk
 
-### 4.1 `lat` v2: the store is the `ind_common`, and every index is a view
+### 4.1 `lat` v2: the store is the `ind_common`, and every index is a view — done (`35a9bbe43`)
+
+**Landed as proposed below, except:**
+- **Non-prefix indices keep their own copy.** `edge [0_2]`, `edge [2]` and
+  `edge_at_offset [1]` aren't prefixes of the primary key. They still copy
+  rows as before; §4.4 covers `edge`.
+- **The top value is stored as no value.** A group keeps its always keys as
+  one key, a short list or a set, and other keys with their `Conds` in a side
+  map made only when needed.
+- **A per-thread top for reads.** A view hands out `&Conds` for always rows
+  from a per-thread leaked `Conds::always()` (`LatTop::top`, `cond.rs`).
+  With one shared value, every derivation from such a row cloned one `Arc`,
+  and hummingbad at -j 4 took twice its serial time.
+- **Parallel reads.** Under `ascent_par!` a large group is read in parallel.
+- **The field and row collection.** The field (`LatRel`, `CLatRel`) counts
+  rows and holds seeds. `collect_lat_rows` moves the rows into it after a run;
+  the engine, `run_hybrid*`, the parallel `run_until` and the report call it.
+- **Indices are picked from each relation's index list** by the provider's
+  macros; an unknown list fails to compile.
+
+**Check.** The 8 TaintBench apps and vibleaker, serial and -j 4, all reached
+their fixpoint. Against `871c618dc`, `diff-index` is IDENTICAL and every
+relation dumps the same set, `raw` and the staging relations included. New
+-j 1 against -j 4 is IDENTICAL too.
+
+| app | j | fixpoint s, before → after | peak GiB, before → after |
+|---|---|---|---|
+| vibleaker | 1 | 23.4 → 11.2 | 12.5 → 3.6 |
+| vibleaker | 4 | 19.1 → 9.2 | 12.8 → 3.9 |
+| hummingbad | 1 | 38.9 → 22.9 | 9.5 → 3.1 |
+| hummingbad | 4 | 28.1 → 19.7 | 10.0 → 3.3 |
+| remote_control_smack | 1 | 44.1 → 26.5 | 5.2 → 2.7 |
+| remote_control_smack | 4 | 65.3 → 51.1 | 5.7 → 2.7 |
+| cajino_baidu | 1 | 4.9 → 3.0 | 2.6 → 1.3 |
+| cajino_baidu | 4 | 3.9 → 2.5 | 2.5 → 1.3 |
+
+Runs, scripts and the full table: `/Volumes/Shampoo/tmp/ctadl-index-simplify-lat-v2/check/`
+(`compare3.tsv`).
+
+The proposal as written:
+
 
 Applies to every `#[ds(crate::lat)]` relation. It is the same pattern as
 `eqrel` and main's `locals`.
@@ -204,7 +248,7 @@ field.
 ### 4.2 A generic `grouped` provider for the plain projections
 
 `store_at`, `edge_ext` (lattice), `key_prefix`, `used_prefix`, `root_key`,
-`points_key`, `pub_src`, `out_key`, `arg_store_at` and `path_used` each have
+`pub_src`, `out_key`, `arg_store_at` and `path_used` each have
 exactly one keyed index, plus `[]` at most. Ascent's default provider keeps a
 `Vec<row>`, a full `HashMap<row, ()>` and `HashMap<K, Vec<V>>`
 (`ascent-0.8.1/src/internal.rs:20,90`), which is three copies.
@@ -213,10 +257,12 @@ One provider, keyed by the relation's single index, serving that index, `[]`
 and the full index, with a counter for the field, brings this to one copy.
 Together these relations hold about 1.7× `points`' row count across the
 benchmarks (by the earlier table: `path_used` 11.5 M, `root_key` /
-`points_key` 7.5 M each, `edge_ext` 6.9 M, …).
+`points_key` 7.5 M each, `edge_ext` 6.9 M, …; `points_key` has since been
+dropped).
 
 The lattice version (`store_at`, `edge_ext`, `pub_src`) is §4.1's provider,
-so both can be one crate module parameterized by the group columns.
+so both can be one crate module parameterized by the group columns. Since
+`35a9bbe43`, the lattice ones already keep one store.
 
 ### 4.3 `points`: interned values and shared points-to sets
 
@@ -277,6 +323,9 @@ memory, and for `ascent_par!` merge time.
 - **Interning.** Hash-cons `Cond` and `Conds` to 4-byte ids, as main's
   `DecisionSet` does (`decision.rs:7-11` on main). Make `Conds::always()` a
   constant, not a fresh `Arc` per call (`cond.rs:721`), and memoize `and`.
+  Since §4.1, reads of always rows already share a per-thread value
+  (`LatTop::top`). Making it one global constant would bring back the
+  cross-thread `Arc` contention that one fixed.
   This touches `cond.rs`, not the rules.
 - **Batched joins.** `Conds::join_mut` rebuilds the antichain on every
   growth (`cond.rs:874-882`), so a fact that receives many conditions in one
@@ -382,10 +431,10 @@ that cost as it is.
 
 ## 6. Order and checks
 
-0. **Rule changes: §5.1 (done) and the keyed deep string rule (in progress).** Check `diff-index`,
-   then freeze the rules.
-1. **§4.1 (`lat` v2)**, then **§4.2 (`grouped`)**: mechanical, and they
-   reuse main's design.
+0. **Done: rule changes §5.1 (`80899300c`) and the keyed deep string rule
+   (`fc842e29a`).** The rules are frozen.
+1. **§4.1 (`lat` v2): done (`35a9bbe43`), checked as below.** Next,
+   **§4.2 (`grouped`)**: mechanical, and it reuses main's design.
    - Check `diff-index` on the 8 TaintBench apps used for `4ff8bcded`, plus
      hummingbad and vibleaker; every dump should match except `raw`.
    - Watch fixpoint time for join-order changes (`len_estimate`).
