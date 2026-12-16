@@ -1,4 +1,4 @@
-# Simple engine performance: hot spots and what we tried
+# Simple engine performance: hot spots and what we tried - Do-NOT-MERGE
 
 Scope: dex only (firmware is out of scope for now). Profiles are the `sccs` of
 `profile.json` (ascent's `scc_times_summary`, per rule with
