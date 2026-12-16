@@ -31,7 +31,9 @@ def git(repo, *args):
 
 def rules(repo, rev):
     out = collections.Counter()
-    for path in git(repo, "ls-files", "--", "*.rs").split():
+    for path in git(repo, "ls-tree", "-r", "--name-only", rev).split():
+        if not path.endswith(".rs"):
+            continue
         if path.startswith("third_party/") or "/third_party/" in path:
             continue
         src = git(repo, "show", f"{rev}:{path}")
