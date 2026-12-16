@@ -60,14 +60,21 @@ ascent_source! { deep_rules:
     // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
     // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
     // the string. This is ctadl's former constant-reach rule for deep sites, on `points`'s constants.
-    points(*f, AccessPath::with_accessors(y.base, d2), PtVal::Const(*c), Conds::always()) <--
+    points(*f, *dst, PtVal::Const(*c), Conds::always()) <--
+        deep_str_at(f, a, dst),
+        points(f, a, ?PtVal::Const(c), cs), if cs.holds_always(),
+        deep_on(_);
+
+    /// `deep_str_at(f, a, y.d)`: a deep site `y.d <-* x.key` of `f` reads the strings at the
+    /// key `a`, `x.key` or `x.key.#value`, onto `y.d` without a trailing `#value`. Keyed by
+    /// `(f, a)` for the string rule.
+    relation deep_str_at(Proc, AccessPath, AccessPath);
+    deep_str_at(*f, *a, AccessPath::with_accessors(y.base, d2)) <--
         deep_assign(f, y, x),
         root_key(f, x.base, a),
         deep_on(_),
         if let Some(rest) = a.accessors.strip_exact_prefix(&x.accessors),
         if rest.is_empty() || rest.is_value(),
-        points(f, a, ?PtVal::Const(c), cs),
-        if cs.holds_always(),
         let d2 = y.accessors.without_trailing_value(),
         path_set(ps),
         if d2.is_empty() || ps.contains(&d2);

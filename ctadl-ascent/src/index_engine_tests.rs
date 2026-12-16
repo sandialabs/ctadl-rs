@@ -1615,8 +1615,9 @@ mod deep {
     }
 
     /// The relations that compute what a deep read reads.
-    const DEEP_RELATIONS: [&str; 7] = [
+    const DEEP_RELATIONS: [&str; 8] = [
         "deep_on",
+        "deep_str_at",
         "deep_under",
         "deep_above",
         "deep_out",

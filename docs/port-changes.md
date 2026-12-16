@@ -532,7 +532,7 @@ no Lua). Nothing is unclassified.
 - **Global deep keys lose rows.** Legacy makes every global a function mentions a root of
   `locals` there (`ctadl-index/src/index_engine/mod.rs:1284-1297`). A deep read `y <-* $g.k` then
   finds `$g.k` under its own key. The simple engine's `deep_under` joins `root_key`
-  (`ctadl-index/engines/simple/src/deep.rs:85-91`), and a function that reaches `$g` only through
+  (`ctadl-index/engines/simple/src/deep.rs:92-98`), and a function that reaches `$g` only through
   the deep read has no `points` row rooted at `$g`. So it reads nothing, and the caller's deep
   summary is lost. Example: `IMAPStore.idle()` gets `idleStart()`'s deep summaries at its call.
   This was a soundness loss (48 deep summaries in beita and cajino). Fixed after phase 27 (commit
