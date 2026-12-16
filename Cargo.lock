@@ -1321,6 +1321,7 @@ dependencies = [
  "ascent",
  "ctadl-index",
  "ctadl-ir",
+ "immortal",
  "log",
  "rustc-hash",
  "streaming-iterator",

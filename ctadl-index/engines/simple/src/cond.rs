@@ -33,14 +33,20 @@
 //! [`CallTargetObject`]), a constant by its string. That order is canonical within a run but not
 //! reproducible across runs, and it is not the order of names, so printing ([`Show`]) sorts by
 //! name as the order of the names would.
+//!
+//! A [`Cond`] and a [`Conds`] are 4-byte handles to their members, hash-consed in process-wide
+//! interners that never free ([`interner_stats`]): equality and hashing compare handles, and
+//! `Conds::always()` is a constant. Their order is still their members' order, never the
+//! handles', which depend on the order in which threads interned them.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{self, AtomicU8};
+use std::num::NonZeroU32;
+use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64};
+use std::sync::{Arc, LazyLock};
 
 use ascent::Lattice;
 use ctadl_index::facts::{CallTargetObject, FlowVariable, FunctionId, Path, Root, Str};
@@ -513,15 +519,53 @@ fn key_run_end(gs: &[Guard], i: usize) -> usize {
     j
 }
 
+immortal::id_handle! {
+    /// The guards of a [`Cond`] other than `true`.
+    struct GuardsId([Guard]) in 64 shards;
+}
+
+immortal::id_handle! {
+    /// The members of a [`Conds`] other than "never" and "always".
+    struct CondsId([Cond]) in 64 shards;
+}
+
+/// The entries and heap bytes of the conditions' interners, for the profile. The fixpoint adds
+/// to them.
+pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
+    [("Cond", GuardsId::stats()), ("Conds", CondsId::stats())]
+}
+
 /// A conjunction of guards: sorted, without duplicates, and without a guard
 /// another one implies. Empty is `true`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Cond(Arc<[Guard]>);
+///
+/// A handle to the interned guards (`None` for `true`); ordered by its guards.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct Cond(Option<GuardsId>);
+
+impl PartialOrd for Cond {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Cond {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self == other {
+            return Ordering::Equal;
+        }
+        self.guards().cmp(other.guards())
+    }
+}
 
 impl Cond {
     /// `true`.
-    pub fn always() -> Self {
-        Self::default()
+    pub const fn always() -> Self {
+        Self(None)
+    }
+
+    /// The condition of `gs`, which are already canonical.
+    fn intern(gs: &[Guard]) -> Self {
+        Self((!gs.is_empty()).then(|| GuardsId::intern(gs)))
     }
 
     pub fn from_guards(guards: impl IntoIterator<Item = Guard>) -> Self {
@@ -548,15 +592,15 @@ impl Cond {
             }
             v = keep;
         }
-        Self(v.into())
+        Self::intern(&v)
     }
 
     pub fn is_always(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     pub fn guards(&self) -> &[Guard] {
-        &self.0
+        self.0.map_or(&[], GuardsId::get)
     }
 
     /// `self ∧ other`.
@@ -567,21 +611,27 @@ impl Cond {
         if self.is_always() {
             return other.clone();
         }
-        Self::from_guards(self.0.iter().chain(other.0.iter()).cloned())
+        if self == other {
+            return self.clone();
+        }
+        Self::from_guards(self.guards().iter().chain(other.guards()).cloned())
     }
 
     /// `self ∧ g`.
     pub fn with(&self, g: Guard) -> Cond {
-        Self::from_guards(self.0.iter().cloned().chain(std::iter::once(g)))
+        Self::from_guards(self.guards().iter().cloned().chain(std::iter::once(g)))
     }
 
     /// `other` is at least as strong: every guard of `self` is implied by
     /// some guard of `other`.
     pub fn implied_by(&self, other: &Cond) -> bool {
+        if self == other {
+            return true;
+        }
         // Both sorted, so each key's guards are adjacent: a merge walk.
-        let o = &other.0;
+        let o = other.guards();
         let mut j = 0;
-        self.0.iter().all(|g| {
+        self.guards().iter().all(|g| {
             while j < o.len() && o[j].key_cmp(g) == Ordering::Less {
                 j += 1;
             }
@@ -601,7 +651,7 @@ impl Cond {
     /// which the process interned them, and the guard chosen here decides which staged facts
     /// are derived.
     pub fn first_open(&self, holder: FunctionId, q: FunctionId) -> Option<Guard> {
-        self.0
+        self.guards()
             .iter()
             .filter(|g| !g.is_closed_in(holder, q))
             .min_by(|a, b| guard_content_cmp(a, b))
@@ -610,7 +660,7 @@ impl Cond {
 
     /// Every guard is over one of `q`'s parameters.
     pub fn is_closed_in(&self, holder: FunctionId, q: FunctionId) -> bool {
-        self.0.iter().all(|g| g.is_closed_in(holder, q))
+        self.guards().iter().all(|g| g.is_closed_in(holder, q))
     }
 
     /// Replace `g` by `by` (or drop it, when it has been discharged), and
@@ -618,12 +668,12 @@ impl Cond {
     /// derived.
     pub fn discharge(&self, g: &Guard, by: &Option<Guard>, extra: &Cond) -> Cond {
         Self::from_guards(
-            self.0
+            self.guards()
                 .iter()
                 .filter(|h| *h != g)
                 .cloned()
                 .chain(by.iter().cloned())
-                .chain(extra.0.iter().cloned()),
+                .chain(extra.guards().iter().cloned()),
         )
     }
 
@@ -637,8 +687,8 @@ impl Cond {
         if self.is_always() {
             return Some(self.clone());
         }
-        let mut out = Vec::with_capacity(self.0.len());
-        for g in self.0.iter() {
+        let mut out = Vec::with_capacity(self.guards().len());
+        for g in self.guards() {
             let path = g.path();
             out.push(g.with_path(path.rebase(f(path.base.as_root()?)?)));
         }
@@ -650,11 +700,12 @@ impl Cond {
     /// them, so any choice is sound; this one keeps the merge deterministic
     /// and as tight as one guard per key allows.
     fn narrowest_per_key(&self) -> Vec<Guard> {
-        let mut out = Vec::with_capacity(self.0.len());
+        let gs = self.guards();
+        let mut out = Vec::with_capacity(gs.len());
         let mut i = 0;
-        while i < self.0.len() {
-            let end = key_run_end(&self.0, i);
-            let narrowest = self.0[i..end]
+        while i < gs.len() {
+            let end = key_run_end(gs, i);
+            let narrowest = gs[i..end]
                 .iter()
                 .min_by_key(|g| g.width())
                 .expect("a run is non-empty");
@@ -666,7 +717,7 @@ impl Cond {
 
     /// The guards in the order printing uses ([`guard_cmp_in`]).
     fn sorted_in<'a>(&'a self, cx: Cx<'_>) -> Vec<&'a Guard> {
-        let mut gs: Vec<&Guard> = self.0.iter().collect();
+        let mut gs: Vec<&Guard> = self.guards().iter().collect();
         gs.sort_by(|a, b| guard_cmp_in(cx, a, b));
         gs
     }
@@ -705,25 +756,143 @@ impl Show for Cond {
 /// The guards' `Debug`, in stored order.
 impl fmt::Debug for Cond {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Cond::fmt_guards(&self.0, f, fmt::Debug::fmt)
+        Cond::fmt_guards(self.guards(), f, fmt::Debug::fmt)
     }
 }
+
+/// A direct-mapped memo from a 64-bit key to a 32-bit handle, shared by every thread without
+/// a lock. Each slot is a seqlock: a writer takes the slot by moving its sequence to odd, fills
+/// it, and releases it even; a reader accepts a slot only if the sequence was even before and
+/// unchanged after. So a torn entry is never returned, and a writer that loses the race simply
+/// does not store. No key is 0, so an unwritten slot never matches.
+struct Memo(LazyLock<Box<[MemoSlot]>>);
+
+struct MemoSlot {
+    seq: AtomicU32,
+    key: AtomicU64,
+    value: AtomicU32,
+}
+
+const MEMO_BITS: u32 = 18;
+
+impl Memo {
+    const fn new() -> Self {
+        Self(LazyLock::new(|| {
+            (0..1usize << MEMO_BITS)
+                .map(|_| MemoSlot {
+                    seq: AtomicU32::new(0),
+                    key: AtomicU64::new(0),
+                    value: AtomicU32::new(0),
+                })
+                .collect()
+        }))
+    }
+
+    fn slot(&self, key: u64) -> &MemoSlot {
+        // Fibonacci hashing: the multiply carries every bit of the key into the top bits.
+        let h = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        &self.0[(h >> (u64::BITS - MEMO_BITS)) as usize]
+    }
+
+    fn get(&self, key: u64) -> Option<u32> {
+        let slot = self.slot(key);
+        let s1 = slot.seq.load(atomic::Ordering::Acquire);
+        if s1 & 1 == 1 {
+            return None;
+        }
+        let (k, v) = (
+            slot.key.load(atomic::Ordering::Relaxed),
+            slot.value.load(atomic::Ordering::Relaxed),
+        );
+        atomic::fence(atomic::Ordering::Acquire);
+        (slot.seq.load(atomic::Ordering::Relaxed) == s1 && k == key).then_some(v)
+    }
+
+    fn put(&self, key: u64, value: u32) {
+        let slot = self.slot(key);
+        let s = slot.seq.load(atomic::Ordering::Relaxed);
+        if s & 1 == 1
+            || slot
+                .seq
+                .compare_exchange(
+                    s,
+                    s.wrapping_add(1),
+                    atomic::Ordering::Acquire,
+                    atomic::Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return;
+        }
+        // Pairs with the reader's acquire fence: a reader that sees either store below also
+        // sees the odd sequence, so its second load of `seq` rejects the slot.
+        atomic::fence(atomic::Ordering::Release);
+        slot.key.store(key, atomic::Ordering::Relaxed);
+        slot.value.store(value, atomic::Ordering::Relaxed);
+        slot.seq.store(s.wrapping_add(2), atomic::Ordering::Release);
+    }
+}
+
+/// [`Conds::and`] of two handles, one memo per [`CondMode`]: the mode decides the result.
+static AND_MEMO: [Memo; 2] = [Memo::new(), Memo::new()];
 
 /// The minimal conditions under which a fact holds: an antichain of
 /// [`Cond`]s under implication, sorted. The empty antichain is "never"
 /// (bottom); `{true}` is "always" (top). In [`CondMode::Cartesian`] it holds
 /// at most one condition.
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
-pub struct Conds(Arc<[Cond]>);
+///
+/// A handle: `NEVER` and `ALWAYS` are reserved, and any other is a `CondsId`'s, which is at
+/// least 64 (ids are `(local + 1) << 6 | shard` over 64 shards).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Conds(NonZeroU32);
+
+/// The empty antichain's handle.
+const NEVER: u32 = 1;
+/// `{true}`'s handle.
+const ALWAYS: u32 = 2;
+/// `{true}`'s members.
+static ALWAYS_MEMBERS: [Cond; 1] = [Cond::always()];
+
+impl Default for Conds {
+    /// Never: the bottom.
+    fn default() -> Self {
+        Self::reserved(NEVER)
+    }
+}
 
 impl Conds {
+    const fn reserved(raw: u32) -> Self {
+        Self(NonZeroU32::new(raw).unwrap())
+    }
+
     /// Holds unconditionally.
-    pub fn always() -> Self {
-        Self(Arc::from([Cond::always()]))
+    pub const fn always() -> Self {
+        Self::reserved(ALWAYS)
     }
 
     pub fn single(c: Cond) -> Self {
-        Self(Arc::from([c]))
+        Self::intern(std::slice::from_ref(&c))
+    }
+
+    /// The antichain whose members are `min`, which are already minimal and sorted.
+    fn intern(min: &[Cond]) -> Self {
+        match min {
+            [] => Self::default(),
+            [c] if c.is_always() => Self::always(),
+            _ => Self(NonZeroU32::new(CondsId::intern(min).raw()).expect("ids are never 0")),
+        }
+    }
+
+    /// The members, read without a lock.
+    #[inline]
+    fn members(&self) -> &'static [Cond] {
+        match self.0.get() {
+            NEVER => &[],
+            ALWAYS => &ALWAYS_MEMBERS,
+            // SAFETY: a handle that is not reserved was made by `intern` from a `CondsId`'s
+            // bits, and its holder happens after that id was issued.
+            raw => unsafe { CondsId::from_raw_unchecked(raw) }.get(),
+        }
     }
 
     /// `conds` normalized in the process-wide [`mode`].
@@ -739,7 +908,7 @@ impl Conds {
     pub fn from_conds_in(m: CondMode, conds: impl IntoIterator<Item = Cond>) -> Self {
         let min = Self::minimal(conds.into_iter().collect());
         if m == CondMode::Dnf || min.len() <= 1 {
-            return Self(min.into());
+            return Self::intern(&min);
         }
         let mut merged = min[0].narrowest_per_key();
         for c in &min[1..] {
@@ -763,7 +932,7 @@ impl Conds {
             }
         }
         // One guard per key, in key order: already a canonical `Cond`.
-        Self::single(Cond(merged.into()))
+        Self::single(Cond::intern(&merged))
     }
 
     /// The minimal elements of `v` under implication, sorted.
@@ -772,9 +941,14 @@ impl Conds {
         // every potential subsumer is seen before the sets it subsumes. A
         // set-valued guard can make a longer condition the weaker one, so
         // then an arrival also evicts what it subsumes.
-        v.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.cmp(b)));
+        v.sort_by(|a, b| {
+            a.guards()
+                .len()
+                .cmp(&b.guards().len())
+                .then_with(|| a.cmp(b))
+        });
         v.dedup();
-        let sets = v.iter().any(|c| c.0.iter().any(|g| g.width() > 1));
+        let sets = v.iter().any(|c| c.guards().iter().any(|g| g.width() > 1));
         let mut keep: Vec<Cond> = Vec::with_capacity(v.len());
         for c in v {
             if keep.iter().any(|k| k.implied_by(&c)) {
@@ -790,46 +964,65 @@ impl Conds {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Cond> {
-        self.0.iter()
+        self.members().iter()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.members().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.get() == NEVER
     }
 
     /// Holds with no condition at all.
     pub fn holds_always(&self) -> bool {
-        self.0.iter().any(Cond::is_always)
+        // `true` is implied by every condition, so an antichain holding it holds nothing else.
+        self.0.get() == ALWAYS
     }
 
     /// Some member of `self` is implied by `c`: the fact already holds
     /// whenever `c` does.
     pub fn covers(&self, c: &Cond) -> bool {
-        self.0.iter().any(|k| k.implied_by(c))
+        self.members().iter().any(|k| k.implied_by(c))
     }
 
     /// `self ∧ other`: pairwise conjunction, normalized.
     pub fn and(&self, other: &Conds) -> Conds {
-        if other.0.len() == 1 && other.0[0].is_always() {
+        if other.holds_always() || self == other {
             return self.clone();
         }
-        if self.0.len() == 1 && self.0[0].is_always() {
+        if self.holds_always() {
             return other.clone();
         }
+        if self.is_empty() || other.is_empty() {
+            return Self::default();
+        }
+        // The key is unordered: `and` is commutative.
+        let (a, b) = (self.0.get() as u64, other.0.get() as u64);
+        let key = if a < b { a | b << 32 } else { b | a << 32 };
+        let memo = &AND_MEMO[mode() as usize];
+        if let Some(raw) = memo.get(key) {
+            // The memo returns only a whole result `put` stored, the bits of a handle `and`
+            // returned (never 0).
+            return Self(NonZeroU32::new(raw).expect("a stored handle"));
+        }
+        let r = self.and_uncached(other);
+        memo.put(key, r.0.get());
+        r
+    }
+
+    fn and_uncached(&self, other: &Conds) -> Conds {
         Self::from_conds(
-            self.0
+            self.members()
                 .iter()
-                .flat_map(|a| other.0.iter().map(move |b| a.and(b))),
+                .flat_map(|a| other.members().iter().map(move |b| a.and(b))),
         )
     }
 
     /// `self ∧ g`.
     pub fn and_guard(&self, g: Guard) -> Conds {
-        Self::from_conds(self.0.iter().map(|c| c.with(g.clone())))
+        Self::from_conds(self.members().iter().map(|c| c.with(g.clone())))
     }
 
     fn fmt_conds<C>(
@@ -852,8 +1045,11 @@ impl PartialOrd for Conds {
     /// `a ≤ b` iff `b` holds whenever `a` does: every member of `a` is implied
     /// by some member of `b`.
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        let le = self.0.iter().all(|c| other.covers(c));
-        let ge = other.0.iter().all(|c| self.covers(c));
+        if self == other {
+            return Some(Ordering::Equal);
+        }
+        let le = self.members().iter().all(|c| other.covers(c));
+        let ge = other.members().iter().all(|c| self.covers(c));
         match (le, ge) {
             (true, true) => Some(Ordering::Equal),
             (true, false) => Some(Ordering::Less),
@@ -874,10 +1070,10 @@ impl Lattice for Conds {
     fn join_mut(&mut self, other: Self) -> bool {
         // Nothing new: the value stays. Otherwise the join covers a member
         // of `other` that `self` did not, in either mode, so it changed.
-        if other.0.iter().all(|c| self.covers(c)) {
+        if *self == other || self.holds_always() || other.members().iter().all(|c| self.covers(c)) {
             return false;
         }
-        *self = Self::from_conds(self.0.iter().chain(other.0.iter()).cloned());
+        *self = Self::from_conds(self.members().iter().chain(other.members()).cloned());
         true
     }
 }
@@ -886,16 +1082,12 @@ impl Lattice for Conds {
 impl crate::lat::LatTop for Conds {
     #[inline]
     fn is_top(&self) -> bool {
-        matches!(&*self.0, [c] if c.is_always())
+        self.holds_always()
     }
 
-    /// One per thread, leaked: a rule that reads a row at the top clones this `Arc`, and
-    /// threads that shared one would contend for its count.
     fn top() -> &'static Self {
-        thread_local! {
-            static ALWAYS: &'static Conds = Box::leak(Box::new(Conds::always()));
-        }
-        ALWAYS.with(|a| *a)
+        static TOP: Conds = Conds::always();
+        &TOP
     }
 }
 
@@ -903,7 +1095,7 @@ impl crate::lat::LatTop for Conds {
 /// order ([`guard_cmp_in`]), as the order of names would sort them.
 impl Show for Conds {
     fn fmt_in(&self, cx: Cx<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut cs: Vec<Vec<&Guard>> = self.0.iter().map(|c| c.sorted_in(cx)).collect();
+        let mut cs: Vec<Vec<&Guard>> = self.members().iter().map(|c| c.sorted_in(cx)).collect();
         cs.sort_by(|a, b| {
             a.iter()
                 .zip(b)
@@ -920,7 +1112,7 @@ impl Show for Conds {
 /// The conditions' `Debug`, in stored order.
 impl fmt::Debug for Conds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Conds::fmt_conds(&self.0, f, fmt::Debug::fmt)
+        Conds::fmt_conds(self.members(), f, fmt::Debug::fmt)
     }
 }
 

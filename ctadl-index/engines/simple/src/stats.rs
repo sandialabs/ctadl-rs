@@ -64,6 +64,10 @@ pub fn collect(
         .into_iter()
         .map(|(name, n)| (name, n - interned.before[name]))
         .collect();
+    profile
+        .memory
+        .interned
+        .extend(crate::cond::interner_stats());
 
     let conditional_points = h.points.iter().filter(|r| !r.3.holds_always()).count();
     stats.final_points = h.points.len() - conditional_points;
