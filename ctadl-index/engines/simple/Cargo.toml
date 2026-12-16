@@ -8,6 +8,8 @@ ascent = "0.8.0"
 ctadl-index.workspace = true
 ctadl-ir.workspace = true
 log = "0.4"
+rustc-hash = "2"
+streaming-iterator = { version = "0.1", features = ["alloc"] }
 
 [lints]
 workspace = true

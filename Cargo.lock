@@ -1322,6 +1322,8 @@ dependencies = [
  "ctadl-index",
  "ctadl-ir",
  "log",
+ "rustc-hash",
+ "streaming-iterator",
 ]
 
 [[package]]

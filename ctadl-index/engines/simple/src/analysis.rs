@@ -108,8 +108,10 @@
 //! recursion is an ordinary fixpoint over finite summaries.
 //!
 //! A fact can hold under several conditions. [`Conds`] is the antichain of
-//! minimal ones, each a conjunction of guards, and an Ascent lattice, so the
-//! relations of the SCC keep one tuple per fact whose value grows, and a
+//! minimal ones, each a conjunction of guards, and an Ascent lattice. The
+//! relations whose last column is a `Conds` are plain relations kept by
+//! [`crate::lat`], which gives them lattice semantics: they keep one tuple per
+//! fact whose value grows, and a
 //! condition that is a superset of one already held is absorbed. In
 //! [`crate::cond::CondMode::Cartesian`] the alternatives are merged into one
 //! conjunction instead, an over-approximation.
@@ -212,6 +214,7 @@ use crate::ir::{
     IntentKind, IntentKindExt, IntoRoot, Line, Path, Proc, Program, RetIdx, Root, Sig, Stmt,
     TYPE_FIELD, Type, Var, fnptr_sig, isout, mime_matches,
 };
+use crate::lat::LatVec;
 use crate::names;
 use crate::path_set::{PathCheck, PathSet, PathSetRef};
 
@@ -395,12 +398,14 @@ ascent_source! { hybrid_rules:
 
     /// `edge(p, sup, sub, C)`: the constraint `sup ⊇ sub` of `p`'s abstract
     /// state, holding under any of the conditions in `C`.
-    lattice edge(Proc, AccessPath, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation edge(Proc, AccessPath, AccessPath, Conds);
 
     /// `points(p, ω, v, C)`: `v ∈ pt(ω)` under any of `C`. It is reachability
     /// from values (allocations, constants, symbolic paths) along `edge`, not
     /// a closure of `edge` over all pairs of vertices.
-    lattice points(Proc, AccessPath, PtVal, Conds);
+    #[ds($crate::lat)]
+    relation points(Proc, AccessPath, PtVal, Conds);
 
     // -- 1. data flow: intraprocedural constraints ------------------------
 
@@ -494,7 +499,8 @@ ascent_source! { hybrid_rules:
     /// `edge_at_offset(p, k, m, sup, C)`: the edge `sup ⊇ k.[m]` of `p`,
     /// keyed by its source without the trailing offset, for the adjusted
     /// matches of destination-side congruence and the frame read.
-    lattice edge_at_offset(Proc, AccessPath, i64, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation edge_at_offset(Proc, AccessPath, i64, AccessPath, Conds);
     edge_at_offset(p.clone(), k, m, sup.clone(), ce.clone()) <--
         edge(p, sup, src, ce), path_set(ps), if let Some((k, m)) = src.split_last_offset(ps);
     // Source side: a used `w = k.rest` and `x ∈ k` give `x.rest ∈ w`, for the
@@ -593,7 +599,8 @@ ascent_source! { hybrid_rules:
     ///
     /// The candidates, out destinations with a symbolic value, are `pub_src`
     /// (see *Keyed joins*).
-    lattice pub_edge(Proc, AccessPath, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation pub_edge(Proc, AccessPath, AccessPath, Conds);
     pub_edge(p.clone(), a.clone(), b.clone(), cs.clone()) <--
         pub_root(p, r), pub_src(p, r, a, b, cs), if a != b,
         if !(a.base.is_global() && b.base.is_global() && cs.holds_always());
@@ -603,7 +610,8 @@ ascent_source! { hybrid_rules:
     /// - a destination that is an address;
     /// - a destination that is not out;
     /// - an unconditional value at a global path, which is in the frame.
-    lattice pub_points(Proc, AccessPath, PtVal, Conds);
+    #[ds($crate::lat)]
+    relation pub_points(Proc, AccessPath, PtVal, Conds);
     pub_points(p.clone(), a.clone(), v.clone(), cs.clone()) <--
         out_root(p, ab, t), points(p, a, v, cs), if a.base == *ab,
         if !v.is_path(), if !a.is_address(), if isout(&a.base, *t, &a.accessors),
@@ -614,7 +622,8 @@ ascent_source! { hybrid_rules:
     /// `call_site(q, s, callee, C)`: the call `s` in `q` goes to `callee`
     /// under `C`. A known call does so always; a critical one under each
     /// decision [`HybridAnalysis::resolve`] makes for it.
-    lattice call_site(Proc, Stmt, Proc, Conds);
+    #[ds($crate::lat)]
+    relation call_site(Proc, Stmt, Proc, Conds);
     call_site(q.clone(), s.clone(), p.clone(), Conds::always()) <--
         eff_direct(s, p), in_proc(s, q, _);
     call_site(m.clone(), s.clone(), callee.clone(), rs.clone()) <--
@@ -654,7 +663,8 @@ ascent_source! { hybrid_rules:
     /// `arg_points(q, ⟨s⟩:arg_i.rest, v, C)`: a callee's value instantiated
     /// below an argument vertex, as in `points`; the store rule moves it onto
     /// whatever the vertex holds.
-    lattice arg_points(Proc, AccessPath, PtVal, Conds);
+    #[ds($crate::lat)]
+    relation arg_points(Proc, AccessPath, PtVal, Conds);
     arg_points(q.clone(), a.rebase(ta), v.clone(), rs.clone()) <--
         pub_points(p, a, v, cs), if cs.holds_always(), if !a.is_base(),
         call_site(q, s, p, rs),
@@ -714,7 +724,8 @@ ascent_source! { hybrid_rules:
     /// indirect call's callee) decides it outright. A path rooted at one of
     /// `m`'s parameters decides it once per *witnessed* target, each under
     /// the guard that the parameter really does dispatch there.
-    lattice resolve(Proc, Stmt, Proc, Conds);
+    #[ds($crate::lat)]
+    relation resolve(Proc, Stmt, Proc, Conds);
     resolve(m.clone(), s.clone(), callee.clone(), cs.clone()) <--
         call_crit(s), crit_origin(m, s), decisive_slot(s, i),
         let recv = AccessPath::arg(*s, *i),
@@ -736,7 +747,8 @@ ascent_source! { hybrid_rules:
     /// A witness is per send, not per field: a string witnessed at the action
     /// is also tried at the component, and the joins below keep only names
     /// the manifest declares.
-    lattice intent_str(Proc, Stmt, Field, Const, Conds);
+    #[ds($crate::lat)]
+    relation intent_str(Proc, Stmt, Field, Const, Conds);
     intent_str(m.clone(), s.clone(), Field::from(f), c.clone(), cs.clone()) <--
         intent_crit(s), crit_origin(m, s), for f in INTENT_KEYS,
         let k = arg_field(s, INTENT_SLOT, f),
@@ -769,7 +781,8 @@ ascent_source! { hybrid_rules:
     /// A constant in the index decides `[c]`, an allocation `[π]` (N4); a
     /// path over a parameter decides every witnessed candidate, each under
     /// its guard.
-    lattice index_acc(Proc, Stmt, PathSegment, Conds);
+    #[ds($crate::lat)]
+    relation index_acc(Proc, Stmt, PathSegment, Conds);
     index_acc(m.clone(), s.clone(), PathSegment::Index(Symbol::from(c.as_str())), cs.clone()) <--
         index_crit(s), crit_origin(m, s),
         let idx = AccessPath::arg(*s, INDEX_SLOT),
@@ -918,7 +931,8 @@ ascent_source! { hybrid_rules:
     /// destination, `rest` is not `#value`, and the destination is not
     /// rooted at `p`'s own parameter or return, a call's result, or an
     /// intent's delivery argument. Keyed by `(p, k)` for the store rule.
-    lattice store_at(Proc, AccessPath, Path, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation store_at(Proc, AccessPath, Path, AccessPath, Conds);
     store_at(p.clone(), k, rest, src.clone(), ce.clone()) <--
         edge(p, dst, src, ce), if !dst.is_base(),
         if !dst.base.is_param_of(*p, *p), if !matches!(dst.base.base(), Base::Ret(_)),
@@ -931,7 +945,8 @@ ascent_source! { hybrid_rules:
     /// `k·rest ∋ v` of `p`, under `C`, with `k` a proper prefix of its path,
     /// `rest` not `#value`, and the vertex not an intent's delivery argument.
     /// Keyed by `(p, k)` for the store rule on `arg_points`.
-    lattice arg_store_at(Proc, AccessPath, Path, PtVal, Conds);
+    #[ds($crate::lat)]
+    relation arg_store_at(Proc, AccessPath, Path, PtVal, Conds);
     arg_store_at(p.clone(), k, rest, v.clone(), cd.clone()) <--
         arg_points(p, dst, v, cd), !delivery_arg(dst.base.clone()),
         path_set(ps),
@@ -942,7 +957,8 @@ ascent_source! { hybrid_rules:
     /// frame's `points`, and `x2 = x·rest` is where the frame's values at `w`
     /// land in `q`. A global `x` reads only under a guard. Keyed by `w` for
     /// the frame read.
-    lattice frame_edge(Proc, AccessPath, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation frame_edge(Proc, AccessPath, AccessPath, Conds);
     frame_edge(q.clone(), x2, w.clone(), ce.clone()) <--
         frame_key(k, w), edge(q, x, k, ce),
         if !(x.base.is_global() && ce.holds_always()),
@@ -957,7 +973,8 @@ ascent_source! { hybrid_rules:
 
     /// `frame_points(w, v, C)`: the frame's `points` row `w ∋ v` under `C`,
     /// without the frame's name, so the frame read can key it by `w`.
-    lattice frame_points(AccessPath, PtVal, Conds);
+    #[ds($crate::lat)]
+    relation frame_points(AccessPath, PtVal, Conds);
     frame_points(w.clone(), v.clone(), cf.clone()) <--
         global_frame(fr), points(fr, w, v, cf);
 
@@ -979,7 +996,8 @@ ascent_source! { hybrid_rules:
     /// with `a` an out key and `b` a symbolic value whose root is `r`. Keyed
     /// by `(p, r)` for `pub_edge`, which checks `r` against `p`'s published
     /// vocabulary.
-    lattice pub_src(Proc, FlowVariable, AccessPath, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation pub_src(Proc, FlowVariable, AccessPath, AccessPath, Conds);
     pub_src(p.clone(), b.base, a.clone(), b.clone(), cs.clone()) <--
         out_key(p, a), points(p, a, ?PtVal::Path(b), cs);
 
@@ -993,7 +1011,8 @@ ascent_source! { hybrid_rules:
     /// extended to a key `sub2 = k·rest` of `p`'s `points`: `sup2 = sup·rest`
     /// receives the values at `sub2` by destination-side congruence. Keyed by
     /// `(p, sub2)` for that rule.
-    lattice edge_ext(Proc, AccessPath, AccessPath, Conds);
+    #[ds($crate::lat)]
+    relation edge_ext(Proc, AccessPath, AccessPath, Conds);
     edge_ext(p.clone(), sub2.clone(), sup2, ce.clone()) <--
         edge(p, sup, k, ce), key_prefix(p, k, rest, sub2),
         path_set(ps), if let Some(sup2) = admitted(ps, PathCheck::CongruenceDst, sup, None, rest);
@@ -1019,7 +1038,8 @@ ascent_source! { guard_rules:
     /// `guard_alt(q, g, by, C)`: in `q`, the open guard `g` is met under `C`.
     /// `by = None` discharges it; `by = Some(g′)` replaces it by the same
     /// requirement over one of `q`'s parameters.
-    lattice guard_alt(Proc, Guard, Option<Guard>, Conds);
+    #[ds($crate::lat)]
+    relation guard_alt(Proc, Guard, Option<Guard>, Conds);
     guard_alt(q.clone(), g.clone(), None, cs.clone()) <--
         open_guard(q, g), if !g.classes().is_empty(),
         let w = g.path().clone(), points(q, w, ?PtVal::Tag(l), cs),
@@ -1232,7 +1252,7 @@ impl HybridAnalysis {
     }
 
     /// [`HybridAnalysis::edge`], to seed rows before `run()`.
-    pub fn edge_mut(&mut self) -> &mut Vec<(Proc, AccessPath, AccessPath, Conds)> {
+    pub fn edge_mut(&mut self) -> &mut LatVec<(Proc, AccessPath, AccessPath, Conds)> {
         &mut self.edge
     }
 
@@ -1365,8 +1385,6 @@ pub fn render_summary(holder: &Proc, summary: &HybridSummary) -> Vec<String> {
 /// than one thread. Both programs include the one [`hybrid_rules`] source,
 /// so they cannot drift apart.
 pub mod parallel {
-    use std::sync::RwLock;
-
     use ascent::{ascent_par, boxcar};
 
     use super::*;
@@ -1382,52 +1400,36 @@ pub mod parallel {
         include_source!(crate::deep::deep_rules);
     }
 
-    /// A relation's rows, moved between the serial program's `Vec` and the
-    /// parallel program's storage: a `boxcar::Vec` of rows, or of locked
-    /// rows for a lattice.
-    trait Rows<T>: Default {
-        fn from_rows(rows: Vec<T>) -> Self;
-        fn into_rows(self) -> Vec<T>;
+    /// A relation's rows, moved into the parallel program's `boxcar::Vec`.
+    fn to_par<T>(rows: impl IntoIterator<Item = T>) -> boxcar::Vec<T> {
+        rows.into_iter().collect()
     }
 
-    impl<T> Rows<T> for boxcar::Vec<T> {
-        fn from_rows(rows: Vec<T>) -> Self {
-            rows.into_iter().collect()
-        }
-        fn into_rows(self) -> Vec<T> {
-            self.into_iter().collect()
-        }
-    }
-
-    impl<T> Rows<T> for boxcar::Vec<RwLock<T>> {
-        fn from_rows(rows: Vec<T>) -> Self {
-            rows.into_iter().map(RwLock::new).collect()
-        }
-        fn into_rows(self) -> Vec<T> {
-            self.into_iter()
-                .map(|r| r.into_inner().expect("no rule panicked holding a row"))
-                .collect()
-        }
+    /// A relation's rows, moved back into the serial program's `Vec`, or into its
+    /// [`LatVec`] for a lattice relation, which joins the values the parallel run logged
+    /// for each key.
+    fn from_par<T, S: FromIterator<T>>(rows: boxcar::Vec<T>) -> S {
+        rows.into_iter().collect()
     }
 
     macro_rules! edb_into_par {
         ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
-            $($to.$name = Rows::from_rows(std::mem::take(&mut $from.$name));)*
+            $($to.$name = to_par(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! derived_into_par {
         ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
-            $($to.$name = Rows::from_rows(std::mem::take(&mut $from.$name));)*
+            $($to.$name = to_par(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! edb_from_par {
         ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
-            $($to.$name = Rows::into_rows(std::mem::take(&mut $from.$name));)*
+            $($to.$name = from_par(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! derived_from_par {
         ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
-            $($to.$name = Rows::into_rows(std::mem::take(&mut $from.$name));)*
+            $($to.$name = from_par(std::mem::take(&mut $from.$name));)*
         };
     }
 
@@ -1444,7 +1446,7 @@ pub mod parallel {
         let mut par = ParallelHybridAnalysis::default();
         crate::dump::edb_relations!(edb_into_par, par, h);
         crate::stats::derived_relations!(derived_into_par, par, h);
-        par.path_set = Rows::from_rows(std::mem::take(&mut h.path_set));
+        par.path_set = to_par(std::mem::take(&mut h.path_set));
         let pool = ascent::rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
@@ -1453,7 +1455,7 @@ pub mod parallel {
         let scc_times = par.scc_times_summary();
         crate::dump::edb_relations!(edb_from_par, h, par);
         crate::stats::derived_relations!(derived_from_par, h, par);
-        h.path_set = Rows::into_rows(std::mem::take(&mut par.path_set));
+        h.path_set = from_par(std::mem::take(&mut par.path_set));
         (reached, scc_times)
     }
 }

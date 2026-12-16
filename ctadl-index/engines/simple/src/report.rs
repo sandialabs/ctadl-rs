@@ -44,7 +44,8 @@ ascent! {
     /// decision is copied into callers only while its condition is
     /// non-trivial, so it settles (holds unconditionally) in exactly the
     /// procedures that discharge its last guard, and stops there.
-    lattice reach(Proc, Stmt, Decision, Conds);
+    #[ds(crate::lat)]
+    relation reach(Proc, Stmt, Decision, Conds);
     reach(m.clone(), s.clone(), Decision::Call(callee.clone()), rs.clone()) <--
         resolve(m, s, callee, rs);
     reach(m.clone(), s.clone(), Decision::Index(acc.clone()), cs.clone()) <--
@@ -77,12 +78,12 @@ impl HybridAnalysis {
     #[allow(clippy::field_reassign_with_default)]
     pub fn report(&self) -> Report {
         let mut r = Report::default();
-        r.call_site = self.call_site.clone();
+        r.call_site = self.call_site.to_vec();
         r.alloc_type = self.alloc_type.clone();
         r.lookup = self.lookup.clone();
-        r.points = self.points.clone();
-        r.resolve = self.resolve.clone();
-        r.index_acc = self.index_acc.clone();
+        r.points = self.points.to_vec();
+        r.resolve = self.resolve.to_vec();
+        r.index_acc = self.index_acc.to_vec();
         r.run();
         r
     }

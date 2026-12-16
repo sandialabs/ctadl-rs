@@ -21,6 +21,7 @@ pub mod families;
 pub mod figure1;
 pub mod figure5;
 pub mod ir;
+pub mod lat;
 pub mod load;
 pub mod models;
 pub mod names;
