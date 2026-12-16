@@ -11,8 +11,8 @@ current runs), the index list Ascent embedded in the release binary
 after `4ff8bcded`), and the legacy engine on `main`.
 
 **Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
-(`fc842e29a`), §4.1 (`35a9bbe43`) and §4.2 (`148cc9f84`, `f50e7f806`). In
-progress: §4.5. Sections 1–3 describe the
+(`fc842e29a`), §4.1 (`35a9bbe43`), §4.2 (`148cc9f84`, `f50e7f806`) and §4.5
+(`e73b75b81`, `b2ce1fc6f`). Sections 1–3 describe the
 layout before §4.1, with line numbers as of `871c618dc`. Every change here must pass §7.
 
 ## 1. Which indices Ascent builds, and why
@@ -347,7 +347,50 @@ all three:
 `edge` is about an eighth of `points`, so this matters after §4.1 for
 memory, and for `ascent_par!` merge time.
 
-### 4.5 Conditions: intern them, and join them in batches
+### 4.5 Conditions: intern them, and join them in batches — done (`e73b75b81`, `b2ce1fc6f`)
+
+**Landed.**
+- **Interning (`e73b75b81`).** `Cond` is an optional `GuardsId` and `Conds` a
+  `NonZeroU32`, both `immortal::id_handle!` interners with 64 shards. Never
+  and always are reserved handles, so `Conds::always()` is a `const`, and
+  `LatTop::top` is now one static. `Conds::and` is memoized in a lock-free
+  cache per `CondMode`. `Cond` is still ordered by its guards, not by handle.
+  The condition interners are not frozen ones, so `tests/interning.rs` is
+  unchanged; their sizes go to `profile.json` `memory.interned` as `Cond` and
+  `Conds`.
+- **Batched joins (`b2ce1fc6f`).** `lat`'s `new` collects a row's incoming
+  conditions and joins them once at the merge (one minimization in DNF).
+  Cartesian mode still joins one at a time, since its result can depend on
+  order. The join itself is not memoized.
+- **Cost: interned conditions are never freed.** On the 9 apps the interners
+  hold 100–30 K entries (2–8 MB). On xbot at 300 s they reached 25.6 M `Cond`
+  entries, 11.3 GiB: the distinct conditions of `raw` rows, which `raw` holds
+  anyway, but that memory stays if `raw` later drops rows (§4.6).
+
+**Check.** Against `f50e7f806` (§4.2's runs), on all 9 apps, -j 1 and -j 4,
+all reached fixpoint: `diff-index` IDENTICAL, every relation dumps the same
+set, new -j 1 against -j 4 IDENTICAL.
+
+| app | j | fixpoint s, before → after | peak GiB, before → after |
+|---|---|---|---|
+| hummingbad | 1 | 27.1 → 20.8 | 2.62 → 2.53 |
+| hummingbad | 4 | 20.8 → 13.7 | 2.73 → 2.55 |
+| vibleaker | 1 | 13.2 → 9.8 | 3.34 → 3.10 |
+| vibleaker | 4 | 10.4 → 7.9 | 3.28 → 3.19 |
+| remote_control_smack | 1 | 28.4 → 24.5 | 2.06 → 1.94 |
+| remote_control_smack | 4 | 52.6 → 50.9 | 2.12 → 1.90 |
+
+The "before" times were taken under load (back to back, §4.2's base and new
+were both ~24.5 s on hummingbad -j 1 and ~12 s on vibleaker -j 1). Runs:
+`/Volumes/Shampoo/tmp/ctadl-index-simplify-conds/check2/`.
+
+xbot, -j 1 against `35a9bbe43`, no dumps (neither reaches fixpoint): to
+iteration 45 of the main SCC, 137.6 s / 16.5 GiB before, 91–93 s / 9.3–9.7 GiB
+after. `points <-- raw` 20.9 → 7.3 s, `edge <-- raw` 77.9 → 53.4 s. Notes:
+`/Volumes/Shampoo/tmp/ctadl-index-simplify-conds/check/xbot-iter45.txt`,
+`xbot-300.txt`.
+
+The proposal as written:
 
 - **Interning.** Hash-cons `Cond` and `Conds` to 4-byte ids, as main's
   `DecisionSet` does (`decision.rs:7-11` on main). Make `Conds::always()` a
@@ -467,7 +510,7 @@ that cost as it is.
    - Check `diff-index` on the 8 TaintBench apps used for `4ff8bcded`, plus
      hummingbad and vibleaker; every dump should match except `raw`.
    - Watch fixpoint time for join-order changes (`len_estimate`).
-2. **§4.5** (condition interning, batched join) and **§4.6** (closed rows
+2. **§4.5** (condition interning, batched join): done. **§4.6** (closed rows
    kept out of `raw` `total`). Measure on xbot.
 3. **§4.4** (`edge`), then **§4.3** (shared sets), if memory still matters
    after step 1.
