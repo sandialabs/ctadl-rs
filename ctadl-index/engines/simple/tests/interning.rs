@@ -18,6 +18,7 @@ use ctadl_index_simple::{families, figure1, figure5, names};
 fn assert_run_interns_nothing(name: &str, mut h: HybridAnalysis) {
     let before = MemoryProfile::frozen_interner_entries();
     h.run();
+    h.collect_lat_rows();
     let after = MemoryProfile::frozen_interner_entries();
     assert_eq!(before, after, "{name}: the fixpoint interned");
 }

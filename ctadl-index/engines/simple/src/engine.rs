@@ -69,6 +69,7 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
         analysis::parallel::run_until(&mut h, config.fixpoint_threads, stop)
     } else {
         let ran = h.run_until(stop);
+        h.collect_lat_rows();
         (ran, h.scc_times_summary())
     };
     let force_partial = config.force_partial;

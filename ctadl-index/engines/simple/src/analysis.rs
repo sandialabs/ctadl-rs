@@ -214,7 +214,6 @@ use crate::ir::{
     IntentKind, IntentKindExt, IntoRoot, Line, Path, Proc, Program, RetIdx, Root, Sig, Stmt,
     TYPE_FIELD, Type, Var, fnptr_sig, isout, mime_matches,
 };
-use crate::lat::LatVec;
 use crate::names;
 use crate::path_set::{PathCheck, PathSet, PathSetRef};
 
@@ -1243,8 +1242,43 @@ impl HybridAnalysis {
     }
 }
 
+/// Every `#[ds(crate::lat)]` relation of [`hybrid_rules`] and [`guard_rules`], with its
+/// store, for [`crate::lat::collect_rows!`] on either program.
+macro_rules! lat_relations {
+    ($s:ident) => {
+        crate::lat::collect_rows!(
+            $s;
+            edge __edge_ind_common,
+            points __points_ind_common,
+            edge_at_offset __edge_at_offset_ind_common,
+            pub_edge __pub_edge_ind_common,
+            pub_points __pub_points_ind_common,
+            call_site __call_site_ind_common,
+            arg_points __arg_points_ind_common,
+            resolve __resolve_ind_common,
+            intent_str __intent_str_ind_common,
+            index_acc __index_acc_ind_common,
+            store_at __store_at_ind_common,
+            arg_store_at __arg_store_at_ind_common,
+            frame_edge __frame_edge_ind_common,
+            frame_points __frame_points_ind_common,
+            pub_src __pub_src_ind_common,
+            edge_ext __edge_ext_ind_common,
+            guard_alt __guard_alt_ind_common,
+        )
+    };
+}
+
 /// Relations, read-only after `run()`: each the generated field of its name.
 impl HybridAnalysis {
+    /// Moves the rows of every `#[ds(crate::lat)]` relation out of its store into its field,
+    /// where the accessors below and the other modules read them: call it after a run, even
+    /// one stopped early. A relation whose store is empty keeps its rows: a run moves the seeds
+    /// into the store, so only one that never ran keeps its seeds.
+    pub fn collect_lat_rows(&mut self) {
+        lat_relations!(self);
+    }
+
     /// `edge(p, sup, sub, C)`: the constraint `sup ⊇ sub` of `p`'s abstract
     /// state, holding under any of the conditions in `C`.
     pub fn edge(&self) -> &[(Proc, AccessPath, AccessPath, Conds)] {
@@ -1252,8 +1286,8 @@ impl HybridAnalysis {
     }
 
     /// [`HybridAnalysis::edge`], to seed rows before `run()`.
-    pub fn edge_mut(&mut self) -> &mut LatVec<(Proc, AccessPath, AccessPath, Conds)> {
-        &mut self.edge
+    pub fn edge_mut(&mut self) -> &mut Vec<(Proc, AccessPath, AccessPath, Conds)> {
+        self.edge.rows_mut()
     }
 
     /// `points(p, ω, v, C)`: `v ∈ pt(ω)` under any of `C`.
@@ -1361,6 +1395,7 @@ impl HybridAnalysis {
 pub fn run_hybrid(prog: &Program) -> HybridAnalysis {
     let mut analysis = HybridAnalysis::for_program(prog);
     analysis.run();
+    analysis.collect_lat_rows();
     analysis
 }
 
@@ -1369,6 +1404,7 @@ pub fn run_hybrid(prog: &Program) -> HybridAnalysis {
 pub fn run_hybrid_with_paths(prog: &Program, paths: PathSet) -> HybridAnalysis {
     let mut analysis = HybridAnalysis::for_program_with_paths(prog, paths);
     analysis.run();
+    analysis.collect_lat_rows();
     analysis
 }
 
@@ -1385,7 +1421,7 @@ pub fn render_summary(holder: &Proc, summary: &HybridSummary) -> Vec<String> {
 /// than one thread. Both programs include the one [`hybrid_rules`] source,
 /// so they cannot drift apart.
 pub mod parallel {
-    use ascent::{ascent_par, boxcar};
+    use ascent::ascent_par;
 
     use super::*;
 
@@ -1400,36 +1436,38 @@ pub mod parallel {
         include_source!(crate::deep::deep_rules);
     }
 
-    /// A relation's rows, moved into the parallel program's `boxcar::Vec`.
-    fn to_par<T>(rows: impl IntoIterator<Item = T>) -> boxcar::Vec<T> {
+    /// A relation's rows, moved between the serial program's field and the parallel one's:
+    /// a `Vec` and a `boxcar::Vec`, or for a lattice relation a [`crate::lat::LatRel`] and a
+    /// [`crate::lat::CLatRel`].
+    fn moved<T, S: FromIterator<T>>(rows: impl IntoIterator<Item = T>) -> S {
         rows.into_iter().collect()
     }
 
-    /// A relation's rows, moved back into the serial program's `Vec`, or into its
-    /// [`LatVec`] for a lattice relation, which joins the values the parallel run logged
-    /// for each key.
-    fn from_par<T, S: FromIterator<T>>(rows: boxcar::Vec<T>) -> S {
-        rows.into_iter().collect()
+    impl ParallelHybridAnalysis {
+        /// [`HybridAnalysis::collect_lat_rows`].
+        fn collect_lat_rows(&mut self) {
+            lat_relations!(self);
+        }
     }
 
     macro_rules! edb_into_par {
         ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
-            $($to.$name = to_par(std::mem::take(&mut $from.$name));)*
+            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! derived_into_par {
         ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
-            $($to.$name = to_par(std::mem::take(&mut $from.$name));)*
+            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! edb_from_par {
         ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
-            $($to.$name = from_par(std::mem::take(&mut $from.$name));)*
+            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
     macro_rules! derived_from_par {
         ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
-            $($to.$name = from_par(std::mem::take(&mut $from.$name));)*
+            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
 
@@ -1446,16 +1484,17 @@ pub mod parallel {
         let mut par = ParallelHybridAnalysis::default();
         crate::dump::edb_relations!(edb_into_par, par, h);
         crate::stats::derived_relations!(derived_into_par, par, h);
-        par.path_set = to_par(std::mem::take(&mut h.path_set));
+        par.path_set = moved(std::mem::take(&mut h.path_set));
         let pool = ascent::rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .expect("the fixpoint's thread pool");
         let reached = pool.install(|| par.run_until(stop));
         let scc_times = par.scc_times_summary();
+        par.collect_lat_rows();
         crate::dump::edb_relations!(edb_from_par, h, par);
         crate::stats::derived_relations!(derived_from_par, h, par);
-        h.path_set = from_par(std::mem::take(&mut par.path_set));
+        h.path_set = moved(std::mem::take(&mut par.path_set));
         (reached, scc_times)
     }
 }

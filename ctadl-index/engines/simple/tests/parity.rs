@@ -298,6 +298,7 @@ fn parity(input: &Path, out: &Path) -> io::Result<Vec<String>> {
     let mut h = HybridAnalysis::for_program_with_paths(&prog, paths);
     let start = Instant::now();
     h.run();
+    h.collect_lat_rows();
     let secs = start.elapsed().as_secs_f64();
     h.write_relations(out)?;
     let mut port = read_dump(out)?;

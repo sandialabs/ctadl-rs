@@ -1750,6 +1750,7 @@ fn the_store_rule_skips_every_return_slot_of_its_own_procedure() {
             .push((p("t"), sup, AccessPath::var(sub), Conds::always()));
     }
     h.run();
+    h.collect_lat_rows();
 
     let par0f = AccessPath::param(0).field("f");
     let moved: BTreeSet<String> = h

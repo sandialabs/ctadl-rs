@@ -85,6 +85,7 @@ impl HybridAnalysis {
         r.resolve = self.resolve.to_vec();
         r.index_acc = self.index_acc.to_vec();
         r.run();
+        crate::lat::collect_rows!(r; reach __reach_ind_common, guard_alt __guard_alt_ind_common);
         r
     }
 }

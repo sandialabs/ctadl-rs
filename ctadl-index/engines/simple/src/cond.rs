@@ -882,6 +882,23 @@ impl Lattice for Conds {
     }
 }
 
+/// `{true}` is the top: a row of a [`crate::lat`] relation that holds always stores no value.
+impl crate::lat::LatTop for Conds {
+    #[inline]
+    fn is_top(&self) -> bool {
+        matches!(&*self.0, [c] if c.is_always())
+    }
+
+    /// One per thread, leaked: a rule that reads a row at the top clones this `Arc`, and
+    /// threads that shared one would contend for its count.
+    fn top() -> &'static Self {
+        thread_local! {
+            static ALWAYS: &'static Conds = Box::leak(Box::new(Conds::always()));
+        }
+        ALWAYS.with(|a| *a)
+    }
+}
+
 /// Each condition's guards sorted by name, and the conditions sorted by their guards, in
 /// order ([`guard_cmp_in`]), as the order of names would sort them.
 impl Show for Conds {
