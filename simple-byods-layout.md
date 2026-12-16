@@ -11,8 +11,8 @@ current runs), the index list Ascent embedded in the release binary
 after `4ff8bcded`), and the legacy engine on `main`.
 
 **Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
-(`fc842e29a`), §4.1 (`35a9bbe43`), §4.2 (`148cc9f84`, `f50e7f806`) and §4.5
-(`e73b75b81`, `b2ce1fc6f`). Sections 1–3 describe the
+(`fc842e29a`), §4.1 (`35a9bbe43`), §4.2 (`148cc9f84`, `f50e7f806`), §4.5
+(`e73b75b81`, `b2ce1fc6f`), §4.4 (`a3d1f715a`) and §4.3 (`22682aa43`). Sections 1–3 describe the
 layout before §4.1, with line numbers as of `871c618dc`. Every change here must pass §7.
 
 ## 1. Which indices Ascent builds, and why
@@ -291,7 +291,47 @@ The lattice version (`store_at`, `edge_ext`, `pub_src`) is §4.1's provider,
 so both can be one crate module parameterized by the group columns. Since
 `35a9bbe43`, the lattice ones already keep one store.
 
-### 4.3 `points`: interned values and shared points-to sets
+### 4.3 `points`: interned values and shared points-to sets — done (`22682aa43`)
+
+**Landed** as `ptset.rs`, a provider used by `points` alone, reusing `lat`'s
+groups and shards.
+- **`total` only.** Each `(p, a)` group is `Empty`, `One(value id)` or
+  `Many(set id)`; a set is a sorted `u32` slice, hash-consed in a per-shard
+  arena owned by the provider (freed with the run, so nothing goes through
+  `immortal` and `tests/interning.rs` is unaffected). Dead sets are compacted
+  when the arena has doubled since the last compaction. `delta` and `new` stay
+  `lat`'s groups, so `delta` gets the same rows it did under `lat`.
+- **Merge memo** `(old shared set, added) → new set`, cleared after each merge.
+- **Shards are keyed by `p`** under `ascent_par!`. Keying by `(p, a)` broke
+  sharing (10–11 M set elements against 0.4 M at -j 1) and was slower.
+- **`len_estimate`** keeps its meaning: groups for `[0, 1]`, `p`s for `[0]`.
+- Sizes at -j 1: hummingbad 7.25 M rows, 905 K keys, 35.8 K sets, 439 K set
+  elements; vibleaker 13.6 M rows, 850 K keys, 27.9 K sets, 394 K elements.
+  The sets are ~2 MB, so most of the remaining peak is elsewhere (the key
+  map, and the row `Vec` built by `collect_lat_rows` after the run).
+- **Cost: +3–8% fixpoint at -j 1**, consistent over back-to-back reruns, none
+  at -j 4. Ascent's check that `total` already holds a derived row now hashes
+  the value and binary-searches the set: ~13% of fixpoint in a sample, against
+  ~3% under `lat`.
+
+**Check** (on top of §4.4, against `bd45d1492`): all 9 apps, -j 1 and -j 4,
+reached fixpoint; `diff-index` IDENTICAL, every dump the same set, new -j 1
+against -j 4 IDENTICAL. §4.3 alone against the same base passed the same
+checks. Fixpoint s and peak GiB, base → §4.3 + §4.4 (one pass, loaded machine):
+
+| app | j | fixpoint s | peak GiB |
+|---|---|---|---|
+| hummingbad | 1 | 19.7 → 21.5 | 2.49 → 1.96 |
+| hummingbad | 4 | 14.3 → 14.8 | 2.46 → 2.02 |
+| vibleaker | 1 | 10.2 → 11.1 | 3.07 → 2.13 |
+| vibleaker | 4 | 8.6 → 8.3 | 3.06 → 2.42 |
+| remote_control_smack | 1 | 24.1 → 25.5 | 1.91 → 1.67 |
+| remote_control_smack | 4 | 50.9 → 51.9 | 1.92 → 1.72 |
+| cajino_baidu | 1 | 2.9 → 3.0 | 0.94 → 0.76 |
+| save_me | 1 | 3.3 → 3.5 | 0.95 → 0.82 |
+
+The proposal as written:
+
 
 The §2 numbers point to the classic remedy: hash-consed points-to sets.
 Keys point at an interned, immutable set, and keys with equal sets share it.
@@ -325,7 +365,30 @@ they are. Second, it is the most complex item, so do it after §4.1 and only
 if memory still matters. It also needs `stats.rs`' heavy-function count and
 the dumps to iterate through the sets.
 
-### 4.4 `edge`: two key orders over one store
+### 4.4 `edge`: two key orders over one store — done (`a3d1f715a`)
+
+**Landed** as `lat/edge.rs`, a child module of `lat`.
+- **Primary** `(p, sub) → Group<sup>`, `lat`'s store, serving the full index,
+  `[0, 2]` and `[]`.
+- **Secondary** `(p, sup) → subs`, **with the `Conds` handle stored inline**
+  (4 B per row), not looked up in the primary: the lookup made the
+  `global_store` rule 3.3 → 16.7 s and hummingbad -j 1 19.7 → 33.8 s. The
+  merge keeps the inline values current; a debug build checks after each
+  merge that the secondary holds exactly the rows of `delta` and `total`.
+- **`[2]` in full, as a view:** `sub → p` of each group, one entry per group,
+  rebuilt like `points [0]`'s list. The global-rooted invariant isn't needed.
+- **`edge_at_offset [1]`** keeps its copy (offsets are rare in dex; unmeasured).
+- **Shards are keyed by `p`**, so a row's two keys land in one shard.
+- **`len_estimate`:** groups per index, distinct `sub`s for `[2]`.
+
+**Check.** Against `bd45d1492`, all 9 apps, -j 1 and -j 4, reached fixpoint:
+`diff-index` IDENTICAL, every dump the same set, new -j 1 against -j 4
+IDENTICAL. Peak drops 5–21% (hummingbad -j 1 2.49 → 2.09 GiB, vibleaker -j 1
+3.07 → 2.79); fixpoint time unchanged within noise back to back (hummingbad
+-j 1 19.9 → 19.3 s, vibleaker -j 1 10.6 → 9.8 s).
+
+The proposal as written:
+
 
 `edge` needs `(p, sup)`, `(p, sub)` and `sub` alone. A layout that serves
 all three:
@@ -509,8 +572,8 @@ that cost as it is.
    - Watch fixpoint time for join-order changes (`len_estimate`).
 2. **§4.5** (condition interning, batched join): done. **§4.6** (closed rows
    kept out of `raw` `total`). Measure on xbot.
-3. **§4.4** (`edge`), then **§4.3** (shared sets), if memory still matters
-   after step 1.
+3. **§4.4** (`edge`): done (`a3d1f715a`). **§4.3** (shared sets): done
+   (`22682aa43`).
 4. With **§4.7**'s `bytes()`, measure before and after each step.
 
 ## 7. Acceptance checks for each provider change
@@ -552,12 +615,17 @@ any agent doing the work.
    - If you stop a build, check within 2 minutes that the next one makes
      progress.
 
-The harness used so far has been deleted. For each app it indexed a fresh copy
-of the imported store (`index -j N --index-timeout 1800 -m <model.json> app`)
-under `memguard.sh` with `CTADL_DUMP_RELATIONS` set, then compared base and
-new with `diff-index` and the dumps as `sort -u` sets. Imported stores:
+The harness is at `/Volumes/Shampoo/tmp/byods-harness`: `run-app.sh <bin>
+<out> <app> <j>` indexes a fresh copy of the imported store
+(`index -j N --index-timeout 1800 -m <model.json>`) under `memguard.sh` with
+`CTADL_DUMP_RELATIONS` set; `run-all.sh <bin> <out>` does all 9 apps at -j 1
+and -j 4; `compare.sh <base> <new>` prints fixpoint, time and peak for both,
+`diff-index`, and the dumps as `sort -u` sets under `LC_ALL=C` (a UTF-8 locale
+merges distinct CJK strings). memguard sometimes kills ctadl as it exits,
+after it wrote its index (`no footprint for the tree`, `exit=137`); rerun that
+app. Imported stores:
 `/Volumes/Shampoo/tmp/ctadl-index-simplify/byods/stores/<app>/store` for the 8
 TaintBench apps, `/Volumes/Shampoo/blowups/simple-perf/stores/tb-vibleaker_android_samp`
 for vibleaker; models: `/Volumes/Shampoo/deep-reads-work/taintbench/apps/<app>/model.json`.
-There are no stored base runs any more: the next change has to build its base
-in a worktree at its parent commit.
+Runs are under `/Volumes/Shampoo/tmp/byods-runs`: `base` (`bd45d1492`), `edge`,
+`points-sets` and `combined` (§4.4 + §4.3).
