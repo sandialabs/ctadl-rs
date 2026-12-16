@@ -11,7 +11,8 @@ current runs), the index list Ascent embedded in the release binary
 after `4ff8bcded`), and the legacy engine on `main`.
 
 **Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
-(`fc842e29a`) and §4.1 (`35a9bbe43`). Next: §4.2. Sections 1–3 describe the
+(`fc842e29a`), §4.1 (`35a9bbe43`) and §4.2 (`148cc9f84`, `f50e7f806`). In
+progress: §4.5. Sections 1–3 describe the
 layout before §4.1, with line numbers as of `871c618dc`. Every change here must pass §7.
 
 ## 1. Which indices Ascent builds, and why
@@ -245,7 +246,35 @@ value id plus a share of the group and key overhead, with no `Conds` per
 row). One insert per derived row replaces five: full, three indices and the
 field.
 
-### 4.2 A generic `grouped` provider for the plain projections
+### 4.2 A generic `grouped` provider for the plain projections — done (`148cc9f84`, `f50e7f806`)
+
+**Landed** as `grouped.rs`, a separate module that reuses `lat.rs`' group
+regimes, sharding and row collection. `lat`'s `Common` is tied to a lattice
+last column, so the two weren't merged into one. It covers 30 relations, all
+with one keyed index plus at most `[]` (those with only `[]` are grouped by
+column 0): `eff_direct`, `crit_origin`, `dispatch_classes`, `crit_dispatch`,
+`decisive_slot`, `decisive_key`, `formal_ty`, `path_used`, `call_in`,
+`pub_root`, `demand`, `witness`, `witness_const`, `frame_key`,
+`frame_offset_key`, `global_store`, `root_key`, `out_key`, `key_prefix`,
+`used_prefix`, `open_guard`, and in `deep.rs` `deep_summary`, `deep_assign`,
+`deep_str_at`, `deep_under`, `deep_above`, `deep_out`, `site_out`,
+`site_nest`, `site_dst`. Left on Ascent's provider: one-column relations,
+`raw` (§4.6), and those with two keyed indices (`crit_sig`, `out_root`,
+`demand_arg`). `len_estimate` matches Ascent's: groups for the keyed index,
+rows for the full index, 1 for `[]`.
+
+**Check.** On all 9 apps, -j 1 and -j 4, all reached fixpoint. Against
+`35a9bbe43` (the §4.1 runs), `diff-index` is IDENTICAL and every relation
+dumps the same set; new -j 1 against -j 4 is IDENTICAL too. Peak drops
+7–28% (hummingbad 3.0 → 2.6–2.7 GiB, vibleaker 3.7–3.9 → 3.3). Fixpoint time
+is unchanged within noise when base and new run back to back (hummingbad -j 1
+~24.5 s both; vibleaker -j 1 ~12 s both). Walking `deep_assign`'s `[]` costs
+about 0.2 s more on hummingbad -j 1 (groups instead of one flat list). Runs:
+`/Volumes/Shampoo/tmp/ctadl-index-simplify-grouped/check/` (`compare.tsv`,
+`b2b2.log`). Left for later: `lat`'s shard pick hashes the group key once more
+than needed under `ascent!`, a one-line fix that `grouped` already has.
+
+The proposal as written:
 
 `store_at`, `edge_ext` (lattice), `key_prefix`, `used_prefix`, `root_key`,
 `pub_src`, `out_key`, `arg_store_at` and `path_used` each have
@@ -433,8 +462,8 @@ that cost as it is.
 
 0. **Done: rule changes §5.1 (`80899300c`) and the keyed deep string rule
    (`fc842e29a`).** The rules are frozen.
-1. **§4.1 (`lat` v2): done (`35a9bbe43`), checked as below.** Next,
-   **§4.2 (`grouped`)**: mechanical, and it reuses main's design.
+1. **§4.1 (`lat` v2): done (`35a9bbe43`).** **§4.2 (`grouped`): done
+   (`148cc9f84`, `f50e7f806`).**
    - Check `diff-index` on the 8 TaintBench apps used for `4ff8bcded`, plus
      hummingbad and vibleaker; every dump should match except `raw`.
    - Watch fixpoint time for join-order changes (`len_estimate`).
