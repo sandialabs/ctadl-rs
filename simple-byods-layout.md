@@ -201,8 +201,7 @@ relation dumps the same set, `raw` and the staging relations included. New
 | cajino_baidu | 1 | 4.9 → 3.0 | 2.6 → 1.3 |
 | cajino_baidu | 4 | 3.9 → 2.5 | 2.5 → 1.3 |
 
-Runs, scripts and the full table: `/Volumes/Shampoo/tmp/ctadl-index-simplify-lat-v2/check/`
-(`compare3.tsv`).
+The runs have been deleted.
 
 The proposal as written:
 
@@ -553,5 +552,12 @@ any agent doing the work.
    - If you stop a build, check within 2 minutes that the next one makes
      progress.
 
-Harness: `/Volumes/Shampoo/tmp/ctadl-index-simplify-lat-v2/check/`
-(`run.sh`, `compare.sh`, `setdiff.sh`; imported stores per app).
+The harness used so far has been deleted. For each app it indexed a fresh copy
+of the imported store (`index -j N --index-timeout 1800 -m <model.json> app`)
+under `memguard.sh` with `CTADL_DUMP_RELATIONS` set, then compared base and
+new with `diff-index` and the dumps as `sort -u` sets. Imported stores:
+`/Volumes/Shampoo/tmp/ctadl-index-simplify/byods/stores/<app>/store` for the 8
+TaintBench apps, `/Volumes/Shampoo/blowups/simple-perf/stores/tb-vibleaker_android_samp`
+for vibleaker; models: `/Volumes/Shampoo/deep-reads-work/taintbench/apps/<app>/model.json`.
+There are no stored base runs any more: the next change has to build its base
+in a worktree at its parent commit.
