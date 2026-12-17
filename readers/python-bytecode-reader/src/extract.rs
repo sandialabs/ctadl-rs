@@ -13,6 +13,11 @@ use crate::parse::{BytecodeParser, Rule};
 /// The only `bytecode_format` version this reader understands.
 pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
 
+/// The deepest nesting of `code_object` blocks the printer ever writes; the
+/// module's block is depth 1. The printer refuses a program nested deeper, so
+/// the reader never sees such a text.
+pub const MAX_NESTING: usize = 1000;
+
 /// Parse stable bytecode text into a [`BytecodeFile`].
 ///
 /// Syntactic errors surface as [`ParseError::Pest`]; semantic errors (overflow,

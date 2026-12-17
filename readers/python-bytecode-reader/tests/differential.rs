@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::Path;
 
 use python_bytecode_reader::serialize::{Format, run_serializer};
-use python_bytecode_reader::{BytecodeFile, SerializeError, parse};
+use python_bytecode_reader::{BytecodeFile, CodeObject, MAX_NESTING, SerializeError, parse};
 
 /// True if we have no interpreter — used to self-skip rather than fail.
 fn interpreter_missing(err: &SerializeError) -> bool {
@@ -25,15 +25,24 @@ fn interpreter_missing(err: &SerializeError) -> bool {
 /// Serialize `source` twice and assert the reader's parse of the stable text
 /// equals the JSON oracle. Returns `false` if Python is unavailable (skip).
 fn check_source(source: &Path) -> bool {
+    try_check_source(source).unwrap_or_else(|stderr| {
+        panic!("stable serialize failed: python source does not compile:\n{stderr}")
+    })
+}
+
+/// [`check_source`], except that a source CPython cannot compile is `Err`
+/// with the compiler's stderr instead of a panic.
+fn try_check_source(source: &Path) -> Result<bool, String> {
     let stable = match run_serializer(source, Format::Stable) {
         Ok(s) => s,
-        Err(e) if interpreter_missing(&e) => return false,
-        Err(e) => panic!("stable serialize failed: {e}"),
+        Err(e) if interpreter_missing(&e) => return Ok(false),
+        Err(SerializeError::Compile { stderr }) => return Err(stderr),
+        Err(e) => panic!("stable serialize failed for {}: {e}", source.display()),
     };
     let json = match run_serializer(source, Format::Json) {
         Ok(s) => s,
-        Err(e) if interpreter_missing(&e) => return false,
-        Err(e) => panic!("json serialize failed: {e}"),
+        Err(e) if interpreter_missing(&e) => return Ok(false),
+        Err(e) => panic!("json serialize failed for {}: {e}", source.display()),
     };
 
     let parsed: BytecodeFile = parse(&stable).expect("reader parses stable text");
@@ -54,7 +63,7 @@ fn check_source(source: &Path) -> bool {
             assert!(!insn.opname.is_empty());
         }
     }
-    true
+    Ok(true)
 }
 
 /// A collection of Python snippets exercising the format's corners.
@@ -100,6 +109,91 @@ fn differential_round_trip() {
         eprintln!(
             "SKIP differential_round_trip: no Python interpreter (set PYTHON or add python3 to PATH)"
         );
+    }
+}
+
+/// The stack imports run on (`ctadl-frontends`' import budget).
+const IMPORT_STACK: usize = 16 << 20;
+
+/// Depth of a code object tree; a code object with no nested ones is depth 1.
+fn depth(co: &CodeObject) -> usize {
+    1 + co.nested_code_objects.iter().map(depth).max().unwrap_or(0)
+}
+
+/// A module of `lambdas` nested lambdas: its code objects nest `lambdas + 1`
+/// deep, the module being depth 1.
+fn nested_lambdas(dir: &Path, lambdas: usize) -> std::path::PathBuf {
+    let path = dir.join(format!("lambdas{lambdas}.py"));
+    std::fs::write(&path, format!("f = {}0\n", "lambda: ".repeat(lambdas))).unwrap();
+    path
+}
+
+/// The printer refuses a program nested deeper than `MAX_NESTING`, and prints
+/// one nested exactly `MAX_NESTING` deep, which the reader parses on the
+/// import stack.
+#[test]
+#[ignore = "red: phase 2"]
+fn printer_bounds_nesting() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let too_deep = nested_lambdas(dir.path(), MAX_NESTING);
+    match run_serializer(&too_deep, Format::Stable) {
+        Err(e) if interpreter_missing(&e) => {
+            eprintln!("SKIP printer_bounds_nesting: no Python interpreter");
+            return;
+        }
+        Err(SerializeError::Python { stderr, .. }) => {
+            let want = format!("code objects nest deeper than {MAX_NESTING}");
+            assert!(
+                stderr.contains(&want),
+                "expected {want:?} in the printer's stderr: {stderr}"
+            );
+        }
+        Err(e) => panic!("expected the printer to refuse the program, got: {e}"),
+        Ok(_) => panic!("the printer printed a program nested deeper than {MAX_NESTING}"),
+    }
+
+    let deepest = nested_lambdas(dir.path(), MAX_NESTING - 1);
+    let text = run_serializer(&deepest, Format::Stable)
+        .unwrap_or_else(|e| panic!("the printer refused a program {MAX_NESTING} deep: {e}"));
+    let parsed_depth = std::thread::Builder::new()
+        .stack_size(IMPORT_STACK)
+        .spawn(move || {
+            let file = parse(&text).unwrap_or_else(|e| panic!("parse failed: {e}"));
+            depth(&file.code_objects[0])
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(parsed_depth, MAX_NESTING);
+}
+
+/// The differential comparison on every source file listed, one path per line,
+/// in the file `PYBC_DIFFERENTIAL_FILES` names. A file CPython cannot compile
+/// is skipped and listed; any other failure fails the test.
+#[test]
+#[ignore = "opt-in: set PYBC_DIFFERENTIAL_FILES"]
+fn differential_files() {
+    let list = std::env::var_os("PYBC_DIFFERENTIAL_FILES")
+        .expect("set PYBC_DIFFERENTIAL_FILES to a file listing source paths");
+    let list = std::fs::read_to_string(&list)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", Path::new(&list).display()));
+    let mut checked = 0;
+    let mut skipped = Vec::new();
+    for line in list.lines().filter(|l| !l.trim().is_empty()) {
+        let source = Path::new(line);
+        match try_check_source(source) {
+            Ok(true) => checked += 1,
+            Ok(false) => panic!("no Python interpreter: set PYTHON or add python3 to PATH"),
+            Err(_) => skipped.push(line),
+        }
+    }
+    eprintln!(
+        "differential_files: {checked} checked, {} skipped (do not compile)",
+        skipped.len()
+    );
+    for line in &skipped {
+        eprintln!("skipped: {line}");
     }
 }
 

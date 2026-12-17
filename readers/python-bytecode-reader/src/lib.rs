@@ -25,6 +25,6 @@ mod parse;
 pub mod serialize;
 
 pub use error::{ParseError, SerializeError};
-pub use extract::{SUPPORTED_FORMAT_VERSION, parse};
+pub use extract::{MAX_NESTING, SUPPORTED_FORMAT_VERSION, parse};
 pub use model::{BytecodeFile, CodeObject, ConstEntry, Instruction, Position};
 pub use serialize::{Format, run_serializer};

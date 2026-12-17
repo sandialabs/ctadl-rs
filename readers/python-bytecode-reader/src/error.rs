@@ -14,6 +14,14 @@ use crate::parse::Rule;
 pub enum ParseError {
     #[error("bytecode text syntax error")]
     Pest(#[from] Box<pest::error::Error<Rule>>),
+    /// The text is not in the format's grammar. `expected` names the tokens
+    /// that could have come at `line`:`col` (1-based; columns count chars).
+    #[error("{line}:{col}: expected {expected}")]
+    Syntax {
+        expected: String,
+        line: usize,
+        col: usize,
+    },
     #[error("{line}:{col}: {message}")]
     Extract {
         message: String,

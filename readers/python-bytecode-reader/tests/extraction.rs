@@ -3,26 +3,90 @@
 //! located errors; never panics).
 
 use python_bytecode_reader::model::*;
-use python_bytecode_reader::{ParseError, parse};
+use python_bytecode_reader::{MAX_NESTING, ParseError, parse};
 
-/// A minimal valid document with one empty code object.
-const EMPTY: &str = r#"
-bytecode_format 1
-code_object { }
-"#;
+/// The header of every text in the current format.
+const HEADER: &str = "bytecode_format 2\n";
+
+/// The stack imports run on (`ctadl-frontends`' import budget).
+const IMPORT_STACK: usize = 16 << 20;
+
+/// A `code_object` record with all ten fields in the format's order, one per
+/// line, followed by `children` (instruction and nested code object records)
+/// and the closing brace. A field takes its value from `fields` when named
+/// there, and otherwise the value that parses to [`CodeObject::default()`].
+fn code_object(fields: &[(&str, &str)], children: &str) -> String {
+    const DEFAULTS: [(&str, &str); 10] = [
+        ("name", r#""""#),
+        ("qualname", r#""""#),
+        ("filename", r#""""#),
+        ("first_line", "none"),
+        ("flags", "0"),
+        ("arg_count", "0"),
+        ("kwonly_count", "0"),
+        ("names", "[]"),
+        ("varnames", "[]"),
+        ("consts", "[]"),
+    ];
+    format!(
+        "code_object {{\n{}{children}}}\n",
+        record(&DEFAULTS, fields)
+    )
+}
+
+/// An `instruction` record with all ten fields in the format's order, one per
+/// line. A field takes its value from `fields` when named there, and otherwise
+/// a `none`, zero, false or empty value (the opname is `NOP`).
+fn instruction(fields: &[(&str, &str)]) -> String {
+    const DEFAULTS: [(&str, &str); 10] = [
+        ("offset", "0"),
+        ("opname", "NOP"),
+        ("opcode", "0"),
+        ("arg", "none"),
+        ("argval", "none"),
+        ("argrepr", "none"),
+        ("starts_line", "none"),
+        ("is_jump_target", "false"),
+        ("jump_targets", "[]"),
+        ("position", "none"),
+    ];
+    format!("instruction {{\n{}}}\n", record(&DEFAULTS, fields))
+}
+
+fn record(defaults: &[(&str, &str)], fields: &[(&str, &str)]) -> String {
+    for (name, _) in fields {
+        assert!(
+            defaults.iter().any(|(d, _)| d == name),
+            "no field named {name}"
+        );
+    }
+    defaults
+        .iter()
+        .map(|(name, default)| {
+            let value = fields
+                .iter()
+                .find(|(f, _)| f == name)
+                .map_or(*default, |(_, v)| *v);
+            format!("  {name} {value}\n")
+        })
+        .collect()
+}
 
 #[test]
+#[ignore = "red: phase 3"]
 fn parses_minimal() {
-    let file = parse(EMPTY).unwrap();
-    assert_eq!(file.format_version, 1);
+    let text = format!("{HEADER}{}", code_object(&[], ""));
+    let file = parse(&text).unwrap();
+    assert_eq!(file.format_version, 2);
     assert_eq!(file.code_objects.len(), 1);
     assert_eq!(file.code_objects[0], CodeObject::default());
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn parses_all_code_object_fields() {
     let text = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name       "outer"
   qualname   "mod.outer"
@@ -60,11 +124,9 @@ code_object {
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn parses_full_instruction() {
-    let text = r#"
-bytecode_format 1
-code_object {
-  instruction {
+    let insn = r#"instruction {
     offset       2
     opname       LOAD_FAST
     opcode       124
@@ -76,9 +138,9 @@ code_object {
     jump_targets []
     position     2:11-2:12
   }
-}
 "#;
-    let insn = &parse(text).unwrap().code_objects[0].instructions[0];
+    let text = format!("{HEADER}{}", code_object(&[], insn));
+    let insn = &parse(&text).unwrap().code_objects[0].instructions[0];
     assert_eq!(insn.offset, 2);
     assert_eq!(insn.opname, "LOAD_FAST");
     assert_eq!(insn.opcode, 124);
@@ -100,26 +162,22 @@ code_object {
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn optional_none_values() {
-    let text = r#"
-bytecode_format 1
-code_object {
-  first_line none
-  instruction {
-    offset 0
-    opname NOP
-    opcode 9
-    arg none
-    argval none
-    argrepr none
-    starts_line none
-    is_jump_target true
-    jump_targets [4, 8]
-    position none
-  }
-}
-"#;
-    let co = &parse(text).unwrap().code_objects[0];
+    let insn = instruction(&[
+        ("offset", "0"),
+        ("opname", "NOP"),
+        ("opcode", "9"),
+        ("arg", "none"),
+        ("argval", "none"),
+        ("argrepr", "none"),
+        ("starts_line", "none"),
+        ("is_jump_target", "true"),
+        ("jump_targets", "[4, 8]"),
+        ("position", "none"),
+    ]);
+    let text = format!("{HEADER}{}", code_object(&[("first_line", "none")], &insn));
+    let co = &parse(&text).unwrap().code_objects[0];
     assert_eq!(co.first_line, None);
     let insn = &co.instructions[0];
     assert_eq!(insn.arg, None);
@@ -132,35 +190,28 @@ code_object {
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn escaped_strings_and_unicode() {
     // \n \t \" \\ and a BMP escape plus an astral surrogate pair (😀 = U+1F600).
-    let text = r#"
-bytecode_format 1
-code_object {
-  consts [str "a\nb\tc\"d\\e", str "café", str "😀"]
-}
-"#;
-    let consts = &parse(text).unwrap().code_objects[0].consts;
+    let consts = r#"[str "a\nb\tc\"d\\e", str "café", str "😀"]"#;
+    let text = format!("{HEADER}{}", code_object(&[("consts", consts)], ""));
+    let consts = &parse(&text).unwrap().code_objects[0].consts;
     assert_eq!(consts[0], ConstEntry::Str("a\nb\tc\"d\\e".into()));
     assert_eq!(consts[1], ConstEntry::Str("café".into()));
     assert_eq!(consts[2], ConstEntry::Str("😀".into()));
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn negative_offsets_and_bytes_other_consts() {
-    let text = r#"
-bytecode_format 1
-code_object {
-  consts [bytes "{NUL}ÿ", other "(1, 2)"]
-  instruction {
-    offset -1
-    opname EXTENDED_ARG
-    opcode 144
-    arg -5
-  }
-}
-"#
-    .replace("{NUL}", "\0");
+    let insn = instruction(&[
+        ("offset", "-1"),
+        ("opname", "EXTENDED_ARG"),
+        ("opcode", "144"),
+        ("arg", "-5"),
+    ]);
+    let consts = r#"[bytes "\u0000ÿ", other "(1, 2)"]"#;
+    let text = format!("{HEADER}{}", code_object(&[("consts", consts)], &insn));
     let co = &parse(&text).unwrap().code_objects[0];
     assert_eq!(co.consts[0], ConstEntry::Bytes("\u{0}\u{ff}".into()));
     assert_eq!(co.consts[1], ConstEntry::Other("(1, 2)".into()));
@@ -169,22 +220,16 @@ code_object {
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn nested_code_objects() {
-    let text = r#"
-bytecode_format 1
-code_object {
-  name "<module>"
-  consts [code 1]
-  code_object {
-    name "inner"
-    consts [code 2]
-    code_object {
-      name "innermost"
-    }
-  }
-}
-"#;
-    let top = &parse(text).unwrap().code_objects[0];
+    let innermost = code_object(&[("name", r#""innermost""#)], "");
+    let inner = code_object(
+        &[("name", r#""inner""#), ("consts", "[code 2]")],
+        &innermost,
+    );
+    let top = code_object(&[("name", r#""<module>""#), ("consts", "[code 1]")], &inner);
+    let text = format!("{HEADER}{top}");
+    let top = &parse(&text).unwrap().code_objects[0];
     assert_eq!(top.name, "<module>");
     assert_eq!(top.nested_code_objects.len(), 1);
     let inner = &top.nested_code_objects[0];
@@ -193,37 +238,76 @@ code_object {
 }
 
 #[test]
+#[ignore = "red: phase 3"]
 fn comments_are_ignored() {
-    let text = r#"
-# a leading comment
-bytecode_format 1
-code_object {
-  name "x"  # trailing comment
-}
-"#;
-    assert_eq!(parse(text).unwrap().code_objects[0].name, "x");
+    let text = format!(
+        "\n# a leading comment\n{HEADER}{}",
+        code_object(&[("name", r#""x"  # trailing comment"#)], "")
+    );
+    assert_eq!(parse(&text).unwrap().code_objects[0].name, "x");
 }
 
-// --- Extraction rejects (syntax accepts, semantics reject) ----------------
+/// Depth of a code object tree; a code object with no nested ones is depth 1.
+fn depth(co: &CodeObject) -> usize {
+    1 + co.nested_code_objects.iter().map(depth).max().unwrap_or(0)
+}
 
 #[test]
+#[ignore = "red: phase 3"]
+fn parses_at_max_nesting() {
+    let record = code_object(&[], "");
+    let open = record.strip_suffix("}\n").unwrap();
+    let text = format!(
+        "{HEADER}{}{}",
+        open.repeat(MAX_NESTING),
+        "}\n".repeat(MAX_NESTING)
+    );
+    let parsed_depth = std::thread::Builder::new()
+        .stack_size(IMPORT_STACK)
+        .spawn(move || {
+            let file = parse(&text).unwrap_or_else(|e| panic!("parse failed: {e}"));
+            depth(&file.code_objects[0])
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(parsed_depth, MAX_NESTING);
+}
+
+// --- Semantic rejects (in the grammar, but a value does not convert) -------
+
+#[test]
+#[ignore = "red: phase 3"]
 fn rejects_unsupported_version() {
-    let err = parse("bytecode_format 2\ncode_object { }").unwrap_err();
-    match err {
-        ParseError::Extract { message, .. } => assert!(message.contains("unsupported")),
-        other => panic!("expected Extract, got {other:?}"),
+    // A version-1 text in the old format, and an unknown version whose body is
+    // not in the grammar: both are rejected at the version number.
+    for text in [
+        "bytecode_format 1\ncode_object { }",
+        "bytecode_format 3\ncode_object { name }",
+    ] {
+        match parse(text).unwrap_err() {
+            ParseError::Extract { message, line, col } => {
+                assert!(
+                    message.contains("unsupported bytecode_format version"),
+                    "{text:?}: {message}"
+                );
+                assert_eq!((line, col), (1, 17), "{text:?}");
+            }
+            other => panic!("{text:?}: expected Extract, got {other:?}"),
+        }
     }
 }
 
 #[test]
 fn rejects_opcode_overflow() {
     // Syntactically a valid integer, but does not fit i64.
-    let text = "bytecode_format 1\ncode_object { instruction { opcode 999999999999999999999 } }";
-    let err = parse(text).unwrap_err();
-    match err {
-        ParseError::Extract { message, line, .. } => {
-            assert!(message.contains("invalid integer"));
-            assert!(line >= 1);
+    let insn = instruction(&[("opcode", "999999999999999999999")]);
+    let text = format!("{HEADER}{}", code_object(&[], &insn));
+    match parse(&text).unwrap_err() {
+        ParseError::Extract { message, line, col } => {
+            assert!(message.contains("invalid integer"), "{message}");
+            // Line 16 is `  opcode 999...`; the error is at the integer.
+            assert_eq!((line, col), (16, 10));
         }
         other => panic!("expected Extract, got {other:?}"),
     }
@@ -231,8 +315,59 @@ fn rejects_opcode_overflow() {
 
 #[test]
 fn rejects_code_ref_overflow() {
-    let text = "bytecode_format 1\ncode_object { consts [code 99999999999] }";
-    assert!(matches!(parse(text), Err(ParseError::Extract { .. })));
+    let text = format!(
+        "{HEADER}{}",
+        code_object(&[("consts", "[code 99999999999]")], "")
+    );
+    match parse(&text).unwrap_err() {
+        ParseError::Extract { message, .. } => {
+            assert!(message.contains("invalid u32"), "{message}")
+        }
+        other => panic!("expected Extract, got {other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "red: phase 3"]
+fn first_error_in_text_wins() {
+    // A lone high surrogate on line 4 and an i64 overflow on line 9.
+    let record = code_object(
+        &[
+            ("qualname", r#""\ud800x""#),
+            ("kwonly_count", "99999999999999999999"),
+        ],
+        "",
+    );
+    let text = format!("{HEADER}{record}");
+    match parse(&text).unwrap_err() {
+        ParseError::Extract { message, line, col } => {
+            assert!(message.contains("surrogate"), "{message}");
+            // Line 4 is `  qualname "\ud800x"`; the error is at the opening quote.
+            assert_eq!((line, col), (4, 12));
+        }
+        other => panic!("expected Extract, got {other:?}"),
+    }
+
+    // A syntax error after both wins over them.
+    let broken = text.replace("  consts []\n", "  consts [,]\n");
+    assert_ne!(broken, text);
+    match parse(&broken).unwrap_err() {
+        ParseError::Syntax { line, col, .. } => assert_eq!((line, col), (12, 11)),
+        other => panic!("expected Syntax, got {other:?}"),
+    }
+
+    // An unsupported version wins over all of them.
+    let versioned = broken.replace(HEADER, "bytecode_format 7\n");
+    match parse(&versioned).unwrap_err() {
+        ParseError::Extract { message, line, col } => {
+            assert!(
+                message.contains("unsupported bytecode_format version"),
+                "{message}"
+            );
+            assert_eq!((line, col), (1, 17));
+        }
+        other => panic!("expected Extract, got {other:?}"),
+    }
 }
 
 // --- Malformed input: structured error, never panics ----------------------
@@ -242,13 +377,13 @@ fn malformed_inputs_never_panic() {
     let cases = [
         "",                                                          // empty
         "bytecode_format",                                           // truncated header
-        "bytecode_format 1",                                         // no code object
-        "bytecode_format 1\ncode_object {",                          // unterminated block
-        "bytecode_format 1\ncode_object { name }",                   // missing value
-        "bytecode_format 1\ncode_object { name \"x }",               // unterminated string
-        "bytecode_format 1\ncode_object { flags abc }",              // non-integer
-        "bytecode_format 1\ncode_object { bogus 1 }",                // unknown field
-        "bytecode_format 1\ncode_object { instruction { opcode } }", // missing insn value
+        "bytecode_format 2",                                         // no code object
+        "bytecode_format 2\ncode_object {",                          // unterminated block
+        "bytecode_format 2\ncode_object { name }",                   // missing value
+        "bytecode_format 2\ncode_object { name \"x }",               // unterminated string
+        "bytecode_format 2\ncode_object { flags abc }",              // non-integer
+        "bytecode_format 2\ncode_object { bogus 1 }",                // unknown field
+        "bytecode_format 2\ncode_object { instruction { opcode } }", // missing insn value
         "garbage",                                                   // total nonsense
     ];
     for case in cases {
@@ -260,8 +395,90 @@ fn malformed_inputs_never_panic() {
 }
 
 #[test]
-fn syntax_errors_are_pest() {
-    // A structurally broken document surfaces as a located Pest error.
-    let err = parse("bytecode_format 1\ncode_object { name }").unwrap_err();
-    assert!(matches!(err, ParseError::Pest(_)));
+#[ignore = "red: phase 3"]
+fn syntax_errors_are_located() {
+    // In the complete record, line 3 is `name`, 4 `qualname`, 7 `flags` and 12
+    // `consts`; fields start at column 3.
+    let full = format!("{HEADER}{}", code_object(&[], ""));
+    let edit = |from: &str, to: &str| {
+        let edited = full.replace(from, to);
+        assert_ne!(edited, full, "{from:?} not in the record");
+        edited
+    };
+    let rows: [(&str, String, usize, usize, &str); 9] = [
+        // Keywords are whole words.
+        ("flags1", edit("  flags 0\n", "  flags1\n"), 7, 3, "flags"),
+        (
+            "bool booltrue",
+            edit("  consts []\n", "  consts [bool booltrue]\n"),
+            12,
+            16,
+            "true",
+        ),
+        // Every field, once, in order.
+        ("missing field", edit("  flags 0\n", ""), 7, 3, "flags"),
+        (
+            "repeated field",
+            edit("  name \"\"\n", "  name \"\"\n  name \"\"\n"),
+            4,
+            3,
+            "qualname",
+        ),
+        (
+            "misplaced field",
+            edit(
+                "  qualname \"\"\n  filename \"\"\n",
+                "  filename \"\"\n  qualname \"\"\n",
+            ),
+            4,
+            3,
+            "qualname",
+        ),
+        // No raw control characters in a string.
+        (
+            "raw U+0001 in a string",
+            edit("  name \"\"\n", "  name \"a\u{1}b\"\n"),
+            3,
+            8,
+            "string",
+        ),
+        (
+            "raw newline in a string",
+            edit("  name \"\"\n", "  name \"a\nb\"\n"),
+            3,
+            8,
+            "string",
+        ),
+        // A lone \r is not whitespace.
+        (
+            "lone carriage return",
+            edit("  name \"\"\n", "  name \"\"\r"),
+            3,
+            10,
+            "qualname",
+        ),
+        (
+            "missing value",
+            format!("{HEADER}code_object {{ name }}"),
+            2,
+            20,
+            "string",
+        ),
+    ];
+    for (what, text, want_line, want_col, want_expected) in rows {
+        match parse(&text) {
+            Err(ParseError::Syntax {
+                expected,
+                line,
+                col,
+            }) => {
+                assert_eq!((line, col), (want_line, want_col), "{what}: {expected}");
+                assert!(
+                    expected.contains(want_expected),
+                    "{what}: expected {want_expected:?} in {expected:?}"
+                );
+            }
+            other => panic!("{what}: expected Syntax, got {other:?}"),
+        }
+    }
 }
