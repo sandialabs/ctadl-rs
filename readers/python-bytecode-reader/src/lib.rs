@@ -4,7 +4,7 @@ Reader for the **stable Python-bytecode text format**.
 This crate is the version-independent boundary between Python and CTADL. A small
 Python tool (`bytecode_text`, embedded here and staged at run time) compiles
 source (or reads `.pyc`), normalizes each `dis.Instruction` into a
-version-independent record, and emits a stable text format that a `pest` grammar
+version-independent record, and emits a stable text format that a peg grammar
 here parses into typed records ([`BytecodeFile`] / [`CodeObject`] /
 [`Instruction`]).
 
@@ -19,12 +19,11 @@ See `FORMAT.md` for the text format.
 */
 
 pub mod error;
-pub mod extract;
 pub mod model;
 mod parse;
 pub mod serialize;
 
 pub use error::{ParseError, SerializeError};
-pub use extract::{MAX_NESTING, SUPPORTED_FORMAT_VERSION, parse};
 pub use model::{BytecodeFile, CodeObject, ConstEntry, Instruction, Position};
+pub use parse::{MAX_NESTING, SUPPORTED_FORMAT_VERSION, parse};
 pub use serialize::{Format, run_serializer};

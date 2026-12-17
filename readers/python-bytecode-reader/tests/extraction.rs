@@ -73,7 +73,6 @@ fn record(defaults: &[(&str, &str)], fields: &[(&str, &str)]) -> String {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn parses_minimal() {
     let text = format!("{HEADER}{}", code_object(&[], ""));
     let file = parse(&text).unwrap();
@@ -83,7 +82,6 @@ fn parses_minimal() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn parses_all_code_object_fields() {
     let text = r#"
 bytecode_format 2
@@ -124,7 +122,6 @@ code_object {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn parses_full_instruction() {
     let insn = r#"instruction {
     offset       2
@@ -162,7 +159,6 @@ fn parses_full_instruction() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn optional_none_values() {
     let insn = instruction(&[
         ("offset", "0"),
@@ -190,7 +186,6 @@ fn optional_none_values() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn escaped_strings_and_unicode() {
     // \n \t \" \\ and a BMP escape plus an astral surrogate pair (😀 = U+1F600).
     let consts = r#"[str "a\nb\tc\"d\\e", str "café", str "😀"]"#;
@@ -202,7 +197,6 @@ fn escaped_strings_and_unicode() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn negative_offsets_and_bytes_other_consts() {
     let insn = instruction(&[
         ("offset", "-1"),
@@ -220,7 +214,6 @@ fn negative_offsets_and_bytes_other_consts() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn nested_code_objects() {
     let innermost = code_object(&[("name", r#""innermost""#)], "");
     let inner = code_object(
@@ -238,7 +231,6 @@ fn nested_code_objects() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn comments_are_ignored() {
     let text = format!(
         "\n# a leading comment\n{HEADER}{}",
@@ -253,7 +245,6 @@ fn depth(co: &CodeObject) -> usize {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn parses_at_max_nesting() {
     let record = code_object(&[], "");
     let open = record.strip_suffix("}\n").unwrap();
@@ -277,7 +268,6 @@ fn parses_at_max_nesting() {
 // --- Semantic rejects (in the grammar, but a value does not convert) -------
 
 #[test]
-#[ignore = "red: phase 3"]
 fn rejects_unsupported_version() {
     // A version-1 text in the old format, and an unknown version whose body is
     // not in the grammar: both are rejected at the version number.
@@ -328,7 +318,6 @@ fn rejects_code_ref_overflow() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn first_error_in_text_wins() {
     // A lone high surrogate on line 4 and an i64 overflow on line 9.
     let record = code_object(
@@ -395,7 +384,6 @@ fn malformed_inputs_never_panic() {
 }
 
 #[test]
-#[ignore = "red: phase 3"]
 fn syntax_errors_are_located() {
     // In the complete record, line 3 is `name`, 4 `qualname`, 7 `flags` and 12
     // `consts`; fields start at column 3.

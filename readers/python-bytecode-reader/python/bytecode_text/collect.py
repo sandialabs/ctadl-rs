@@ -13,7 +13,7 @@ import types
 from .model import BytecodeFile, CodeObject
 from .normalize import normalize_instruction, normalize_value
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
 # The deepest code-object nesting the printer writes, the module being depth 1.
 # The reader relies on this bound instead of checking depth itself.

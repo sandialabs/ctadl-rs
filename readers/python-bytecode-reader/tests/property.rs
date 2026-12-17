@@ -283,7 +283,6 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    #[ignore = "red: phase 3"]
     fn round_trip(file in bytecode_file()) {
         let text = ser_file(&file);
         let parsed = parse(&text).unwrap_or_else(|e| panic!("parse failed: {e}\n--- text ---\n{text}"));
