@@ -12,7 +12,9 @@ after `4ff8bcded`), and the legacy engine on `main`.
 
 **Status.** Landed: §5.1 (`80899300c`), the keyed deep string rule
 (`fc842e29a`), §4.1 (`35a9bbe43`), §4.2 (`148cc9f84`, `f50e7f806`), §4.5
-(`e73b75b81`, `b2ce1fc6f`), §4.4 (`a3d1f715a`) and §4.3 (`22682aa43`). Sections 1–3 describe the
+(`e73b75b81`, `b2ce1fc6f`), §4.4 (`a3d1f715a`), §4.3 (`22682aa43`), §4.8
+(`b577a1878`), keyed offset congruence (§5.4, `aa1ae2fb1`), and `-j` setting
+the fixpoint's threads, 4 by default (`f6d71f4b1`). Sections 1–3 describe the
 layout before §4.1, with line numbers as of `871c618dc`. Every change here must pass §7.
 
 ## 1. Which indices Ascent builds, and why
@@ -500,6 +502,38 @@ closed rows never satisfy.
   `profile.json` next to `relations`. No stored run has bytes per relation
   or index, so §1's cost table cannot be checked against data today.
 
+### 4.8 Small parallel reads stay on the calling thread — done (`b577a1878`)
+
+On remote_control_smack, -j 4 took 51.8 s against 24.9 s at -j 1. One rule,
+destination-side offset congruence, cost 16.3 s at -j 1 and 44.9 s at -j 4:
+its `[points total, edge_at_offset delta]` variant reads all of `points` (3.46 M
+rows) in each of 550 iterations, and the simple join reads the one-row
+`path_set` once per `points` row. Under `ascent_par!`, Ascent's default `[]`
+storage keeps one vector per pool thread and reads them with a nested
+`par_iter`, so each of those reads was a full rayon split and join for one
+row: 79% of busy samples at -j 4 were rayon plumbing.
+
+- **`small_scan`** (`small_scan.rs`): Ascent's own provider, except that its
+  parallel `[]` read is sequential below `PAR_MIN` (64) rows. Used for
+  `path_set`, `global_frame` and `deep_on`, the default-provider relations
+  the profiles show full-scanned as a second clause. Writes, merges and
+  `len_estimate` are Ascent's.
+- **Keyed reads over a list of groups** (`lat` and `ptset` `[0]`, `lat::edge`
+  `[2]`) walk a list shorter than `PAR_MIN` sequentially (`lat::groups_par`).
+- `lat`, `ptset` and `grouped` full scans were already fine: a small group
+  is a `SeqPar`, which never enters rayon's split/join.
+
+**Check.** All 9 apps, -j 1 and -j 4, against `a4ab717db`: IDENTICAL, dumps the
+same, rules unchanged. Back to back, 3 runs each (median s): remote_control_smack
+-j 4 51.8 → 17.0, -j 1 unchanged (24.9 → 25.1); hummingbad -j 4 15.1 → 14.5;
+vibleaker unchanged. rayon plumbing went from 79% to 2% of busy samples.
+
+**What -j 4 still pays:** a mutex in `insert_shared_new` (`lat`, `ptset`,
+`lat::edge`) on inserts, about 3.6 K samples on vibleaker -j 4; and every
+`total+delta` probe goes through Ascent's combined index, whose rayon `Chain`
+costs a `join` per probe (hummingbad's store rules, +0.4–0.7 s each at -j 4).
+The second needs a change to the `ascent` crate.
+
 ## 5. Rule changes, done first so the rules stay fixed while providers change
 
 Rule time from the stored `-recv` profiles: hummingbad 58 s, vibleaker 23 s,
@@ -553,8 +587,25 @@ xbot 39 s (partial run), cajino 5.5 s.
 3. **Skip for now: `pub_points` through `root_key`.** Its scan of
    `points [0]` costs 0.1–0.5 s. The rewrite would not retire `points [0]`,
    which the frame rules use (`analysis.rs:868`, `:885`, `frame_points`).
-4. **Skip for dex: keyed offset congruence.** It takes 0.00 s on every stored
-   dex run, since offsets are rare in dex. Revisit for firmware.
+4. **Done (`aa1ae2fb1`): keyed offset congruence.** This said "skip for dex,
+   0.00 s on every stored dex run"; remote_control_smack is a dex app on which
+   it was 16.3 s of 24.1 s (-j 1). The scanning rule is gone; its rows go
+   through `edge_ext`, like plain congruence:
+   `offset_key(p, k, sub2) <-- root_key(p, _, sub2), path_set(ps), for k in sub2.offset_prefixes(ps)`
+   (keyed `(p, k)`), and
+   `edge_ext(p, sub2, sup2, ce) <-- edge_at_offset(p, k, m, sup, ce), offset_key(p, k, sub2), …adjusted_rest, admitted`.
+   The existing `points <-- edge_ext, points` join covers the rest.
+   - A separate `edge_off_ext` relation instead of `edge_ext` measured the
+     same (8.1 / 8.3 s against 8.2 / 8.0 s); folding is one rule and one
+     relation fewer.
+   - Same fixpoint: `root_key` holds every `points` key, and `sup2` does not
+     depend on the value. The main SCC takes 553 iterations instead of 550.
+   - `edge_ext` gains 48 K rows on remote_control_smack, all new
+     `(p, sub2, sup2)` triples. `offset_key` holds 15–470 K rows on every app
+     (Java `#value` keys); only remote_control_smack has `edge_at_offset` rows.
+   - **Check.** All 9 apps, -j 1 and -j 4: IDENTICAL, dumps the same except
+     `offset_key` and remote_control_smack's `edge_ext`. On remote_control_smack
+     the old rule's 17.7 s (-j 1) and 45.8 s (-j 4) become about 0.15 s.
 
 Not a rule change, but nearby: the deep rules' probe of `points_key`
 (`root_key` after change 1) is hummingbad's top cost, 11.7 s of 58 s. It
@@ -574,7 +625,22 @@ that cost as it is.
    kept out of `raw` `total`). Measure on xbot.
 3. **§4.4** (`edge`): done (`a3d1f715a`). **§4.3** (shared sets): done
    (`22682aa43`).
-4. With **§4.7**'s `bytes()`, measure before and after each step.
+4. **§4.8** (small parallel reads, `b577a1878`) and **§5.4** (keyed offset
+   congruence, `aa1ae2fb1`): done. Then **`-j` sets the fixpoint's threads**
+   as well as SSA's, 4 by default (`f6d71f4b1`; it was 4 and 1). Against
+   `a4ab717db`, back to back, 3 runs each, fixpoint median s (peak barely moves):
+
+   | app | j | before | after |
+   |---|---|---|---|
+   | remote_control_smack | 1 | 25.8 | 7.7 |
+   | remote_control_smack | 4 | 52.0 | 6.3 |
+   | hummingbad | 1 | 20.9 | 21.0 |
+   | hummingbad | 4 | 15.0 | 15.0 |
+   | vibleaker | 1 | 10.4 | 10.5 |
+   | vibleaker | 4 | 9.8 | 9.5 |
+
+   After both, -j 4 is no slower than -j 1 on any of the 9 apps here.
+5. With **§4.7**'s `bytes()`, measure before and after each step.
 
 ## 7. Acceptance checks for each provider change
 
@@ -628,4 +694,6 @@ app. Imported stores:
 TaintBench apps, `/Volumes/Shampoo/blowups/simple-perf/stores/tb-vibleaker_android_samp`
 for vibleaker; models: `/Volumes/Shampoo/deep-reads-work/taintbench/apps/<app>/model.json`.
 Runs are under `/Volumes/Shampoo/tmp/byods-runs`: `base` (`bd45d1492`), `edge`,
-`points-sets` and `combined` (§4.4 + §4.3).
+`points-sets`, `combined` (§4.4 + §4.3, `a4ab717db`), `parread` (§4.8),
+`offext` and `edgeext` (the two §5.4 variants), `final` (§4.8 + §5.4,
+`aa1ae2fb1`) and `final-timing`.
