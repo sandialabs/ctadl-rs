@@ -3463,7 +3463,7 @@ mod tests {
     /// call, an attribute store, and a branch — lowered without spawning Python.
     /// Guards that the frontend produces `CirVerify`-clean IR.
     const STABLE: &str = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name "transfer"
   qualname "transfer"
@@ -3601,7 +3601,7 @@ code_object {
         // A module that calls an undefined global `sink` should get a bodyless
         // `sink` stub so models can match it by name.
         let text = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name "<module>"
   qualname "<module>"
@@ -3638,7 +3638,7 @@ code_object {
         // twice (as in `if`/`else`) and so is `A.handler` (as a property setter):
         // each second definition gets `#1` and stays a function of its own.
         let text = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name "<module>"
   qualname "<module>"
@@ -3812,7 +3812,7 @@ code_object {
         // `import helper` / `def main(): helper.identity(1); obj.meth(1);
         // helper.kwid(x=1); obj.kwmeth(x=1)` as CPython 3.10 compiles it.
         let text = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name "<module>"
   qualname "<module>"
@@ -3909,7 +3909,7 @@ code_object {
     fn zero_argument_super_reads_the_method_off_self() {
         // `def leak(self): return super().r()` as CPython 3.10 compiles it.
         let text = r#"
-bytecode_format 1
+bytecode_format 2
 code_object {
   name "<module>"
   qualname "<module>"

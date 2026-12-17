@@ -2,39 +2,27 @@
 
 use thiserror::Error;
 
-use crate::parse::Rule;
-
-/// A failure to parse or extract the stable bytecode text.
-///
-/// Syntactic failures surface as [`ParseError::Pest`] (which carries line/col);
-/// semantic failures (integer overflow, unsupported version, bad structure) as
-/// [`ParseError::Extract`], located via `pair.line_col()`. `pest` has no partial
-/// recovery, so both are fatal — but neither ever panics.
+/// A failure to parse the stable bytecode text. Both kinds are located, and
+/// both are fatal: the peg grammar has no recovery.
 #[derive(Debug, Error)]
 pub enum ParseError {
-    #[error("bytecode text syntax error")]
-    Pest(#[from] Box<pest::error::Error<Rule>>),
+    /// The text is not in the format's grammar. `expected` names the tokens
+    /// that could have come at `line`:`col` (1-based; columns count chars).
+    #[error("{line}:{col}: expected {expected}")]
+    Syntax {
+        expected: String,
+        line: usize,
+        col: usize,
+    },
+    /// The text is in the grammar, but a value does not convert (an integer
+    /// that overflows, a bad surrogate pair) or names a version this reader
+    /// does not support. Located like `Syntax`, at the value's first char.
     #[error("{line}:{col}: {message}")]
     Extract {
         message: String,
         line: usize,
         col: usize,
     },
-}
-
-impl ParseError {
-    /// Build a located extraction error from a pest pair's position.
-    pub(crate) fn extract(
-        pair: &pest::iterators::Pair<'_, Rule>,
-        message: impl Into<String>,
-    ) -> Self {
-        let (line, col) = pair.line_col();
-        ParseError::Extract {
-            message: message.into(),
-            line,
-            col,
-        }
-    }
 }
 
 /// A failure to run the embedded Python serializer.

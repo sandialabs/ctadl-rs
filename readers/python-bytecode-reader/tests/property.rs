@@ -9,8 +9,9 @@ use python_bytecode_reader::parse;
 
 // --- Test-only stable-text serializer -------------------------------------
 
-/// Minimal JSON-ish string escape: the reader's grammar accepts any raw byte in
-/// a string except `"` and `\`, so escaping just those two round-trips exactly.
+/// JSON string escape, as the printer writes: `"` and `\` are escaped, and so
+/// is every character U+0000 through U+001F, which may not appear raw in a
+/// string.
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -18,6 +19,9 @@ fn esc(s: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c < '\u{20}' => out.push_str(&format!("\\u{:04x}", c as u32)),
             other => out.push(other),
         }
     }
@@ -133,7 +137,8 @@ fn ser_insn(out: &mut String, insn: &Instruction) {
 
 /// Strings with tricky characters: quotes, backslashes, control chars, unicode.
 fn tricky_string() -> impl Strategy<Value = String> {
-    proptest::string::string_regex("[a-z\"\\\\\n\t\u{00e9}\u{1F600}]{0,6}").unwrap()
+    proptest::string::string_regex("[a-z\"\\\\\n\t\r\\x00\\x01\\x1f\u{00e9}\u{1F600}]{0,6}")
+        .unwrap()
 }
 
 /// An identifier-shaped opname (grammar: `(ALNUM | _)+`, non-empty).
@@ -269,7 +274,7 @@ fn code_object() -> impl Strategy<Value = CodeObject> {
 
 fn bytecode_file() -> impl Strategy<Value = BytecodeFile> {
     prop::collection::vec(code_object(), 1..3).prop_map(|code_objects| BytecodeFile {
-        format_version: 1,
+        format_version: 2,
         code_objects,
     })
 }

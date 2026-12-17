@@ -4,8 +4,7 @@ edition = "2024"
 version.workspace = true
 
 [dependencies]
-pest = "2.8"
-pest_derive = "2.8"
+peg = "0.8"
 thiserror = "2"
 which = "6"
 serde = { version = "1.0", features = ["derive"] }

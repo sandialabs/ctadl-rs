@@ -1,4 +1,4 @@
-bytecode_format 1
+bytecode_format 2
 
 code_object {
   name       "<module>"
