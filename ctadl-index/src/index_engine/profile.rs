@@ -23,6 +23,8 @@ pub struct IndexProfile {
     /// False when a limit (`--index-timeout` or `CTADL_INDEX_TIMEOUT_SECS`, or the memory
     /// limit) stopped the run first; every number is then partial.
     pub reached_fixpoint: bool,
+    /// The condition mode the fixpoint ran in (`--conds`).
+    pub conds: crate::index_engine::CondMode,
     pub timeout_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_limit_bytes: Option<u64>,

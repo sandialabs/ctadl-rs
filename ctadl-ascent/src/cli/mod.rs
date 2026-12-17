@@ -102,6 +102,9 @@ pub struct IndexOptions {
     /// The engine that runs the fixpoint (`--index-engine`); see
     /// [`crate::index_engine::IndexConfig::engine`].
     pub engine: crate::index_engine::Engine,
+    /// How the fixpoint represents a fact's conditions (`--conds`); see
+    /// [`crate::index_engine::IndexConfig::cond_mode`].
+    pub cond_mode: crate::index_engine::CondMode,
 }
 
 impl Default for IndexOptions {
@@ -119,6 +122,7 @@ impl Default for IndexOptions {
             index_memory_limit: None,
             force_partial: None,
             engine: crate::index_engine::Engine::default(),
+            cond_mode: crate::index_engine::CondMode::default(),
         }
     }
 }
@@ -511,6 +515,7 @@ pub fn index(
         index_memory_limit,
         force_partial,
         engine,
+        cond_mode,
     } = opts;
     if index_memory_limit.is_some() {
         check_memory_limit_supported()?;
@@ -910,6 +915,7 @@ pub fn index(
         force_partial,
         engine,
         fixpoint_threads,
+        cond_mode,
     };
     log::info!("indexing (computing the flow relation) with the {engine} engine");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.
@@ -997,6 +1003,7 @@ pub fn index(
             reached_fixpoint,
             stop_reason,
             engine: Some(engine.to_string()),
+            conds: Some(cond_mode.to_string()),
         }),
     )?;
     log::info!("wrote index to {}", path.display());

@@ -22,7 +22,7 @@ use crate::facts::{
 };
 use crate::index_engine::path_set::PathSetRef;
 use crate::index_engine::site::DeepOn;
-use crate::index_engine::{IndexConfig, Rows, unpack_site};
+use crate::index_engine::{CondMode, IndexConfig, Rows, unpack_site};
 
 /// The environment variable that turns the dump on and names its directory.
 pub const DUMP_ENV: &str = "CTADL_DUMP_RELATIONS";
@@ -167,7 +167,8 @@ impl DumpCol for CallTargetObject {
 
 /// The settings that change what is derived. The limits are left out: they stop a run, and
 /// leaving them out lets a stopped run's dump be compared with another's. So is the thread
-/// count, which changes how the fixpoint runs, not what it derives.
+/// count, which changes how the fixpoint runs, not what it derives. The condition mode is
+/// written only when it is not the default, so DNF dumps read as before.
 impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
@@ -177,8 +178,12 @@ impl DumpCol for IndexConfig {
             force_partial: _,
             engine: _,
             fixpoint_threads: _,
+            cond_mode,
         } = self;
-        write!(out, "deref_paths={deref_paths}").unwrap()
+        write!(out, "deref_paths={deref_paths}").unwrap();
+        if *cond_mode != CondMode::default() {
+            write!(out, " conds={cond_mode}").unwrap();
+        }
     }
 }
 

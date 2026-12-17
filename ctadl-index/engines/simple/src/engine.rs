@@ -16,7 +16,7 @@ use ctadl_index::index_engine::{
 
 use crate::analysis::{self, HybridAnalysis};
 use crate::path_set::{PathSet, PathSetRef};
-use crate::{deep, load, models, output, stats};
+use crate::{cond, deep, load, models, output, stats};
 
 /// Runs the analysis on `input` and returns the tables the index saves.
 pub fn run(input: EngineInput<'_>) -> IndexResult {
@@ -49,6 +49,12 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
         ..IndexStats::default()
     };
 
+    // The mode is process-wide, so it is set on every run, the default included.
+    cond::set_mode(match config.cond_mode {
+        ctadl_index::index_engine::CondMode::Dnf => cond::CondMode::Dnf,
+        ctadl_index::index_engine::CondMode::Cartesian => cond::CondMode::Cartesian,
+    });
+    stats.profile.conds = config.cond_mode;
     let (program, rest) = load::load(facts, call);
     let paths_ref = PathSetRef(Arc::new(PathSet::from_frozen(path_set)));
     // The program's relations move into the analysis, and the program is dropped.

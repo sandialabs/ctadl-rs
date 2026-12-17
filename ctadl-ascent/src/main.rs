@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use ctadl_ascent::cli;
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, DispatchOrder};
-use ctadl_ascent::index_engine::Engine;
+use ctadl_ascent::index_engine::{CondMode, Engine};
 use ctadl_ascent::project;
 use ctadl_ascent::report::ReportFormat;
 use ctadl_frontends::budget::DEFAULT_MAX_CORES;
@@ -696,6 +696,15 @@ pub struct IndexArgs {
     #[arg(long, value_name = "ENGINE", value_parser = parse_engine)]
     pub index_engine: Option<Engine>,
 
+    /// How the index represents the conditions under which a fact holds.
+    ///
+    /// `dnf` keeps every minimal alternative and is exact. `cartesian` keeps at most one
+    /// conjunction per fact, merging the alternatives into it: faster on programs whose dispatch
+    /// produces many alternatives, but it loses correlations between guards and can report
+    /// extra flows. The index record (`index_config.json`) and `profile.json` state the mode.
+    #[arg(long, value_name = "MODE", value_enum, default_value_t = CondsFlag::Dnf)]
+    pub conds: CondsFlag,
+
     /// How stack slots of native code are promoted to locals before SSA.
     ///
     /// A slot whose address escapes (passed to a call, stored, copied, returned) stays in
@@ -732,6 +741,22 @@ fn parse_mem2reg(s: &str) -> Result<Mem2RegFlag, String> {
         .ok_or_else(|| {
             format!("`{s}` is not a policy; use window:N, exact, above, full, full:N or off")
         })
+}
+
+/// `--conds`'s value; see [`ctadl_ascent::index_engine::CondMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CondsFlag {
+    Dnf,
+    Cartesian,
+}
+
+impl From<CondsFlag> for CondMode {
+    fn from(f: CondsFlag) -> Self {
+        match f {
+            CondsFlag::Dnf => CondMode::Dnf,
+            CondsFlag::Cartesian => CondMode::Cartesian,
+        }
+    }
 }
 
 /// `--index-engine`'s value: `simple`.
@@ -878,6 +903,11 @@ pub struct GoArgs {
     /// `ctadl index --help`.
     #[arg(long, value_name = "SIZE", value_parser = parse_size)]
     pub index_memory_limit: Option<usize>,
+
+    /// How the index represents the conditions under which a fact holds: `dnf`, exact, or
+    /// `cartesian`, faster but can report extra flows. See `ctadl index --help`.
+    #[arg(long, value_name = "MODE", value_enum, default_value_t = CondsFlag::Dnf)]
+    pub conds: CondsFlag,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1007,6 +1037,7 @@ fn main() -> anyhow::Result<()> {
                 index_timeout: args.index_timeout,
                 index_memory_limit: args.index_memory_limit,
                 index_engine: None,
+                conds: args.conds,
             })
             .with_context(|| format!("running 'index' artifacts: {:?}", imported_names))?;
 
@@ -1939,6 +1970,7 @@ fn index_artifacts_to_store(args: &IndexArgs) -> anyhow::Result<()> {
                 Some(engine) => engine,
                 None => Engine::from_env().map_err(anyhow::Error::msg)?,
             },
+            cond_mode: args.conds.into(),
         },
     )?;
     Ok(())
@@ -2258,6 +2290,27 @@ mod tests {
         );
         assert_eq!(closest("<Lzz/Nope;->q:I>", fields.into_iter()), None);
         assert_eq!(closest("[]", fields.into_iter()), Some("[]"));
+    }
+
+    #[test]
+    fn index_conds_default_to_dnf() {
+        let conds = |args: &[&str]| match Cli::try_parse_from(args).expect("must parse").cmd {
+            Command::Index(a) => a.conds,
+            Command::Go(a) => a.conds,
+            _ => panic!("expected index or go"),
+        };
+        assert_eq!(conds(&["ctadl", "index", "p"]), CondsFlag::Dnf);
+        assert_eq!(conds(&["ctadl", "go", "a.apk"]), CondsFlag::Dnf);
+        assert_eq!(
+            conds(&["ctadl", "index", "p", "--conds", "cartesian"]),
+            CondsFlag::Cartesian
+        );
+        assert_eq!(
+            conds(&["ctadl", "go", "a.apk", "--conds", "cartesian"]),
+            CondsFlag::Cartesian
+        );
+        assert_eq!(conds(&["ctadl", "index", "p", "--conds", "dnf"]), CondsFlag::Dnf);
+        assert!(Cli::try_parse_from(["ctadl", "index", "p", "--conds", "cnf"]).is_err());
     }
 
     #[test]

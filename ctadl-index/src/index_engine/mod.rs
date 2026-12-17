@@ -337,6 +337,36 @@ pub struct IndexConfig {
     /// The threads the fixpoint runs on. `0` or `1` runs it serially; more runs it on
     /// Ascent's parallel backend.
     pub fixpoint_threads: usize,
+    /// How the engine represents the conditions under which a fact holds.
+    pub cond_mode: CondMode,
+}
+
+/// How the index engine represents the conditions under which a fact holds (`--conds`).
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CondMode {
+    /// Every minimal alternative, a disjunction of conjunctions of guards: exact.
+    #[default]
+    Dnf,
+    /// At most one conjunction per fact, alternatives merged into it: an over-approximation
+    /// that loses correlations between guards, so it can derive flows DNF does not.
+    Cartesian,
+}
+
+impl CondMode {
+    /// The mode's name, as `--conds` spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CondMode::Dnf => "dnf",
+            CondMode::Cartesian => "cartesian",
+        }
+    }
+}
+
+impl std::fmt::Display for CondMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The index engine that runs the fixpoint. The simple engine is the only one.

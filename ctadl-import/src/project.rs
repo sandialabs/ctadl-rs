@@ -276,6 +276,10 @@ pub struct EngineRecord {
     /// this field existed.
     #[serde(default)]
     pub engine: Option<String>,
+    /// How the fixpoint represented a fact's conditions (`--conds`), `dnf` or `cartesian`;
+    /// `None` for a record written before this field existed, which is `dnf`.
+    #[serde(default)]
+    pub conds: Option<String>,
 }
 
 fn reached_fixpoint_default() -> bool {
