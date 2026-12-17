@@ -18,7 +18,9 @@
 //! `par_1`. Nothing the receiver writes reaches the sender's intent.
 //!
 //! The receivers here record what they receive in the global frame:
-//! `$Seen.r` is what `r` got, over the whole program.
+//! `$Seen.r` is what `r` got, over the whole program, or might have: a
+//! write into a global is pooled whatever its guard, so it
+//! over-approximates.
 
 mod common;
 
@@ -357,8 +359,11 @@ fn a_component_through_a_parameter_is_decided_per_caller() {
     );
     assert_eq!(callees(&h, "m1", "G1"), procs(&["R1.onCreate"]));
     assert_eq!(callees(&h, "m2", "G1"), procs(&["R2.onCreate"]));
-    assert_eq!(seen(&h, "R1.onCreate"), set(&["{lm1}"]));
-    assert_eq!(seen(&h, "R2.onCreate"), set(&["{lm2}"]));
+    // The frame is context-insensitive on the write side: `go` publishes
+    // each receiver's `$Seen.r ⊇ par_0@go` under `{true}`, so both callers'
+    // intents reach both `$Seen` globals, though each is sent to one.
+    assert_eq!(seen(&h, "R1.onCreate"), set(&["{lm1}", "{lm2}"]));
+    assert_eq!(seen(&h, "R2.onCreate"), set(&["{lm1}", "{lm2}"]));
 }
 
 // ```text
@@ -438,7 +443,10 @@ fn an_action_and_a_type_through_a_parameter_are_a_conjunction() {
     );
     assert_eq!(callees(&h, "m1", "G1"), procs(&["R1.onReceive"]));
     assert!(callees(&h, "m2", "G1").is_empty());
-    assert_eq!(seen(&h, "R1.onReceive"), set(&["{lm1}"]));
+    // `m2`'s intent reaches `$Seen.R1.onReceive` all the same: `go`
+    // publishes the receiver's write into it under `{true}` (the frame is
+    // context-insensitive on the write side).
+    assert_eq!(seen(&h, "R1.onReceive"), set(&["{lm1}", "{lm2}"]));
 }
 
 // ```text

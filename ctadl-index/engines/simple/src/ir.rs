@@ -127,8 +127,8 @@ impl IntoRoot for &String {
 pub const GLOBAL_FRAME_NAME: &str = "<global>";
 
 /// The global frame. It has no body; the concrete values at global paths,
-/// and the flows between globals, that hold unconditionally in some
-/// procedure hold here too.
+/// and the flows between globals, that hold under any condition in some
+/// procedure hold here unconditionally.
 pub use ctadl_index::facts::GLOBAL_FRAME;
 
 /// The accessors of one side of an [`Program::assign`], after its variable:

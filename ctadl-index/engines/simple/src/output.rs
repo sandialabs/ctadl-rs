@@ -13,8 +13,9 @@ use crate::analysis::HybridAnalysis;
 use crate::ir::{ACTION_FIELD, COMPONENT_FIELD, TYPE_FIELD};
 
 /// `summary`: the published flows `pub_edge` that hold always, between a formal (or return) and
-/// a formal or global root. `pub_edge` publishes no flow between two globals that holds always,
-/// and no site, so neither reaches the table.
+/// a formal or global root, among them every flow from a formal into a global, which `pub_edge`
+/// publishes under `{true}`. `pub_edge` publishes no flow between two globals, which is the
+/// frame's, and no site, so neither reaches the table.
 pub fn summary(h: &HybridAnalysis) -> Vec<FunctionSummary> {
     h.pub_edge()
         .iter()

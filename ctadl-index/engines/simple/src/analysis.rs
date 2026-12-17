@@ -167,18 +167,31 @@
 //! A global is one value program-wide, so its facts cannot wait for a call
 //! edge: `p() { $C.f = new A; }` must reach `q() { x = $C.f; }` though
 //! neither calls the other. Facts about globals pool in the global frame
-//! ([`ctadl_index::facts::GLOBAL_FRAME`]), a pseudo-procedure with no body. A value at
-//! a global path that holds always in some procedure, if it is an allocation
-//! or a constant, holds in the frame, and a flow between two globals that
-//! holds always is a frame edge. A procedure reads the frame *through* its
-//! read edges: `x ⊇ $C.f` and the frame's `v ∈ $C.f.rest` give `v ∈ x.rest`,
-//! under the edge's condition, and the procedure never holds the frame's
-//! values at the global path itself. The store rule takes the frame's
-//! symbolic values at a global prefix of its destination as well. Since the
-//! frame already holds an unconditional fact about a global, only a guarded
-//! one is published: it reaches the frame in the callers that discharge the
-//! guard. The frame is flow-insensitive: a value read from it may decide a
-//! call in a procedure that runs before the store.
+//! ([`ctadl_index::facts::GLOBAL_FRAME`]), a pseudo-procedure with no body.
+//!
+//! The frame is context-insensitive on the write side. A fact *keyed* at a
+//! global path, whatever its condition, holds always in the frame: an
+//! allocation or a constant at a global path in some procedure is a frame
+//! value, and a flow between two globals is a frame edge, under `{true}`
+//! however guarded it was where it arose. So no summary publishes a value
+//! at a global path or a flow between two globals. A flow into a global from
+//! a parameter (`$C.f ⊇ par_0`) cannot go to the frame, where `par_0` means
+//! nothing; it is published, weakened to `{true}`, and each caller's
+//! instantiation puts the argument's values at `$C.f`, which pool in turn,
+//! under `{true}` again: the guards of the callee and the conditions of the
+//! call are both dropped. Whether a fact goes to the frame or is published
+//! thus depends on its key alone, never on its condition, which only grows.
+//!
+//! The read side keeps its conditions. A procedure reads the frame *through*
+//! its read edges: `x ⊇ $C.f` and the frame's `v ∈ $C.f.rest` give `v ∈
+//! x.rest`, under the edge's condition, and the procedure never holds the
+//! frame's values at the global path itself. A flow out of a global into a
+//! parameter or return (`ret ⊇ $C.f` under a guard) is published under its
+//! condition like any other. A read edge into a global is a frame edge, so
+//! it reads nothing itself. The store rule takes the frame's symbolic values
+//! at a global prefix of its destination as well. The frame is
+//! flow-insensitive: a value read from it may decide a call in a procedure
+//! that runs before the store.
 //!
 //! # What is not here yet
 //!
@@ -576,8 +589,9 @@ ascent_source! { hybrid_rules:
     /// parameter passes its argument as `t`. A published row whose
     /// destination is `b.path` needs [`crate::ir::isout`]`(b, t, path)`: a write to
     /// a `Copied` parameter, or to a `SharedFields` one's whole or `#value`,
-    /// stays in `p`. `t` means nothing for a return or a global, which
-    /// always publish.
+    /// stays in `p`. `t` means nothing for a return or a global, which are
+    /// always out (though a global destination publishes only a flow from a
+    /// parameter or return, see [`HybridAnalysis::pub_edge`]).
     relation out_root(Proc, FlowVariable, FormalType);
     out_root(p.clone(), b.clone(), *t) <--
         pub_root(p, b), if let Base::Param(i) = b.base(), formal_ty(p, i, t);
@@ -594,27 +608,36 @@ ascent_source! { hybrid_rules:
     ///   address an edge destination in callers;
     /// - a destination that is not out ([`HybridAnalysis::out_root`]): this,
     ///   not the wiring, keeps a write to a `Copied` parameter in `p`;
-    /// - an unconditional edge between two globals, which is a frame edge.
+    /// - an edge between two globals, whatever its condition: it is a frame
+    ///   edge, under `{true}`.
+    ///
+    /// An edge into a global from a parameter or return, `$C.f ⊇ par_0`, is
+    /// published under `{true}` whatever its condition (see the module doc's
+    /// *Globals*): what it carries lands at a global path in each caller,
+    /// which pools it in the frame under `{true}` anyway. An edge out of a
+    /// global into a parameter or return keeps its condition. Both cases are
+    /// decided by the key alone, so publication is monotone in `C`.
     ///
     /// The candidates, out destinations with a symbolic value, are `pub_src`
     /// (see *Keyed joins*).
     #[ds($crate::lat)]
     relation pub_edge(Proc, AccessPath, AccessPath, Conds);
     pub_edge(p.clone(), a.clone(), b.clone(), cs.clone()) <--
-        pub_root(p, r), pub_src(p, r, a, b, cs), if a != b,
-        if !(a.base.is_global() && b.base.is_global() && cs.holds_always());
+        pub_root(p, r), pub_src(p, r, a, b, cs), if a != b, if !a.base.is_global();
+    pub_edge(p.clone(), a.clone(), b.clone(), Conds::always()) <--
+        pub_root(p, r), pub_src(p, r, a, b, _), if a.base.is_global(), if !b.base.is_global();
 
     /// `pub_points(p, a, v, C)`: `a ∋ v` in `p`'s summary under `C`, for an
     /// allocation or constant `v`. Not published, as for `pub_edge`:
     /// - a destination that is an address;
     /// - a destination that is not out;
-    /// - an unconditional value at a global path, which is in the frame.
+    /// - a value at a global path, whatever its condition: it is a frame
+    ///   value, under `{true}`.
     #[ds($crate::lat)]
     relation pub_points(Proc, AccessPath, PtVal, Conds);
     pub_points(p.clone(), a.clone(), v.clone(), cs.clone()) <--
-        out_root(p, ab, t), points(p, a, v, cs), if a.base == *ab,
-        if !v.is_path(), if !a.is_address(), if isout(&a.base, *t, &a.accessors),
-        if !(a.base.is_global() && cs.holds_always());
+        out_root(p, ab, t), if !ab.is_global(), points(p, a, v, cs), if a.base == *ab,
+        if !v.is_path(), if !a.is_address(), if isout(&a.base, *t, &a.accessors);
 
     // -- 1, 5. instantiating summaries ----------------------------------
 
@@ -849,19 +872,19 @@ ascent_source! { hybrid_rules:
     relation global_frame(Proc);
     global_frame(GLOBAL_FRAME);
 
-    // Up, values: only a concrete one. A parameter, return or local of `p`
-    // means nothing in the frame, and a guarded fact pools only where its
-    // guard has been discharged. Neither up rule pools an address key, for
-    // the reason `pub_edge` publishes none.
+    // Up, values: only a concrete one, under `{true}` whatever its condition
+    // in `p` (see the module doc's *Globals*). A parameter, return or local
+    // of `p` means nothing in the frame. Neither up rule pools an address
+    // key, for the reason `pub_edge` publishes none.
     points(fr.clone(), w.clone(), v.clone(), Conds::always()) <--
-        points(p, w, v, cs), if w.base.is_global(), if !w.is_address(), if !v.is_path(), if cs.holds_always(),
+        points(p, w, v, _), if w.base.is_global(), if !w.is_address(), if !v.is_path(),
         global_frame(fr), if p != fr;
-    // Up, flows: `$g.p ∋ $h.q` always in `p`, a flow between two globals, is
-    // the frame edge `$g.p ⊇ $h.q`. Closure in the frame then gives it the
-    // value `$h.q` too.
+    // Up, flows: `$g.p ∋ $h.q` in `p` under any condition, a flow between
+    // two globals, is the frame edge `$g.p ⊇ $h.q` under `{true}`. Closure
+    // in the frame then gives it the value `$h.q` too.
     edge(fr.clone(), w.clone(), x.clone(), Conds::always()) <--
-        points(p, w, ?PtVal::Path(x), cs), if w.base.is_global(), if x.base.is_global(),
-        if w != x, if !w.is_address(), if cs.holds_always(),
+        points(p, w, ?PtVal::Path(x), _), if w.base.is_global(), if x.base.is_global(),
+        if w != x, if !w.is_address(),
         global_frame(fr), if p != fr;
 
     /// `frame_key(k, w)`: `w` is a key of the frame's `points`, and `k` is
@@ -875,10 +898,10 @@ ascent_source! { hybrid_rules:
 
     // The read: closure and destination-side congruence, with the frame
     // supplying the values. A read edge `x ⊇ k` and the frame's `v ∈ k.rest`
-    // give `v ∈ x.rest`. A global `x` reads only under a guard, since an
-    // unconditional edge between globals is already a frame edge. The read
-    // edges are `frame_edge` and the frame's values `frame_points` (see
-    // *Keyed joins*).
+    // give `v ∈ x.rest`, under the read edge's condition (the frame's is
+    // `{true}`). A global `x` reads nothing: `x ⊇ k` is a frame edge, whatever
+    // its condition, and the frame reads it. The read edges are `frame_edge`
+    // and the frame's values `frame_points` (see *Keyed joins*).
     points(q.clone(), x2.clone(), v.clone(), ce.and(cf)) <--
         frame_edge(q, x2, w, ce), frame_points(w, v, cf);
 
@@ -894,7 +917,7 @@ ascent_source! { hybrid_rules:
     // `v ∈ x.[8].deref`.
     points(q.clone(), x2, v.clone(), ce.and(cf)) <--
         frame_offset_key(k, w), edge_at_offset(q, k, m, x, ce),
-        if !(x.base.is_global() && ce.holds_always()),
+        if !x.base.is_global(),
         global_frame(fr), if q != fr,
         if let Some((adjust, rest)) = w.adjusted_rest(k, *m),
         points(fr, w, v, cf),
@@ -961,13 +984,13 @@ ascent_source! { hybrid_rules:
     /// `frame_edge(q, x2, w, C)`: a read edge `x ⊇ k` of `q`, under `C`,
     /// where `k` is `w` or a proper prefix of it, `w = k·rest` is a key of the
     /// frame's `points`, and `x2 = x·rest` is where the frame's values at `w`
-    /// land in `q`. A global `x` reads only under a guard. Keyed by `w` for
-    /// the frame read.
+    /// land in `q`. A global `x` reads nothing, as the frame read says.
+    /// Keyed by `w` for the frame read.
     #[ds($crate::lat)]
     relation frame_edge(Proc, AccessPath, AccessPath, Conds);
     frame_edge(q.clone(), x2, w.clone(), ce.clone()) <--
         frame_key(k, w), edge(q, x, k, ce),
-        if !(x.base.is_global() && ce.holds_always()),
+        if !x.base.is_global(),
         global_frame(fr), if q != fr,
         let rest = w.strip_prefix(k).unwrap_or_default(),
         path_set(ps),

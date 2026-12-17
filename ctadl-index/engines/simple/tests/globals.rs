@@ -6,17 +6,20 @@
 //!
 //! Facts about globals pool in the global frame, a pseudo-procedure:
 //!
-//! - **up:** an unconditional fact rooted at a global in any procedure holds
-//!   in the frame, and an unconditional edge between two globals is a frame
-//!   edge;
-//! - **read through:** a procedure with a read edge `x ⊇ k`, where `k` is a
-//!   global path `$g.p` or a prefix of one (`$g.p = k.rest`), gets the
-//!   frame's values at `$g.p` at `x.rest`, under the read edge's condition.
-//!   It never holds them at `$g.p` itself.
+//! - **up:** a value at a global path in any procedure, under any condition,
+//!   holds in the frame under `{true}`, and so does an edge between two
+//!   globals, as a frame edge;
+//! - **read through:** a procedure with a read edge `x ⊇ k`, where `x` is
+//!   not a global and `k` is a global path `$g.p` or a prefix of one (`$g.p
+//!   = k.rest`), gets the frame's values at `$g.p` at `x.rest`, under the
+//!   read edge's condition. It never holds them at `$g.p` itself.
 //!
-//! An unconditional fact about a global is in the frame, so it is not
-//! published. A store into a global under a guard is published guarded, and
-//! pools only where a caller discharges the guard.
+//! So the frame is context-insensitive on the write side: no summary
+//! publishes a value at a global path or an edge between two globals, and a
+//! flow from a parameter into a global is published under `{true}`, whatever
+//! its guard, and pools under `{true}` at every call, whatever the call's
+//! condition. A flow out of a global into a parameter or return keeps its
+//! condition.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -492,6 +495,128 @@ fn guarded_read_program() -> Program {
     b.finish()
 }
 
+/// ```text
+/// h(x)   { o = new Obj; t = x.poly(o); $C.f = t;      // $C.f ∋ lo@h if x : Y
+///          u0 = o; …; uK = u(K-1); $C.f = uK; }       // $C.f ∋ lo@h always
+/// main() { y = new Y; h(y); }                         // entry
+/// ```
+///
+/// Both stores give `h` the value `lo@h` at `$C.f`, the second always but
+/// `k + 1` copies later, so for a long chain the guarded value comes first.
+fn late_unconditional_store_program(k: usize) -> Program {
+    let mut b = poly_lib();
+    b.proc_("h", &["x"]);
+    b.alloc("H0", "h", "o", "lo@h", "Obj");
+    b.vcall("H1", "h", "x", &["o"], "t"); // t = x.poly(o)
+    b.assign("H2", "h", global("C", "f"), &[], "t", &[]); // $C.f = t
+    let mut prev = "o".to_string();
+    for i in 0..k {
+        let u = format!("u{i}");
+        b.assign(&format!("HU{i}"), "h", u.as_str(), &[], prev.as_str(), &[]);
+        prev = u;
+    }
+    b.assign("H3", "h", global("C", "f"), &[], prev.as_str(), &[]); // $C.f = uK
+    b.entry("main", &[]);
+    b.alloc("M0", "main", "y", "lY", "Y");
+    b.call("M1", "main", "h", &["y"]);
+    b.finish()
+}
+
+/// ```text
+/// w()    { a = new A; $C.f = a; }
+/// h(x)   { d = $D.g; t = x.poly(d); t.f = $C.f;   // $D.g.f ⊇ $C.f if x : Y
+///          v0 = $D.g; …; vK = v(K-1); vK.f = $C.f; }  // $D.g.f ⊇ $C.f always
+/// main() { y = new Y; h(y); }                      // entry
+/// ```
+///
+/// The store rule makes both stores the edge `$D.g.f ⊇ $C.f` in `h`, the
+/// second always but `k + 1` copies later, so for a long chain the guarded
+/// edge comes first.
+fn late_unconditional_read_program(k: usize) -> Program {
+    let mut b = poly_lib();
+    b.proc_("w", &[]);
+    b.alloc("W1", "w", "a", "lA", "A");
+    b.assign("W2", "w", global("C", "f"), &[], "a", &[]); // $C.f = a
+    b.proc_("h", &["x"]);
+    b.assign("H0", "h", "d", &[], global("D", "g"), &[]); // d = $D.g
+    b.vcall("H1", "h", "x", &["d"], "t"); // t = x.poly(d)
+    b.assign("H2", "h", "t", &["f"], global("C", "f"), &[]); // t.f = $C.f
+    b.assign("HV", "h", "v0", &[], global("D", "g"), &[]); // v0 = $D.g
+    let mut prev = "v0".to_string();
+    for i in 1..=k {
+        let v = format!("v{i}");
+        b.assign(&format!("HV{i}"), "h", v.as_str(), &[], prev.as_str(), &[]);
+        prev = v;
+    }
+    b.assign("H3", "h", prev.as_str(), &["f"], global("C", "f"), &[]); // vK.f = $C.f
+    b.entry("main", &[]);
+    b.alloc("M0", "main", "y", "lY", "Y");
+    b.call("M1", "main", "h", &["y"]);
+    b.finish()
+}
+
+/// ```text
+/// w()      { a = new A; $C.f = a; }
+/// q(x)     { y = $C.f; r = x.poly(y); return r; }   // ret ∋ $C.f only if x : Y
+/// mainY()  { o = new Y; s = q(o); }
+/// mainZ()  { o = new Z; s = q(o); }
+/// ```
+fn guarded_read_into_ret_program() -> Program {
+    let mut b = poly_lib();
+    b.proc_("w", &[]);
+    b.alloc("W1", "w", "a", "lA", "A");
+    b.assign("W2", "w", global("C", "f"), &[], "a", &[]); // $C.f = a
+    b.proc_("q", &["x"]);
+    b.assign("Q1", "q", "y", &[], global("C", "f"), &[]); // y = $C.f
+    b.vcall("Q2", "q", "x", &["y"], "r"); // r = x.poly(y)
+    b.ret("q", "r");
+    for (main, ty) in [("mainY", "Y"), ("mainZ", "Z")] {
+        b.entry(main, &[]);
+        b.alloc(&format!("{main}1"), main, "o", &format!("lo@{main}"), ty);
+        b.stmt(&format!("{main}2"), main);
+        b.prog.direct_call.push((stmt(&format!("{main}2")), p("q")));
+        b.prog
+            .actual_arg
+            .push((stmt(&format!("{main}2")), 0, var("o"), fields(&[])));
+        b.prog.bind_ret.push((stmt(&format!("{main}2")), 0, var("s")));
+    }
+    b.finish()
+}
+
+/// ```text
+/// Y.put(this, obj) { $C.f = obj; }    Z.put(this, obj) { }
+/// q(x)   { a = new A; x.put(a); }     // $C.f ∋ lA only if x : Y
+/// main() { y = new Y; q(y); }         // entry
+/// ```
+///
+/// `put`'s summary `$C.f ⊇ par_1` holds always, but `q` instantiates it
+/// under the guard that decided the call. `main` is there to witness `Y.put`.
+fn store_under_guarded_call_program() -> Program {
+    let mut b = B::default();
+    b.prog.lookup = vec![
+        (ty("Y"), sig("put(Obj)"), p("Y.put")),
+        (ty("Z"), sig("put(Obj)"), p("Z.put")),
+    ];
+    b.proc_("Y.put", &["this@Y", "obj@Y"]);
+    b.assign("YP1", "Y.put", global("C", "f"), &[], "obj@Y", &[]); // $C.f = obj
+    b.proc_("Z.put", &["this@Z", "obj@Z"]);
+    b.proc_("q", &["x"]);
+    b.alloc("Q1", "q", "a", "lA", "A");
+    b.stmt("Q2", "q");
+    b.prog
+        .virtual_call
+        .push((stmt("Q2"), var("x"), sig("put(Obj)")));
+    for (i, a) in ["x", "a"].iter().enumerate() {
+        b.prog
+            .actual_arg
+            .push((stmt("Q2"), i as ArgIdx, var(a), fields(&[])));
+    }
+    b.entry("main", &[]);
+    b.alloc("M1", "main", "y", "lY", "Y");
+    b.call("M2", "main", "q", &["y"]);
+    b.finish()
+}
+
 fn all_programs() -> Vec<(&'static str, Program)> {
     vec![
         ("static_receiver", static_receiver_program()),
@@ -517,6 +642,19 @@ fn all_programs() -> Vec<(&'static str, Program)> {
         ),
         ("read_through_prefix", read_through_prefix_program()),
         ("guarded_read", guarded_read_program()),
+        (
+            "late_unconditional_store",
+            late_unconditional_store_program(16),
+        ),
+        (
+            "late_unconditional_read",
+            late_unconditional_read_program(16),
+        ),
+        ("guarded_read_into_ret", guarded_read_into_ret_program()),
+        (
+            "store_under_guarded_call",
+            store_under_guarded_call_program(),
+        ),
     ]
 }
 
@@ -636,34 +774,24 @@ fn a_flow_between_globals_is_a_frame_edge() {
     assert_eq!(objs(&h, &p("r"), &lv("x")), set(&["{lA}"]));
 }
 
-// A store into a global under a guard is published guarded, with the
-// global as one root: `$C.f ⊇ par_1@h if par_0@h : Y`. It enters the
-// frame only where a caller discharges the guard: `mainY` (passing a `Y`)
-// makes it `$C.f ∋ lo@mainY` unconditionally, `mainZ` (passing a `Z`) gets
-// nothing. So the frame, and a reader of `$C.f`, hold exactly `lo@mainY`.
-// More precise than ctadl-rs, which pools the guarded store unconditionally.
+// A store into a global from a parameter under a guard is published under
+// `{true}`, its guard dropped: `$C.f ⊇ par_1@h`, not `… if par_0@h : Y`.
+// Both callers instantiate it, `mainY` (passing a `Y`) and `mainZ` (passing a
+// `Z`) alike, so the frame, and a reader of `$C.f`, hold `lo@mainY` and
+// `lo@mainZ`. The guard bought `mainZ` nothing before; the frame is
+// context-insensitive on the write side, as ctadl-rs's is.
 #[test]
-fn a_conditional_store_to_a_global_pools_only_where_discharged() {
+fn a_conditional_store_to_a_global_pools_at_every_caller() {
     let h = run_hybrid(&conditional_store_program());
-    assert_eq!(
-        rendered(&h.summaries(), "h"),
-        ["$C.f ⊇ par_1@h if par_0@h : Y"]
-    );
+    assert_eq!(rendered(&h.summaries(), "h"), ["$C.f ⊇ par_1@h"]);
     let cf = gp("C", "f", &[]);
     assert_eq!(always_objs(&h, &p("mainY"), &cf), set(&["{lo@mainY}"]));
-    assert_eq!(objs(&h, &p("mainZ"), &cf), set(&[]));
-    assert_eq!(objs(&h, &frame(), &cf), set(&["{lo@mainY}"]));
-    assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lo@mainY}"]));
-    assert_eq!(objs(&h, &p("reader"), &lv("y")), set(&["{lo@mainY}"]));
+    assert_eq!(always_objs(&h, &p("mainZ"), &cf), set(&["{lo@mainZ}"]));
+    let both = set(&["{lo@mainY}", "{lo@mainZ}"]);
+    assert_eq!(objs(&h, &frame(), &cf), both);
+    assert_eq!(always_objs(&h, &frame(), &cf), both);
+    assert_eq!(always_objs(&h, &p("reader"), &lv("y")), both);
     assert_eq!(frame_non_global_paths(&h), Vec::<String>::new());
-    // `mainZ`'s object reaches no global anywhere.
-    let lz = PtVal::Tag(alloc("lo@mainZ"));
-    let leaked: Vec<_> = h
-        .points()
-        .iter()
-        .filter(|(_, k, v, _)| is_global(&k.base) && *v == lz)
-        .collect();
-    assert!(leaked.is_empty(), "{leaked:?}");
     assert_eq!(global_guards(&h), Vec::<String>::new());
 }
 
@@ -823,9 +951,9 @@ fn a_reader_does_not_republish_to_its_callers() {
     assert_eq!(global_keyed(&h, &p("top")), Vec::<String>::new());
 }
 
-// `p`'s unconditional store goes up to the frame and nowhere else: `p`
-// publishes no `pub_points` at `$C.f`, so its caller `top` holds nothing
-// keyed at `$C.f`. The frame has `lA`, and an unrelated reader sees it.
+// `p`'s store goes up to the frame and nowhere else: `p` publishes no
+// `pub_points` at `$C.f`, so its caller `top` holds nothing keyed at `$C.f`.
+// The frame has `lA`, and an unrelated reader sees it.
 #[test]
 fn an_unconditional_store_into_a_global_is_not_published() {
     let h = run_hybrid(&storer_called_program());
@@ -837,43 +965,24 @@ fn an_unconditional_store_into_a_global_is_not_published() {
     assert_eq!(always_objs(&h, &p("q"), &lv("x")), set(&["{lA}"]));
 }
 
-// A guarded store into a global is still published, until a caller
-// discharges it; from there it pools and is published no further.
-// - The `pub_edge` case: `conditional_store_program`'s `h` still publishes
-//   `$C.f ⊇ par_1@h if par_0@h : Y`, and it pools only at `mainY`.
-// - The `pub_points` case: `guarded_alloc_store_program`'s `h` publishes
-//   `$C.f ∋ lo@h` under its guard, never always. `mainY` discharges it and
-//   holds `lo@h` at `$C.f` always, which pools, but publishes nothing at
-//   `$C.f`. `mainZ` holds nothing there.
+// A guarded value stored into a global goes to the frame under `{true}`,
+// from the procedure that stores it, and is not published: in
+// `guarded_alloc_store_program`, `h` holds `lo@h` at `$C.f` only under
+// `par_0@h : Y`, publishes nothing at `$C.f`, and the frame holds `lo@h`
+// always, though no caller has discharged the guard. Neither caller holds
+// anything at `$C.f`, and a reader gets `lo@h` always.
 #[test]
-fn a_guarded_store_into_a_global_is_still_published() {
-    let h = run_hybrid(&conditional_store_program());
-    let cf = gp("C", "f", &[]);
-    assert_eq!(
-        rendered(&h.summaries(), "h"),
-        ["$C.f ⊇ par_1@h if par_0@h : Y"]
-    );
-    assert_eq!(always_objs(&h, &p("mainY"), &cf), set(&["{lo@mainY}"]));
-    assert_eq!(objs(&h, &p("mainZ"), &cf), set(&[]));
-    assert_eq!(objs(&h, &frame(), &cf), set(&["{lo@mainY}"]));
-    assert_eq!(objs(&h, &p("reader"), &lv("y")), set(&["{lo@mainY}"]));
-
+fn a_guarded_store_into_a_global_goes_to_the_frame_unconditionally() {
     let h = run_hybrid(&guarded_alloc_store_program());
-    let lo = PtVal::Tag(alloc("lo@h"));
-    let h_pub: Vec<_> = h
-        .pub_points()
-        .iter()
-        .filter(|(q, k, v, _)| *q == p("h") && *k == cf && *v == lo)
-        .collect();
-    assert!(
-        !h_pub.is_empty() && h_pub.iter().all(|(.., cs)| !cs.holds_always()),
-        "{h_pub:?}"
-    );
-    assert_eq!(always_objs(&h, &p("mainY"), &cf), set(&["{lo@h}"]));
-    assert_eq!(pub_points_at_globals(&h, &p("mainY")), Vec::<String>::new());
-    assert_eq!(objs(&h, &p("mainZ"), &cf), set(&[]));
+    let cf = gp("C", "f", &[]);
+    assert_eq!(objs(&h, &p("h"), &cf), set(&["{lo@h}"]));
+    assert_eq!(always_objs(&h, &p("h"), &cf), set(&[]));
+    assert_eq!(pub_points_at_globals(&h, &p("h")), Vec::<String>::new());
+    assert_eq!(published_about_globals(&h, &p("h")), Vec::<String>::new());
     assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lo@h}"]));
-    assert_eq!(objs(&h, &p("reader"), &lv("y")), set(&["{lo@h}"]));
+    assert_eq!(global_keyed(&h, &p("mainY")), Vec::<String>::new());
+    assert_eq!(global_keyed(&h, &p("mainZ")), Vec::<String>::new());
+    assert_eq!(always_objs(&h, &p("reader"), &lv("y")), set(&["{lo@h}"]));
 }
 
 // The store rule looks in the frame: `st` stores at `$C.f.g`, and `$C.f`
@@ -927,4 +1036,110 @@ fn a_read_edge_keeps_its_condition() {
     assert_eq!(always_objs(&h, &p("q"), &pf), set(&[]));
     assert_eq!(global_keyed(&h, &p("q")), Vec::<String>::new());
     assert_eq!(objs(&h, &p("main"), &lv("o").field("f")), set(&["{lA}"]));
+}
+
+// A value at a global goes to the frame whatever its condition, so how late
+// the unconditional store arrives after the guarded one changes nothing: for
+// every `k`, `h` publishes nothing at a global, `main` holds nothing at one,
+// and the frame holds `lo@h` always. (When publication skipped only a value
+// that held always, `h` kept publishing the guarded value it saw first, for
+// a long enough chain, and `main` instantiated it.)
+#[test]
+fn a_global_value_is_pooled_whatever_order_its_conditions_arrive_in() {
+    for k in [0, 1, 4, 16, 32] {
+        let h = run_hybrid(&late_unconditional_store_program(k));
+        let cf = gp("C", "f", &[]);
+        assert_eq!(always_objs(&h, &p("h"), &cf), set(&["{lo@h}"]), "K = {k}");
+        assert_eq!(
+            published_about_globals(&h, &p("h")),
+            Vec::<String>::new(),
+            "K = {k}"
+        );
+        assert_eq!(global_keyed(&h, &p("main")), Vec::<String>::new(), "K = {k}");
+        assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lo@h}"]), "K = {k}");
+    }
+}
+
+// An edge into a global goes to the frame whatever its condition: in `h`
+// the edge `$D.g.f ⊇ $C.f` arrives guarded and becomes unconditional `k + 1`
+// copies later. However late, `h` holds the same rows at globals, none of
+// them guarded, reads nothing from the frame at `$D.g.f` (a global
+// destination reads nothing), publishes nothing about globals, and the frame
+// has the edge and so `lA` at `$D.g.f`. `main`'s rows at globals are the
+// same for every `k`.
+#[test]
+fn an_edge_into_a_global_is_pooled_whatever_order_its_conditions_arrive_in() {
+    let dgf = gp("D", "g", &["f"]);
+    let mut hs = BTreeSet::new();
+    let mut mains = BTreeSet::new();
+    for k in [0, 1, 4, 16, 32] {
+        let h = run_hybrid(&late_unconditional_read_program(k));
+        let mut rows = global_keyed(&h, &p("h"));
+        rows.sort();
+        assert!(rows.iter().all(|r| r.ends_with("{true}")), "K = {k}: {rows:?}");
+        hs.insert(rows);
+        assert_eq!(objs(&h, &p("h"), &dgf), set(&[]), "K = {k}");
+        assert_eq!(
+            published_about_globals(&h, &p("h")),
+            Vec::<String>::new(),
+            "K = {k}"
+        );
+        assert_eq!(always_objs(&h, &frame(), &dgf), set(&["{lA}"]), "K = {k}");
+        let mut main = global_keyed(&h, &p("main"));
+        main.sort();
+        mains.insert(main);
+    }
+    assert_eq!(hs.len(), 1, "{hs:?}");
+    assert_eq!(mains.len(), 1, "{mains:?}");
+}
+
+// A flow out of a global keeps its condition: `q` returns `$C.f` only under
+// `par_0@q : Y`, so it publishes `ret ⊇ $C.f` and `ret ∋ lA` under that
+// guard and never always. `mainY` discharges it and gets `lA` at `s`;
+// `mainZ` does not.
+#[test]
+fn a_guarded_read_of_a_global_into_the_return_stays_guarded() {
+    let h = run_hybrid(&guarded_read_into_ret_program());
+    let ret = AccessPath::ret_slot(0);
+    let cf = gp("C", "f", &[]);
+    let pub_edges: Vec<_> = h
+        .pub_edge()
+        .iter()
+        .filter(|(q, a, b, _)| *q == p("q") && *a == ret && *b == cf)
+        .map(|(.., cs)| cs.clone())
+        .collect();
+    assert!(
+        !pub_edges.is_empty() && pub_edges.iter().all(|cs| !cs.holds_always()),
+        "{pub_edges:?}"
+    );
+    let la = PtVal::Tag(alloc("lA"));
+    let pub_points: Vec<_> = h
+        .pub_points()
+        .iter()
+        .filter(|(q, a, v, _)| *q == p("q") && *a == ret && *v == la)
+        .map(|(.., cs)| cs.clone())
+        .collect();
+    assert!(
+        !pub_points.is_empty() && pub_points.iter().all(|cs| !cs.holds_always()),
+        "{pub_points:?}"
+    );
+    assert_eq!(always_objs(&h, &p("mainY"), &lv("s")), set(&["{lA}"]));
+    assert_eq!(objs(&h, &p("mainZ"), &lv("s")), set(&[]));
+}
+
+// A flow into a global through a call drops the call's condition too: `q`
+// decides `x.put(a)` to `Y.put` only under `par_0@q : Y`, so it holds `lA`
+// at `$C.f` only under that guard. The frame holds `lA` at `$C.f` always,
+// straight from `q`: `q` publishes nothing about `$C.f`, and `main`, which
+// discharges the guard, holds nothing there.
+#[test]
+fn a_store_into_a_global_under_a_guarded_call_pools_unconditionally() {
+    let h = run_hybrid(&store_under_guarded_call_program());
+    let cf = gp("C", "f", &[]);
+    assert_eq!(rendered(&h.summaries(), "Y.put"), ["$C.f ⊇ par_1@Y.put"]);
+    assert_eq!(objs(&h, &p("q"), &cf), set(&["{lA}"]));
+    assert_eq!(always_objs(&h, &p("q"), &cf), set(&[]));
+    assert_eq!(published_about_globals(&h, &p("q")), Vec::<String>::new());
+    assert_eq!(global_keyed(&h, &p("main")), Vec::<String>::new());
+    assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lA}"]));
 }

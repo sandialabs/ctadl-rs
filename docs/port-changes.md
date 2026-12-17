@@ -192,7 +192,8 @@ builds the saved tables from S's relations (`ctadl-index/engines/simple/src/outp
 are unchanged. Differences from ctadl's engine:
 
 - **`summary` is `pub_edge` where it holds always.** It holds flows between formals, returns
-  and globals only; S publishes no unconditional flow between two globals (it is a frame edge)
+  and globals only; S publishes no flow between two globals (it is a frame edge, under
+  `{true}`), publishes a flow from a formal into a global under `{true}` whatever its condition,
   and no allocation or constant (those are `pub_points`, which no saved table holds). Evidence:
   `simple_engine::only_rows_that_hold_always_are_saved`.
 - **`assign` is `edge` where it holds always**: the program's assignments, the call-arg wiring,

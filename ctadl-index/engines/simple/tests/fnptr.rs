@@ -9,7 +9,9 @@
 //!
 //! Most callees here are *targets*: `t(v) { $Seen.t = v; return v; }`. The
 //! global frame's `$Seen.t` then says what `t`'s `par_0` received over the
-//! whole program, and the return says what one call passed through.
+//! whole program, or might have: a write into a global is pooled whatever
+//! its guard, so it over-approximates. The return says what one call passed
+//! through.
 
 use std::collections::BTreeSet;
 
@@ -270,7 +272,11 @@ fn a_local_function_pointer_is_resolved_unconditionally() {
 
 // `g(p, a) { p(a) }` called with `&f` and with `&h`: `g` decides its call
 // once per witnessed target, each under `par_0@g : $fn:target`, and each caller
-// discharges only its own. The two callers' arguments never mix.
+// discharges only its own. The two callers' arguments never mix in what the
+// calls return. They do in the targets' `$Seen` globals: a flow from a
+// parameter into a global is published under `{true}` (the frame is
+// context-insensitive on the write side), so `g`'s `$Seen.f ⊇ par_1@g` and
+// `$Seen.h ⊇ par_1@g` hold at both callers.
 #[test]
 fn a_function_pointer_parameter_is_decided_per_caller() {
     let h = run_hybrid(&through_param_program());
@@ -299,8 +305,8 @@ fn a_function_pointer_parameter_is_decided_per_caller() {
     assert_eq!(callees(&h, "m2", "G1"), procs(&["h"]));
     assert_eq!(pt(&h, "m1", "res"), set(&["{lo1}"]));
     assert_eq!(pt(&h, "m2", "res"), set(&["{lo2}"]));
-    assert_eq!(seen(&h, "f"), set(&["{lo1}"]));
-    assert_eq!(seen(&h, "h"), set(&["{lo2}"]));
+    assert_eq!(seen(&h, "f"), set(&["{lo1}", "{lo2}"]));
+    assert_eq!(seen(&h, "h"), set(&["{lo1}", "{lo2}"]));
 }
 
 // `o.cb = &f; g(o)` with `g(q) { t = q.cb; t() }`: the demand on

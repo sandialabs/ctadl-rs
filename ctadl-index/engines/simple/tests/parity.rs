@@ -36,6 +36,21 @@
 //! rows where the port keeps one: those rows still differ, and are the
 //! sharing the port's guards are for.
 //!
+//! # Guarded writes into globals
+//!
+//! The simple design publishes a guarded value at a global path, or a
+//! guarded flow into one, under its guard, and pools it in the frame only
+//! where a caller discharges the guard. The port's frame is
+//! context-insensitive on the write side (see the analysis module doc's
+//! *Globals*): it pools such a value under `{true}` where it arises and
+//! publishes a flow from a parameter into a global under `{true}`. On an
+//! input that writes into a global under a guard the two differ by design,
+//! in the published rows, in the staging of their guards (`raw`,
+//! `open_guard`, `guard_alt`), and in what the callers then hold. The
+//! fixtures that do are listed in [`GLOBAL_WRITES_DIFFER`]: each must differ
+//! (so the list stays exact), and no other may. A corpus input that writes
+//! into a global under a guard differs too.
+//!
 //! A relation file missing on either side is a failure. The deep-read
 //! relations are the port's own, outside the simple design: they are left out
 //! of the comparison, and each must be empty.
@@ -72,6 +87,14 @@ use ctadl_index_simple::path_set::PathSet;
 
 /// The simple design's stratum A relations, which the port does not have.
 const STRATUM_A: &[&str] = &["sig_target", "sig_size", "mono_target"];
+
+/// The fixtures with a guarded write into a global, where the port differs
+/// from the simple design by design (see the module docs).
+const GLOBAL_WRITES_DIFFER: &[&str] = &[
+    "intent_component_string",
+    "intent_filter_conjunction",
+    "tnt-global_callback_under_decision",
+];
 
 /// The deep-read relations, which are T's additions outside the simple design:
 /// it has no deep reads, so its dumps have no such files. The port's must be
@@ -343,17 +366,19 @@ fn write_stats(
 }
 
 /// Runs [`parity`] on each of `inputs`, by name under `root`, and fails
-/// with every difference.
-fn run_all(test: &str, root: &Path, inputs: &[String]) {
+/// with every difference, except on an input in `differ`, which fails if it
+/// is equal instead.
+fn run_all(test: &str, root: &Path, inputs: &[String], differ: &[&str]) {
     let out = scratch(test);
     let mut failed = Vec::new();
     for name in inputs {
         let report = parity(&root.join(name), &out.join(name))
             .unwrap_or_else(|e| vec![format!("  error: {e}")]);
-        if report.is_empty() {
-            eprintln!("parity: {name}: equal");
-        } else {
-            failed.push(format!("{name}:\n{}", report.join("\n")));
+        match (report.is_empty(), differ.contains(&name.as_str())) {
+            (true, false) => eprintln!("parity: {name}: equal"),
+            (false, true) => eprintln!("parity: {name}: differs, as listed"),
+            (true, true) => failed.push(format!("{name}: equal, but listed as differing")),
+            (false, false) => failed.push(format!("{name}:\n{}", report.join("\n"))),
         }
     }
     if failed.is_empty() {
@@ -383,7 +408,12 @@ fn fixture_names() -> Vec<String> {
 
 #[test]
 fn s_parity_on_the_fixtures() {
-    run_all("fixtures", &fixtures(), &fixture_names());
+    run_all(
+        "fixtures",
+        &fixtures(),
+        &fixture_names(),
+        GLOBAL_WRITES_DIFFER,
+    );
 }
 
 #[test]
@@ -402,7 +432,7 @@ fn s_parity_on_the_corpus() {
         .filter(|l| only.as_ref().is_none_or(|only| only == l))
         .collect();
     assert!(!inputs.is_empty(), "{} lists no input", list.display());
-    run_all("corpus", &root, &inputs);
+    run_all("corpus", &root, &inputs, &[]);
 }
 
 /// The mapping above, checked on the EDB relations alone, which need no
