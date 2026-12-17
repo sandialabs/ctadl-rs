@@ -1,8 +1,7 @@
 //! The grammar of the stable bytecode text and the model it builds.
 //!
-//! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Keywords
-//! are whole words: `flags1` is not `flags 1`. Each record's fields come in a fixed order, each
-//! exactly once. See `FORMAT.md`.
+//! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Each
+//! record's fields come in a fixed order, each exactly once. See `FORMAT.md`.
 
 use std::cell::RefCell;
 
