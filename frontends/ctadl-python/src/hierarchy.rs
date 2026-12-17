@@ -79,8 +79,9 @@ enum Value {
         class: String,
         exact: bool,
     },
-    /// A program function, by name.
-    Function(String),
+    /// A program function, by name, or each def of a name a module defines more than once
+    /// (as in `if`/`else`).
+    Functions(Vec<String>),
     /// A library or builtin value, by the dotted path it was reached by
     /// (`flask_caching.Cache`, `flask_sqlalchemy.SQLAlchemy().Model`, `builtins.object`).
     External(String),
@@ -121,6 +122,8 @@ pub(crate) struct Hierarchy {
     nested: BTreeMap<String, Vec<(String, String)>>,
     /// Function -> the function whose body defines it.
     parent: BTreeMap<String, String>,
+    /// Module -> the function of its body.
+    module_code: BTreeMap<String, String>,
 }
 
 /// The same name bound to two different values is unresolved.
@@ -178,14 +181,25 @@ impl Hierarchy {
             .filter(|class| self.is_class(class))
     }
 
-    /// The function `module` defines at module scope under `name`, other than a class body.
-    fn module_function(&self, module: &str, name: &str) -> Option<String> {
-        let func = if module.is_empty() {
-            name.to_string()
-        } else {
-            format!("{module}.{name}")
-        };
-        (self.parent.contains_key(&func) && !self.is_class(&func)).then_some(func)
+    /// Record `func` as the code object of `module`'s body.
+    pub(crate) fn module_code(&mut self, module: &str, func: &str) {
+        self.module_code
+            .insert(module.to_string(), func.to_string());
+    }
+
+    /// The functions `module` defines at module scope under `name`, other than class bodies.
+    /// Their function names need not be `module.name`: before 3.11 a method is named without
+    /// its class, so it may take that name first.
+    fn module_functions(&self, module: &str, name: &str) -> Option<Vec<String>> {
+        let code = self.module_code.get(module)?;
+        let defs: Vec<String> = self
+            .nested
+            .get(code)?
+            .iter()
+            .filter(|(simple, func)| simple == name && !self.is_class(func))
+            .map(|(_, func)| func.clone())
+            .collect();
+        (!defs.is_empty()).then_some(defs)
     }
 
     fn resolve(&self, modules: &InternalModules, origin: &Origin, depth: usize) -> Value {
@@ -204,8 +218,8 @@ impl Hierarchy {
                 {
                     return self.resolve(modules, o, depth + 1);
                 }
-                if let Some(func) = self.module_function(module, name) {
-                    return Value::Function(func);
+                if let Some(funcs) = self.module_functions(module, name) {
+                    return Value::Functions(funcs);
                 }
                 match self.globals.get(&(module.clone(), name.clone())) {
                     Some(o) => self.resolve(modules, o, depth + 1),
@@ -227,8 +241,8 @@ impl Hierarchy {
                     if modules.contains(&sub) {
                         return Value::ProgramModule(sub);
                     }
-                    if let Some(func) = self.module_function(&pm, name) {
-                        return Value::Function(func);
+                    if let Some(funcs) = self.module_functions(&pm, name) {
+                        return Value::Functions(funcs);
                     }
                     match self.globals.get(&(pm, name.clone())) {
                         Some(o) => self.resolve(modules, o, depth + 1),
@@ -241,7 +255,7 @@ impl Hierarchy {
                     None => Value::Unknown,
                 },
                 Value::External(path) => Value::External(format!("{path}.{name}")),
-                Value::Instance { .. } | Value::Function(_) | Value::Unknown => Value::Unknown,
+                Value::Instance { .. } | Value::Functions(_) | Value::Unknown => Value::Unknown,
             },
             Origin::Call(callee) => match self.resolve(modules, callee, depth + 1) {
                 Value::External(path) => Value::External(format!("{path}()")),
@@ -257,9 +271,12 @@ impl Hierarchy {
                     return Value::ProgramModule(pm.to_string());
                 }
                 match modules.get(m) {
-                    Some(pm) => match self.globals.get(&(pm.to_string(), x.clone())) {
-                        Some(o) => self.resolve(modules, o, depth + 1),
-                        None => Value::Unknown,
+                    Some(pm) => match self.module_functions(pm, x) {
+                        Some(funcs) => Value::Functions(funcs),
+                        None => match self.globals.get(&(pm.to_string(), x.clone())) {
+                            Some(o) => self.resolve(modules, o, depth + 1),
+                            None => Value::Unknown,
+                        },
                     },
                     None => Value::External(format!("{m}.{x}")),
                 }
@@ -287,7 +304,7 @@ impl Hierarchy {
                         Value::External(path) => Some(Base::External(path)),
                         Value::ProgramModule(_)
                         | Value::Instance { .. }
-                        | Value::Function(_)
+                        | Value::Functions(_)
                         | Value::Unknown => None,
                     })
                     .collect();
@@ -390,9 +407,9 @@ impl Hierarchy {
 pub(crate) enum Targets {
     /// These program functions.
     Functions(Vec<String>),
-    /// A program module's function, which binds no self even when the call passes one (a
+    /// A program module's functions, which bind no self even when the call passes one (a
     /// method call on a module a local or an attribute holds).
-    ModuleFunction(String),
+    ModuleFunction(Vec<String>),
     /// Only the library stub the method's name alone names.
     Stub,
     /// Every program function of the method's name, for a receiver nothing is known of.
@@ -455,7 +472,7 @@ impl Dispatcher<'_> {
     pub(crate) fn targets(&self, receiver: &Origin, method: &str) -> Targets {
         match self.resolve(receiver) {
             Value::ProgramModule(_) => match self.resolve(&receiver.attr(method)) {
-                Value::Function(func) => Targets::ModuleFunction(func),
+                Value::Functions(funcs) => Targets::ModuleFunction(funcs),
                 Value::External(_) => Targets::Stub,
                 _ => Targets::ByName,
             },
@@ -483,7 +500,18 @@ impl Dispatcher<'_> {
                 }
             }
             Value::External(_) => Targets::Stub,
-            Value::Function(_) | Value::Unknown => Targets::ByName,
+            Value::Functions(_) | Value::Unknown => Targets::ByName,
+        }
+    }
+
+    /// The targets of a plain call `f(...)`, by what `f`'s origin resolves to: the program
+    /// functions it names, or the library stub of a builtin or a library import. A class, an
+    /// instance or a name bound to different values keeps the by-name resolution.
+    pub(crate) fn binding(&self, callee: &Origin) -> Targets {
+        match self.resolve(callee) {
+            Value::Functions(funcs) => Targets::Functions(funcs),
+            Value::External(_) => Targets::Stub,
+            _ => Targets::ByName,
         }
     }
 
