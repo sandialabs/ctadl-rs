@@ -132,7 +132,6 @@ fn nested_lambdas(dir: &Path, lambdas: usize) -> std::path::PathBuf {
 /// one nested exactly `MAX_NESTING` deep, which the reader parses on the
 /// import stack.
 #[test]
-#[ignore = "red: phase 2"]
 fn printer_bounds_nesting() {
     let dir = tempfile::tempdir().unwrap();
 

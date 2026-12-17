@@ -108,7 +108,7 @@ def normalize_instruction(instr, code_ids):
         jump_targets = [instr.argval]
 
     # A code object's `argrepr` embeds its (non-deterministic) memory address,
-    # e.g. `<code object f at 0x1234, ...>`. Drop it: the resolved `code #N`
+    # e.g. `<code object f at 0x1234, ...>`. Drop it: the resolved `code N`
     # reference in `argval` is the stable, dataflow-relevant operand.
     argrepr = None if argval[0] == "code" else instr.argrepr
     # `dis` renders a `frozenset` operand with its unsorted `repr`.

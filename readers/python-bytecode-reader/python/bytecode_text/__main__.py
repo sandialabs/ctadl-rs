@@ -12,7 +12,7 @@ import marshal
 import sys
 import types
 
-from .collect import collect_file
+from .collect import MAX_NESTING, NestingTooDeep, collect_file
 from .serialize import to_stable, to_json
 
 # The .pyc header is 16 bytes since CPython 3.7 (magic + bit field + source
@@ -81,12 +81,19 @@ def main(argv=None):
         print("error: failed to load %s: %s" % (args.path, e), file=sys.stderr)
         return 1
 
+    # Collection and printing recurse once per nesting level, plus a few
+    # frames, so the default limit would stop them short of MAX_NESTING. Raise
+    # it so that the nesting check, not a RecursionError, refuses a program.
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), MAX_NESTING + 100))
     try:
         bytecode_file = collect_file(code)
         if args.format == "stable":
             sys.stdout.write(to_stable(bytecode_file))
         else:
             sys.stdout.write(to_json(bytecode_file))
+    except NestingTooDeep as e:
+        print("error: %s: %s" % (args.path, e), file=sys.stderr)
+        return 1
     except Exception as e:  # noqa: BLE001 - report any serialization failure cleanly
         print("error: failed to serialize %s: %s" % (args.path, e), file=sys.stderr)
         return 1

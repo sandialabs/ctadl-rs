@@ -8,6 +8,4 @@ tests). It runs unmodified on every supported interpreter (3.11-3.14).
 """
 
 from .serialize import to_stable, to_json  # noqa: F401
-from .collect import collect_file  # noqa: F401
-
-FORMAT_VERSION = 1
+from .collect import FORMAT_VERSION, MAX_NESTING, collect_file  # noqa: F401
