@@ -5,3 +5,5 @@
 pub mod error;
 pub mod facts;
 pub mod index_engine;
+#[cfg(test)]
+pub(crate) mod testing;

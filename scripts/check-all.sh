@@ -12,18 +12,20 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 cargo fmt --all -- --check
 cargo clippy --workspace -- -Dwarnings
-cargo test --workspace --no-run
+cargo test --profile pbt --workspace --no-run
+cargo test --profile pbt -p ctadl-ir -p ctadl-index --no-run
 cargo test --release -p dex-reader -p jvm-reader --no-run
 cargo test --release -p lsm --test mmap_props --no-run
 cargo build -p xtask
 cargo build --workspace --bin ctadl
 
 suites=(
-  "workspace-tests|cargo test --workspace"
+  "workspace-tests|cargo test --profile pbt --workspace"
   "regression|cargo xtask regression"
   "dex-reader|cargo test --release -p dex-reader"
   "jvm-reader|cargo test --release -p jvm-reader"
   "lsm-props|env PROPTEST_CASES=4096 cargo test --release -p lsm --test mmap_props"
+  "core-props|env CTADL_PBT_SCALE=16 cargo test --profile pbt -p ctadl-ir -p ctadl-index --lib -- props::"
   "verus|scripts/verus.sh ."
 )
 

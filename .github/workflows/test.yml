@@ -23,6 +23,7 @@ jobs:
         env:
           # The action exports these only when they are unset; setting them for this step keeps
           # them out of the later steps, so tests build with the default debug info and backtraces.
+          # The tests build in the `pbt` profile, whose debug info Cargo.toml sets.
           CARGO_PROFILE_DEV_DEBUG: ""
           RUST_BACKTRACE: ""
         with:
@@ -41,5 +42,8 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace -- -Dwarnings
 
+      - name: Build workspace tests
+        run: cargo test --profile pbt --workspace --no-run --verbose
+
       - name: Run workspace tests
-        run: cargo test --workspace --verbose
+        run: cargo test --profile pbt --workspace --verbose
