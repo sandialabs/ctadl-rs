@@ -1740,23 +1740,27 @@ fn index_version_gate_rejects_an_index_from_before_the_gate() {
     });
 }
 
-/// An index from before globals were variables (format 7) has formal-only root columns in
-/// `summary.parquet` and no `globals.parquet`; it is refused, not misread.
+/// An index in a format this build cannot read is refused, not misread: one from before
+/// globals were variables (format 7), with formal-only root columns in `summary.parquet` and no
+/// `globals.parquet`, and one the legacy engine wrote (format 8), whose tables are that engine's
+/// results and whose engine record states options this build no longer has.
 #[test]
-fn index_version_gate_rejects_an_index_from_before_declared_globals() {
+fn index_version_gate_rejects_an_index_from_an_older_format() {
     run_store_test(|| {
-        let project =
-            AnalysisProject::try_create("gate_globals", &["nonexistent_import"], SubImports::All)
-                .unwrap();
-        let path = project.index_path().unwrap().join(INDEX_CONFIG_FILE);
-        std::fs::write(&path, r#"{"version":"7"}"#).unwrap();
-        match project.check_index_config() {
-            Err(ctadl_import::Error::IncompatibleIndex {
-                found, expected, ..
-            }) => {
-                assert_eq!((found.as_str(), expected.as_str()), ("7", "8"));
+        for (name, version) in [("gate_globals", "7"), ("gate_legacy", "8")] {
+            let project =
+                AnalysisProject::try_create(name, &["nonexistent_import"], SubImports::All)
+                    .unwrap();
+            let path = project.index_path().unwrap().join(INDEX_CONFIG_FILE);
+            std::fs::write(&path, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            match project.check_index_config() {
+                Err(ctadl_import::Error::IncompatibleIndex {
+                    found, expected, ..
+                }) => {
+                    assert_eq!((found.as_str(), expected.as_str()), (version, "9"));
+                }
+                other => panic!("format {version}: expected IncompatibleIndex, got: {other:?}"),
             }
-            other => panic!("expected IncompatibleIndex, got: {other:?}"),
         }
     });
 }
@@ -1788,7 +1792,7 @@ fn index_version_gate_rejects_a_different_version() {
 /// both are given, and `--index-memory-limit` sets the memory limit. The index record states
 /// both limits, whether the fixpoint was reached and which limit stopped it. A run that stops
 /// says so in its notifications, by the limit that stopped it, with the largest share of
-/// `locals` one function held, and names no heavy function: none of this program's reaches a
+/// `points` one function held, and names no heavy function: none of this program's reaches a
 /// million rows. A memory limit the run never reaches leaves the tables as they are without it.
 /// Run as child processes, so the variable is set on each child and never on this shared
 /// process.

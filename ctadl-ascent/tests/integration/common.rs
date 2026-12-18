@@ -4,7 +4,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
+use ctadl_ascent::facts::{Function, FunctionId, IdMap, InsnId, Path as FactPath, Root};
+use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
+use ctadl_ascent::index_engine::{
+    Engine, IndexConfig, IndexFacts, IndexResult, taint_index_with_config, unpack_site,
+};
 use ctadl_ascent::project::init_store_path;
+use ctadl_ir::ProgramInfo;
 use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
 use tempfile::TempDir;
 
@@ -650,4 +657,81 @@ pub fn without_sinks_on_own_source(file: &Path, observable: &BTreeSet<String>) -
         })
         .cloned()
         .collect()
+}
+
+/// Lowers one C translation unit through SSA and code generation: the facts the index runs
+/// on, and the source info that names their functions.
+pub fn lower_c(src: &str) -> (IndexFacts, IndexSourceInfo) {
+    let (program, failed, dump) = ctadl_c::parse_c_program(src).expect("parse the C program");
+    assert!(!failed, "the C program failed to parse:\n{dump}");
+    lower(ProgramInfo {
+        program,
+        ..Default::default()
+    })
+}
+
+/// Verifies `program_info`, puts it in SSA form and lowers it under the mixed strategy.
+pub fn lower(mut program_info: ProgramInfo) -> (IndexFacts, IndexSourceInfo) {
+    program_info.program.verify().unwrap();
+    ctadl_ir::ssa::transform_program(&mut program_info.program, true);
+    let mut facts = IndexFacts::default();
+    let mut source_info = IndexSourceInfo::default();
+    codegen_program(
+        program_info,
+        &mut facts,
+        &mut source_info,
+        CallResolutionStrategy::Mixed,
+        CallPolicy::default(),
+        &Default::default(),
+    );
+    (facts, source_info)
+}
+
+/// Indexes `facts` with the simple engine, saves the tables into a temporary directory and
+/// reads them back: what the query would read.
+pub fn saved_tables(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
+    let config = IndexConfig {
+        engine: Engine::Simple,
+        ..IndexConfig::default()
+    };
+    let result = taint_index_with_config(facts, config, Some(id_map));
+    let dir = tempfile::tempdir().unwrap();
+    result.try_save(dir.path()).expect("save the tables");
+    IndexResult::try_load(dir.path()).expect("load the saved tables")
+}
+
+/// The id of the function named `name`; panics when there is none.
+pub fn func_id(id_map: &IdMap, name: &str) -> FunctionId {
+    id_map
+        .get_function_id(Function(name.into()))
+        .unwrap_or_else(|| panic!("no function named {name:?}"))
+}
+
+/// The return root.
+pub fn ret() -> Root {
+    Root::formal((-1i16).into())
+}
+
+/// The root of formal `i`.
+pub fn arg(i: i16) -> Root {
+    Root::formal(i.into())
+}
+
+/// The path `.deref`.
+pub fn deref() -> FactPath {
+    FactPath::parse(".deref").unwrap()
+}
+
+/// The call sites in `caller` that call `callee` directly.
+pub fn calls(facts: &IndexFacts, caller: FunctionId, callee: FunctionId) -> Vec<InsnId> {
+    let mut insns: Vec<_> = facts
+        .call
+        .iter()
+        .filter(|(_, t)| *t == callee)
+        .map(|(site, _)| unpack_site(site))
+        .filter(|s| s.func_id == caller)
+        .map(|s| s.insn_id)
+        .collect();
+    insns.sort();
+    insns
 }

@@ -67,6 +67,9 @@ impl SigVar {
     pub(crate) fn new(v: FlowVariable, insn: InsnId) -> Result<SigVar, String> {
         Ok(match v.kind() {
             FlowVariableKind::Uninit => SigVar::Uninit,
+            FlowVariableKind::Site(s) => {
+                return Err(format!("a deep-read site {s} is never saved"));
+            }
             FlowVariableKind::Local(s) => SigVar::Local(s),
             FlowVariableKind::Formal(i) => SigVar::Formal(i),
             FlowVariableKind::Global(g) => SigVar::Global(g),

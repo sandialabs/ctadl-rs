@@ -229,8 +229,13 @@ nothing.
 **S14.** An implementation may analyze each function once into a summary: the flows of its body between
 paths rooted at its formals, its return and the globals it reaches, except flows between two
 global paths (G6). A flow that exists only because a target label reaches a formal path is
-*guarded* by that requirement. Instantiating the summary at a call site substitutes actuals for
-formals and fires a guarded flow only when the actuals carry its targets. Summaries and the call
+*guarded* by that requirement: a guard names the formal path and the targets any one of which
+meets it. A flow's condition is a conjunction of guards, every one of them required, and the
+empty conjunction holds always. A flow may hold under several conditions; it keeps only the
+weakest ones, none implying another, and holds when any one of them holds. Instantiating the
+summary at a call site substitutes actuals for formals; a guard on an actual whose labels carry
+one of its targets is met and dropped, one on a path the caller cannot decide stays, renamed
+onto the caller's formals, and the flow fires once its condition is empty. Summaries and the call
 graph are then one fixpoint. This computes the unfolding
 exactly for flows between formal paths; cells inside a callee see every caller's labels merged,
 where the unfolding keeps them apart, which is accepted. Resolving a call by other means (a

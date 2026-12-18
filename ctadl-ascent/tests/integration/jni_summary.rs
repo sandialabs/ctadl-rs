@@ -293,10 +293,9 @@ fn summary_project_notifications_reach_the_app_and_its_sarif() {
 /// reaches and a call to a function with neither a body nor a model are each reported in the
 /// index's `notifications.sarif`, and the query carries both into its SARIF. The call without a
 /// body names the caller with the smallest name as its example, and the indirect call the
-/// smallest callee path, under every engine.
+/// smallest callee path.
 #[test]
 fn zero_assignment_calls_are_reported() {
-    use ctadl_ascent::index_engine::{Parallelism, Storage};
     use ctadl_import::notifications::{self, Notifications};
 
     import_lua(
@@ -309,40 +308,29 @@ fn zero_assignment_calls_are_reported() {
     let notes = || Notifications::load(project.index_path().expect("index path")).expect("notes");
     // `zz` calls `print` before `aa` does, and the call through `%L4_1` comes before the one
     // through `%L2_1`, so neither example is the first met.
-    for parallelism in [Parallelism::Serial, Parallelism::from_jobs(4)] {
-        for storage in [Storage::Memory, Storage::Lsm] {
-            let options = cli::IndexOptions {
-                parallelism,
-                storage,
-                ..Default::default()
-            };
-            cli::index(&project, &[], &[], false, options).expect("indexing");
-            let args = |descriptor| {
-                notes()
-                    .of(descriptor)
-                    .map(|n| n.message.arguments.clone())
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                args(&notifications::UNRESOLVED_INDIRECT_CALL),
-                [Some(vec![
-                    "zero_calls.%chunk".into(),
-                    "2".into(),
-                    "%L2_1".into()
-                ])],
-                "{parallelism} {storage:?}"
-            );
-            assert_eq!(
-                args(&notifications::CALL_WITHOUT_BODY),
-                [Some(vec![
-                    "print".into(),
-                    "2".into(),
-                    "zero_calls.aa".into()
-                ])],
-                "{parallelism} {storage:?}"
-            );
-        }
-    }
+    cli::index(&project, &[], &[], false, cli::IndexOptions::default()).expect("indexing");
+    let args = |descriptor| {
+        notes()
+            .of(descriptor)
+            .map(|n| n.message.arguments.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        args(&notifications::UNRESOLVED_INDIRECT_CALL),
+        [Some(vec![
+            "zero_calls.%chunk".into(),
+            "2".into(),
+            "%L2_1".into()
+        ])],
+    );
+    assert_eq!(
+        args(&notifications::CALL_WITHOUT_BODY),
+        [Some(vec![
+            "print".into(),
+            "2".into(),
+            "zero_calls.aa".into()
+        ])],
+    );
     let notes = notes();
     for descriptor in [
         &notifications::UNRESOLVED_INDIRECT_CALL,
@@ -376,10 +364,10 @@ fn zero_assignment_calls_are_reported() {
 }
 
 /// An index stopped before its fixpoint says so in its `notifications.sarif` and names the
-/// function that holds most of its `locals` rows, with the model line that skips it; the query
-/// carries both into its SARIF. Indexed again with that line, the fixpoint is reached and
-/// neither is reported. `force_partial` makes the stop, which a program this small never
-/// reaches by time, and stands in for the million-row floor.
+/// function that holds most of its points-to rows (`points`), with the model line that skips
+/// it; the query carries both into its SARIF. Indexed again with that line, the fixpoint is
+/// reached and neither is reported. `force_partial` makes the stop, which a program this small
+/// never reaches by time, and stands in for the million-row floor.
 #[test]
 fn heavy_function_is_reported_and_its_model_line_skips_it() {
     use ctadl_import::notifications::{self, Notifications};
@@ -419,14 +407,16 @@ fn heavy_function_is_reported_and_its_model_line_skips_it() {
     assert_eq!(props["stopReason"], "timeout");
     assert_eq!(props["timeoutSecs"], 0);
     let heavy: Vec<_> = stopped.of(&notifications::HEAVY_FUNCTION).collect();
-    assert_eq!(heavy.len(), 1, "{:?}", stopped.notifications());
+    // The main chunk holds more than a quarter of the `points` rows too, and is reported after
+    // `heavy`.
+    assert!(!heavy.is_empty(), "{:?}", stopped.notifications());
     let props = &heavy[0]
         .properties
         .as_ref()
         .expect("properties")
         .additional_properties;
     assert_eq!(props["function"], "heavy_fn.heavy");
-    assert_eq!(props["relation"], "locals");
+    assert_eq!(props["relation"], "points");
     let model = props["model"].as_str().expect("model").to_string();
     assert_eq!(model, r#"skip_analysis("heavy_fn.heavy");"#);
     assert!(!reached_fixpoint(), "the record says the run stopped");

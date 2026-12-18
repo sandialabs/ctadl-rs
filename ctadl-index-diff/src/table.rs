@@ -76,6 +76,9 @@ impl LoadCx<'_> {
     fn var(&self, f: FnName, v: FlowVariable) -> Result<CanonVar, String> {
         Ok(match v.kind() {
             FlowVariableKind::Uninit => CanonVar::Uninit,
+            FlowVariableKind::Site(s) => {
+                return Err(format!("a deep-read site {s} is never saved"));
+            }
             FlowVariableKind::Local(s) => CanonVar::Local(s),
             FlowVariableKind::Formal(i) => CanonVar::Formal(i),
             FlowVariableKind::Global(g) => CanonVar::Global(g),

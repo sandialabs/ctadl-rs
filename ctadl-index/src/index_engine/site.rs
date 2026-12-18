@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The gate of the rules that compute what a deep read reads. The program holds one only when
-/// the run has a deep summary. It counts the scans of `locals` that the gated rule starts, so a
+/// the run has a deep summary. It counts the scans of `points` that the gated rule starts, so a
 /// run can show that without deep summaries the rule never ran. It compares and hashes by
 /// identity, as [`PathSetRef`](super::path_set::PathSetRef) does.
 #[derive(Clone, Default)]

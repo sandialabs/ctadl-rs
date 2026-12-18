@@ -30,7 +30,7 @@ Two constraints follow from that rule set:
 
 - The site must be **fresh**. Call-arg pseudo-variables key on the instruction id, so reusing an
   existing site would alias its argument *n* to the bridge's argument *n*.
-- The Java stub needs **`formal_param` rows**: the summary rule joins on them and `locals` is seeded
+- The Java stub needs **`formal_param` rows**: the summary rule joins on them and `points` is seeded
   from them. A Dex `native` method has zero declared parameters (the dex frontend sets parameters up
   only when it finds a code item), so the bridge emits the rows itself, exactly as
   [`crate::codegen::model_matches::codegen_model_matches`] does for modelled functions.
@@ -1358,7 +1358,7 @@ fn emit_bridge(
                 facts::Path::empty(),
             ),
         ));
-        // The Java stub is bodyless, so nothing else declares these. Without them `locals` is
+        // The Java stub is bodyless, so nothing else declares these. Without them `points` is
         // never seeded and the stub derives no summary of its own.
         facts.formal_param.push((
             java_id,

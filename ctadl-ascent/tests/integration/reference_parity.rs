@@ -37,7 +37,6 @@ const ROWS: &[(&str, Direction)] = &[
     ("admissible paths", Direction::Loses),
     ("callee cells merge", Direction::Adds),
     ("resolution ladder", Direction::Adds),
-    ("hybrid context", Direction::Adds),
     ("backward alias rule", Direction::Loses),
     ("shared formals", Direction::Adds),
     ("copied formals", Direction::Loses),

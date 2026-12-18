@@ -288,7 +288,7 @@ pub const SYNTAX_NOT_LOWERED: Descriptor = Descriptor {
 /// limit and the footprint at the stop, each in GiB with one decimal (`16.0`), as the caller
 /// formats them, and the seconds the fixpoint ran; the `memoryLimitBytes` and `footprintBytes`
 /// properties hold the two sizes exactly, in bytes. When no function is a [`HEAVY_FUNCTION`],
-/// `topSharePercent` holds the largest share of `locals` rows any one function had.
+/// `topSharePercent` holds the largest share of `points` rows any one function had.
 pub const INDEX_STOPPED: Descriptor = Descriptor {
     id: "CTADL0114.index-stopped",
     name: "Index stopped before its fixpoint",

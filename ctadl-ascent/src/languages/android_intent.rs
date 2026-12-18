@@ -29,7 +29,7 @@ const COMPONENT_NAME: &str = "Landroid/content/ComponentName;";
 pub struct AndroidIntentStats {
     pub api_functions: usize,
     pub api_summary_rows: usize,
-    pub intent_frames: usize,
+    pub send_sites: usize,
     pub keyed_extra_sites: usize,
     pub lumped_extra_sites: usize,
 }
@@ -54,7 +54,6 @@ impl AndroidIntentObserver {
 
 pub fn emit_phase2_facts(facts: &mut IndexFacts, ids: &IdMap) -> AndroidIntentStats {
     let mut stats = emit_api_summaries(facts, ids);
-    stats.intent_frames = emit_intent_frames(facts, ids);
     emit_extras_assigns(facts, &mut stats);
     stats
 }
@@ -111,38 +110,7 @@ fn emit_api_summaries(facts: &mut IndexFacts, ids: &IdMap) -> AndroidIntentStats
     }
 }
 
-fn emit_intent_frames(facts: &mut IndexFacts, ids: &IdMap) -> usize {
-    let api_functions: BTreeSet<_> = ids
-        .functions()
-        .filter_map(|(func_id, function)| {
-            JavaSig::parse(function.0.as_ref()).and_then(|sig| {
-                if is_intent_api(sig) || is_send_api(sig) {
-                    Some(func_id)
-                } else {
-                    None
-                }
-            })
-        })
-        .collect();
-
-    let frames: BTreeSet<_> = facts
-        .call
-        .iter()
-        .filter_map(|(site, target)| {
-            if api_functions.contains(target) {
-                let site = InsnSiteId::try_from(*site).ok()?;
-                Some((site.func_id,))
-            } else {
-                None
-            }
-        })
-        .collect();
-    let count = frames.len();
-    facts.intent_frame.extend(frames);
-    count
-}
-
-fn emit_send_sites(
+pub(crate) fn emit_send_sites(
     facts: &mut IndexFacts,
     source_info: &mut IndexSourceInfo,
     stats: &mut AndroidIntentStats,
@@ -154,7 +122,6 @@ fn emit_send_sites(
         .collect();
     let mut sends = BTreeSet::new();
     let mut assigns = BTreeSet::new();
-    let mut frames = BTreeSet::new();
     for (site, cls, name, descriptor) in &facts.android_call_site {
         if is_local_broadcast_manager(cls.as_ref()) {
             continue;
@@ -168,7 +135,6 @@ fn emit_send_sites(
         let intent_arg = FormalIndex::new(1);
         let intent = call_arg_vertex(insn_id, intent_arg);
         sends.insert((func_id, bridge.insn_id, insn_id, intent_arg, kind));
-        frames.insert((func_id,));
         // One-directional delivery: `assign` rather than `actual_param`, whose symmetric
         // lowering would carry the receiver's writes back into the sender's intent.
         let ports: &[(i16, Path)] = match kind {
@@ -181,8 +147,7 @@ fn emit_send_sites(
             assigns.insert((bridge_site, FlowVertex::new(dst, *dst_path), intent));
         }
     }
-    stats.intent_frames += frames.len();
-    facts.intent_frame.extend(frames);
+    stats.send_sites += sends.len();
     facts.intent_send.extend(sends);
     facts.assign.extend(assigns);
     facts
@@ -547,29 +512,6 @@ impl<'a> JavaSig<'a> {
     }
 }
 
-fn is_intent_api(sig: JavaSig<'_>) -> bool {
-    matches!(sig.class, INTENT | COMPONENT_NAME)
-        || BUNDLES.contains(&sig.class)
-        || matches!(
-            (sig.name, sig.descriptor),
-            ("getIntent", "()Landroid/content/Intent;")
-                | ("setIntent", "(Landroid/content/Intent;)V")
-        )
-}
-
-fn is_send_api(sig: JavaSig<'_>) -> bool {
-    matches!(
-        sig.name,
-        "startActivity"
-            | "startActivityForResult"
-            | "startService"
-            | "startForegroundService"
-            | "sendBroadcast"
-            | "sendOrderedBroadcast"
-            | "bindService"
-    ) && sig.descriptor.contains("Landroid/content/Intent;")
-}
-
 fn api_rows(sig: JavaSig<'_>) -> Vec<(FormalIndex, Path, FormalIndex, Path)> {
     let mut rows = Vec::new();
     if sig.class == INTENT {
@@ -929,7 +871,7 @@ mod tests {
         assert_eq!(facts.intent_send[0].2, InsnId::new(10));
         assert_eq!(facts.intent_send[0].4, IntentKind::Activity);
         assert_eq!(facts.assign.len(), 2);
-        assert!(facts.intent_frame.contains(&(caller,)));
+        assert_eq!(stats.send_sites, 1);
     }
 
     #[test]

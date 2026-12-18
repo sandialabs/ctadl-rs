@@ -18,6 +18,8 @@ pub mod index_engine;
 mod index_engine_tests;
 pub mod query_engine;
 pub mod report;
+#[cfg(test)]
+mod simple_load_tests;
 pub mod stats;
 
 /// Initializes the logger for the shipped `ctadl` binary.

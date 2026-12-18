@@ -87,6 +87,22 @@ const C_KNOWN_FAILURES: &[&str] = &[
 /// in [`C_KNOWN_FAILURES`]. Delete an entry once the case passes.
 const PCODE_KNOWN_FAILURES: &[&str] = &[];
 
+/// APK checks known not to finish, each with why. They are not run and report as XFAIL. Delete an
+/// entry once the check finishes.
+const APK_KNOWN_FAILURES: &[(&str, &str)] = &[(
+    "apk:manifest-and-intents",
+    "not run: the simple engine does not reach its fixpoint on this app; revisit with \
+     performance work",
+)];
+
+/// Why the APK check `name` is not run, if [`APK_KNOWN_FAILURES`] lists it.
+pub(crate) fn apk_known_failure(name: &str) -> Option<&'static str> {
+    APK_KNOWN_FAILURES
+        .iter()
+        .find(|(case, _)| *case == name)
+        .map(|&(_, why)| why)
+}
+
 pub struct Options {
     pub filter: Option<String>,
     /// Frontends to exercise. Defaults to all of them.

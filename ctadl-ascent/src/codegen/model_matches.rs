@@ -220,7 +220,7 @@ fn codegen_propagations(
         };
         let dst_roots = expand_port(&prop.dst, func_id, arg_arity);
         let src_roots = expand_port(&prop.src, func_id, arg_arity);
-        // Ensure formal_param exists for the formals used in summaries: `locals` is seeded
+        // Ensure formal_param exists for the formals used in summaries: `points` is seeded
         // from formals and the summary rule joins on them, so without these rows a modelled
         // function is silently lost. A global is no formal: it is a root by itself (S15).
         for root in dst_roots.iter().chain(&src_roots) {
@@ -406,7 +406,7 @@ fn emit_bridge(
         // callee's `Argument(n)` whatever the disassembler recovered. Side B's rows are a
         // cross-function emission: this loop walks side A's bridge and writes against `b` too.
         //
-        // A synthesized formal nothing in the body reads is inert -- it produces a `locals`
+        // A synthesized formal nothing in the body reads is inert -- it produces a `points`
         // seed and no flow beyond it -- which is precisely what withholding the row already
         // produces. The one visible side effect is that rows past `b`'s real arity feed
         // `compute_num_params`/`compute_arg_arity`, so a later `Argument(*)` source/sink model
@@ -440,7 +440,7 @@ fn emit_bridge(
         let t = temp_for(bridge, port.to.index);
         if temp_made.insert(*port.to.index) {
             // The temporary IS the callee's parameter, so it is passed whole. It needs no
-            // `formal_param` row of its own: `locals` seeds from formals and a temporary is a
+            // `formal_param` row of its own: `points` seeds from formals and a temporary is a
             // conduit, not a source.
             facts.actual_param.push((
                 site,

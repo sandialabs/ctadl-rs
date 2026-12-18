@@ -1,0 +1,86 @@
+// A decision set is exact: a flow that several targets share holds under exactly those targets.
+//
+// `foo` calls its function-pointer formal `poly`. Three callers pass three targets that all have
+// the same summary (`return <- obj`), and a fourth passes one that does not. The contextual edge
+// `tmp <- obj` in `foo` holds under the exact set {polyA, polyB, polyC}, so the conditional
+// summary of `foo` is applied at barA, barB and barC and not at barD. A set that widened to
+// "every decision of foo" once enough targets shared the edge would apply it at barD too, and
+// barD's `return </- obj` would fail.
+
+def polyA(obj): 1
+where summaries [return <- obj]
+{
+start:
+  return obj;
+}
+
+def polyB(obj): 1
+where summaries [return <- obj]
+{
+start:
+  return obj;
+}
+
+def polyC(obj): 1
+where summaries [return <- obj]
+{
+start:
+  return obj;
+}
+
+def polyD(obj): 1
+where summaries [return </- obj]
+{
+start:
+  obj.dst = obj.src;
+  return "hi";
+}
+
+def foo(poly, obj): 1
+{
+start:
+  tmp = poly(obj);
+  return tmp;
+}
+
+def barA(obj): 1
+where summaries [return <- obj]
+{
+start:
+  tmp = foo(ptr<polyA>, obj);
+  return tmp;
+}
+
+def barB(obj): 1
+where summaries [return <- obj]
+{
+start:
+  tmp = foo(ptr<polyB>, obj);
+  return tmp;
+}
+
+def barC(obj): 1
+where summaries [return <- obj]
+{
+start:
+  tmp = foo(ptr<polyC>, obj);
+  return tmp;
+}
+
+def barD(obj): 1
+where summaries [return </- obj]
+{
+start:
+  tmp = foo(ptr<polyD>, obj);
+  return tmp;
+}
+
+def service() {
+start:
+  first = source(Obj);
+  a = barA(first);
+  d = barD(first);
+  sink(a, Obj);
+  errsink(d, Obj);
+  return;
+}

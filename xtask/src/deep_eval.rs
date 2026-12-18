@@ -67,7 +67,7 @@ pub struct Options {
     pub ghidra_home: Option<PathBuf>,
     /// Import only an APK's Dex, not its native libraries.
     pub no_native_libs: bool,
-    /// `ctadl index -j` for both runs; the serial index engine when absent.
+    /// `ctadl index -j` for both runs; `ctadl index`'s default when absent.
     pub index_jobs: Option<usize>,
     pub out: PathBuf,
     /// An earlier output directory (this harness's, or the baseline script's) to
@@ -550,9 +550,9 @@ fn kill_tree(root: u32, err_file: &Path, name: &str, timeout: Duration) -> Resul
 
 /// `profile.json` relations reported per run.
 pub(crate) const RELATIONS: [&str; 9] = [
-    "locals",
-    "summary",
-    "assign_like",
+    "points",
+    "pub_edge",
+    "edge",
     "paths",
     "deep_out",
     "deep_summary",
@@ -561,11 +561,11 @@ pub(crate) const RELATIONS: [&str; 9] = [
     "deep_under",
 ];
 
-/// Counts of `locals` rows with a site source, and the most sites in one function. The
+/// Counts of `points` rows with a site value, and the most sites in one function. The
 /// profile writes them only when `deep_assign` is non-empty.
 pub(crate) const SITE_COUNTS: [&str; 3] = [
-    "site_source_locals_always",
-    "site_source_locals_conditional",
+    "site_source_points_always",
+    "site_source_points_conditional",
     "max_sites_per_function",
 ];
 
@@ -2206,17 +2206,17 @@ mod tests {
         // A profile from an index engine that knows nothing of deep reads.
         let old = json!({
             "reached_fixpoint": true,
-            "relations": {"locals": 10, "summary": 2, "assign_like": 7, "paths": 4}
+            "relations": {"points": 10, "pub_edge": 2, "edge": 7, "paths": 4}
         });
         let (fix, counts) = read_counts(&old);
         assert_eq!(fix, Some(true));
-        assert_eq!(counts["locals"], Some(10));
+        assert_eq!(counts["points"], Some(10));
         assert_eq!(counts["paths"], Some(4));
         for key in [
             "deep_out",
             "deep_assign",
             "deep_skip_calls",
-            "site_source_locals_always",
+            "site_source_points_always",
         ] {
             assert_eq!(counts[key], None, "{key}");
         }
@@ -2224,10 +2224,10 @@ mod tests {
         // One with the deep relations, the site counts and the skip counts.
         let new = json!({
             "reached_fixpoint": false,
-            "relations": {"locals": 10, "deep_out": 3, "deep_assign": 5, "site_out": 1,
+            "relations": {"points": 10, "deep_out": 3, "deep_assign": 5, "site_out": 1,
                           "deep_under": 2, "deep_summary": 6},
-            "site_source_locals_always": 8,
-            "site_source_locals_conditional": 1,
+            "site_source_points_always": 8,
+            "site_source_points_conditional": 1,
             "max_sites_per_function": 4,
             "deep_skip_calls": 1,
             "deep_skip_matches": 0,
@@ -2237,26 +2237,26 @@ mod tests {
         let (fix, counts) = read_counts(&new);
         assert_eq!(fix, Some(false));
         assert_eq!(counts["deep_assign"], Some(5));
-        assert_eq!(counts["site_source_locals_conditional"], Some(1));
+        assert_eq!(counts["site_source_points_conditional"], Some(1));
         assert_eq!(counts["deep_skip_matches"], Some(0));
         assert_eq!(counts["deep_summary_subsumed"], Some(3));
-        assert_eq!(counts["summary"], None);
+        assert_eq!(counts["pub_edge"], None);
 
         // No sites: the site counts the profile leaves out are zero.
         let none = json!({"relations": {"deep_assign": 0}});
         let (_, counts) = read_counts(&none);
-        assert_eq!(counts["site_source_locals_always"], Some(0));
+        assert_eq!(counts["site_source_points_always"], Some(0));
         assert_eq!(counts["deep_skip_calls"], None);
     }
 
-    fn run_record(locals: u64, deep_assign: Option<u64>, peak: u64, secs: f64) -> RunRecord {
+    fn run_record(points: u64, deep_assign: Option<u64>, peak: u64, secs: f64) -> RunRecord {
         let mut counts: BTreeMap<String, Option<u64>> = RELATIONS
             .iter()
             .chain(&SITE_COUNTS)
             .chain(&SKIP_COUNTS)
             .map(|k| (k.to_string(), None))
             .collect();
-        counts.insert("locals".into(), Some(locals));
+        counts.insert("points".into(), Some(points));
         counts.insert("deep_assign".into(), deep_assign);
         RunRecord {
             binary: PathBuf::from("/bin/ctadl"),
@@ -2345,7 +2345,7 @@ mod tests {
 
 ### Rows and deep-read counts
 
-| app | run | locals | summary | assign_like | paths | deep_out | deep_summary | deep_assign | site_out | deep_under | site_source_locals_always | site_source_locals_conditional | max_sites_per_function | deep_skip_calls | deep_skip_matches | deep_out_subsumed / deep_out | deep_summary_subsumed / deep_summary |
+| app | run | points | pub_edge | edge | paths | deep_out | deep_summary | deep_assign | site_out | deep_under | site_source_points_always | site_source_points_conditional | max_sites_per_function | deep_skip_calls | deep_skip_matches | deep_out_subsumed / deep_out | deep_summary_subsumed / deep_summary |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | apk/noto | control | 100 | n/a | n/a | 400 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
 | apk/noto | deep | 120 | n/a | n/a | 410 | 8 | n/a | 7 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 2 / 8 (25.0%) | n/a |
@@ -2395,7 +2395,7 @@ mod tests {
         assert_eq!(bounds["deep_out"].violations, 1);
         assert_eq!(bounds["deep_out"].worst.as_ref().unwrap().rows, 9);
         // A run without deep reads has none.
-        assert!(read_bounds(&json!({"relations": {"locals": 1}})).is_empty());
+        assert!(read_bounds(&json!({"relations": {"points": 1}})).is_empty());
         assert!(read_bounds(&Value::Null).is_empty());
     }
 

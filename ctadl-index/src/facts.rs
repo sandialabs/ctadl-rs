@@ -225,7 +225,7 @@ impl Path {
     #[inline]
     fn id(self) -> Option<PathId> {
         // SAFETY: a `Path` other than `EMPTY` holds the bits of a `PathId` that `from_id` was
-        // given, or that the LSM provider copied out of such a `Path`.
+        // given.
         (self != Path::EMPTY).then(|| unsafe { PathId::from_raw_unchecked(self.0.get()) })
     }
 
@@ -239,6 +239,20 @@ impl Path {
             tail: tail.id(),
             hash,
         })))
+    }
+
+    /// `head · tail` if that path was ever interned, which the caller has normalized as
+    /// [`Path::cons`] requires. Never inserts, so a miss leaves nothing behind: no interned path
+    /// is `head · tail`.
+    #[inline]
+    pub fn try_cons(head: &cir::PathSegment, tail: Path) -> Option<Path> {
+        let hash = suffix_hash(head, tail.suffix_hash());
+        PathId::try_get(&PathNode {
+            head: head.clone(),
+            tail: tail.id(),
+            hash,
+        })
+        .map(|id| Path::from_id(Some(id)))
     }
 
     #[inline]
@@ -290,12 +304,6 @@ impl Path {
         self.iter().count()
     }
 
-    /// Whether this handle was handed out by the interner, for handles read back from storage
-    /// that bypassed it. Always true for a `Path` made by safe code.
-    pub fn is_valid(&self) -> bool {
-        self.is_empty() || PathId::from_raw(self.0.get()).is_some()
-    }
-
     /// The handle's bits: [`Path::EMPTY`]'s, which are 1, or the [`PathId`]'s. Distinct paths
     /// have distinct bits.
     #[inline]
@@ -344,15 +352,16 @@ impl Path {
         )
     }
 
-    /// Parses a path in the canonical grammar ([`cir::path_syntax`]).
+    /// Parses a path in the canonical grammar ([`cir::path_syntax`]), index segments `[c]` and
+    /// `[π]` included ([`cir::parse_segments_with_index`]).
     ///
     /// Not injective, and deliberately so: parsing normalizes through [`Path::from_accesses`],
     /// which sums adjacent offset runs and drops `Offset(0)`. So `".[1].[2]"` and `".[3]"` both
     /// yield `Offset(3)`, and `".x.[0]"` yields just `.x`. That is a *semantic* property of this
-    /// type (see the type docs), not a parsing one -- [`cir::parse_segments`] gives the segments
-    /// exactly as written if you need them.
+    /// type (see the type docs), not a parsing one -- [`cir::parse_segments_with_index`] gives
+    /// the segments exactly as written if you need them.
     pub fn parse(s: &str) -> Result<Self, cir::PathSyntaxError> {
-        cir::parse_segments(s).map(Self::from_accesses)
+        cir::parse_segments_with_index(s).map(Self::from_accesses)
     }
 
     /// Returns the canonical string representation, e.g. `.foo.bar`, `.foo.[8]`, `.\[_elem_]`.
@@ -419,7 +428,9 @@ impl Path {
             cir::PathSegment::Field(_)
             | cir::PathSegment::Offset(_)
             | cir::PathSegment::Deref
-            | cir::PathSegment::Value => true,
+            | cir::PathSegment::Value
+            | cir::PathSegment::Index(_)
+            | cir::PathSegment::IndexUnknown => true,
         })
     }
 
@@ -450,8 +461,7 @@ impl Path {
     }
 
     /// Every component-wise split of this path, as `(key, rest)` with `self == key · rest`, so
-    /// that `match_prefix(self, key) == Some(rest)`. Together with [`Path::prefix_keys_wild`]
-    /// this spells out every prefix [`match_prefix`] accepts, as join keys.
+    /// that `match_prefix(self, key) == Some(rest)`.
     ///
     /// `rest` is a tail of this path, so it shares its storage; each `key` is interned anew.
     pub fn prefix_keys(&self) -> Vec<(Path, Path)> {
@@ -465,44 +475,6 @@ impl Path {
             rest = rest.tail();
         }
         out
-    }
-
-    /// The splits of this path at an offset component, as `(key, rest)` where `rest` begins
-    /// with that offset, `[n]`: a prefix `key.[m]` matches for **any** `m != n`, yielding the
-    /// suffix `[n - m] · tail` where `rest = [n] · tail` — the offset arithmetic
-    /// [`match_prefix`] performs on its last component. A rule that joins on the wild key
-    /// matches it with [`Path::wild_rest`]; the case `m == n` is the exact key `key.[n]` of
-    /// [`Path::prefix_keys`], so a wild match excludes it. A `#value` component splits the same
-    /// way, `rest` beginning with `#value`, and matches every `key.[m]`.
-    pub fn prefix_keys_wild(&self) -> Vec<(Path, Path)> {
-        let comps: Vec<cir::PathSegment> = self.iter().cloned().collect();
-        let mut out = Vec::new();
-        // `rest` is `comps[k..]`, a tail of this path.
-        let mut rest = *self;
-        for k in 0..comps.len() {
-            if matches!(
-                comps[k],
-                cir::PathSegment::Offset(_) | cir::PathSegment::Value
-            ) {
-                let key = Path::from_accesses(comps[..k].iter().cloned());
-                out.push((key, rest));
-            }
-            rest = rest.tail();
-        }
-        out
-    }
-
-    /// The match of a wild split's `rest` (see [`Path::prefix_keys_wild`]) against a prefix
-    /// `key.[m]`: the offset adjustment and the suffix after it. `[n]·tail` matches when
-    /// `n != m` (the case `n == m` is an exact key) and gives `(n - m, tail)`; `#value·tail`
-    /// matches any `m` and gives `(0, #value·tail)`, since `[m].#value = #value`.
-    #[inline]
-    pub fn wild_rest(&self, m: i64) -> Option<(i64, Path)> {
-        match self.head()? {
-            cir::PathSegment::Offset(Offset(n)) if *n != m => Some((n - m, self.tail())),
-            cir::PathSegment::Value => Some((0, *self)),
-            _ => None,
-        }
     }
 
     /// Splits off a trailing offset component: `key.[m]` gives `(key, m)`. `None` for the empty
@@ -825,7 +797,7 @@ impl Display for GlobalId {
 
 /// The root of a reachability or summary row: a formal (the return is
 /// `Formal(RETURN_INDEX)`), a global, or a site. Packed in four bytes, since it is a column of
-/// `locals`: a formal's `i16` in the low 16 bits, the top bit and the global's name id, or
+/// `points`' rows: a formal's `i16` in the low 16 bits, the top bit and the global's name id, or
 /// `ROOT_SITE_BASE + s` for site `s`, which lies between the two.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Default)]
 #[repr(transparent)]
@@ -841,7 +813,7 @@ pub type SiteKey = (FunctionId, FlowVariable, Path);
 
 immortal::id_handle! {
     /// One deep result: the root a deep read's result flows from inside its function.
-    /// Only `locals` sources carry it, so it is never saved. Its ids stay below `2^30`, so
+    /// Only `points` values carry it, so it is never saved. Its ids stay below `2^30`, so
     /// `ROOT_SITE_BASE + id` fits under [`ROOT_GLOBAL`].
     pub struct DeepResultId(SiteKey) in 256 shards, 30 bits;
 }
@@ -920,23 +892,6 @@ impl Root {
             RootKind::Site(s)
         } else {
             RootKind::Formal(FormalIndex::new(self.0 as u16 as i16))
-        }
-    }
-
-    /// The bits, for the LSM store.
-    pub fn raw(self) -> u32 {
-        self.0
-    }
-
-    /// Whether a global root's name or a site root's id was handed out, for roots read back
-    /// from storage that bypassed the interners.
-    pub fn is_valid(&self) -> bool {
-        if self.is_global() {
-            Str::from_raw(self.0 & !ROOT_GLOBAL).is_some()
-        } else if self.is_site() {
-            DeepResultId::from_raw(self.0 - ROOT_SITE_BASE).is_some()
-        } else {
-            true
         }
     }
 
@@ -1316,10 +1271,11 @@ pub struct ImportId(pub u32);
 
 /// A variable with metadata that relates it to functions and call sites
 ///
-/// Flow variables are crafted to be 8 bytes. There are five variants, four of them told apart by
+/// Flow variables are crafted to be 8 bytes. There are six variants, four of them told apart by
 /// the top 2 bits. The Local variable is represented with its [`Str`]'s 32-bit id, and the Global
 /// shares its tag, with bit 61 set, and is its name's 32-bit id. The Formal is an i16. And the
-/// Packed Call Arg similarly only requires 62 bits.
+/// Packed Call Arg similarly only requires 62 bits. A deep-read Site shares the Uninit tag, with
+/// its [`DeepResultId`]'s id, which is never zero, as the payload: Uninit is the zero payload.
 #[derive(Clone, Copy, Eq, PartialOrd, Ord, PartialEq, Hash, Default)]
 pub struct FlowVariable(u64);
 
@@ -1339,6 +1295,10 @@ pub enum FlowVariableKind {
     Formal(FormalIndex),
     CallArg(PackedCallArg),
     Global(GlobalId),
+    /// The root a deep read's result flows from inside its function, as a [`Root::site`] is in
+    /// `points`. Symbolic but never published, so never saved: serializing one is an error.
+    #[serde(skip)]
+    Site(DeepResultId),
 }
 
 impl From<FlowVariableKind> for FlowVariable {
@@ -1356,6 +1316,7 @@ impl From<FlowVariableKind> for FlowVariable {
                 FlowVariable(val | TAG_CALL_ARG)
             }
             FlowVariableKind::Global(g) => FlowVariable(g.0.raw() as u64 | TAG_LOCAL | GLOBAL_BIT),
+            FlowVariableKind::Site(s) => FlowVariable(TAG_UNINIT | s.raw() as u64),
         }
     }
 }
@@ -1375,6 +1336,21 @@ impl FlowVariable {
 
     pub fn global(g: GlobalId) -> Self {
         FlowVariableKind::Global(g).into()
+    }
+
+    /// The deep-read site `s`. No local, formal, call vertex or global, and no root of
+    /// [`FlowVariable::as_root`]: it is never published.
+    pub fn site(s: DeepResultId) -> Self {
+        FlowVariableKind::Site(s).into()
+    }
+
+    /// The variable of root `r` in its own function: a formal, a global or a site.
+    pub fn from_root(r: Root) -> Self {
+        match r.kind() {
+            RootKind::Formal(i) => FlowVariable::formal_index(i),
+            RootKind::Global(g) => FlowVariable::global(g),
+            RootKind::Site(s) => FlowVariable::site(s),
+        }
     }
 
     /// The vertex of root `r` at the call `insn`: the actual of a formal, and a global itself,
@@ -1434,7 +1410,10 @@ impl FlowVariable {
 
     pub fn kind(&self) -> FlowVariableKind {
         match self.0 & TAG_MASK {
-            TAG_UNINIT => FlowVariableKind::Uninit,
+            TAG_UNINIT => match self.as_site() {
+                Some(s) => FlowVariableKind::Site(s),
+                None => FlowVariableKind::Uninit,
+            },
             TAG_LOCAL if self.is_global() => FlowVariableKind::Global(GlobalId(self.local_str())),
             TAG_LOCAL => FlowVariableKind::Local(self.local_str()),
             TAG_FORMAL => {
@@ -1450,7 +1429,19 @@ impl FlowVariable {
     }
 
     pub fn is_uninit(&self) -> bool {
-        (self.0 & TAG_MASK) == TAG_UNINIT
+        self.0 == TAG_UNINIT
+    }
+
+    /// True for a deep-read site ([`FlowVariable::site`]).
+    pub fn is_site(&self) -> bool {
+        (self.0 & TAG_MASK) == TAG_UNINIT && self.0 != TAG_UNINIT
+    }
+
+    pub fn as_site(&self) -> Option<DeepResultId> {
+        self.is_site().then(|| {
+            // SAFETY: the payload is `raw()` of a `DeepResultId` `FlowVariable::site` was handed.
+            unsafe { DeepResultId::from_raw_unchecked(self.0 as u32) }
+        })
     }
 
     pub fn is_local(&self) -> bool {
@@ -1463,12 +1454,6 @@ impl FlowVariable {
 
     pub fn is_call_arg(&self) -> bool {
         (self.0 & TAG_MASK) == TAG_CALL_ARG
-    }
-
-    /// Whether a `Local`'s or a `Global`'s [`Str`] was handed out, for variables read back from
-    /// storage that bypassed the interner. True for every other variant.
-    pub fn is_valid(&self) -> bool {
-        (self.0 & TAG_MASK) != TAG_LOCAL || Str::from_raw(self.0 as u32).is_some()
     }
 }
 
@@ -1517,10 +1502,11 @@ impl FlowVariable {
             (Formal(a), Formal(b)) => a.cmp(&b),
             (CallArg(a), CallArg(b)) => a.0.cmp(&b.0),
             (Global(a), Global(b)) => a.content_cmp(&b),
+            (Site(a), Site(b)) => a.cmp(&b),
             // Different variants: order by the tag, which is what the derived `Ord` does too (a
-            // global after a local, as its bit 61 makes it).
+            // global after a local, as its bit 61 makes it, and a site after uninit).
             _ => {
-                let rank = |v: &FlowVariable| (v.0 & TAG_MASK, v.is_global());
+                let rank = |v: &FlowVariable| (v.0 & TAG_MASK, v.is_global(), v.is_site());
                 rank(self).cmp(&rank(other))
             }
         }
@@ -1531,6 +1517,7 @@ impl Display for FlowVariable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind() {
             FlowVariableKind::Uninit => write!(f, "uninit"),
+            FlowVariableKind::Site(s) => write!(f, "{s}"),
             FlowVariableKind::Local(name) => write!(f, "local({name})"),
             FlowVariableKind::Formal(index) => write!(f, "formal({index})"),
             FlowVariableKind::Global(g) => write!(f, "{g}"),
@@ -1594,27 +1581,13 @@ impl TryFrom<&cir::VariableRef> for FlowVariable {
 }
 
 /// An access path: a variable and its path. The fact-level form of [`cir::AccessPath`].
-///
-/// The third field is padding: it makes the 4-byte [`Path`] fill the vertex's 16 bytes, so the
-/// LSM provider, which stores and compares a value's raw bytes, never reads an uninitialized one.
-/// Build a vertex with [`FlowVertex::new`]; patterns skip the pad with `..`.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Serialize, Deserialize)]
-pub struct FlowVertex(pub FlowVariable, pub Path, #[serde(skip)] pub VertexPad);
-
-/// [`FlowVertex`]'s padding: four bytes that are always zero.
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
-pub struct VertexPad(u32);
+pub struct FlowVertex(pub FlowVariable, pub Path);
 
 impl FlowVertex {
     #[inline]
     pub const fn new(var: FlowVariable, path: Path) -> Self {
-        FlowVertex(var, path, VertexPad(0))
-    }
-
-    /// Whether the handles in this vertex were handed out, for vertices read back from storage
-    /// that bypassed the interners.
-    pub fn is_valid(&self) -> bool {
-        self.0.is_valid() && self.1.is_valid() && self.2 == VertexPad(0)
+        FlowVertex(var, path)
     }
 }
 
@@ -2315,7 +2288,6 @@ mod tests {
             assert_eq!(r.as_global(), None);
             assert_eq!(r.kind(), RootKind::Site(s));
             assert_eq!(Root::from(r.kind()), r);
-            assert!(r.is_valid());
             assert!(!r.isout(FormalType::Copied, &Path::empty()));
             assert!(!r.isout(FormalType::Shared, &Path::parse(".f").unwrap()));
             assert_eq!(format!("{r}"), format!("site#{}", s.raw()));
@@ -2335,8 +2307,8 @@ mod tests {
         let formal = Root::formal((-1i16).into());
         let site = Root::site(deep_result(1));
         let global = Root::global(GlobalId::new("Lcom/C;"));
-        assert_eq!(formal.raw(), ROOT_SITE_BASE);
-        assert!(site.raw() > ROOT_SITE_BASE && site.raw() < ROOT_GLOBAL);
+        assert_eq!(formal.0, ROOT_SITE_BASE);
+        assert!(site.0 > ROOT_SITE_BASE && site.0 < ROOT_GLOBAL);
         assert_ne!(formal, site);
         assert_eq!(formal.as_formal(), Some(RETURN_INDEX.into()));
         assert_eq!(site.as_site(), Some(deep_result(1)));
@@ -2360,7 +2332,7 @@ mod tests {
         let g = FlowVariable::global(GlobalId::new("x"));
         let l = FlowVariable::local(Str::from("x"));
         assert_ne!(g, l);
-        assert!(g.is_global() && !g.is_local() && g.is_valid());
+        assert!(g.is_global() && !g.is_local());
         assert!(l.is_local() && !l.is_global());
         assert_eq!(g.as_global(), Some(GlobalId::new("x")));
         assert_eq!(g.as_root(), Some(Root::global(GlobalId::new("x"))));
@@ -2371,6 +2343,40 @@ mod tests {
         let rows = vec![(FunctionId::new(1), g, Path::empty(), l, Path::empty())];
         schema::assign::try_save(dir.path(), rows.clone()).unwrap();
         assert_eq!(schema::assign::try_load(dir.path()).unwrap(), rows);
+    }
+
+    /// A deep-read site is a flow variable of its own kind: no local, formal, call vertex,
+    /// global or uninit variable, no root of `as_root`, and never serialized.
+    #[test]
+    fn site_flow_variable_round_trips() {
+        let (s1, s2) = (deep_result(1), deep_result(2));
+        let v = FlowVariable::site(s1);
+        assert!(v.is_site());
+        assert_eq!(v.as_site(), Some(s1));
+        assert_eq!(v.kind(), FlowVariableKind::Site(s1));
+        assert_eq!(FlowVariable::from(v.kind()), v);
+        assert!(!(v.is_local() || v.is_formal() || v.is_call_arg() || v.is_global()));
+        assert!(!v.is_uninit() && FlowVariable::default().is_uninit());
+        assert!(!FlowVariable::default().is_site());
+        assert_eq!(v.as_root(), None);
+        assert_eq!(FlowVariable::from_root(Root::site(s1)), v);
+        assert_eq!(format!("{v}"), format!("{s1}"));
+        assert_ne!(v, FlowVariable::site(s2));
+        assert_eq!(
+            v.content_cmp(&FlowVariable::site(s2)),
+            s1.cmp(&s2),
+            "sites order by id"
+        );
+        assert_eq!(
+            FlowVariable::default().content_cmp(&v),
+            std::cmp::Ordering::Less
+        );
+        assert!(serde_json::to_string(&v).is_err());
+        for r in [Root::formal(0i16.into()), Root::formal(RETURN_INDEX.into())] {
+            assert_eq!(FlowVariable::from_root(r).as_root(), Some(r));
+        }
+        let g = Root::global(GlobalId::new("x"));
+        assert_eq!(FlowVariable::from_root(g).as_root(), Some(g));
     }
 
     /// The deep tables read back what was written, a global root and a `#value` path
@@ -2559,15 +2565,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Option<Path>>(), 4);
         assert_eq!(std::mem::size_of::<(Path, FormalIndex, Path)>(), 12);
         assert_eq!(std::mem::size_of::<FlowVertex>(), 16);
-        assert_eq!(
-            std::mem::size_of::<FlowVertex>(),
-            std::mem::size_of::<FlowVariable>()
-                + std::mem::size_of::<Path>()
-                + std::mem::size_of::<VertexPad>()
-        );
         // The empty path's bits are never a `PathId`'s.
         assert_eq!(PathId::from_raw(Path::EMPTY.0.get()), None);
-        assert!(Path::EMPTY.is_valid());
         assert_eq!(Path::default(), Path::EMPTY);
     }
 
@@ -3103,83 +3102,84 @@ mod tests {
             Path::parse(".a..b").unwrap_err().kind,
             PathSyntaxErrorKind::EmptySegment
         );
+        // Brackets that start like a number but are not decimal are neither an offset nor an
+        // index. (`.[_elem_]` is the index `_elem_`: see `test_path_index_segments`.)
         assert_eq!(
-            Path::parse(".[_elem_]").unwrap_err().kind,
-            PathSyntaxErrorKind::InvalidOffset("_elem_".into())
+            Path::parse(".[0x2a]").unwrap_err().kind,
+            PathSyntaxErrorKind::InvalidOffset("0x2a".into())
         );
     }
-}
 
-#[cfg(test)]
-mod prefix_key_tests {
-    use super::*;
-
-    fn p(s: &str) -> Path {
-        Path::parse(s).unwrap()
-    }
-
-    /// Every `(path, prefix)` pair agrees with `match_prefix`: the suffix it returns is exactly
-    /// what the keys of `path` reconstruct for `prefix`, and nothing else matches.
+    /// The index segments `[c]` and `[π]` parse and print as `.[c]` and `.[π]`, apart from an
+    /// offset and from a field spelled with brackets; and `match_prefix_split` treats an index
+    /// like a field: matched exactly, with no offset arithmetic.
     #[test]
-    fn prefix_keys_agree_with_match_prefix() {
-        let paths: Vec<Path> = [
-            "",
-            ".x",
-            ".y",
-            ".x.y",
-            ".x.[4]",
-            ".x.[1]",
-            ".x.[4].y",
-            ".x.[1].y",
-            ".[4]",
-            ".[1]",
-            ".[4].deref",
-            ".[7].deref.[2]",
-            ".x.y.z",
-            ".deref",
-            ".deref.[8]",
-            ".deref.[8].x",
-            ".#value",
-            ".x.#value",
-            ".[4].x.#value",
-        ]
-        .iter()
-        .map(|s| p(s))
-        .collect();
-        for path in &paths {
-            let keys = path.prefix_keys();
-            let wild_keys = path.prefix_keys_wild();
-            for prefix in &paths {
-                let expected = match_prefix(path, prefix);
-                // Reconstruct from the keys: an exact key equal to `prefix`, or a wild key whose
-                // `prefix` is `key.[m]`.
-                let mut found: Vec<Path> = Vec::new();
-                for (key, rest) in &keys {
-                    if key == prefix {
-                        found.push(*rest);
-                    }
-                }
-                for (key, rest) in &wild_keys {
-                    if let Some((pk, m)) = prefix.split_trailing_offset()
-                        && pk == *key
-                        && let Some((adj, tail)) = rest.wild_rest(m)
-                    {
-                        found.push(Path::from_accesses(
-                            std::iter::once(cir::PathSegment::Offset(cir::Offset(adj)))
-                                .chain(tail.iter().cloned()),
-                        ));
-                    }
-                }
-                found.sort();
-                found.dedup();
-                assert_eq!(
-                    found,
-                    expected.into_iter().collect::<Vec<_>>(),
-                    "path={} prefix={}",
-                    path.to_dot_string(),
-                    prefix.to_dot_string()
-                );
-            }
+    fn test_path_index_segments() {
+        use ctadl_ir::cir::PathSegment;
+        let idx = |c: &str| PathSegment::Index(c.into());
+
+        let path = Path::parse(".a.[c].[π]").unwrap();
+        assert_eq!(
+            path.iter().cloned().collect::<Vec<_>>(),
+            vec![PathSegment::field("a"), idx("c"), PathSegment::IndexUnknown]
+        );
+        assert_eq!(path.to_string(), ".a.[c].[π]");
+        assert_eq!(Path::parse(&path.to_string()).unwrap(), path);
+
+        // Constants that would read as an offset or as `π` escape their first character.
+        for (segs, text) in [
+            (vec![idx("8")], r".[\8]"),
+            (vec![idx("-1")], r".[\-1]"),
+            (vec![idx("π")], r".[\π]"),
+            (vec![idx("a]b"), idx(r"x\y")], r".[a\]b].[x\\y]"),
+            (vec![idx(r#""cur""#)], r#".["cur"]"#),
+            (vec![idx("a.b")], ".[a.b]"),
+            (vec![idx("_elem_")], ".[_elem_]"),
+            (
+                vec![PathSegment::offset(8), idx("8"), PathSegment::field("[8]")],
+                r".[8].[\8].\[8]",
+            ),
+        ] {
+            let path = Path::from_accesses(segs.clone());
+            assert_eq!(path.to_dot_string(), text, "{segs:?}");
+            assert_eq!(Path::parse(text).unwrap(), path, "{text}");
         }
+
+        // An index is matched like a field: exactly, never rebased like an offset.
+        let path = Path::parse(".a.[c].f").unwrap();
+        let rest = Path::parse(".f").unwrap();
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[c]").unwrap()),
+            Some((None, rest))
+        );
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[d]").unwrap()),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(&path, &Path::parse(".a.[π]").unwrap()),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[\\8].f").unwrap(),
+                &Path::parse(".[8]").unwrap()
+            ),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[8].f").unwrap(),
+                &Path::parse(".[\\8]").unwrap()
+            ),
+            None
+        );
+        assert_eq!(
+            match_prefix_split(
+                &Path::parse(".[π].f").unwrap(),
+                &Path::parse(".[π]").unwrap()
+            ),
+            Some((None, rest))
+        );
     }
 }

@@ -201,6 +201,45 @@ fn test_access_path_normalizes() {
     assert_eq!(path_to_string(&ap.segments), ".[30].deref");
 }
 
+/// An index `[c]` or `[π]` is a memory access like a field: no equation relates it to an offset,
+/// so normal form keeps it apart from one, and like a field it is void after `#value`.
+#[test]
+fn test_index_segments_normal_form() {
+    use crate::cir::path::{PathClass, classify, normalize};
+    let c = || PathSegment::Index("c".into());
+    let o = PathSegment::offset;
+    // `[c]` after `.[8]` stays apart, and offsets on either side of it do not sum.
+    assert_eq!(normalize([o(8), c()]), vec![o(8), c()]);
+    assert_eq!(normalize([o(8), c(), o(-8)]), vec![o(8), c(), o(-8)]);
+    assert_eq!(
+        normalize([o(8), PathSegment::IndexUnknown, o(0)]),
+        vec![o(8), PathSegment::IndexUnknown]
+    );
+    // The index constant `8` is not the offset `[8]`.
+    assert_ne!(
+        normalize([PathSegment::Index("8".into())]),
+        normalize([o(8)])
+    );
+    assert_eq!(classify(&[o(8), c()]), PathClass::Location);
+    assert_eq!(classify(&[c(), o(8)]), PathClass::Address);
+    // An index is a memory access like a field: `#value.[c]` and `#value.[π]` are void.
+    assert_eq!(
+        normalize([PathSegment::Value, c()]),
+        vec![PathSegment::Value, c()]
+    );
+    assert_eq!(classify(&[PathSegment::Value, c()]), PathClass::Void);
+    assert_eq!(
+        classify(&[PathSegment::Value, PathSegment::IndexUnknown]),
+        PathClass::Void
+    );
+    // Void is checked before address.
+    assert_eq!(classify(&[PathSegment::Value, c(), o(8)]), PathClass::Void);
+    assert_eq!(
+        classify(&[PathSegment::Value, c(), PathSegment::Deref]),
+        PathClass::Void
+    );
+}
+
 #[test]
 fn test_offset_newtype() {
     // Test Offset newtype

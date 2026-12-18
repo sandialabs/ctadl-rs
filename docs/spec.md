@@ -180,10 +180,8 @@ separately.
 
 ### 4.2 Analysis
 
-- **Engines.** Index and query rules are written once as Datalog in Rust with
-  [Ascent](https://s-arash.github.io/ascent/) and compiled into engines that differ only in
-  execution and storage: serial, parallel (rayon), and serial with large relations in
-  memory-mapped LSM stores.
+- **Engines.** Index and query rules are written as Datalog in Rust with
+  [Ascent](https://s-arash.github.io/ascent/), and run on serial and parallel engines.
 - **Semantics.** What the analysis computes is [ir.md](ir.md)'s least labeling: local flow is
   its assignment rules, flow- and path-insensitive, with order kept only as far as SSA keeps
   it. The engines approximate it, and every deviation is a row of the
@@ -222,11 +220,11 @@ separately.
 - **Call resolution.** Call targets (receiver types, function pointers) flow as data, and a
   target reaching an indirect call resolves it, so call graph and data flow share one
   fixpoint. Virtual calls go through a ladder: super calls, dispatch models, class hierarchy
-  analysis for sites with few targets, hybrid inlining for the rest. Hybrid inlining is the
-  compositional answer to virtual calls: a flow that depends on a call target passed in as a
-  parameter is kept in the summary, conditional on that target (a *decision*), and applied at
-  callers that establish it. The summary is still computed once, without knowing the callers,
-  and context sensitivity appears only where needed.
+  analysis for sites with few targets, and an implementation of hybrid inlining for the rest.
+  Hybrid inlining is the compositional answer to virtual calls: a flow that depends on a call
+  target passed in as a parameter is kept in the summary, and applied at the callers that pass
+  that target. The summary is still computed once, without knowing the callers, and context
+  sensitivity appears only where needed.
 - **Aliasing** is [ir.md](ir.md#assignment)'s backward rule. The index implements it as a local
   Andersen-style analysis of each formal's and global's copy aliases, so a store through an
   alias still yields a summary (`l = p1; l.f = p2` gives `p2 -> p1.f`), and the query as a

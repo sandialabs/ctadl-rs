@@ -9,14 +9,18 @@ use ctadl_ir::ProgramInfo;
 use ctadl_ir::cir::builder::FunctionBuilder;
 use ctadl_ir::cir::call::{CallEdges, CallObject, CallStyle};
 use ctadl_ir::cir::{AccessPath, Exp, FunctionData, Functions, ParameterType, Program, ReturnType};
-use std::num::NonZeroUsize;
+use simple::access_path::PtVal;
+use simple::analysis::HybridAnalysis;
+use simple::ir::{Proc, Stmt};
+
+use ctadl_index_simple as simple;
 
 /// Lowers one C translation unit. This function and [`index_program`] are test helpers
 /// that belong to the engine. `ctadl-c` has almost the same helpers, but the engine keeps
 /// its own thirty lines instead of reaching into a front end's private code. The crates
 /// depend on each other in the other direction, and sharing them would need a
 /// dev-dependency cycle in both directions.
-fn program_from_string(src: &str) -> (ctadl_ir::Program, String) {
+pub(crate) fn program_from_string(src: &str) -> (ctadl_ir::Program, String) {
     let (program, failed, dump) =
         ctadl_c::parse_c_program(src).expect("Failed to parse C program.");
     assert!(!failed, "Input Program failed to parse without error");
@@ -29,7 +33,7 @@ fn program_from_string(src: &str) -> (ctadl_ir::Program, String) {
 
 /// Runs SSA, then code generation. Returns the facts the taint index runs on, and the
 /// source info that names their functions.
-fn index_program(program: ctadl_ir::Program) -> (IndexFacts, IndexSourceInfo) {
+pub(crate) fn index_program(program: ctadl_ir::Program) -> (IndexFacts, IndexSourceInfo) {
     let mut program_info = ProgramInfo {
         program,
         ..Default::default()
@@ -81,175 +85,6 @@ fn with_deep_fact(facts: &mut IndexFacts, id_map: &IdMap) {
     ));
 }
 
-/// The two engines are one rule text under two macros, so they must agree on every
-/// relation they return, and on the sizes of the internal ones they do not. Run the parallel
-/// engine on more threads than the program has functions so the rules actually interleave.
-/// Both runs are treated as stopped, so they must also count the same `locals` rows per
-/// function.
-#[test_log::test]
-fn parallel_engine_matches_serial() {
-    let (program, _) = program_from_string(SRC);
-    let (mut facts, source_info) = index_program(program);
-    with_deep_fact(&mut facts, &source_info.sites);
-    let id_map = Some(&source_info.sites);
-
-    let config = stopped_config();
-    let serial = taint_index_with_config(facts.clone(), config.clone(), id_map);
-    let parallel = taint_index_with_config(
-        facts,
-        IndexConfig {
-            parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-            ..config
-        },
-        id_map,
-    );
-
-    // The fixture only proves anything if the hybrid machinery actually ran.
-    assert!(
-        serial.stats.hybrid_resolvent > 0,
-        "fixture derived no resolvents"
-    );
-    assert!(
-        serial.stats.hybrid_context_assign > 0,
-        "fixture derived no context_assign rows"
-    );
-    assert!(
-        !serial.stats.heavy_functions.is_empty(),
-        "fixture has no heavy function"
-    );
-    assert!(
-        !serial.deep_assign.is_empty(),
-        "fixture derived no deep site"
-    );
-    assert_eq!(
-        serial.stats.profile.site_source_locals_always,
-        parallel.stats.profile.site_source_locals_always
-    );
-    assert_same_index(serial, parallel);
-}
-
-/// The LSM storage holds the same relations as the tries, so the engine must derive the
-/// same index, serial or parallel. A tiny write buffer makes every index spill into several
-/// runs and merge them, and so does a tiny memory budget: one byte, which leaves room for no
-/// buffer at all and writes every tuple as a run of its own, and a few KiB, which leaves
-/// room for a few.
-/// Every run is treated as stopped, so each must count the same `locals` rows per function.
-#[test_log::test]
-fn lsm_storage_matches_memory() {
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    let id_map = Some(&source_info.sites);
-
-    let config = stopped_config();
-    let memory = taint_index_with_config(facts.clone(), config.clone(), id_map);
-    assert!(memory.stats.profile.bytes_per_row.is_empty());
-    let default_limit = lsm::ascent_provider::DEFAULT_MEMTABLE_LIMIT;
-    for threads in [1, 2, 4] {
-        for (memtable_limit, budget) in [
-            (4, None),
-            (default_limit, Some(1)),
-            (default_limit, Some(4 << 10)),
-        ] {
-            lsm::ascent_provider::set_memtable_limit(memtable_limit);
-            lsm::set_memory_budget(budget);
-            let on_lsm = taint_index_with_config(
-                facts.clone(),
-                IndexConfig {
-                    storage: Storage::Lsm,
-                    parallelism: Parallelism::from_jobs(threads),
-                    ..config.clone()
-                },
-                id_map,
-            );
-            lsm::ascent_provider::set_memtable_limit(default_limit);
-            lsm::set_memory_budget(None);
-            // A change to a column type or an index list shows up here. `alias_of_formal` is
-            // read by its first two columns, whose 12 bytes pad to 16 before the third
-            // column's 4.
-            let bytes_per_row: Vec<_> = on_lsm
-                .stats
-                .profile
-                .bytes_per_row
-                .iter()
-                .map(|(rel, &bytes)| (rel.as_str(), bytes))
-                .collect();
-            assert_eq!(
-                bytes_per_row,
-                [
-                    ("actual_param", 32),
-                    ("alias_of_formal", 24),
-                    ("assign_like", 40),
-                    ("call_target_assign_like", 32),
-                    ("call_target_edge", 32),
-                    ("call_target_key", 24),
-                    ("locals", 32),
-                    ("locals_key", 24),
-                    ("locals_key_wild", 24),
-                    ("prog_store", 16),
-                    ("reach_vp", 16),
-                ]
-            );
-            assert_same_index(memory.clone(), on_lsm);
-        }
-    }
-}
-
-/// Under a memory budget, the LSM's write buffers never hold more than the budget together,
-/// on one thread or several. The budget and the buffers' peak are process-wide, so the test
-/// re-runs itself as a child process that runs nothing else, and the child does the checking.
-#[test]
-fn lsm_budget_bounds_write_buffers() {
-    const CHILD_ENV: &str = "CTADL_TEST_LSM_BUDGET_BOUNDS_WRITE_BUFFERS";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "index_engine_tests::lsm_budget_bounds_write_buffers",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD_ENV, "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "the child failed");
-        return;
-    }
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    for threads in [1, 2, 4] {
-        // Unbudgeted, the buffers peak above every budget below, so each one bites.
-        let mut peaks = Vec::new();
-        for budget in [None, Some(4 << 10), Some(8 << 10)] {
-            lsm::set_memory_budget(budget);
-            lsm::reset_memory_peak();
-            taint_index_with_config(
-                facts.clone(),
-                IndexConfig {
-                    storage: Storage::Lsm,
-                    parallelism: Parallelism::from_jobs(threads),
-                    ..IndexConfig::default()
-                },
-                Some(&source_info.sites),
-            );
-            assert_eq!(lsm::memory_in_use(), 0, "-j {threads}: buffers left behind");
-            peaks.push(lsm::memory_peak());
-            if let Some(budget) = budget {
-                assert!(
-                    lsm::memory_peak() <= budget,
-                    "-j {threads}: the buffers peaked at {} bytes, over the budget of {budget}",
-                    lsm::memory_peak()
-                );
-            }
-        }
-        assert!(
-            peaks[0] > 8 << 10,
-            "-j {threads}: unbudgeted, the buffers peaked at only {} bytes",
-            peaks[0]
-        );
-    }
-    lsm::set_memory_budget(None);
-}
-
 /// The default configuration, with each run treated as stopped at its fixpoint and any function
 /// with a row able to be heavy.
 fn stopped_config() -> IndexConfig {
@@ -259,55 +94,148 @@ fn stopped_config() -> IndexConfig {
     }
 }
 
-/// Asserts two runs of the same facts derived the same index: the same sizes of the internal
-/// relations, and the same rows in every returned relation, compared as multisets.
+/// An index run under the simple engine: what it saves, and the analysis's relations, which it
+/// derives but does not save.
+type SimpleRun = (IndexResult, Relations);
+
+/// An access path of the analysis, a vertex with S's field names.
+type SimpleAccessPath = simple::access_path::AccessPath;
+
+/// A lattice row's conditions, as a sorted list, so that rows compare.
+type CondList = Vec<simple::cond::Cond>;
+
+/// The analysis's relations as a run leaves them: the points-to sets, the edges, the published
+/// summary, the calls, the resolutions, the demanded paths and the raw facts.
+///
+/// Rows compare by their raw ids, as in [`assert_same_index`].
+#[derive(Clone, Debug)]
+struct Relations {
+    points: Vec<(Proc, SimpleAccessPath, PtVal, CondList)>,
+    edge: Vec<(Proc, SimpleAccessPath, SimpleAccessPath, CondList)>,
+    pub_edge: Vec<(Proc, SimpleAccessPath, SimpleAccessPath, CondList)>,
+    pub_points: Vec<(Proc, SimpleAccessPath, PtVal, CondList)>,
+    call_site: Vec<(Proc, Stmt, Proc, CondList)>,
+    resolve: Vec<(Proc, Stmt, Proc, CondList)>,
+    demand: Vec<(Proc, Stmt, SimpleAccessPath)>,
+    raw: Vec<(Proc, simple::analysis::Fact, simple::cond::Cond)>,
+}
+
+impl Relations {
+    fn of(h: &HybridAnalysis) -> Self {
+        fn conds(c: &simple::cond::Conds) -> CondList {
+            c.iter().cloned().collect()
+        }
+        Relations {
+            points: h
+                .points()
+                .iter()
+                .map(|(f, w, v, c)| (*f, *w, *v, conds(c)))
+                .collect(),
+            edge: h
+                .edge()
+                .iter()
+                .map(|(f, d, s, c)| (*f, *d, *s, conds(c)))
+                .collect(),
+            pub_edge: h
+                .pub_edge()
+                .iter()
+                .map(|(f, d, s, c)| (*f, *d, *s, conds(c)))
+                .collect(),
+            pub_points: h
+                .pub_points()
+                .iter()
+                .map(|(f, w, v, c)| (*f, *w, *v, conds(c)))
+                .collect(),
+            call_site: h
+                .call_site()
+                .iter()
+                .map(|(f, s, g, c)| (*f, *s, *g, conds(c)))
+                .collect(),
+            resolve: h
+                .resolve()
+                .iter()
+                .map(|(f, s, g, c)| (*f, *s, *g, conds(c)))
+                .collect(),
+            demand: h.demand().to_vec(),
+            raw: h.raw().to_vec(),
+        }
+    }
+}
+
+/// Indexes `facts` with the simple engine, keeping the analysis's relations as well.
+fn index_simple(facts: IndexFacts, config: IndexConfig, id_map: Option<&IdMap>) -> SimpleRun {
+    let (result, h) = simple::engine::run_keeping_analysis(EngineInput::new(facts, config, id_map));
+    (result, Relations::of(&h))
+}
+
+/// A run treated as stopped counts each function's `points` rows, every row once, and names the
+/// heavy functions; the resolution and deep machinery must have run for that to mean anything.
+#[test_log::test]
+fn a_stopped_run_counts_every_points_row() {
+    let (program, _) = program_from_string(SRC);
+    let (mut facts, source_info) = index_program(program);
+    with_deep_fact(&mut facts, &source_info.sites);
+    let id_map = Some(&source_info.sites);
+    let a = index_simple(facts.clone(), stopped_config(), id_map);
+    assert!(!a.1.resolve.is_empty(), "fixture derived no resolve rows");
+    assert!(
+        a.0.stats.conditional_edge > 0,
+        "fixture derived no conditional edge rows"
+    );
+    assert!(
+        !a.0.stats.heavy_functions.is_empty(),
+        "fixture has no heavy function"
+    );
+    assert!(!a.0.deep_assign.is_empty(), "fixture derived no deep site");
+    let b = index_simple(facts, stopped_config(), id_map);
+    assert_same_index(a, b);
+}
+
+/// Asserts two runs of the same facts derived the same index: the same counts in their stats, and
+/// the same rows in every returned relation and every relation of [`Relations`], compared as
+/// multisets.
 ///
 /// The rows are compared by their raw ids. Both runs share one process and one set of facts,
 /// so an id names the same function, variable, path or string in each.
-fn assert_same_index(a: IndexResult, b: IndexResult) {
-    // The internal relations first: a count that differs points straight at the rule group
-    // that diverged, which the output diff below would only show as a symptom.
-    let (s, p) = (&a.stats, &b.stats);
-    assert_eq!(s.final_locals, p.final_locals, "locals");
+fn assert_same_index(a: SimpleRun, b: SimpleRun) {
+    // The counts first: a count that differs points straight at the rule group that diverged,
+    // which the row diff below would only show as a symptom.
+    let (s, p) = (&a.0.stats, &b.0.stats);
+    assert_eq!(s.final_points, p.final_points, "points");
     assert_eq!(
         s.reached_variables, p.reached_variables,
         "reached variables"
     );
+    assert_eq!(s.final_resolve, p.final_resolve, "resolve");
+    assert_eq!(s.final_demand, p.final_demand, "demand");
+    assert_eq!(s.final_raw, p.final_raw, "raw");
+    assert_eq!(s.conditional_edge, p.conditional_edge, "conditional edge");
     assert_eq!(
-        s.hybrid_critical_summary, p.hybrid_critical_summary,
-        "critical_summary"
-    );
-    assert_eq!(s.hybrid_resolvent, p.hybrid_resolvent, "resolvent");
-    assert_eq!(
-        s.hybrid_context_assign, p.hybrid_context_assign,
-        "context_assign"
-    );
-    assert_eq!(
-        s.hybrid_context_locals, p.hybrid_context_locals,
-        "context_locals"
+        s.conditional_points, p.conditional_points,
+        "conditional points"
     );
     assert_eq!(
-        s.hybrid_context_summary, p.hybrid_context_summary,
-        "context_summary"
+        s.conditional_summary, p.conditional_summary,
+        "conditional pub_edge"
     );
     assert_eq!(s.heavy_functions, p.heavy_functions, "heavy functions");
     assert_eq!(
-        s.locals_total, p.locals_total,
-        "locals rows counted by function"
+        s.points_total, p.points_total,
+        "points rows counted by function"
     );
     assert_eq!(s.top_share_percent, p.top_share_percent, "top share");
     for stats in [s, p] {
         if !stats.profile.reached_fixpoint {
             assert_eq!(
-                stats.locals_total,
-                stats.final_locals + stats.hybrid_context_locals,
-                "the count by function missed locals rows"
+                stats.points_total,
+                stats.final_points + stats.conditional_points,
+                "the count by function missed points rows"
             );
         }
     }
-    // Every engine hands `assign_like` over grouped by function, before the multiset
+    // The engine hands `assign_like` over grouped by function, before the multiset
     // comparison below throws the order away.
-    for (side, result) in [("first", &a), ("second", &b)] {
+    for (side, (result, _)) in [("first", &a), ("second", &b)] {
         assert!(
             result.assign_like.is_sorted_by_key(|r| r.0),
             "{side} run's assign_like is not in function order"
@@ -316,35 +244,39 @@ fn assert_same_index(a: IndexResult, b: IndexResult) {
     assert_same_rows("", a, b);
 }
 
-/// Asserts `a` and `b` hold the same rows in every returned relation, as multisets, and fails
-/// naming the first relation that differs, prefixed by `context`. Ids are compared raw, as in
-/// [`assert_same_index`].
-fn assert_same_rows(context: &str, a: IndexResult, b: IndexResult) {
-    // No `..`: a relation added to `IndexResult` has to be added here too.
-    let IndexResult {
-        summary,
-        assign_like,
-        call_target_assign_like,
-        resolved_call,
-        const_reaches,
-        intent_pair,
-        paths,
-        external_function,
-        global_flow,
-        deep_summary,
-        deep_assign,
-        stats: _,
-    } = a;
+/// Asserts `a` and `b` hold the same rows in every returned relation and every relation of
+/// [`Relations`], as multisets, and fails naming the first relation that differs, prefixed by
+/// `context`. Ids are compared raw, as in [`assert_same_index`].
+fn assert_same_rows(context: &str, a: SimpleRun, b: SimpleRun) {
+    // No `..`: a relation added to `IndexResult` or `Relations` has to be added here too.
+    let (
+        IndexResult {
+            summary,
+            assign_like,
+            resolved_call,
+            intent_pair,
+            paths,
+            external_function,
+            global_flow,
+            deep_summary,
+            deep_assign,
+            stats: _,
+        },
+        Relations {
+            points,
+            edge,
+            pub_edge,
+            pub_points,
+            call_site,
+            resolve,
+            demand,
+            raw,
+        },
+    ) = a;
+    let (b, r) = b;
     assert_same_relation(context, "summary", summary, b.summary);
     assert_same_relation(context, "assign_like", assign_like, b.assign_like);
-    assert_same_relation(
-        context,
-        "call_target_assign_like",
-        call_target_assign_like,
-        b.call_target_assign_like,
-    );
     assert_same_relation(context, "resolved_call", resolved_call, b.resolved_call);
-    assert_same_relation(context, "const_reaches", const_reaches, b.const_reaches);
     assert_same_relation(context, "intent_pair", intent_pair, b.intent_pair);
     assert_same_relation(context, "paths", paths, b.paths);
     assert_same_relation(
@@ -356,6 +288,14 @@ fn assert_same_rows(context: &str, a: IndexResult, b: IndexResult) {
     assert_same_relation(context, "global_flow", global_flow, b.global_flow);
     assert_same_relation(context, "deep_summary", deep_summary, b.deep_summary);
     assert_same_relation(context, "deep_assign", deep_assign, b.deep_assign);
+    assert_same_relation(context, "points", points, r.points);
+    assert_same_relation(context, "edge", edge, r.edge);
+    assert_same_relation(context, "pub_edge", pub_edge, r.pub_edge);
+    assert_same_relation(context, "pub_points", pub_points, r.pub_points);
+    assert_same_relation(context, "call_site", call_site, r.call_site);
+    assert_same_relation(context, "resolve", resolve, r.resolve);
+    assert_same_relation(context, "demand", demand, r.demand);
+    assert_same_relation(context, "raw", raw, r.raw);
 }
 
 /// How many differing rows a failure of [`assert_same_relation`] prints.
@@ -394,11 +334,11 @@ fn assert_same_relation<T: Ord + std::fmt::Debug>(
     );
 }
 
-/// A run and a copy of it missing one `const_reaches` row differ, and the failure names the
-/// relation.
+/// A run and a copy of it missing one `points` row of a constant differ, and the failure names
+/// the relation.
 #[test]
-#[should_panic(expected = "const_reaches")]
-fn assert_same_index_reports_const_reaches() {
+#[should_panic(expected = "points differs")]
+fn assert_same_index_reports_points() {
     let mut f = FunctionData {
         name: "consts".to_string(),
         return_type: ReturnType { arity: 1 },
@@ -410,65 +350,21 @@ fn assert_same_index_reports_const_reaches() {
     let dst = b.new_local_var("dst");
     b.create_assign(dst.clone(), vec![Exp::new_str("hello")]);
     b.create_ret(vec![dst.into()]);
-    let (mut facts, source_info) = index_program(Program::new(Functions::new([f])));
-    // Strings propagate only in an intent frame.
-    facts
-        .intent_frame
-        .push((func_id(&source_info.sites, "consts"),));
-    let a = taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites));
-    // Not "const_reaches": the expected panic would match it.
-    assert!(!a.const_reaches.is_empty(), "fixture propagated no string");
+    let (facts, source_info) = index_program(Program::new(Functions::new([f])));
+    let a = index_simple(facts, IndexConfig::default(), Some(&source_info.sites));
+    let constant =
+        a.1.points
+            .iter()
+            .position(|r| matches!(r.2, PtVal::Const(_)));
+    // Not "points": the expected panic would match it.
+    let constant = constant.expect("fixture derived no constant");
     let mut b = a.clone();
-    b.const_reaches.pop();
+    b.1.points.remove(constant);
     assert_same_index(a, b);
 }
 
-/// The three context joins are three ways to pair the same two relations, so they must
-/// agree on every relation, internal and returned. Same fixture and same checks as the
-/// engine test above.
-#[test_log::test]
-fn context_joins_agree() {
-    let (program, _) = program_from_string(SRC);
-    let (facts, source_info) = index_program(program);
-    let id_map = Some(&source_info.sites);
-    let run = |context_join| {
-        taint_index_with_config(
-            facts.clone(),
-            IndexConfig {
-                context_join,
-                ..IndexConfig::default()
-            },
-            id_map,
-        )
-    };
-    let scan = run(ContextJoin::Scan);
-    for other in [ContextJoin::Sets, ContextJoin::Unfold] {
-        let r = run(other);
-        let (s, p) = (&scan.stats, &r.stats);
-        assert_eq!(s.final_locals, p.final_locals, "{other}: locals");
-        assert_eq!(s.hybrid_resolvent, p.hybrid_resolvent, "{other}: resolvent");
-        assert_eq!(
-            s.hybrid_context_assign, p.hybrid_context_assign,
-            "{other}: context_assign"
-        );
-        assert_eq!(
-            s.hybrid_context_locals, p.hybrid_context_locals,
-            "{other}: context_locals"
-        );
-        assert_eq!(
-            s.hybrid_context_summary, p.hybrid_context_summary,
-            "{other}: context_summary"
-        );
-        assert!(
-            s.hybrid_context_assign > 0,
-            "fixture derived no context_assign rows"
-        );
-        assert_same_rows(&format!("{other}: "), scan.clone(), r);
-    }
-}
-
-/// Offsets: arrays in a struct and pointer arithmetic, so paths end in offsets and the wild
-/// splits, the trailing-offset splits and the offset adjustments of the candidate test all run.
+/// Offsets: arrays in a struct and pointer arithmetic, so paths end in offsets and the offset
+/// adjustments of the candidate test run.
 const SRC_OFFSETS: &str = r"
     struct buf { int len; int data[4]; struct buf *next; };
     int get(struct buf *b, int i) { return b->data[1] + b->data[i]; }
@@ -499,68 +395,10 @@ const SRC_NESTED_TARGET: &str = r"
         return call(&c, x) + call(&b, x);
     }";
 
-/// Copies of every kind the SSA lowering makes: a chain of plain copies, loops whose phis
-/// copy each other (entered by one value and by two), a call target copied before the call
-/// through it, and a string copied before it is passed on.
-const SRC_COPIES: &str = r#"
-    struct ops { int (*f)(int); };
-    int id(int x) { return x; }
-    int first(char *p) { return p[0]; }
-    int copies(int a, int n) {
-        int x = a; int y = x; int z = y;
-        for (int i = 0; i < n; i++) { int t = x; x = z; z = t; }
-        int w = a;
-        for (int j = 0; j < n; j++) { int t = w; w = t; }
-        int p = a; int q = n;
-        for (int k = 0; k < n; k++) { int t = p; p = q; q = t; }
-        struct ops o; o.f = id;
-        int (*g)(int) = o.f;
-        int (*h)(int) = g;
-        char *s = "hello"; char *u = s;
-        return h(x) + z + w + p + q + first(u);
-    }"#;
-
-/// Collapsing copy cycles before the fixpoint derives the same index as running the fixpoint
-/// on every copy.
-#[test_log::test]
-fn copy_cycles_preserve_the_index() {
-    for src in [SRC, SRC_OFFSETS, SRC_NESTED_TARGET, SRC_COPIES] {
-        let (program, _) = program_from_string(src);
-        let (mut facts, source_info) = index_program(program);
-        // Every function an intent frame, so strings propagate.
-        let mut frames: Vec<_> = facts.formal_param.iter().map(|(f, _, _)| (*f,)).collect();
-        frames.sort();
-        frames.dedup();
-        facts.intent_frame = frames;
-        let id_map = Some(&source_info.sites);
-        let run = |copy_cycles| {
-            taint_index_with_config(
-                facts.clone(),
-                IndexConfig {
-                    copy_cycles,
-                    ..IndexConfig::default()
-                },
-                id_map,
-            )
-        };
-        let (on, off) = (run(true), run(false));
-        assert_eq!(off.stats.copy_cycle_members, 0);
-        if src == SRC_COPIES {
-            assert!(
-                on.stats.copy_cycle_members > 0,
-                "fixture collapsed no cycle"
-            );
-            assert!(!on.const_reaches.is_empty(), "fixture propagated no string");
-            assert!(!on.resolved_call.is_empty(), "fixture resolved no call");
-        }
-        assert_same_rows("copy_cycles: ", on, off);
-    }
-}
-
-/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`, on every
-/// engine. The interners are process-wide and the other tests in this binary intern into them
-/// from other threads, so the test re-runs itself as a child process that runs nothing else,
-/// and the child does the checking.
+/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The
+/// interners are process-wide and the other tests in this binary intern into them from other
+/// threads, so the test re-runs itself as a child process that runs nothing else, and the child
+/// does the checking.
 #[test]
 fn fixpoint_interns_nothing() {
     const CHILD_ENV: &str = "CTADL_TEST_FIXPOINT_INTERNS_NOTHING";
@@ -584,118 +422,75 @@ fn fixpoint_interns_nothing() {
         if src == SRC {
             with_deep_fact(&mut facts, &source_info.sites);
         }
-        for config in every_engine() {
-            let what = format!("{:?} {:?}", config.parallelism, config.storage);
-            let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
-            let profile = &result.stats.profile;
-            assert!(profile.reached_fixpoint, "{what}");
-            assert!(
-                result.stats.heavy_functions.is_empty(),
-                "{what}: a fixpoint run scanned"
-            );
-            assert_eq!(profile.split_misses, 0, "{what}: split misses");
-            let interned = &profile.memory.fixpoint_interned;
-            assert_eq!(
-                interned.keys().copied().collect::<Vec<_>>(),
-                ["CallDispatchKey", "CallTargetObject", "Path", "Str"],
-                "{what}"
-            );
-            assert!(
-                interned.values().all(|&n| n == 0),
-                "{what}: the fixpoint interned {interned:?}"
-            );
-        }
+        let result = taint_index_with_config(
+            facts.clone(),
+            IndexConfig::default(),
+            Some(&source_info.sites),
+        );
+        let profile = &result.stats.profile;
+        assert!(profile.reached_fixpoint);
+        assert!(
+            result.stats.heavy_functions.is_empty(),
+            "a fixpoint run scanned"
+        );
+        let interned = &profile.memory.fixpoint_interned;
+        assert_eq!(
+            interned.keys().copied().collect::<Vec<_>>(),
+            ["CallDispatchKey", "CallTargetObject", "Path", "Str"],
+        );
+        assert!(
+            interned.values().all(|&n| n == 0),
+            "the fixpoint interned {interned:?}"
+        );
     }
 }
 
-/// The default configuration on each engine: in memory serial and on eight threads, and LSM
-/// storage serial and on two and four threads.
-fn every_engine() -> [IndexConfig; 5] {
-    let threads = |n| Parallelism::Threads(NonZeroUsize::new(n).unwrap());
-    [
-        IndexConfig::default(),
-        IndexConfig {
-            parallelism: threads(8),
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            parallelism: threads(2),
-            ..IndexConfig::default()
-        },
-        IndexConfig {
-            storage: Storage::Lsm,
-            parallelism: threads(4),
-            ..IndexConfig::default()
-        },
-    ]
-}
-
-/// A memory limit stops every engine. A one-byte limit stops each run at its first check, so
-/// every engine keeps the same rows as the serial one; a limit no run reaches changes nothing.
+/// A memory limit stops the engine. A one-byte limit stops each run at its first check, so two
+/// such runs keep the same rows; a limit no run reaches changes nothing.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test_log::test]
-fn a_memory_limit_stops_every_engine() {
+fn a_memory_limit_stops_the_engine() {
     let (program, _) = program_from_string(SRC);
     let (facts, source_info) = index_program(program);
-    let run = |config: &IndexConfig, index_memory_limit| {
-        taint_index_with_config(
+    let run = |index_memory_limit| {
+        index_simple(
             facts.clone(),
             IndexConfig {
                 index_memory_limit,
-                ..config.clone()
+                ..IndexConfig::default()
             },
             Some(&source_info.sites),
         )
     };
-    let serial = IndexConfig::default();
-    for config in every_engine() {
-        let what = format!("{:?} {:?}", config.parallelism, config.storage);
-        let stopped = run(&config, Some(1));
-        let profile = &stopped.stats.profile;
-        assert!(!profile.reached_fixpoint, "{what}");
-        assert_eq!(
-            profile.stop_reason,
-            Some(stop::StopReason::MemoryLimit),
-            "{what}"
-        );
-        assert_eq!(profile.memory_limit_bytes, Some(1), "{what}");
-        assert!(profile.stop_footprint_bytes >= Some(1), "{what}");
-        assert_same_index(run(&serial, Some(1)), stopped);
+    let stopped = run(Some(1));
+    let profile = &stopped.0.stats.profile;
+    assert!(!profile.reached_fixpoint);
+    assert_eq!(profile.stop_reason, Some(stop::StopReason::MemoryLimit));
+    assert_eq!(profile.memory_limit_bytes, Some(1));
+    assert!(profile.stop_footprint_bytes >= Some(1));
+    assert_same_index(run(Some(1)), stopped);
 
-        let unreached = run(&config, Some(u64::MAX));
-        let profile = &unreached.stats.profile;
-        assert!(profile.reached_fixpoint, "{what}");
-        assert_eq!(profile.stop_reason, None, "{what}");
-        assert_eq!(profile.stop_footprint_bytes, None, "{what}");
-        assert_same_index(run(&config, None), unreached);
-    }
+    let unreached = run(Some(u64::MAX));
+    let profile = &unreached.0.stats.profile;
+    assert!(profile.reached_fixpoint);
+    assert_eq!(profile.stop_reason, None);
+    assert_eq!(profile.stop_footprint_bytes, None);
+    assert_same_index(run(None), unreached);
 }
 
-/// A program with a deep fact, dumped by the serial and the parallel engines, gives the same
-/// sorted dump of every relation: sites print by their key, not by the ids each engine
-/// numbered them with. A dump goes to the directory an environment variable names, so the test
-/// re-runs itself once per engine as a child process that runs nothing else.
+/// A program with a deep fact, dumped, prints its sites by their key, not by the ids the run
+/// numbered them with, so two runs' sorted dumps compare. A dump goes to the directory an
+/// environment variable names, so the test re-runs itself as a child process that runs nothing
+/// else.
 #[test]
-fn dumps_agree_across_engines() {
-    const CHILD_ENV: &str = "CTADL_TEST_DUMPS_AGREE_ENGINE";
-    if let Some(engine) = std::env::var_os(CHILD_ENV) {
+fn dumps_print_sites_by_key() {
+    const CHILD_ENV: &str = "CTADL_TEST_DUMPS_PRINT_SITES_BY_KEY";
+    if std::env::var_os(CHILD_ENV).is_some() {
         let (program, _) = program_from_string(SRC);
         let (mut facts, source_info) = index_program(program);
         with_deep_fact(&mut facts, &source_info.sites);
-        let config = if engine == "parallel" {
-            IndexConfig {
-                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-                ..IndexConfig::default()
-            }
-        } else {
-            IndexConfig::default()
-        };
-        let result = taint_index_with_config(facts, config, Some(&source_info.sites));
+        let result =
+            taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites));
         assert!(
             !result.deep_assign.is_empty(),
             "fixture derived no deep site"
@@ -703,54 +498,28 @@ fn dumps_agree_across_engines() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let dump = |engine: &str| {
-        let out = dir.path().join(engine);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "index_engine_tests::dumps_agree_across_engines",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD_ENV, engine)
-            .env(crate::index_engine::dump::DUMP_ENV, &out)
-            .status()
-            .unwrap();
-        assert!(status.success(), "the {engine} child failed");
-        let mut files: Vec<(String, Vec<String>)> = std::fs::read_dir(&out)
-            .unwrap()
-            .map(|e| {
-                let path = e.unwrap().path();
-                let mut lines: Vec<String> = std::fs::read_to_string(&path)
-                    .unwrap()
-                    .lines()
-                    .map(str::to_string)
-                    .collect();
-                lines.sort();
-                (
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    lines,
-                )
-            })
-            .collect();
-        files.sort();
-        files
-    };
-    let (serial, parallel) = (dump("serial"), dump("parallel"));
-    let names = |d: &[(String, Vec<String>)]| d.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&serial), names(&parallel));
-    let site_rows = serial
-        .iter()
-        .find(|(n, _)| n == "site_out.tsv")
-        .map(|(_, rows)| rows.clone())
-        .unwrap_or_default();
+    let out = dir.path().join("dump");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "index_engine_tests::dumps_print_sites_by_key",
+            "--test-threads",
+            "1",
+        ])
+        .env(CHILD_ENV, "1")
+        .env(crate::index_engine::dump::DUMP_ENV, &out)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child failed");
+    let site_rows: Vec<String> = std::fs::read_to_string(out.join("site_out.tsv"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
     assert!(
         !site_rows.is_empty() && site_rows.iter().all(|r| r.contains("site<")),
         "site_out prints its sites by key: {site_rows:?}"
     );
-    for ((name, a), (_, b)) in serial.iter().zip(&parallel) {
-        assert_eq!(a, b, "{name}");
-    }
 }
 
 /// The id codegen gave `name`. An exact lookup rather than a search: these programs are
@@ -999,8 +768,8 @@ read(setmetatable({}, Acct))
 read(setmetatable({}, Plain))
 "#;
 
-/// A target no `callee_resolvents` row names is not propagated, and dropping it loses no
-/// resolution: `Plain`'s tag goes nowhere, and `Acct`'s call still resolves.
+/// A target no `callee_resolvents` row names is not propagated, and that loses no resolution:
+/// `Plain`'s tag holds only in the function that tags it, and `Acct`'s call still resolves.
 #[test_log::test]
 fn class_tags_nothing_resolves_are_not_propagated() {
     let dir = tempfile::tempdir().unwrap();
@@ -1025,8 +794,14 @@ fn class_tags_nothing_resolves_are_not_propagated() {
         facts.call_target_assign.iter().any(|r| unnamed(&r.2)),
         "`Plain` must be tagged"
     );
+    let tagging: std::collections::BTreeSet<_> = facts
+        .call_target_assign
+        .iter()
+        .filter(|r| unnamed(&r.2))
+        .map(|r| unpack_site(&r.0).func_id)
+        .collect();
 
-    let result = taint_index_with_config(facts, IndexConfig::default(), Some(&si.sites));
+    let (result, relations) = index_simple(facts, IndexConfig::default(), Some(&si.sites));
     let (read, get) = (
         func_id(&si.sites, "m.read"),
         func_id(&si.sites, "m.Acct.get"),
@@ -1038,11 +813,11 @@ fn class_tags_nothing_resolves_are_not_propagated() {
             .any(|r| (r.0, r.2) == (read, get)),
         "`o:get()` resolves"
     );
-    let wasted: Vec<_> = result
-        .call_target_assign_like
+    let wasted: Vec<_> = relations
+        .points
         .iter()
-        .filter(|r| unnamed(&r.3))
-        .map(|(f, v, p, o)| format!("{}: {v:?}{p} {o}", func_name(Some(&si.sites), *f)))
+        .filter(|r| matches!(r.2, PtVal::Tag(o) if unnamed(&o)) && !tagging.contains(&r.0))
+        .map(|(f, w, v, _)| format!("{}: {w:?} {v:?}", func_name(Some(&si.sites), *f)))
         .collect();
     assert!(
         wasted.is_empty(),
@@ -1237,8 +1012,9 @@ mod globals {
     /// through a copy of it.
     #[test]
     fn labels_come_down_at_the_paths_a_function_reads() {
-        let (_, si, result) = index_c(
-            r"
+        let (facts, si) = index_program(
+            program_from_string(
+                r"
             void target(int x) {}
             struct T { void (*a)(int); void (*b)(int); };
             struct T t;
@@ -1246,7 +1022,11 @@ mod globals {
             void fire_a(int x) { t.a(x); }
             void fire_b(int x) { t.b(x); }
             void fire_copy(int x) { struct T l = t; l.a(x); }",
+            )
+            .0,
         );
+        // As `index_c` indexes, with no id map.
+        let (result, relations) = index_simple(facts, IndexConfig::default(), None);
         let target = func_id(&si.sites, "target");
         let fire_b = func_id(&si.sites, "fire_b");
         assert_eq!(
@@ -1255,18 +1035,18 @@ mod globals {
         );
         assert_eq!(resolved_in(&result, fire_b), vec![]);
         assert!(
-            result
-                .call_target_assign_like
+            relations
+                .points
                 .iter()
-                .all(|(f, ..)| *f != fire_b),
+                .all(|r| r.0 != fire_b || !matches!(r.2, PtVal::Tag(_))),
             "a function that reads only `$t.deref.b` holds no label: {:#?}",
-            result.call_target_assign_like
+            relations.points
         );
         assert_eq!(
             resolved_in(&result, func_id(&si.sites, "fire_copy")),
             vec![target],
             "{:#?}",
-            result.call_target_assign_like
+            relations.points
         );
     }
 
@@ -1522,27 +1302,12 @@ mod deep {
         (facts, si)
     }
 
-    /// The serial, parallel and LSM engines.
-    fn engines() -> [IndexConfig; 3] {
-        [
-            IndexConfig::default(),
-            IndexConfig {
-                parallelism: Parallelism::Threads(NonZeroUsize::new(8).unwrap()),
-                ..IndexConfig::default()
-            },
-            IndexConfig {
-                storage: Storage::Lsm,
-                ..IndexConfig::default()
-            },
-        ]
-    }
-
     /// The profile's counts of rows with a site source.
     fn site_counts(r: &IndexResult) -> (Option<usize>, Option<usize>, Option<usize>) {
         let p = &r.stats.profile;
         (
-            p.site_source_locals_always,
-            p.site_source_locals_conditional,
+            p.site_source_points_always,
+            p.site_source_points_conditional,
             p.max_sites_per_function,
         )
     }
@@ -1567,30 +1332,35 @@ mod deep {
         )
     }
 
-    /// Runs every engine on `facts`, checks that they agree, and returns the serial run.
+    /// Indexes `facts` with the simple engine, to its fixpoint.
     fn index_all(facts: &IndexFacts, si: &IndexSourceInfo) -> IndexResult {
-        index_on(engines(), facts, si)
+        let result = ctadl_index_simple::engine::run(EngineInput::new(
+            facts.clone(),
+            IndexConfig::default(),
+            Some(&si.sites),
+        ));
+        assert!(result.stats.profile.reached_fixpoint);
+        result
     }
 
-    /// [`index_all`] on just `configs`, the first of which is the serial engine.
-    fn index_on(
-        configs: impl IntoIterator<Item = IndexConfig>,
-        facts: &IndexFacts,
-        si: &IndexSourceInfo,
-    ) -> IndexResult {
-        let mut configs = configs.into_iter();
-        let serial = configs.next().unwrap();
-        let a = taint_index_with_config(facts.clone(), serial, Some(&si.sites));
-        assert!(a.stats.profile.reached_fixpoint);
-        for config in configs {
-            let what = format!("{:?} {:?}: ", config.parallelism, config.storage);
-            let b = taint_index_with_config(facts.clone(), config, Some(&si.sites));
-            assert_eq!(a.stats.final_locals, b.stats.final_locals, "{what}locals");
-            assert_eq!(site_counts(&a), site_counts(&b), "{what}site counts");
-            assert_eq!(deep_counts(&a), deep_counts(&b), "{what}deep counts");
-            assert_same_rows(&what, a.clone(), b);
-        }
-        a
+    /// [`index_all`], keeping the analysis's relations as well.
+    fn index_all_with_relations(facts: &IndexFacts, si: &IndexSourceInfo) -> SimpleRun {
+        let run = index_simple(facts.clone(), IndexConfig::default(), Some(&si.sites));
+        assert!(run.0.stats.profile.reached_fixpoint);
+        run
+    }
+
+    /// The constants that `points` says `f`'s access paths hold always, as `(base, path,
+    /// constant)`.
+    fn constants(r: &Relations, f: FunctionId) -> Vec<(FlowVariable, Path, String)> {
+        r.points
+            .iter()
+            .filter(|(g, _, _, cs)| *g == f && cs.iter().any(|c| c.is_always()))
+            .filter_map(|(_, w, v, _)| match v {
+                PtVal::Const(c) => Some((w.base, w.accessors, c.to_string())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The call sites in `caller` that call `callee`.
@@ -1690,7 +1460,7 @@ mod deep {
             result.resolved_call
         );
         assert!(
-            result.stats.hybrid_context_assign > 0,
+            result.stats.conditional_edge > 0,
             "the call is not conditional"
         );
         let expected: Vec<_> = calls(&facts, direct, twice)
@@ -1734,13 +1504,13 @@ mod deep {
             int k;
             int g(int a);
             int f(int o) { int r = g(o); k = r; return r; }";
-        let (plain, _) = lower(src, &[]);
+        let (plain, plain_si) = lower(src, &[]);
         let (facts, si) = lower(src, &[("g", ret(), "", arg(0), "")]);
-        let without = taint_index(plain);
+        let without = index_all(&plain, &plain_si);
         let result = index_all(&facts, &si);
         assert_eq!(result.deep_assign.len(), 1);
         assert!(
-            result.stats.profile.site_source_locals_always.unwrap() > 1,
+            result.stats.profile.site_source_points_always.unwrap() > 1,
             "the site root did not flow"
         );
         assert!(
@@ -1770,17 +1540,15 @@ mod deep {
             int g(int a);
             int f(int o) { return g(o); }";
         let has_value = |r: &IndexResult| r.paths.iter().any(|(p,)| p.is_value());
-        let (plain, _) = lower(src, &[]);
-        assert!(!has_value(&taint_index(plain)));
+        let (plain, plain_si) = lower(src, &[]);
+        assert!(!has_value(&index_all(&plain, &plain_si)));
         let (facts, si) = lower(src, &[("g", ret(), ".#value", arg(0), "")]);
         let result = index_all(&facts, &si);
         assert!(has_value(&result), "{:?}", result.paths);
     }
 
     /// `sb = append(sb, o)`, `n` times, with `append: this.#value <-* arg1` returning `this`.
-    /// Returns the `locals` rows with a site source. Every engine indexes a chain of up to 100
-    /// calls; a longer one, all but the parallel in-memory engine, which takes minutes at a
-    /// thousand in a debug build.
+    /// Returns the `points` rows with a site value.
     fn chained_appends(n: usize) -> usize {
         let body: String = (0..n).map(|_| "sb = append(sb, o);\n").collect();
         let src = format!(
@@ -1792,15 +1560,12 @@ mod deep {
         facts
             .summary
             .push((append, ret(), Path::EMPTY, arg(0), Path::EMPTY));
-        let configs = engines()
-            .into_iter()
-            .filter(|c| n <= 100 || c.parallelism == Parallelism::Serial);
-        let result = index_on(configs, &facts, &si);
+        let result = index_all(&facts, &si);
         assert_eq!(result.deep_assign.len(), n);
         let p = &result.stats.profile;
         assert_eq!(p.max_sites_per_function, Some(n));
-        assert_eq!(p.site_source_locals_conditional, Some(0));
-        p.site_source_locals_always.unwrap()
+        assert_eq!(p.site_source_points_conditional, Some(0));
+        p.site_source_points_always.unwrap()
     }
 
     /// Each site reaches every later version of `sb`, so the rows with a site source grow as
@@ -1851,8 +1616,9 @@ mod deep {
     }
 
     /// The relations that compute what a deep read reads.
-    const DEEP_RELATIONS: [&str; 7] = [
+    const DEEP_RELATIONS: [&str; 8] = [
         "deep_on",
+        "deep_str_at",
         "deep_under",
         "deep_above",
         "deep_out",
@@ -2009,11 +1775,11 @@ mod deep {
         let result = index_all(&facts, &si);
         assert_eq!(
             deep_of(&result, func_id(&si.sites, "f")),
-            ["", ".deref.b", ".deref.c"]
+            ["", ".deref.a", ".deref.b", ".deref.c"]
                 .map(|q| (ret(), String::new(), arg(0), q.to_string()))
                 .to_vec()
         );
-        assert_eq!(rows(&result, "deep_out"), 3);
+        assert_eq!(rows(&result, "deep_out"), 4);
     }
 
     /// A call resolved only through hybrid inlining gets no deep site. It counts once as a
@@ -2059,7 +1825,7 @@ mod deep {
     #[test_log::test]
     fn skipped_conditional_row_is_counted() {
         let result = conditional_row(false);
-        assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+        assert!(result.stats.conditional_points > 0, "no conditional row");
         assert_eq!(result.stats.profile.deep_skip_matches, Some(1));
     }
 
@@ -2069,8 +1835,8 @@ mod deep {
         assert_eq!(result.stats.profile.deep_skip_matches, Some(0));
     }
 
-    /// The program of `deep_out_redundancy_is_measured`: `(self, [])` covers `(self, .deref.b)`
-    /// and `(self, .deref.c)`, in `deep_out` and in `f`'s deep summaries.
+    /// The program of `deep_out_redundancy_is_measured`: `(self, [])` covers `(self, .deref.a)`,
+    /// `(self, .deref.b)` and `(self, .deref.c)`, in `deep_out` and in `f`'s deep summaries.
     #[test_log::test]
     fn subsumed_rows_are_counted() {
         let (facts, si) = lower(
@@ -2086,10 +1852,10 @@ mod deep {
             &[("digest", ret(), "", arg(0), "")],
         );
         let result = index_all(&facts, &si);
-        assert_eq!(rows(&result, "deep_out"), 3);
+        assert_eq!(rows(&result, "deep_out"), 4);
         let p = &result.stats.profile;
-        assert_eq!(p.deep_out_subsumed, Some(2));
-        assert_eq!(p.deep_summary_subsumed, Some(2));
+        assert_eq!(p.deep_out_subsumed, Some(3));
+        assert_eq!(p.deep_summary_subsumed, Some(3));
         assert_eq!(p.deep_skip_calls, Some(0));
         assert_eq!(p.deep_skip_matches, Some(0));
     }
@@ -2112,15 +1878,26 @@ mod deep {
                 int wrap(struct t *a) { return apply(id, a); }",
                 &[("g", ret(), "", arg(0), ".deref.f")],
             );
-            facts.summary.push((
-                func_id(&si.sites, "id"),
-                ret(),
-                Path::EMPTY,
-                arg(0),
-                path(q),
-            ));
+            // `id` is a declaration, and the engine drops a resolvent with no `formal_param`
+            // row. Its parameters make it a function whose body is its model summary.
+            let (apply, id) = (func_id(&si.sites, "apply"), func_id(&si.sites, "id"));
+            let params: Vec<_> = facts
+                .formal_param
+                .iter()
+                .filter(|(f, _, _)| *f == apply)
+                .filter_map(|&(_, v, t)| match v.formal().map(|i| *i) {
+                    Some(-1) => Some((id, FlowVariable::from_root(ret()), t)),
+                    Some(1) => Some((id, FlowVariable::from_root(arg(0)), t)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(params.len(), 2);
+            facts.formal_param.extend(params);
+            facts
+                .summary
+                .push((id, ret(), Path::EMPTY, arg(0), path(q)));
             let result = index_all(&facts, &si);
-            assert!(result.stats.hybrid_context_locals > 0, "no conditional row");
+            assert!(result.stats.conditional_points > 0, "no conditional row");
             assert_eq!(rows(&result, "deep_above"), 2);
             result.stats.profile.deep_skip_matches
         };
@@ -2264,7 +2041,7 @@ mod deep {
     }
 
     /// Without a deep summary, every relation that computes "under" is empty, and the one rule
-    /// that scans `locals` deltas never started a scan: the gate's count is 0.
+    /// that scans `points` deltas never started a scan: the gate's count is 0.
     #[test_log::test]
     fn no_deep_facts_no_new_rows() {
         let (facts, si) = lower(SRC, &[]);
@@ -2389,7 +2166,6 @@ mod deep {
         facts
             .summary
             .push((id("set_action"), arg(0), *ACTION_PATH, arg(1), Path::EMPTY));
-        facts.intent_frame.push((f,));
         let send = calls(&facts, f, id("send"))[0];
         facts
             .intent_send
@@ -2419,16 +2195,17 @@ mod deep {
             void f(void *i) {{ int sb = 7; int s = to_string(sb); set_action(i, s); send(i); }}"
         );
         let (facts, si) = intent_facts(&src, "f");
-        let result = index_all(&facts, &si);
+        let (result, relations) = index_all_with_relations(&facts, &si);
         let (f, recv) = (func_id(&si.sites, "f"), func_id(&si.sites, "recv"));
         let insn = calls(&facts, f, func_id(&si.sites, "to_string"))[0];
+        let constants = constants(&relations, f);
         assert!(
-            result.const_reaches.iter().any(|(g, v, p, s)| *g == f
-                && *v == FlowVariable::call_root(insn, ret())
-                && p.is_empty()
-                && s.as_ref() == "7"),
-            "{:?}",
-            result.const_reaches
+            constants.contains(&(
+                FlowVariable::call_root(insn, ret()),
+                Path::EMPTY,
+                "7".into()
+            )),
+            "{constants:?}"
         );
         assert!(
             result.intent_pair.iter().any(|r| (r.0, r.2) == (f, recv)),
@@ -2446,13 +2223,11 @@ mod deep {
             void f(void *i, struct o *o) {{ o->action = 7; int s = to_string(o); set_action(i, s); send(i); }}"
         );
         let (facts, si) = intent_facts(&src, "f");
-        let result = index_all(&facts, &si);
+        let (result, relations) = index_all_with_relations(&facts, &si);
         assert_eq!(result.deep_assign.len(), 1);
+        let f = func_id(&si.sites, "f");
         assert!(
-            result
-                .const_reaches
-                .iter()
-                .any(|(_, _, _, s)| s.as_ref() == "7"),
+            constants(&relations, f).iter().any(|(_, _, c)| c == "7"),
             "the constant reached nothing"
         );
         assert_eq!(result.intent_pair, vec![]);

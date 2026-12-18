@@ -25,8 +25,7 @@ use crate::error::{Error, ErrorContext};
 use crate::facts;
 use crate::facts::FlowVariable;
 use crate::index_engine::{
-    ContextJoin, HybridContext, IndexFacts, IndexResult, Parallelism, Storage,
-    source_info::IndexSourceInfo, taint_index_with_config,
+    IndexFacts, IndexResult, source_info::IndexSourceInfo, taint_index_with_config,
 };
 use crate::languages::{android_intent, android_manifest, jni};
 use crate::project::{AnalysisProject, ArtifactImport, ArtifactLanguage};
@@ -84,16 +83,11 @@ pub struct IndexOptions {
     /// strategy, and recorded in the index config either way.
     pub call_policy: crate::codegen::CallPolicy,
     pub prune_unreachable_cfg_nodes: bool,
-    pub alias_rule: bool,
-    /// How a decided critical call site's summary is instantiated; see [`HybridContext`].
-    pub hybrid_context: HybridContext,
-    /// How rule 3.2 pairs conditional summaries with establishing calls; see [`ContextJoin`].
-    pub context_join: ContextJoin,
-    /// Which engine computes the flow relation, and on how many threads. Serial by default; see
-    /// [`Parallelism::from_jobs`] for the `-j N` convention.
-    pub parallelism: Parallelism,
-    /// Where the large relations are stored; see [`Storage`].
-    pub storage: Storage,
+    /// The threads the IR passes before the index engine (SSA and its cleanups) run on.
+    pub threads: usize,
+    /// The threads the index engine's fixpoint runs on; see
+    /// [`crate::index_engine::IndexConfig::fixpoint_threads`].
+    pub fixpoint_threads: usize,
     /// How stack slots are promoted before SSA; see [`ssa::Mem2Reg`]. `None` promotes none.
     pub mem2reg: Option<ssa::Mem2Reg>,
     /// The fixpoint's wall-clock limit (`--index-timeout`); see
@@ -105,6 +99,12 @@ pub struct IndexOptions {
     /// Test only; see [`crate::index_engine::IndexConfig::force_partial`].
     #[doc(hidden)]
     pub force_partial: Option<usize>,
+    /// The engine that runs the fixpoint (`--index-engine`); see
+    /// [`crate::index_engine::IndexConfig::engine`].
+    pub engine: crate::index_engine::Engine,
+    /// How the fixpoint represents a fact's conditions (`--conds`); see
+    /// [`crate::index_engine::IndexConfig::cond_mode`].
+    pub cond_mode: crate::index_engine::CondMode,
 }
 
 impl Default for IndexOptions {
@@ -115,15 +115,14 @@ impl Default for IndexOptions {
             strategy: CallResolutionStrategy::Mixed,
             call_policy: crate::codegen::CallPolicy::default(),
             prune_unreachable_cfg_nodes: true,
-            alias_rule: true,
-            hybrid_context: HybridContext::default(),
-            context_join: ContextJoin::default(),
-            parallelism: Parallelism::Serial,
-            storage: Storage::Memory,
+            threads: 1,
+            fixpoint_threads: 1,
             mem2reg: ssa::Pipeline::index_default().mem2reg,
             index_timeout: None,
             index_memory_limit: None,
             force_partial: None,
+            engine: crate::index_engine::Engine::default(),
+            cond_mode: crate::index_engine::CondMode::default(),
         }
     }
 }
@@ -368,7 +367,8 @@ fn push_zero_assignment_notes(
 /// On a run that stopped before its fixpoint, one [`notifications::INDEX_STOPPED`], by the limit
 /// that stopped it, then one [`notifications::HEAVY_FUNCTION`] per function the engine found
 /// heavy, most rows first. A run that reached its fixpoint adds none. A run that `force_partial`
-/// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit.
+/// stopped reports a time stop, with `timeoutSecs` 0 when it has no time limit. A heavy
+/// function's relation is `points`, whose rows the engine counted.
 fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::IndexStats) {
     use crate::index_engine::stop::StopReason;
     let profile = &stats.profile;
@@ -414,8 +414,8 @@ fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::Index
         arguments,
         properties,
     );
-    const RELATION: &str = "locals";
-    let total = stats.locals_total;
+    let relation = "points";
+    let total = stats.points_total;
     for heavy in &stats.heavy_functions {
         let share = (heavy.rows as u128 * 100 / total as u128) as u64;
         let model = crate::models::portcullis::migrate::skip_analysis_line(&heavy.name);
@@ -428,13 +428,13 @@ fn push_stop_notes(notes: &mut Notifications, stats: &crate::index_engine::Index
                 heavy.rows.to_string(),
                 total.to_string(),
                 share.to_string(),
-                RELATION.to_string(),
+                relation.to_string(),
                 fixpoint_secs.clone(),
                 model.clone(),
             ],
             [
                 ("function", serde_json::json!(heavy.name)),
-                ("relation", serde_json::json!(RELATION)),
+                ("relation", serde_json::json!(relation)),
                 ("rows", serde_json::json!(heavy.rows)),
                 ("totalRows", serde_json::json!(total)),
                 ("sharePercent", serde_json::json!(share)),
@@ -508,15 +508,14 @@ pub fn index(
         strategy,
         call_policy,
         prune_unreachable_cfg_nodes,
-        alias_rule,
-        hybrid_context,
-        context_join,
-        parallelism,
-        storage,
+        threads,
+        fixpoint_threads,
         mem2reg,
         index_timeout,
         index_memory_limit,
         force_partial,
+        engine,
+        cond_mode,
     } = opts;
     if index_memory_limit.is_some() {
         check_memory_limit_supported()?;
@@ -704,10 +703,7 @@ pub fn index(
             ssa::Pipeline::index_default()
                 .prune(prune_unreachable_cfg_nodes)
                 .mem2reg(mem2reg),
-            match parallelism {
-                Parallelism::Serial => 1,
-                Parallelism::Threads(n) => n.get(),
-            },
+            threads,
             &modes,
         ) {
             for note in &report.notes {
@@ -795,12 +791,11 @@ pub fn index(
         model_report.declared_paths,
         codegen_report.skipped_bodies
     );
-    if android_intent_stats.api_functions > 0 || android_intent_stats.intent_frames > 0 {
+    if android_intent_stats.api_functions > 0 {
         log::info!(
-            "android intent api: {} function(s), {} summary row(s), {} frame(s), {} keyed extras site(s), {} lumped extras site(s)",
+            "android intent api: {} function(s), {} summary row(s), {} keyed extras site(s), {} lumped extras site(s)",
             android_intent_stats.api_functions,
             android_intent_stats.api_summary_rows,
-            android_intent_stats.intent_frames,
             android_intent_stats.keyed_extra_sites,
             android_intent_stats.lumped_extra_sites,
         );
@@ -811,10 +806,10 @@ pub fn index(
         &mut facts,
         &mut source_info,
     )?;
-    if android_phase3_stats.intent_frames > 0 {
+    if android_phase3_stats.send_sites > 0 {
         log::info!(
-            "android intent linking: {} send frame(s)",
-            android_phase3_stats.intent_frames,
+            "android intent linking: {} send site(s)",
+            android_phase3_stats.send_sites,
         );
     }
     // Unconditionally, at info: without this line a mis-scoped dispatch model silently swallows
@@ -914,18 +909,15 @@ pub fn index(
         )
     });
     let config = crate::index_engine::IndexConfig {
-        alias_rule,
-        hybrid_context,
-        context_join,
-        parallelism,
-        storage,
         deref_paths,
-        copy_cycles: true,
         index_timeout,
         index_memory_limit,
         force_partial,
+        engine,
+        fixpoint_threads,
+        cond_mode,
     };
-    log::info!("indexing (computing the flow relation)");
+    log::info!("indexing (computing the flow relation) with the {engine} engine");
     // Kept for the zero-assignment notifications, which need the calls the fixpoint resolved.
     let static_calls = facts.call.clone();
     let indirect_calls: Vec<(crate::facts::PackedInsnSiteId, crate::facts::FlowVertex)> = facts
@@ -1004,14 +996,14 @@ pub fn index(
             &files_declaring_endpoints,
         )?),
         Some(ctadl_import::project::EngineRecord {
-            alias_rule,
-            hybrid_context: hybrid_context.to_string(),
             deref_paths,
             mem2reg: mem2reg.map_or_else(|| "off".to_string(), |m| m.tag()),
             timeout_secs,
             memory_limit_bytes,
             reached_fixpoint,
             stop_reason,
+            engine: engine.to_string(),
+            conds: cond_mode.to_string(),
         }),
     )?;
     log::info!("wrote index to {}", path.display());

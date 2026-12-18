@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 arrow = "59"
 ascent = "0.8.0"
-ascent_base = "0.8.0"
 bitcode = { version = "0.6", features = ["serde"] }
 ctadl-flowy = { workspace = true, features = ["serde"] }
 ctadl-import = { workspace = true, features = ["dex", "jvm", "flowy"] }
@@ -25,11 +24,9 @@ jvm-reader.workspace = true
 lazy_static = "1"
 libc = "0.2"
 log = "0.4"
-lsm.workspace = true
 packed_struct = "0.10"
 parquet = "59"
 paste = "1.0"
-rayon = "1.10"
 regex = "1.12"
 rustc-hash = "2"
 serde = { version = "1.0", features = ["derive"] }
@@ -41,14 +38,6 @@ thiserror = "2"
 
 [dev-dependencies]
 tempfile = "3"
-
-[[bench]]
-name = "locals_trie"
-harness = false
-
-[[bench]]
-name = "hybrid_set"
-harness = false
 
 [lints]
 workspace = true
