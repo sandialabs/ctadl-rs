@@ -598,6 +598,91 @@ fn deep_arrow_needs_a_space_after_a_segment() {
     check_ok(r#"propagation(F::return.#value <-*F::arg(0)) :- fun(F);"#);
 }
 
+/// A body nested in parentheses deeper than the parser allows is a syntax error, not a stack
+/// overflow. An overflow aborts the whole process, so the test re-runs itself as a child
+/// process, which parses on a thread with a fixed 2 MiB stack; the parent sees the abort as a
+/// failed child rather than dying with it.
+#[test]
+fn deep_paren_nesting_is_a_syntax_error() {
+    const CHILD_ENV: &str = "CTADL_TEST_DEEP_PAREN_NESTING_IS_A_SYNTAX_ERROR";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "models::portcullis::tests::deep_paren_nesting_is_a_syntax_error",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the child failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // `--exact` with a misspelled name runs nothing and succeeds.
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let depth = 100_000;
+    let text = format!(
+        "sink(F::arg(0)) :- {}fun(F){};",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let result = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || parse::parse_program(&text).map(|_| ()))
+        .unwrap()
+        .join()
+        .unwrap();
+    let errors = match result {
+        Ok(()) => panic!("expected a syntax error"),
+        Err(e) => e,
+    };
+    let messages: Vec<&str> = errors.iter().map(|e| e.message()).collect();
+    assert!(
+        matches!(errors.iter().next(), Some(PortcullisError::Syntax { .. })),
+        "{messages:?}"
+    );
+    assert_eq!(messages, ["parentheses nested more than 128 deep"]);
+}
+
+/// Parentheses nested to the limit parse and check on a 2 MiB stack, each level a disjunction so
+/// the checker recurses as deep as the parser; one level more is a syntax error at the paren
+/// that goes past it.
+#[test]
+fn paren_nesting_limit_is_exact() {
+    let nested = |depth: usize| {
+        let mut body = "A = 0".to_string();
+        for i in 1..=depth {
+            body = format!("(A = {i} || {body})");
+        }
+        format!("sink(F::arg(0)) :- fun(F, arity = A), {body};")
+    };
+    let limit = parse::MAX_PAREN_DEPTH;
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            check_ok(&nested(limit));
+            let text = nested(limit + 1);
+            let errors = match parse::parse_program(&text) {
+                Ok(_) => panic!("expected a syntax error"),
+                Err(e) => e,
+            };
+            let messages: Vec<&str> = errors.iter().map(|e| e.message()).collect();
+            assert_eq!(messages, ["parentheses nested more than 128 deep"]);
+            let past = text.match_indices('(').nth(limit + 3).unwrap().0 + 1;
+            assert_eq!(errors.iter().next().unwrap().span().start, past);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn comments_are_skipped() {
     let program = parse(
