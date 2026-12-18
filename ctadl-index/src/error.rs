@@ -219,8 +219,8 @@ pub enum Error {
     Import(#[from] ctadl_import::Error),
     #[error("parquet error")]
     Parquet(#[from] parquet::errors::ParquetError),
-    /// A panic inside the parquet crate while it decoded a page, caught and carrying its
-    /// message: the crate asserts on some damaged pages instead of returning an error.
+    /// A panic inside the parquet crate while it decoded a page, caught by the reader; holds the
+    /// panic's message.
     #[error("parquet reader panicked: {0}")]
     ParquetPanic(String),
     #[error("arrow error")]
