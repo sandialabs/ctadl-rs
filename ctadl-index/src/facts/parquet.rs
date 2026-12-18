@@ -1530,4 +1530,75 @@ mod tests {
                 .collect();
         assert_eq!(decoded, paths);
     }
+
+    /// Writes `rows` under `columns` to a fresh file in `dir` and returns its path.
+    fn write_table<T>(dir: &std::path::Path, columns: &[&str], rows: Vec<T>) -> std::path::PathBuf
+    where
+        DefaultEncoder: EncodeColumns<T>,
+    {
+        let path = dir.join("t.parquet");
+        Writer::new(&path).write_iter(columns, rows).unwrap();
+        path
+    }
+
+    /// Reads `path` as `T` under `columns`, catching a panic: `Err(())` if the read panicked.
+    fn read_catching<T>(
+        path: &std::path::Path,
+        columns: &[&str],
+    ) -> Result<Result<Vec<T>, Error>, ()>
+    where
+        DefaultDecoder: DecodeColumns<T>,
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Reader::new(path).read_vec::<T>(columns)
+        }))
+        .map_err(|_| ())
+    }
+
+    /// A byte flipped inside a data page passes the footer checks, so the file opens; reading
+    /// the page must then fail with an error, not panic.
+    #[test]
+    fn flipped_byte_in_data_page_reads_as_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows: Vec<(u32, String)> = (0..1000).map(|i| (i, format!("row {i}"))).collect();
+        let path = write_table(dir.path(), &["n", "s"], rows);
+        let meta = {
+            let file = File::open(&path).unwrap();
+            ParquetRecordBatchReaderBuilder::try_new(file)
+                .unwrap()
+                .metadata()
+                .clone()
+        };
+        let chunk = meta.row_group(0).column(1);
+        // The data page's first byte opens its header; flipped, the header names no page type.
+        let page = chunk.data_page_offset() as usize;
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[page] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        let read = read_catching::<(u32, String)>(&path, &["n", "s"]).expect("read panicked");
+        assert!(read.is_err(), "a damaged data page read as Ok");
+    }
+
+    /// A file whose columns do not match what the reader asks for is an error, not a panic:
+    /// a missing column, a column of another type, a null in a column read as non-null, and a
+    /// tag no variant has.
+    #[test]
+    fn mismatched_schema_reads_as_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_table(dir.path(), &["a"], vec![(1u32,), (2,)]);
+        let missing = read_catching::<(u32,)>(&path, &["b"]).expect("missing column panicked");
+        assert!(missing.is_err());
+        let wrong_type =
+            read_catching::<(String,)>(&path, &["a"]).expect("wrong column type panicked");
+        assert!(wrong_type.is_err());
+
+        let path = write_table(dir.path(), &["a"], vec![(Some(1u32),), (None,)]);
+        let null = read_catching::<(u32,)>(&path, &["a"]).expect("null in non-null panicked");
+        assert!(null.is_err());
+
+        let path = write_table(dir.path(), &["a"], vec![(0u8,), (7,)]);
+        let bad_tag =
+            read_catching::<(facts::FormalType,)>(&path, &["a"]).expect("bad tag panicked");
+        assert!(bad_tag.is_err());
+    }
 }
