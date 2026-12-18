@@ -1481,6 +1481,28 @@ s:
             .expect_err("'.*' should be rejected");
         assert!(matches!(err, FlowyError::Compile { .. }), "got {err:?}");
     }
+
+    /// A summary naming neither a formal nor a global, as destination or source, is a positioned
+    /// compile error, not a panic.
+    #[test]
+    fn summary_naming_no_formal_or_global_is_a_compile_error() {
+        for (src, col) in [
+            ("def F(a) where summaries [b <- a] { s: return; }", 27),
+            ("def F(a) where summaries [a <- b.f] { s: return; }", 32),
+        ] {
+            match compile(src) {
+                Err(FlowyError::Compile {
+                    message,
+                    line,
+                    col: c,
+                }) => {
+                    assert!(message.contains("'b'"), "{src}: {message}");
+                    assert_eq!((line, c), (1, col), "{src}");
+                }
+                other => panic!("{src}: expected a Compile error, got: {other:?}"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
