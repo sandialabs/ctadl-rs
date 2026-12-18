@@ -1096,6 +1096,7 @@ dependencies = [
  "ctadl-ir",
  "ctadl-jvm",
  "ctadl-lua",
+ "ctadl-names",
  "ctadl-pcode",
  "ctadl-query-diff",
  "datafusion",
@@ -1272,6 +1273,7 @@ dependencies = [
  "ctadl-flowy",
  "ctadl-import",
  "ctadl-ir",
+ "ctadl-names",
  "datafusion-common",
  "derive_builder",
  "dex-reader",
@@ -1380,6 +1382,16 @@ dependencies = [
  "test-log",
  "tree-sitter",
  "tree-sitter-lua",
+]
+
+[[package]]
+name = "ctadl-names"
+version = "0.1.9"
+dependencies = [
+ "immortal",
+ "internment",
+ "lazy_static",
+ "serde",
 ]
 
 [[package]]

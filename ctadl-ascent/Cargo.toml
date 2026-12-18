@@ -29,6 +29,7 @@ ctadl-query-diff.workspace = true
 ctadl-index-simple.workspace = true
 ctadl-import = { workspace = true, features = ["dex", "jvm", "pcode", "ts", "flowy", "cil", "python"] }
 ctadl-ir = { workspace = true, features = ["serde"] }
+ctadl-names.workspace = true
 ctadl-jvm.workspace = true
 ctadl-lua.workspace = true
 ctadl-pcode.workspace = true

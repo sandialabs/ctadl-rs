@@ -9,6 +9,7 @@ members = [
     "ctadl-query-diff",
     "ctadl-index/engines/simple",
     "ctadl-ir",
+    "ctadl-names",
     "diff-report",
     "frontends/ctadl-c",
     "frontends/ctadl-cil",
@@ -46,6 +47,7 @@ default-members = [
     "ctadl-query-diff",
     "ctadl-index/engines/simple",
     "ctadl-ir",
+    "ctadl-names",
     "diff-report",
     "frontends/ctadl-c",
     "frontends/ctadl-cil",
@@ -88,6 +90,7 @@ ctadl-index = { path = "ctadl-index" }
 ctadl-index-diff = { path = "ctadl-index-diff" }
 ctadl-index-simple = { path = "ctadl-index/engines/simple" }
 ctadl-ir = { path = "ctadl-ir" }
+ctadl-names = { path = "ctadl-names" }
 ctadl-jvm = { path = "frontends/ctadl-jvm" }
 ctadl-lua = { path = "frontends/ctadl-lua" }
 ctadl-php = { path = "frontends/ctadl-php" }
