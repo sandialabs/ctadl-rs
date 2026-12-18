@@ -2,8 +2,10 @@
 //! facts.
 
 // The `ascent!` block expands to code that trips several style lints (`.clone()` on Copy types,
-// auto-borrows, unit-valued lets, and Default field reassignment). These are artifacts of the
-// macro's generated code, not the hand-written rules.
+// auto-borrows and unit-valued lets). These are artifacts of the macro's generated code, not the
+// hand-written rules. Default field reassignment is hand-written: `from_program` and `report`
+// fill the fields of an Ascent-generated struct, whose private index fields rule out a struct
+// literal.
 #![allow(
     clippy::clone_on_copy,
     clippy::needless_borrow,

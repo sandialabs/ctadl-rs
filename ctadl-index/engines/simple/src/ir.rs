@@ -33,9 +33,9 @@
 //!
 //! Every column is one of ctadl's ids. A name maps to its id, and back, through
 //! [`crate::names`], which is also what prints them in this notation. The
-//! program a front end gives may still hold virtual calls that class hierarchy
-//! analysis devirtualizes; [`Program::apply_cha_k1`] settles them before the
-//! analysis reads the program.
+//! loader's program comes with codegen's class hierarchy analysis applied; a
+//! program built by hand may still hold virtual calls that
+//! [`Program::apply_cha_k1`] devirtualizes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -142,13 +142,12 @@ pub fn fields(names: &[&str]) -> Path {
 }
 
 /// How a formal parameter passes its argument, T's `FormalType`
-/// (`ctadl-index/src/facts.rs:2003-2008`): which flows into the parameter
-/// reach the caller's actual. See [`isout`]. A formal with no
-/// [`Program::formal_type`] row is [`FormalType::Shared`].
+/// (`ctadl-index/src/facts.rs:2008-2014`): which flows into the parameter
+/// reach the caller's actual. See [`isout`].
 pub use ctadl_index::facts::FormalType;
 
 /// True if a flow into `base.path` of a procedure reaches its callers, as
-/// T's `isout` (`ctadl-index/src/facts.rs:2033-2044` and `:947-953`). A
+/// T's `isout` (`ctadl-index/src/facts.rs:2034-2050` and `:922-932`). A
 /// parameter's [`FormalType`] decides: `Copied` never, `Shared` always,
 /// `SharedFields` when `path` is neither empty nor exactly `#value`. A return
 /// or a global always does; any other base (a local, an argument or result
@@ -167,7 +166,7 @@ pub fn isout(base: &FlowVariable, formal_type: FormalType, path: &Path) -> bool 
 }
 
 /// What an Android intent send starts, T's `IntentKind`
-/// (`ctadl-index/src/facts.rs:1934`): it decides which manifest components
+/// (`ctadl-index/src/facts.rs:1993`): it decides which manifest components
 /// and filters may receive it, and which of the receiver's parameters the
 /// intent is delivered to ([`IntentKindExt::delivered_to`]).
 pub use ctadl_index::facts::IntentKind;
@@ -175,7 +174,7 @@ pub use ctadl_index::facts::IntentKind;
 /// S's methods on [`IntentKind`].
 pub trait IntentKindExt {
     /// Where the receiver's entry method finds the intent, as T's bridge
-    /// writes it (`ctadl-ascent/src/languages/android_intent.rs:173-177`):
+    /// writes it (`ctadl-ascent/src/languages/android_intent.rs:140-144`):
     /// `(i, p)` means the intent lands at `par_i.p`. An activity gets it at
     /// `this.<intent>`, which `getIntent()` reads, and at `par_1`
     /// (`onNewIntent`); a receiver at `onReceive`'s `par_2`; a service at
@@ -204,7 +203,7 @@ pub const TYPE_FIELD: &str = "<type>";
 
 /// True if an intent filter's MIME type `filter` accepts the intent's type
 /// `actual`, as T's `mime_matches`
-/// (`ctadl-index/src/index_engine/mod.rs:1422-1433`): equal, `*/*`, or
+/// (`ctadl-index/src/index_engine/mod.rs:1073-1083`): equal, `*/*`, or
 /// `top/*` with the same top-level type.
 pub use ctadl_index::index_engine::mime_matches;
 
@@ -232,15 +231,15 @@ pub fn fnptr_sig() -> Sig {
 /// The operand slot of an indirect call's callee, `fp` in `fp(a_0, …)`. Out
 /// of the way of the real arguments, which keep slots 0, 1, ….
 ///
-/// The largest index, which no real parameter has. It is written as S writes
-/// its slot, `usize::MAX` ([`Slot`]).
+/// The largest index, which no real parameter has. [`Slot`] gives S's number
+/// for it.
 pub const CALLEE_SLOT: ArgIdx = i16::MAX;
 
 /// The operand slot of an intent send's intent. Out of the way of the
 /// receiver's parameters, which the intent is delivered to
 /// ([`IntentKindExt::delivered_to`]).
 ///
-/// The next largest index, written as `usize::MAX - 1` ([`Slot`]).
+/// The next largest index. [`Slot`] gives S's number for it.
 pub const INTENT_SLOT: ArgIdx = i16::MAX - 1;
 
 /// An argument slot in S's notation: a parameter's index, or the number S
@@ -315,11 +314,11 @@ ascent_source! { edb:
 
     /// `Assign(s, y, d, x, src)`: `y.d = x.src`. `y.d` gets whatever `x.src`
     /// holds. A copy when `d` is empty (`y = x`, `y = x.f.g`), a store
-    /// otherwise (`y.f = x`, `y.f.g = x.h`). Replaces the old `Move`,
+    /// otherwise (`y.f = x`, `y.f.g = x.h`). It stands for S's `Move`,
     /// `LoadField`, `StoreField`, `LoadIndexConst` and `StoreIndexConst`:
     /// a constant index `[c]` is a `PathSegment::Index` in a path. Either
-    /// root may be a local or a static field ([`Root`]), which replaces the
-    /// old `LoadStatic` and `StoreStatic`.
+    /// root may be a local or a static field ([`Root`]), so it also stands
+    /// for S's `LoadStatic` and `StoreStatic`.
     relation assign(Stmt, Root, Path, Root, Path);
 
     /// `LoadIndexVar(s, to, base, i)`: `to = base[i]` with a *variable* index.
@@ -481,7 +480,8 @@ impl Program {
     /// whose signature has exactly one [`Program::lookup`] target, over every
     /// receiver type, is a [`Program::direct_call`] to that target; one with
     /// two or more stays a virtual call, which is critical; one with none
-    /// calls nothing.
+    /// calls nothing. The port's rules leave this step to whatever builds the
+    /// program.
     ///
     /// The program this leaves derives what S's does with the analysis that
     /// takes every virtual call as critical and every direct call as known.
@@ -517,5 +517,50 @@ impl Program {
             }
         }
         self.virtual_call.retain(|(s, _, _)| critical.contains(s));
+    }
+}
+
+/// Panics unless every statement of `prog` has exactly one `in_proc` row and
+/// every direct call passes as many actuals as its callee has formals.
+#[cfg(test)]
+pub(crate) fn check_well_formed(prog: &Program) {
+    let n = names::names();
+    let declared: HashSet<&Stmt> = prog.in_proc.iter().map(|(s, _, _)| s).collect();
+    assert_eq!(
+        declared.len(),
+        prog.in_proc.len(),
+        "duplicate statement label"
+    );
+
+    let mentioned = prog
+        .alloc
+        .iter()
+        .map(|(s, ..)| s)
+        .chain(prog.assign.iter().map(|(s, ..)| s))
+        .chain(prog.const_assign.iter().map(|(s, ..)| s))
+        .chain(prog.load_index_var.iter().map(|(s, ..)| s))
+        .chain(prog.store_index_var.iter().map(|(s, ..)| s))
+        .chain(prog.direct_call.iter().map(|(s, ..)| s))
+        .chain(prog.virtual_call.iter().map(|(s, ..)| s))
+        .chain(prog.actual_arg.iter().map(|(s, ..)| s))
+        .chain(prog.bind_ret.iter().map(|(s, ..)| s));
+    for st in mentioned {
+        assert!(
+            declared.contains(st),
+            "{} has no in_proc fact",
+            n.statement_name(*st)
+        );
+    }
+
+    let arity = |proc: &Proc| prog.formal.iter().filter(|(q, ..)| q == proc).count();
+    for (site, callee) in &prog.direct_call {
+        let args = prog.actual_arg.iter().filter(|(s, ..)| s == site).count();
+        assert_eq!(
+            args,
+            arity(callee),
+            "arity mismatch at {} -> {}",
+            n.statement_name(*site),
+            n.function_name(*callee)
+        );
     }
 }

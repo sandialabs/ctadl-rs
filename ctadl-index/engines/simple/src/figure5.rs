@@ -103,51 +103,9 @@ pub fn program() -> Program {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::names;
-    use std::collections::HashSet;
 
     #[test]
-    fn every_statement_is_in_exactly_one_procedure() {
-        let prog = program();
-        let declared: HashSet<&Stmt> = prog.in_proc.iter().map(|(s, _, _)| s).collect();
-        assert_eq!(
-            declared.len(),
-            prog.in_proc.len(),
-            "duplicate statement label"
-        );
-
-        let mentioned = prog
-            .alloc
-            .iter()
-            .map(|(s, ..)| s)
-            .chain(prog.const_assign.iter().map(|(s, ..)| s))
-            .chain(prog.load_index_var.iter().map(|(s, ..)| s))
-            .chain(prog.store_index_var.iter().map(|(s, ..)| s))
-            .chain(prog.direct_call.iter().map(|(s, ..)| s))
-            .chain(prog.actual_arg.iter().map(|(s, ..)| s))
-            .chain(prog.bind_ret.iter().map(|(s, ..)| s));
-        for st in mentioned {
-            assert!(
-                declared.contains(st),
-                "{} has no in_proc fact",
-                names().statement_name(*st)
-            );
-        }
-    }
-
-    #[test]
-    fn callsite_arities_match_the_callee() {
-        let prog = program();
-        let arity = |proc: &Proc| prog.formal.iter().filter(|(q, ..)| q == proc).count();
-        for (site, callee) in &prog.direct_call {
-            let args = prog.actual_arg.iter().filter(|(s, ..)| s == site).count();
-            assert_eq!(
-                args,
-                arity(callee),
-                "arity mismatch at {} -> {}",
-                names().statement_name(*site),
-                names().function_name(*callee)
-            );
-        }
+    fn program_is_well_formed() {
+        check_well_formed(&program());
     }
 }

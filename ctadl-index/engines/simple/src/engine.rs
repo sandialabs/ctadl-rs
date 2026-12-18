@@ -3,7 +3,8 @@
 //! The facts are loaded into a [`crate::ir::Program`] and moved into the analysis, never
 //! copied, so the fixpoint holds only the analysis's relations. The path set is ctadl's
 //! computed one, as it is: the paths the query is gated by are exactly the ones the analysis
-//! may build. The engine prints no name, so it runs on any thread.
+//! may build. The engine numbers no name, so it runs on any thread: a statement it prints shows
+//! as `s<id>`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -57,7 +58,6 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     stats.profile.conds = config.cond_mode;
     let (program, rest) = load::load(facts, call);
     let paths_ref = PathSetRef(Arc::new(PathSet::from_frozen(path_set)));
-    // The program's relations move into the analysis, and the program is dropped.
     let mut h = HybridAnalysis::from_program(program, paths_ref);
     models::seed(&mut h, rest.summary, rest.global_flow);
     deep::seed(&mut h, rest.deep_summary);

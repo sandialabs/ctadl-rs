@@ -23,10 +23,10 @@ use crate::analysis::HybridAnalysis;
 
 // The deep-read rules, which the analysis includes after its own.
 ascent_source! { deep_rules:
-    /// `deep_on(on)`: one row, present only when the run has a deep summary. Every rule here
-    /// has it as a clause, after the relations that are empty without deep summaries, since
-    /// Ascent tests a rule's relations for emptiness only when it has more than a two-clause
-    /// join, and without that test an empty join still costs an iteration in every round. The
+    /// `deep_on(on)`: one row, present only when the run has a deep summary. A rule has it
+    /// after the relations that are empty without deep summaries, since Ascent tests a rule's
+    /// relations for emptiness only when it has more than a two-clause join, and without that
+    /// test an empty join still costs an iteration in every round. The
     /// rules that read all of `points` start from it, so without deep summaries they never
     /// scan it.
     #[ds($crate::small_scan)]
@@ -62,7 +62,7 @@ ascent_source! { deep_rules:
     // A string crosses a deep site `y.d <-* x.key` only when it is the object read, at `x.key`
     // or `x.key.#value`, not a string held under it: a digest's text rarely equals one of its
     // fields. It lands on `y.d` without a trailing `#value`, so a digest's `ret.#value` is still
-    // the string. This is ctadl's former constant-reach rule for deep sites, on `points`'s constants.
+    // the string.
     points(*f, *dst, PtVal::Const(*c), Conds::always()) <--
         deep_str_at(f, a, dst),
         points(f, a, ?PtVal::Const(c), cs), if cs.holds_always(),
@@ -239,8 +239,7 @@ fn value_root(v: &FlowVariable) -> Option<Root> {
     v.as_root().or_else(|| v.as_site().map(Root::site))
 }
 
-/// Sets the profile's deep-read counts, as ctadl's former engine did, when the run had a deep
-/// summary: the scans of `points` that `site_out` started, the `points` rows whose value is a
+/// Sets the profile's deep-read counts when the run had a deep summary: the scans of `points` that `site_out` started, the `points` rows whose value is a
 /// site, the most sites in one function, and [`deep_counts::record`]'s counts.
 pub fn record(h: &HybridAnalysis, profile: &mut IndexProfile, id_map: Option<&IdMap>) {
     let Some((on,)) = h.deep_on.first() else {

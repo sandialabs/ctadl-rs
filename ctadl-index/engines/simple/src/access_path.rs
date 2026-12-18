@@ -682,18 +682,11 @@ impl Show for FlowVariable {
 /// One step of an access path's suffix, in S's notation.
 pub(crate) fn fmt_segment(a: &PathSegment, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match a {
-        // `.f`
         PathSegment::Field(fld) => write!(f, ".{fld}"),
-        // `[c]`
         PathSegment::Index(c) => write!(f, "[{c}]"),
-        // `[π]`: an index the analysis cannot decide under the current context.
         PathSegment::IndexUnknown => write!(f, "[π]"),
-        // `.[k]`: address arithmetic by the constant `k` (ctadl's S1). Not an
-        // `lv[c]` key: no equation relates it to an index.
         PathSegment::Offset(Offset(k)) => write!(f, ".[{k}]"),
-        // `.deref`: the step from an address to the memory there.
         PathSegment::Deref => write!(f, ".deref"),
-        // `.#value`: what a variable's value was computed from.
         PathSegment::Value => write!(f, ".#value"),
     }
 }
@@ -937,6 +930,13 @@ mod tests {
             Base::Ret(0).pack().at_call(s),
             Some(Base::ArgRet(s, 0).pack())
         );
+        // σ keeps the slot: a callee's `ret{i}` lands on the call's `res{i}`,
+        // never on another slot's vertex.
+        assert_eq!(
+            Base::Ret(1).pack().at_call(s),
+            Some(Base::ArgRet(s, 1).pack())
+        );
+        assert_ne!(Base::ArgRet(s, 0).pack(), Base::ArgRet(s, 1).pack());
         assert_eq!(Base::Var("x".into()).pack().at_call(s), None);
     }
 
@@ -980,9 +980,9 @@ mod tests {
     }
 
     // A procedure has several return slots; in dex slot 0 is the value and
-    // slot 1 the thrown exception. Slot 0 keeps the old names and rendering,
-    // so `ret`/`arg_ret` are its shorthand; slot `i > 0` renders with its
-    // index after `ret` and `res`.
+    // slot 1 the thrown exception. Slot 0 prints with no index, and
+    // `ret`/`arg_ret` are its shorthand; slot `i > 0` renders with its index
+    // after `ret` and `res`.
     #[test]
     fn a_return_slot_prints_its_index_unless_it_is_slot_zero() {
         let n = Table::default();
@@ -1026,28 +1026,6 @@ mod tests {
             sub: AccessPath::param(0),
         };
         assert_eq!(c.show(cx).to_string(), "ret1@p ⊇ par_0@p");
-    }
-
-    // σ keeps the slot: a callee's `ret{i}` lands on the call's `res{i}`,
-    // never on another slot's vertex.
-    #[test]
-    fn at_call_maps_each_return_slot_to_its_own_result_vertex() {
-        let n = Table::default();
-        let s = n.s("L25");
-        assert_eq!(
-            Base::Ret(1).pack().at_call(s),
-            Some(Base::ArgRet(s, 1).pack())
-        );
-        assert_ne!(
-            Base::Ret(1).pack().at_call(s),
-            Some(Base::ArgRet(s, 0).pack())
-        );
-        assert_eq!(
-            Base::Ret(0).pack().at_call(s),
-            Some(Base::ArgRet(s, 0).pack())
-        );
-        assert_ne!(Base::Ret(0).pack(), Base::Ret(1).pack());
-        assert_ne!(Base::ArgRet(s, 0).pack(), Base::ArgRet(s, 1).pack());
     }
 
     // Every return slot is a published, symbolic root, and every result slot

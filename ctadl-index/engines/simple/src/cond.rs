@@ -39,7 +39,7 @@
 //! `Conds::always()` is a constant. Their order is still their members' order, never the
 //! handles', which depend on the order in which threads interned them.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -224,9 +224,7 @@ impl<T: Outcome> Outcomes<T> {
             }
         }
     }
-}
 
-impl<T: Outcome> Outcomes<T> {
     /// The same shared set: equal without comparing elements.
     fn ptr_eq(&self, other: &Self) -> bool {
         matches!((&self.0, &other.0), (Repr::Many(a), Repr::Many(b)) if Arc::ptr_eq(a, b))
@@ -299,10 +297,7 @@ pub fn class_set<'a>(
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Guard {
     /// `pt(recv)` holds an object of one of `classes`.
-    Class {
-        recv: AccessPath,
-        classes: Classes,
-    },
+    Class { recv: AccessPath, classes: Classes },
     /// `pt(index)` holds one of the constants `values`: the `lv[v]` access
     /// resolves to `[value]` for it.
     IndexConst {
@@ -461,8 +456,8 @@ impl Guard {
     }
 
     /// Whether the guard is stated over one of `q`'s parameters, and so is
-    /// something only a caller of `q` can decide. `holder` is the procedure whose row holds
-    /// the guard.
+    /// something only a caller of `q` can decide. `holder` is the procedure
+    /// whose row holds the guard.
     pub fn is_closed_in(&self, holder: FunctionId, q: FunctionId) -> bool {
         self.path().base.is_param_of(holder, q)
     }
@@ -529,8 +524,7 @@ immortal::id_handle! {
     struct CondsId([Cond]) in 64 shards;
 }
 
-/// The entries and heap bytes of the conditions' interners, for the profile. The fixpoint adds
-/// to them.
+/// The entries and heap bytes of the conditions' interners, which never free.
 pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
     [("Cond", GuardsId::stats()), ("Conds", CondsId::stats())]
 }
@@ -722,7 +716,7 @@ impl Cond {
         gs
     }
 
-    fn fmt_guards<G: AsRef<Guard>>(
+    fn fmt_guards<G: Borrow<Guard>>(
         gs: &[G],
         f: &mut fmt::Formatter<'_>,
         mut guard: impl FnMut(&Guard, &mut fmt::Formatter<'_>) -> fmt::Result,
@@ -734,15 +728,9 @@ impl Cond {
             if i > 0 {
                 write!(f, " ∧ ")?;
             }
-            guard(g.as_ref(), f)?;
+            guard(<G as Borrow<Guard>>::borrow(g), f)?;
         }
         Ok(())
-    }
-}
-
-impl AsRef<Guard> for Guard {
-    fn as_ref(&self) -> &Guard {
-        self
     }
 }
 
@@ -1174,24 +1162,39 @@ pub type HybridSummary = BTreeSet<Guarded>;
 // -- the order of names --------------------------------------------------------
 //
 // The stored order acts on ids. Printing sorts as the names would sort: guards by kind, then
-// path, then signature, then outcomes, and paths by root kind (local, parameter, return slot,
-// call argument, call result, global), then the root's name or index, then the accessors one by
-// one (field, index, `[π]`, offset, `deref`, `#value`), a proper prefix first.
+// path, then outcomes, and paths by root kind (local, parameter, return slot, call argument,
+// call result, global, deep-read result), then the root's name or index, then the accessors one
+// by one (field, index, `[π]`, offset, `deref`, `#value`), a proper prefix first.
+
+/// A guard's kind, in the order both orders of guards sort kinds.
+fn guard_rank(g: &Guard) -> u8 {
+    match g {
+        Guard::Class { .. } => 0,
+        Guard::IndexConst { .. } => 1,
+        Guard::IndexAlloc { .. } => 2,
+    }
+}
+
+/// A root's kind, in the order both orders of paths sort kinds.
+fn base_rank(b: &Base) -> u8 {
+    match b {
+        Base::Var(_) => 0,
+        Base::Param(_) => 1,
+        Base::Ret(_) => 2,
+        Base::Arg(..) => 3,
+        Base::ArgRet(..) => 4,
+        Base::Global(_) => 5,
+        Base::Site(_) => 6,
+    }
+}
 
 /// The order of two guards by content, as [`guard_cmp_in`] orders their names except that
-/// statements, functions and signatures compare by id: kind, then path ([`path_content_cmp`]),
-/// then signature and outcomes. Ids of functions and statements follow their names' order in
-/// a program the EDB reader read.
+/// statements and functions (a class that is a function) compare by id: kind, then path
+/// ([`path_content_cmp`]), then outcomes. Ids of functions and statements follow their names'
+/// order in a program the EDB reader read.
 fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
-    fn rank(g: &Guard) -> u8 {
-        match g {
-            Guard::Class { .. } => 0,
-            Guard::IndexConst { .. } => 1,
-            Guard::IndexAlloc { .. } => 2,
-        }
-    }
-    rank(a)
-        .cmp(&rank(b))
+    guard_rank(a)
+        .cmp(&guard_rank(b))
         .then_with(|| path_content_cmp(a.path(), b.path()))
         .then_with(|| match (a, b) {
             (Guard::Class { classes, .. }, Guard::Class { classes: c2, .. }) => {
@@ -1217,17 +1220,6 @@ fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
 /// The order of two access paths by content, as [`path_cmp_in`] orders their names except
 /// that a call's vertices compare by statement id.
 fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
-    fn rank(b: &Base) -> u8 {
-        match b {
-            Base::Var(_) => 0,
-            Base::Param(_) => 1,
-            Base::Ret(_) => 2,
-            Base::Arg(..) => 3,
-            Base::ArgRet(..) => 4,
-            Base::Global(_) => 5,
-            Base::Site(_) => 6,
-        }
-    }
     let (x, y) = (a.base.base(), b.base.base());
     let base = match (x, y) {
         (Base::Var(u), Base::Var(v)) => u.content_cmp(&v),
@@ -1237,7 +1229,7 @@ fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
         }
         (Base::Global(g), Base::Global(h)) => g.content_cmp(&h),
         (Base::Site(s), Base::Site(t)) => s.cmp(&t),
-        _ => rank(&x).cmp(&rank(&y)),
+        _ => base_rank(&x).cmp(&base_rank(&y)),
     };
     base.then_with(|| accessors_cmp(a.accessors, b.accessors))
 }
@@ -1287,16 +1279,9 @@ pub(crate) fn guarded_cmp_in(cx: Cx<'_>, a: &Guarded, b: &Guarded) -> Ordering {
 
 /// The order of two guards' names in `cx`.
 fn guard_cmp_in(cx: Cx<'_>, a: &Guard, b: &Guard) -> Ordering {
-    fn rank(g: &Guard) -> u8 {
-        match g {
-            Guard::Class { .. } => 0,
-            Guard::IndexConst { .. } => 1,
-            Guard::IndexAlloc { .. } => 2,
-        }
-    }
     let names = cx.names;
-    rank(a)
-        .cmp(&rank(b))
+    guard_rank(a)
+        .cmp(&guard_rank(b))
         .then_with(|| path_cmp_in(cx, a.path(), b.path()))
         .then_with(|| match (a, b) {
             (Guard::Class { classes, .. }, Guard::Class { classes: c2, .. }) => {
@@ -1311,17 +1296,6 @@ fn guard_cmp_in(cx: Cx<'_>, a: &Guard, b: &Guard) -> Ordering {
 
 /// The order of two access paths' names in `cx`.
 fn path_cmp_in(cx: Cx<'_>, a: &AccessPath, b: &AccessPath) -> Ordering {
-    fn rank(b: &Base) -> u8 {
-        match b {
-            Base::Var(_) => 0,
-            Base::Param(_) => 1,
-            Base::Ret(_) => 2,
-            Base::Arg(..) => 3,
-            Base::ArgRet(..) => 4,
-            Base::Global(_) => 5,
-            Base::Site(_) => 6,
-        }
-    }
     let n = cx.names;
     let stmt = |s| n.statement(cx.holder, s);
     let (x, y) = (a.base.base(), b.base.base());
@@ -1333,7 +1307,7 @@ fn path_cmp_in(cx: Cx<'_>, a: &AccessPath, b: &AccessPath) -> Ordering {
         }
         (Base::Global(g), Base::Global(h)) => n.global(g).cmp(&n.global(h)),
         (Base::Site(s), Base::Site(t)) => s.cmp(&t),
-        _ => rank(&x).cmp(&rank(&y)),
+        _ => base_rank(&x).cmp(&base_rank(&y)),
     };
     base.then_with(|| accessors_cmp(a.accessors, b.accessors))
 }
@@ -1429,26 +1403,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cond_is_a_canonical_set() {
-        let a = Cond::from_guards([d("foo", 1, "Z"), d("foo", 1, "Y"), d("foo", 1, "Y")]);
-        let b = Cond::from_guards([d("foo", 1, "Y"), d("foo", 1, "Z")]);
-        assert_eq!(a, b);
-        assert_eq!(a.guards().len(), 2);
-        assert!(Cond::always().is_always());
-        assert_eq!(Cond::always().and(&a), a);
-    }
-
-    #[test]
-    fn implication_is_subset() {
-        let y = Cond::from_guards([d("foo", 1, "Y")]);
-        let yz = Cond::from_guards([d("foo", 1, "Y"), d("foo", 2, "Z")]);
-        assert!(y.implied_by(&yz));
-        assert!(!yz.implied_by(&y));
-        assert!(Cond::always().implied_by(&y));
-        assert!(y.implied_by(&y));
-    }
-
-    #[test]
     fn conds_keep_only_the_minimal_conditions() {
         let y = Cond::from_guards([d("foo", 1, "Y")]);
         let yz = Cond::from_guards([d("foo", 1, "Y"), d("foo", 2, "Z")]);
@@ -1522,7 +1476,7 @@ mod tests {
         assert!(c.map_roots(|_| None).is_none());
     }
 
-    // -- set-valued literals ------------------------------------------------
+    // -- set-valued guards --------------------------------------------------
     //
     // Nothing here sets the global mode: these tests share a process with
     // every default-mode library test. Cartesian normalization is checked
@@ -1555,14 +1509,10 @@ mod tests {
         Conds::from_conds_in(CondMode::Cartesian, cs)
     }
 
+    // A one-element set is the single-outcome guard, built and rendered the
+    // same way.
     #[test]
-    fn the_default_mode_is_dnf() {
-        assert_eq!(mode(), CondMode::Dnf);
-    }
-
-    // A one-element set is today's guard, built and rendered the same way.
-    #[test]
-    fn a_one_element_literal_is_the_single_outcome_guard() {
+    fn a_one_element_guard_is_the_single_outcome_guard() {
         assert_eq!(ds("foo", 1, &["Y"]), d("foo", 1, "Y"));
         assert_eq!(
             d("foo", 1, "Y").show(cx("foo")).to_string(),
@@ -1581,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn a_set_literal_is_sorted_deduplicated_and_rendered_as_a_set() {
+    fn a_set_guard_is_sorted_deduplicated_and_rendered_as_a_set() {
         let g = ds("foo", 1, &["Z", "Y", "Z"]);
         assert_eq!(g, ds("foo", 1, &["Y", "Z"]));
         let mut want = [cls("Y"), cls("Z")];
@@ -1599,20 +1549,20 @@ mod tests {
 
     #[test]
     #[should_panic]
-    fn a_dispatch_literal_needs_a_class() {
+    fn a_dispatch_guard_needs_a_class() {
         ds("foo", 1, &[]);
     }
 
     #[test]
     #[should_panic]
-    fn an_index_literal_needs_a_constant() {
+    fn an_index_guard_needs_a_constant() {
         ic("foo", 1, &[]);
     }
 
     // `a` is implied by `b` when they agree on kind and key and `b`'s set is
     // a subset of `a`'s. The key is the path, for every kind.
     #[test]
-    fn a_literal_is_implied_by_a_smaller_set_on_the_same_key() {
+    fn a_guard_is_implied_by_a_smaller_set_on_the_same_key() {
         let yz = ds("foo", 1, &["Y", "Z"]);
         assert!(yz.implied_by(&ds("foo", 1, &["Y"])));
         assert!(yz.implied_by(&yz));
@@ -1633,10 +1583,19 @@ mod tests {
         assert!(!ab.implied_by(&ds("foo", 1, &["a"])));
     }
 
-    // `c` is implied by `d` when every literal of `c` is implied by some
-    // literal of `d`.
+    // `c` is implied by `d` when every guard of `c` is implied by some
+    // guard of `d`.
     #[test]
-    fn a_cond_is_implied_literal_by_literal() {
+    fn a_cond_is_implied_guard_by_guard() {
+        // With one-outcome guards, a superset of the guards implies the set.
+        let y = cond([d("foo", 1, "Y")]);
+        let yz = cond([d("foo", 1, "Y"), d("foo", 2, "Z")]);
+        assert!(y.implied_by(&yz));
+        assert!(!yz.implied_by(&y));
+        assert!(Cond::always().implied_by(&y));
+        assert!(y.implied_by(&y));
+
+        // Set-valued guards.
         let c = cond([ds("foo", 1, &["Y", "Z"]), ds("foo", 2, &["Y"])]);
         let d2 = cond([
             ds("foo", 1, &["Z"]),
@@ -1653,7 +1612,14 @@ mod tests {
     }
 
     #[test]
-    fn a_conjunction_drops_a_literal_another_implies() {
+    fn a_conjunction_drops_a_guard_another_implies() {
+        // Sorted and deduplicated, with `true` as the unit.
+        let a = cond([d("foo", 1, "Z"), d("foo", 1, "Y"), d("foo", 1, "Y")]);
+        assert_eq!(a, cond([d("foo", 1, "Y"), d("foo", 1, "Z")]));
+        assert_eq!(a.guards().len(), 2);
+        assert!(Cond::always().is_always());
+        assert_eq!(Cond::always().and(&a), a);
+
         let y = cond([ds("foo", 1, &["Y"])]);
         assert_eq!(cond([ds("foo", 1, &["Y", "Z"]), ds("foo", 1, &["Y"])]), y);
         assert_eq!(cond([ds("foo", 1, &["Y"]), ds("foo", 1, &["Y", "Z"])]), y);
@@ -1669,7 +1635,7 @@ mod tests {
     // `p : {Y, Z} ∧ p : {Z, W}` says `pt(p)` holds an object of one pair and
     // an object of the other, which is weaker than `p : Z`: never intersect.
     #[test]
-    fn a_conjunction_keeps_incomparable_literals_on_one_key() {
+    fn a_conjunction_keeps_incomparable_guards_on_one_key() {
         let c = cond([ds("foo", 1, &["Y", "Z"]), ds("foo", 1, &["W", "Z"])]);
         assert_eq!(c.guards().len(), 2, "{}", c.show(cx("foo")));
         assert_ne!(c, cond([ds("foo", 1, &["Z"])]));
@@ -1678,15 +1644,15 @@ mod tests {
         assert_eq!(cond([d("foo", 1, "Y"), d("foo", 1, "Z")]).guards().len(), 2);
     }
 
-    // DNF keeps the minimal conditions, now under literal implication: of
-    // `p : Y` and `p : {Y, Z}` only the weaker survives, whatever the order.
+    // DNF keeps the minimal conditions under guard implication: of `p : Y`
+    // and `p : {Y, Z}` only the weaker survives, whatever the order.
     #[test]
     fn dnf_keeps_the_weakest_of_comparable_conditions() {
         let y = cond([ds("foo", 1, &["Y"])]);
         let yz = cond([ds("foo", 1, &["Y", "Z"])]);
         assert_eq!(dnf([y.clone(), yz.clone()]), Conds::single(yz.clone()));
         assert_eq!(dnf([yz.clone(), y.clone()]), Conds::single(yz.clone()));
-        // A longer condition implied by a shorter one's literal.
+        // A longer condition implied by a shorter one's guard.
         let yw = cond([ds("foo", 1, &["Y"]), ds("foo", 2, &["W"])]);
         assert_eq!(dnf([yw, yz.clone()]), Conds::single(yz));
     }
@@ -1700,6 +1666,7 @@ mod tests {
         ]);
         assert_eq!(cs.len(), 2, "{}", cs.show(cx("foo")));
         // The global default is DNF, and `from_conds` follows it.
+        assert_eq!(mode(), CondMode::Dnf);
         let samples = [
             cond([d("foo", 1, "Y")]),
             cond([d("foo", 1, "Y"), d("foo", 2, "Z")]),
@@ -1733,7 +1700,7 @@ mod tests {
         assert_eq!(ns, Conds::single(cond([ia("foo", 1)])));
     }
 
-    // `(A ∧ p : Y) ∨ B` keeps no literal on `p`: `B` says nothing about it.
+    // `(A ∧ p : Y) ∨ B` keeps no guard on `p`: `B` says nothing about it.
     #[test]
     fn cartesian_drops_a_key_some_alternative_lacks() {
         let a = ds("foo", 2, &["Y"]);
@@ -1755,10 +1722,10 @@ mod tests {
         );
     }
 
-    // The key includes the path and the kind: literals that differ in
+    // The key includes the path and the kind: guards that differ in
     // either never merge.
     #[test]
-    fn cartesian_merges_only_literals_of_one_kind_and_key() {
+    fn cartesian_merges_only_guards_of_one_kind_and_key() {
         assert_eq!(
             cart([cond([ds("foo", 1, &["Y"])]), cond([ds("foo", 2, &["Y"])])]),
             Conds::always()

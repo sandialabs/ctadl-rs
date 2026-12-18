@@ -3,9 +3,8 @@
 //! Each generator turns one integer knob into a program of the same shape, so
 //! that fitting |R| against the program's EDB size says something about the
 //! relation's complexity rather than about one hand-written example. They live
-//! in the library, not in an example, because `examples/scaling.rs` prints
-//! their relation sizes and `tests/scaling.rs` guards the results against
-//! rule edits.
+//! in the library because the integration tests build them: `tests/scaling.rs`
+//! guards their relation sizes against rule edits.
 //!
 //! The families are chosen to separate the axes the analysis can blow up
 //! along:
@@ -150,16 +149,15 @@ impl B {
         self.ret("P0", "r@P0");
     }
 
-    /// The program, its virtual calls devirtualized as the simple design's
-    /// rules do ([`Program::apply_cha_k1`]): the port's rules leave that to
-    /// whatever builds the program.
+    /// The program, its virtual calls devirtualized by
+    /// [`Program::apply_cha_k1`].
     fn done(mut self) -> Program {
         self.prog.apply_cha_k1();
         self.prog
     }
 }
 
-/// EDB fact count — the stand-in for "size of the program" in the fits.
+/// EDB fact count — the stand-in for "size of the program".
 pub fn edb_size(prog: &Program) -> usize {
     prog.procedure.len()
         + prog.in_proc.len()
@@ -281,9 +279,8 @@ pub fn fanin(m: usize, targets: usize) -> Program {
 
 /// A chain of depth `d` in which every level calls the level below it from
 /// *two* statements. The program grows linearly in `d`, but the number of call
-/// strings of length `d` — and so the number of pending instances — doubles
-/// per level. This is the k-CFA call-string explosion, and the k-limit is the
-/// only thing standing between it and the analysis.
+/// strings of length `d` doubles per level: the k-CFA call-string explosion,
+/// which an analysis keyed on call strings bounds only with a k-limit.
 pub fn branching(d: usize, targets: usize) -> Program {
     let mut b = B::default();
     b.hierarchy(targets);
@@ -428,16 +425,14 @@ pub fn fields_chain(n: usize) -> Program {
 /// `x@V` is never assigned, so `pt(x@V)` is empty and the receiver of
 /// `x.poly(obj)` is decided by nothing at all.
 ///
-/// This is the vacuous corner of adequacy. `blocked` is a presence test, so an
-/// empty points-to set makes the instance *un*blocked — not because the
-/// context pinned it, but because there is nothing to pin. `V` has a caller,
-/// so the instance could propagate; the point of the family is that
-/// propagating it would only manufacture equally vacuous copies.
+/// This is the vacuous corner of adequacy: with `pt(x@V)` empty, the receiver
+/// holds neither an allocation nor a parameter's symbolic value, so nothing
+/// witnesses a class for it and no caller can supply one, since `x@V` is not a
+/// parameter: the call is never decided, in `V` or in any caller.
 pub fn dead_receiver() -> Program {
     let mut b = B::default();
     b.hierarchy(2);
     b.proc_("V", &["this@V", "obj@V"]);
-    // `x@V` is a local of `V` that no statement ever writes.
     b.vcall("S", "V", "x@V", "poly(Obj)", &["x@V", "obj@V"], "r@V");
     b.ret("V", "r@V");
 

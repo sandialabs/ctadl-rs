@@ -77,8 +77,7 @@ pub struct PathSet {
     members: Arc<frozen::PathSet>,
     /// Membership checks, hit or miss.
     checked: AtomicUsize,
-    /// Membership checks that failed. One candidate path may be checked more
-    /// than once, when its rule re-fires, so this counts checks, not paths.
+    /// Membership checks that failed.
     rejected: AtomicUsize,
     /// `checked` and `rejected` per rule, indexed by [`PathCheck`], for the
     /// checks made through [`PathSet::admits_for`].
@@ -162,7 +161,7 @@ impl PathSet {
     }
 
     /// `self` closed under the terminal `#value`, as T's `with_value_paths`
-    /// (ctadl-index/src/index_engine/mod.rs:1357-1410): once a member mentions
+    /// (`ctadl-index/src/index_engine/mod.rs`): once a member mentions
     /// `#value`, every member `p` and the empty path gain `p.#value` (normal,
     /// so `p.[k].#value` is `p.#value`), and a member with a segment after
     /// `#value` is dropped. A set without `#value` is unchanged.
@@ -186,8 +185,9 @@ impl PathSet {
     }
 
     /// `self`, plus `.deref`, `p.deref` and `.deref.p` for every member `p`,
-    /// then closed under `#value`: T's `deref` model path
-    /// (ctadl-index/src/index_engine/mod.rs:1325-1355), for C, CIL and pcode.
+    /// then closed under `#value`: T's `deref` model path (its
+    /// `compute_paths`, `ctadl-index/src/index_engine/mod.rs`), for C, CIL and
+    /// pcode.
     pub fn with_deref_paths(self) -> Self {
         let base: Vec<Path> = self.iter().collect();
         let mut members: HashSet<Path> = base.iter().copied().collect();
@@ -215,11 +215,11 @@ impl PathSet {
     }
 
     /// The member equal to the normal form of `prefix · [adjust] · rest`, if
-    /// it is admissible: a member, and not void (ctadl's S3). `[adjust]` is an
-    /// offset segment, present only when `adjust` is `Some`. Neither builds
-    /// the path nor allocates ([`frozen::PathSet::concat`]); a whole path `p`
-    /// is checked as `admits(&p, None, &Path::EMPTY)`. Every check is
-    /// counted, and every miss.
+    /// it is admissible: a member, and not void (S3 of `docs/ir.md`).
+    /// `[adjust]` is an offset segment, present only when `adjust` is `Some`.
+    /// Neither builds the path nor allocates ([`frozen::PathSet::concat`]); a
+    /// whole path `p` is checked as `admits(&p, None, &Path::EMPTY)`. Every
+    /// check is counted, and every miss.
     #[inline]
     pub fn admits(&self, prefix: &Path, adjust: Option<i64>, rest: &Path) -> Option<Path> {
         self.checked.fetch_add(1, Ordering::Relaxed);
@@ -276,7 +276,8 @@ impl PathSet {
         self.checked.load(Ordering::Relaxed)
     }
 
-    /// Failed membership checks so far. See [`PathSet::rejected`]'s field.
+    /// Failed membership checks so far: checks, not paths, since a candidate
+    /// is checked again when its rule re-fires.
     pub fn rejected(&self) -> usize {
         self.rejected.load(Ordering::Relaxed)
     }

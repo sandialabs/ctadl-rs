@@ -1,8 +1,7 @@
 //! Figure 1 of the paper, encoded in the [`crate::ir`] schema.
 //!
-//! This is the reference program the whole POC is aimed at, so it lives in
-//! the library rather than in the example that prints it: the analysis tests
-//! in `tests/` and the `figure1` example both build on it.
+//! This is the reference program the analysis is aimed at, so it lives in
+//! the library: the analysis tests in `tests/` build on it.
 //!
 //! ```java
 //!  1 public class Obj{}
@@ -58,7 +57,7 @@ use crate::access_path::{AccessPath, Constraint, Summary};
 use crate::ir::*;
 use crate::names;
 
-pub fn p(x: &str) -> Proc {
+fn p(x: &str) -> Proc {
     names::proc_(x)
 }
 fn s(x: &str) -> Stmt {
@@ -324,47 +323,8 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn every_statement_is_in_exactly_one_procedure() {
-        let prog = program();
-        let declared: HashSet<&Stmt> = prog.in_proc.iter().map(|(s, _, _)| s).collect();
-        assert_eq!(
-            declared.len(),
-            prog.in_proc.len(),
-            "duplicate statement label"
-        );
-
-        let mentioned = prog
-            .alloc
-            .iter()
-            .map(|(s, ..)| s)
-            .chain(prog.assign.iter().map(|(s, ..)| s))
-            .chain(prog.direct_call.iter().map(|(s, ..)| s))
-            .chain(prog.virtual_call.iter().map(|(s, ..)| s))
-            .chain(prog.actual_arg.iter().map(|(s, ..)| s))
-            .chain(prog.bind_ret.iter().map(|(s, ..)| s));
-        for st in mentioned {
-            assert!(
-                declared.contains(st),
-                "{} has no in_proc fact",
-                names().statement_name(*st)
-            );
-        }
-    }
-
-    #[test]
-    fn callsite_arities_match_the_callee() {
-        let prog = program();
-        let arity = |proc: &Proc| prog.formal.iter().filter(|(q, ..)| q == proc).count();
-        for (site, callee) in &prog.direct_call {
-            let args = prog.actual_arg.iter().filter(|(s, ..)| s == site).count();
-            assert_eq!(
-                args,
-                arity(callee),
-                "arity mismatch at {} -> {}",
-                names().statement_name(*site),
-                names().function_name(*callee)
-            );
-        }
+    fn program_is_well_formed() {
+        check_well_formed(&program());
     }
 
     #[test]

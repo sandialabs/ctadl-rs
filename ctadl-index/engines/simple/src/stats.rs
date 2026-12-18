@@ -211,8 +211,7 @@ macro_rules! derived_relations {
 pub(crate) use derived_relations;
 
 /// Writes every relation of `h` to `dump`: the EDB, every derived relation, and `path_set` as
-/// one row per admissible suffix. A relation added to the rules and not here makes
-/// [`RelationDump::finish`] panic.
+/// one row per admissible suffix.
 pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
     macro_rules! edb {
         ([$dump:ident, $h:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {

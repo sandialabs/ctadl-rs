@@ -87,8 +87,8 @@
 //!    condition the resolving value itself was derived under. That staging
 //!    is [`HybridAnalysis::raw`]; only facts whose guards are all closed
 //!    reach `edge` and `points`, and a fact that arrives closed, an
-//!    unconditional one above all, skips it. A decision holds unconditionally in the callers that discharge its
-//!    last guard.
+//!    unconditional one above all, skips it. A decision holds
+//!    unconditionally in the callers that discharge its last guard.
 //!
 //! Allocations and constants thus meet demand twice: once, unconditionally,
 //! as witnesses that choose the candidates, and again, precisely, as the
@@ -110,9 +110,9 @@
 //! A fact can hold under several conditions. [`Conds`] is the antichain of
 //! minimal ones, each a conjunction of guards, and an Ascent lattice. The
 //! relations whose last column is a `Conds` are plain relations kept by
-//! [`crate::lat`], which gives them lattice semantics: they keep one tuple per
-//! fact whose value grows, and a
-//! condition that is a superset of one already held is absorbed. In
+//! [`crate::lat`], which gives them lattice semantics: they keep one tuple
+//! per fact whose value grows, and a condition that is a superset of one
+//! already held is absorbed. In
 //! [`crate::cond::CondMode::Cartesian`] the alternatives are merged into one
 //! conjunction instead, an over-approximation.
 //!
@@ -139,9 +139,9 @@
 //! argument vertices an intent is delivered to are the one kind with no
 //! actual: they point to what the receiver gets, a copy of the sender's
 //! intent ([`HybridAnalysis::delivery_arg`]). Since the paths below a vertex
-//! also carry its actual's own fields, the store
-//! rule reads a callee's writes below one from
-//! [`HybridAnalysis::arg_points`] rather than from `points`.
+//! also carry its actual's own fields, the store rule reads a callee's
+//! writes below one from [`HybridAnalysis::arg_points`] rather than from
+//! `points`.
 //!
 //! # Path sets
 //!
@@ -318,9 +318,9 @@ impl fmt::Debug for Fact {
     }
 }
 
-// Every rule of the analysis, as a source that `HybridAnalysis` and the
-// `parallel` compile-check both include, so the two cannot drift apart. The
-// EDB these rules read comes from `crate::ir::edb`.
+// Every rule of the analysis, as a source that `HybridAnalysis` and
+// `parallel::ParallelHybridAnalysis` both include, so the two cannot drift
+// apart. The EDB these rules read comes from `crate::ir::edb`.
 ascent_source! { hybrid_rules:
     /// `path_set(ps)`: the admissible accessor suffixes (one row). Input,
     /// filled by [`HybridAnalysis::for_program_with_paths`]. Every rule that
@@ -332,14 +332,13 @@ ascent_source! { hybrid_rules:
     // Stratum A — criticality and formal types
     // =====================================================================
 
-    /// Callsites whose callee is statically known, and so may be summarized
-    /// and inlined outright.
     #[ds($crate::grouped)]
     relation eff_direct(Stmt, Proc);
     eff_direct(s.clone(), p.clone()) <-- direct_call(s, p);
 
     /// Critical statements: a virtual call with more than one CHA
-    /// target, every indirect call, and an assignment through `lv[v]`. An
+    /// target, every indirect call, every intent send, and an assignment
+    /// through `lv[v]`. An
     /// indirect call has no CHA shortcut: its callee operand may hold no
     /// function value at all, so a single `FNPTR_SIG` target decides nothing.
     relation critical(Stmt);
@@ -423,14 +422,11 @@ ascent_source! { hybrid_rules:
     // the module doc's "How the analysis runs", then the global frame.
     // =====================================================================
 
-    /// `edge(p, sup, sub, C)`: the constraint `sup ⊇ sub` of `p`'s abstract
-    /// state, holding under any of the conditions in `C`.
     #[ds($crate::lat::edge)]
     relation edge(Proc, AccessPath, AccessPath, Conds);
 
-    /// `points(p, ω, v, C)`: `v ∈ pt(ω)` under any of `C`. It is reachability
-    /// from values (allocations, constants, symbolic paths) along `edge`, not
-    /// a closure of `edge` over all pairs of vertices.
+    /// Reachability from values (allocations, constants, symbolic paths)
+    /// along `edge`, not a closure of `edge` over all pairs of vertices.
     #[ds($crate::ptset)]
     relation points(Proc, AccessPath, PtVal, Conds);
 
@@ -549,7 +545,7 @@ ascent_source! { hybrid_rules:
     edge(q.clone(), AccessPath::new(r.clone()), AccessPath::arg_ret_slot(*s, *i), Conds::always()) <--
         call_in(q, s), bind_ret(s, i, r);
     // An intent send delivers its intent to the receiver's parameters that
-    // its kind names (`IntentKind::delivered_to`), one way: `⟨s⟩:arg_i.p ⊇
+    // its kind names (`IntentKindExt::delivered_to`), one way: `⟨s⟩:arg_i.p ⊇
     // ⟨s⟩:arg_INTENT`. The intent's own wiring is the ordinary actual's, but
     // no receiver parameter is renamed onto `INTENT_SLOT`, so nothing the
     // receiver writes comes back through it.
@@ -579,9 +575,8 @@ ascent_source! { hybrid_rules:
 
     // -- 1. data flow: the published summary -----------------------------
 
-    /// The published vocabulary of `p`: its symbolic parameters and return,
-    /// and every global some fact of `p` mentions, whether `p` names it or a
-    /// callee's summary brought it in. Placeholders are not in it — a caller
+    /// A global is in it whether `p` names it or a callee's summary brought
+    /// it in. Placeholders are not in it — a caller
     /// sees a critical statement only through the guarded constraints it
     /// produced. The global frame publishes nothing: it has no callers.
     #[ds($crate::grouped)]
@@ -605,9 +600,8 @@ ascent_source! { hybrid_rules:
     out_root(p.clone(), b.clone(), FormalType::Shared) <--
         pub_root(p, b), if !matches!(b.base(), Base::Param(..));
 
-    /// `pub_edge(p, a, b, C)`: `a ⊇ b` in `p`'s summary under `C`, read off
-    /// `points`, where transitivity through locals and call vertices has
-    /// already happened. The source may be any published root. Not
+    /// Read off `points`, where transitivity through locals and call vertices
+    /// has already happened. The source may be any published root. Not
     /// published:
     /// - a trivial `a ⊇ a`;
     /// - a destination that is an address: its values follow from its
@@ -634,8 +628,7 @@ ascent_source! { hybrid_rules:
     pub_edge(p.clone(), a.clone(), b.clone(), Conds::always()) <--
         pub_root(p, r), pub_src(p, r, a, b, _), if a.base.is_global(), if !b.base.is_global();
 
-    /// `pub_points(p, a, v, C)`: `a ∋ v` in `p`'s summary under `C`, for an
-    /// allocation or constant `v`. Not published, as for `pub_edge`:
+    /// Not published, as for `pub_edge`:
     /// - a destination that is an address;
     /// - a destination that is not out;
     /// - a value at a global path, whatever its condition: it is a frame
@@ -648,8 +641,7 @@ ascent_source! { hybrid_rules:
 
     // -- 1, 5. instantiating summaries ----------------------------------
 
-    /// `call_site(q, s, callee, C)`: the call `s` in `q` goes to `callee`
-    /// under `C`. A known call does so always; a critical one under each
+    /// A known call goes to its callee always; a critical one under each
     /// decision [`HybridAnalysis::resolve`] makes for it.
     #[ds($crate::lat)]
     relation call_site(Proc, Stmt, Proc, Conds);
@@ -689,9 +681,7 @@ ascent_source! { hybrid_rules:
         for r in rs.iter(), for c in cs.iter(),
         if let Some(c2) = c.map_roots(|x| Some(FlowVariable::call_root(*s, x)));
 
-    /// `arg_points(q, ⟨s⟩:arg_i.rest, v, C)`: a callee's value instantiated
-    /// below an argument vertex, as in `points`; the store rule moves it onto
-    /// whatever the vertex holds.
+    /// The store rule moves each value onto whatever the vertex holds.
     #[ds($crate::lat)]
     relation arg_points(Proc, AccessPath, PtVal, Conds);
     arg_points(q.clone(), a.rebase(ta), v.clone(), rs.clone()) <--
@@ -701,8 +691,6 @@ ascent_source! { hybrid_rules:
 
     // -- 3, 4. demand and witnesses -------------------------------------
 
-    /// `demand(q, s, w)`: the path `w`, rooted at one of `q`'s parameters,
-    /// flows into the decisive operand of the critical statement `s`.
     #[ds($crate::grouped)]
     relation demand(Proc, Stmt, AccessPath);
     demand(m.clone(), s.clone(), w.clone()) <--
@@ -712,10 +700,8 @@ ascent_source! { hybrid_rules:
     // path: source-side congruence gives it the symbolic values demand reads.
     path_used(m.clone(), k.clone()) <-- crit_origin(m, s), decisive_key(s, k);
 
-    /// `demand_arg(q, s, w)`: a demanded path renamed into `q`, onto the
-    /// argument vertex of a call to its holder, whose points-to set is still
-    /// to be read. The same renaming as a summary's, through every call,
-    /// known or decided.
+    /// The vertex's points-to set is still to be read. The same renaming as a
+    /// summary's, through every call, known or decided.
     relation demand_arg(Proc, Stmt, AccessPath);
     demand_arg(q.clone(), s.clone(), w.rebase(tw)) <--
         demand(p, s, w), call_site(q, t, p, _),
@@ -725,15 +711,12 @@ ascent_source! { hybrid_rules:
     demand(q.clone(), s.clone(), w2.clone()) <--
         demand_arg(q, s, w), points(q, w, ?PtVal::Path(w2), _), if w2.base.is_param_of(*q, *q);
 
-    /// `witness(s, callee)`: some object that reaches the decisive operand
-    /// of the call `s` dispatches to `callee`.
     #[ds($crate::grouped)]
     relation witness(Stmt, Proc);
     witness(s.clone(), callee.clone()) <--
         demand_arg(q, s, w), call_crit(s), points(q, w, ?PtVal::Tag(l), _),
         alloc_type(l, t), crit_sig(s, sig), lookup(t, sig, callee);
 
-    /// `witness_const(s, c)`: the constant `c` reaches the index of `s`.
     #[ds($crate::grouped)]
     relation witness_const(Stmt, Const);
     witness_const(s.clone(), c.clone()) <--
@@ -741,17 +724,12 @@ ascent_source! { hybrid_rules:
     witness_const(s.clone(), c.clone()) <--
         demand_arg(q, s, w), intent_crit(s), points(q, w, ?PtVal::Const(c), _);
 
-    /// `witness_alloc(s)`: an allocation reaches the index of `s`, so `[π]`
-    /// is a possible outcome.
     relation witness_alloc(Stmt);
     witness_alloc(s.clone()) <--
         demand_arg(q, s, w), index_crit(s), points(q, w, ?PtVal::Tag(_), _);
 
     // -- 2, 5. deciding a virtual or indirect call -----------------------
 
-    /// `resolve(m, s, callee, C)`: the critical call `s` in `m` dispatches to
-    /// `callee` under `C`.
-    ///
     /// An allocation in the decisive operand (a virtual call's receiver, an
     /// indirect call's callee) decides it outright. A path rooted at one of
     /// `m`'s parameters decides it once per *witnessed* target, each under
@@ -809,7 +787,6 @@ ascent_source! { hybrid_rules:
 
     // -- 2, 5. deciding an lv[v] access ----------------------------------
 
-    /// `index_acc(m, s, acc, C)`: the access `s` in `m` uses `acc` under `C`.
     /// A constant in the index decides `[c]`, an allocation `[π]` (N4); a
     /// path over a parameter decides every witnessed candidate, each under
     /// its guard.
@@ -852,10 +829,8 @@ ascent_source! { hybrid_rules:
 
     // -- 6. guarded facts: staging until their guards close -------------
 
-    /// `raw(q, f, c)`: `f` holds in `q` under `c`, where `c` has *open*
-    /// guards — stated over an argument vertex of `q` rather than over one
-    /// of its parameters — still to be resolved. Facts that arrive closed
-    /// skip it.
+    /// An open guard is stated over an argument vertex of `q` rather than
+    /// over one of its parameters. Facts that arrive closed skip it.
     relation raw(Proc, Fact, Cond);
 
     open_guard(q.clone(), g) <-- raw(q, _, c), if let Some(g) = c.first_open(*q, *q);
@@ -1153,8 +1128,7 @@ ascent_source! { hybrid_rules:
 // nothing. A source of its own so other programs over a finished analysis
 // can include the same rules.
 ascent_source! { guard_rules:
-    /// `open_guard(q, g)`: a staged fact in `q` must resolve the guard `g`
-    /// next. Each program that includes these rules says what is staged.
+    /// Each program that includes these rules says what is staged.
     #[ds($crate::grouped)]
     relation open_guard(Proc, Guard);
 
@@ -1189,8 +1163,7 @@ ascent! {
     /// call [`run_hybrid`].
     pub struct HybridAnalysis;
 
-    // The EDB schema of `ir::Program`, included from the same source so the
-    // two programs cannot drift apart. `for_program` copies the facts.
+    // The EDB schema of `ir::Program`; `for_program` copies the facts.
     include_source!(crate::ir::edb);
     include_source!(crate::analysis::hybrid_rules);
     include_source!(crate::analysis::guard_rules);
@@ -1245,9 +1218,6 @@ impl HybridAnalysis {
     /// `paths`: each relation of `prog` is moved in, not copied, and nothing
     /// is added to `paths`. Panics if `prog` is invalid
     /// ([`Program::validate`]).
-    // Ascent generates private index fields alongside the public relation
-    // fields, so a struct literal is not available here.
-    #[allow(clippy::field_reassign_with_default)]
     pub fn from_program(mut prog: Program, paths: PathSetRef) -> HybridAnalysis {
         if let Err(e) = prog.validate() {
             panic!("invalid program: {e}");
@@ -1313,9 +1283,10 @@ impl HybridAnalysis {
     }
 
     /// `pt(ω)` in `p`, with the condition each value needs. A `PtVal::Path`
-    /// is kept only when rooted at one of `p`'s parameters or its return —
-    /// locals and placeholders are internal, and the values that flow
-    /// through them are already in the set by transitivity.
+    /// is kept only when rooted in `p`'s published vocabulary
+    /// ([`HybridAnalysis::pub_root`]) — locals and placeholders are
+    /// internal, and the values that flow through them are already in the
+    /// set by transitivity.
     pub fn points_to_guarded(&self, p: &Proc, path: &AccessPath) -> BTreeSet<(PtVal, Cond)> {
         self.points
             .iter()
@@ -1549,9 +1520,6 @@ impl HybridAnalysis {
 }
 
 /// Run the analysis on `prog`.
-///
-/// No k-limit: conditional decisions, their instantiation in callers and
-/// their discharge are all positive rules of the same stratum.
 pub fn run_hybrid(prog: &Program) -> HybridAnalysis {
     let mut analysis = HybridAnalysis::for_program(prog);
     analysis.run();
@@ -1578,8 +1546,7 @@ pub fn render_summary(holder: &Proc, summary: &HybridSummary) -> Vec<String> {
 }
 
 /// The same rules under Ascent's *parallel* backend, for a fixpoint on more
-/// than one thread. Both programs include the one [`hybrid_rules`] source,
-/// so they cannot drift apart.
+/// than one thread.
 pub mod parallel {
     use ascent::ascent_par;
 
@@ -1610,22 +1577,12 @@ pub mod parallel {
         }
     }
 
-    macro_rules! edb_into_par {
+    macro_rules! edb_moved {
         ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
             $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
-    macro_rules! derived_into_par {
-        ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
-            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
-        };
-    }
-    macro_rules! edb_from_par {
-        ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
-            $($to.$name = moved(std::mem::take(&mut $from.$name));)*
-        };
-    }
-    macro_rules! derived_from_par {
+    macro_rules! derived_moved {
         ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
             $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
@@ -1642,8 +1599,8 @@ pub mod parallel {
         stop: impl FnMut() -> bool + Send,
     ) -> (bool, String) {
         let mut par = ParallelHybridAnalysis::default();
-        crate::dump::edb_relations!(edb_into_par, par, h);
-        crate::stats::derived_relations!(derived_into_par, par, h);
+        crate::dump::edb_relations!(edb_moved, par, h);
+        crate::stats::derived_relations!(derived_moved, par, h);
         par.path_set = moved(std::mem::take(&mut h.path_set));
         let pool = ascent::rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -1652,8 +1609,8 @@ pub mod parallel {
         let reached = pool.install(|| par.run_until(stop));
         let scc_times = par.scc_times_summary();
         par.collect_lat_rows();
-        crate::dump::edb_relations!(edb_from_par, h, par);
-        crate::stats::derived_relations!(derived_from_par, h, par);
+        crate::dump::edb_relations!(edb_moved, h, par);
+        crate::stats::derived_relations!(derived_moved, h, par);
         h.path_set = moved(std::mem::take(&mut par.path_set));
         (reached, scc_times)
     }

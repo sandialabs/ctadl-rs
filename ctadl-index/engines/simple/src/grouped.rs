@@ -383,14 +383,25 @@ pub struct FullMut<'a, C>(&'a mut C);
 macro_rules! to_view {
     ($idx:ident, $wkey:ty, $wval:ty) => {
         impl<R, G: Split<R>, M: Mode> ToRelIndex<Common<R, G, M>> for $idx {
-            type RelIndex<'a> = View<'a, $idx, Common<R, G, M>> where Self: 'a, Common<R, G, M>: 'a;
+            type RelIndex<'a>
+                = View<'a, $idx, Common<R, G, M>>
+            where
+                Self: 'a,
+                Common<R, G, M>: 'a;
             #[inline(always)]
             fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, M>) -> Self::RelIndex<'a> {
                 View(c, PhantomData)
             }
-            type RelIndexWrite<'a> = Noop<$wkey, $wval> where Self: 'a, Common<R, G, M>: 'a;
+            type RelIndexWrite<'a>
+                = Noop<$wkey, $wval>
+            where
+                Self: 'a,
+                Common<R, G, M>: 'a;
             #[inline(always)]
-            fn to_rel_index_write<'a>(&'a mut self, _: &'a mut Common<R, G, M>) -> Self::RelIndexWrite<'a> {
+            fn to_rel_index_write<'a>(
+                &'a mut self,
+                _: &'a mut Common<R, G, M>,
+            ) -> Self::RelIndexWrite<'a> {
                 Noop(PhantomData)
             }
         }
@@ -804,9 +815,8 @@ where
 }
 
 // ---------------------------------------------------------------------------------------------
-// The provider's macros, as `#[ds(crate::grouped)]` calls them. Each relation's list of indices
-// (sorted, the full index among them) picks the group columns; a list not here is a compile
-// error. The field and the row collection are [`crate::lat`]'s.
+// The provider's macros, as `#[ds(crate::grouped)]` calls them. A relation's list of indices is
+// sorted, the full index among them.
 // ---------------------------------------------------------------------------------------------
 
 macro_rules! grouped_rel_codegen {

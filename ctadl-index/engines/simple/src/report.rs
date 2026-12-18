@@ -25,10 +25,8 @@ use crate::cond::{Cond, Conds, Guard};
 use crate::ir::{Alloc, Proc, Sig, Stmt, Type};
 
 ascent! {
-    /// The report: where each critical statement's decisions settle, in a
-    /// second fixpoint over the analysis's finished relations. Nothing in the
-    /// analysis needs it; it is the context-sensitive call graph of the
-    /// critical statements. Build one with [`HybridAnalysis::report`].
+    /// The report's relations; see the module docs. Build one with
+    /// [`HybridAnalysis::report`].
     pub struct Report;
 
     // Inputs, copied from a finished `HybridAnalysis`.
@@ -75,7 +73,6 @@ ascent! {
 
 impl HybridAnalysis {
     /// Run the report over this finished analysis. Each call runs it afresh.
-    #[allow(clippy::field_reassign_with_default)]
     pub fn report(&self) -> Report {
         let mut r = Report::default();
         r.call_site = self.call_site.to_vec();

@@ -22,9 +22,8 @@
 //! so its names and the ids an analysis prints always agree, and no other test's names change
 //! its numbering. [`reset_names`] starts the thread on an empty table.
 //!
-//! Ids are numbered in the order names are first seen. The simple design orders procedures
-//! and statements by name, and a guard's callees are ordered by id, so where that order
-//! matters ids must follow name order. [`NameTable::number_in_order`] numbers a batch of names
+//! The simple design orders procedures and statements by name, and a guard's callees are
+//! ordered by id, so where that order matters ids must follow name order. [`NameTable::number_in_order`] numbers a batch of names
 //! that way: the EDB reader numbers every procedure and statement of a dump up front, sorted,
 //! so on a fresh table its ids follow S's order exactly. A program built name by name gets
 //! its ids in the order it names them.

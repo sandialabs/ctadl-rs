@@ -3,9 +3,9 @@
 //!
 //! [`Program::write_edb`] writes the input relations of a [`Program`], and
 //! [`Program::read_edb`] reads them back. [`write_relation`] writes any
-//! relation whose columns are [`Column`]s, so an analysis writes every relation
-//! of its `ascent!` program with it, and [`write_edb_relations!`] writes the
-//! EDB relations it holds. [`write_path_set`] and [`read_path_set`] do the
+//! relation whose columns are [`Column`]s, so it can write any relation of an
+//! analysis's `ascent!` program, and [`write_edb_relations!`] writes the EDB
+//! relations an analysis holds. [`write_path_set`] and [`read_path_set`] do the
 //! same for a path set. The point is that another implementation of the same
 //! rules can read the EDB, run, write its relations in the same notation, and
 //! compare files byte for byte.
@@ -60,8 +60,9 @@
 //! # Column notation
 //!
 //! Each column is written in the simple design's `Display` notation, as
-//! [`Show`] prints it with [`crate::names`], with the escapes above and with
-//! every set inside a value sorted by its written text.
+//! [`Show`](crate::access_path::Show) prints it with [`crate::names`], with
+//! the escapes above and with every set inside a value sorted by its written
+//! text.
 //!
 //! **Names.** A whole column of a procedure, statement, variable, field,
 //! constant, allocation, type or signature is the escaped name, with no
@@ -190,7 +191,7 @@ use ctadl_index::facts::{
 use ctadl_index::index_engine::site::DeepOn;
 use ctadl_ir::cir::{Offset, PathSegment, Symbol};
 
-use crate::access_path::{AccessPath, Base, BaseExt, Cx, PtVal, Show};
+use crate::access_path::{AccessPath, Base, BaseExt, Cx, PtVal};
 use crate::analysis::{Decision, Fact, HybridAnalysis};
 use crate::cond::{Classes, Cond, Conds, Guard};
 use crate::ir::{FormalType, GLOBAL_FRAME, IntentKind, Path, Program, Slot};
@@ -286,10 +287,8 @@ impl Program {
         Ok(())
     }
 
-    /// Reads the EDB [`Program::write_edb`] wrote to `dir` and applies the
-    /// simple design's class hierarchy analysis ([`Program::apply_cha_k1`]),
-    /// which its rules do first and the port's rules leave to whatever builds
-    /// the program.
+    /// Reads the EDB [`Program::write_edb`] wrote to `dir` and applies
+    /// [`Program::apply_cha_k1`].
     pub fn read_edb(dir: impl AsRef<FsPath>) -> io::Result<Program> {
         let mut prog = Program::read_edb_as_written(dir)?;
         prog.apply_cha_k1();
@@ -366,17 +365,18 @@ pub fn read_path_set(dir: impl AsRef<FsPath>) -> io::Result<Vec<Path>> {
 }
 
 impl HybridAnalysis {
-    /// Writes every relation of the analysis to `dir/<relation>.tsv`,
-    /// creating `dir` if needed: the EDB as the analysis holds it (in the
-    /// EDB's notation, [`write_edb_relations!`]), every derived relation
-    /// ([`write_relation`]), and `path_set` as [`write_path_set`] writes it.
-    /// See the module docs for the format.
+    /// Writes the relations the simple design dumps, and the deep-read ones,
+    /// to `dir/<relation>.tsv`, creating `dir` if needed: the EDB as the
+    /// analysis holds it (in the EDB's notation, [`write_edb_relations!`]),
+    /// the derived relations the simple design also has and the deep-read
+    /// relations, which it lacks ([`write_relation`]), and `path_set` as
+    /// [`write_path_set`] writes it. See the module docs for the format.
     pub fn write_relations(&self, dir: impl AsRef<FsPath>) -> io::Result<()> {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         write_edb_relations!(dir, self);
-        // Every derived relation of the `ascent!` program, in declaration
-        // order.
+        // The derived relations the simple design also has, then the
+        // deep-read ones, in declaration order.
         macro_rules! write_derived {
             ($($name:ident),* $(,)?) => {
                 $(write_relation(dir, stringify!($name), &self.$name)?;)*
@@ -1249,12 +1249,6 @@ fn put_cond(out: &mut String, cx: Cx<'_>, c: &Cond) {
     }
 }
 
-/// `v` printed with [`Show`] in `cx`, for a [`Column`] impl that needs no
-/// escapes.
-pub fn shown<T: Show + ?Sized>(v: &T, cx: Cx<'_>) -> String {
-    v.show(cx).to_string()
-}
-
 // =========================================================================
 // Columns: reading
 // =========================================================================
@@ -1486,7 +1480,10 @@ mod tests {
         assert_eq!(line, "FacadeImpl.bar1\t⟨L31b⟩:arg1 : Y\tNone\t{true}");
 
         let line = row(&(foo, l25, z, when(to(AccessPath::param(1), tz))));
-        assert_eq!(line, "FacadeImpl.foo\tL25\tZ.poly\t{par_1@FacadeImpl.foo : Z}");
+        assert_eq!(
+            line,
+            "FacadeImpl.foo\tL25\tZ.poly\t{par_1@FacadeImpl.foo : Z}"
+        );
 
         let l14 = PtVal::Tag(names::alloc("l14"));
         let line = row(&(

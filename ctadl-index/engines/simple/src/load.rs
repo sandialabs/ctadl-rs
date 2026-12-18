@@ -110,7 +110,8 @@ pub fn load(facts: IndexFacts, call: Vec<(FunctionId, InsnId, FunctionId)>) -> (
 
     // The keys of each site with `callee_info`.
     let mut critical: HashMap<InsnId, Vec<CallDispatchKey>> = HashMap::new();
-    // A receiver that is not already its call's first actual (a dex receiver is).
+    // Each virtual call's receiver, added as its call's first actual unless it already is one
+    // (a dex receiver is).
     let mut receivers: Vec<(Stmt, Var, Path)> = Vec::new();
     for (site, FlowVertex(v, p), k) in callee_info {
         let s = l.stmt(&site);
