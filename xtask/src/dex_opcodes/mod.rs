@@ -815,6 +815,7 @@ fn instructions_under_test(
                 .map_err(|e| anyhow!("code: {e}"))?
                 .context("run() has no code")?;
             let inst = decode_code_item(&code)
+                .map_err(|e| anyhow!("decode: {e}"))?
                 .into_iter()
                 .filter_map(|item| match item {
                     DecodedCodeItem::Instruction { inst, .. } => Some(inst),

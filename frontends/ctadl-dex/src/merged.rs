@@ -490,7 +490,7 @@ impl MergedClasses {
                 if parser.method_name(mi)? != "<init>" {
                     continue;
                 }
-                let facts = analyze(parser, &code, Some(field));
+                let facts = analyze(parser, &code, Some(field))?;
                 // One store, from an argument or a constant. A constructor that delegates to
                 // another (`this(..)`) stores nothing itself; its sites keep the merged class.
                 let id = match facts.id_stores.as_slice() {
@@ -510,7 +510,7 @@ impl MergedClasses {
                 let Some(code) = parser.method_code(enc)? else {
                     continue;
                 };
-                let facts = analyze(parser, &code, Some(field));
+                let facts = analyze(parser, &code, Some(field))?;
                 if facts.switches.is_empty() {
                     continue;
                 }
@@ -560,7 +560,9 @@ impl MergedClasses {
                 let Ok(Some(code)) = parser.method_code(enc) else {
                     continue;
                 };
-                let items = decode_code_item(&code);
+                let Ok(items) = decode_code_item(&code) else {
+                    continue;
+                };
                 let mut any = false;
                 for it in &items {
                     if let DecodedCodeItem::Instruction {
@@ -785,8 +787,8 @@ struct Facts {
     inits: Vec<Init>,
 }
 
-fn analyze(parser: &DexParser<'_>, code: &CodeItem, field: Option<u32>) -> Facts {
-    analyze_items(parser, code, &decode_code_item(code), field)
+fn analyze(parser: &DexParser<'_>, code: &CodeItem, field: Option<u32>) -> Result<Facts, DexError> {
+    Ok(analyze_items(parser, code, &decode_code_item(code)?, field))
 }
 
 /// A must-analysis of register values over the method's blocks, then one pass over each block

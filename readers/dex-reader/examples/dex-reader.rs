@@ -197,7 +197,7 @@ fn run_print_options(
                 println!("{} (access: 0x{:X})", sig, method.access_flags);
 
                 if let Some(code_item) = method.code(buffer).unwrap() {
-                    let instructions = decode_code_item(&code_item);
+                    let instructions = decode_code_item(&code_item).unwrap();
                     println!(
                         "  {} registers, {} instructions",
                         code_item.registers_size,
@@ -256,7 +256,7 @@ fn run_print_options(
                 println!("Method: {} (access: 0x{:X})", sig, method.access_flags);
 
                 if let Some(code_item) = method.code(buffer).unwrap() {
-                    let disasm = disassemble_code_item_with_constants(&code_item, cp);
+                    let disasm = disassemble_code_item_with_constants(&code_item, cp).unwrap();
                     for line in disasm.iter() {
                         println!("  {}", line);
                     }
@@ -281,7 +281,7 @@ fn run_print_options(
                 println!("Method: {} (access: 0x{:X})", sig, method.access_flags);
 
                 if let Some(code_item) = method.code(buffer).unwrap() {
-                    let lines = smali::format_code_item_smali(&code_item, cp);
+                    let lines = smali::format_code_item_smali(&code_item, cp).unwrap();
                     for line in lines.iter() {
                         println!("  {}", line);
                     }

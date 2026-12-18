@@ -19,20 +19,26 @@ fn note(size: usize) {
     let _ = LARGEST.try_with(|l| l.set(l.get().max(size)));
 }
 
+// SAFETY: every method forwards its arguments unchanged to `System`, which upholds the
+// `GlobalAlloc` contract; `note` neither allocates nor unwinds.
 unsafe impl GlobalAlloc for PeakAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
+        // SAFETY: the caller's guarantees for this method are passed on unchanged.
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
+        // SAFETY: the caller's guarantees for this method are passed on unchanged.
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's guarantees for this method are passed on unchanged.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         note(new_size);
+        // SAFETY: the caller's guarantees for this method are passed on unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -167,7 +173,10 @@ fn well_formed_image_walks() {
     let img = image(&one_direct_method(), &code_item(&[RETURN_VOID], None));
     walk(&img).unwrap();
     let handlers = ulebs(&[1, 1, 0, 0]); // one handler: one (type_idx 0, addr 0) pair
-    let img = image(&one_direct_method(), &code_item(&[RETURN_VOID], Some(&handlers)));
+    let img = image(
+        &one_direct_method(),
+        &code_item(&[RETURN_VOID], Some(&handlers)),
+    );
     walk(&img).unwrap();
 }
 

@@ -606,7 +606,9 @@ impl KeyedCalls {
                     let Ok(Some(code)) = parser.method_code(enc) else {
                         continue;
                     };
-                    let items = decode_code_item(&code);
+                    let Ok(items) = decode_code_item(&code) else {
+                        continue;
+                    };
                     let calls_key = items.iter().any(|it| match it {
                         DecodedCodeItem::Instruction {
                             inst: Instruction::InvokeStatic(f),
@@ -788,7 +790,9 @@ fn candidates_in(
         let Ok(Some(code)) = parser.method_code(enc) else {
             continue;
         };
-        let items = decode_code_item(&code);
+        let Ok(items) = decode_code_item(&code) else {
+            continue;
+        };
         let first = u32::from(code.first_param_reg());
         let init: State = int_slots
             .iter()
