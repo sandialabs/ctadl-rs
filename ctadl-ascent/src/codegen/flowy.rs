@@ -454,29 +454,7 @@ pub fn engine_observable<P: AsRef<Path>>(
     file: P,
     config: IndexConfig,
 ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-    let FlowyQueryFacts {
-        facts: query_facts,
-        sinks,
-        sites,
-        final_call,
-    } = flowy_query_facts(file, config)?;
-    let reach = crate::query_engine::reach_projection(&query_facts);
-    let mut out = std::collections::BTreeSet::new();
-    for (function, name, endpoint) in sinks {
-        let label = fx::Label(endpoint.label.clone().into());
-        let qes = from_flowy_endpoint(&sites, &final_call, &endpoint);
-        let reached = reach.iter().any(|r| {
-            r.4.labels.contains(&label)
-                && r.4.direction == fx::TaintDirection::Forward
-                && qes
-                    .iter()
-                    .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
-        });
-        if reached {
-            out.insert(format!("{function}: {name} <- {}", endpoint.label));
-        }
-    }
-    Ok(out)
+    Ok(engine_run(file, config)?.observable)
 }
 
 /// The observable of the reference implementation of the IR's semantics (`docs/ir.md`) for the
@@ -595,15 +573,53 @@ pub struct EngineRun {
 /// Compiles, indexes and queries a flowy file as [`engine_observable`] does, and also returns the
 /// index run's stop reason and admissible paths.
 pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Result<EngineRun> {
-    let _ = (file, config);
-    todo!()
+    let FlowyQueryFacts {
+        facts: query_facts,
+        sinks,
+        sites,
+        final_call,
+        stop_reason,
+    } = flowy_query_facts(file, config)?;
+    let reach = crate::query_engine::reach_projection(&query_facts);
+    let mut observable = std::collections::BTreeSet::new();
+    for (function, name, endpoint) in sinks {
+        let label = fx::Label(endpoint.label.clone().into());
+        let qes = from_flowy_endpoint(&sites, &final_call, &endpoint);
+        let reached = reach.iter().any(|r| {
+            r.4.labels.contains(&label)
+                && r.4.direction == fx::TaintDirection::Forward
+                && qes
+                    .iter()
+                    .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
+        });
+        if reached {
+            observable.insert(format!("{function}: {name} <- {}", endpoint.label));
+        }
+    }
+    Ok(EngineRun {
+        observable,
+        stop_reason,
+        admissible: query_facts.paths,
+    })
 }
 
 /// The index's input facts for compiled flowy programs, indexed as one project, and the source
 /// info that names their functions: the code generation half of [`engine_run`].
 pub fn flowy_index_facts(programs: &[flowy::FlowyProgram]) -> (IndexFacts, IndexSourceInfo) {
-    let _ = programs;
-    todo!()
+    let mut index_facts = IndexFacts::default();
+    let mut source_info = IndexSourceInfo::default();
+    let model_matches = crate::models::ProgramModelMatches::default();
+    for program in programs {
+        codegen_program(
+            program.program_info.clone(),
+            &mut index_facts,
+            &mut source_info,
+            CallResolutionStrategy::Mixed,
+            crate::codegen::CallPolicy::default(),
+            &model_matches,
+        );
+    }
+    (index_facts, source_info)
 }
 
 /// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
@@ -614,6 +630,8 @@ pub(crate) struct FlowyQueryFacts {
     pub sinks: Vec<(String, String, flowy::Endpoint)>,
     pub sites: fx::IdMap,
     pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
+    /// Which limit stopped the index run; `None` when it reached its fixpoint.
+    pub stop_reason: Option<crate::index_engine::stop::StopReason>,
 }
 
 /// Compiles and indexes a flowy file (several programs are one project) and builds the query
@@ -623,10 +641,8 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
     config: IndexConfig,
 ) -> anyhow::Result<FlowyQueryFacts> {
     let programs = flowy::compile_programs(file.as_ref())?;
+    let (index_facts, source_info) = flowy_index_facts(&programs);
     let mut sinks: Vec<(String, String, flowy::Endpoint)> = Vec::new();
-    let mut index_facts = IndexFacts::default();
-    let mut source_info = IndexSourceInfo::default();
-    let model_matches = crate::models::ProgramModelMatches::default();
     let mut endpoint_requires = Vec::new();
     for program in programs {
         sinks.extend(
@@ -644,18 +660,11 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
                 .flatten()
                 .map(|(ep, _)| ep),
         );
-        codegen_program(
-            program.program_info,
-            &mut index_facts,
-            &mut source_info,
-            CallResolutionStrategy::Mixed,
-            crate::codegen::CallPolicy::default(),
-            &model_matches,
-        );
     }
     let index_result =
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
+    let stop_reason = index_result.stats.profile.stop_reason;
     let mut endpoints = endpoint_requires
         .iter()
         .flat_map(|e| {
@@ -680,6 +689,7 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         sinks,
         sites: source_info.sites,
         final_call,
+        stop_reason,
     })
 }
 

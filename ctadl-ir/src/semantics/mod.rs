@@ -196,6 +196,13 @@ pub fn evaluate(program: &Program, ports: &Ports, config: &Config) -> Outcome {
 pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) -> Outcome {
     let mut eval = Eval::new(programs, ports, config);
     eval.run();
+    eval.outcome.labeled_paths = eval
+        .cells
+        .values()
+        .flat_map(|paths| paths.iter())
+        .filter(|(_, labels)| !labels.is_empty())
+        .map(|(path, _)| path.clone())
+        .collect();
     eval.outcome
 }
 

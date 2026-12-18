@@ -427,7 +427,6 @@ fn nothing_is_passed_for_a_global_at_a_call() {
 /// `x` and `x.#value`, S17) and at `[f]` and `[f, #value]` (the store carries both under `f`),
 /// and at no path ending in `g`.
 #[test]
-#[ignore = "red: phase 13"]
 fn labeled_paths_are_where_labels_sit() {
     let mut p = P::new();
     p.function("F", 0, 0, |fd| {
