@@ -219,6 +219,10 @@ pub enum Error {
     Import(#[from] ctadl_import::Error),
     #[error("parquet error")]
     Parquet(#[from] parquet::errors::ParquetError),
+    /// A panic inside the parquet crate while it decoded a page, caught and carrying its
+    /// message: the crate asserts on some damaged pages instead of returning an error.
+    #[error("parquet reader panicked: {0}")]
+    ParquetPanic(String),
     #[error("arrow error")]
     Arrow(#[from] arrow::error::ArrowError),
     #[error("android manifest error: {0}")]

@@ -157,19 +157,36 @@ impl Reader {
         let file = File::open(&self.path)
             .map_err(Error::from)
             .err_context(|| format!("opening parquet file: {}", self.path.display()))?;
-        let rdr = ParquetRecordBatchReaderBuilder::try_new(file)
+        let mut rdr = ParquetRecordBatchReaderBuilder::try_new(file)
             .and_then(|b| b.build())
             .map_err(Error::Parquet)
             .err_context(|| format!("reading parquet file: {}", self.path.display()))?;
         let context = || format!("reading parquet file: {}", self.path.display());
         let mut result = Vec::new();
-        for batch in rdr {
+        // Some damaged pages trip an assertion inside the parquet crate rather than returning an
+        // error. `rdr` is not used again after a panic, so its state cannot be observed broken.
+        while let Some(batch) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rdr.next()))
+                .map_err(|payload| Error::ParquetPanic(panic_message(payload.as_ref())))
+                .err_context(context)?
+        {
             let batch = batch.map_err(Error::Arrow).err_context(context)?;
             result
                 .extend(DefaultDecoder::decode_tuples(column_names, &batch).err_context(context)?);
         }
         result.shrink_to_fit();
         Ok(result)
+    }
+}
+
+/// The message a panic carries, when it is a string.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    match payload.downcast_ref::<&str>() {
+        Some(message) => (*message).to_owned(),
+        None => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "a panic with no message".to_owned()),
     }
 }
 
