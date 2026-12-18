@@ -126,7 +126,7 @@ fn the_mode_is_set_process_wide_and_reset_by_the_lock() {
 // join of two conditions is one conjunction both imply, the partial order
 // agrees with it, and `join_mut` says whether the value changed.
 #[test]
-#[allow(clippy::cloned_ref_to_slice_refs)] // written as the simple design wrote it
+#[allow(clippy::cloned_ref_to_slice_refs)] // `&[y1.clone()]` reads like the samples of two guards
 fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
     let _l = lock();
     cond::set_mode(CondMode::Cartesian);

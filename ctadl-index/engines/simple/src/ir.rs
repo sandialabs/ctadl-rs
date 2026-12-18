@@ -141,13 +141,11 @@ pub fn fields(names: &[&str]) -> Path {
     Path::from_symbol_names(names)
 }
 
-/// How a formal parameter passes its argument, T's `FormalType`
-/// (`ctadl-index/src/facts.rs:2008-2014`): which flows into the parameter
-/// reach the caller's actual. See [`isout`].
+/// How a formal parameter passes its argument: which flows into the
+/// parameter reach the caller's actual. See [`isout`].
 pub use ctadl_index::facts::FormalType;
 
-/// True if a flow into `base.path` of a procedure reaches its callers, as
-/// T's `isout` (`ctadl-index/src/facts.rs:2034-2050` and `:922-932`). A
+/// True if a flow into `base.path` of a procedure reaches its callers. A
 /// parameter's [`FormalType`] decides: `Copied` never, `Shared` always,
 /// `SharedFields` when `path` is neither empty nor exactly `#value`. A return
 /// or a global always does; any other base (a local, an argument or result
@@ -165,16 +163,16 @@ pub fn isout(base: &FlowVariable, formal_type: FormalType, path: &Path) -> bool 
     }
 }
 
-/// What an Android intent send starts, T's `IntentKind`
-/// (`ctadl-index/src/facts.rs:1993`): it decides which manifest components
+/// What an Android intent send starts: it decides which manifest components
 /// and filters may receive it, and which of the receiver's parameters the
 /// intent is delivered to ([`IntentKindExt::delivered_to`]).
 pub use ctadl_index::facts::IntentKind;
 
-/// S's methods on [`IntentKind`].
+/// The analysis's methods on [`IntentKind`].
 pub trait IntentKindExt {
-    /// Where the receiver's entry method finds the intent, as T's bridge
-    /// writes it (`ctadl-ascent/src/languages/android_intent.rs:140-144`):
+    /// Where the receiver's entry method finds the intent, as ctadl-ascent's
+    /// intent bridge writes it
+    /// (`ctadl-ascent/src/languages/android_intent.rs:140-144`):
     /// `(i, p)` means the intent lands at `par_i.p`. An activity gets it at
     /// `this.<intent>`, which `getIntent()` reads, and at `par_1`
     /// (`onNewIntent`); a receiver at `onReceive`'s `par_2`; a service at
@@ -202,9 +200,7 @@ pub const ACTION_FIELD: &str = "<action>";
 pub const TYPE_FIELD: &str = "<type>";
 
 /// True if an intent filter's MIME type `filter` accepts the intent's type
-/// `actual`, as T's `mime_matches`
-/// (`ctadl-index/src/index_engine/mod.rs:1073-1083`): equal, `*/*`, or
-/// `top/*` with the same top-level type.
+/// `actual`: equal, `*/*`, or `top/*` with the same top-level type.
 pub use ctadl_index::index_engine::mime_matches;
 
 /// The operand slot of a virtual call's receiver: argument 0, as in
@@ -231,25 +227,25 @@ pub fn fnptr_sig() -> Sig {
 /// The operand slot of an indirect call's callee, `fp` in `fp(a_0, …)`. Out
 /// of the way of the real arguments, which keep slots 0, 1, ….
 ///
-/// The largest index, which no real parameter has. [`Slot`] gives S's number
-/// for it.
+/// The largest index, which no real parameter has. [`Slot`] gives its
+/// printed number.
 pub const CALLEE_SLOT: ArgIdx = i16::MAX;
 
 /// The operand slot of an intent send's intent. Out of the way of the
 /// receiver's parameters, which the intent is delivered to
 /// ([`IntentKindExt::delivered_to`]).
 ///
-/// The next largest index. [`Slot`] gives S's number for it.
+/// The next largest index. [`Slot`] gives its printed number.
 pub const INTENT_SLOT: ArgIdx = i16::MAX - 1;
 
-/// An argument slot in S's notation: a parameter's index, or the number S
-/// gives a special slot. S's slots are `usize`, and its [`CALLEE_SLOT`] and
-/// [`INTENT_SLOT`] are `usize::MAX` and `usize::MAX - 1`.
+/// An argument slot as the analysis's notation prints it: a parameter's
+/// index, or for a special slot a number above every parameter's,
+/// `u64::MAX` for [`CALLEE_SLOT`] and `u64::MAX - 1` for [`INTENT_SLOT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot(pub ArgIdx);
 
 impl Slot {
-    /// S's number for this slot.
+    /// The printed number of this slot.
     pub fn number(self) -> u64 {
         match self.0 {
             CALLEE_SLOT => u64::MAX,
@@ -302,11 +298,11 @@ ascent_source! { edb:
 
     /// `Assign(s, y, d, x, src)`: `y.d = x.src`. `y.d` gets whatever `x.src`
     /// holds. A copy when `d` is empty (`y = x`, `y = x.f.g`), a store
-    /// otherwise (`y.f = x`, `y.f.g = x.h`). It stands for S's `Move`,
-    /// `LoadField`, `StoreField`, `LoadIndexConst` and `StoreIndexConst`:
-    /// a constant index `[c]` is a `PathSegment::Index` in a path. Either
-    /// root may be a local or a static field ([`Root`]), so it also stands
-    /// for S's `LoadStatic` and `StoreStatic`.
+    /// otherwise (`y.f = x`, `y.f.g = x.h`). It covers copies, field loads
+    /// and stores, and loads and stores at a constant index: a constant
+    /// index `[c]` is a `PathSegment::Index` in a path. Either root may be a
+    /// local or a static field ([`Root`]), so it also covers static loads
+    /// and stores.
     relation assign(Stmt, Root, Path, Root, Path);
 
     /// `LoadIndexVar(s, to, base, i)`: `to = base[i]` with a *variable* index.
@@ -405,7 +401,7 @@ ascent! {
 impl Program {
     /// Checks the input invariants the analysis relies on: no `assign`
     /// destination is an address (ctadl's S5), and no `assign` or
-    /// `actual_arg` path is void, as T's verifier checks
+    /// `actual_arg` path is void, which ctadl-ir's verifier also rejects
     /// (ctadl-ir/src/cir/verify.rs:80-87,286-292). An actual's path may be
     /// an address.
     pub fn validate(&self) -> Result<(), String> {
@@ -463,22 +459,21 @@ impl Program {
         self.assign.push((s, y.into_root(), d, x.into_root(), src));
     }
 
-    /// Class hierarchy analysis with S's threshold of one target, as S's
-    /// rules decide it before anything else: each [`Program::virtual_call`]
-    /// whose signature has exactly one [`Program::lookup`] target, over every
-    /// receiver type, is a [`Program::direct_call`] to that target; one with
-    /// two or more stays a virtual call, which is critical; one with none
-    /// calls nothing. The port's rules leave this step to whatever builds the
-    /// program.
+    /// Class hierarchy analysis with a threshold of one target: each
+    /// [`Program::virtual_call`] whose signature has exactly one
+    /// [`Program::lookup`] target, over every receiver type, is a
+    /// [`Program::direct_call`] to that target; one with two or more stays a
+    /// virtual call, which is critical; one with none calls nothing. The
+    /// analysis's rules do not devirtualize, so whatever builds the program
+    /// does this step.
     ///
-    /// The program this leaves derives what S's does with the analysis that
-    /// takes every virtual call as critical and every direct call as known.
-    /// So a virtual call row is removed only when its statement is not
-    /// critical for another reason: a second virtual call row with two or
-    /// more targets, an indirect call, an intent send or an `lv[v]` access.
-    /// A critical statement keeps every virtual call row it has, as S's
-    /// critical calls read them all. Every other relation is unchanged: the
-    /// statement's actuals and results stay, as they do in S.
+    /// The analysis takes every virtual call as critical and every direct
+    /// call as known. So a virtual call row is removed only when its
+    /// statement is not critical for another reason: a second virtual call
+    /// row with two or more targets, an indirect call, an intent send or an
+    /// `lv[v]` access. A critical statement keeps every virtual call row it
+    /// has, since the rules for a critical call read them all. Every other
+    /// relation is unchanged: the statement's actuals and results stay.
     pub fn apply_cha_k1(&mut self) {
         let mut targets: HashMap<Sig, HashSet<Proc>> = HashMap::new();
         for (_, sig, p) in &self.lookup {

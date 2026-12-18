@@ -88,12 +88,6 @@ impl HybridAnalysis {
 }
 
 impl Report {
-    /// `reach(p, s, d, C)`: with `p` as the root of the context, the critical
-    /// statement `s` — in `p` or below it — is decided `d` under `C`.
-    pub fn reach(&self) -> &[(Proc, Stmt, Decision, Conds)] {
-        &self.reach
-    }
-
     /// The decisions `s` gets with `p` as the context root, each with the
     /// condition on `p`'s parameters it needs: those `p` makes itself (if `s`
     /// is in `p`), and those made below `p` that `p` settles or still holds

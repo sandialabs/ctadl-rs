@@ -206,7 +206,7 @@ fn a_locally_decided_call_stores_through_an_actual_with_a_path() {
 // =========================================================================
 
 // An actual's path is checked as an `assign` path is: a void one is
-// rejected, as T's verifier rejects a void operand
+// rejected, as ctadl-ir's verifier rejects a void operand
 // (ctadl-ir/src/cir/verify.rs:80-87,286-292). The error names the
 // statement and says "void".
 #[test]

@@ -21,7 +21,7 @@
 //! The members are held by ctadl's frozen set
 //! ([`ctadl_index::index_engine::path_set::PathSet`]), which checks a joined
 //! path `prefix · [adjust] · rest` without building it. This module adds the
-//! counters and the simple design's ways of building a set.
+//! counters and the ways of building a set from a program.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -160,7 +160,8 @@ impl PathSet {
         Self::from_suffixes(members)
     }
 
-    /// `self` closed under the terminal `#value`, as T's `with_value_paths`
+    /// `self` closed under the terminal `#value`, as ctadl-index's
+    /// `with_value_paths` closes the computed set
     /// (`ctadl-index/src/index_engine/mod.rs`): once a member mentions
     /// `#value`, every member `p` and the empty path gain `p.#value` (normal,
     /// so `p.[k].#value` is `p.#value`), and a member with a segment after
@@ -185,9 +186,9 @@ impl PathSet {
     }
 
     /// `self`, plus `.deref`, `p.deref` and `.deref.p` for every member `p`,
-    /// then closed under `#value`: T's `deref` model path (its
-    /// `compute_paths`, `ctadl-index/src/index_engine/mod.rs`), for C, CIL and
-    /// pcode.
+    /// then closed under `#value`: the `deref` model path that ctadl-index's
+    /// `compute_paths` adds (`ctadl-index/src/index_engine/mod.rs`), for C,
+    /// CIL and pcode.
     pub fn with_deref_paths(self) -> Self {
         let base: Vec<Path> = self.iter().collect();
         let mut members: HashSet<Path> = base.iter().copied().collect();

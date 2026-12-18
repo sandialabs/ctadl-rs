@@ -1,5 +1,5 @@
-//! Formal parameter types, T's `FormalType` and `isout`
-//! (`ctadl-index/src/facts.rs:2038`). A formal is `Copied`, `Shared`
+//! Formal parameter types, ctadl's `FormalType` and `isout`
+//! (`ctadl_index::facts::isout`). A formal is `Copied`, `Shared`
 //! or `SharedFields` ([`FormalType`]); a formal with no `formal_type` row is
 //! `Shared`. A row of a procedure's published summary whose destination is
 //! rooted at `par_i` is kept only if `isout(par_i, type, path)`: never for
@@ -9,12 +9,13 @@
 //! stops the write-back.
 //!
 //! The analysis tests mirror ctadl's `ctadl-ascent/tests/tnt/param_passing.tnt`,
-//! one per function there, plus cases that only S's rules can get wrong.
+//! one per function there, plus cases that only the analysis's own rules can
+//! get wrong.
 //!
-//! Rebinding: in S a formal `p` is a local with the edge `p ⊇ par_i`, so
-//! `p = q` writes the local only, never `par_i`: S already behaves like T's
-//! SSA, which writes every parameter back at the version the caller passed
-//! in. But S is flow-insensitive, so `p = q; p.f = v` would store through
+//! Rebinding: a formal `p` is a local with the edge `p ⊇ par_i`, so `p = q`
+//! writes the local only, never `par_i`, as in ctadl's SSA form, which writes
+//! every parameter back at the version the caller passed in. But the analysis
+//! is flow-insensitive, so `p = q; p.f = v` would store through
 //! both `par_0` and `q`. The tests write what SSA gives: the rebinding
 //! defines a fresh local `p1`, and the later write goes through it
 //! (`p1 = q; p1.f = v`).
@@ -74,8 +75,8 @@ fn proc_typed(b: &mut B, name: &str, formals: &[(&str, Option<FormalType>)]) {
 // isout
 // =========================================================================
 
-/// Every case of T's `isout`, through S's bases: a parameter by its type, a
-/// return and a global always, anything else never.
+/// Every case of ctadl's `isout`, through the analysis's roots: a parameter
+/// by its type, a return and a global always, anything else never.
 #[test]
 fn isout_mirrors_ctadl() {
     let par = Base::Param(1).pack();
@@ -320,14 +321,13 @@ fn a_copied_parameter_still_flows_to_the_return_and_globals() {
     );
 }
 
-/// A whole-parameter write, `par_0 ⊇ …`, cannot arise in S: a formal is a
+/// A whole-parameter write, `par_0 ⊇ …`, cannot arise: a formal is a
 /// local `p ⊇ par_0`, an `assign` names locals and globals only, and the
 /// store rule never writes a bare root or its `#value`. So `f(p) { p = new
-/// X; }` publishes nothing under any type, `Shared` included. T's `Shared`
-/// gets such rows from `p.[k] = e`, rewritten to `p = e.[-k]` on the
-/// parameter's own version; S rejects that store in `Program::validate`
-/// and a front end's rewrite writes the local. `isout_mirrors_ctadl`
-/// covers the empty path instead.
+/// X; }` publishes nothing under any type, `Shared` included.
+/// `Program::validate` rejects a store `p.[k] = e` at an address, and a
+/// front end's rewrite of it, `p = e.[-k]`, writes the local.
+/// `isout_mirrors_ctadl` covers the empty path instead.
 #[test]
 fn a_whole_parameter_write_is_never_published() {
     for ty in [Copied, Shared, SharedFields] {
@@ -341,7 +341,8 @@ fn a_whole_parameter_write_is_never_published() {
 }
 
 /// `sv(p shared_fields, v) { p.#value = v; p.f.#value = v; }`: a value held
-/// in the parameter's own cell is not shared with the caller (T's S8), a
+/// in the parameter's own cell is not shared with the caller (S8 of
+/// `docs/ir.md`), a
 /// value held in memory below it is.
 #[test]
 fn a_shared_fields_value_store_is_not_published() {

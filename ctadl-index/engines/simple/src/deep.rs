@@ -2,10 +2,10 @@
 //!
 //! A deep read is a variant of a feature ctadl does not support, the `*` access path. A deep
 //! summary `n1.p1 <-* n2.p2` of a callee says `n1.p1` gets the labels of every access path
-//! extension of `n2.p2`. The simple design has no deep reads; these rules attach them to its
-//! relations. A deep read's result is a site root ([`Base::Site`](crate::access_path::Base)),
-//! which flows like a parameter inside its procedure, by the analysis's own rules, and is never
-//! published. The rules here read `points` where it holds always, and derive the procedure's
+//! extension of `n2.p2`. The Hybrid Inlining rules have no deep reads; these rules attach them
+//! to their relations. A deep read's result is a site root
+//! ([`Base::Site`](crate::access_path::Base)), which flows like a parameter inside its
+//! procedure, by the analysis's own rules, and is never published. The rules here read `points` where it holds always, and derive the procedure's
 //! own deep summaries from where the sites' results land.
 //!
 //! Every rule has `deep_on` as a clause. It has a row only when the run has a deep summary, so

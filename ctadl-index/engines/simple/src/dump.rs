@@ -1,10 +1,9 @@
 //! The notation the engine's relation dump (`CTADL_DUMP_RELATIONS`, see [`crate::stats`])
 //! writes each column in, and [`edb_relations!`], the list of the EDB relations.
 //!
-//! A [`Column`] is a value of a relation's column. It is written in the simple design's
-//! `Display` notation, summarized here, as [`Show`](crate::access_path::Show) prints it with the
-//! names its [`Cx`] gives, with the escapes below and with every set inside a value sorted by its
-//! written text.
+//! A [`Column`] is a value of a relation's column. It is written in the analysis's notation,
+//! summarized here, as [`Show`](crate::access_path::Show) prints it with the names its [`Cx`]
+//! gives, with the escapes below and with every set inside a value sorted by its written text.
 //!
 //! # Escapes
 //!
@@ -34,8 +33,8 @@
 //!
 //! **Numbers.** A line, an argument or result slot and a count are unsigned
 //! decimal (`0`, `12`); an offset is signed decimal (`-8`). No `+` and no
-//! leading zeros. The special slots are numbered as the simple design numbers
-//! them ([`crate::ir::Slot`]): `CALLEE_SLOT` is `18446744073709551615` and
+//! leading zeros. The special slots are numbered as [`crate::ir::Slot`]
+//! prints them: `CALLEE_SLOT` is `18446744073709551615` and
 //! `INTENT_SLOT` is `18446744073709551614`.
 //!
 //! **Enums.** `IntentKind` is one of `Activity`, `Receiver`,
@@ -89,9 +88,7 @@
 //! there is one, and otherwise `{`, the escaped names sorted and joined by
 //! `, ` (comma, space), and `}`:
 //! - a dispatch guard is `<recv> : <outcomes>`, its classes, e.g.
-//!   `par_1@FacadeImpl.foo : Y`, `par_1@f : {Y, Z}`. The simple design
-//!   wrote `<recv> ⇝ <callees>` instead (U+21DD), its guard naming the
-//!   call's callee rather than the receiver's classes;
+//!   `par_1@FacadeImpl.foo : Y`, `par_1@f : {Y, Z}`;
 //! - an index guard on constants is `<index> ∋ <outcomes>` (U+220B);
 //! - an index guard on an allocation is `<index> ∋ new`.
 //!
@@ -123,37 +120,37 @@ use crate::ir::{FormalType, IntentKind, Path, Slot};
 use crate::names;
 
 /// Calls `$m!` with `[$args]` and every relation of [`crate::ir::edb`], in
-/// declaration order, each with the kinds of its columns. Code that visits
+/// declaration order. Code that visits
 /// every EDB relation is driven by it, so a relation added to the schema and
 /// not here is caught by `edb_relations_lists_the_edb_schema`.
 macro_rules! edb_relations {
     ($m:ident $(, $args:tt)*) => {
         $m! {
             [$($args),*]
-            procedure(Proc),
-            proc_type(Proc, Type),
-            proc_sig(Proc, Sig),
-            entry(Proc),
-            in_proc(Stmt, Proc, Line),
-            alloc(Stmt, Var, Alloc),
-            alloc_type(Alloc, Type),
-            const_assign(Stmt, Var, Const),
-            assign(Stmt, Root, Path, Root, Path),
-            load_index_var(Stmt, Var, Var, Var),
-            store_index_var(Stmt, Var, Var, Var),
-            direct_call(Stmt, Proc),
-            virtual_call(Stmt, Var, Sig),
-            indirect_call(Stmt, Var),
-            actual_arg(Stmt, ArgIdx, Var, Path),
-            intent_send(Stmt, IntentKind),
-            intent_component(Const, IntentKind, Proc),
-            intent_filter(Const, Const, IntentKind, Proc),
-            bind_ret(Stmt, RetIdx, Var),
-            formal(Proc, ArgIdx, Var),
-            formal_type(Proc, ArgIdx, FormalType),
-            ret(Proc, RetIdx, Var),
-            direct_subtype(Type, Type),
-            lookup(Type, Sig, Proc),
+            procedure,
+            proc_type,
+            proc_sig,
+            entry,
+            in_proc,
+            alloc,
+            alloc_type,
+            const_assign,
+            assign,
+            load_index_var,
+            store_index_var,
+            direct_call,
+            virtual_call,
+            indirect_call,
+            actual_arg,
+            intent_send,
+            intent_component,
+            intent_filter,
+            bind_ret,
+            formal,
+            formal_type,
+            ret,
+            direct_subtype,
+            lookup,
         }
     };
 }
@@ -470,8 +467,8 @@ pub fn put_base(out: &mut String, cx: Cx<'_>, b: &FlowVariable) {
             let (t, f) = names::global_parts(g);
             put_global(out, &t, &f);
         }
-        // Not in the simple design's notation, which has no deep reads: by its key, as
-        // ctadl's dump prints a site, since ids follow the order the run found the sites.
+        // By its key, as ctadl's dump prints a site, since ids follow the order the run found
+        // the sites.
         Base::Site(s) => {
             let (q, y, d) = *s.get();
             out.push_str("site<");
@@ -580,7 +577,7 @@ mod tests {
     #[test]
     fn edb_relations_lists_the_edb_schema() {
         macro_rules! edb_names {
-            ([] $($name:ident($($ty:ident),*)),* $(,)?) => {
+            ([] $($name:ident),* $(,)?) => {
                 [$(stringify!($name)),*]
             };
         }

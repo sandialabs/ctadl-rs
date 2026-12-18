@@ -1,10 +1,9 @@
 //! A name table mapping function, statement, variable, type and field names to ctadl's ids.
 //!
-//! The simple design names everything by a string: a procedure `FacadeImpl.foo`, a statement
-//! `L25`, a local `x@foo`, a type `Y`, a signature `poly(Obj)`, a static field `$C.f`. Its
-//! tests, its EDB dumps and its relation dumps are written with these names. The port's
-//! relations hold ctadl's ids instead. This module maps each name to its id and back, and its
-//! [`NameTable`] is the [`Names`] that prints the ids in the simple design's notation.
+//! The analysis's tests and relation dumps name everything by a string: a procedure
+//! `FacadeImpl.foo`, a statement `L25`, a local `x@foo`, a type `Y`, a signature `poly(Obj)`,
+//! a static field `$C.f`. The relations hold ctadl's ids instead. This module maps each name to
+//! its id and back, and its [`NameTable`] is the [`Names`] that prints the ids by these names.
 //!
 //! - A procedure is a [`FunctionId`] and a statement an [`InsnId`], each numbered by the
 //!   table in the order the names are first seen. [`GLOBAL_FRAME_NAME`] is ctadl's
@@ -250,7 +249,7 @@ pub fn global_parts(g: GlobalId) -> (String, String) {
     }
 }
 
-/// The simple design's notation for every id.
+/// Each id's name, as the module docs give it.
 impl Names for NameTable {
     fn function(&self, f: FunctionId) -> Cow<'_, str> {
         self.function_name(f)

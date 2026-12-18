@@ -5,7 +5,7 @@
 //!
 //! `CTADL_DUMP_RELATIONS` dumps every relation of the analysis through ctadl's
 //! [`RelationDump`], one row at a time as the relation holds it. Each column is written by
-//! content in the simple design's notation ([`crate::dump`]'s module docs), a function by its
+//! content in the analysis's notation ([`crate::dump`]'s module docs), a function by its
 //! name in the id map, so a guard, a condition and a set of conditions print their guards'
 //! paths and outcomes, never an id the run minted.
 
@@ -214,7 +214,7 @@ pub(crate) use derived_relations;
 /// one row per admissible suffix.
 pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
     macro_rules! edb {
-        ([$dump:ident, $h:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+        ([$dump:ident, $h:ident] $($name:ident),* $(,)?) => {
             $(dump_relation($dump, stringify!($name), &$h.$name);)*
         };
     }

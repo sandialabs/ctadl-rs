@@ -366,7 +366,7 @@ fn a_monomorphic_virtual_call_is_devirtualized_not_deferred() {
         "single-target site is not critical"
     );
     assert_eq!(h.eff_direct().len(), 1, "it is an effectively direct call");
-    assert!(h.report().reach().is_empty(), "nothing critical to decide");
+    assert!(h.report().reach.is_empty(), "nothing critical to decide");
     assert_eq!(
         rendered(&h.summaries(), "caller"),
         ["ret@caller ⊇ par_2@caller"],
@@ -399,7 +399,7 @@ fn a_recursive_summary_is_just_a_fixpoint() {
     let h = run_hybrid(&prog);
     assert_eq!(rendered(&h.summaries(), "rid"), ["ret@rid ⊇ par_0@rid"]);
     assert!(
-        h.report().reach().is_empty(),
+        h.report().reach.is_empty(),
         "no critical statements, so nothing to decide"
     );
 }
@@ -782,76 +782,6 @@ fn a_variable_index_on_a_local_base_acts_as_a_field() {
     assert_eq!(at("m"), set(&["{lv}"]));
     assert_eq!(at("t"), set(&[r#"par_1@cell["a"]"#, "par_2@cell"]));
     assert_eq!(at("q"), set(&[r#"par_3@cell["a"]"#]));
-}
-
-// =========================================================================
-// The EDB schema is shared; the facts still have to be copied
-// =========================================================================
-
-/// `include_source!` guarantees `Program` and `HybridAnalysis` *declare* the
-/// same relations, but [`HybridAnalysis::for_program`] still copies the facts
-/// one relation at a time, and a forgotten line would leave one silently
-/// empty. So: build a program in which every EDB relation holds a tuple, and
-/// check every one of them survives the copy.
-///
-/// The facts are nonsense — this program is never run, only copied.
-#[test]
-fn every_edb_relation_is_copied_into_the_analysis() {
-    let mut prog = Program::default();
-
-    prog.procedure = vec![(p("q"),)];
-    prog.proc_type = vec![(p("q"), ty("T"))];
-    prog.proc_sig = vec![(p("q"), sig("g"))];
-    prog.entry = vec![(p("q"),)];
-    prog.in_proc = vec![(stmt("s"), p("q"), 0)];
-    prog.alloc = vec![(stmt("s"), var("x"), alloc("l"))];
-    prog.alloc_type = vec![(alloc("l"), ty("T"))];
-    prog.const_assign = vec![(stmt("s"), var("x"), cnst("c"))];
-    prog.push_assign(stmt("s"), "x", fields(&["f"]), "y", fields(&["g"]));
-    prog.push_assign(stmt("s"), global("T", "f"), fields(&[]), "y", fields(&[]));
-    prog.load_index_var = vec![(stmt("s"), var("x"), var("y"), var("i"))];
-    prog.store_index_var = vec![(stmt("s"), var("x"), var("i"), var("y"))];
-    prog.direct_call = vec![(stmt("s"), p("q"))];
-    prog.virtual_call = vec![(stmt("s"), var("x"), sig("g"))];
-    prog.indirect_call = vec![(stmt("s"), var("x"))];
-    prog.actual_arg = vec![(stmt("s"), 0, var("x"), fields(&[]))];
-    prog.intent_send = vec![(stmt("s"), IntentKind::Activity)];
-    prog.intent_component = vec![(cnst("c"), IntentKind::Activity, p("q"))];
-    prog.intent_filter = vec![(cnst("a"), cnst(""), IntentKind::Receiver, p("q"))];
-    prog.bind_ret = vec![(stmt("s"), 0, var("x"))];
-    prog.formal = vec![(p("q"), 0, var("x"))];
-    prog.formal_type = vec![(p("q"), 0, FormalType::Copied)];
-    prog.ret = vec![(p("q"), 0, var("x"))];
-    prog.direct_subtype = vec![(ty("T"), ty("U"))];
-    prog.lookup = vec![(ty("T"), sig("g"), p("q"))];
-
-    fn sizes(summary: &str) -> BTreeMap<&str, usize> {
-        summary
-            .lines()
-            .filter_map(|line| line.split_once(" size: "))
-            .map(|(name, n)| (name.trim(), n.trim().parse().unwrap()))
-            .collect()
-    }
-
-    let analysis = HybridAnalysis::for_program(&prog);
-    let (declared, copied) = (
-        prog.relation_sizes_summary(),
-        analysis.relation_sizes_summary(),
-    );
-    let (declared, copied) = (sizes(&declared), sizes(&copied));
-
-    assert_eq!(
-        declared.len(),
-        24,
-        "the edb schema changed; update this test"
-    );
-    for (name, n) in &declared {
-        assert_eq!(
-            copied.get(name),
-            Some(n),
-            "{name} is in the shared schema but HybridAnalysis::for_program does not copy it"
-        );
-    }
 }
 
 // =========================================================================
@@ -2207,7 +2137,7 @@ fn a_merged_argument_does_not_alias_its_objects_fields() {
 }
 
 // =========================================================================
-// Dispatch keys of other languages: a key is only a name to S
+// Dispatch keys of other languages: a key is only a name to the analysis
 // =========================================================================
 
 /// The key ctadl's Lua front end puts on `o:poly(..)`: the method's bare
@@ -2344,7 +2274,7 @@ fn edges_within_call(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Strin
 }
 
 // A Lua site under ctadl's Mixed strategy has CHA `call` rows and a
-// `callee_info`. The port keeps only the latter, so the site is critical
+// `callee_info`. The loader keeps only the latter, so the site is critical
 // only: `hc`'s `x.poly(o, v)` with the Lua key, no direct call beside it.
 // `mcY`'s witness decides it for `Y.poly`, whose store reaches `o.f`. `mcW`
 // passes a `W`, which has no `poly`, and `mcN` passes a receiver nothing was

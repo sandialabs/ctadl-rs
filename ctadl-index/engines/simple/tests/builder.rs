@@ -5,13 +5,12 @@ mod common;
 use common::B;
 use ctadl_index_simple::names::{proc_, sig, stmt, ty, var};
 
-/// The simple design devirtualizes in its rules (its stratum A); the port's
-/// rules take every virtual call as critical, so the builder does it instead:
-/// a signature with one `lookup` target gives a direct call to it, two keep
-/// the call critical, and none drops it from the call relations, leaving its
-/// actuals.
+/// The analysis's rules take every virtual call as critical, so the builder
+/// devirtualizes (`Program::apply_cha_k1`): a signature with one `lookup`
+/// target gives a direct call to it, two keep the call critical, and none
+/// drops it from the call relations, leaving its actuals.
 #[test]
-fn builder_applies_cha_like_stratum_a() {
+fn builder_applies_cha_before_the_rules() {
     let mut b = B::default();
     b.prog.lookup = vec![
         (ty("Y"), sig("two"), proc_("Y.two")),

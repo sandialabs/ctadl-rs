@@ -1,5 +1,4 @@
-//! The simple index engine: the simple Hybrid Inlining design's analysis, run on ctadl's index
-//! facts.
+//! The simple index engine: a Hybrid Inlining analysis, run on ctadl's index facts.
 
 // The `ascent!` block expands to code that trips several style lints (`.clone()` on Copy types,
 // auto-borrows and unit-valued lets). These are artifacts of the macro's generated code, not the

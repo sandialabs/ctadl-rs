@@ -100,8 +100,8 @@ pub enum Base {
     /// global frame ([`ctadl_index::facts::GLOBAL_FRAME`]).
     Global(GlobalId),
     /// A deep read's result in the procedure that makes it: the root its
-    /// destination `y.d` holds (see [`crate::deep`]). Not in the simple
-    /// design, which has no deep reads. It flows like a parameter inside its
+    /// destination `y.d` holds (see [`crate::deep`]). Only the deep-read
+    /// rules make one. It flows like a parameter inside its
     /// procedure but is never a published root, so no caller ever sees it.
     /// Stored as [`FlowVariable::site`].
     Site(DeepResultId),
@@ -122,7 +122,7 @@ impl Base {
     }
 }
 
-/// S's methods on a root, for its stored form.
+/// The analysis's methods on a root's stored form, [`FlowVariable`].
 pub trait BaseExt: Sized {
     /// The decoded root. Panics on an uninitialized variable, which the analysis never makes.
     fn base(&self) -> Base;
@@ -281,7 +281,7 @@ fn lookup_prefix(p: Path, n: usize, base: Path) -> Option<Path> {
 
 /// An access path `ω`, a [`FlowVariable`] and a suffix of accessors, e.g. `par_1@getP["cur"]` or
 /// `ret@p.f[π]`. `Copy`: the root is 8 bytes and the suffix an interned 4-byte [`Path`], so
-/// extending a path interns its suffix. It is a [`FlowVertex`] with S's field names.
+/// extending a path interns its suffix. It is a [`FlowVertex`] with named fields.
 ///
 /// `Ord` acts on the handles, so it is not reproducible across runs: sort with
 /// [`AccessPath::content_cmp`] wherever the order is printed.
@@ -574,8 +574,8 @@ impl AccessPath {
     }
 }
 
-/// The names S's notation prints: of functions, statements, variables, globals, types and
-/// signatures. Each default prints the id or T's own notation.
+/// The names the analysis's notation ([`Show`]) prints: of functions, statements, variables,
+/// globals, types and signatures. Each default prints the id or the value's `Display`.
 pub trait Names {
     /// The name of the function `f`, as in `par_0@f`.
     fn function(&self, f: FunctionId) -> Cow<'_, str> {
@@ -609,13 +609,13 @@ pub trait Names {
     }
 }
 
-/// [`Names`]' defaults: ids and T's notation.
+/// [`Names`]' defaults: ids and each value's `Display`.
 pub struct IdNames;
 
 impl Names for IdNames {}
 
-/// What printing in S's notation needs: the names, and the procedure whose row holds what is
-/// printed, the `p` of `par_i@p` and of its calls' vertices.
+/// What printing in the analysis's notation needs: the names, and the procedure whose row
+/// holds what is printed, the `p` of `par_i@p` and of its calls' vertices.
 #[derive(Clone, Copy)]
 pub struct Cx<'a> {
     pub names: &'a dyn Names,
@@ -628,7 +628,10 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// Printing in S's notation, given a [`Cx`].
+/// Printing in the analysis's notation, given a [`Cx`]: a parameter `par_i@p`, a return
+/// `ret@p`, a call's argument and result `⟨s⟩:argi` and `⟨s⟩:res`, a static field `$C.f`, and
+/// a suffix of the steps `.f`, `[c]`, `[π]`, `.[k]`, `.deref` and `.#value`, with each name
+/// from [`Cx::names`].
 pub trait Show {
     fn fmt_in(&self, cx: Cx<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result;
 
@@ -638,7 +641,7 @@ pub trait Show {
     }
 }
 
-/// `value` printed in S's notation in `cx`.
+/// `value` printed in the analysis's notation in `cx`.
 pub struct Shown<'a, T: ?Sized> {
     value: &'a T,
     cx: Cx<'a>,
@@ -656,7 +659,7 @@ impl Show for FlowVariable {
         let s = |s| cx.names.statement(cx.holder, s);
         match self.base() {
             Base::Var(v) => write!(f, "{}", cx.names.variable(v)),
-            // A special slot prints as S numbers it (`crate::ir::Slot`).
+            // A special slot prints as its number (`crate::ir::Slot`).
             Base::Param(i) => write!(f, "par_{}@{}", crate::ir::Slot(i), p()),
             Base::Ret(0) => write!(f, "ret@{}", p()),
             Base::Ret(i) => write!(f, "ret{i}@{}", p()),
@@ -679,7 +682,7 @@ impl Show for FlowVariable {
     }
 }
 
-/// One step of an access path's suffix, in S's notation.
+/// One step of an access path's suffix, in the analysis's notation.
 pub(crate) fn fmt_segment(a: &PathSegment, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match a {
         PathSegment::Field(fld) => write!(f, ".{fld}"),
@@ -704,7 +707,7 @@ impl Show for AccessPath {
     }
 }
 
-/// T's notation for the root and the path, which needs no names.
+/// The root's and the path's `Display`, which needs no names.
 impl fmt::Debug for AccessPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}{}", self.base, self.accessors)
@@ -1110,7 +1113,7 @@ mod tests {
     }
 }
 
-/// Tests of the prefix helpers on T's `Path`, which S's own tests do not cover.
+/// Tests of the prefix helpers on [`Path`].
 #[cfg(test)]
 mod helper_tests {
     use super::*;

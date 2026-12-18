@@ -265,7 +265,7 @@ impl<T: Outcome> Hash for Outcomes<T> {
     }
 }
 
-/// Sorted by name, as printing in S's notation needs.
+/// Sorted by name, so the printed set does not depend on the order ids were minted in.
 impl<T: Outcome> Show for Outcomes<T> {
     fn fmt_in(&self, cx: Cx<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_names(cx.names, f)
@@ -462,7 +462,7 @@ impl Guard {
         self.path().base.is_param_of(holder, q)
     }
 
-    /// The guard in S's notation, its path printed by `path`.
+    /// The guard in the analysis's notation, its path printed by `path`.
     fn fmt_with(
         &self,
         names: &dyn Names,
@@ -489,7 +489,7 @@ impl Show for Guard {
     }
 }
 
-/// T's notation for the path, and ids for the outcomes.
+/// The path's `Debug`, and ids for the outcomes.
 impl fmt::Debug for Guard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_with(&IdNames, &DebugPath(self.path()), f)
@@ -640,7 +640,7 @@ impl Cond {
     /// be discharged or renamed against `q`'s own points-to sets before the
     /// fact can be used. `holder` is the procedure whose row holds `self`.
     ///
-    /// First in S's order of guards, by content ([`guard_content_cmp`]), not in stored order:
+    /// First in the order of guards by content ([`guard_content_cmp`]), not in stored order:
     /// the stored order compares paths by their interned ids, which depend on the order in
     /// which the process interned them, and the guard chosen here decides which staged facts
     /// are derived.
@@ -1233,9 +1233,8 @@ fn path_content_cmp(a: &AccessPath, b: &AccessPath) -> Ordering {
     base.then_with(|| accessors_cmp(a.accessors, b.accessors))
 }
 
-/// The order of two guarded constraints' names in `cx`, as S's derived order sorts them: the
-/// constraint's kind (path, allocation, constant), its destination, its value, then the
-/// condition.
+/// The order of two guarded constraints by their names in `cx`: the constraint's kind (path,
+/// allocation, constant), its destination, its value, then the condition.
 pub(crate) fn guarded_cmp_in(cx: Cx<'_>, a: &Guarded, b: &Guarded) -> Ordering {
     fn rank(c: &Constraint) -> u8 {
         match c {
@@ -1840,8 +1839,7 @@ mod tests {
     }
 }
 
-/// Tests of printing in the order of names when ids are in another order, which S's own tests,
-/// whose ids follow their names, do not cover.
+/// Tests of printing in the order of names when ids are in another order.
 #[cfg(test)]
 mod order_tests {
     use super::*;

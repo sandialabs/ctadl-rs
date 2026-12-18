@@ -1,5 +1,5 @@
-//! ctadl's address model in S's paths: offsets `.[k]`, `.deref` and
-//! `.#value`. The path type and input validation: the normal form (S2 of
+//! ctadl's address model in the analysis's access paths: offsets `.[k]`,
+//! `.deref` and `.#value`. The path type and input validation: the normal form (S2 of
 //! `docs/ir.md`), classification (S3), display, the prefix matcher
 //! (`match_prefix_split`), the path set's rejection of void suffixes and the
 //! rejection of address destinations (S5).
@@ -406,7 +406,8 @@ fn an_exact_offset_match_gives_no_adjustment_not_zero() {
     assert_eq!(match_prefix_split(&p, &[o(8)]), Some((None, vec![])));
 }
 
-// T's doc example: path `.x.[2]`, prefix `.x.[1]`, suffix `.[1]`.
+// `match_prefix_split`'s doc example (ctadl-index/src/facts.rs:2094): path
+// `.x.[2]`, prefix `.x.[1]`, suffix `.[1]`.
 #[test]
 fn a_last_offset_matches_another_offset_with_an_adjustment() {
     let p = [f("x"), o(2)];

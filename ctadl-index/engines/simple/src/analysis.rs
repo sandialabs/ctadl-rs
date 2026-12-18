@@ -283,7 +283,7 @@ impl Show for Decision {
     }
 }
 
-/// T's notation, which needs no names.
+/// The function's and the segment's `Debug`, which needs no names.
 impl fmt::Debug for Decision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1172,8 +1172,16 @@ ascent! {
 
 /// Copies each relation of `from` into `to`, for [`copy_of`].
 macro_rules! copy_edb_fields {
-    ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+    ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
         $($to.$name = $from.$name.clone();)*
+    };
+}
+
+/// Moves each relation of `from` into `to`, for
+/// [`HybridAnalysis::from_program`].
+macro_rules! take_edb_fields {
+    ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
+        $($to.$name = std::mem::take(&mut $from.$name);)*
     };
 }
 
@@ -1226,33 +1234,7 @@ impl HybridAnalysis {
         let mut r = HybridAnalysis::default();
         r.path_set = vec![(paths,)];
 
-        // Every relation of the shared `edb` schema, in declaration order.
-        // `every_edb_relation_is_copied_into_the_analysis` keeps this list
-        // from falling behind.
-        r.procedure = std::mem::take(&mut prog.procedure);
-        r.proc_type = std::mem::take(&mut prog.proc_type);
-        r.proc_sig = std::mem::take(&mut prog.proc_sig);
-        r.entry = std::mem::take(&mut prog.entry);
-        r.in_proc = std::mem::take(&mut prog.in_proc);
-        r.alloc = std::mem::take(&mut prog.alloc);
-        r.alloc_type = std::mem::take(&mut prog.alloc_type);
-        r.const_assign = std::mem::take(&mut prog.const_assign);
-        r.assign = std::mem::take(&mut prog.assign);
-        r.load_index_var = std::mem::take(&mut prog.load_index_var);
-        r.store_index_var = std::mem::take(&mut prog.store_index_var);
-        r.direct_call = std::mem::take(&mut prog.direct_call);
-        r.virtual_call = std::mem::take(&mut prog.virtual_call);
-        r.indirect_call = std::mem::take(&mut prog.indirect_call);
-        r.actual_arg = std::mem::take(&mut prog.actual_arg);
-        r.intent_send = std::mem::take(&mut prog.intent_send);
-        r.intent_component = std::mem::take(&mut prog.intent_component);
-        r.intent_filter = std::mem::take(&mut prog.intent_filter);
-        r.bind_ret = std::mem::take(&mut prog.bind_ret);
-        r.formal = std::mem::take(&mut prog.formal);
-        r.formal_type = std::mem::take(&mut prog.formal_type);
-        r.ret = std::mem::take(&mut prog.ret);
-        r.direct_subtype = std::mem::take(&mut prog.direct_subtype);
-        r.lookup = std::mem::take(&mut prog.lookup);
+        crate::dump::edb_relations!(take_edb_fields, r, prog);
         r
     }
 
@@ -1578,7 +1560,7 @@ pub mod parallel {
     }
 
     macro_rules! edb_moved {
-        ([$to:ident, $from:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+        ([$to:ident, $from:ident] $($name:ident),* $(,)?) => {
             $($to.$name = moved(std::mem::take(&mut $from.$name));)*
         };
     }
@@ -1624,7 +1606,7 @@ mod parallel_tests {
     fn rows(h: &HybridAnalysis) -> Vec<(&'static str, Vec<String>)> {
         let mut out = Vec::new();
         macro_rules! edb {
-            ([$out:ident, $h:ident] $($name:ident($($ty:ident),*)),* $(,)?) => {
+            ([$out:ident, $h:ident] $($name:ident),* $(,)?) => {
                 $($out.push((stringify!($name), sorted(&$h.$name)));)*
             };
         }

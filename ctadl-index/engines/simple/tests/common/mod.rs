@@ -69,6 +69,11 @@ pub fn p(x: &str) -> Proc {
     proc_(x)
 }
 
+/// The procedures named in `items`.
+pub fn procs(items: &[&str]) -> BTreeSet<Proc> {
+    items.iter().map(|s| p(s)).collect()
+}
+
 pub fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }

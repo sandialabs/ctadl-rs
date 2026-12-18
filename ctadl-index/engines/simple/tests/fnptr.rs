@@ -24,11 +24,7 @@ use ctadl_index_simple::names::{self, alloc, cx, stmt};
 
 mod common;
 
-use common::{B, callees, p, resolved, seen, set};
-
-fn procs(items: &[&str]) -> BTreeSet<Proc> {
-    items.iter().map(|s| p(s)).collect()
-}
+use common::{B, callees, p, procs, resolved, seen, set};
 
 /// `pt(v)` for a local of `proc_`, rendered.
 fn pt(h: &HybridAnalysis, proc_: &str, v: &str) -> BTreeSet<String> {

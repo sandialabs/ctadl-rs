@@ -26,16 +26,12 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{B, callees, p, resolved, seen, set};
+use common::{B, callees, p, procs, resolved, seen, set};
 use ctadl_index_simple::access_path::{AccessPath, Show};
 use ctadl_index_simple::analysis::{HybridAnalysis, run_hybrid};
 use ctadl_index_simple::cond::Guard;
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{cnst, cx, stmt, var};
-
-fn procs(items: &[&str]) -> BTreeSet<Proc> {
-    items.iter().map(|s| p(s)).collect()
-}
 
 fn f(name: &str) -> Path {
     fields(&[name])
