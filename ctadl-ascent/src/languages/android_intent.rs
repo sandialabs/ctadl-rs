@@ -4,7 +4,7 @@ use crate::codegen::RETURN_INDEX;
 use crate::error::Error;
 use crate::facts::{
     FlowVariable, FlowVertex, FormalIndex, FormalType, Function, FunctionId, IdMap, InsnId,
-    InsnSiteId, IntentKind, Path, Str,
+    InsnSiteId, IntentKind, PackedInsnSiteId, Path, Str,
 };
 use crate::index_engine::{IndexFacts, source_info::IndexSourceInfo};
 use crate::languages::android_manifest;
@@ -411,6 +411,7 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
         .iter()
         .map(|(site, vertex, value)| ((*site, *vertex), *value))
         .collect();
+    let local_keys = local_string_constants(facts, &actuals);
     let mut assigns = BTreeSet::new();
     let mut paths = BTreeSet::new();
 
@@ -438,7 +439,10 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
             .cloned()
             .unwrap_or_else(|| call_arg_vertex(insn_id, value_arg));
         let key_vertex = call_arg_vertex(insn_id, key_arg);
-        let key = constants.get(&(*site, key_vertex)).copied();
+        let key = constants.get(&(*site, key_vertex)).copied().or_else(|| {
+            let key = actuals.get(&(*site, key_arg))?;
+            local_keys.get(&(site_function(*site), key.0)).copied()
+        });
         let field_path = match (op.owner, key) {
             (ExtrasOwner::Intent, Some(key)) => Path::from_symbol_names(["<extras>", key.as_ref()]),
             (ExtrasOwner::Bundle, Some(key)) => Path::from_symbol_names([key.as_ref()]),
@@ -482,6 +486,76 @@ fn emit_extras_assigns(facts: &mut IndexFacts, stats: &mut AndroidIntentStats) {
 
     facts.assign.extend(assigns);
     facts.paths.extend(paths);
+}
+
+/// The string constant held by each local that an extras call reads its key from. Pre-SSA
+/// coalescing puts the literal key at the call only when the key's register has one definition
+/// and one use; R8 reuses registers, so the key often reaches the call in a local instead. In SSA
+/// form that local's one definition is the constant, and copy propagation has folded the moves
+/// between. A local is left out unless a string constant is its only definition.
+fn local_string_constants(
+    facts: &IndexFacts,
+    actuals: &BTreeMap<(PackedInsnSiteId, FormalIndex), FlowVertex>,
+) -> BTreeMap<(FunctionId, FlowVariable), Str> {
+    let key_arg = FormalIndex::new(1);
+    let wanted: BTreeSet<(FunctionId, FlowVariable)> = facts
+        .android_call_site
+        .iter()
+        .filter(|(_, cls, name, descriptor)| {
+            extras_op(JavaSig {
+                class: cls.as_ref(),
+                name: name.as_ref(),
+                descriptor: descriptor.as_ref(),
+            })
+            .is_some()
+        })
+        .filter_map(|(site, ..)| {
+            let key = actuals.get(&(*site, key_arg))?;
+            (key.0.is_local() && key.1.is_empty()).then(|| (site_function(*site), key.0))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+
+    // Every definition of a wanted local: the value of a string constant, `None` for any other.
+    let mut defs: BTreeMap<(FunctionId, FlowVariable), Vec<Option<Str>>> = BTreeMap::new();
+    let mut define = |func: FunctionId, var: FlowVariable, value: Option<Str>| {
+        if wanted.contains(&(func, var)) {
+            defs.entry((func, var)).or_default().push(value);
+        }
+    };
+    for (site, dst, value) in &facts.const_str_assign {
+        define(
+            site_function(*site),
+            dst.0,
+            dst.1.is_empty().then_some(*value),
+        );
+    }
+    for (site, dst, _) in &facts.assign {
+        define(site_function(*site), dst.0, None);
+    }
+    for (site, dst, _) in &facts.call_target_assign {
+        define(site_function(*site), dst.0, None);
+    }
+    for (site, idx, ret) in &facts.actual_param {
+        if **idx < 0 {
+            define(site_function(*site), ret.0, None);
+        }
+    }
+    for (func, var, _) in &facts.formal_param {
+        define(*func, *var, None);
+    }
+    defs.into_iter()
+        .filter_map(|(local, defs)| match defs.as_slice() {
+            [Some(value)] => Some((local, *value)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn site_function(site: PackedInsnSiteId) -> FunctionId {
+    InsnSiteId::try_from(site).unwrap().func_id
 }
 
 fn call_arg_vertex(insn_id: InsnId, formal: FormalIndex) -> FlowVertex {
@@ -838,6 +912,55 @@ mod tests {
                 .iter()
                 .any(|(_, dst, _)| dst.1 == Path::from_symbol_names(["<extras>", "secret"]))
         );
+    }
+
+    /// A key read from a local is the constant that local holds when that is its only
+    /// definition, and no key when the local has another.
+    #[test]
+    fn bundle_key_in_a_local_resolves_only_from_its_one_definition() {
+        let mut ids = IdMap::new();
+        let caller = ids.get_or_add_function(Function("caller".into()));
+        let bundle = FlowVertex::new(FlowVariable::local(Str::from("bundle")), Path::empty());
+        let value = FlowVertex::new(FlowVariable::local(Str::from("value")), Path::empty());
+        let key = FlowVertex::new(FlowVariable::local(Str::from("v2_1")), Path::empty());
+        let site = |insn| PackedInsnSiteId::try_from_parts(caller, InsnId::new(insn)).unwrap();
+        for (other_def, keyed) in [(false, true), (true, false)] {
+            let mut facts = IndexFacts {
+                android_call_site: vec![(
+                    site(2),
+                    Str::from("Landroid/os/BaseBundle;"),
+                    Str::from("getString"),
+                    Str::from("(Ljava/lang/String;)Ljava/lang/String;"),
+                )],
+                actual_param: vec![
+                    (site(2), FormalIndex::new(0), bundle),
+                    (site(2), FormalIndex::new(1), key),
+                    (site(2), RETURN_INDEX.into(), value),
+                ],
+                const_str_assign: vec![(site(1), key, Str::from("secret"))],
+                assign: if other_def {
+                    vec![(site(3), key, value)]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+
+            let stats = emit_phase2_facts(&mut facts, &ids);
+
+            assert_eq!(stats.keyed_extra_sites, usize::from(keyed), "{other_def}");
+            let read = if keyed {
+                Path::from_symbol_names(["secret"])
+            } else {
+                Path::empty()
+            };
+            assert!(
+                facts
+                    .assign
+                    .contains(&(site(2), value, FlowVertex::new(bundle.0, read))),
+                "{other_def}"
+            );
+        }
     }
 
     #[test]

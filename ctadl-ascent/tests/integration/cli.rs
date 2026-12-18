@@ -796,7 +796,8 @@ sanitizer(F::return) :- fun(F, name = "putExtra", parent = "Landroid/content/Int
 /// R8 names a bundle getter or putter after the class that declares it, `BaseBundle`, and javac
 /// a `PersistableBundle`'s after `PersistableBundle`: the default models read and write such a
 /// bundle as they do a `Bundle`. The extras come out of `getString` whichever class the call
-/// names, and a value put under one key comes out under that key and no other.
+/// names, and a value put under one key comes out under that key and no other, also when the
+/// key reaches the call only through a reused register or a move.
 #[test]
 fn test_android_bundle_superclass_calls_are_modelled() {
     const MODEL: &str = r#"source(F::return) :- fun(F, name = "getExtras", parent = "Landroid/content/Intent;");
@@ -841,6 +842,7 @@ query(each source -> each sink);
             [
                 ("keyedBaseBundle()V", "sink"),
                 ("keyedPersistableBundle()V", "sink"),
+                ("keyedRegisterReuse()V", "sink"),
                 ("receiverOnly()V", "sinkObj"),
                 ("viaBaseBundle()V", "sink"),
                 ("viaBundle()V", "sink"),

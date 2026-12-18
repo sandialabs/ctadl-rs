@@ -115,3 +115,24 @@
     invoke-static {v1}, Lrepro/Main;->sinkObj(Ljava/lang/Object;)V
     return-void
 .end method
+
+# As R8 allocates registers: the key register is reused, for the result and the next key, and
+# the second call reaches the key through a move. No key register has a single definition.
+.method public static keyedRegisterReuse()V
+    .registers 4
+    new-instance v0, Landroid/os/Bundle;
+    invoke-direct {v0}, Landroid/os/Bundle;-><init>()V
+    invoke-static {}, Lrepro/Main;->src()Ljava/lang/String;
+    move-result-object v1
+    const-string v2, "k"
+    invoke-virtual {v0, v2, v1}, Landroid/os/BaseBundle;->putString(Ljava/lang/String;Ljava/lang/String;)V
+    move-object v3, v2
+    invoke-virtual {v0, v3}, Landroid/os/BaseBundle;->getString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v2}, Lrepro/Main;->sink(Ljava/lang/String;)V
+    const-string v2, "other"
+    invoke-virtual {v0, v2}, Landroid/os/BaseBundle;->getString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v2}, Lrepro/Main;->sinkObj(Ljava/lang/Object;)V
+    return-void
+.end method
