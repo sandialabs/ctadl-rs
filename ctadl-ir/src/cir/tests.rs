@@ -202,7 +202,7 @@ fn test_access_path_normalizes() {
 }
 
 /// An index `[c]` or `[π]` is a memory access like a field: no equation relates it to an offset,
-/// so normal form keeps it apart from one. Unlike a field, it is not void after `#value`.
+/// so normal form keeps it apart from one, and like a field it is void after `#value`.
 #[test]
 fn test_index_segments_normal_form() {
     use crate::cir::path::{PathClass, classify, normalize};

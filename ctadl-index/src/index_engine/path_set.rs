@@ -3,9 +3,8 @@
 //! and hands out each path's splits without interning them.
 //!
 //! The local propagation rules of the index engine extend a path across an edge and
-//! then test the result against the admissible paths. Most extensions fail the test: measured
-//! on a dense binary, the engine built four billion derived paths and kept six percent of them.
-//! Building one would intern a node per new segment, mid-run and under a shard lock.
+//! then test the result against the admissible paths. Most extensions fail the test, so the
+//! derived paths built would far outnumber the paths kept. Building one would intern a node per new segment, mid-run and under a shard lock.
 //!
 //! [`PathSet`] holds handles only; the segments stay in the global `Path` arena. A path's
 //! interned node stores its suffix hash, a fold of its segments onto its tail's hash, so the

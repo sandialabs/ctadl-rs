@@ -22,7 +22,7 @@ use crate::facts::{
 };
 use crate::index_engine::path_set::PathSetRef;
 use crate::index_engine::site::DeepOn;
-use crate::index_engine::{CondMode, IndexConfig, Rows, unpack_site};
+use crate::index_engine::{CondMode, IndexConfig, unpack_site};
 
 /// The environment variable that turns the dump on and names its directory.
 pub const DUMP_ENV: &str = "CTADL_DUMP_RELATIONS";
@@ -123,7 +123,7 @@ impl DumpCol for Root {
     }
 }
 
-/// The gate's presence is the row; its count of scans differs between engines.
+/// The gate's presence is the row; its count of scans is not something the rules derive.
 impl DumpCol for DeepOn {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         out.push_str("on")
@@ -168,7 +168,7 @@ impl DumpCol for CallTargetObject {
 /// The settings that change what is derived. The limits are left out: they stop a run, and
 /// leaving them out lets a stopped run's dump be compared with another's. So is the thread
 /// count, which changes how the fixpoint runs, not what it derives. The condition mode is
-/// written only when it is not the default, so DNF dumps read as before.
+/// written only when it is not the default, so a DNF dump's config row is `deref_paths=…` alone.
 impl DumpCol for IndexConfig {
     fn dump_col(&self, _: &Cx<'_>, out: &mut String) {
         let IndexConfig {
@@ -329,25 +329,5 @@ impl<'a> RelationDump<'a> {
             self.written.len(),
             self.dir.display()
         );
-    }
-}
-
-/// How a relation's field is dumped: it writes its rows.
-pub trait DumpField<Row> {
-    fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str);
-}
-
-pub fn dump_rows<Row: DumpRow>(rows: &dyn Rows<Row>, dump: &mut RelationDump<'_>, name: &str) {
-    dump.relation(name, |w| {
-        let mut it = rows.stream();
-        while let Some(row) = it.next() {
-            w.row(row);
-        }
-    });
-}
-
-impl<Row: DumpRow> DumpField<Row> for Vec<Row> {
-    fn dump_field(&self, dump: &mut RelationDump<'_>, name: &str) {
-        dump_rows::<Row>(self, dump, name)
     }
 }

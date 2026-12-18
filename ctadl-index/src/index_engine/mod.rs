@@ -376,8 +376,7 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The variable that sets the default engine: `simple`, its only value. Unset or empty, it
-    /// is `simple`.
+    /// The variable that sets the default engine: `simple`, its only value.
     pub const ENV_VAR: &'static str = "CTADL_INDEX_ENGINE";
 
     /// The engine's name, as `--index-engine` and [`Engine::ENV_VAR`] spell it.
@@ -824,7 +823,7 @@ impl IndexResult {
     }
 }
 
-/// One relation's rows, streamed. Ascent keeps a relation, plain or lattice, in a `Vec<Row>`.
+/// One relation's rows, streamed.
 pub trait Rows<Row> {
     fn len(&self) -> usize;
 
@@ -1083,9 +1082,8 @@ pub fn mime_matches(filter: &str, actual: &str) -> bool {
     filter_sub == "*" && filter_top == actual_top
 }
 
-/// What one run of an index engine starts from: the facts, plus what every engine derives from
-/// them before its fixpoint. An engine crate's `run` takes it; anything only one engine needs it
-/// derives itself.
+/// What one run of the index engine starts from: the facts, plus what is derived from them
+/// before the fixpoint. The engine crate's `run` takes it.
 pub struct EngineInput<'a> {
     pub facts: IndexFacts,
     /// `facts.call`, unpacked into `(caller, insn, callee)`.
@@ -1241,8 +1239,7 @@ impl<'a> EngineInput<'a> {
     }
 }
 
-/// The function and instruction of a packed site, for the engine crates, which need not have
-/// `packed_struct`'s traits in scope.
+/// The function and instruction of a packed site, without `packed_struct`'s traits in scope.
 pub fn unpack_site(site: &PackedInsnSiteId) -> InsnSiteId {
     InsnSiteId::unpack_from_slice(&**site).unwrap()
 }

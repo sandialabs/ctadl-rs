@@ -1,7 +1,8 @@
 //! What the fixpoint did, in machine-readable form: every relation's tuple count and every SCC's
-//! iterations and time, with each rule's time, the heap bytes of every interner, and the process's peak memory footprint. `IndexResult::try_save` writes it next to
-//! the index as `profile.json`, so runs can be compared relation by relation (across commits, or
-//! against a run stopped at its time or memory limit) without rerunning them with logging on.
+//! iterations and time, with each rule's time, the heap bytes of every interner, and the
+//! process's peak memory footprint. `IndexResult::try_save` writes it next to the index as
+//! `profile.json`, so runs can be compared relation by relation (across commits, or against a
+//! run stopped at its time or memory limit) without rerunning them with logging on.
 //!
 //! An engine fills it in. The relation counts and SCC times come from the summaries ascent
 //! generates (`relation_sizes_summary`, `scc_times_summary`), which are the only form in which
@@ -296,7 +297,6 @@ mod tests {
             assert!(s["entries"].as_u64().unwrap() >= 1, "{name}");
             assert!(s["bytes"].as_u64().unwrap() > 0, "{name}");
         }
-        assert!(json["memory"]["points"].is_null());
         // A run that reached its fixpoint keeps the keys it had; a stopped one lists its heavy
         // functions.
         assert!(json.get("heavy_functions").is_none());

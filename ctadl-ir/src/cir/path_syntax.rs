@@ -27,9 +27,8 @@
 //! `8`, `.[\π]` the index named `π`); bracket contents that begin with an unescaped digit or sign
 //! but are not decimal (`.[0x2a]`) are an error, so a mistyped offset never becomes an index.
 //!
-//! Only the index writes index segments, so only [`parse_segments_with_index`] (which
-//! `facts::Path::parse` uses) reads them. [`parse_segments`], [`parse_segment`] and
-//! [`parse_path`], which the front ends and model loaders use, reject them: there every bracket
+//! Only the index writes index segments, so only [`parse_segments_with_index`] reads them.
+//! [`parse_segments`], [`parse_segment`] and [`parse_path`] reject them: there every bracket
 //! that is not decimal is an [`PathSyntaxErrorKind::InvalidOffset`], so `.[_elem_]` written for
 //! the field `\[_elem_]` fails loudly.
 //!
@@ -136,15 +135,14 @@ pub fn parse_segment(s: &str) -> Result<PathSegment, PathSyntaxError> {
 ///
 /// Does no normalization: the segments are returned as written. [`parse_path`] normalizes.
 ///
-/// No front end or model writes an index segment, so this rejects one: a bracket that is not
-/// decimal is an [`PathSyntaxErrorKind::InvalidOffset`], and a forgotten `\[` in a field name
-/// fails loudly instead of becoming an index. [`parse_segments_with_index`] reads them.
+/// Rejects index segments: a bracket that is not decimal is an
+/// [`PathSyntaxErrorKind::InvalidOffset`].
 pub fn parse_segments(s: &str) -> Result<Vec<PathSegment>, PathSyntaxError> {
     parse_segments_impl(s, false)
 }
 
-/// [`parse_segments`] for the whole grammar, index segments `[c]` and `[π]` included: the
-/// inverse of [`write_path`] for every path. For paths the index wrote, such as saved tables.
+/// [`parse_segments`] with index segments `[c]` and `[π]` included: the inverse of
+/// [`write_path`] for every path.
 pub fn parse_segments_with_index(s: &str) -> Result<Vec<PathSegment>, PathSyntaxError> {
     parse_segments_impl(s, true)
 }
@@ -689,8 +687,7 @@ mod tests {
         assert_eq!((e.kind, e.at), (PathSyntaxErrorKind::MissingLeadingDot, 6));
         let e = parse_segments_with_index(".[c]x").unwrap_err();
         assert_eq!((e.kind, e.at), (PathSyntaxErrorKind::MissingLeadingDot, 4));
-        // Without index segments allowed, every bracket that is not decimal is an error, as it
-        // was before index segments existed.
+        // Without index segments allowed, every bracket that is not decimal is an error.
         for (text, contents) in [(".[c]", "c"), (".[π]", "π"), (r".[\8]", r"\8")] {
             assert_eq!(
                 parse_segments(text).unwrap_err().kind,

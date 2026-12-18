@@ -304,12 +304,6 @@ impl Path {
         self.iter().count()
     }
 
-    /// Whether this handle was handed out by the interner, for handles read back from storage
-    /// that bypassed it. Always true for a `Path` made by safe code.
-    pub fn is_valid(&self) -> bool {
-        self.is_empty() || PathId::from_raw(self.0.get()).is_some()
-    }
-
     /// The handle's bits: [`Path::EMPTY`]'s, which are 1, or the [`PathId`]'s. Distinct paths
     /// have distinct bits.
     #[inline]
@@ -364,8 +358,8 @@ impl Path {
     /// Not injective, and deliberately so: parsing normalizes through [`Path::from_accesses`],
     /// which sums adjacent offset runs and drops `Offset(0)`. So `".[1].[2]"` and `".[3]"` both
     /// yield `Offset(3)`, and `".x.[0]"` yields just `.x`. That is a *semantic* property of this
-    /// type (see the type docs), not a parsing one -- [`cir::parse_segments_with_index`] gives the segments
-    /// exactly as written if you need them.
+    /// type (see the type docs), not a parsing one -- [`cir::parse_segments_with_index`] gives
+    /// the segments exactly as written if you need them.
     pub fn parse(s: &str) -> Result<Self, cir::PathSyntaxError> {
         cir::parse_segments_with_index(s).map(Self::from_accesses)
     }
@@ -898,23 +892,6 @@ impl Root {
             RootKind::Site(s)
         } else {
             RootKind::Formal(FormalIndex::new(self.0 as u16 as i16))
-        }
-    }
-
-    /// The bits.
-    pub fn raw(self) -> u32 {
-        self.0
-    }
-
-    /// Whether a global root's name or a site root's id was handed out, for roots read back
-    /// from storage that bypassed the interners.
-    pub fn is_valid(&self) -> bool {
-        if self.is_global() {
-            Str::from_raw(self.0 & !ROOT_GLOBAL).is_some()
-        } else if self.is_site() {
-            DeepResultId::from_raw(self.0 - ROOT_SITE_BASE).is_some()
-        } else {
-            true
         }
     }
 
@@ -1477,15 +1454,6 @@ impl FlowVariable {
 
     pub fn is_call_arg(&self) -> bool {
         (self.0 & TAG_MASK) == TAG_CALL_ARG
-    }
-
-    /// Whether a `Local`'s or a `Global`'s [`Str`] was handed out, for variables read back from
-    /// storage that bypassed the interner. True for every other variant.
-    pub fn is_valid(&self) -> bool {
-        if self.is_site() {
-            return u32::try_from(self.0).is_ok_and(|raw| DeepResultId::from_raw(raw).is_some());
-        }
-        (self.0 & TAG_MASK) != TAG_LOCAL || Str::from_raw(self.0 as u32).is_some()
     }
 }
 
@@ -2320,7 +2288,6 @@ mod tests {
             assert_eq!(r.as_global(), None);
             assert_eq!(r.kind(), RootKind::Site(s));
             assert_eq!(Root::from(r.kind()), r);
-            assert!(r.is_valid());
             assert!(!r.isout(FormalType::Copied, &Path::empty()));
             assert!(!r.isout(FormalType::Shared, &Path::parse(".f").unwrap()));
             assert_eq!(format!("{r}"), format!("site#{}", s.raw()));
@@ -2340,8 +2307,8 @@ mod tests {
         let formal = Root::formal((-1i16).into());
         let site = Root::site(deep_result(1));
         let global = Root::global(GlobalId::new("Lcom/C;"));
-        assert_eq!(formal.raw(), ROOT_SITE_BASE);
-        assert!(site.raw() > ROOT_SITE_BASE && site.raw() < ROOT_GLOBAL);
+        assert_eq!(formal.0, ROOT_SITE_BASE);
+        assert!(site.0 > ROOT_SITE_BASE && site.0 < ROOT_GLOBAL);
         assert_ne!(formal, site);
         assert_eq!(formal.as_formal(), Some(RETURN_INDEX.into()));
         assert_eq!(site.as_site(), Some(deep_result(1)));
@@ -2365,7 +2332,7 @@ mod tests {
         let g = FlowVariable::global(GlobalId::new("x"));
         let l = FlowVariable::local(Str::from("x"));
         assert_ne!(g, l);
-        assert!(g.is_global() && !g.is_local() && g.is_valid());
+        assert!(g.is_global() && !g.is_local());
         assert!(l.is_local() && !l.is_global());
         assert_eq!(g.as_global(), Some(GlobalId::new("x")));
         assert_eq!(g.as_root(), Some(Root::global(GlobalId::new("x"))));
@@ -2384,7 +2351,7 @@ mod tests {
     fn site_flow_variable_round_trips() {
         let (s1, s2) = (deep_result(1), deep_result(2));
         let v = FlowVariable::site(s1);
-        assert!(v.is_site() && v.is_valid());
+        assert!(v.is_site());
         assert_eq!(v.as_site(), Some(s1));
         assert_eq!(v.kind(), FlowVariableKind::Site(s1));
         assert_eq!(FlowVariable::from(v.kind()), v);
@@ -2600,7 +2567,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<FlowVertex>(), 16);
         // The empty path's bits are never a `PathId`'s.
         assert_eq!(PathId::from_raw(Path::EMPTY.0.get()), None);
-        assert!(Path::EMPTY.is_valid());
         assert_eq!(Path::default(), Path::EMPTY);
     }
 
