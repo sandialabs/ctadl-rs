@@ -13,7 +13,7 @@ log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde-sarif = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
-source-info = { workspace = true, features = ["serde"] }
+source-info = { workspace = true, features = ["parquet", "serde"] }
 thiserror = "2"
 
 # Error variants, one per language. Each one is a `#[from]` on a single reader's error type,

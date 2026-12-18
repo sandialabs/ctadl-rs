@@ -105,7 +105,7 @@ pcode-reader = { path = "readers/pcode-reader" }
 python-bytecode-reader = { path = "readers/python-bytecode-reader" }
 rustc_graphviz = { path = "rustc_graphviz" }
 sarif-canon = { path = "sarif-canon" }
-source-info = { path = "source-info" }
+source-info = { path = "source-info", default-features = false }
 trie = { path = "trie" }
 
 # One version for the whole tree. Every member takes it with

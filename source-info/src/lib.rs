@@ -15,6 +15,7 @@ pub mod ids;
 mod index;
 pub mod line_map;
 pub mod offset_to_line;
+#[cfg(feature = "parquet")]
 pub mod parquet_io;
 pub mod sarif;
 pub mod serialize;
@@ -36,6 +37,7 @@ pub use file_table::{FileEntry, FileTable};
 pub use ids::{ArtifactId, FileId, FileSpanId, NO_SPAN, SpanId};
 pub use line_map::LineMap;
 pub use offset_to_line::{LineColumn, offset_to_line_column};
+#[cfg(feature = "parquet")]
 pub use parquet_io::{read_parquet_source_info, write_parquet_source_info};
 pub use sarif::{ContentProvider, DiagnosticLocation, ExportWarning, resolve_span};
 pub use serialize::{read_tables, write_tables};

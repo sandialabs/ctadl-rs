@@ -1,11 +1,13 @@
 //! Source info builder: single entry point to create FileSpanIds from artifact key + start + len.
 
+#[cfg(feature = "parquet")]
 use std::path::Path;
 
 use crate::artifact::{ArtifactKey, ArtifactMetadata, ArtifactTable};
 use crate::file_span_table::FileSpanTable;
 use crate::file_table::FileTable;
 use crate::ids::{ArtifactId, FileId, FileSpanId};
+#[cfg(feature = "parquet")]
 use crate::parquet_io;
 use crate::source_info::SourceInfo;
 use crate::span::SpanLen;
@@ -56,6 +58,7 @@ impl SourceInfoBuilder {
     }
 
     /// Serialize current builder state to a directory of Parquet files without calling `finish()`.
+    #[cfg(feature = "parquet")]
     pub fn write_parquet(&self, dir: &Path) -> parquet_io::Result<()> {
         parquet_io::write_parquet(
             dir,
