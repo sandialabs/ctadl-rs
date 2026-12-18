@@ -53,12 +53,10 @@ use crate::models::match_index::ProgramMatchIndex;
 use crate::models::matches::SanitizerMatch;
 
 pub mod allocator;
-pub mod ast;
 pub mod check;
 pub mod emit;
 pub mod eval;
 pub mod migrate;
-pub mod parse;
 pub mod relations;
 
 #[cfg(test)]
@@ -66,6 +64,7 @@ mod tests;
 
 pub use ast::{Program, Rule, Span};
 pub use emit::{Phase, RuleStats};
+pub use portcullis_syntax::{PortcullisError, PortcullisErrors, ast, parse};
 
 /// The file extensions a `--models` path uses to select this loader.
 ///
@@ -79,108 +78,6 @@ pub fn is_portcullis_path(path: &FsPath) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| PORTCULLIS_EXTENSIONS.contains(&e))
-}
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-/// One thing wrong with a model file.
-#[derive(Clone, Debug)]
-pub enum PortcullisError {
-    /// The text does not parse. Reported alone: there is no resynchronization point, so
-    /// everything after it is unknown rather than wrong.
-    Syntax { message: String, span: Span },
-    /// A rule parsed but does not mean anything: an unknown relation, an unbound variable in a
-    /// head, an operator whose variables are not bound yet.
-    Rule { message: String, span: Span },
-}
-
-impl PortcullisError {
-    pub fn span(&self) -> Span {
-        match self {
-            PortcullisError::Syntax { span, .. } | PortcullisError::Rule { span, .. } => *span,
-        }
-    }
-
-    pub fn message(&self) -> &str {
-        match self {
-            PortcullisError::Syntax { message, .. } | PortcullisError::Rule { message, .. } => {
-                message
-            }
-        }
-    }
-}
-
-/// Everything wrong with one model file, in file order.
-#[derive(Clone, Debug, Default)]
-pub struct PortcullisErrors {
-    errors: Vec<PortcullisError>,
-}
-
-impl PortcullisErrors {
-    pub fn push(&mut self, e: PortcullisError) {
-        self.errors.push(e);
-    }
-
-    pub fn len(&self) -> usize {
-        self.errors.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.errors.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &PortcullisError> {
-        self.errors.iter()
-    }
-
-    pub fn extend(&mut self, other: PortcullisErrors) {
-        self.errors.extend(other.errors);
-    }
-
-    /// [`Self::extend`], dropping an error already held: same message at the same span.
-    pub fn extend_unique(&mut self, other: PortcullisErrors) {
-        for e in other.errors {
-            if !self
-                .errors
-                .iter()
-                .any(|held| held.span() == e.span() && held.message() == e.message())
-            {
-                self.errors.push(e);
-            }
-        }
-    }
-
-    /// Renders every error against the file it came from, one per line, with a `path:line:col`
-    /// prefix an editor can jump to.
-    pub fn render(&self, path: &FsPath, source: &str) -> String {
-        self.render_with(path, |span| {
-            let (line, col) = span.line_col(source);
-            format!("{}:{line}:{col}", path.display())
-        })
-    }
-
-    /// [`Self::render`], with each error's location spelled by `locate`.
-    fn render_with(&self, path: &FsPath, locate: impl Fn(Span) -> String) -> String {
-        let mut out = String::new();
-        if self.errors.len() > 1 {
-            out.push_str(&format!(
-                "found {} problem(s) in {}\n",
-                self.errors.len(),
-                path.display()
-            ));
-        }
-        for e in &self.errors {
-            out.push_str(&format!("> {}: {}\n", locate(e.span()), e.message()));
-        }
-        out
-    }
-
-    /// The crate error a load returns.
-    pub fn into_error(self, path: &FsPath, source: &str) -> Error {
-        Error::PortcullisModel(self.render(path, source))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +128,7 @@ impl PortcullisFile {
                     migrated_note(&path)
                 )));
             }
-            Err(e) => return Err(e.into_error(&path, &source)),
+            Err(e) => return Err(Error::PortcullisModel(e.render(&path, &source))),
         };
         let mut errors = PortcullisErrors::default();
         let mut plans = Vec::with_capacity(program.rules.len());
@@ -372,7 +269,7 @@ impl PortcullisFile {
     /// rule came from, rather than a line of text its author has never seen.
     pub fn error(&self, errors: PortcullisErrors) -> Error {
         let Some(origin) = &self.origin else {
-            return errors.into_error(&self.path, &self.source);
+            return Error::PortcullisModel(errors.render(&self.path, &self.source));
         };
         let rendered = errors.render_with(&self.path, |span| {
             let rule = self

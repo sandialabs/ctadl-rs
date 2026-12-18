@@ -1,0 +1,13 @@
+[package]
+name = "ctadl-names"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+immortal = { workspace = true, features = ["serde"] }
+internment = { version = "0.8", features = ["arc"] }
+lazy_static = "1"
+serde = { version = "1.0", features = ["derive"] }
+
+[lints]
+workspace = true

@@ -1096,6 +1096,7 @@ dependencies = [
  "ctadl-ir",
  "ctadl-jvm",
  "ctadl-lua",
+ "ctadl-names",
  "ctadl-pcode",
  "ctadl-query-diff",
  "datafusion",
@@ -1123,6 +1124,7 @@ dependencies = [
  "pcode-reader",
  "peg",
  "percent-encoding",
+ "portcullis-syntax",
  "rayon",
  "regex",
  "rustc-hash",
@@ -1272,6 +1274,7 @@ dependencies = [
  "ctadl-flowy",
  "ctadl-import",
  "ctadl-ir",
+ "ctadl-names",
  "datafusion-common",
  "derive_builder",
  "dex-reader",
@@ -1380,6 +1383,16 @@ dependencies = [
  "test-log",
  "tree-sitter",
  "tree-sitter-lua",
+]
+
+[[package]]
+name = "ctadl-names"
+version = "0.1.9"
+dependencies = [
+ "immortal",
+ "internment",
+ "lazy_static",
+ "serde",
 ]
 
 [[package]]
@@ -3571,6 +3584,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "091397be61a01d4be58e7841595bd4bfedb15f1cd54977d79b8271e94ed799a3"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "portcullis-syntax"
+version = "0.1.9"
+dependencies = [
+ "ctadl-ir",
+ "ctadl-names",
+ "peg",
 ]
 
 [[package]]

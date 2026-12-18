@@ -1,7 +1,9 @@
+#[cfg(feature = "parquet")]
 use std::path::Path;
 
 use crate::artifact::{ArtifactEncoding, ArtifactMetadata, ArtifactRecord, HashAlgorithm};
 use crate::file_table::FileEntry;
+#[cfg(feature = "parquet")]
 use crate::parquet_io;
 use crate::span::{FileSpan, Span, SpanLen};
 
@@ -17,11 +19,13 @@ pub struct SourceInfo {
 
 impl SourceInfo {
     /// Serialize to a directory of Parquet files.
+    #[cfg(feature = "parquet")]
     pub fn to_parquet(&self, dir: &Path) -> parquet_io::Result<()> {
         parquet_io::write_parquet_source_info(dir, self)
     }
 
     /// Deserialize from a directory of Parquet files.
+    #[cfg(feature = "parquet")]
     pub fn from_parquet(dir: &Path) -> parquet_io::Result<Self> {
         parquet_io::read_parquet_source_info(dir)
     }

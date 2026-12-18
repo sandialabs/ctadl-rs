@@ -9,6 +9,7 @@ members = [
     "ctadl-query-diff",
     "ctadl-index/engines/simple",
     "ctadl-ir",
+    "ctadl-names",
     "diff-report",
     "frontends/ctadl-c",
     "frontends/ctadl-cil",
@@ -29,6 +30,7 @@ members = [
     "index-canon",
     "multiset-diff",
     "order-laws",
+    "portcullis-syntax",
     "sarif-canon",
     "trie",
     "rustc_graphviz",
@@ -46,6 +48,7 @@ default-members = [
     "ctadl-query-diff",
     "ctadl-index/engines/simple",
     "ctadl-ir",
+    "ctadl-names",
     "diff-report",
     "frontends/ctadl-c",
     "frontends/ctadl-cil",
@@ -66,6 +69,7 @@ default-members = [
     "index-canon",
     "multiset-diff",
     "order-laws",
+    "portcullis-syntax",
     "sarif-canon",
     "trie",
     "rustc_graphviz",
@@ -88,6 +92,7 @@ ctadl-index = { path = "ctadl-index" }
 ctadl-index-diff = { path = "ctadl-index-diff" }
 ctadl-index-simple = { path = "ctadl-index/engines/simple" }
 ctadl-ir = { path = "ctadl-ir" }
+ctadl-names = { path = "ctadl-names" }
 ctadl-jvm = { path = "frontends/ctadl-jvm" }
 ctadl-lua = { path = "frontends/ctadl-lua" }
 ctadl-php = { path = "frontends/ctadl-php" }
@@ -102,10 +107,11 @@ jvm-reader = { path = "readers/jvm-reader" }
 multiset-diff = { path = "multiset-diff" }
 order-laws = { path = "order-laws" }
 pcode-reader = { path = "readers/pcode-reader" }
+portcullis-syntax = { path = "portcullis-syntax" }
 python-bytecode-reader = { path = "readers/python-bytecode-reader" }
 rustc_graphviz = { path = "rustc_graphviz" }
 sarif-canon = { path = "sarif-canon" }
-source-info = { path = "source-info" }
+source-info = { path = "source-info", default-features = false }
 trie = { path = "trie" }
 
 # One version for the whole tree. Every member takes it with

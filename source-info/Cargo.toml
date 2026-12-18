@@ -6,8 +6,8 @@ edition = "2024"
 [dependencies]
 hashbrown = "0.16"
 serde = { version = "1",    optional = true, features = ["derive"] }
-parquet = "59"
-arrow = "59"
+parquet = { version = "59", optional = true }
+arrow = { version = "59", optional = true }
 sha2 = "0.10"
 
 [dev-dependencies]
@@ -19,6 +19,11 @@ serde_json  = "1"
 serde       = { version = "1", features = ["derive"] }
 
 [features]
+# On by default for this crate's own tests and examples. The workspace takes this crate with
+# `default-features = false`, so `ctadl-ir` and what needs only it build without Arrow and
+# Parquet; a crate that reads or writes the Parquet tables asks for `features = ["parquet"]`.
+default = ["parquet"]
+parquet = ["dep:parquet", "dep:arrow"]
 serde = ["dep:serde"]
 
 [[example]]
@@ -26,9 +31,11 @@ name = "large"
 
 [[example]]
 name = "parquet_out"
+required-features = ["parquet"]
 
 [[example]]
 name = "parquet_query"
+required-features = ["parquet"]
 
 [[example]]
 name = "sarif_export"

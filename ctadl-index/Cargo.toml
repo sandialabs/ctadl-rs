@@ -10,6 +10,7 @@ bitcode = { version = "0.6", features = ["serde"] }
 ctadl-flowy = { workspace = true, features = ["serde"] }
 ctadl-import = { workspace = true, features = ["dex", "jvm", "flowy"] }
 ctadl-ir = { workspace = true, features = ["serde"] }
+ctadl-names.workspace = true
 # For `Error::DataFusion` only. `datafusion` re-exports this error type; naming it here instead
 # lets this crate build alongside datafusion rather than after it.
 datafusion-common = "55"
@@ -32,7 +33,7 @@ rustc-hash = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 smallvec = "1"
-source-info = { workspace = true, features = ["serde"] }
+source-info = { workspace = true, features = ["parquet", "serde"] }
 streaming-iterator = { version = "0.1", features = ["alloc"] }
 thiserror = "2"
 

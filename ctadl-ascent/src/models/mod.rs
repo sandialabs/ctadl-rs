@@ -22,6 +22,7 @@ pub mod stats;
 #[doc(hidden)]
 pub mod test_vmt;
 
+pub use ctadl_names::FormalIndexTypeTag;
 pub use match_index::{DispatchKeys, ProgramMatchIndex};
 pub use matches::{
     DeepPropagationMatch, DispatchKey, DispatchModel, DispatchPair, Disposition, EndpointMatch,
@@ -385,20 +386,4 @@ fn port_stats(declared: usize, rows: usize, stats: &portcullis::RuleStats) -> En
         }
     }
     entry
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FormalIndexTypeTag {
-    /// Index of a formal for the builder
-    Index,
-    /// Return value
-    Return,
-    /// A global, by its name (`G::self`): a port that is a path rooted at the global, anchored at
-    /// no function (G7).
-    Global(crate::facts::GlobalId),
-    /// Any parameter (excluding return and global)
-    AnyArgument,
-    /// A named local variable, selected by source name (`Variable(name)`). The resolved base
-    /// `LocalIdx` is carried out-of-band in the endpoint's `local_index` column, not in `index`.
-    Local,
 }
