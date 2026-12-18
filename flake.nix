@@ -191,6 +191,29 @@
           # runs from this package.
           cargoBuildOptions = x: x ++ [ "--workspace" ];
         };
+        # The unit-test executables of ctadl-ir and ctadl-index, built in the `pbt` profile,
+        # for the `core-property-tests` check (and the harness's long run) to run their
+        # property modules.
+        packages.property-tests = naersk-lib.buildPackage {
+          src = ./.;
+          version = workspaceVersion;
+          name = "property-tests";
+          # `--profile pbt` instead of `--release`.
+          release = false;
+          cargoBuildOptions =
+            x:
+            x
+            ++ [
+              "--profile"
+              "pbt"
+              "--tests"
+              "--package"
+              "ctadl-ir"
+              "--package"
+              "ctadl-index"
+            ];
+          copyBinsFilter = ''select(.reason == "compiler-artifact" and .executable != null and .profile.test == true)'';
+        };
         # Exposed so `nix build .#cecil-dump` can warm the cache on its own.
         packages.cecil-dump = cil.cecilDump;
         packages.cil-fixtures = cil.cilFixtures;
@@ -324,6 +347,30 @@
               PROPTEST_CASES = "4096";
             };
 
+            # The property modules of `property-tests` at 16 times the cases each PR runs, and
+            # longer segment lists. Failing cases persist under $TMPDIR/failures, since the
+            # source tree is read-only; they are printed before the check fails.
+            core-property-tests =
+              pkgs.runCommand "ctadl-checks-core-property-tests"
+                {
+                  CTADL_PBT_SCALE = "16";
+                }
+                ''
+                  export CTADL_PBT_FAILURES="$TMPDIR/failures"
+                  status=0
+                  for test in ${self.packages.${system}.property-tests}/bin/*; do
+                    echo "== $(basename "$test")"
+                    ${pkgs.time}/bin/time -f "$(basename "$test"): %e s, max RSS %M KiB" \
+                      "$test" props:: || status=1
+                  done
+                  if [ "$status" -ne 0 ]; then
+                    echo "Persisted failing cases:"
+                    find "$CTADL_PBT_FAILURES" -type f -print -exec cat {} \; 2>/dev/null || true
+                    exit 1
+                  fi
+                  mkdir -p "$out"
+                '';
+
             # The Verus proofs, as ./scripts/verus.sh runs them. Only the four crates' sources
             # are copied in, so an edit elsewhere in the tree does not rerun the proofs.
             verusCheck =
@@ -343,7 +390,7 @@
 
           in
           {
-            inherit regression lsm-property-tests;
+            inherit regression lsm-property-tests core-property-tests;
             verus = verusCheck;
             inherit (android) dex-reader-tests jvm-reader-tests;
           };
