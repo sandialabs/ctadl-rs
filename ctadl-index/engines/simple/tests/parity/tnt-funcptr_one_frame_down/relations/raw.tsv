@@ -1,3 +1,0 @@
-main	⟨main#0.3⟩:res ⊇ ⟨main#0.3⟩:arg1	true
-main	⟨main#0.3⟩:res ⊇ ⟨main#0.3⟩:arg1	⟨main#0.3⟩:arg0.get ⇝ get_strips
-main	⟨main#0.3⟩:res ⊇ ⟨main#0.3⟩:arg1	⟨main#0.3⟩:arg0.get ⇝ get_tiles

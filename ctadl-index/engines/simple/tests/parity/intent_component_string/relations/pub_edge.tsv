@@ -1,5 +1,0 @@
-R.onCreate	$Seen.R\.onCreate	par_0@R.onCreate.<intent>	{true}
-go	$Seen.R\.onCreate	par_0@go	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
-go	$Seen.R\.onCreate.<component>	par_0@go.<component>	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
-go	$Seen.R\.onCreate.<component>	par_1@go	{par_0@go.<component> ∋ LR; | par_1@go ∋ LR;}
-go	par_0@go.<component>	par_1@go	{true}

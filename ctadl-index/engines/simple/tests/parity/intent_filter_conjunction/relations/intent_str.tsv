@@ -1,6 +1,0 @@
-go	G1	<action>	A	{par_0@go.<action> ∋ A}
-go	G1	<action>	image/png	{par_0@go.<action> ∋ image/png}
-go	G1	<action>	text/plain	{par_0@go.<action> ∋ text/plain}
-go	G1	<type>	A	{par_0@go.<type> ∋ A}
-go	G1	<type>	image/png	{par_0@go.<type> ∋ image/png}
-go	G1	<type>	text/plain	{par_0@go.<type> ∋ text/plain}

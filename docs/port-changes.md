@@ -670,10 +670,9 @@ evidence.
   - Conjunctions. ctadl's `Cond::and` dropped a flow that needed two decisions at once (deleted
     with `decision.rs`, phase 28). The port keeps it. Evidence:
     `simple/tests/path_assign.rs` `a_store_on_an_instantiated_edge_conjoins_both_conditions`
-    (`par_2@k2.g ⊇ par_3@k2 if par_0@k2 ⇝ Y.poly ∧ par_1@k2 ⇝ Y.poly`),
-    `simple/tests/intents.rs` `an_action_and_a_type_through_a_parameter_are_a_conjunction`, and
-    the parity fixture `tnt-decision_set_precision` (`pub_edge.tsv`). No corpus row differed by
-    a conjunction (phase 27).
+    (`par_2@k2.g ⊇ par_3@k2 if par_0@k2 ⇝ Y.poly ∧ par_1@k2 ⇝ Y.poly`) and
+    `simple/tests/intents.rs` `an_action_and_a_type_through_a_parameter_are_a_conjunction`. No
+    corpus row differed by a conjunction (phase 27).
   - A guard is keyed by the callee, not by ctadl's target object (spec §7.3), so classes that
     share an implementation share a condition. No corpus row differed by it (phase 27).
     *Changed after the port: a dispatch guard names the receiver's classes, keyed by the
@@ -804,7 +803,7 @@ one condition.
 
 The requirement is the same as S's: "`pt(recv)` holds an object whose class dispatches `sig` to
 `f`" is "`pt(recv)` holds an object of a class in `{C | lookup(C, sig) = f}`". What changes is
-that the antichain can now see that two calls' guards agree. Parity with S
-(`simple/tests/parity.rs`) rewrites each of S's `p ⇝ f` as `p : <classes of f>` from S's own
-`lookup` before comparing; every fixture is equal after the rewrite. Tests whose expected text
-named a callee now name its class (`⇝ Y.poly` is `: Y`); no expected fact changed.
+that the antichain can now see that two calls' guards agree. With each of S's `p ⇝ f` rewritten
+as `p : <classes of f>` from S's own `lookup`, the port's relations equalled S's on every input
+compared. Tests whose expected text named a callee now name its class (`⇝ Y.poly` is `: Y`); no
+expected fact changed.

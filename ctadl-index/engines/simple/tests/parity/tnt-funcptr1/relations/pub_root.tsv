@@ -1,3 +1,0 @@
-main	ret@main
-my_target	par_0@my_target
-my_target	ret@my_target

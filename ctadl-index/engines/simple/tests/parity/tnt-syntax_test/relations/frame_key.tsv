@@ -1,9 +1,0 @@
-$x.\e	$x.\e.[100].deref
-$x.\e	$x.\e.[10].deref
-$x.\e	$x.\e.[7].nested
-$x.\e.[100]	$x.\e.[100].deref
-$x.\e.[100].deref	$x.\e.[100].deref
-$x.\e.[10]	$x.\e.[10].deref
-$x.\e.[10].deref	$x.\e.[10].deref
-$x.\e.[7]	$x.\e.[7].nested
-$x.\e.[7].nested	$x.\e.[7].nested

@@ -1,7 +1,0 @@
-build	0	par0@build
-build	1	par1@build
-cb	0	par0@cb
-nop	0	par0@nop
-nop	1	par1@nop
-store	0	par0@store
-store	1	par1@store

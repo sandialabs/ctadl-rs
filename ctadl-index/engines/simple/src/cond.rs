@@ -1190,8 +1190,7 @@ fn base_rank(b: &Base) -> u8 {
 
 /// The order of two guards by content, as [`guard_cmp_in`] orders their names except that
 /// statements and functions (a class that is a function) compare by id: kind, then path
-/// ([`path_content_cmp`]), then outcomes. Ids of functions and statements follow their names'
-/// order in a program the EDB reader read.
+/// ([`path_content_cmp`]), then outcomes.
 fn guard_content_cmp(a: &Guard, b: &Guard) -> Ordering {
     guard_rank(a)
         .cmp(&guard_rank(b))

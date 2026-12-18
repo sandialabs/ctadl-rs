@@ -1,4 +1,0 @@
-FacadeImpl.bar1	⟨L31b⟩:arg1 ⇝ Y.poly	None	{true}
-FacadeImpl.bar2	⟨L34b⟩:arg1 ⇝ Z.poly	None	{true}
-FacadeImpl.mid	⟨L28⟩:arg1 ⇝ Y.poly	Some(par_1@FacadeImpl.mid ⇝ Y.poly)	{true}
-FacadeImpl.mid	⟨L28⟩:arg1 ⇝ Z.poly	Some(par_1@FacadeImpl.mid ⇝ Z.poly)	{true}

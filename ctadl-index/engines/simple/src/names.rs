@@ -21,12 +21,6 @@
 //! The table is one per thread ([`names`]): a test builds, runs and prints in its own thread,
 //! so its names and the ids an analysis prints always agree, and no other test's names change
 //! its numbering. [`reset_names`] starts the thread on an empty table.
-//!
-//! The simple design orders procedures and statements by name, and a guard's callees are
-//! ordered by id, so where that order matters ids must follow name order. [`NameTable::number_in_order`] numbers a batch of names
-//! that way: the EDB reader numbers every procedure and statement of a dump up front, sorted,
-//! so on a fresh table its ids follow S's order exactly. A program built name by name gets
-//! its ids in the order it names them.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -113,27 +107,6 @@ impl NameTable {
     /// The statement named `name`, numbered on first sight.
     pub fn statement_id(&self, name: &str) -> InsnId {
         InsnId::new(Numbering::id(&self.statements, name, 1 << 36))
-    }
-
-    /// Numbers each of `functions` and `statements` not yet numbered, in sorted order (S's
-    /// order of names, byte order), so their ids follow name order among themselves.
-    pub fn number_in_order(
-        &self,
-        functions: impl IntoIterator<Item = String>,
-        statements: impl IntoIterator<Item = String>,
-    ) {
-        let mut fs: Vec<String> = functions.into_iter().collect();
-        fs.sort_unstable();
-        fs.dedup();
-        for f in &fs {
-            self.function_id(f);
-        }
-        let mut ss: Vec<String> = statements.into_iter().collect();
-        ss.sort_unstable();
-        ss.dedup();
-        for s in &ss {
-            self.statement_id(s);
-        }
     }
 
     /// The name of `f`; `f<id>` if the table did not number it.
@@ -345,10 +318,9 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_is_numbered_in_name_order() {
+    fn a_reset_table_numbers_from_scratch() {
         reset_names();
-        names().number_in_order(["b".into(), "a".into(), "c".into(), "a".into()], []);
-        assert!(proc_("a") < proc_("b") && proc_("b") < proc_("c"));
+        proc_("a");
         reset_names();
         assert_eq!(names().function_name(proc_("z")), "z");
         assert_eq!(proc_("z").id, 0);

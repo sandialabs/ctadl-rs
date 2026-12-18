@@ -257,18 +257,6 @@ impl Slot {
             i => i as u64,
         }
     }
-
-    /// The slot S numbers `n`, if any.
-    pub fn from_number(n: u64) -> Option<Slot> {
-        match n {
-            u64::MAX => Some(Slot(CALLEE_SLOT)),
-            n if n == u64::MAX - 1 => Some(Slot(INTENT_SLOT)),
-            n => ArgIdx::try_from(n)
-                .ok()
-                .filter(|i| *i < INTENT_SLOT)
-                .map(Slot),
-        }
-    }
 }
 
 impl fmt::Display for Slot {

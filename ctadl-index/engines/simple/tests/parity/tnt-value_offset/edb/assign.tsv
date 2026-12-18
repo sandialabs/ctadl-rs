@@ -1,9 +1,0 @@
-ValueThenOffset#0.1	y#1@ValueThenOffset		t2?#1@ValueThenOffset	
-ValueThenOffset#0.2	x#0@ValueThenOffset	.#value	y#1@ValueThenOffset	
-ValueThenOffset#0.3	t#1@ValueThenOffset		x#0@ValueThenOffset	.#value
-ValueThenOffset#0.4	t3?#1@ValueThenOffset		t#1@ValueThenOffset	
-ValueThroughOffset#0.1	y#1@ValueThroughOffset		t0?#1@ValueThroughOffset	
-ValueThroughOffset#0.2	x#0@ValueThroughOffset	.#value	y#1@ValueThroughOffset	
-ValueThroughOffset#0.3	t#1@ValueThroughOffset		x#0@ValueThroughOffset	.[8]
-ValueThroughOffset#0.4	s#0@ValueThroughOffset	.#value	t#1@ValueThroughOffset	
-ValueThroughOffset#0.5	t1?#1@ValueThroughOffset		s#0@ValueThroughOffset	

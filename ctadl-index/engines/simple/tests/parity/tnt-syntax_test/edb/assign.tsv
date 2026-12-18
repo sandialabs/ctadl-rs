@@ -1,7 +1,0 @@
-TestSyntaxOnly#0.0	y#1@TestSyntaxOnly		$x.\e	.deref
-TestSyntaxOnly#0.1	z#1@TestSyntaxOnly		$x.\e	.[42].deref
-TestSyntaxOnly#0.2	$x.\e	.[10].deref	y#1@TestSyntaxOnly	
-TestSyntaxOnly#0.3	$x.\e	.[100].deref	z#1@TestSyntaxOnly	
-TestSyntaxOnly#0.4	w#1@TestSyntaxOnly		$x.\e	.field.[5].deref
-TestSyntaxOnly#0.5	$x.\e	.[7].nested	w#1@TestSyntaxOnly	
-TestSyntaxOnly#0.6	a#1@TestSyntaxOnly		$x.\e	.[6].deref

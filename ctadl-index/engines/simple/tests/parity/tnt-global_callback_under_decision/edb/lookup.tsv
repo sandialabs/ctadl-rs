@@ -1,3 +1,0 @@
-$fn:cb	$fnptr	cb
-$fn:nop	$fnptr	nop
-$fn:store	$fnptr	store

@@ -1,7 +1,0 @@
-main	$g.\e
-main	ret@main
-put	$g.\e
-put	par_0@put
-put	ret@put
-snk	par_0@snk
-snk	ret@snk

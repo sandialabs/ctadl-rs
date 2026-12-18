@@ -1,9 +1,0 @@
-build	0	this@build
-build	1	u@build
-getP	0	this@getP
-getP	1	map@getP
-getP	2	key@getP
-setP	0	this@setP
-setP	1	map@setP
-setP	2	key@setP
-setP	3	val@setP

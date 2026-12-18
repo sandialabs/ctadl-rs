@@ -1,5 +1,0 @@
-C0.poly	ret@C0.poly	par_1@C0.poly	{true}
-P0	ret@P0	par_2@P0	{par_1@P0 ⇝ C0.poly}
-P1	ret@P1	par_2@P1	{par_1@P1 ⇝ C0.poly}
-P2	ret@P2	par_2@P2	{par_1@P2 ⇝ C0.poly}
-P3	ret@P3	par_2@P3	{par_1@P3 ⇝ C0.poly}

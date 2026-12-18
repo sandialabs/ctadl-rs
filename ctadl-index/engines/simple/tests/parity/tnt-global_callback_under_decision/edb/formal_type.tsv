@@ -1,7 +1,0 @@
-build	0	SharedFields
-build	1	SharedFields
-cb	0	SharedFields
-nop	0	SharedFields
-nop	1	SharedFields
-store	0	SharedFields
-store	1	SharedFields

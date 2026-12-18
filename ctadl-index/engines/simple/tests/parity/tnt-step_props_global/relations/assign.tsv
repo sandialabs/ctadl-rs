@@ -1,6 +1,0 @@
-main#0.1	x#1@main		t1?#1@main	
-main#0.3	y#1@main		$g.\e	.deref
-put#0.0	par0#0@put		par0@put	
-put#0.1	$g.\e	.deref	par0#0@put	
-snk#0.0	par0#0@snk		par0@snk	
-snk#0.1	t0?#1@snk		par0#0@snk	

@@ -1,3 +1,8 @@
+// Figure 1 of the Hybrid Inlining paper (`ctadl-index/engines/simple/src/figure1.rs` has the
+// Java), with function pointers for its classes: `bar1` and `bar2` pass `polyY` and `polyZ`
+// where the paper passes `new Y()` and `new Z()`. The call `tpoly(obj)` in `foo` is the critical
+// statement; each caller decides it, so `second` holds `first` and `third` does not.
+
 def polyY(obj): 1 
 where summaries [return <- obj]
 {

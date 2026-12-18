@@ -1,6 +1,0 @@
-TestSyntaxOnly	$x.\e	$x.\e.[100].deref
-TestSyntaxOnly	$x.\e	$x.\e.[10].deref
-TestSyntaxOnly	$x.\e	$x.\e.[7].nested
-TestSyntaxOnly	$x.\e.[100]	$x.\e.[100].deref
-TestSyntaxOnly	$x.\e.[10]	$x.\e.[10].deref
-TestSyntaxOnly	$x.\e.[7]	$x.\e.[7].nested

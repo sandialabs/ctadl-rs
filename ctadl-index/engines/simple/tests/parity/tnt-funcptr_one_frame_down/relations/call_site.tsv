@@ -1,8 +1,0 @@
-get	get#0.3	get_strips	{par_0@get.get ⇝ get_strips}
-get	get#0.3	get_tiles	{par_0@get.get ⇝ get_tiles}
-get_strips	get_strips#0.2	sink_strips	{true}
-get_tiles	get_tiles#0.2	sink_tiles	{true}
-main	main#0.0	source	{true}
-main	main#0.2	pick	{true}
-main	main#0.3	get	{true}
-put_never	put_never#0.2	sink_clean	{true}

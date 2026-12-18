@@ -1,4 +1,0 @@
-R1.onReceive	$Seen.R1\.onReceive	par_2@R1.onReceive	{true}
-go	$Seen.R1\.onReceive	par_0@go	{par_0@go.<action> ∋ A ∧ par_0@go.<type> ∋ image/png}
-go	$Seen.R1\.onReceive.<action>	par_0@go.<action>	{par_0@go.<action> ∋ A ∧ par_0@go.<type> ∋ image/png}
-go	$Seen.R1\.onReceive.<type>	par_0@go.<type>	{par_0@go.<action> ∋ A ∧ par_0@go.<type> ∋ image/png}

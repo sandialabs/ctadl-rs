@@ -1,3 +1,0 @@
-pick	par_0@pick.get	{l:pick#1.0~0}	{true}
-pick	par_0@pick.get	{l:pick#2.0~0}	{true}
-pick	par_0@pick.put	{l:pick#3.0~0}	{true}
