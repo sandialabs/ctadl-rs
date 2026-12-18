@@ -905,7 +905,10 @@ fn parse_summary_ap(env: &Env, ap: &parse::AccessPath<'_>) -> Result<Port, Flowy
             fields: field_accesses,
         })
     } else {
-        panic!("In summary requires, found nonexistent formal reference: {name}")
+        Err(compile_error(
+            ap.base.pos,
+            format!("a summary names '{name}', which is neither a formal nor a global"),
+        ))
     }
 }
 
