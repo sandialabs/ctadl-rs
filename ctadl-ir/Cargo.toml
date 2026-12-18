@@ -10,6 +10,7 @@ env_logger = "0.11"
 hashbrown = "0.16"
 internment = { version = "0.8", features = ["arc"] }
 log = "0.4"
+proptest = { version = "1", default-features = false, features = ["std"], optional = true }
 rayon = "1.10"
 rustc-hash = "2"
 serde = { version = "1.0", features = ["derive"], optional = true }
@@ -20,9 +21,13 @@ thiserror = "2"
 u64_dyn = "0.1"
 
 [features]
+# Exposes the `testing` module's strategies to other crates' tests; enable it only from
+# `[dev-dependencies]`.
+proptest = ["dep:proptest"]
 serde = ["dep:serde", "hashbrown/serde", "smallvec/serde", "bitcode/serde", "internment/serde", "source-info/serde", "thin-vec/serde"]
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3.20"
 
 [lints]

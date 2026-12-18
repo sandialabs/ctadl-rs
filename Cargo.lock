@@ -1397,6 +1397,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "internment",
  "log",
+ "proptest",
  "rayon",
  "rustc-hash",
  "serde",

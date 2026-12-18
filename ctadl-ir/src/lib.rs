@@ -3,6 +3,8 @@ pub mod graph;
 pub mod index;
 pub mod semantics;
 pub mod ssa;
+#[cfg(any(test, feature = "proptest"))]
+pub mod testing;
 
 // trait that is used everywhere
 pub use cir::*;
