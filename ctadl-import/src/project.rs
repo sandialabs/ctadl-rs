@@ -142,7 +142,10 @@ fn absolutize(path: &Path) -> PathBuf {
 ///   a branch of its own, the Python front end ends `sys.exit` and `os._exit` with it, and the C
 ///   front end a call of a function declared `_Noreturn`. A `bitcode` wire-format change to
 ///   every `ir-program.bitcode`.
-pub const IMPORT_FORMAT_VERSION: &str = "18";
+/// - `19`: the java VMT gained an `instance_fields` column, the instance fields each class
+///   declares, so `ctadl check --against` knows a field only native code uses. A `bitcode`
+///   wire-format change to `ir-vmt.bitcode`.
+pub const IMPORT_FORMAT_VERSION: &str = "19";
 
 /// Filename of the serialized IR program inside an import directory.
 pub const PROGRAM_BITCODE_FILE: &str = "ir-program.bitcode";

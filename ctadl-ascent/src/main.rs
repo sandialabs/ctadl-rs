@@ -219,11 +219,11 @@ pub struct CheckArgs {
     /// Also check the file against this Java import (dex, apk, jar, xapk), which the file's
     /// functions summarize the `native` methods of (see `ctadl stub-natives`).
     ///
-    /// Warns about a quoted field no code of the import loads or stores, such as a mistyped
-    /// Java field name, and about a `def` named like a JNI symbol that no longer matches a
-    /// `native` method of the import: its bridge rule would join nothing. This reads the
-    /// import from the store, which takes seconds for a large app, so leave it out while
-    /// editing and pass it now and then.
+    /// Warns about a quoted field that no class of the import declares and no code of it loads
+    /// or stores, such as a mistyped Java field name, and about a `def` named like a JNI symbol
+    /// that no longer matches a `native` method of the import: its bridge rule would join
+    /// nothing. This reads the import from the store, which takes seconds for a large app, so
+    /// leave it out while editing and pass it now and then.
     #[arg(long, value_name = "IMPORT")]
     pub against: Option<String>,
 
@@ -1521,8 +1521,9 @@ fn check_against(
         let fix = match closest(&field.name, facts.fields.iter().map(String::as_str)) {
             Some(near) => format!("did you mean .\"{near}\"?"),
             None => format!(
-                "spell the field as '{app}' does: `ctadl inspect {app} --dump-ir --function \
-                 <class>` prints the fields its code uses"
+                "spell the field `<Lcls;->name:type>`, with the class that declares it, as \
+                 '{app}' does: `ctadl inspect {app} --dump-ir --function <class>` prints the \
+                 fields its code uses"
             ),
         };
         let mut d = warning(
@@ -1530,8 +1531,8 @@ fn check_against(
             Some(field.line),
             Some(&field.function),
             format!(
-                "no code of '{app}' loads or stores the field .\"{}\", so nothing there reads \
-                 what this writes or writes what this reads",
+                "no class of '{app}' declares the field .\"{}\" and no code of it loads or stores \
+                 it, so nothing there reads what this writes or writes what this reads",
                 field.name
             ),
             fix,

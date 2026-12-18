@@ -128,6 +128,7 @@ fn program_info() -> ProgramInfo {
                 JavaSignature(DESC.into()),
             )],
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         ..Default::default()
     }

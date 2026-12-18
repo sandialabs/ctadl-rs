@@ -495,6 +495,7 @@ impl Importer {
             if let Dispatch::Java {
                 hierarchy,
                 interfaces,
+                instance_fields,
                 ..
             } = &mut builders.vmt.dispatch
             {
@@ -503,6 +504,14 @@ impl Importer {
                     .or_default();
                 for sup in superclass_opt.iter().chain(iface_vec.iter()) {
                     parents.push(sup.clone());
+                }
+                for f in &class_data.instance_fields {
+                    if let Ok(pretty) = parser.field_pretty_name(f.field_idx as usize) {
+                        instance_fields.push((
+                            JavaClass(class_name.as_str().into()),
+                            format!("<{pretty}>").into(),
+                        ));
+                    }
                 }
                 if ACC_INTERFACE.is_set_in(class_def.access_flags) {
                     interfaces.push(JavaClass(class_name.into()));

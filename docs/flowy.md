@@ -706,7 +706,7 @@ which takes seconds for a large app, so it is for now and then, not for every ed
 
 | id | what it found |
 | --- | --- |
-| `unknown-field` | a quoted field, other than `."[]"`, that no code of the import loads or stores, such as a mistyped Java field name; the fix names the closest field the import does use |
+| `unknown-field` | a quoted field, other than `."[]"`, that no class of the import declares as an instance field and no code of it loads or stores, such as a mistyped Java field name; the fix names the closest field the import declares or uses |
 | `stub-unknown` | a `def` named `Java_...` that is no `native` method's JNI name, so no bridge rule joins it |
 | `stub-signature` | a `def` whose parameter count or return differs from its method's slots |
 | `stub-missing` | `native` methods with no `def` in any of the files checked, as one count |
@@ -716,8 +716,10 @@ author's share of a `ctadl stub-natives` file. A part's renamed `def` is still `
 deleted one shows as `stub-missing` when the whole set is checked without `--partial`.
 
 A field written as an identifier, such as `.st`, is the author's own name and is not compared.
-A field of the right name on the wrong class passes, as does one only native code or reflection
-touches.
+A field that only native code or reflection touches, such as a `long` handle the C code keeps
+its state in, passes when its class declares it. A field of the right name on a class that does
+not declare it passes only when some code of the import accesses it under that class, as Java
+code may through a subclass.
 
 `ctadl check` checks how a `source` or `sink` is written, not where its taint goes.
 

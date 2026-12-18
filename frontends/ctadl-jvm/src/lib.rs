@@ -316,6 +316,8 @@ struct ClassRows {
     parents: SmallVec<[JavaClass; 2]>,
     enclosing: Arc<EnclosingClass>,
     methods: Vec<MethodRow>,
+    /// The field segment `<Lcls;->name:type>` of each instance field the class declares.
+    instance_fields: Vec<Symbol>,
 }
 
 /// One method's function, without its body, and its VMT rows, each name interned once for all
@@ -395,6 +397,16 @@ impl ClassRows {
                 has_code: enc.code.is_some(),
             });
         }
+        let mut instance_fields = Vec::new();
+        for field in class_def
+            .fields
+            .iter()
+            .filter(|f| f.access_flags & JVM_ACC_STATIC == 0)
+        {
+            let name = class_def.get_utf8(field.name_index)?;
+            let descriptor = class_def.get_utf8(field.descriptor_index)?;
+            instance_fields.push(Symbol::from(format!("<{class_name}->{name}:{descriptor}>")));
+        }
         Ok(Self {
             name: class_name,
             header_offset: class_def.header_offset,
@@ -402,6 +414,7 @@ impl ClassRows {
             parents,
             enclosing,
             methods,
+            instance_fields,
         })
     }
 }
@@ -513,6 +526,7 @@ impl Importer {
                 parents,
                 enclosing,
                 methods: method_rows,
+                instance_fields: declared_fields,
             } = rows?;
             resolution.add_class(
                 &enclosing.name,
@@ -522,10 +536,12 @@ impl Importer {
             if let Dispatch::Java {
                 hierarchy,
                 interfaces,
+                instance_fields,
                 ..
             } = &mut builders.vmt.dispatch
             {
                 let class = JavaClass(enclosing.name.clone());
+                instance_fields.extend(declared_fields.into_iter().map(|f| (class.clone(), f)));
                 if is_interface {
                     interfaces.push(class.clone());
                 }

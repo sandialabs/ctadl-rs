@@ -64,6 +64,7 @@ mod tests {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         });
 
         let mut idmap = IdMap::new();

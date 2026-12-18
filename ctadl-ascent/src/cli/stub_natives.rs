@@ -290,7 +290,8 @@ pub struct NativeStub {
 
 /// What `ctadl check --against` compares a flowy file with.
 pub struct AppFacts {
-    /// Every field the Java code loads or stores through.
+    /// Every field the Java code loads or stores through, and every instance field a class
+    /// declares.
     pub fields: HashSet<String>,
     /// The `def` each `native` method should have.
     pub stubs: Vec<NativeStub>,
@@ -301,6 +302,12 @@ pub fn app_facts(import: &ArtifactImport) -> Result<AppFacts, Error> {
     let programs = java_programs(import)?;
     let mut fields = HashSet::new();
     for (info, _) in &programs {
+        if let Dispatch::Java {
+            instance_fields, ..
+        } = &info.vmt.dispatch
+        {
+            fields.extend(instance_fields.iter().map(|(_, f)| f.to_string()));
+        }
         for function in info.program.functions.iter() {
             for block in function.blocks.iter() {
                 for statement in block.statements.iter() {
@@ -500,6 +507,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            instance_fields: Vec::new(),
         })
     }
 

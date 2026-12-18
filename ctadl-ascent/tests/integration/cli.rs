@@ -1007,6 +1007,78 @@ fn test_cli_dex_keyed_lookup_resolves_to_its_own_class() {
     });
 }
 
+/// `ctadl check --against` takes a field a class declares as known though only native code uses
+/// it, under Dex and the JVM, and still warns about a misspelled one, with the declared name
+/// as its fix, and about one no class declares.
+#[test]
+fn test_cli_check_against_knows_declared_fields() {
+    run_store_test(|| {
+        if !android_tools_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let dex = build_dex(
+            dir.path(),
+            "Inst",
+            "public final class Inst {
+                private long mNativePtr;
+                private native void update(String data);
+                private native String finish();
+            }",
+        );
+        let class = std::fs::read(dir.path().join("Inst-classes/Inst.class")).unwrap();
+        let jar = write_apk(dir.path(), "Inst.jar", &[("Inst.class", &class)]);
+        let flowy = dir.path().join("n.tnt");
+        std::fs::write(
+            &flowy,
+            "def Java_Inst_finish(this shared): 1 {\n\
+             s:\n  r = value(this.\"<LInst;->mNativePtr:J>\".st);\n  return r;\n}\n\n\
+             def Java_Inst_update(this shared, a0 shared) {\n\
+             s:\n  this.\"<LInst;->mNativePtrr:J>\".st = value(a0);\n\
+             \x20 this.\"<LNope;->q:I>\".st = value(a0);\n  return;\n}\n",
+        )
+        .unwrap();
+        for (name, language, artifact) in [
+            ("test_check_against_dex", ArtifactLanguage::Dex, &dex),
+            ("test_check_against_jar", ArtifactLanguage::Jar, &jar),
+        ] {
+            let import = ArtifactImport::try_create(name, language, artifact).unwrap();
+            cli::import(&import, cli::ImportOptions::default()).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_ctadl"))
+                .arg("--store")
+                .arg(crate::common::store_dir())
+                .args(["check", "--json", "--against", name])
+                .arg(&flowy)
+                .output()
+                .unwrap();
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+                panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr))
+            });
+            let unknown: Vec<(u64, &str)> = doc["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["id"] == "unknown-field")
+                .map(|d| (d["line"].as_u64().unwrap(), d["fix"].as_str().unwrap()))
+                .collect();
+            assert_eq!(unknown.len(), 2, "{name}: {doc:#}");
+            assert_eq!(unknown[0].0, 9, "{name}");
+            assert_eq!(
+                unknown[0].1, "did you mean .\"<LInst;->mNativePtr:J>\"?",
+                "{name}"
+            );
+            assert_eq!(unknown[1].0, 10, "{name}");
+            assert!(
+                unknown[1]
+                    .1
+                    .starts_with("spell the field `<Lcls;->name:type>`"),
+                "{name}: {}",
+                unknown[1].1
+            );
+        }
+    });
+}
+
 /// A Dex instance field is `<Lcls;->name:type>`, so a sink on `arg(0).data` names a field no
 /// access path in the index has: `CTADL0015` says so and spells the field, and the query finds
 /// no flow path. The sink spelled that way finds it, with no `CTADL0015`.

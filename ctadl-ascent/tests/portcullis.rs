@@ -100,6 +100,7 @@ fn java_program() -> ProgramInfo {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         program: Program::new(Functions::new(vec![
             function(
@@ -1306,6 +1307,7 @@ fn dispatch_program() -> ProgramInfo {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         program: Program::new(Functions::new(vec![function(
             "Lc/App;->handle()V",
@@ -1577,6 +1579,7 @@ fn subs_is_the_converse_of_supers_through_a_cycle() {
             interfaces: Vec::new(),
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         ..Default::default()
     };
@@ -2167,6 +2170,7 @@ fn allocator_is_native_only() {
         interfaces: Vec::new(),
         abstract_methods: Vec::new(),
         natives: Vec::new(),
+        instance_fields: Vec::new(),
     }));
     assert!(allocators(&program_info, "fun(F)").is_empty());
 }

@@ -137,6 +137,7 @@ fn java_program_and(extra: Vec<FunctionData>) -> ProgramInfo {
             interfaces: vec![JavaClass("Lp/I;".into())],
             abstract_methods: Vec::new(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         &names,
         extra,

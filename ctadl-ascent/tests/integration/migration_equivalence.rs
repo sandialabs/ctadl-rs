@@ -310,6 +310,7 @@ fn java_with(extra: Vec<FunctionData>) -> ProgramInfo {
             interfaces: vec![JavaClass("Lapp/Iface;".into())],
             abstract_methods: Default::default(),
             natives: Default::default(),
+            instance_fields: Vec::new(),
         })),
         functions.into_iter().chain(extra).collect(),
     )

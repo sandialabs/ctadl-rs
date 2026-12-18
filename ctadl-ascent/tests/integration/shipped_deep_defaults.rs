@@ -284,6 +284,7 @@ fn index() -> Indexed {
             interfaces: Default::default(),
             abstract_methods: Default::default(),
             natives: Vec::new(),
+            instance_fields: Vec::new(),
         })),
         ..Default::default()
     };
