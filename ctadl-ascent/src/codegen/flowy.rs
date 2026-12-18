@@ -479,6 +479,107 @@ pub fn engine_observable<P: AsRef<Path>>(
     Ok(out)
 }
 
+/// The observable of the reference implementation of the IR's semantics (`docs/ir.md`) for the
+/// compiled flowy programs `programs`, each sink restricted to its own label, as
+/// `function: sink <- label`: what [`engine_observable`] computes with the index and the query.
+/// The programs of one file ([`flowy::compile_programs`]) are evaluated as one project.
+pub fn reference_observable(
+    programs: &[flowy::FlowyProgram],
+) -> std::collections::BTreeSet<String> {
+    use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
+    let mut ports = Ports::default();
+    let mut own_label = std::collections::HashMap::new();
+    for prog in programs {
+        for (function, endpoint) in prog.sources() {
+            ports.seeds.push(Seed {
+                function,
+                path: endpoint.port.clone(),
+                label: endpoint.label.clone(),
+            });
+        }
+        for sink in prog.named_sinks() {
+            own_label.insert(
+                (sink.function.clone(), sink.name.clone()),
+                sink.endpoint.label.clone(),
+            );
+            ports.observers.push(Observer {
+                function: sink.function,
+                path: sink.endpoint.port.clone(),
+                name: sink.name,
+            });
+        }
+    }
+    let programs: Vec<&ctadl_ir::cir::Program> =
+        programs.iter().map(|p| &p.program_info.program).collect();
+    evaluate_programs(&programs, &ports, &Config::default())
+        .observed
+        .into_iter()
+        .filter(|o| own_label.get(&(o.function.clone(), o.site.clone())) == Some(&o.label))
+        .map(|o| o.to_string())
+        .collect()
+}
+
+/// The sinks (`function: sink`) of the compiled flowy programs `programs` that a source of their
+/// own label is on. The reference evaluator observes such a sink at once, by the source itself,
+/// and cannot tell that from a route back to it, which is all the engines report; so a comparison
+/// with the reference leaves those sinks out.
+pub fn sinks_on_own_source(programs: &[flowy::FlowyProgram]) -> std::collections::BTreeSet<String> {
+    let mut on_own = std::collections::BTreeSet::new();
+    for prog in programs {
+        let sources = prog.sources();
+        for sink in prog.named_sinks() {
+            if sources.iter().any(|(_, source)| {
+                source.label == sink.endpoint.label && source.on_same_vertex(sink.endpoint)
+            }) {
+                on_own.insert(format!("{}: {}", sink.function, sink.name));
+            }
+        }
+    }
+    on_own
+}
+
+/// An observable (`function: sink <- label`) of the compiled flowy programs `programs` without
+/// their [`sinks_on_own_source`].
+pub fn without_sinks_on_own_source(
+    programs: &[flowy::FlowyProgram],
+    observable: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let skipped = sinks_on_own_source(programs);
+    observable
+        .iter()
+        .filter(|o| {
+            let (sink, _) = o
+                .rsplit_once(" <- ")
+                .expect("an observation names its label");
+            !skipped.contains(sink)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether a register row's deviation adds flows or loses them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    Adds,
+    Loses,
+}
+
+/// The rows of the approximations register that the engines can show on a flowy program, by the
+/// name a `// parity:` line of `tests/integration/reference_parity.rs` uses, with their
+/// direction. The register in `docs/limitations.md` is the authority; this mirrors it.
+pub const ROWS: &[(&str, Direction)] = &[
+    ("admissible paths", Direction::Loses),
+    ("callee cells merge", Direction::Adds),
+    ("resolution ladder", Direction::Adds),
+    ("backward alias rule", Direction::Loses),
+    ("shared formals", Direction::Adds),
+    ("copied formals", Direction::Loses),
+    ("object hop", Direction::Adds),
+    ("copy_prop", Direction::Adds),
+    ("mem2reg window", Direction::Loses),
+    ("mem2reg full", Direction::Loses),
+];
+
 /// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
 /// it needs to name the sinks.
 pub(crate) struct FlowyQueryFacts {

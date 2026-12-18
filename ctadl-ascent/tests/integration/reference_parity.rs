@@ -18,33 +18,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ctadl_ascent::codegen::flowy::engine_observable;
+use ctadl_ascent::codegen::flowy::{
+    Direction, ROWS, engine_observable, reference_observable, without_sinks_on_own_source,
+};
 use ctadl_ascent::index_engine::IndexConfig;
-
-use crate::common::{reference_observable, without_sinks_on_own_source};
-
-/// Whether a register row's deviation adds flows or loses them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Direction {
-    Adds,
-    Loses,
-}
-
-/// The register's rows that the engines can show on a flowy program, by the name a `// parity:`
-/// line uses, with their direction. The register in `docs/limitations.md` is the authority; this
-/// mirrors it.
-const ROWS: &[(&str, Direction)] = &[
-    ("admissible paths", Direction::Loses),
-    ("callee cells merge", Direction::Adds),
-    ("resolution ladder", Direction::Adds),
-    ("backward alias rule", Direction::Loses),
-    ("shared formals", Direction::Adds),
-    ("copied formals", Direction::Loses),
-    ("object hop", Direction::Adds),
-    ("copy_prop", Direction::Adds),
-    ("mem2reg window", Direction::Loses),
-    ("mem2reg full", Direction::Loses),
-];
 
 fn corpus() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -97,11 +74,15 @@ fn check(file: &Path) -> Vec<String> {
     if text.contains("// expect-error:") {
         return Vec::new();
     }
+    let programs = match ctadl_flowy::compile_programs(file) {
+        Ok(p) => p,
+        Err(e) => return vec![format!("does not compile: {e:#}")],
+    };
     let engine = match engine_observable(file, IndexConfig::default()) {
-        Ok(o) => without_sinks_on_own_source(file, &o),
+        Ok(o) => without_sinks_on_own_source(&programs, &o),
         Err(e) => return vec![format!("the engines failed: {e:#}")],
     };
-    let reference = without_sinks_on_own_source(file, &reference_observable(file));
+    let reference = without_sinks_on_own_source(&programs, &reference_observable(&programs));
     let mut diffs: Vec<(Direction, String)> = engine
         .difference(&reference)
         .map(|o| (Direction::Adds, o.clone()))

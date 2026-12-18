@@ -170,10 +170,11 @@ fn doc_examples_hold() -> anyhow::Result<()> {
         {
             failed.push(format!("{at}: {e:#}"));
         }
-        let reference = crate::common::reference_observable(&file);
+        let programs = ctadl_flowy::compile_programs(&file)?;
+        let reference = flowy::reference_observable(&programs);
         let engines = flowy::engine_observable(&file, IndexConfig::default())?;
-        let on_own_source = crate::common::sinks_on_own_source(&file);
-        for program in ctadl_flowy::compile_programs(&file)? {
+        let on_own_source = flowy::sinks_on_own_source(&programs);
+        for program in programs {
             for sink in program.named_sinks() {
                 let name = format!("{}: {}", sink.function, sink.name);
                 let observation = format!("{name} <- {}", sink.endpoint.label);

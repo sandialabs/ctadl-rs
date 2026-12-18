@@ -28,7 +28,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use ctadl_ascent::cli;
-use ctadl_ascent::codegen::flowy::{engine_observable, get_endpoints};
+use ctadl_ascent::codegen::flowy::{
+    engine_observable, get_endpoints, reference_observable, without_sinks_on_own_source,
+};
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{
     FlowVertex, FormalIndex, FunctionId, IdMap, Label, PackedInsnSiteId, Path as AccessPath,
@@ -43,9 +45,7 @@ use ctadl_ascent::query_engine::{
 };
 use serde_json::Value;
 
-use crate::common::{
-    self, c_fixture, reference_observable, store_dir, tnt_fixture, without_sinks_on_own_source,
-};
+use crate::common::{self, c_fixture, store_dir, tnt_fixture};
 
 /// A side's selection by kind, as the test reads it: written out here, not taken from the
 /// product's evaluation of the query.
@@ -1747,9 +1747,10 @@ fn each_each_is_the_reach_table() {
             engine_observable(path, IndexConfig::default()).unwrap(),
             "{name}: each -> each is not the reach projection"
         );
+        let programs = ctadl_flowy::compile_programs(path).unwrap();
         assert_eq!(
-            without_sinks_on_own_source(path, &own_label),
-            without_sinks_on_own_source(path, &reference_observable(path)),
+            without_sinks_on_own_source(&programs, &own_label),
+            without_sinks_on_own_source(&programs, &reference_observable(&programs)),
             "{name}: each -> each is not the reference evaluator's answer"
         );
     }
