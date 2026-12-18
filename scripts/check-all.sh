@@ -12,13 +12,13 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 cargo fmt --all -- --check
 cargo clippy --workspace -- -Dwarnings
-cargo test --workspace --no-run
+cargo test --profile pbt --workspace --no-run
 cargo test --release -p dex-reader -p jvm-reader --no-run
 cargo build -p xtask
 cargo build --workspace --bin ctadl
 
 suites=(
-  "workspace-tests|cargo test --workspace"
+  "workspace-tests|cargo test --profile pbt --workspace"
   "regression|cargo xtask regression"
   "dex-reader|cargo test --release -p dex-reader"
   "jvm-reader|cargo test --release -p jvm-reader"
