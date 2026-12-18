@@ -7,9 +7,9 @@ use ctadl_index_simple::names;
 use ctadl_index_simple::path_set::{PathCheck, PathSet};
 use ctadl_ir::cir::PathSegment;
 
-fn p(x: &str) -> Proc {
-    names::proc_(x)
-}
+mod common;
+
+use common::p;
 
 /// `walk(a) { W1: x = a; W2: x = x.next; return x; }`: a list walk. Read
 /// flow-insensitively, `x ⊇ x.next` composes with itself under suffix

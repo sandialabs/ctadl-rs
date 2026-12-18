@@ -96,8 +96,8 @@ const GLOBAL_WRITES_DIFFER: &[&str] = &[
     "tnt-global_callback_under_decision",
 ];
 
-/// The deep-read relations, which are T's additions outside the simple design:
-/// it has no deep reads, so its dumps have no such files. The port's must be
+/// The deep-read relations, the port's own additions outside the simple
+/// design: it has no deep reads, so its dumps have no such files. The port's must be
 /// empty, since a program with no deep summary derives no deep-read row.
 const DEEP_RELATIONS: &[&str] = &[
     "deep_on",
@@ -182,9 +182,13 @@ fn classes_by_callee(lookup: &str) -> BTreeMap<String, BTreeSet<String>> {
         let [class, sig, callee] = l.split('\t').collect::<Vec<_>>()[..] else {
             panic!("a lookup row has three columns: {l:?}");
         };
-        let first = sig_of.entry(callee.to_string()).or_insert_with(|| sig.to_string());
+        let first = sig_of
+            .entry(callee.to_string())
+            .or_insert_with(|| sig.to_string());
         assert_eq!(first, sig, "{callee} is looked up by two signatures");
-        out.entry(callee.to_string()).or_default().insert(class.to_string());
+        out.entry(callee.to_string())
+            .or_default()
+            .insert(class.to_string());
     }
     out
 }
@@ -214,7 +218,9 @@ fn translate_guards(text: &str, classes: &BTreeMap<String, BTreeSet<String>>) ->
             .collect();
         rows.insert(cols.join("\t"));
     }
-    rows.into_iter().flat_map(|r| [r, "\n".to_string()]).collect()
+    rows.into_iter()
+        .flat_map(|r| [r, "\n".to_string()])
+        .collect()
 }
 
 /// A condition's guards sorted, without duplicates.
@@ -234,7 +240,10 @@ fn rewrite_dispatch(col: &str, classes: &BTreeMap<String, BTreeSet<String>>) -> 
         rest = &rest[i + " ⇝ ".len()..];
         let end = rest.find([' ', '}', ')']).unwrap_or(rest.len());
         let callee = &rest[..end];
-        assert!(!callee.starts_with('{'), "a guard with several callees: {col:?}");
+        assert!(
+            !callee.starts_with('{'),
+            "a guard with several callees: {col:?}"
+        );
         let cs = classes
             .get(callee)
             .unwrap_or_else(|| panic!("{callee} is no callee in lookup"));
@@ -275,7 +284,7 @@ fn only_in<'a>(a: &'a str, b: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
 /// One line per difference between `s` (expected) and `port`, by relation.
 fn compare(s: &BTreeMap<String, String>, port: &BTreeMap<String, String>) -> Vec<String> {
     let mut report = Vec::new();
-    let names: std::collections::BTreeSet<&String> = s.keys().chain(port.keys()).collect();
+    let names: BTreeSet<&String> = s.keys().chain(port.keys()).collect();
     for name in names {
         let (s_text, port_text) = match (s.get(name), port.get(name)) {
             (Some(a), Some(b)) => (a, b),

@@ -6,14 +6,15 @@
 // Each test binary includes this module and uses only part of it.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ctadl_index::facts::FlowVariable;
-use ctadl_index_simple::access_path::{Base, BaseExt, PtVal, Show};
+use ctadl_index_simple::access_path::{AccessPath, Base, BaseExt, PtVal, Show};
 use ctadl_index_simple::analysis::HybridAnalysis;
 use ctadl_index_simple::ir::*;
-use ctadl_index_simple::names::{alloc, proc_, sig, stmt, ty, var};
+use ctadl_index_simple::names::{alloc, global_id, proc_, sig, stmt, ty, var};
 use ctadl_index_simple::names::{cx, names};
+use ctadl_ir::cir::{Offset, PathSegment};
 
 /// True for the per-call vertices: nodes that values flow through, never
 /// values themselves.
@@ -63,8 +64,61 @@ pub fn assert_no_placeholder_values<'a>(
     );
 }
 
-fn p(x: &str) -> Proc {
+/// The procedure named `x`.
+pub fn p(x: &str) -> Proc {
     proc_(x)
+}
+
+pub fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// Parses `.f.[8].deref.#value` into accessors, exactly as written (not
+/// normalized). The empty string is the empty path.
+pub fn acc(s: &str) -> Vec<PathSegment> {
+    s.split('.')
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| {
+            if let Some(k) = seg.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                PathSegment::Offset(Offset(k.parse().expect("offset")))
+            } else if seg == "deref" {
+                PathSegment::Deref
+            } else if seg == "#value" {
+                PathSegment::Value
+            } else {
+                PathSegment::Field(seg.into())
+            }
+        })
+        .collect()
+}
+
+/// The [`Path`] of [`acc`]'s accessors.
+pub fn path(s: &str) -> Path {
+    Path::from_accesses(acc(s))
+}
+
+/// What the program wrote anywhere into `$Seen.name`, the global frame's
+/// value there, rendered.
+pub fn seen(h: &HybridAnalysis, name: &str) -> BTreeSet<String> {
+    h.points_to_path(&GLOBAL_FRAME, &AccessPath::global(global_id("Seen", name)))
+        .iter()
+        .map(|v| v.show(cx(GLOBAL_FRAME)).to_string())
+        .collect()
+}
+
+/// The callees `s` reaches from `proc_` unconditionally, per the report.
+pub fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
+    h.report().callees_of(&p(proc_), &stmt(s))
+}
+
+/// The `resolve` rows for `s`, as `(holder, callee, holds always)`.
+pub fn resolved(h: &HybridAnalysis, s: &str) -> BTreeSet<(Proc, Proc, bool)> {
+    let s = stmt(s);
+    h.resolve()
+        .iter()
+        .filter(|(_, t, _, _)| *t == s)
+        .map(|(m, _, callee, cs)| (*m, *callee, cs.holds_always()))
+        .collect()
 }
 
 /// Each of `args` as an actual with the empty path: the variable itself.
@@ -74,10 +128,6 @@ fn bare<'a>(args: &[&'a str]) -> Vec<(&'a str, Path)> {
 
 /// Appends `in_proc` rows with consecutive line numbers per procedure, so the
 /// programs below read like their source.
-///
-/// [`B::finish`] gives the program, with the simple design's class hierarchy
-/// analysis applied ([`Program::apply_cha_k1`]), which its rules do and the
-/// port's leave to whatever builds the program.
 #[derive(Default)]
 pub struct B {
     pub prog: Program,
@@ -85,9 +135,8 @@ pub struct B {
 }
 
 impl B {
-    /// The program built, its virtual calls devirtualized as the simple
-    /// design's rules do ([`Program::apply_cha_k1`]): one target is a direct
-    /// call, two or more stay critical, and none calls nothing.
+    /// The program built, its virtual calls devirtualized by
+    /// [`Program::apply_cha_k1`].
     pub fn finish(mut self) -> Program {
         self.prog.apply_cha_k1();
         self.prog
@@ -98,6 +147,12 @@ impl B {
         for (i, f) in formals.iter().enumerate() {
             self.prog.formal.push((p(name), i as ArgIdx, var(f)));
         }
+    }
+
+    /// [`B::proc_`], and an entry of the program.
+    pub fn entry(&mut self, name: &str, formals: &[&str]) {
+        self.proc_(name, formals);
+        self.prog.entry.push((p(name),));
     }
 
     /// Declares `par_i@owner` as passing its argument as `ty`. A formal with
@@ -241,8 +296,7 @@ impl B {
     /// An entry `main` that allocates `o` and `v` fresh, at `lo@main` and
     /// `lv@main`, with line numbers `main1` and `main2`.
     pub fn entry_with_fresh_o_v(&mut self, main: &str) {
-        self.proc_(main, &[]);
-        self.prog.entry.push((p(main),));
+        self.entry(main, &[]);
         self.alloc(&format!("{main}1"), main, "o", &format!("lo@{main}"), "Obj");
         self.alloc(&format!("{main}2"), main, "v", &format!("lv@{main}"), "Obj");
     }
@@ -270,8 +324,8 @@ impl B {
         self.prog.ret.push((p(owner), i, var(v)));
     }
 
-    /// `v` receives result slot `i` of the call `st`, which [`B::call`] or
-    /// [`B::vcall`] built. Slot 1 is a catch handler's variable.
+    /// `v` receives result slot `i` of the call `st`. Slot 1 is a catch
+    /// handler's variable.
     pub fn bind_ret_slot(&mut self, st: &str, i: RetIdx, v: &str) {
         self.prog.bind_ret.push((stmt(st), i, var(v)));
     }

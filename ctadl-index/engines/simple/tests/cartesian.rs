@@ -24,7 +24,7 @@ use ctadl_index_simple::{families, figure1, figure5};
 
 mod common;
 
-use common::{B, caller_decided_program, poly_lib};
+use common::{B, caller_decided_program, p, poly_lib, set};
 
 static MODE: Mutex<()> = Mutex::new(());
 
@@ -48,10 +48,6 @@ fn run_in(_: &ModeLock, m: CondMode, prog: &Program) -> HybridAnalysis {
     cond::set_mode(m);
     assert_eq!(cond::mode(), m);
     run_hybrid(prog)
-}
-
-fn p(x: &str) -> Proc {
-    names::proc_(x)
 }
 
 fn rendered(h: &HybridAnalysis, proc_: &str) -> Vec<String> {
@@ -96,15 +92,13 @@ fn all_conds(h: &HybridAnalysis) -> Vec<Conds> {
     out
 }
 
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
-}
-
-/// `par_i@p : {C, ...}`, the classes of `C.poly, ...`.
-fn ds(_p: &str, i: ArgIdx, callees: &[&str]) -> Guard {
+/// `par_i : {C, ...}`, the classes of `C.poly, ...`.
+fn ds(i: ArgIdx, callees: &[&str]) -> Guard {
     Guard::class_any(
         AccessPath::param(i),
-        callees.iter().map(|c| names::ty(c.split('.').next().unwrap())),
+        callees
+            .iter()
+            .map(|c| names::ty(c.split('.').next().unwrap())),
     )
 }
 
@@ -118,10 +112,10 @@ fn the_mode_is_set_process_wide_and_reset_by_the_lock() {
         let _l = lock();
         cond::set_mode(CondMode::Cartesian);
         assert_eq!(cond::mode(), CondMode::Cartesian);
-        let alts = [ds("foo", 1, &["Y"]), ds("foo", 1, &["Z"])].map(|g| Cond::from_guards([g]));
+        let alts = [ds(1, &["Y"]), ds(1, &["Z"])].map(|g| Cond::from_guards([g]));
         assert_eq!(
             Conds::from_conds(alts),
-            Conds::single(Cond::from_guards([ds("foo", 1, &["Y", "Z"])]))
+            Conds::single(Cond::from_guards([ds(1, &["Y", "Z"])]))
         );
     }
     let _l = lock();
@@ -138,12 +132,7 @@ fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
     cond::set_mode(CondMode::Cartesian);
     let c = |gs: &[Guard]| Cond::from_guards(gs.iter().cloned());
     let cart = |cs: &[Cond]| Conds::from_conds_in(CondMode::Cartesian, cs.iter().cloned());
-    let (y1, z1, y2, z2) = (
-        ds("foo", 1, &["Y"]),
-        ds("foo", 1, &["Z"]),
-        ds("foo", 2, &["Y"]),
-        ds("foo", 2, &["Z"]),
-    );
+    let (y1, z1, y2, z2) = (ds(1, &["Y"]), ds(1, &["Z"]), ds(2, &["Y"]), ds(2, &["Z"]));
     let samples = [
         Conds::default(),
         Conds::always(),
@@ -151,8 +140,8 @@ fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
         cart(&[c(&[z1.clone()])]),
         cart(&[c(&[y1.clone(), y2.clone()])]),
         cart(&[c(&[z1.clone(), z2.clone()])]),
-        cart(&[c(&[ds("foo", 1, &["Y", "Z"])])]),
-        cart(&[c(&[ds("foo", 1, &["Y", "Z"]), y2.clone()])]),
+        cart(&[c(&[ds(1, &["Y", "Z"])])]),
+        cart(&[c(&[ds(1, &["Y", "Z"]), y2.clone()])]),
         cart(&[c(&[y2.clone()])]),
     ];
     let cx = cx(p("foo"));
@@ -175,10 +164,7 @@ fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
     // The examples: `y1 ∧ y2 ⊔ z1 ∧ y2` is `{Y, Z} ∧ y2`.
     let mut j = cart(&[c(&[y1.clone(), y2.clone()])]);
     assert!(j.join_mut(cart(&[c(&[z1.clone(), y2.clone()])])));
-    assert_eq!(
-        j,
-        Conds::single(c(&[ds("foo", 1, &["Y", "Z"]), y2.clone()]))
-    );
+    assert_eq!(j, Conds::single(c(&[ds(1, &["Y", "Z"]), y2.clone()])));
     assert!(!j.join_mut(cart(&[c(&[z1, y2.clone()])])));
     // `⊔ y2` drops the `par_1` key.
     assert!(j.join_mut(cart(&[c(&[y2.clone()])])));
@@ -258,8 +244,8 @@ fn entry_facts(h: &HybridAnalysis, entries: &[&str]) -> BTreeSet<(Proc, AccessPa
         .collect()
 }
 
-// `caller_decided` (from `tests/write_back.rs`): `hc`'s call goes to
-// `Y.poly`, which stores, or `Z.poly`, which does not. Each fact of `hc`
+// `caller_decided_program` (from `common`): `hc`'s call goes to `Y.poly`,
+// which stores, or `Z.poly`, which does not. Each fact of `hc`
 // holds under one callee, so no two alternatives differ only in the callee
 // for one fact, and Cartesian has nothing to merge or lose: the decisions
 // and points-to sets at `mcY` and `mcZ` match DNF's.
@@ -324,8 +310,7 @@ fn correlated_program() -> Program {
     b.ret("h", "r@h");
     for (t1, t2) in [("Y", "Y"), ("Z", "Z"), ("Y", "Z")] {
         let m = format!("m{t1}{t2}");
-        b.proc_(&m, &[]);
-        b.prog.entry.push((p(&m),));
+        b.entry(&m, &[]);
         b.alloc(&format!("{m}1"), &m, "x1", &format!("lx1@{m}"), t1);
         b.alloc(&format!("{m}2"), &m, "x2", &format!("lx2@{m}"), t2);
         b.alloc(&format!("{m}3"), &m, "u", &format!("lu@{m}"), "Obj");

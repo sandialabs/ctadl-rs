@@ -16,9 +16,7 @@ use ctadl_ir::cir::PathSegment;
 
 mod common;
 
-fn p(x: &str) -> Proc {
-    ctadl_index_simple::names::proc_(x)
-}
+use common::{p, set};
 
 /// `pt(v)` for a local of `p`, rendered for readable assertions.
 fn pt(h: &HybridAnalysis, proc_: &str, v: &str) -> BTreeSet<String> {
@@ -33,10 +31,6 @@ fn rendered(summaries: &BTreeMap<Proc, HybridSummary>, proc_: &str) -> Vec<Strin
         .get(&p(proc_))
         .map(|s| render_summary(&p(proc_), s))
         .unwrap_or_default()
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
 }
 
 /// The decisions running `proc_` may make for `stmt`, rendered as
@@ -64,7 +58,7 @@ fn context_insensitive(_prog: &Program) -> HybridAnalysis {
 }
 
 // =========================================================================
-// Milestone 3: the monotone core, before any critical statement is involved
+// The monotone core, before any critical statement is involved
 // =========================================================================
 
 #[test]
@@ -102,7 +96,7 @@ fn published_summaries_never_mention_a_local() {
 }
 
 // =========================================================================
-// Milestone 4: the k = 0 baseline is the context-insensitive analysis
+// The k = 0 baseline is the context-insensitive analysis
 // =========================================================================
 
 #[test]
@@ -133,17 +127,17 @@ fn k_zero_top_summarizes_the_critical_call_at_its_origin() {
 }
 
 // =========================================================================
-// Milestone 5: the full pipeline on Figure 1
+// The full pipeline on Figure 1
 // =========================================================================
 
 fn l25() -> Stmt {
     stmt("L25")
 }
 
-/// `par_i@q : C`, the class whose `poly(Obj)` is `callee`, `C.poly`, in Figure 1.
-fn dispatch(_q: &str, i: ArgIdx, callee: &str) -> Guard {
+/// `par_i : C`, the class whose `poly(Obj)` is `callee`, `C.poly`, in Figure 1.
+fn dispatch(i: ArgIdx, callee: &str) -> Guard {
     let class = callee.split('.').next().unwrap();
-    Guard::class_is(AccessPath::param(i), ctadl_index_simple::names::ty(class))
+    Guard::class_is(AccessPath::param(i), ty(class))
 }
 
 #[test]
@@ -281,7 +275,7 @@ fn resolution_happens_inside_the_one_fixpoint() {
     // inlines Y.poly's summary onto the placeholder under the same guard, and
     // bar1 discharges it — all in one `run()`.
     let h = run_hybrid(&figure1::program());
-    let guard_y = Conds::single(Cond::from_guards([dispatch("FacadeImpl.foo", 1, "Y.poly")]));
+    let guard_y = Conds::single(Cond::from_guards([dispatch(1, "Y.poly")]));
 
     assert!(
         h.resolve()
@@ -303,8 +297,8 @@ fn resolution_happens_inside_the_one_fixpoint() {
 
 #[test]
 fn there_is_one_decision_per_context_root_and_no_call_strings() {
-    // The call-string design derived a fresh instance of L25 per callsite it
-    // crossed, and duplicates at `service`. Here a decision settles at the
+    // A call-string analysis derives a fresh instance of L25 per callsite it
+    // crosses, and duplicates at `service`. Here a decision settles at the
     // procedure that discharges its last guard and goes no further: bar1 and
     // bar2 each hold one, and `service` holds no copy of either.
     let h = run_hybrid(&figure1::program());
@@ -508,8 +502,8 @@ fn recursion_terminates_without_a_k_limit() {
 
 #[test]
 fn a_receiver_the_recursion_passes_down_is_decided_at_main() {
-    // The call-string design gave up at the k-limit inside `rec` and
-    // ⊤-summarized, admitting Z.poly and leaking `l14`. Conditionally, the
+    // A call-string analysis gives up at the k-limit inside `rec` and
+    // ⊤-summarizes, admitting Z.poly and leaking `l14`. Conditionally, the
     // guard rides the recursion unchanged and is discharged by `new Y()` in
     // `main`: Z.poly is never admitted.
     let h = run_hybrid(&recursive_program());
@@ -621,7 +615,7 @@ fn every_published_constraint_is_well_formed() {
 }
 
 // =========================================================================
-// Milestone 7: `lv[v]` criticals and N4 — Figure 5, reproducing Figure 6
+// `lv[v]` criticals and N4 — Figure 5, reproducing Figure 6
 // =========================================================================
 
 #[test]
@@ -736,8 +730,7 @@ fn an_index_that_is_not_a_constant_is_undecidable() {
 #[test]
 fn a_variable_index_on_a_local_base_acts_as_a_field() {
     let mut b = common::B::default();
-    b.proc_("cell", &["this", "arr", "x", "src"]);
-    b.prog.entry.push((p("cell"),));
+    b.entry("cell", &["this", "arr", "x", "src"]);
     let store = |b: &mut common::B, st: &str, base: &str, from: &str| {
         b.stmt(st, "cell");
         b.prog
@@ -878,9 +871,9 @@ fn every_edb_relation_is_copied_into_the_analysis() {
 ///
 /// B's receiver is fed by A's placeholder. A pins `P.get`, `P.get`'s
 /// `new Y()` flows through the placeholder into B's receiver, and B
-/// dispatches on what actually arrives. The round-based analysis had to
-/// treat that placeholder as free and admitted *both* `poly`
-/// implementations.
+/// dispatches on what actually arrives, in the same fixpoint. An analysis
+/// that resolves in rounds treats that placeholder as free and admits
+/// *both* `poly` implementations.
 fn chained_critical_program() -> Program {
     let mut prog = Program::default();
     prog.procedure = [
@@ -979,9 +972,9 @@ fn a_chained_critical_resolves_from_what_actually_flows() {
 /// helper(z)       { H1: ho = new Obj(); B: b = z.poly(ho); return b; }
 /// ```
 ///
-/// The call-string design needed `k = 2` here: at `k = 1`, `B` reached the
-/// limit in `mid` while its feeder `A` could still travel to `main`, so `B`
-/// had to ⊤-summarize. Conditionally there is no limit. `B`'s guard on
+/// A call-string analysis needs `k = 2` here: at `k = 1`, `B` reaches the
+/// limit in `mid` while its feeder `A` can still travel to `main`, so `B`
+/// must ⊤-summarize. Conditionally there is no limit. `B`'s guard on
 /// `helper`'s parameter is renamed onto `a` in `mid`, whose values come from
 /// `A`'s callees — each under `A`'s own guard on `par_1@mid`. So `mid` ends up
 /// with `B`'s outcome guarded on which `get` its argument dispatches to, and
@@ -1097,7 +1090,7 @@ fn a_chained_guard_is_rewritten_in_terms_of_the_feeder() {
 }
 
 // =========================================================================
-// Milestone 6: derivation cost no longer scales with the decision count
+// Derivation cost does not scale with the decision count
 // =========================================================================
 
 /// A cascade of `n` critical statements, each one's receiver being the
@@ -1108,9 +1101,9 @@ fn a_chained_guard_is_rewritten_in_terms_of_the_feeder() {
 /// T<i>.step() { A<i>: return new T<i+1>(); }        // plus a decoy D.step
 /// ```
 ///
-/// Every `S<i>` can only be decided once `S<i-1>` has been, so the
-/// round-based driver needed `n + 1` complete re-derivations of the whole
-/// IDB. Resolution is now ordinary positive recursion, so one semi-naive
+/// Every `S<i>` can only be decided once `S<i-1>` has been, so a driver
+/// that resolves in rounds needs `n + 1` complete re-derivations of the
+/// whole IDB. Resolution is ordinary positive recursion, so one semi-naive
 /// fixpoint discovers the entire cascade.
 fn cascade_program(n: usize) -> Program {
     let mut prog = Program::default();
@@ -1183,31 +1176,39 @@ fn a_cascade_of_decisions_is_one_fixpoint() {
 // A critical statement's operand and result placeholders are nodes values
 // flow through. They may key `points` rows, but no row may hold one as a
 // value: only published roots (`par_i@p`, `ret@p`) are symbolic values.
-// Every program here has a critical call or map access.
+// The programs cover critical calls and map accesses, per-call vertices,
+// return slots and unread results.
 #[test]
 fn no_program_holds_a_placeholder_as_a_value() {
-    common::assert_no_placeholder_values([
-        ("figure1", run_hybrid(&figure1::program())),
-        ("figure5", run_hybrid(&figure5::program())),
-        ("recursive", run_hybrid(&recursive_program())),
-        ("chained_critical", run_hybrid(&chained_critical_program())),
-        ("chained_guard", run_hybrid(&chained_guard_program())),
-        ("cascade(4)", run_hybrid(&cascade_program(4))),
-        ("families::chain(3, 2)", run_hybrid(&families::chain(3, 2))),
-        (
-            "families::fanout(2, 2)",
-            run_hybrid(&families::fanout(2, 2)),
-        ),
-        ("families::fanin(2, 2)", run_hybrid(&families::fanin(2, 2))),
-        (
-            "families::branching(2, 2)",
-            run_hybrid(&families::branching(2, 2)),
-        ),
-        (
-            "families::dead_receiver",
-            run_hybrid(&families::dead_receiver()),
-        ),
-    ]);
+    common::assert_no_placeholder_values(
+        [
+            ("figure1", figure1::program()),
+            ("figure5", figure5::program()),
+            ("recursive", recursive_program()),
+            ("chained_critical", chained_critical_program()),
+            ("chained_guard", chained_guard_program()),
+            ("cascade(4)", cascade_program(4)),
+            ("families::chain(3, 2)", families::chain(3, 2)),
+            ("families::fanout(2, 2)", families::fanout(2, 2)),
+            ("families::fanin(2, 2)", families::fanin(2, 2)),
+            ("families::branching(2, 2)", families::branching(2, 2)),
+            ("families::dead_receiver", families::dead_receiver()),
+            ("known_call", known_call_program()),
+            ("critical_call", critical_call_program()),
+            ("two_slot", two_slot_partly_read(&[0, 1])),
+            ("rethrow", rethrow_program()),
+            (
+                "caller_decided_throw",
+                caller_decided_throw_program(&["Y", "Z"]),
+            ),
+            ("thrown_store", thrown_store_program()),
+            ("unread_result", unread_result_program(false)),
+            ("side_effect", side_effect_program(false)),
+            ("guarded_return", guarded_return_program(&["Y", "Z"], false)),
+        ]
+        .into_iter()
+        .map(|(name, prog)| (name, run_hybrid(&prog))),
+    );
 }
 
 // =========================================================================
@@ -1284,8 +1285,9 @@ fn var_to_var_edges(h: &HybridAnalysis, proc_: &str) -> BTreeSet<String> {
         .collect()
 }
 
-// The query constraint: an instantiated summary is an edge between two per-call vertices of one call, never rebased onto
-// the actuals. At `r = foo(a, b)`, `ret@foo ⊇ par_0@foo.f` becomes
+// The query constraint: an instantiated summary is an edge between two
+// per-call vertices of one call, never rebased onto the actuals. At
+// `r = foo(a, b)`, `ret@foo ⊇ par_0@foo.f` becomes
 // `⟨M5⟩:res ⊇ ⟨M5⟩:arg0.f`, and the call is wired both ways to its actuals.
 #[test]
 fn a_known_call_instantiates_its_summary_between_its_argument_vertices() {
@@ -1388,7 +1390,7 @@ fn a_decided_critical_call_instantiates_between_its_argument_vertices() {
     let s = stmt("H1");
     let guard = Conds::single(Cond::from_guards([Guard::class_is(
         AccessPath::param(0),
-        ctadl_index_simple::names::ty("Y"),
+        ty("Y"),
     )]));
     let (arg0, arg1, res) = (
         AccessPath::arg(s, 0),
@@ -1456,14 +1458,6 @@ fn demand_lifts_through_a_known_call_onto_its_argument_vertex() {
     assert_eq!(decisions(&h, "main", "R2"), set(&["Y.poly"]));
 }
 
-#[test]
-fn the_per_call_vertex_programs_hold_no_placeholder_value() {
-    common::assert_no_placeholder_values([
-        ("known_call", run_hybrid(&known_call_program())),
-        ("critical_call", run_hybrid(&critical_call_program())),
-    ]);
-}
-
 // =========================================================================
 // Multiple return slots
 // =========================================================================
@@ -1502,17 +1496,19 @@ fn rendered_set(h: &HybridAnalysis, proc_: &str) -> BTreeSet<String> {
 /// t() { T1: w = new W; T2: v = new V; return w; throw v; }
 /// m() { M1: r, e = t(); }          // r is slot 0, e is slot 1
 /// ```
-fn two_slot_program() -> Program {
+/// with `m` binding only the slots in `bound`.
+fn two_slot_partly_read(bound: &[RetIdx]) -> Program {
     let mut b = common::B::default();
     b.proc_("t", &[]);
     b.alloc("T1", "t", "w@t", "lw", "W");
     b.alloc("T2", "t", "v@t", "lv", "V");
     b.ret("t", "w@t");
     b.ret_slot("t", 1, "v@t");
-    b.proc_("m", &[]);
-    b.prog.entry.push((p("m"),));
-    b.call_ret("M1", "m", "r", "t", &[]);
-    b.bind_ret_slot("M1", 1, "e");
+    b.entry("m", &[]);
+    b.call("M1", "m", "t", &[]);
+    for &i in bound {
+        b.bind_ret_slot("M1", i, if i == 0 { "r" } else { "e" });
+    }
     b.finish()
 }
 
@@ -1522,7 +1518,7 @@ fn two_slot_program() -> Program {
 // result vertex.
 #[test]
 fn exception_flows_through_its_own_slot() {
-    let h = run_hybrid(&two_slot_program());
+    let h = run_hybrid(&two_slot_partly_read(&[0, 1]));
     assert_eq!(
         rendered_set(&h, "t"),
         set(&["ret@t ⊇ {lw}", "ret1@t ⊇ {lv}"])
@@ -1583,8 +1579,7 @@ fn rethrow_program() -> Program {
     b.call("B1", "b", "c", &["y@b"]);
     b.bind_ret_slot("B1", 1, "e@b");
     b.ret_slot("b", 1, "e@b");
-    b.proc_("a", &[]);
-    b.prog.entry.push((p("a"),));
+    b.entry("a", &[]);
     b.alloc("A1", "a", "v", "lv", "V");
     b.call_ret("A2", "a", "r", "b", &["v"]);
     b.bind_ret_slot("A2", 1, "ex");
@@ -1658,8 +1653,7 @@ fn a_thrown_value_crosses_a_caller_decided_call_under_its_guard() {
     let caught = pt_guarded(&h, "hc", "e@hc");
     assert_eq!(caught, set(&["par_2@hc if par_0@hc : Y"]));
     assert!(
-        rendered(&h.summaries(), "hc")
-            .contains(&"ret1@hc ⊇ par_2@hc if par_0@hc : Y".to_string()),
+        rendered(&h.summaries(), "hc").contains(&"ret1@hc ⊇ par_2@hc if par_0@hc : Y".to_string()),
         "{:?}",
         rendered(&h.summaries(), "hc")
     );
@@ -1684,8 +1678,7 @@ fn thrown_store_program() -> Program {
     b.alloc("T1", "t", "ex@t", "lex", "E");
     b.assign("T2", "t", "ex@t", &["f"], "a@t", &[]);
     b.ret_slot("t", 1, "ex@t");
-    b.proc_("m", &[]);
-    b.prog.entry.push((p("m"),));
+    b.entry("m", &[]);
     b.alloc("M1", "m", "v", "lv", "V");
     b.call("M2", "m", "t", &["v"]);
     b.bind_ret_slot("M2", 1, "e");
@@ -1760,19 +1753,6 @@ fn the_store_rule_skips_every_return_slot_of_its_own_procedure() {
         .map(|(_, _, b, _)| b.show(cx(p("t"))).to_string())
         .collect();
     assert_eq!(moved, set(&["d@t"]));
-}
-
-#[test]
-fn the_return_slot_programs_hold_no_placeholder_value() {
-    common::assert_no_placeholder_values([
-        ("two_slot", run_hybrid(&two_slot_program())),
-        ("rethrow", run_hybrid(&rethrow_program())),
-        (
-            "caller_decided_throw",
-            run_hybrid(&caller_decided_throw_program(&["Y", "Z"])),
-        ),
-        ("thrown_store", run_hybrid(&thrown_store_program())),
-    ]);
 }
 
 // =========================================================================
@@ -1851,8 +1831,7 @@ fn unread_result_program(read: bool) -> Program {
     b.proc_("mk", &[]);
     b.alloc("K1", "mk", "n@mk", "ln", "N");
     b.ret("mk", "n@mk");
-    b.proc_("main", &[]);
-    b.prog.entry.push((p("main"),));
+    b.entry("main", &[]);
     b.alloc("M1", "main", "x", "lx", "X");
     if read {
         b.call_ret("M2", "main", "r", "id", &["x"]);
@@ -1919,53 +1898,37 @@ fn reading_a_result_changes_nothing_but_its_own_rows() {
     }
 }
 
-/// [`two_slot_program`]'s `t`, with `m` binding only the slots in `bound`:
-/// `t() { T1: w = new W; T2: v = new V; return w; throw v; }`.
-fn two_slot_partly_read(bound: &[RetIdx]) -> Program {
-    let mut b = common::B::default();
-    b.proc_("t", &[]);
-    b.alloc("T1", "t", "w@t", "lw", "W");
-    b.alloc("T2", "t", "v@t", "lv", "V");
-    b.ret("t", "w@t");
-    b.ret_slot("t", 1, "v@t");
-    b.proc_("m", &[]);
-    b.prog.entry.push((p("m"),));
-    b.call("M1", "m", "t", &[]);
-    for &i in bound {
-        b.bind_ret_slot("M1", i, if i == 0 { "r" } else { "e" });
-    }
-    b.finish()
-}
-
 // Slots are independent: binding one result slot keeps its rows, exactly as
 // when both are bound, and drops the other's.
-fn check_only_slot_bound(read: RetIdx, var: &str, value: &str) {
-    let unread = 1 - read;
+#[test]
+fn an_unread_slot_is_skipped_while_the_other_is_read() {
     let both = run_hybrid(&two_slot_partly_read(&[0, 1]));
-    assert_ne!(rows_at(&both, "m", &res("M1", read)), set(&[]));
-    assert_ne!(rows_at(&both, "m", &res("M1", unread)), set(&[]));
+    for (read, var, value) in [(1, "e", "{lv}"), (0, "r", "{lw}")] {
+        let unread = 1 - read;
+        assert_ne!(
+            rows_at(&both, "m", &res("M1", read)),
+            set(&[]),
+            "slot {read}"
+        );
+        assert_ne!(
+            rows_at(&both, "m", &res("M1", unread)),
+            set(&[]),
+            "slot {unread}"
+        );
 
-    let h = run_hybrid(&two_slot_partly_read(&[read]));
-    assert_eq!(pt(&h, "m", var), set(&[value]));
-    assert_eq!(
-        rows_at(&h, "m", &res("M1", read)),
-        rows_at(&both, "m", &res("M1", read))
-    );
-    assert_eq!(
-        rows_at(&h, "m", &res("M1", unread)),
-        set(&[]),
-        "slot {unread} is unread"
-    );
-}
-
-#[test]
-fn an_unread_slot_0_is_skipped_while_slot_1_is_read() {
-    check_only_slot_bound(1, "e", "{lv}");
-}
-
-#[test]
-fn an_unread_slot_1_is_skipped_while_slot_0_is_read() {
-    check_only_slot_bound(0, "r", "{lw}");
+        let h = run_hybrid(&two_slot_partly_read(&[read]));
+        assert_eq!(pt(&h, "m", var), set(&[value]), "slot {read} read");
+        assert_eq!(
+            rows_at(&h, "m", &res("M1", read)),
+            rows_at(&both, "m", &res("M1", read)),
+            "slot {read} read"
+        );
+        assert_eq!(
+            rows_at(&h, "m", &res("M1", unread)),
+            set(&[]),
+            "slot {unread} is unread"
+        );
+    }
 }
 
 /// ```text
@@ -1990,8 +1953,7 @@ fn side_effect_program(read: bool) -> Program {
     } else {
         b.call("D1", "mid", "t", &["a@mid", "b@mid"]);
     }
-    b.proc_("main", &[]);
-    b.prog.entry.push((p("main"),));
+    b.entry("main", &[]);
     b.alloc("M1", "main", "x", "lx", "X");
     b.alloc("M2", "main", "y", "ly", "B");
     b.call("M3", "main", "mid", &["x", "y"]);
@@ -2115,18 +2077,6 @@ fn an_unread_guarded_result_leaves_the_decisions_unchanged() {
     }
 }
 
-#[test]
-fn the_unread_result_programs_hold_no_placeholder_value() {
-    common::assert_no_placeholder_values([
-        ("unread_result", run_hybrid(&unread_result_program(false))),
-        ("side_effect", run_hybrid(&side_effect_program(false))),
-        (
-            "guarded_return",
-            run_hybrid(&guarded_return_program(&["Y", "Z"], false)),
-        ),
-    ]);
-}
-
 // =========================================================================
 // A callee's value stored below an argument
 // =========================================================================
@@ -2243,17 +2193,17 @@ fn merge_leaks(symbolic: bool) -> Vec<String> {
 
 // Passing a merge `a = phi(x, y)` to a callee that writes nothing does not
 // store `y.g`'s value into `x`'s object: `mid` publishes nothing at
-// `par_0@mid.g`, just as without the call.
+// `par_0@mid.g`, just as without the call. The same with a symbolic value:
+// `y.g = w` must not give `par_0@mid.g ⊇ par_1@mid`.
 #[test]
 fn a_merged_argument_does_not_alias_its_objects_fields() {
-    assert_eq!(merge_leaks(false), Vec::<String>::new());
-}
-
-// The same with a symbolic value: `y.g = w` must not give
-// `par_0@mid.g ⊇ par_1@mid`.
-#[test]
-fn a_merged_argument_does_not_alias_a_symbolic_field_value() {
-    assert_eq!(merge_leaks(true), Vec::<String>::new());
+    for symbolic in [false, true] {
+        assert_eq!(
+            merge_leaks(symbolic),
+            Vec::<String>::new(),
+            "symbolic {symbolic}"
+        );
+    }
 }
 
 // =========================================================================
@@ -2367,16 +2317,13 @@ fn decides_like_a_java_one(key: &str) {
     assert_eq!(pt_path(&h, "mcZ", "o", &["f"]), set(&[]), "{key}");
 }
 
-// A Lua `o:poly(..)` key decides exactly as `poly(Obj)` does.
+// A Lua `o:poly(..)` key and a CIL `callvirt` key decide exactly as
+// `poly(Obj)` does.
 #[test]
-fn a_lua_method_key_decides_like_a_java_one() {
-    decides_like_a_java_one(LUA_KEY);
-}
-
-// A CIL `callvirt` key decides exactly as `poly(Obj)` does.
-#[test]
-fn a_cil_method_key_decides_like_a_java_one() {
-    decides_like_a_java_one(CIL_KEY);
+fn lua_and_cil_method_keys_decide_like_a_java_one() {
+    for key in [LUA_KEY, CIL_KEY] {
+        decides_like_a_java_one(key);
+    }
 }
 
 /// The edges of `proc_` between two vertices of the call `s`: a decided

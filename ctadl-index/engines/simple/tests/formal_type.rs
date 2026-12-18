@@ -1,5 +1,5 @@
 //! Formal parameter types, T's `FormalType` and `isout`
-//! (`ctadl-index/src/facts.rs:2033-2044`). A formal is `Copied`, `Shared`
+//! (`ctadl-index/src/facts.rs:2038`). A formal is `Copied`, `Shared`
 //! or `SharedFields` ([`FormalType`]); a formal with no `formal_type` row is
 //! `Shared`. A row of a procedure's published summary whose destination is
 //! rooted at `par_i` is kept only if `isout(par_i, type, path)`: never for
@@ -24,22 +24,14 @@ use std::collections::BTreeSet;
 use ctadl_index_simple::access_path::{AccessPath, Base, Show};
 use ctadl_index_simple::analysis::{HybridAnalysis, run_hybrid};
 use ctadl_index_simple::ir::*;
-use ctadl_index_simple::names::{self, cx, global_id, stmt, var};
+use ctadl_index_simple::names::{cx, global_id, stmt, var};
 use ctadl_ir::cir::PathSegment;
 
 mod common;
 
-use common::B;
+use common::{B, p, set};
 
 use FormalType::{Copied, Shared, SharedFields};
-
-fn p(x: &str) -> Proc {
-    names::proc_(x)
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
-}
 
 /// `proc_`'s published summary, one guarded constraint a string.
 fn summary(h: &HybridAnalysis, proc_: &str) -> BTreeSet<String> {
@@ -404,7 +396,7 @@ fn a_copied_middle_frame_stops_write_back_to_the_top() {
 /// `main() { o = new Obj; v = new Obj; setfp(o, v); fp = o.fn; fp(v); }`.
 #[test]
 fn a_function_value_stored_below_a_copied_parameter_resolves_nothing() {
-    for (ty, expect) in [(Shared, vec!["g"]), (Copied, vec![])] {
+    for (ty, expect, expect_fn) in [(Shared, vec!["g"], vec!["{&g}"]), (Copied, vec![], vec![])] {
         let mut b = B::default();
         b.proc_("g", &["x@g"]);
         proc_typed(&mut b, "setfp", &[("p@s", Some(ty)), ("a@s", None)]);
@@ -417,14 +409,6 @@ fn a_function_value_stored_below_a_copied_parameter_resolves_nothing() {
         let h = run_hybrid(&b.finish());
         let want: BTreeSet<Proc> = expect.iter().map(|s| p(s)).collect();
         assert_eq!(call_sites(&h, "main", "main5"), want, "{ty:?}");
-        assert_eq!(
-            pt(&h, "main", "o", &["fn"]),
-            if ty == Copied {
-                set(&[])
-            } else {
-                set(&["{&g}"])
-            },
-            "{ty:?}"
-        );
+        assert_eq!(pt(&h, "main", "o", &["fn"]), set(&expect_fn), "{ty:?}");
     }
 }

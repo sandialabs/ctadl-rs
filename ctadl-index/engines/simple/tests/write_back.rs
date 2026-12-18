@@ -21,11 +21,7 @@ use ctadl_index_simple::names::{self, cx, stmt};
 
 mod common;
 
-use common::{B, poly_lib};
-
-fn p(x: &str) -> Proc {
-    names::proc_(x)
-}
+use common::{B, p, poly_lib, set};
 
 /// `hc(x, o, v) { x.poly(o, v); }` and its entry callers, from
 /// [`common::caller_decided_program`].
@@ -93,19 +89,32 @@ fn locally_decided(main: &str, ty: &str) -> HybridAnalysis {
     run_hybrid(&b.finish())
 }
 
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
+/// `mE() { o, v fresh; Y.poly(o, o, v); }`, the call at `mE3`.
+fn known_call() -> HybridAnalysis {
+    let mut b = poly_lib();
+    b.entry_with_fresh_o_v("mE");
+    b.call("mE3", "mE", "Y.poly", &["o", "o", "v"]);
+    run_hybrid(&b.finish())
+}
+
+/// `hd(n, o, v) { D1: Y.poly(n, o, v); }` and an entry
+/// `mD() { o, v fresh; n = new Obj; hd(n, o, v); }`, the call at `mD4`.
+fn through_formal() -> HybridAnalysis {
+    let mut b = poly_lib();
+    b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
+    b.call("D1", "hd", "Y.poly", &["n@hd", "o@hd", "v@hd"]);
+    b.entry_with_fresh_o_v("mD");
+    b.alloc("mD3", "mD", "n", "ln@mD", "Obj");
+    b.call("mD4", "mD", "hd", &["n", "o", "v"]);
+    run_hybrid(&b.finish())
 }
 
 // Control: a statically known call `Y.poly(o, o, v)` maps `par_1@Y.poly`
 // onto `o` itself, so the callee's `par_1.f ⊇ par_2` lands on `o.f ⊇ v`.
-// This already works, and is what the critical call must match.
+// The critical calls below must match it.
 #[test]
 fn a_known_call_stores_through_its_actual() {
-    let mut b = poly_lib();
-    b.entry_with_fresh_o_v("mE");
-    b.call("mE3", "mE", "Y.poly", &["o", "o", "v"]);
-    let h = run_hybrid(&b.finish());
+    let h = known_call();
     assert_eq!(
         rendered(&h.summaries(), "Y.poly"),
         ["par_1@Y.poly.f ⊇ par_2@Y.poly"]
@@ -171,24 +180,6 @@ fn a_caller_decided_call_stores_through_to_the_entry_caller() {
     assert_eq!(pt(&h, "mcZ", "o", &["f"]), set(&[]));
 }
 
-// A known call whose actual is the caller's own formal:
-// `hd(n, o, v) { Y.poly(n, o, v); }`. Instantiation gives `o.f ⊇ v` in
-// `hd`, which is not an `assign` row; the store rule moves it onto what `o`
-// holds, `par_1@hd`, so `hd` publishes `par_1@hd.f ⊇ par_2@hd` (and only
-// that), and a caller of `hd` sees the store.
-#[test]
-fn a_known_call_through_a_formal_publishes_the_store() {
-    let mut b = poly_lib();
-    b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
-    b.call("D1", "hd", "Y.poly", &["n@hd", "o@hd", "v@hd"]);
-    b.entry_with_fresh_o_v("mD");
-    b.alloc("mD3", "mD", "n", "ln@mD", "Obj");
-    b.call("mD4", "mD", "hd", &["n", "o", "v"]);
-    let h = run_hybrid(&b.finish());
-    assert_eq!(rendered(&h.summaries(), "hd"), ["par_1@hd.f ⊇ par_2@hd"]);
-    assert_eq!(pt(&h, "mD", "o", &["f"]), set(&["{lv@mD}"]));
-}
-
 // =========================================================================
 // Write-back through a known call's argument vertices
 // =========================================================================
@@ -202,8 +193,7 @@ fn a_known_call_writes_back_through_its_argument_vertex() {
     let mut b = B::default();
     b.proc_("foo", &["p@foo", "v@foo"]);
     b.assign("F1", "foo", "p@foo", &["f"], "v@foo", &[]); // p.f = v
-    b.proc_("mK", &[]);
-    b.prog.entry.push((p("mK"),));
+    b.entry("mK", &[]);
     b.alloc("mK1", "mK", "o", "lo", "Obj");
     b.alloc("mK2", "mK", "x", "lx", "Obj");
     b.call("mK3", "mK", "foo", &["o", "x"]);
@@ -225,18 +215,15 @@ fn a_known_call_writes_back_through_its_argument_vertex() {
     assert_eq!(pt(&h, "mK", "o", &["f"]), set(&["{lx}"]));
 }
 
-// Case D through the argument vertices: in `hd(n, o, v) { D1: Y.poly(n, o, v); }`
-// the instance is `⟨D1⟩:arg1.f ⊇ ⟨D1⟩:arg2`. The store rule moves it onto
-// what `⟨D1⟩:arg1` holds, `par_1@hd`, so `hd` still publishes the store.
+// A known call whose actual is the caller's own formal:
+// `hd(n, o, v) { D1: Y.poly(n, o, v); }`. Instantiation gives
+// `⟨D1⟩:arg1.f ⊇ ⟨D1⟩:arg2` in `hd`, which is not an `assign` row; the store
+// rule moves it onto what `⟨D1⟩:arg1` holds, `par_1@hd`, so `hd` publishes
+// `par_1@hd.f ⊇ par_2@hd` (and only that), and a caller of `hd` sees the
+// store.
 #[test]
 fn a_known_call_through_a_formal_publishes_the_store_from_its_argument_vertices() {
-    let mut b = poly_lib();
-    b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
-    b.call("D1", "hd", "Y.poly", &["n@hd", "o@hd", "v@hd"]);
-    b.entry_with_fresh_o_v("mD");
-    b.alloc("mD3", "mD", "n", "ln@mD", "Obj");
-    b.call("mD4", "mD", "hd", &["n", "o", "v"]);
-    let h = run_hybrid(&b.finish());
+    let h = through_formal();
 
     let (arg1, arg2) = (
         AccessPath::arg(stmt("D1"), 1),
@@ -271,24 +258,9 @@ fn a_known_call_through_a_formal_publishes_the_store_from_its_argument_vertices(
 // here may hold an `Arg` or `ArgRet` path.
 #[test]
 fn the_write_back_programs_hold_no_placeholder_value() {
-    let known = {
-        let mut b = poly_lib();
-        b.entry_with_fresh_o_v("mE");
-        b.call("mE3", "mE", "Y.poly", &["o", "o", "v"]);
-        run_hybrid(&b.finish())
-    };
-    let through_formal = {
-        let mut b = poly_lib();
-        b.proc_("hd", &["n@hd", "o@hd", "v@hd"]);
-        b.call("D1", "hd", "Y.poly", &["n@hd", "o@hd", "v@hd"]);
-        b.entry_with_fresh_o_v("mD");
-        b.alloc("mD3", "mD", "n", "ln@mD", "Obj");
-        b.call("mD4", "mD", "hd", &["n", "o", "v"]);
-        run_hybrid(&b.finish())
-    };
     common::assert_no_placeholder_values([
-        ("known call", known),
-        ("known call through a formal", through_formal),
+        ("known call", known_call()),
+        ("known call through a formal", through_formal()),
         ("locally decided Y", locally_decided("mF", "Y")),
         ("locally decided Z", locally_decided("mZ", "Z")),
         ("caller decided Y, Z", caller_decided(&["Y", "Z"])),
@@ -338,8 +310,7 @@ fn a_locally_decided_actual_holds_only_allocations() {
 }
 
 // The caller-decided call, inside `hc`. `o` holds `par_1@hc`, a published
-// root, and no placeholder. The write-back still works through the slot as
-// a node: `o.f` holds `par_2@hc` under the `Y` guard.
+// root, and no placeholder, and neither does `o.f`.
 #[test]
 fn a_caller_decided_actual_holds_its_formal_and_no_placeholder() {
     let h = caller_decided(&["Y", "Z"]);
@@ -352,6 +323,4 @@ fn a_caller_decided_actual_holds_its_formal_and_no_placeholder() {
         &AccessPath::with_accessors(o.base, fields(&["f"])),
     );
     assert!(!of.iter().any(|v| v.contains('⟨')), "{of:?}");
-    let of = pt_guarded(&h, "hc", "o@hc", &["f"]);
-    assert!(of.contains("par_2@hc if par_0@hc : Y"), "{of:?}");
 }

@@ -1,6 +1,4 @@
-//! Complexity regression guards for the conditional design.
-//!
-//! `examples/scaling.rs` prints the full tables; this file pins the shapes a
+//! Complexity regression guards for the conditional design: the shapes a
 //! rule edit must not change silently.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,10 +36,9 @@ fn assert_linear(family: &str, rows: &[BTreeMap<String, usize>]) {
     }
 }
 
-/// The call-string design's `pending` was exactly `3·2^d − 1` here: every
-/// level calls the one below from two callsites. Nothing is keyed on a call
-/// string any more, so every relation grows by a constant per level, and with
-/// no k-limit.
+/// Every level calls the one below from two callsites, so a call-string
+/// design's `pending` is exactly `3·2^d − 1` here. Nothing is keyed on a call
+/// string, so every relation grows by a constant per level, with no k-limit.
 #[test]
 fn branching_is_linear_in_depth() {
     let rows: Vec<_> = (1..=10).map(|d| sizes(&branching(d, 2))).collect();

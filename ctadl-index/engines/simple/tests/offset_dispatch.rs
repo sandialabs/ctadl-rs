@@ -17,30 +17,11 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::B;
+use common::{B, path, set};
 use ctadl_index_simple::access_path::Show;
 use ctadl_index_simple::analysis::{CALLEE_SLOT, HybridAnalysis, run_hybrid};
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{cx, names, proc_, stmt, var};
-use ctadl_ir::cir::{Offset, PathSegment};
-
-/// Parses `.f.[8].deref` into accessors. The empty string is the empty path.
-fn path(s: &str) -> Path {
-    Path::from_accesses(
-        s.split('.')
-            .filter(|seg| !seg.is_empty())
-            .map(|seg| {
-                if let Some(k) = seg.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-                    PathSegment::Offset(Offset(k.parse().expect("offset")))
-                } else if seg == "deref" {
-                    PathSegment::Deref
-                } else {
-                    PathSegment::Field(seg.into())
-                }
-            })
-            .collect::<Vec<_>>(),
-    )
-}
 
 /// `y<d> = x<s>` in `owner`.
 fn asg(b: &mut B, st: &str, owner: &str, y: impl IntoRoot, d: &str, x: impl IntoRoot, s: &str) {
@@ -73,9 +54,13 @@ fn setter(b: &mut B) {
     asg(b, "S1", "set", "p@s", ".deref", "v@s", "");
 }
 
-fn entry(b: &mut B, name: &str) {
-    b.proc_(name, &[]);
-    b.prog.entry.push((proc_(name),));
+/// The entry `main() { tbl = new T; fp = &f; tbl<entry> = fp; … }`, its
+/// statements `M2`, `M4` and `M5`.
+fn table_main(b: &mut B, entry_path: &str) {
+    b.entry("main", &[]);
+    b.alloc("M2", "main", "tbl", "lt", "T");
+    b.fnaddr("M4", "main", "fp", "f");
+    asg(b, "M5", "main", "tbl", entry_path, "fp", "");
 }
 
 /// `G2`'s decisions, rendered `holder -> callee {conds}`.
@@ -104,10 +89,6 @@ fn res(h: &HybridAnalysis) -> BTreeSet<String> {
         .collect()
 }
 
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
-}
-
 /// `g` decides `G2` to `f` under the guard over `w`, and `main` discharges it.
 fn assert_dispatched(h: &HybridAnalysis, w: &str) {
     assert_eq!(resolved(h), set(&[&format!("g -> f {{{w} : $fn:f}}")]));
@@ -126,7 +107,7 @@ fn a_jnienv_shaped_table_entry_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
     dispatcher(&mut b, ".deref.[16].deref");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "env", "le", "E");
     b.alloc("M2", "main", "tbl", "lt", "T");
     asg(&mut b, "M3", "main", "env", ".deref", "tbl", "");
@@ -147,10 +128,7 @@ fn a_pointer_into_the_table_is_matched_with_an_adjustment() {
     let mut b = B::default();
     target(&mut b);
     dispatcher(&mut b, ".[8].deref");
-    entry(&mut b, "main");
-    b.alloc("M2", "main", "tbl", "lt", "T");
-    b.fnaddr("M4", "main", "fp", "f");
-    asg(&mut b, "M5", "main", "tbl", ".[16].deref", "fp", "");
+    table_main(&mut b, ".[16].deref");
     asg(&mut b, "M6", "main", "e", "", "tbl", ".[8]");
     b.call_ret("M7", "main", "res", "g", &["e"]);
     assert_dispatched(&run_hybrid(&b.finish()), "par_0@g.[8].deref");
@@ -164,10 +142,7 @@ fn an_entry_at_another_offset_decides_nothing() {
     let mut b = B::default();
     target(&mut b);
     dispatcher(&mut b, ".[8].deref");
-    entry(&mut b, "main");
-    b.alloc("M2", "main", "tbl", "lt", "T");
-    b.fnaddr("M4", "main", "fp", "f");
-    asg(&mut b, "M5", "main", "tbl", ".[20].deref", "fp", "");
+    table_main(&mut b, ".[20].deref");
     asg(&mut b, "M6", "main", "e", "", "tbl", ".[8]");
     b.call_ret("M7", "main", "res", "g", &["e"]);
     let h = run_hybrid(&b.finish());
@@ -182,10 +157,7 @@ fn an_address_actual_into_the_table_decides_the_call() {
     let mut b = B::default();
     target(&mut b);
     dispatcher(&mut b, ".[8].deref");
-    entry(&mut b, "main");
-    b.alloc("M2", "main", "tbl", "lt", "T");
-    b.fnaddr("M4", "main", "fp", "f");
-    asg(&mut b, "M5", "main", "tbl", ".[16].deref", "fp", "");
+    table_main(&mut b, ".[16].deref");
     b.call_paths("M7", "main", "g", &[("tbl", path(".[8]"))]);
     b.bind_ret_slot("M7", 0, "res");
     assert_dispatched(&run_hybrid(&b.finish()), "par_0@g.[8].deref");
@@ -205,10 +177,7 @@ fn a_callee_operand_with_a_path_decides_the_call() {
         .push((stmt("G2"), CALLEE_SLOT, var("p@g"), path(".[8].deref")));
     b.bind_ret_slot("G2", 0, "r@g");
     b.ret("g", "r@g");
-    entry(&mut b, "main");
-    b.alloc("M2", "main", "tbl", "lt", "T");
-    b.fnaddr("M4", "main", "fp", "f");
-    asg(&mut b, "M5", "main", "tbl", ".[16].deref", "fp", "");
+    table_main(&mut b, ".[16].deref");
     asg(&mut b, "M6", "main", "e", "", "tbl", ".[8]");
     b.call_ret("M7", "main", "res", "g", &["e"]);
     assert_dispatched(&run_hybrid(&b.finish()), "par_0@g.[8].deref");
@@ -229,10 +198,7 @@ fn demand_lifts_through_an_address_actual_with_the_offsets_merged() {
     b.call_paths("H1", "h", "g", &[("q@h", path(".[8]"))]);
     b.bind_ret_slot("H1", 0, "r@h");
     b.ret("h", "r@h");
-    entry(&mut b, "main");
-    b.alloc("M2", "main", "tbl", "lt", "T");
-    b.fnaddr("M4", "main", "fp", "f");
-    asg(&mut b, "M5", "main", "tbl", ".[16].deref", "fp", "");
+    table_main(&mut b, ".[16].deref");
     b.call_ret("M7", "main", "res", "h", &["tbl"]);
     let h = run_hybrid(&b.finish());
     let demand: BTreeSet<String> = h
@@ -261,7 +227,7 @@ fn an_entry_stored_through_an_address_actual_decides_the_call() {
     b.proc_("init", &["t@i"]);
     b.fnaddr("I1", "init", "fp@i", "f");
     asg(&mut b, "I2", "init", "t@i", ".[16].deref", "fp@i", "");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M2", "main", "tbl", "lt", "T");
     b.call_paths("M3", "main", "init", &[("tbl", path(".[-8]"))]);
     b.call_ret("M7", "main", "res", "g", &["tbl"]);
@@ -290,7 +256,7 @@ fn an_entry_stored_through_a_parameter_decides_the_call() {
     );
     b.call_ret("H2", "h", "r@h", "g", &["q@h"]);
     b.ret("h", "r@h");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M2", "main", "tbl", "lt", "T");
     b.call_ret("M7", "main", "res", "h", &["tbl"]);
     assert_dispatched(&run_hybrid(&b.finish()), "par_0@g.[16].deref");
@@ -307,10 +273,10 @@ fn a_table_in_the_global_frame_is_matched_with_an_adjustment() {
     let mut b = B::default();
     target(&mut b);
     dispatcher(&mut b, ".[8].deref");
-    entry(&mut b, "init");
+    b.entry("init", &[]);
     b.fnaddr("I1", "init", "fp@i", "f");
     asg(&mut b, "I2", "init", ram(), ".[108].deref", "fp@i", "");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     asg(&mut b, "M1", "main", "x", "", ram(), ".[100]");
     b.call_ret("M7", "main", "res", "g", &["x"]);
     assert_dispatched(&run_hybrid(&b.finish()), "par_0@g.[8].deref");

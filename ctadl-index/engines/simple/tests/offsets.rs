@@ -1,8 +1,8 @@
 //! ctadl's address model in S's paths: offsets `.[k]`, `.deref` and
-//! `.#value`. Step 1 covers only the path
-//! type and input validation: the normal form (ctadl's S2), classification
-//! (S3), the prefix matcher (`match_prefix_split`) and the rejection of
-//! address destinations (S5).
+//! `.#value`. The path type and input validation: the normal form (S2 of
+//! `docs/ir.md`), classification (S3), display, the prefix matcher
+//! (`match_prefix_split`), the path set's rejection of void suffixes and the
+//! rejection of address destinations (S5).
 
 mod common;
 
@@ -355,7 +355,7 @@ fn display_forms() {
 }
 
 // =========================================================================
-// match_prefix_split, a port of ctadl's (ctadl-index/src/facts.rs:2082)
+// ctadl's match_prefix_split (ctadl-index/src/facts.rs:2140)
 // =========================================================================
 
 #[test]
@@ -445,7 +445,8 @@ fn every_prefix_component_but_the_last_must_match_exactly() {
     // A non-last offset is never adjusted.
     let p = [o(8), f("f")];
     assert_eq!(match_prefix_split(&p, &[o(4), f("f")]), None);
-    // A non-last offset is never absorbed by `#value`.
+    // A non-last offset before `#value` cannot occur: `[4].#value` normalizes
+    // to `#value`.
     assert_ne!(path(&[o(4), VALUE]).segments(), [o(4), VALUE], "not normal");
     let p = [f("a"), f("b")];
     assert_eq!(match_prefix_split(&p, &[f("b"), f("b")]), None);

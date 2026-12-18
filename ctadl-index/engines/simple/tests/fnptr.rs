@@ -16,25 +16,15 @@
 use std::collections::BTreeSet;
 
 use ctadl_index_simple::access_path::{AccessPath, Constraint, Show};
-use ctadl_index_simple::analysis::{
-    CALLEE_SLOT, HybridAnalysis, render_summary, run_hybrid,
-};
+use ctadl_index_simple::analysis::{CALLEE_SLOT, HybridAnalysis, render_summary, run_hybrid};
 use ctadl_index_simple::cond::{Cond, Guard, Guarded};
 use ctadl_index_simple::families;
 use ctadl_index_simple::ir::*;
-use ctadl_index_simple::names::{self, alloc, cx, global_id, stmt};
+use ctadl_index_simple::names::{self, alloc, cx, stmt};
 
 mod common;
 
-use common::B;
-
-fn p(x: &str) -> Proc {
-    names::proc_(x)
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
-}
+use common::{B, callees, p, resolved, seen, set};
 
 fn procs(items: &[&str]) -> BTreeSet<Proc> {
     items.iter().map(|s| p(s)).collect()
@@ -45,29 +35,6 @@ fn pt(h: &HybridAnalysis, proc_: &str, v: &str) -> BTreeSet<String> {
     h.points_to(&p(proc_), v)
         .iter()
         .map(|v| v.show(cx(p(proc_))).to_string())
-        .collect()
-}
-
-/// What the target `t`'s `par_0` received anywhere: the frame's `$Seen.t`.
-fn seen(h: &HybridAnalysis, t: &str) -> BTreeSet<String> {
-    h.points_to_path(&GLOBAL_FRAME, &AccessPath::global(global_id("Seen", t)))
-        .iter()
-        .map(|v| v.show(cx(GLOBAL_FRAME)).to_string())
-        .collect()
-}
-
-/// The callees `s` reaches from `proc_` unconditionally, per the report.
-fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
-    h.report().callees_of(&p(proc_), &stmt(s))
-}
-
-/// The `resolve` rows for `s`, as `(holder, callee, holds always)`.
-fn resolved(h: &HybridAnalysis, s: &str) -> BTreeSet<(Proc, Proc, bool)> {
-    let s = stmt(s);
-    h.resolve()
-        .iter()
-        .filter(|(_, t, _, _)| *t == s)
-        .map(|(m, _, callee, cs)| (*m, *callee, cs.holds_always()))
         .collect()
 }
 
@@ -86,11 +53,6 @@ fn fn_guard(w: AccessPath, callee: &str) -> Cond {
     Cond::from_guards([Guard::class_is(w, names::ty(&format!("$fn:{callee}")))])
 }
 
-fn entry(b: &mut B, name: &str) {
-    b.proc_(name, &[]);
-    b.prog.entry.push((p(name),));
-}
-
 /// `t(v) { $Seen.t = v; return v; }`.
 fn target(b: &mut B, t: &str) {
     let v = format!("v@{t}");
@@ -106,7 +68,7 @@ fn target(b: &mut B, t: &str) {
 fn local_program() -> Program {
     let mut b = B::default();
     target(&mut b, "f");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "a", "la", "A");
     b.fnaddr("M2", "main", "x", "f");
     b.fcall_ret("M3", "main", "r", "x", &["a"]);
@@ -126,7 +88,7 @@ fn through_param_program() -> Program {
     b.fcall_ret("G1", "g", "r@g", "p@g", &["a@g"]);
     b.ret("g", "r@g");
     for (m, t) in [("m1", "f"), ("m2", "h")] {
-        entry(&mut b, m);
+        b.entry(m, &[]);
         let o = format!("o{}", &m[1..]);
         b.alloc(&format!("{m}_1"), m, &o, &format!("l{o}"), "O");
         b.fnaddr(&format!("{m}_2"), m, "fp", t);
@@ -149,7 +111,7 @@ fn field_program() -> Program {
     b.assign("G1", "g", "t@g", &[], "q@g", &["cb"]);
     b.fcall_ret("G2", "g", "r@g", "t@g", &[]);
     b.ret("g", "r@g");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "o", "lo", "O");
     b.fnaddr("M2", "main", "fp", "f");
     b.assign("M3", "main", "o", &["cb"], "fp", &[]);
@@ -164,7 +126,7 @@ fn two_targets_program() -> Program {
     let mut b = B::default();
     target(&mut b, "f");
     target(&mut b, "h");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "a", "la", "A");
     b.fnaddr("M2", "main", "x", "f");
     b.fnaddr("M3", "main", "x", "h");
@@ -179,10 +141,10 @@ fn two_targets_program() -> Program {
 fn global_program() -> Program {
     let mut b = B::default();
     target(&mut b, "f");
-    entry(&mut b, "init");
+    b.entry("init", &[]);
     b.fnaddr("I1", "init", "fp", "f");
     b.assign("I2", "init", global("G", "fp"), &[], "fp", &[]);
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "a", "la", "A");
     b.assign("M2", "main", "x", &[], global("G", "fp"), &[]);
     b.fcall_ret("M3", "main", "r", "x", &["a"]);
@@ -197,7 +159,7 @@ fn global_program() -> Program {
 fn never_reaches_program() -> Program {
     let mut b = B::default();
     target(&mut b, "f");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "a", "la", "A");
     b.fnaddr("M2", "main", "x", "f");
     b.alloc("M3", "main", "y", "ly", "O");
@@ -213,7 +175,7 @@ fn callback_arg_program() -> Program {
     let mut b = B::default();
     target(&mut b, "f");
     target(&mut b, "h");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.fnaddr("M1", "main", "x", "f");
     b.fnaddr("M2", "main", "y", "h");
     b.fcall("M3", "main", "x", &["y"]);
@@ -230,7 +192,7 @@ fn returned_program() -> Program {
     b.proc_("mk", &[]);
     b.fnaddr("K1", "mk", "t@mk", "f");
     b.ret("mk", "t@mk");
-    entry(&mut b, "main");
+    b.entry("main", &[]);
     b.alloc("M1", "main", "a", "la", "A");
     b.call_ret("M2", "main", "x", "mk", &[]);
     b.fcall_ret("M3", "main", "r", "x", &["a"]);
@@ -273,10 +235,8 @@ fn a_local_function_pointer_is_resolved_unconditionally() {
 // `g(p, a) { p(a) }` called with `&f` and with `&h`: `g` decides its call
 // once per witnessed target, each under `par_0@g : $fn:target`, and each caller
 // discharges only its own. The two callers' arguments never mix in what the
-// calls return. They do in the targets' `$Seen` globals: a flow from a
-// parameter into a global is published under `{true}` (the frame is
-// context-insensitive on the write side), so `g`'s `$Seen.f ⊇ par_1@g` and
-// `$Seen.h ⊇ par_1@g` hold at both callers.
+// calls return. They do in the targets' `$Seen` globals: `g`'s
+// `$Seen.f ⊇ par_1@g` and `$Seen.h ⊇ par_1@g` hold at both callers.
 #[test]
 fn a_function_pointer_parameter_is_decided_per_caller() {
     let h = run_hybrid(&through_param_program());
@@ -372,7 +332,8 @@ fn a_function_pointer_read_from_a_global_is_resolved() {
 // `&f` is the only function whose address is taken, so `FNPTR_SIG` has a
 // single target, but `y` holds an ordinary object: the call through `y`
 // goes nowhere. The call through `x` in the same procedure still reaches
-// `f`. This catches an indirect call devirtualized by `sig_size == 1`.
+// `f`. This catches an indirect call devirtualized because its signature
+// has one target.
 #[test]
 fn a_call_through_a_non_function_value_reaches_nothing() {
     let h = run_hybrid(&never_reaches_program());

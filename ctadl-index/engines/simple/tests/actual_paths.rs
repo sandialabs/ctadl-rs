@@ -1,7 +1,6 @@
 //! Actuals with paths. An actual is an
 //! access path `a.p`, `actual_arg(s, i, a, p)`, not just a variable. The
-//! call wires it both ways, `Arg(s, i) ⊇ a.p` and `a.p ⊇ Arg(s, i)`, as T
-//! does (`ctadl-index/src/index_engine/mod.rs:2315-2321,2409-2424`). So a
+//! call wires it both ways, `Arg(s, i) ⊇ a.p` and `a.p ⊇ Arg(s, i)`. So a
 //! callee's store through its parameter reaches the caller at `a.p.rest`,
 //! and a callee's load through its parameter reads the caller's `a.p.rest`.
 //!
@@ -21,37 +20,13 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{B, poly_lib};
+use common::{B, path, poly_lib, set};
 use ctadl_index_simple::access_path::{AccessPath, Show};
 use ctadl_index_simple::analysis::{HybridAnalysis, run_hybrid};
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{cx, stmt, var};
-use ctadl_ir::cir::{Offset, PathSegment};
 
-/// Parses `.f.[8].deref.#value` into accessors, exactly as written (not
-/// normalized). The empty string is the empty path.
-fn acc(s: &str) -> Vec<PathSegment> {
-    s.split('.')
-        .filter(|seg| !seg.is_empty())
-        .map(|seg| {
-            if let Some(k) = seg.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-                PathSegment::Offset(Offset(k.parse().expect("offset")))
-            } else if seg == "deref" {
-                PathSegment::Deref
-            } else if seg == "#value" {
-                PathSegment::Value
-            } else {
-                PathSegment::Field(seg.into())
-            }
-        })
-        .collect()
-}
-
-fn path(s: &str) -> Path {
-    Path::from_accesses(acc(s))
-}
-
-/// `y<d> = x<s>` in `owner`, the paths in [`acc`]'s syntax.
+/// `y<d> = x<s>` in `owner`, the paths in [`common::acc`]'s syntax.
 fn asg(b: &mut B, st: &str, owner: &str, y: &str, d: &str, x: &str, s: &str) {
     b.assign_path(st, owner, y, path(d), x, path(s));
 }
@@ -80,15 +55,10 @@ fn pt(h: &HybridAnalysis, p: &str, var: &str, s: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
-}
-
 /// An entry `m` with `o` and `x` fresh, at `lo` and `lx`, on lines `m1` and
 /// `m2`.
 fn entry_with_fresh_o_x(b: &mut B) {
-    b.proc_("m", &[]);
-    b.prog.entry.push((proc_("m"),));
+    b.entry("m", &[]);
     b.alloc("m1", "m", "o", "lo", "Obj");
     b.alloc("m2", "m", "x", "lx", "Obj");
 }

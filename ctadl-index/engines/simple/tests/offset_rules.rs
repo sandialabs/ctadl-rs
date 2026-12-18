@@ -1,6 +1,6 @@
-//! ctadl's address model in S's rules,
-//! step 2: what the analysis must derive from offsets `.[k]`, `.deref` and
-//! `.#value`. Step 1 (tests/offsets.rs) covers the path type alone.
+//! ctadl's address model in S's rules: what the analysis must derive from
+//! offsets `.[k]`, `.deref` and `.#value`. tests/offsets.rs covers the path
+//! type alone.
 //!
 //! The design under test:
 //!
@@ -13,21 +13,17 @@
 //!   at `x.[k]` is one of `x`'s values extended by `[k]`. The "address-key
 //!   risk" section probes it.
 //! - No `edge` or `points` row has a void path, and `Program::validate`
-//!   rejects a void `assign` path on either side, as T's verifier does
-//!   (ctadl-ir/src/cir/verify.rs:80-87,286-292; tests.rs:395).
+//!   rejects a void `assign` path on either side, as T's verifier does.
 //! - A store whose rest is exactly `#value` is not shared with aliases
-//!   (T's S8, docs/ir.md:155-163; index_engine/mod.rs:1813-1814).
+//!   (T's S8).
 //! - The default path set is in normal form, closed under `#value`, and has
-//!   an optional `deref` closure (T's `compute_paths`/`with_value_paths`,
-//!   index_engine/mod.rs:1331-1410).
-//!
-//! T's citations are to /Users/dbueno/proj/ctadl-work/index-simplify.
+//!   an optional `deref` closure (T's `compute_paths`/`with_value_paths`).
 
 mod common;
 
 use std::collections::BTreeSet;
 
-use common::B;
+use common::{B, path, set};
 use ctadl_index_simple::access_path::{AccessPath, PtVal, Show};
 use ctadl_index_simple::analysis::{HybridAnalysis, run_hybrid, run_hybrid_with_paths};
 use ctadl_index_simple::ir::*;
@@ -39,30 +35,7 @@ use ctadl_ir::cir::{Offset, PathSegment};
 // Builders: syntax only
 // =========================================================================
 
-/// Parses `.f.[8].deref.#value` into accessors, exactly as written (not
-/// normalized). The empty string is the empty path.
-fn acc(s: &str) -> Vec<PathSegment> {
-    s.split('.')
-        .filter(|seg| !seg.is_empty())
-        .map(|seg| {
-            if let Some(k) = seg.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-                PathSegment::Offset(Offset(k.parse().expect("offset")))
-            } else if seg == "deref" {
-                PathSegment::Deref
-            } else if seg == "#value" {
-                PathSegment::Value
-            } else {
-                PathSegment::Field(seg.into())
-            }
-        })
-        .collect()
-}
-
-fn path(s: &str) -> Path {
-    Path::from_accesses(acc(s))
-}
-
-/// `y<d> = x<s>` in `owner`, the paths in [`acc`]'s syntax.
+/// `y<d> = x<s>` in `owner`, the paths in [`common::acc`]'s syntax.
 fn asg(b: &mut B, st: &str, owner: &str, y: impl IntoRoot, d: &str, x: impl IntoRoot, s: &str) {
     b.assign_path(st, owner, y, path(d), x, path(s));
 }
@@ -105,10 +78,6 @@ fn pt_all(h: &HybridAnalysis, p: &str, var: &str, s: &str) -> BTreeSet<String> {
         .filter(|(q, k, _, _)| *q == proc_(p) && *k == w)
         .map(|(_, _, v, _)| v.show(cx(proc_(p))).to_string())
         .collect()
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
 }
 
 /// Every row of `edge`, `points`, `arg_points`, `pub_edge` and
@@ -211,11 +180,13 @@ fn an_adjusted_key_feeds_an_exact_copy() {
 }
 
 // =========================================================================
-// No adjustment against a field (T's S6 deviation, index_engine/mod.rs:1527-1528)
+// No adjustment against a field
 // =========================================================================
 
-// `x.[8]` does not match `x.f`: S6 would give `y.[-8].f`, T rebases an
-// offset only against an offset or `#value`. Nothing reaches `y`.
+// `x.[8]` does not match `x.f`: S6 would give `y.[-8].f`, but the port
+// rebases an offset only against an offset or `#value`
+// (`AccessPath::match_prefix_split`, src/access_path.rs:407). Nothing
+// reaches `y`.
 #[test]
 fn an_offset_source_does_not_match_a_field_key() {
     let mut b = B::default();
@@ -319,8 +290,7 @@ fn an_extension_merges_with_the_value_s_trailing_offset() {
 // Under the default set the flow is dropped: `[8].f` is `[4]·[-12]·[16].f`,
 // two levels of concatenation, and the default is one. T drops it the same
 // way: its membership check is exact, the `admissible paths` row of its
-// approximations register (ctadl-work/index-simplify/docs/limitations.md:70,
-// "loses").
+// approximations register (docs/limitations.md:70, "loses").
 #[test]
 fn the_default_set_drops_a_two_level_offset_merge() {
     let h = run_hybrid(&chained_address_copies());
@@ -332,7 +302,8 @@ fn the_default_set_drops_a_two_level_offset_merge() {
 // =========================================================================
 
 // `value_is_terminal_and_absorbs_offsets`, with T's lowering of
-// `y = value(x)`: the store `y.#value = x` (cir/mod.rs:200, docs/ir.md:165).
+// `y = value(x)`: the store `y.#value = x` (ctadl-ir/src/cir/mod.rs:199,
+// docs/ir.md:170).
 // `z = y.[4]` matches the key `y.#value` with no adjustment (`[4].#value =
 // #value`), so `z.#value ∋ par_0`; `z` itself holds nothing.
 #[test]
@@ -351,7 +322,7 @@ fn value_is_terminal_and_absorbs_offsets() {
     assert_eq!(void_rows(&h), Vec::<String>::new());
 }
 
-// The brief's spelling, `y = x.#value` (a `#value` source): source-side
+// The other spelling, `y = x.#value` (a `#value` source): source-side
 // congruence gives `z ∋ par_0.#value.[4]`, which is `par_0.#value`, and
 // `y.#value.f` / `par_0.#value.f` are never built.
 #[test]
@@ -412,10 +383,19 @@ fn no_row_has_a_void_path() {
     assert_eq!(pt(&h, "f", "e", ""), set(&[]));
 }
 
+/// `q() { A1: p<d> = e<s>; }`, built without [`B`]'s validation.
+fn q_with_a1(d: &str, s: &str) -> Program {
+    let mut prog = Program::default();
+    prog.procedure = vec![(proc_("q"),)];
+    prog.in_proc = vec![(stmt("A1"), proc_("q"), 0)];
+    prog.push_assign(stmt("A1"), "p", path(d), "e", path(s));
+    prog
+}
+
 // T's verifier rejects a void access path as any operand, destination or
-// source (ctadl-ir/src/cir/verify.rs:80-87 `VoidPath`, :286-292; test
-// tests.rs:395 `verify_rejects_void_operands`). S mirrors it in
-// `Program::validate`: the error names the statement and says "void".
+// source (ctadl-ir/src/cir/verify.rs:83 `VoidPath`, :286; test
+// ctadl-ir/src/cir/tests.rs:434 `verify_rejects_void_operands`). S mirrors
+// it in `Program::validate`: the error names the statement and says "void".
 #[test]
 fn validate_rejects_a_void_assign_path() {
     for (d, s) in [
@@ -424,11 +404,9 @@ fn validate_rejects_a_void_assign_path() {
         ("", ".#value.f"),
         (".g", ".f.#value.deref"),
     ] {
-        let mut prog = Program::default();
-        prog.procedure = vec![(proc_("q"),)];
-        prog.in_proc = vec![(stmt("A1"), proc_("q"), 0)];
-        prog.push_assign(stmt("A1"), "p", path(d), "e", path(s));
-        let err = prog.validate().expect_err(&format!("p{d} = e{s}"));
+        let err = q_with_a1(d, s)
+            .validate()
+            .expect_err(&format!("p{d} = e{s}"));
         assert!(err.contains("void"), "{err}");
         assert!(err.contains("A1"), "{err}");
     }
@@ -445,11 +423,7 @@ fn the_test_builder_rejects_a_void_assign_path() {
 #[test]
 #[should_panic(expected = "void")]
 fn the_analysis_rejects_a_void_assign_path() {
-    let mut prog = Program::default();
-    prog.procedure = vec![(proc_("q"),)];
-    prog.in_proc = vec![(stmt("A1"), proc_("q"), 0)];
-    prog.push_assign(stmt("A1"), "p", path(""), "e", path(".#value.deref"));
-    HybridAnalysis::for_program(&prog);
+    HybridAnalysis::for_program(&q_with_a1("", ".#value.deref"));
 }
 
 // A `#value` that is not followed by a field or `deref` is fine.
@@ -471,15 +445,13 @@ fn validate_accepts_value_paths_that_are_not_void() {
 // A store at `#value` is not shared with aliases
 // =========================================================================
 
-// T's S8 (docs/ir.md:155-163): "The empty suffix and the suffix `#value` move
+// T's S8 (docs/ir.md:166-167): "The empty suffix and the suffix `#value` move
 // forward only: a variable's own value is not shared with its aliases". The
-// implementation skips a store whose path relative to the alias is exactly
-// `#value` (index_engine/mod.rs:1813-1814, `!p1.is_value()`; `Path::is_value`
-// is "exactly `#value`", facts.rs:486). T publishes nothing at `p.#value`
-// here by any other rule either: no points-to key of `p` is ever `#value`
-// (destination-side congruence moves `t = p` facts from `p` to `t` only),
-// and `isout` refuses `p.#value` for a `shared_fields` formal anyway
-// (facts.rs:1986).
+// store rule skips a store whose rest past the alias's prefix is exactly
+// `#value` (`store_at`'s `!rest.is_value()`, src/analysis.rs:1009;
+// `Path::is_value` is "exactly `#value`", ctadl-index/src/facts.rs:503), and
+// `isout` refuses `p.#value` for a `shared_fields` formal
+// (ctadl-index/src/facts.rs:2044).
 #[test]
 fn a_store_at_value_is_not_shared_with_an_alias() {
     let mut b = B::default();
@@ -503,7 +475,7 @@ fn a_store_at_value_below_a_field_alias_is_not_shared() {
 }
 
 // But "a value held in memory (`p.f.#value`, `p.deref.#value`) is [shared],
-// like the cell that holds it" (docs/ir.md:161-163): the rest is `.f.#value`,
+// like the cell that holds it" (docs/ir.md:167-168): the rest is `.f.#value`,
 // not `#value`, so the store reaches the formal. Note this is narrower than
 // "skip every destination ending in `#value`".
 #[test]
@@ -529,7 +501,7 @@ fn a_store_at_a_value_held_in_memory_is_shared() {
 
 /// `init() { a = new A; b = new B; $ram.[100].deref = a; $ram.[108].deref =
 /// b; }`, pcode's memory model: one global, a global variable at
-/// `$ram.[A].deref` (ctadl-pcode/src/lib.rs:13-16).
+/// `$ram.[A].deref` (frontends/ctadl-pcode/src/lib.rs:13-15).
 fn ram_init(b: &mut B) {
     b.proc_("init", &[]);
     b.alloc("I1", "init", "a", "la", "A");
@@ -597,8 +569,9 @@ fn a_frame_value_key_absorbs_an_offset_read() {
     assert_eq!(pt(&h, "use", "x", ""), set(&["$pcode.ram.[100]"]));
 }
 
-// pcode's stack frame, `__stack_top.[k].deref` (pcode/lib.rs:1915-1932): a
-// local read through a stack pointer computed at another offset.
+// pcode's stack frame, `__stack_top.[k].deref`
+// (frontends/ctadl-pcode/src/lib.rs:10-11): a local read through a stack
+// pointer computed at another offset.
 #[test]
 fn a_stack_slot_read_through_an_adjusted_stack_pointer() {
     let mut b = B::default();
@@ -618,8 +591,7 @@ fn a_stack_slot_read_through_an_adjusted_stack_pointer() {
 // `z ∋ par_0`, so `y ∋ par_0.[4]` by exact source-side congruence, and the
 // store rule with the split `y · [8].deref` gives `par_0.[4].[8].deref`, i.e.
 // `par_0.[12].deref`. Exact prefixes suffice because every value of `y`
-// already carries its offset. Fails today only because `default_for` does
-// not normalize the concatenation `[4]·[8].deref` into `[12].deref`.
+// already carries its offset.
 #[test]
 fn a_store_through_an_address_copy_lands_at_the_summed_offset() {
     let mut b = B::default();
@@ -650,9 +622,10 @@ fn a_store_through_an_address_copy_lands_at_the_summed_offset() {
 // appears though nothing was stored. After that, `x.[8]` holds values that
 // are not `x`'s values extended by `[8]`, and exact and adjusted matching
 // disagree: `x.[8].deref` and `x.[4]`-then-`.[4].deref` name one cell but
-// read different sets. T derives none of these rows: its summary keys come
-// from its points-to keys, which are never addresses, and its alias rule moves
-// only program stores (`prog_store`, index_engine/mod.rs:1815-1818).
+// read different sets. The port derives none of these rows: no summary
+// publishes an address destination (`pub_edge`, `pub_points` and `out_key`,
+// src/analysis.rs:614-616, 640, 1088), and the frame pools no address key
+// (src/analysis.rs:885-895).
 // =========================================================================
 
 /// `g(b) { r = b; q = r.[8]; return r; }`: `q = r.[8]` makes `r.[8]` a used
@@ -674,9 +647,8 @@ fn addr_two_aliases(b: &mut B) {
     b.call_ret("M3", "m", "res", "g", &["t"]);
 }
 
-// T's summary of `g` is `return <- b` alone (value_flow.tnt-style
-// expectations; no points-to key of `r` is an address). `ret@g.[8] ⊇
-// par_0@g.[8]` adds nothing a caller could not rebuild from `ret ⊇ par_0`
+// `g`'s summary is `ret ⊇ par_0` alone: `ret@g.[8] ⊇ par_0@g.[8]` adds
+// nothing a caller could not rebuild from `ret ⊇ par_0`
 // by exact source-side congruence, and publishing it is what lets an
 // address become an edge destination in the caller.
 #[test]
@@ -689,8 +661,7 @@ fn a_callee_publishes_no_address_keyed_row() {
 }
 
 // The instantiated address edge must not act as a store: `m` stores
-// nothing, so it publishes nothing (T: no summary, no `prog_store`).
-// Today: `par_0@m.[8] ⊇ par_1@m.[8]` and `par_1@m.[8] ⊇ par_0@m.[8]`.
+// nothing, so it publishes nothing.
 #[test]
 fn an_instantiated_address_edge_is_not_a_store() {
     let mut b = B::default();
@@ -702,7 +673,7 @@ fn an_instantiated_address_edge_is_not_a_store() {
 }
 
 // The consequence one caller up: two spellings of the cell `x.[8].deref`
-// must read the same set, and the set T derives, `{par_0.[8].deref}`. With
+// must read the same set, `{par_0.[8].deref}`. With
 // `m`'s spurious row instantiated, `x.[8]` holds `par_1@main.[8]`, which
 // the exact read `x.[8].deref` sees and the read through `x.[4]` (exact
 // prefix `x`) does not; an adjusted source side would see it from both.
@@ -726,9 +697,9 @@ fn two_spellings_of_one_cell_read_the_same_set() {
 // The frame form of the same risk. `p` makes `$g` hold `$h1` or `$h2`, and
 // `$h2` hold `$k`, and uses `$g.[8]`, so the frame gets the edges
 // `$g.[8] ⊇ $h1.[8]` and `$g.[8] ⊇ $h2.[8]`; as stores they merge `$h1.[8]`,
-// `$h2.[8]` and `$k.[8]`. T: `x = $h1.[8]` reads `$h1.[8]` alone (G2: the
-// global's own path, `global_mention`, index_engine/mod.rs:1516-1518; frame
-// edges come only from its points-to keys, which are never addresses).
+// `$h2.[8]` and `$k.[8]`. The port pools no frame edge at an address key
+// (src/analysis.rs:885-895), so `x = $h1.[8]` reads `$h1.[8]` alone (G2: the
+// global's own path).
 #[test]
 fn a_frame_address_edge_is_not_a_store() {
     let mut b = B::default();
@@ -788,11 +759,10 @@ fn a_caller_reads_a_result_through_another_offset() {
 
 // ... and stores through it. `res ∋ par_0` (through `g`'s `ret ⊇ par_0`),
 // `w ∋ par_0.[4]`, and `w.[8].deref = v` lands at `par_0.[12].deref`. This
-// is T's documented S8 (docs/ir.md:155-158, backward along every
-// assignment); T's implementation would not derive it, since `w` is not a
-// whole-variable copy of a formal (`alias_of_formal`), but the port replaces that
-// rule with S's general store rule. Needs `[12].deref` in the default path
-// set.
+// is T's documented S8 (docs/ir.md:155-156, backward along every
+// assignment), which the port derives with S's general store rule
+// (src/analysis.rs:1002-1009), though `w` is not a whole-variable copy of a
+// formal. Needs `[12].deref` in the default path set.
 #[test]
 fn a_caller_stores_through_a_result_at_another_offset() {
     let mut b = B::default();
@@ -1072,8 +1042,8 @@ fn the_default_set_normalizes_concatenations() {
     );
 }
 
-// T's `with_value_paths` (index_engine/mod.rs:1357-1410) and its test
-// `compute_paths_closes_under_terminal_value` (:2836-2859): once a program
+// T's `with_value_paths` (ctadl-index/src/index_engine/mod.rs:1027) and its
+// test `compute_paths_closes_under_terminal_value` (:1310): once a program
 // mentions `#value`, every member `p` gains `p.#value`, the empty path gains
 // `#value`, and no member has a segment after `#value`.
 #[test]
@@ -1112,10 +1082,10 @@ fn a_program_without_value_gains_no_value_paths() {
     assert!(!ps.contains(&Path::from_accesses([fl("f"), VALUE])));
 }
 
-// T's `deref_paths` (index_engine/mod.rs:1331-1353, on for C, CIL and
-// pcode): `.deref` is a model path, so the set gains `.deref`, `p.deref` and
-// `.deref.p` for every program path `p`, then the `#value` closure. Off by
-// default, as in T.
+// T's `deref_paths` (ctadl-index/src/index_engine/mod.rs:989-1001, on for C,
+// CIL and pcode): `.deref` is a model path, so the set gains `.deref`,
+// `p.deref` and `.deref.p` for every program path `p`, then the `#value`
+// closure. Off by default, as in T.
 #[test]
 fn the_deref_closure_is_optional() {
     let prog = one_proc(&[("", ".[8]"), (".f", ""), (".#value", "")]);

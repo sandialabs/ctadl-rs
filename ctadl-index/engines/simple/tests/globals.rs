@@ -1,25 +1,8 @@
-//! Globals as roots. A static field `$C.f`
-//! is a root of its own, `Base::Global(C, f)`, that either side of an
-//! `assign` may name. It is a symbolic value, published by every procedure
-//! that mentions it, left as it is by the renaming at a call, and never the
-//! subject of a guard.
-//!
-//! Facts about globals pool in the global frame, a pseudo-procedure:
-//!
-//! - **up:** a value at a global path in any procedure, under any condition,
-//!   holds in the frame under `{true}`, and so does an edge between two
-//!   globals, as a frame edge;
-//! - **read through:** a procedure with a read edge `x ⊇ k`, where `x` is
-//!   not a global and `k` is a global path `$g.p` or a prefix of one (`$g.p
-//!   = k.rest`), gets the frame's values at `$g.p` at `x.rest`, under the
-//!   read edge's condition. It never holds them at `$g.p` itself.
-//!
-//! So the frame is context-insensitive on the write side: no summary
-//! publishes a value at a global path or an edge between two globals, and a
-//! flow from a parameter into a global is published under `{true}`, whatever
-//! its guard, and pools under `{true}` at every call, whatever the call's
-//! condition. A flow out of a global into a parameter or return keeps its
-//! condition.
+//! Globals as roots and the global frame, as the analysis module doc's
+//! *Globals and the global frame* section describes them. These tests pin
+//! down that a global is never guarded, that facts about globals pool in the
+//! frame under `{true}` and are not published, and that a read through the
+//! frame keeps its condition.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,97 +15,10 @@ use ctadl_index_simple::names::{self, alloc, cx, sig, stmt, ty, var};
 
 mod common;
 
-fn p(x: &str) -> Proc {
-    names::proc_(x)
-}
+use common::{B, p, set};
 
 fn frame() -> Proc {
     GLOBAL_FRAME
-}
-
-/// Appends `in_proc` rows with consecutive line numbers per procedure, so the
-/// programs below read like their source.
-#[derive(Default)]
-struct B {
-    prog: Program,
-    lines: BTreeMap<String, usize>,
-}
-
-impl B {
-    /// The program built, its virtual calls devirtualized as the simple
-    /// design's rules do ([`Program::apply_cha_k1`]).
-    fn finish(mut self) -> Program {
-        self.prog.apply_cha_k1();
-        self.prog
-    }
-
-    fn proc_(&mut self, name: &str, formals: &[&str]) {
-        self.prog.procedure.push((p(name),));
-        for (i, f) in formals.iter().enumerate() {
-            self.prog.formal.push((p(name), i as ArgIdx, var(f)));
-        }
-    }
-
-    fn entry(&mut self, name: &str, formals: &[&str]) {
-        self.proc_(name, formals);
-        self.prog.entry.push((p(name),));
-    }
-
-    fn stmt(&mut self, st: &str, owner: &str) {
-        let n = self.lines.entry(owner.to_string()).or_insert(0);
-        self.prog.in_proc.push((stmt(st), p(owner), *n));
-        *n += 1;
-    }
-
-    /// `y.d = x.src`, both paths of fields. A `&str` root is a local;
-    /// [`global`] names a static field.
-    fn assign(
-        &mut self,
-        st: &str,
-        owner: &str,
-        y: impl IntoRoot,
-        d: &[&str],
-        x: impl IntoRoot,
-        src: &[&str],
-    ) {
-        self.stmt(st, owner);
-        self.prog
-            .push_assign(stmt(st), y, fields(d), x, fields(src));
-    }
-
-    fn alloc(&mut self, st: &str, owner: &str, var_: &str, site: &str, ty_: &str) {
-        self.stmt(st, owner);
-        self.prog.alloc.push((stmt(st), var(var_), alloc(site)));
-        self.prog.alloc_type.push((alloc(site), ty(ty_)));
-    }
-
-    fn call(&mut self, st: &str, owner: &str, callee: &str, args: &[&str]) {
-        self.stmt(st, owner);
-        self.prog.direct_call.push((stmt(st), p(callee)));
-        for (i, a) in args.iter().enumerate() {
-            self.prog
-                .actual_arg
-                .push((stmt(st), i as ArgIdx, var(a), fields(&[])));
-        }
-    }
-
-    fn ret(&mut self, owner: &str, var_: &str) {
-        self.prog.ret.push((p(owner), 0, var(var_)));
-    }
-
-    /// `ret = recv.poly(args…)`, a critical call: `recv` is operand 0.
-    fn vcall(&mut self, st: &str, owner: &str, recv: &str, args: &[&str], ret: &str) {
-        self.stmt(st, owner);
-        self.prog
-            .virtual_call
-            .push((stmt(st), var(recv), sig("poly(Obj)")));
-        for (i, a) in std::iter::once(&recv).chain(args).enumerate() {
-            self.prog
-                .actual_arg
-                .push((stmt(st), i as ArgIdx, var(a), fields(&[])));
-        }
-        self.prog.bind_ret.push((stmt(st), 0, var(ret)));
-    }
 }
 
 /// `Y.poly(this, obj) { return obj; }`, `Z.poly(this, obj) { }`, and the
@@ -174,10 +70,6 @@ fn always_objs(h: &HybridAnalysis, proc_: &Proc, w: &AccessPath) -> BTreeSet<Str
         .filter(|(q, k, v, cs)| q == proc_ && k == w && !v.is_path() && cs.holds_always())
         .map(|(_, _, v, _)| v.show(cx(*proc_)).to_string())
         .collect()
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
 }
 
 fn is_global(b: &FlowVariable) -> bool {
@@ -248,7 +140,7 @@ fn static_receiver_program() -> Program {
     b.entry("use", &[]);
     b.assign("U1", "use", "r", &[], global("C", "f"), &[]); // r = $C.f
     b.alloc("U2", "use", "o", "lo", "Obj");
-    b.vcall("U3", "use", "r", &["o"], "res"); // res = r.poly(o)
+    b.vcall_ret("U3", "use", "res", "r", &["o"]); // res = r.poly(o)
     b.finish()
 }
 
@@ -310,7 +202,7 @@ fn global_to_global_program() -> Program {
 fn conditional_store_program() -> Program {
     let mut b = poly_lib();
     b.proc_("h", &["x", "v"]);
-    b.vcall("H1", "h", "x", &["v"], "t"); // t = x.poly(v)
+    b.vcall_ret("H1", "h", "t", "x", &["v"]); // t = x.poly(v)
     b.assign("H2", "h", global("C", "f"), &[], "t", &[]); // $C.f = t
     for (main, ty) in [("mainY", "Y"), ("mainZ", "Z")] {
         b.entry(main, &[]);
@@ -372,7 +264,7 @@ fn global_and_param_receiver_program() -> Program {
     b.assign("K1", "k", global("C", "f"), &[], "x", &[]); // $C.f = x
     b.assign("K2", "k", "r", &[], global("C", "f"), &[]); // r = $C.f
     b.alloc("K3", "k", "o", "lo", "Obj");
-    b.vcall("K4", "k", "r", &["o"], "res"); // res = r.poly(o)
+    b.vcall_ret("K4", "k", "res", "r", &["o"]); // res = r.poly(o)
     b.entry("main", &[]);
     b.alloc("M1", "main", "y", "lY", "Y");
     b.call("M2", "main", "k", &["y"]);
@@ -426,7 +318,7 @@ fn guarded_alloc_store_program() -> Program {
     let mut b = poly_lib();
     b.proc_("h", &["x"]);
     b.alloc("H1", "h", "o", "lo@h", "Obj");
-    b.vcall("H2", "h", "x", &["o"], "t"); // t = x.poly(o)
+    b.vcall_ret("H2", "h", "t", "x", &["o"]); // t = x.poly(o)
     b.assign("H3", "h", global("C", "f"), &[], "t", &[]); // $C.f = t
     for (main, ty) in [("mainY", "Y"), ("mainZ", "Z")] {
         b.entry(main, &[]);
@@ -487,7 +379,7 @@ fn guarded_read_program() -> Program {
     b.alloc("W1", "w", "a", "lA", "A");
     b.assign("W2", "w", global("C", "f"), &[], "a", &[]); // $C.f = a
     b.proc_("q", &["x"]);
-    b.vcall("Q1", "q", "x", &["x"], "y"); // y = x.poly(x)
+    b.vcall_ret("Q1", "q", "y", "x", &["x"]); // y = x.poly(x)
     b.assign("Q2", "q", "y", &["f"], global("C", "f"), &[]); // y.f = $C.f
     b.entry("main", &[]);
     b.alloc("M1", "main", "o", "lY", "Y");
@@ -507,7 +399,7 @@ fn late_unconditional_store_program(k: usize) -> Program {
     let mut b = poly_lib();
     b.proc_("h", &["x"]);
     b.alloc("H0", "h", "o", "lo@h", "Obj");
-    b.vcall("H1", "h", "x", &["o"], "t"); // t = x.poly(o)
+    b.vcall_ret("H1", "h", "t", "x", &["o"]); // t = x.poly(o)
     b.assign("H2", "h", global("C", "f"), &[], "t", &[]); // $C.f = t
     let mut prev = "o".to_string();
     for i in 0..k {
@@ -539,7 +431,7 @@ fn late_unconditional_read_program(k: usize) -> Program {
     b.assign("W2", "w", global("C", "f"), &[], "a", &[]); // $C.f = a
     b.proc_("h", &["x"]);
     b.assign("H0", "h", "d", &[], global("D", "g"), &[]); // d = $D.g
-    b.vcall("H1", "h", "x", &["d"], "t"); // t = x.poly(d)
+    b.vcall_ret("H1", "h", "t", "x", &["d"]); // t = x.poly(d)
     b.assign("H2", "h", "t", &["f"], global("C", "f"), &[]); // t.f = $C.f
     b.assign("HV", "h", "v0", &[], global("D", "g"), &[]); // v0 = $D.g
     let mut prev = "v0".to_string();
@@ -568,17 +460,12 @@ fn guarded_read_into_ret_program() -> Program {
     b.assign("W2", "w", global("C", "f"), &[], "a", &[]); // $C.f = a
     b.proc_("q", &["x"]);
     b.assign("Q1", "q", "y", &[], global("C", "f"), &[]); // y = $C.f
-    b.vcall("Q2", "q", "x", &["y"], "r"); // r = x.poly(y)
+    b.vcall_ret("Q2", "q", "r", "x", &["y"]); // r = x.poly(y)
     b.ret("q", "r");
     for (main, ty) in [("mainY", "Y"), ("mainZ", "Z")] {
         b.entry(main, &[]);
         b.alloc(&format!("{main}1"), main, "o", &format!("lo@{main}"), ty);
-        b.stmt(&format!("{main}2"), main);
-        b.prog.direct_call.push((stmt(&format!("{main}2")), p("q")));
-        b.prog
-            .actual_arg
-            .push((stmt(&format!("{main}2")), 0, var("o"), fields(&[])));
-        b.prog.bind_ret.push((stmt(&format!("{main}2")), 0, var("s")));
+        b.call_ret(&format!("{main}2"), main, "s", "q", &["o"]);
     }
     b.finish()
 }
@@ -669,7 +556,14 @@ fn frame_store_through_aliased_param_program() -> Program {
     b.proc_("cp", &[]);
     b.assign("C1", "cp", global("A", "a"), &[], global("B", "b"), &[]); // $A.a = $B.b
     b.proc_("st", &[]);
-    b.assign("S1", "st", global("A", "a"), &["f", "g"], global("E", "e"), &[]); // $A.a.f.g = $E.e
+    b.assign(
+        "S1",
+        "st",
+        global("A", "a"),
+        &["f", "g"],
+        global("E", "e"),
+        &[],
+    ); // $A.a.f.g = $E.e
     b.proc_("dec", &["x"]);
     b.assign("D1", "dec", global("B", "b"), &["f"], "x", &[]); // $B.b.f = x
     b.entry("main", &[]);
@@ -732,8 +626,7 @@ fn all_programs() -> Vec<(&'static str, Program)> {
 // The tests
 // =========================================================================
 
-// The TaintBench case (`AccessibilityNodeInfoCompat.IMPL`): a virtual call
-// on a receiver loaded from a static field. The frame holds `init`'s `lY` at
+// A virtual call on a receiver loaded from a static field. The frame holds `init`'s `lY` at
 // `$C.f`, `use` reads `$C.f` and so gets it unconditionally, and the existing
 // allocation-based `resolve` rule decides the call outright: `Y.poly`, under
 // no guard, with no demand raised and no `Z.poly` decision.
@@ -848,8 +741,7 @@ fn a_flow_between_globals_is_a_frame_edge() {
 // `{true}`, its guard dropped: `$C.f ⊇ par_1@h`, not `… if par_0@h : Y`.
 // Both callers instantiate it, `mainY` (passing a `Y`) and `mainZ` (passing a
 // `Z`) alike, so the frame, and a reader of `$C.f`, hold `lo@mainY` and
-// `lo@mainZ`. The guard bought `mainZ` nothing before; the frame is
-// context-insensitive on the write side, as ctadl-rs's is.
+// `lo@mainZ`.
 #[test]
 fn a_conditional_store_to_a_global_pools_at_every_caller() {
     let h = run_hybrid(&conditional_store_program());
@@ -1111,9 +1003,7 @@ fn a_read_edge_keeps_its_condition() {
 // A value at a global goes to the frame whatever its condition, so how late
 // the unconditional store arrives after the guarded one changes nothing: for
 // every `k`, `h` publishes nothing at a global, `main` holds nothing at one,
-// and the frame holds `lo@h` always. (When publication skipped only a value
-// that held always, `h` kept publishing the guarded value it saw first, for
-// a long enough chain, and `main` instantiated it.)
+// and the frame holds `lo@h` always.
 #[test]
 fn a_global_value_is_pooled_whatever_order_its_conditions_arrive_in() {
     for k in [0, 1, 4, 16, 32] {
@@ -1125,7 +1015,11 @@ fn a_global_value_is_pooled_whatever_order_its_conditions_arrive_in() {
             Vec::<String>::new(),
             "K = {k}"
         );
-        assert_eq!(global_keyed(&h, &p("main")), Vec::<String>::new(), "K = {k}");
+        assert_eq!(
+            global_keyed(&h, &p("main")),
+            Vec::<String>::new(),
+            "K = {k}"
+        );
         assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lo@h}"]), "K = {k}");
     }
 }
@@ -1146,7 +1040,10 @@ fn an_edge_into_a_global_is_pooled_whatever_order_its_conditions_arrive_in() {
         let h = run_hybrid(&late_unconditional_read_program(k));
         let mut rows = global_keyed(&h, &p("h"));
         rows.sort();
-        assert!(rows.iter().all(|r| r.ends_with("{true}")), "K = {k}: {rows:?}");
+        assert!(
+            rows.iter().all(|r| r.ends_with("{true}")),
+            "K = {k}: {rows:?}"
+        );
         hs.insert(rows);
         assert_eq!(objs(&h, &p("h"), &dgf), set(&[]), "K = {k}");
         assert_eq!(
@@ -1214,16 +1111,15 @@ fn a_store_into_a_global_under_a_guarded_call_pools_unconditionally() {
     assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lA}"]));
 }
 
-// The frame's store through a parameter (`MultiFormatReader.decode` in
-// remote_control_smack): `dec` puts its parameter in `$M.m`, and the store
-// `$M.m.g ⊇ $E.e` and the load `$F.f ⊇ $M.m.h` are frame edges. `dec` gets
-// both as if they were its own: the store `par_0.g ⊇ $E.e`, a read edge
-// through which `par_0.g` holds the frame's `lA`, and the load: `$M.m.h ∋
-// par_0.h` (and `$M.m.g ∋ par_0.g`, the frame uses `$M.m.g` too) and,
-// through the frame edge, `$F.f ∋ par_0.h`, all published under `{true}` as
-// flows into globals from a parameter. So `main`, which
-// passes `o`, gets `lA` at `o.g`, and its own `lB` at `o.h` reaches `$F.f`
-// and an unrelated reader of it.
+// The frame's store through a parameter: `dec` puts its parameter in `$M.m`,
+// and the store `$M.m.g ⊇ $E.e` and the load `$F.f ⊇ $M.m.h` are frame
+// edges. `dec` gets both as if they were its own: the store `par_0.g ⊇
+// $E.e`, a read edge through which `par_0.g` holds the frame's `lA`, and the
+// load: `$M.m.h ∋ par_0.h` (and `$M.m.g ∋ par_0.g`, the frame uses `$M.m.g`
+// too) and, through the frame edge, `$F.f ∋ par_0.h`, all published under
+// `{true}` as flows into globals from a parameter. So `main`, which passes
+// `o`, gets `lA` at `o.g`, and its own `lB` at `o.h` reaches `$F.f` and an
+// unrelated reader of it.
 #[test]
 fn a_frame_store_through_a_parameter_held_at_a_global() {
     let h = run_hybrid(&frame_store_through_param_program());
@@ -1241,7 +1137,10 @@ fn a_frame_store_through_a_parameter_held_at_a_global() {
         ]
     );
     assert_eq!(always_objs(&h, &p("main"), &lv("y")), set(&["{lA}"]));
-    assert_eq!(always_objs(&h, &frame(), &gp("F", "f", &[])), set(&["{lB}"]));
+    assert_eq!(
+        always_objs(&h, &frame(), &gp("F", "f", &[])),
+        set(&["{lB}"])
+    );
     assert_eq!(always_objs(&h, &p("rd"), &lv("z")), set(&["{lB}"]));
     assert_eq!(frame_non_global_paths(&h), Vec::<String>::new());
 }
@@ -1256,7 +1155,11 @@ fn a_frame_store_through_a_parameter_held_at_a_global() {
 fn a_frame_store_through_a_parameter_aliased_by_a_frame_edge() {
     let h = run_hybrid(&frame_store_through_aliased_param_program());
     let dec = rendered(&h.summaries(), "dec");
-    for row in ["$A.a.f ⊇ par_0@dec", "par_0@dec.g ⊇ $E.e", "par_0@dec.g ⊇ {lA}"] {
+    for row in [
+        "$A.a.f ⊇ par_0@dec",
+        "par_0@dec.g ⊇ $E.e",
+        "par_0@dec.g ⊇ {lA}",
+    ] {
         assert!(dec.iter().any(|r| r == row), "{row} missing from {dec:?}");
     }
     assert_eq!(always_objs(&h, &p("main"), &lv("y")), set(&["{lA}"]));

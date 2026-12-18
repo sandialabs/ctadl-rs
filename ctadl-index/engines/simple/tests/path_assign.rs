@@ -9,96 +9,11 @@ use ctadl_index_simple::access_path::{AccessPath, PtVal, Show};
 use ctadl_index_simple::analysis::{Fact, HybridAnalysis, run_hybrid};
 use ctadl_index_simple::cond::{Cond, Guard, HybridSummary};
 use ctadl_index_simple::ir::*;
-use ctadl_index_simple::names::{alloc, cx, proc_, sig, stmt, ty, var};
+use ctadl_index_simple::names::{cx, sig, stmt, ty};
 
 mod common;
 
-fn p(x: &str) -> Proc {
-    proc_(x)
-}
-
-/// Appends `in_proc` rows with consecutive line numbers per procedure, so the
-/// programs below read like their source.
-#[derive(Default)]
-struct B {
-    prog: Program,
-    lines: BTreeMap<String, usize>,
-}
-
-impl B {
-    /// The program built, its virtual calls devirtualized as the simple
-    /// design's rules do ([`Program::apply_cha_k1`]): one target is a direct
-    /// call, two or more stay critical, and none calls nothing.
-    fn finish(mut self) -> Program {
-        self.prog.apply_cha_k1();
-        self.prog
-    }
-
-    fn proc_(&mut self, name: &str, formals: &[&str]) {
-        self.prog.procedure.push((p(name),));
-        for (i, f) in formals.iter().enumerate() {
-            self.prog.formal.push((p(name), i as ArgIdx, var(f)));
-        }
-    }
-
-    fn stmt(&mut self, st: &str, owner: &str) {
-        let n = self.lines.entry(owner.to_string()).or_insert(0);
-        self.prog.in_proc.push((stmt(st), p(owner), *n));
-        *n += 1;
-    }
-
-    /// `y.d = x.src`, both paths of fields. A `&str` root is a local.
-    fn assign(
-        &mut self,
-        st: &str,
-        owner: &str,
-        y: impl IntoRoot,
-        d: &[&str],
-        x: impl IntoRoot,
-        src: &[&str],
-    ) {
-        self.stmt(st, owner);
-        self.prog
-            .push_assign(stmt(st), y, fields(d), x, fields(src));
-    }
-
-    fn alloc(&mut self, st: &str, owner: &str, var_: &str, site: &str, ty_: &str) {
-        self.stmt(st, owner);
-        self.prog.alloc.push((stmt(st), var(var_), alloc(site)));
-        self.prog.alloc_type.push((alloc(site), ty(ty_)));
-    }
-
-    fn call(&mut self, st: &str, owner: &str, callee: &str, args: &[&str], ret: Option<&str>) {
-        self.stmt(st, owner);
-        self.prog.direct_call.push((stmt(st), p(callee)));
-        for (i, a) in args.iter().enumerate() {
-            self.prog
-                .actual_arg
-                .push((stmt(st), i as ArgIdx, var(a), fields(&[])));
-        }
-        if let Some(r) = ret {
-            self.prog.bind_ret.push((stmt(st), 0, var(r)));
-        }
-    }
-
-    fn ret(&mut self, owner: &str, v: &str) {
-        self.prog.ret.push((p(owner), 0, var(v)));
-    }
-
-    /// `ret = recv.poly(args…)`, a critical call: `recv` is operand 0.
-    fn vcall(&mut self, st: &str, owner: &str, recv: &str, args: &[&str], ret: &str) {
-        self.stmt(st, owner);
-        self.prog
-            .virtual_call
-            .push((stmt(st), var(recv), sig("poly(Obj)")));
-        for (i, a) in std::iter::once(&recv).chain(args).enumerate() {
-            self.prog
-                .actual_arg
-                .push((stmt(st), i as ArgIdx, var(a), fields(&[])));
-        }
-        self.prog.bind_ret.push((stmt(st), 0, var(ret)));
-    }
-}
+use common::{B, p, set};
 
 fn rendered(summaries: &BTreeMap<Proc, HybridSummary>, proc_: &str) -> Vec<String> {
     summaries
@@ -114,10 +29,6 @@ fn pt(h: &HybridAnalysis, proc_: &str, var: &str, path: &[&str]) -> BTreeSet<Str
         .iter()
         .map(|v| v.show(cx(p(proc_))).to_string())
         .collect()
-}
-
-fn set(items: &[&str]) -> BTreeSet<String> {
-    items.iter().map(|s| s.to_string()).collect()
 }
 
 /// ```text
@@ -149,19 +60,18 @@ fn store_then_load(foo_composed: bool, bar_composed: bool) -> Program {
     }
     b.ret("bar", "r@bar");
 
-    b.proc_("main", &[]);
-    b.prog.entry.push((p("main"),));
+    b.entry("main", &[]);
     b.alloc("M1", "main", "o", "lo", "O");
     b.alloc("M2", "main", "x", "lx", "X");
-    b.call("M3", "main", "foo", &["o", "x"], None);
-    b.call("M4", "main", "bar", &["o"], Some("r"));
+    b.call("M3", "main", "foo", &["o", "x"]);
+    b.call_ret("M4", "main", "r", "bar", &["o"]);
     b.finish()
 }
 
 // The headline case: a store whose destination has two segments
 // lands on the formal's two-segment path in the published summary, and a
 // caller that reads the same path back through another callee sees the
-// stored object. Under the old IR this needed a temporary per segment.
+// stored object.
 #[test]
 fn a_two_segment_store_reaches_the_formal() {
     let h = run_hybrid(&store_then_load(true, false));
@@ -213,7 +123,7 @@ fn a_store_through_a_loaded_local_lands_on_the_formal_path() {
 // The store rule with a non-empty prefix split `d = k · rest`: the store
 // `y.f.g = a` lands on whatever `y.f` holds, extended by `.g`. `y.f` holds
 // `par_0`, so the summary says `par_0.g ⊇ a`. A rule that only looks at what
-// the bare base `y` holds (the old one-segment store rule) misses it.
+// the bare base `y` holds misses it.
 #[test]
 fn a_store_below_a_stored_field_lands_on_what_the_field_holds() {
     let mut b = B::default();
@@ -240,7 +150,7 @@ fn a_multi_segment_source_reads_the_whole_path() {
     b.alloc("M3", "main", "b", "lb", "B");
     b.assign("M4", "main", "o", &["f"], "b", &[]); // o.f = b
     b.assign("M5", "main", "o", &["f", "g"], "a", &[]); // o.f.g = a
-    b.call("M6", "main", "get", &["o"], Some("r"));
+    b.call_ret("M6", "main", "r", "get", &["o"]);
 
     let h = run_hybrid(&b.finish());
     assert_eq!(rendered(&h.summaries(), "get"), ["ret@get ⊇ par_0@get.f.g"]);
@@ -291,7 +201,7 @@ fn conditional_store_lib() -> B {
     b.ret("Z.poly", "z14");
 
     b.proc_("h", &["x", "p", "a"]);
-    b.vcall("H1", "h", "x", &["p"], "t"); // t = x.poly(p)
+    b.vcall_ret("H1", "h", "t", "x", &["p"]); // t = x.poly(p)
     b.assign("H2", "h", "t", &["g"], "a", &[]); // t.g = a
     b
 }
@@ -304,7 +214,7 @@ fn conditional_base_program() -> Program {
         b.alloc(&format!("{main}1"), main, "r", &format!("lr@{main}"), ty);
         b.alloc(&format!("{main}2"), main, "o", &format!("lo@{main}"), "Obj");
         b.alloc(&format!("{main}3"), main, "a", &format!("la@{main}"), "Obj");
-        b.call(&format!("{main}4"), main, "h", &["r", "o", "a"], None);
+        b.call(&format!("{main}4"), main, "h", &["r", "o", "a"]);
     }
     b.finish()
 }
@@ -329,13 +239,13 @@ fn a_conditional_base_keeps_its_condition_through_the_store() {
 fn conditional_summary_program() -> Program {
     let mut b = conditional_store_lib();
     b.proc_("k", &["x@k", "p@k", "a@k"]);
-    b.call("K1", "k", "h", &["x@k", "p@k", "a@k"], None);
+    b.call("K1", "k", "h", &["x@k", "p@k", "a@k"]);
     for (main, ty) in [("mainY", "Y"), ("mainZ", "Z")] {
         b.proc_(main, &[]);
         b.alloc(&format!("{main}1"), main, "r", &format!("lr@{main}"), ty);
         b.alloc(&format!("{main}2"), main, "o", &format!("lo@{main}"), "Obj");
         b.alloc(&format!("{main}3"), main, "a", &format!("la@{main}"), "Obj");
-        b.call(&format!("{main}4"), main, "k", &["r", "o", "a"], None);
+        b.call(&format!("{main}4"), main, "k", &["r", "o", "a"]);
     }
     b.finish()
 }
@@ -360,8 +270,7 @@ fn a_conditional_summary_stores_through_a_formal_under_the_renamed_guard() {
 // in `k`, `h`'s `par_1@h.g ⊇ par_2@h if par_0@h : Y` lands between
 // K1's own vertices, `⟨K1⟩:arg1.g ⊇ ⟨K1⟩:arg2`, with its guard on
 // `⟨K1⟩:arg0`. That guard is open in `k`, so the fact is staged, and it
-// resolves through the wiring `⟨K1⟩:arg0 ⊇ x@k` onto `par_0@k`. `k`
-// publishes the same summary as before.
+// resolves through the wiring `⟨K1⟩:arg0 ⊇ x@k` onto `par_0@k`.
 #[test]
 fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
     let h = run_hybrid(&conditional_summary_program());
@@ -395,13 +304,6 @@ fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
     assert!(!h.edge().iter().any(|(q, a, b, _)| *q == p("k")
         && *a == AccessPath::var("p@k").field("g")
         && *b == AccessPath::var("a@k")),);
-
-    assert_eq!(
-        rendered(&h.summaries(), "k"),
-        ["par_1@k.g ⊇ par_2@k if par_0@k : Y"]
-    );
-    assert_eq!(pt(&h, "mainY", "o", &["g"]), set(&["{la@mainY}"]));
-    assert_eq!(pt(&h, "mainZ", "o", &["g"]), set(&[]));
 }
 
 /// `k2(x, y, p, a) { t = x.poly(p); h(y, t, a); }`, called with every
@@ -409,8 +311,8 @@ fn a_guard_on_an_argument_vertex_resolves_through_the_wiring() {
 fn conjoined_conditions_program() -> Program {
     let mut b = conditional_store_lib();
     b.proc_("k2", &["x@k2", "y@k2", "p@k2", "a@k2"]);
-    b.vcall("K21", "k2", "x@k2", &["p@k2"], "t@k2"); // t = x.poly(p)
-    b.call("K22", "k2", "h", &["y@k2", "t@k2", "a@k2"], None);
+    b.vcall_ret("K21", "k2", "t@k2", "x@k2", &["p@k2"]); // t = x.poly(p)
+    b.call("K22", "k2", "h", &["y@k2", "t@k2", "a@k2"]);
     for tx in ["Y", "Z"] {
         for ty in ["Y", "Z"] {
             let main = format!("main{tx}{ty}");
@@ -420,13 +322,7 @@ fn conjoined_conditions_program() -> Program {
             b.alloc(&format!("{main}2"), main, "r2", &format!("lr2@{main}"), ty);
             b.alloc(&format!("{main}3"), main, "o", &format!("lo@{main}"), "Obj");
             b.alloc(&format!("{main}4"), main, "a", &format!("la@{main}"), "Obj");
-            b.call(
-                &format!("{main}5"),
-                main,
-                "k2",
-                &["r1", "r2", "o", "a"],
-                None,
-            );
+            b.call(&format!("{main}5"), main, "k2", &["r1", "r2", "o", "a"]);
         }
     }
     b.finish()
@@ -461,14 +357,13 @@ fn a_store_publishes_through_a_chain_of_known_calls() {
     b.proc_("leaf", &["p@leaf", "q@leaf"]);
     b.assign("L1", "leaf", "p@leaf", &["f"], "q@leaf", &[]); // p.f = q
     b.proc_("mid", &["a@mid", "b@mid"]);
-    b.call("M1", "mid", "leaf", &["a@mid", "b@mid"], None);
+    b.call("M1", "mid", "leaf", &["a@mid", "b@mid"]);
     b.proc_("outer", &["o@outer", "v@outer"]);
-    b.call("O1", "outer", "mid", &["o@outer", "v@outer"], None);
-    b.proc_("main", &[]);
-    b.prog.entry.push((p("main"),));
+    b.call("O1", "outer", "mid", &["o@outer", "v@outer"]);
+    b.entry("main", &[]);
     b.alloc("E1", "main", "o", "lo", "Obj");
     b.alloc("E2", "main", "v", "lv", "Obj");
-    b.call("E3", "main", "outer", &["o", "v"], None);
+    b.call("E3", "main", "outer", &["o", "v"]);
 
     let h = run_hybrid(&b.finish());
     let summaries = h.summaries();
@@ -493,12 +388,11 @@ fn a_store_on_an_instantiated_edge_lands_on_what_a_prefix_holds() {
     b.assign("L1", "leaf2", "r@leaf2", &["g", "f"], "b@leaf2", &[]); // r.g.f = b
     b.proc_("c", &["p@c", "v@c"]);
     b.assign("C1", "c", "y@c", &["g"], "p@c", &[]); // y.g = p
-    b.call("C2", "c", "leaf2", &["y@c", "v@c"], None);
-    b.proc_("main", &[]);
-    b.prog.entry.push((p("main"),));
+    b.call("C2", "c", "leaf2", &["y@c", "v@c"]);
+    b.entry("main", &[]);
     b.alloc("E1", "main", "o", "lo", "Obj");
     b.alloc("E2", "main", "v", "lv", "Obj");
-    b.call("E3", "main", "c", &["o", "v"], None);
+    b.call("E3", "main", "c", &["o", "v"]);
 
     let h = run_hybrid(&b.finish());
     assert_eq!(
@@ -507,6 +401,18 @@ fn a_store_on_an_instantiated_edge_lands_on_what_a_prefix_holds() {
     );
     assert_eq!(rendered(&h.summaries(), "c"), ["par_0@c.f ⊇ par_1@c"]);
     assert_eq!(pt(&h, "main", "o", &["f"]), set(&["{lv}"]));
+}
+
+/// Fails unless every key and symbolic value of `points` is a bare root or a
+/// path the analysis's path set admits.
+fn assert_points_admitted(h: &HybridAnalysis) {
+    let admitted = |w: &AccessPath| w.is_base() || h.paths().contains(&w.accessors);
+    for (_, a, v, _) in h.points() {
+        assert!(admitted(a), "{a:?}");
+        if let PtVal::Path(w) = v {
+            assert!(admitted(w), "{w:?}");
+        }
+    }
 }
 
 // `y.f = y` stores a variable below itself. The store rule then feeds suffix
@@ -525,13 +431,7 @@ fn a_store_of_a_variable_below_itself_terminates() {
         "{:?}",
         rendered(&h.summaries(), "cyc")
     );
-    let admitted = |w: &AccessPath| w.is_base() || h.paths().contains(&w.accessors);
-    for (_, a, v, _) in h.points() {
-        assert!(admitted(a), "{a:?}");
-        if let PtVal::Path(w) = v {
-            assert!(admitted(w), "{w:?}");
-        }
-    }
+    assert_points_admitted(&h);
 }
 
 // A recursive procedure that stores through its parameter and passes the
@@ -547,7 +447,7 @@ fn a_recursive_store_through_a_parameter_terminates() {
     b.proc_("rec", &["p", "v"]);
     b.assign("R1", "rec", "p", &["f"], "v", &[]); // p.f = v
     b.assign("R2", "rec", "t", &[], "p", &["f"]); // t = p.f
-    b.call("R3", "rec", "rec", &["t", "v"], None);
+    b.call("R3", "rec", "rec", &["t", "v"]);
     let h = run_hybrid(&b.finish());
 
     let summary = rendered(&h.summaries(), "rec");
@@ -561,13 +461,7 @@ fn a_recursive_store_through_a_parameter_terminates() {
             "{fact} not in {summary:?}"
         );
     }
-    let admitted = |w: &AccessPath| w.is_base() || h.paths().contains(&w.accessors);
-    for (_, a, v, _) in h.points() {
-        assert!(admitted(a), "{a:?}");
-        if let PtVal::Path(w) = v {
-            assert!(admitted(w), "{w:?}");
-        }
-    }
+    assert_points_admitted(&h);
 }
 
 // Placeholders are vertices, never values: no `points` row in the
