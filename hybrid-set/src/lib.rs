@@ -88,6 +88,8 @@ use rustc_hash::FxHasher;
 pub mod hashbrown_model;
 pub mod raw;
 pub mod swiss;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use raw::{IntoIter, Iter, MAX_SMALL_THRESHOLD};
 
@@ -402,6 +404,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn matches_a_set_model_across_the_threshold() {
         model_check(&[]);
         model_check(&[7]);
@@ -431,6 +434,7 @@ mod tests {
     /// Exercises the large regime on its own, starting from empty. An ordinary `HybridSet`
     /// reaches this path only after promotion, so it needs its own coverage at small sizes.
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn matches_a_set_model_with_no_small_regime() {
         swiss_model_check(&[]);
         swiss_model_check(&[7, 7, 7]);
@@ -449,6 +453,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn absent_elements_are_not_found_at_every_size() {
         // A full small table has no empty slot for a probe to stop at, so the "not present"
         // answer has to come from the bounded scan. Check that at every size up to promotion
@@ -479,6 +484,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn merge_is_a_union_and_reports_new_elements() {
         let cases: [(std::ops::Range<u64>, std::ops::Range<u64>); 7] = [
             (0..0, 0..5),
@@ -639,6 +645,7 @@ mod tests {
     /// representation, and through every path that moves them: growth, promotion, `into_iter`,
     /// and drop.
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn drops_each_element_exactly_once() {
         #[derive(Clone)]
         struct Counted(u64, Rc<RefCell<Vec<u64>>>);
@@ -723,6 +730,7 @@ mod tests {
 
     /// The representation switch must not change what the set holds, at the exact boundary.
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn transition_preserves_contents() {
         let mut set = Set::new();
         for i in 0..SMALL_THRESHOLD as u64 {
@@ -743,6 +751,7 @@ mod tests {
     /// A non-default threshold must behave the same way at its own boundary. The const parameter
     /// is a knob, not a special case.
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn other_thresholds_switch_at_their_own_boundary() {
         fn check<const SMALL: usize>() {
             let mut set: HybridSet<u64, DefaultHashBuilder, SMALL> = HybridSet::new();
@@ -776,6 +785,7 @@ mod tests {
     /// hasher the table was built with. A promotion that rehashed with a different seed would
     /// lose elements silently.
     #[test]
+    #[cfg_attr(miri, ignore = "covered by the properties under Miri")]
     fn a_stateful_hasher_survives_promotion() {
         #[derive(Clone, Default)]
         struct Seeded;

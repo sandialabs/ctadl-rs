@@ -4,10 +4,16 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
+proptest = { version = "1", default-features = false, features = ["std"], optional = true }
 rustc-hash = "2"
+
+[features]
+# Exposes the `testing` module to other crates' tests; enable it only from `[dev-dependencies]`.
+testing = ["dep:proptest"]
 
 [dev-dependencies]
 hashbrown = "0.16"
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

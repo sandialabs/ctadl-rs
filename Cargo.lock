@@ -2745,6 +2745,7 @@ name = "hybrid-set"
 version = "0.1.9"
 dependencies = [
  "hashbrown 0.16.1",
+ "proptest",
  "rustc-hash",
 ]
 
