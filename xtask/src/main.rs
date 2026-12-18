@@ -607,7 +607,8 @@ Tasks:
                              without one, import skips native libraries.
     --no-native-libs         Import only each APK's Dex, not its native libraries.
     --index-jobs <N>         Pass `-j N` to both runs' `ctadl index` (the IR passes
-                             on N threads). Without it, ctadl's default.
+                             and the fixpoint on N threads). Without it, ctadl's
+                             default.
     --out <dir>              Required, outside the repository.
     --compare-to <dir>       An earlier output directory: deep-eval's own, or one
                              laid out as apps/<suite>/<app>/{{store, results.sarif,

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Check that two index runs derive the same set for every relation of the
-# index engine. The runs are two builds: a reference such as main, and a
-# candidate.
+# index engine. The runs may be two builds (a reference such as main, and a
+# candidate) or two thread counts (`-j 1`, `-j N`).
 #
 # Usage:
 #   scripts/fact-dump-diff.sh record OUT -- CMD [ARG...]
@@ -19,7 +19,7 @@
 #   -n N     show the first N rows only on each side of a differing relation
 #            (default 5).
 #
-# CMD picks the build. For example:
+# CMD picks the build and the thread count. For example:
 #
 #   scripts/fact-dump-diff.sh record ref -- ctadl index app
 #   scripts/fact-dump-diff.sh compare ref -- target/release/ctadl index app

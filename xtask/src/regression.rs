@@ -91,9 +91,8 @@ const PCODE_KNOWN_FAILURES: &[&str] = &[];
 /// entry once the check finishes.
 const APK_KNOWN_FAILURES: &[(&str, &str)] = &[(
     "apk:manifest-and-intents",
-    "not run: the simple design does not converge on this app; `ctadl index` and S itself were \
-     each stopped unconverged after 20 minutes or more (release, 7-20 GiB), where the legacy \
-     engine took 12 s. Revisit with performance work",
+    "not run: the simple engine does not reach its fixpoint on this app; revisit with \
+     performance work",
 )];
 
 /// Why the APK check `name` is not run, if [`APK_KNOWN_FAILURES`] lists it.
