@@ -28,6 +28,7 @@ members = [
     "readers/python-bytecode-reader",
     "readers/cil-reader/crates/cil-reader",
     "readers/cil-reader/crates/cil-dump",
+    "hybrid-set",
     "immortal",
     "index-canon",
     "lsm",
@@ -70,6 +71,7 @@ default-members = [
     "readers/python-bytecode-reader",
     "readers/cil-reader/crates/cil-reader",
     "readers/cil-reader/crates/cil-dump",
+    "hybrid-set",
     "immortal",
     "index-canon",
     "lsm",
@@ -109,6 +111,7 @@ ctadl-python = { path = "frontends/ctadl-python" }
 ctadl-query-diff = { path = "ctadl-query-diff" }
 diff-report = { path = "diff-report" }
 dex-reader = { path = "readers/dex-reader" }
+hybrid-set = { path = "hybrid-set" }
 immortal = { path = "immortal" }
 index-canon = { path = "index-canon" }
 jvm-reader = { path = "readers/jvm-reader" }

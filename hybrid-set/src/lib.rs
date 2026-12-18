@@ -85,6 +85,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, Hash};
 
 use rustc_hash::FxHasher;
 
+pub mod hashbrown_model;
 pub mod raw;
 pub mod swiss;
 
@@ -168,7 +169,7 @@ impl<T, S, const SMALL: usize> HybridSet<T, S, SMALL> {
     /// it is the Swiss layout: buckets, control bytes, and the group mirror.
     ///
     /// Either way this is the allocation the set actually made, not an estimate. The enclosing
-    /// map still needs [`super::locals_trie::hb_bytes`] to model hashbrown's layout, but this
+    /// map still needs [`crate::hashbrown_model::hb_bytes`] to model hashbrown's layout, but this
     /// structure computes its own layout, so it can simply report it.
     pub fn heap_bytes(&self) -> usize {
         self.table.heap_bytes()
@@ -316,9 +317,9 @@ mod tests {
     use std::hash::{BuildHasher, Hash};
     use std::rc::Rc;
 
-    use super::super::locals_trie::{HB_GROUP_WIDTH, hb_buckets, hb_bytes};
     use super::raw::slot_count_for;
     use super::{DefaultHashBuilder, HybridSet, SMALL_THRESHOLD};
+    use crate::hashbrown_model::{HB_GROUP_WIDTH, hb_buckets, hb_bytes};
 
     type Set = HybridSet<u64>;
 

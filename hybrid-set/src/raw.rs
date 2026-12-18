@@ -333,7 +333,7 @@ impl<T, const SMALL: usize> RawTable<T, SMALL> {
     /// plus control bytes, plus load-factor slack.
     ///
     /// This is the allocation the table actually made, not an estimate. The enclosing map still
-    /// needs [`super::super::locals_trie::hb_bytes`] to model hashbrown's layout, but this
+    /// needs [`crate::hashbrown_model::hb_bytes`] to model hashbrown's layout, but this
     /// structure computes its own layout, so it can simply report it.
     pub fn heap_bytes(&self) -> usize {
         if self.cap == 0 {

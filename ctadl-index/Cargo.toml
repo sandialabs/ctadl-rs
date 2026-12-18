@@ -17,6 +17,7 @@ datafusion-common = "55"
 derive_builder = "0.20"
 dex-reader.workspace = true
 hashbrown = "0.16"
+hybrid-set.workspace = true
 immortal = { workspace = true, features = ["serde"] }
 internment = { version = "0.8", features = ["arc", "serde"] }
 itertools = "0.14"

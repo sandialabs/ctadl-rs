@@ -28,7 +28,7 @@
 //! * **Sizing.** `buckets = (capacity * 8 / 7).next_power_of_two()`, and a table of `b` buckets
 //!   holds `b / 8 * 7` elements. Those are hashbrown's `capacity_to_buckets` and
 //!   `bucket_mask_to_capacity`. Our bucket counts therefore agree with
-//!   [`super::super::locals_trie::hb_buckets`] at every size a set actually reaches, and a unit
+//!   [`crate::hashbrown_model::hb_buckets`] at every size a set actually reaches, and a unit
 //!   test pins that against a real `hashbrown::HashSet` grown element by element.
 //! * **Probing.** Quadratic probing over *groups*, using triangular numbers
 //!   (`pos += GROUP_WIDTH * i`). On a power-of-two table that visits every group exactly once.

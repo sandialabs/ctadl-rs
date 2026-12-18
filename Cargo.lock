@@ -1308,6 +1308,7 @@ dependencies = [
  "derive_builder",
  "dex-reader",
  "hashbrown 0.16.1",
+ "hybrid-set",
  "immortal",
  "internment",
  "itertools 0.14.0",
@@ -2737,6 +2738,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3944cf8cf766b40e2a1a333ee5e9b563f854d5fa49d6a8ca2764e97c6eddb214"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "hybrid-set"
+version = "0.1.9"
+dependencies = [
+ "hashbrown 0.16.1",
+ "rustc-hash",
 ]
 
 [[package]]

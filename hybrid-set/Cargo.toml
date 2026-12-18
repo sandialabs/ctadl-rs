@@ -1,0 +1,13 @@
+[package]
+name = "hybrid-set"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+rustc-hash = "2"
+
+[dev-dependencies]
+hashbrown = "0.16"
+
+[lints]
+workspace = true

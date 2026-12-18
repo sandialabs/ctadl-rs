@@ -67,7 +67,7 @@ pub mod copy_cycles;
 pub mod decision;
 pub mod deep_counts;
 pub mod dump;
-pub mod hybrid_set;
+pub use ::hybrid_set;
 pub mod locals_trie;
 pub mod lsm_cond;
 pub mod path_group;
