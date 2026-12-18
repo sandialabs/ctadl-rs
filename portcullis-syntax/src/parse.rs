@@ -190,9 +190,9 @@ struct RawOp<'s>(&'s str, Span);
 /// How deep parentheses in a body may nest. The parser, the builder and the checker each recurse
 /// once per level, so without a bound a deep enough body overflows the stack and aborts the
 /// process. The models in the repository nest at most 3 parentheses, counting the ones around
-/// arguments; at this limit a debug build parses and checks in under 512 KiB of stack, a quarter
-/// of a test thread's.
-pub const MAX_PAREN_DEPTH: usize = 64;
+/// arguments; at this limit a debug build parses and checks in under 600 KiB of stack, under a
+/// third of a test thread's 2 MiB.
+pub const MAX_PAREN_DEPTH: usize = 128;
 
 /// The parser's count of open body parentheses, and where it first refused to go deeper.
 #[derive(Default)]

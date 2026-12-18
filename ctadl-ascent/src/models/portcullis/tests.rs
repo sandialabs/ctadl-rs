@@ -648,7 +648,7 @@ fn deep_paren_nesting_is_a_syntax_error() {
         matches!(errors.iter().next(), Some(PortcullisError::Syntax { .. })),
         "{messages:?}"
     );
-    assert!(messages[0].contains("nested"), "{messages:?}");
+    assert_eq!(messages, ["parentheses nested more than 128 deep"]);
 }
 
 /// Parentheses nested to the limit parse and check on a 2 MiB stack, each level a disjunction so
@@ -674,10 +674,7 @@ fn paren_nesting_limit_is_exact() {
                 Err(e) => e,
             };
             let messages: Vec<&str> = errors.iter().map(|e| e.message()).collect();
-            assert_eq!(
-                messages,
-                [format!("parentheses nested more than {limit} deep")]
-            );
+            assert_eq!(messages, ["parentheses nested more than 128 deep"]);
             let past = text.match_indices('(').nth(limit + 3).unwrap().0 + 1;
             assert_eq!(errors.iter().next().unwrap().span().start, past);
         })
