@@ -1604,7 +1604,10 @@ mod tests {
     }
 
     /// A byte flipped inside a data page passes the footer checks, so the file opens; reading
-    /// the page must then fail with an error, not panic.
+    /// the page must then fail with an error, not panic. The flips are offsets into column
+    /// "s"'s data page: the first byte of its header, which then names no page type, and two
+    /// bytes of its body that trip assertions inside the parquet crate (59.3.0, at
+    /// `util/bit_util.rs:697` and `column/reader/decoder.rs:213`).
     #[test]
     fn flipped_byte_in_data_page_reads_as_err() {
         let dir = tempfile::tempdir().unwrap();
@@ -1617,14 +1620,16 @@ mod tests {
                 .metadata()
                 .clone()
         };
-        let chunk = meta.row_group(0).column(1);
-        // The data page's first byte opens its header; flipped, the header names no page type.
-        let page = chunk.data_page_offset() as usize;
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[page] ^= 0xff;
-        std::fs::write(&path, &bytes).unwrap();
-        let read = read_catching::<(u32, String)>(&path, &["n", "s"]).expect("read panicked");
-        assert!(read.is_err(), "a damaged data page read as Ok");
+        let page = meta.row_group(0).column(1).data_page_offset() as usize;
+        let intact = std::fs::read(&path).unwrap();
+        for flip in [0, 25, 1444] {
+            let mut bytes = intact.clone();
+            bytes[page + flip] ^= 0xff;
+            std::fs::write(&path, &bytes).unwrap();
+            let read = read_catching::<(u32, String)>(&path, &["n", "s"])
+                .unwrap_or_else(|()| panic!("read with byte {flip} of the page flipped panicked"));
+            assert!(read.is_err(), "byte {flip} of the page flipped read as Ok");
+        }
     }
 
     /// A file whose columns do not match what the reader asks for is an error, not a panic:
