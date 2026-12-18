@@ -1,0 +1,77 @@
+// Two calls whose targets only matter together. `first` returns its first argument and `second`
+// its second, so `h` returns `u` when `x1` and `x2` hold the same target and `v` when they
+// differ. DNF keeps `return <- u` under (`x1` is `first` and `x2` is `first`) or (both `second`);
+// Cartesian merges that to `x1` is either and `x2` is either, which `m_fs`'s targets satisfy, so
+// `m_fs` gets `u` too: the correlation is lost. Each call alone is still decided exactly: `h`
+// hands back the results of its two calls through `x1` in `o.t` and `o.s`, and `m_fs` gets in
+// them only what `first` passes on. The sinks of `m_ff` and `m_ss` on `r` are the flows DNF
+// has; Cartesian may add `v` to them.
+// From `cartesian_loses_only_the_correlation_between_receivers`
+// (`ctadl-index/engines/simple/tests/cartesian.rs:324`).
+
+def first(a, b): 1 {
+start:
+  return a;
+}
+
+def second(a, b): 1 {
+start:
+  return b;
+}
+
+def h(x1, x2, u, v, o): 1 {
+start:
+  t = x1(u, v);
+  s = x1(v, u);
+  o.t = t;
+  o.s = s;
+  r = x2(t, s);
+  return r;
+}
+
+def m_ff() {
+start:
+  u = source(U);
+  v = source(V);
+  r = h(ptr<first>, ptr<first>, u, v, o);
+  sink(r, U);
+  t = o.t;
+  sink(t, U);
+  errsink(t, V);
+  s = o.s;
+  sink(s, V);
+  errsink(s, U);
+  return;
+}
+
+def m_ss() {
+start:
+  u = source(U);
+  v = source(V);
+  r = h(ptr<second>, ptr<second>, u, v, o);
+  sink(r, U);
+  t = o.t;
+  sink(t, V);
+  errsink(t, U);
+  s = o.s;
+  sink(s, U);
+  errsink(s, V);
+  return;
+}
+
+def m_fs() {
+start:
+  u = source(U);
+  v = source(V);
+  r = h(ptr<first>, ptr<second>, u, v, o);
+  // The lost correlation: DNF reaches only the second.
+  sink(r, U);
+  sink(r, V);
+  t = o.t;
+  sink(t, U);
+  errsink(t, V);
+  s = o.s;
+  sink(s, V);
+  errsink(s, U);
+  return;
+}

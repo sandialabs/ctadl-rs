@@ -1,0 +1,27 @@
+// `o.cb = ptr<f>; res = g(o)` with `g(q) { t = q.cb; r = t(); return r; }`: `g` cannot decide its
+// call, its demand on `q.cb` reaches `main`, which finds `ptr<f>` there and decides it. What `f`
+// returns comes back as `res`. `funcptr_field_forward.tnt` puts a forwarding frame between the
+// two.
+// From `a_function_pointer_in_a_field_is_decided_by_the_caller`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:271`).
+
+def f(): 1 {
+start:
+  m = source(M);
+  return m;
+}
+
+def g(q): 1 {
+start:
+  t = q.cb;
+  r = t();
+  return r;
+}
+
+def main() {
+start:
+  o.cb = ptr<f>;
+  res = g(o);
+  sink(res, M);
+  return;
+}

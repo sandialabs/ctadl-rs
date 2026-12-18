@@ -1,0 +1,35 @@
+// `hc(x, o, v) { x(o, v); }` with `x` either `store_y`, which stores `o.f = v`, or `store_z`,
+// which does not. The store holds under one target only, so Cartesian has no two alternatives to
+// merge and decides as DNF does: the call passing `store_y` gets the store and the one passing
+// `store_z` does not.
+// From `cartesian_keeps_decisions_that_one_receiver_settles`
+// (`ctadl-index/engines/simple/tests/cartesian.rs:253`).
+
+def store_y(p, q) {
+start:
+  p.f = q;
+  return;
+}
+
+def store_z(p, q) {
+start:
+  return;
+}
+
+def hc(x, o, v) {
+start:
+  x(o, v);
+  return;
+}
+
+def main() {
+start:
+  v = source(V);
+  hc(ptr<store_y>, oy, v);
+  ry = oy.f;
+  sink(ry, V);
+  hc(ptr<store_z>, oz, v);
+  rz = oz.f;
+  errsink(rz, V);
+  return;
+}

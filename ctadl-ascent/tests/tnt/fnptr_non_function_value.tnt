@@ -1,0 +1,29 @@
+// `f` is the only function whose address is taken, but `y` holds a string and no function:
+// the call through `y` goes nowhere, so `r` stays clean. The call through `x` in the same function
+// still reaches `f`. This catches an indirect call sent to the only target there is.
+// From `a_call_through_a_non_function_value_reaches_nothing`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:334`).
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(v): 1 {
+start:
+  sink_f(v);
+  return v;
+}
+
+def main() {
+start:
+  a = source(A);
+  x = ptr<f>;
+  y = "obj";
+  r = y(a);
+  errsink(r, A);
+  s = x(a);
+  sink(s, A);
+  return;
+}
