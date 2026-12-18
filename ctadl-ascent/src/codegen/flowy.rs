@@ -570,8 +570,8 @@ pub struct EngineRun {
     pub admissible: Vec<(fx::Path,)>,
 }
 
-/// Compiles, indexes and queries a flowy file as [`engine_observable`] does, and also returns the
-/// index run's stop reason and admissible paths.
+/// Compiles, indexes and queries a flowy file with no models (several programs are one project):
+/// its [`engine_observable`], and the index run's stop reason and admissible paths.
 pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Result<EngineRun> {
     let FlowyQueryFacts {
         facts: query_facts,
@@ -630,7 +630,7 @@ pub(crate) struct FlowyQueryFacts {
     pub sinks: Vec<(String, String, flowy::Endpoint)>,
     pub sites: fx::IdMap,
     pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
-    /// Which limit stopped the index run; `None` when it reached its fixpoint.
+    /// The index run's [`EngineRun::stop_reason`].
     pub stop_reason: Option<crate::index_engine::stop::StopReason>,
 }
 
