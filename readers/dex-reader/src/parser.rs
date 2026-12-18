@@ -1182,6 +1182,11 @@ pub fn parse_code_item(data: &[u8], offset: u32) -> DexResult<CodeItem> {
     let registers_size = read_u16_le(data, offset)?;
     let ins_size = read_u16_le(data, offset + 2)?;
     let outs_size = read_u16_le(data, offset + 4)?;
+    if ins_size > registers_size {
+        return Err(DexError::InvalidDex(
+            "code_item ins_size exceeds registers_size",
+        ));
+    }
     let tries_size = read_u16_le(data, offset + 6)?;
     let debug_info_off = read_u32_le(data, offset + 8)?;
     let insns_size = read_u32_le(data, offset + 12)? as usize;
@@ -1267,7 +1272,8 @@ impl CodeItem {
         self.code_off as usize + 16 + item.offset() * 2
     }
 
-    /// Index of the first parameter register (== registers_size - ins_size).
+    /// Index of the first parameter register (== registers_size - ins_size), which
+    /// [`parse_code_item`] keeps from underflowing.
     pub fn first_param_reg(&self) -> u16 {
         self.registers_size - self.ins_size
     }

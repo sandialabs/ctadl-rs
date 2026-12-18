@@ -298,3 +298,10 @@ fn instruction_past_insns() {
     let code = code_item(&[0x0018], None);
     assert_rejected(&image(&one_direct_method(), &code));
 }
+
+#[test]
+fn ins_size_past_registers_size() {
+    let mut code = code_item(&[RETURN_VOID], None);
+    code[2..4].copy_from_slice(&2u16.to_le_bytes()); // ins_size 2 > registers_size 1
+    assert_rejected(&image(&one_direct_method(), &code));
+}
