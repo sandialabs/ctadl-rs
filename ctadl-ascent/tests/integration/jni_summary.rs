@@ -364,10 +364,10 @@ fn zero_assignment_calls_are_reported() {
 }
 
 /// An index stopped before its fixpoint says so in its `notifications.sarif` and names the
-/// function that holds most of its points-to rows (`points`),
-/// with the model line that skips it; the query carries both into its SARIF. Indexed again with
-/// that line, the fixpoint is reached and neither is reported. `force_partial` makes the stop,
-/// which a program this small never reaches by time, and stands in for the million-row floor.
+/// function that holds most of its points-to rows (`points`), with the model line that skips
+/// it; the query carries both into its SARIF. Indexed again with that line, the fixpoint is
+/// reached and neither is reported. `force_partial` makes the stop, which a program this small
+/// never reaches by time, and stands in for the million-row floor.
 #[test]
 fn heavy_function_is_reported_and_its_model_line_skips_it() {
     use ctadl_import::notifications::{self, Notifications};

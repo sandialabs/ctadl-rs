@@ -33,16 +33,15 @@ fn tnt_test_with(filename: &std::path::Path, models: &[std::path::PathBuf]) -> a
                 filename.display(),
                 filename.display()
             )
-        })?;
-    Ok(())
+        })
 }
 
 /// Fixtures the engine cannot satisfy yet.
 ///
 /// `path_composition_store.tnt` and `alias_cycle.tnt` reproduce two misses `cil:taint` accepts as
 /// known: a path built by storing an object whose own field was stored, which no statement
-/// spells and so the index does not admit; and a cycle through a field, which the aliasing rule
-/// does not summarize. Each file says what it should derive. Restore them when the engine does.
+/// spells and so the index does not admit; and a cycle through a field, which the index does not
+/// summarize. Each file says what it should derive. Restore them when the engine does.
 fn is_known_limitation(path: &std::path::Path) -> bool {
     matches!(
         path.file_name().and_then(|n| n.to_str()),

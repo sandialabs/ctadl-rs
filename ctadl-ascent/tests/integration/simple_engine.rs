@@ -12,97 +12,21 @@ use std::collections::BTreeSet;
 use std::process::Command;
 
 use ctadl_ascent::cli;
-use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{
-    CallArgId, FlowVariable, FormalIndex, Function, FunctionId, GLOBAL_FRAME, GlobalId, IdMap,
-    InsnId, IntentKind, IntentPairKind, Path, Root, Str,
+    CallArgId, FlowVariable, FormalIndex, FunctionId, GLOBAL_FRAME, GlobalId, InsnId, IntentKind,
+    IntentPairKind, Path, Str,
 };
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
-use ctadl_ascent::index_engine::{
-    ACTION_PATH, Engine, IndexConfig, IndexFacts, IndexResult, taint_index_with_config, unpack_site,
-};
+use ctadl_ascent::index_engine::{ACTION_PATH, Engine, IndexFacts, IndexResult, unpack_site};
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
-use ctadl_ir::ProgramInfo;
 
-use crate::common::{c_fixture, store_dir};
-
-/// The engine the saved-table tests run.
-const ENGINE: Engine = Engine::Simple;
-
-/// Lowers one C translation unit through SSA and code generation: the facts the index runs
-/// on, and the source info that names their functions.
-fn lower_c(src: &str) -> (IndexFacts, IndexSourceInfo) {
-    let (program, failed, dump) = ctadl_c::parse_c_program(src).expect("parse the C program");
-    assert!(!failed, "the C program failed to parse:\n{dump}");
-    let mut program_info = ProgramInfo {
-        program,
-        ..Default::default()
-    };
-    program_info.program.verify().unwrap();
-    ctadl_ir::ssa::transform_program(&mut program_info.program, true);
-    let mut facts = IndexFacts::default();
-    let mut source_info = IndexSourceInfo::default();
-    codegen_program(
-        program_info,
-        &mut facts,
-        &mut source_info,
-        CallResolutionStrategy::Mixed,
-        CallPolicy::default(),
-        &Default::default(),
-    );
-    (facts, source_info)
-}
-
-/// Indexes `facts` with [`ENGINE`], saves the tables into a temporary directory and reads them
-/// back: what the query would read.
-fn saved_tables(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
-    let config = IndexConfig {
-        engine: ENGINE,
-        ..IndexConfig::default()
-    };
-    let result = taint_index_with_config(facts, config, Some(id_map));
-    let dir = tempfile::tempdir().unwrap();
-    result.try_save(dir.path()).expect("save the tables");
-    IndexResult::try_load(dir.path()).expect("load the saved tables")
-}
+use crate::common::{arg, c_fixture, calls, deref, func_id, lower_c, ret, saved_tables, store_dir};
 
 /// [`lower_c`], then [`saved_tables`].
 fn index_c(src: &str) -> (IndexFacts, IndexSourceInfo, IndexResult) {
     let (facts, si) = lower_c(src);
     let result = saved_tables(facts.clone(), &si.sites);
     (facts, si, result)
-}
-
-fn func_id(id_map: &IdMap, name: &str) -> FunctionId {
-    id_map
-        .get_function_id(Function(name.into()))
-        .unwrap_or_else(|| panic!("no function named {name:?}"))
-}
-
-fn ret() -> Root {
-    Root::formal((-1i16).into())
-}
-
-fn arg(i: i16) -> Root {
-    Root::formal(i.into())
-}
-
-fn deref() -> Path {
-    Path::parse(".deref").unwrap()
-}
-
-/// The call sites in `caller` that call `callee` directly.
-fn calls(facts: &IndexFacts, caller: FunctionId, callee: FunctionId) -> Vec<InsnId> {
-    let mut insns: Vec<_> = facts
-        .call
-        .iter()
-        .filter(|(_, t)| *t == callee)
-        .map(|(site, _)| unpack_site(site))
-        .filter(|s| s.func_id == caller)
-        .map(|s| s.insn_id)
-        .collect();
-    insns.sort();
-    insns
 }
 
 /// The indirect call sites in `caller`, those awaiting resolution.
@@ -446,24 +370,6 @@ fn recorded_engine(project: &AnalysisProject) -> Option<String> {
         .and_then(|c| c.engine)
         .expect("an index record with an engine")
         .engine
-}
-
-/// The index record names the engine that ran, `simple`.
-#[test]
-fn the_engine_choice_is_recorded_in_index_config() {
-    let project = imported_xfer("engine_record_xfer");
-    cli::index(
-        &project,
-        &[],
-        &[c_fixture("xfer.json")],
-        false,
-        cli::IndexOptions {
-            engine: Engine::Simple,
-            ..cli::IndexOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(recorded_engine(&project).as_deref(), Some("simple"));
 }
 
 /// `ctadl index` runs the simple engine, the only one; `CTADL_INDEX_ENGINE` and `--index-engine`

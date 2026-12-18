@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ctadl_index_simple::ir::{CALLEE_SLOT, INTENT_SLOT, Program, RECV_SLOT};
-use ctadl_index_simple::load::{Rest, load};
+use ctadl_index_simple::load::load;
 use ctadl_ir::ProgramInfo;
 use ctadl_ir::cir::builder::{BasicBlockBuilder, FunctionBuilder};
 use ctadl_ir::cir::call::{
@@ -18,21 +18,18 @@ use ctadl_ir::cir::{Exp, FunctionData, Functions, ParameterIdx, ParameterType, R
 use crate::codegen::{CallResolutionStrategy, codegen_program};
 use crate::facts::{
     CallDispatchKey, CallDispatchKeyKind, CallTargetObject, CallTargetObjectKind, FlowVariable,
-    FlowVertex, FunctionId, GlobalId, IdMap, InsnId, InsnSiteId, IntentKind, PackedInsnSiteId,
-    Path, Str,
+    FlowVertex, FunctionId, GlobalId, IdMap, InsnId, InsnSiteId, IntentKind, Path, Str,
 };
 use crate::index_engine::source_info::IndexSourceInfo;
 use crate::index_engine::{EngineInput, IndexConfig, IndexFacts, unpack_site};
 use crate::index_engine_tests::{index_program, program_from_string};
 
 /// What a test asserts on: the facts as the engine receives them, the program the loader makes
-/// of them, what it keeps beside, and the names of the functions.
+/// of them, and the names of the functions.
 struct Loaded {
     facts: IndexFacts,
     call: Vec<(FunctionId, InsnId, FunctionId)>,
     program: Program,
-    #[allow(dead_code)]
-    rest: Rest,
     sites: IdMap,
 }
 
@@ -48,7 +45,7 @@ impl Loaded {
         self.facts
             .callee_info
             .iter()
-            .map(|(s, ..)| site(s).insn_id)
+            .map(|(s, ..)| unpack_site(s).insn_id)
             .collect()
     }
 }
@@ -56,12 +53,11 @@ impl Loaded {
 /// Unpacks `facts` as the engine does ([`EngineInput::new`]) and loads them.
 fn load_facts(facts: IndexFacts, sites: IdMap) -> Loaded {
     let EngineInput { facts, call, .. } = EngineInput::new(facts, IndexConfig::default(), None);
-    let (program, rest) = load(facts.clone(), call.clone());
+    let (program, _) = load(facts.clone(), call.clone());
     Loaded {
         facts,
         call,
         program,
-        rest,
         sites,
     }
 }
@@ -113,10 +109,6 @@ fn load_lua(src: &str, strategy: CallResolutionStrategy) -> Loaded {
     ctadl_ir::ssa::transform_program(&mut info.program, true);
     let (facts, sites) = lower(info, strategy);
     load_facts(facts, sites)
-}
-
-fn site(s: &PackedInsnSiteId) -> InsnSiteId {
-    unpack_site(s)
 }
 
 fn sorted<T: Ord + Clone>(rows: &[T]) -> BTreeSet<T> {
@@ -275,8 +267,8 @@ read(setmetatable({}, Plain))
 /// Every `actual_param` row with a parameter's index is an `actual_arg` row, path and all, and
 /// the parameter slots hold nothing else. Its wiring to the call's argument vertex, both ways,
 /// is the analysis's rule: the loader adds no `assign` row for it, so `assign` is the facts'
-/// own, apart from the stores of loader temporaries. The special slots (`CALLEE_SLOT`, `INTENT_SLOT`) come from other facts and have their
-/// own tests.
+/// own, apart from the stores of loader temporaries. The special slots (`CALLEE_SLOT`,
+/// `INTENT_SLOT`) come from other facts and have their own tests.
 #[test]
 fn actual_param_wires_both_ways_onto_arg_vertices() {
     let l = load_c(SRC);
@@ -285,7 +277,7 @@ fn actual_param_wires_both_ways_onto_arg_vertices() {
         .actual_param
         .iter()
         .filter(|(_, i, _)| **i >= 0)
-        .map(|(s, i, FlowVertex(v, p))| (site(s).insn_id, **i, *v, *p))
+        .map(|(s, i, FlowVertex(v, p))| (unpack_site(s).insn_id, **i, *v, *p))
         .collect();
     assert!(!expected.is_empty(), "the fixture passes no argument");
     let params: BTreeSet<_> = sorted(&l.program.actual_arg)
@@ -347,7 +339,7 @@ fn negative_formals_are_return_slots() {
     );
     let bind_ret: BTreeSet<_> = results
         .iter()
-        .map(|(s, i, FlowVertex(v, _))| (site(s).insn_id, -**i - 1, *v))
+        .map(|(s, i, FlowVertex(v, _))| (unpack_site(s).insn_id, -**i - 1, *v))
         .collect();
     assert_eq!(
         bind_ret.iter().map(|r| r.1).collect::<BTreeSet<_>>(),
@@ -437,7 +429,7 @@ fn globals_are_global_roots() {
         .facts
         .assign
         .iter()
-        .map(|(s, FlowVertex(y, d), FlowVertex(x, src))| (site(s).insn_id, *y, *d, *x, *src))
+        .map(|(s, FlowVertex(y, d), FlowVertex(x, src))| (unpack_site(s).insn_id, *y, *d, *x, *src))
         .collect();
     assert_eq!(sorted(&l.program.assign), expected);
     assert_eq!(l.program.assign.len(), l.facts.assign.len());
@@ -484,7 +476,7 @@ fn call_is_direct_and_callee_info_is_critical() {
         .callee_info
         .iter()
         .filter(|(.., k)| *k != CallDispatchKey::c())
-        .map(|(s, FlowVertex(v, _), k)| (site(s).insn_id, *v, *k))
+        .map(|(s, FlowVertex(v, _), k)| (unpack_site(s).insn_id, *v, *k))
         .collect();
     assert!(
         virtual_call.iter().any(|r| r.2 == java_key("m", "()V")),
@@ -493,7 +485,7 @@ fn call_is_direct_and_callee_info_is_critical() {
     );
     assert_eq!(sorted(&l.program.virtual_call), virtual_call);
     for (s, FlowVertex(v, p), _) in &l.facts.callee_info {
-        let row = (site(s).insn_id, RECV_SLOT, *v, *p);
+        let row = (unpack_site(s).insn_id, RECV_SLOT, *v, *p);
         assert!(l.program.actual_arg.contains(&row), "no receiver {row:?}");
     }
     assert!(l.program.indirect_call.is_empty());
@@ -509,7 +501,7 @@ fn a_function_pointer_call_puts_its_callee_on_callee_slot() {
         .callee_info
         .iter()
         .filter(|(.., k)| *k == CallDispatchKey::c())
-        .map(|(s, FlowVertex(v, p), _)| (site(s).insn_id, *v, *p))
+        .map(|(s, FlowVertex(v, p), _)| (unpack_site(s).insn_id, *v, *p))
         .collect();
     assert_eq!(fp.len(), 3, "{:?}", l.facts.callee_info);
     assert_eq!(
@@ -533,7 +525,7 @@ fn call_target_assign_is_an_alloc_of_its_tag() {
             .call_target_assign
             .iter()
             .filter(|(_, FlowVertex(_, p), _)| p.is_empty())
-            .map(|(s, FlowVertex(v, _), t)| (site(s).insn_id, *v, *t))
+            .map(|(s, FlowVertex(v, _), t)| (unpack_site(s).insn_id, *v, *t))
             .collect();
         assert!(!rows.is_empty(), "{:?}", l.facts.call_target_assign);
         for row in &rows {
@@ -562,7 +554,7 @@ fn const_str_assign_is_a_constant() {
         .iter()
         .map(|(s, FlowVertex(v, p), c)| {
             assert!(p.is_empty(), "a constant at a path: {p}");
-            (site(s).insn_id, *v, *c)
+            (unpack_site(s).insn_id, *v, *c)
         })
         .collect();
     assert!(rows.iter().any(|r| r.2 == Str::from("hello")), "{rows:?}");
@@ -724,7 +716,7 @@ fn intents_become_intent_send_component_and_filter() {
         .actual_param
         .iter()
         .find(|(s, i, _)| {
-            site(s)
+            unpack_site(s)
                 == InsnSiteId {
                     func_id: f,
                     insn_id: insn,
@@ -778,7 +770,7 @@ fn every_statement_has_one_in_proc_row() {
             .chain(f.const_str_assign.iter().map(|r| &r.0))
             .chain(f.callee_info.iter().map(|r| &r.0))
         {
-            let InsnSiteId { func_id, insn_id } = site(s);
+            let InsnSiteId { func_id, insn_id } = unpack_site(s);
             assert_eq!(*holder.entry(insn_id).or_insert(func_id), func_id);
         }
         let p = &l.program;

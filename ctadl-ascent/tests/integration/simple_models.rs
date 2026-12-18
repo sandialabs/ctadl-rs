@@ -11,16 +11,12 @@
 
 use std::collections::BTreeSet;
 
-use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
 use ctadl_ascent::facts::{
-    FlowVariable, FormalIndex, FormalType, Function, FunctionId, GLOBAL_FRAME, GlobalId, IdMap,
-    InsnId, InsnSiteId, IntentKind, Path, Root, Str,
+    FlowVariable, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME, GlobalId, InsnSiteId,
+    IntentKind, Path, Str,
 };
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
-use ctadl_ascent::index_engine::{
-    Engine, FunctionSummary, IndexConfig, IndexFacts, IndexResult, taint_index_with_config,
-    unpack_site,
-};
+use ctadl_ascent::index_engine::{FunctionSummary, IndexFacts, IndexResult, unpack_site};
 use ctadl_ascent::languages::android_intent;
 use ctadl_ir::ProgramInfo;
 use ctadl_ir::Symbol;
@@ -31,70 +27,7 @@ use ctadl_ir::cir::call::{
 };
 use ctadl_ir::cir::{Exp, FunctionData, Functions, ParameterType};
 
-/// Lowers one C translation unit through SSA and code generation: the facts the index runs
-/// on, and the source info that names their functions.
-fn lower_c(src: &str) -> (IndexFacts, IndexSourceInfo) {
-    let (program, failed, dump) = ctadl_c::parse_c_program(src).expect("parse the C program");
-    assert!(!failed, "the C program failed to parse:\n{dump}");
-    lower(ProgramInfo {
-        program,
-        ..Default::default()
-    })
-}
-
-/// Verifies `program_info`, puts it in SSA form and lowers it.
-fn lower(mut program_info: ProgramInfo) -> (IndexFacts, IndexSourceInfo) {
-    program_info.program.verify().unwrap();
-    ctadl_ir::ssa::transform_program(&mut program_info.program, true);
-    let mut facts = IndexFacts::default();
-    let mut source_info = IndexSourceInfo::default();
-    codegen_program(
-        program_info,
-        &mut facts,
-        &mut source_info,
-        CallResolutionStrategy::Mixed,
-        CallPolicy::default(),
-        &Default::default(),
-    );
-    (facts, source_info)
-}
-
-/// Indexes `facts` with the `simple` engine, saves the tables into a temporary directory and
-/// reads them back: what the query would read.
-fn saved_tables(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
-    let config = IndexConfig {
-        engine: Engine::Simple,
-        ..IndexConfig::default()
-    };
-    let result = taint_index_with_config(facts, config, Some(id_map));
-    let dir = tempfile::tempdir().unwrap();
-    result.try_save(dir.path()).expect("save the tables");
-    IndexResult::try_load(dir.path()).expect("load the saved tables")
-}
-
-fn func_id(id_map: &IdMap, name: &str) -> FunctionId {
-    id_map
-        .get_function_id(Function(name.into()))
-        .unwrap_or_else(|| panic!("no function named {name:?}"))
-}
-
-fn arg(i: i16) -> Root {
-    Root::formal(i.into())
-}
-
-/// The call sites in `caller` that call `callee` directly.
-fn calls(facts: &IndexFacts, caller: FunctionId, callee: FunctionId) -> Vec<InsnId> {
-    let mut insns: Vec<_> = facts
-        .call
-        .iter()
-        .filter(|(_, t)| *t == callee)
-        .map(|(site, _)| unpack_site(site))
-        .filter(|s| s.func_id == caller)
-        .map(|s| s.insn_id)
-        .collect();
-    insns.sort();
-    insns
-}
+use crate::common::{arg, calls, deref, func_id, lower, lower_c, saved_tables};
 
 /// The saved summary rows of `f`.
 fn summary_of(result: &IndexResult, f: FunctionId) -> BTreeSet<FunctionSummary> {
@@ -104,10 +37,6 @@ fn summary_of(result: &IndexResult, f: FunctionId) -> BTreeSet<FunctionSummary> 
         .filter(|r| r.0 == f)
         .copied()
         .collect()
-}
-
-fn deref() -> Path {
-    Path::parse(".deref").unwrap()
 }
 
 /// What a model file's propagation becomes in the facts: a `formal_param` row for each formal

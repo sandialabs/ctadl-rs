@@ -2309,7 +2309,10 @@ mod tests {
             conds(&["ctadl", "go", "a.apk", "--conds", "cartesian"]),
             CondsFlag::Cartesian
         );
-        assert_eq!(conds(&["ctadl", "index", "p", "--conds", "dnf"]), CondsFlag::Dnf);
+        assert_eq!(
+            conds(&["ctadl", "index", "p", "--conds", "dnf"]),
+            CondsFlag::Dnf
+        );
         assert!(Cli::try_parse_from(["ctadl", "index", "p", "--conds", "cnf"]).is_err());
     }
 

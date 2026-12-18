@@ -8,26 +8,16 @@
 //! (its calls, `points`, `pub_edge`, `pub_points`) build the analysis the way the engine
 //! does and read it after its run.
 
-use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
-use ctadl_ascent::facts::{
-    FlowVariable, Function, FunctionId, GlobalId, IdMap, InsnId, Path, Root,
-};
+use ctadl_ascent::facts::{FlowVariable, FunctionId, GlobalId, IdMap, InsnId, Path, Root};
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{
-    AssignLikeRow, EngineInput, FunctionSummary, IndexConfig, IndexFacts, IndexResult, unpack_site,
+    AssignLikeRow, EngineInput, FunctionSummary, IndexConfig, IndexFacts, IndexResult,
 };
 use ctadl_index_simple::access_path::{AccessPath, PtVal};
 use ctadl_index_simple::analysis::HybridAnalysis;
 use ctadl_index_simple::engine;
-use ctadl_ir::ProgramInfo;
 
-fn ret() -> Root {
-    Root::formal((-1i16).into())
-}
-
-fn arg(i: i16) -> Root {
-    Root::formal(i.into())
-}
+use crate::common::{arg, calls, func_id, lower_c, ret};
 
 fn path(s: &str) -> Path {
     if s.is_empty() {
@@ -37,36 +27,13 @@ fn path(s: &str) -> Path {
     }
 }
 
-fn func_id(id_map: &IdMap, name: &str) -> FunctionId {
-    id_map
-        .get_function_id(Function(name.into()))
-        .unwrap_or_else(|| panic!("no function named {name:?}"))
-}
-
 /// A deep summary of the function named first: `dst.p1 <-* src.p2`.
 type Deep<'a> = (&'a str, Root, &'a str, Root, &'a str);
 
 /// Lowers one C translation unit through SSA and code generation, and adds the deep summaries
 /// `deep`.
 fn lower(src: &str, deep: &[Deep<'_>]) -> (IndexFacts, IndexSourceInfo) {
-    let (program, failed, dump) = ctadl_c::parse_c_program(src).expect("parse the C program");
-    assert!(!failed, "the C program failed to parse:\n{dump}");
-    let mut program_info = ProgramInfo {
-        program,
-        ..Default::default()
-    };
-    program_info.program.verify().unwrap();
-    ctadl_ir::ssa::transform_program(&mut program_info.program, true);
-    let mut facts = IndexFacts::default();
-    let mut si = IndexSourceInfo::default();
-    codegen_program(
-        program_info,
-        &mut facts,
-        &mut si,
-        CallResolutionStrategy::Mixed,
-        CallPolicy::default(),
-        &Default::default(),
-    );
+    let (mut facts, si) = lower_c(src);
     for (f, dst, p1, s, p2) in deep {
         facts
             .deep_summary
@@ -96,20 +63,6 @@ fn analyze(facts: IndexFacts, id_map: &IdMap) -> HybridAnalysis {
     ));
     assert!(result.stats.profile.reached_fixpoint);
     h
-}
-
-/// The call sites in `caller` that call `callee` directly.
-fn calls(facts: &IndexFacts, caller: FunctionId, callee: FunctionId) -> Vec<InsnId> {
-    let mut insns: Vec<_> = facts
-        .call
-        .iter()
-        .filter(|(_, t)| *t == callee)
-        .map(|(site, _)| unpack_site(site))
-        .filter(|s| s.func_id == caller)
-        .map(|s| s.insn_id)
-        .collect();
-    insns.sort();
-    insns
 }
 
 /// The `deep_assign` row a deep summary `n1.p1 <-* n2.p2` makes at call `insn` of `f`.

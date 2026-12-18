@@ -363,8 +363,8 @@ fn assert_same_index_reports_points() {
     assert_same_index(a, b);
 }
 
-/// Offsets: arrays in a struct and pointer arithmetic, so paths end in offsets and the wild
-/// splits, the trailing-offset splits and the offset adjustments of the candidate test all run.
+/// Offsets: arrays in a struct and pointer arithmetic, so paths end in offsets and the offset
+/// adjustments of the candidate test run.
 const SRC_OFFSETS: &str = r"
     struct buf { int len; int data[4]; struct buf *next; };
     int get(struct buf *b, int i) { return b->data[1] + b->data[i]; }
@@ -395,9 +395,10 @@ const SRC_NESTED_TARGET: &str = r"
         return call(&c, x) + call(&b, x);
     }";
 
-/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The interners are process-wide and the other tests in this binary intern into them
-/// from other threads, so the test re-runs itself as a child process that runs nothing else,
-/// and the child does the checking.
+/// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The
+/// interners are process-wide and the other tests in this binary intern into them from other
+/// threads, so the test re-runs itself as a child process that runs nothing else, and the child
+/// does the checking.
 #[test]
 fn fixpoint_interns_nothing() {
     const CHILD_ENV: &str = "CTADL_TEST_FIXPOINT_INTERNS_NOTHING";
