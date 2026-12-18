@@ -11,20 +11,17 @@
 //!
 //! Each version (`total`, `delta`, `new`) of a relation has one store, Ascent's `ind_common`
 //! ([`Common`]). It holds the rows in *groups*, keyed by the columns of the relation's primary
-//! index, the longest index a rule looks it up by (`[0, 1]` for `points`). A group holds the rest
-//! of each row's key with its lattice value, in two halves: the keys whose value is the top of
-//! the lattice ([`LatTop`], for [`crate::cond::Conds`] "always"), which store no value, and a side
-//! map, made only when needed, from each other key to its value.
+//! index, the longest index a rule looks it up by (`[0, 1]` for `edge_at_offset`). A group holds
+//! the rest of each row's key with its lattice value, in two halves: the keys whose value is the
+//! top of the lattice ([`LatTop`], for [`crate::cond::Conds`] "always"), which store no value,
+//! and a side map, made only when needed, from each other key to its value.
 //!
 //! The indices hold nothing of their own. The full index probes the group and then the key; the
-//! primary index is the group; `[]` walks every group; and an index on the first column of a
-//! two-column primary key (`points [0]`) walks that column's groups, which the store lists by
-//! first column for it ([`ByFirst`]). Only an index whose columns are no prefix of the primary
-//! key (`edge_at_offset [1]`) keeps its own copy ([`LatIndex`]); `edge` has a store of its own
-//! ([`edge`]) that serves its two key orders. The
-//! provider's macros pick the primary key and each index's kind from the relation's list of
-//! indices, and a list they do not know is a compile error, so a rule that adds an index is
-//! noticed.
+//! primary index is the group; and `[]` walks every group. Only an index whose columns are no
+//! prefix of the primary key (`edge_at_offset [1]`) keeps its own copy ([`LatIndex`]); `edge` has a store of
+//! its own ([`edge`]) that serves its two key orders. The provider's macros pick the primary key
+//! and each index's kind from the relation's list of indices, and a list they do not know is a
+//! compile error, so a rule that adds an index is noticed.
 //!
 //! # How Ascent drives it
 //!
@@ -45,12 +42,9 @@
 //! every read sees the row's latest value).
 //!
 //! Each view reports the number of keys it has as its `len_estimate`, which steers Ascent's
-//! simple joins: the groups for the primary index, the first columns for `[0]`, and one key, or
-//! none when empty, for `[]`, as an index of its own did.
+//! simple joins: the groups for the primary index, and one key, or none when empty, for `[]`.
 //!
-//! The relation's own field ([`LatRel`]) only counts the rows derived. Rows put in it before a run
-//! are seeds, which the run moves into the store; after a run, the program's `collect_lat_rows`
-//! moves the store's rows into it, one row per key, so the relation reads as a `lattice` does.
+//! The relation's own field is a [`LatRel`], which reads as a `lattice` relation does.
 //!
 //! Under `ascent_par!` each store is split into shards by the hash of the group key. A write to
 //! `new` (through `&self`) locks its shard's pending groups; `freeze` and the merge fold them in,
@@ -146,8 +140,7 @@ fn join_at<K: Hash + Eq, L: Lattice>(map: &mut Map<K, L>, k: K, l: L) -> bool {
     }
 }
 
-/// Joins every row of `from` into `to`, emptying `from`. The smaller map is the one drained:
-/// at the start of an SCC `delta` holds every row so far and `total` none.
+/// Joins every row of `from` into `to`, emptying `from`. The smaller map is the one drained.
 fn join_rows<K: Hash + Eq, L: Lattice>(from: &mut Map<K, L>, to: &mut Map<K, L>) {
     if from.len() > to.len() {
         std::mem::swap(from, to);
@@ -169,7 +162,7 @@ pub trait LatTop: Lattice + Clone + Send + Sync + 'static {
     fn top() -> &'static Self;
 
     /// The join of `ls`, which is not empty, as joining them into the first one at a time
-    /// would give it. `new` collects a row's values and joins them here once, at the merge.
+    /// would give it.
     fn join_all(ls: Vec<Self>) -> Self {
         let mut ls = ls.into_iter();
         let mut l = ls.next().expect("a value to join");
@@ -657,80 +650,26 @@ fn merge_shard<GK: Clone + Hash + Eq, K: Clone + Hash + Eq, L: LatTop>(
     out
 }
 
-/// The store's list of group keys by their first column, for an index on that column alone.
-pub trait Firsts<GK>: Default + Send + Sync {
-    /// Whether the store keeps the list.
-    const ON: bool;
-    fn add(&mut self, gk: &GK);
-    fn clear(&mut self);
-}
-
-/// No list: no index is on a proper prefix of the group key but `[]`.
-#[derive(Default)]
-pub struct NoFirsts;
-
-impl<GK> Firsts<GK> for NoFirsts {
-    const ON: bool = false;
-    #[inline]
-    fn add(&mut self, _: &GK) {}
-    #[inline]
-    fn clear(&mut self) {}
-}
-
-/// For a group key `(a, b)`: every `b` by its `a`.
-pub struct ByFirst<A, B> {
-    map: Map<A, Vec<B>>,
-}
-
-impl<A, B> Default for ByFirst<A, B> {
-    fn default() -> Self {
-        Self {
-            map: Map::default(),
-        }
-    }
-}
-
-impl<A: Clone + Hash + Eq + Send + Sync, B: Clone + Send + Sync> Firsts<(A, B)> for ByFirst<A, B> {
-    const ON: bool = true;
-    #[inline]
-    fn add(&mut self, (a, b): &(A, B)) {
-        self.map.entry(a.clone()).or_default().push(b.clone());
-    }
-    fn clear(&mut self) {
-        self.map.clear();
-    }
-}
-
 /// A relation version's rows: Ascent's `ind_common` for a `#[ds(crate::lat)]` relation, grouped
-/// by the columns `G`, listing the groups by first column if `P` is [`ByFirst`], in one shard
-/// ([`Ser`]) or many ([`Par`]).
-pub struct Common<R: LatRow, G: Cols<R>, P, M> {
+/// by the columns `G`, in one shard ([`Ser`]) or many ([`Par`]).
+pub struct Common<R: LatRow, G: Cols<R>, M> {
     shards: Box<[Shard<G::Key, ValKey<R, G>, R::Lat>]>,
-    firsts: P,
     _m: PhantomData<fn() -> M>,
 }
 
-impl<R: LatRow, G: Cols<R>, P: Default, M: Mode> Default for Common<R, G, P, M> {
+impl<R: LatRow, G: Cols<R>, M: Mode> Default for Common<R, G, M> {
     fn default() -> Self {
-        let n = if M::PAR {
-            ascent::internal::shards_count()
-        } else {
-            1
-        };
-        debug_assert!(n.is_power_of_two());
         Self {
-            shards: (0..n).map(|_| Shard::default()).collect(),
-            firsts: P::default(),
+            shards: shards(M::PAR),
             _m: PhantomData,
         }
     }
 }
 
-impl<R, G, P, M> Common<R, G, P, M>
+impl<R, G, M> Common<R, G, M>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     /// The shard of `gk`; with one shard, no hash.
@@ -765,10 +704,7 @@ where
         let i = self.shard_of(&gk);
         match self.shards[i].groups.entry(gk) {
             Entry::Occupied(e) => e.into_mut().join(k, l),
-            Entry::Vacant(e) => {
-                self.firsts.add(e.key());
-                e.insert(Group::default()).join(k, l)
-            }
+            Entry::Vacant(e) => e.insert(Group::default()).join(k, l),
         }
     }
 
@@ -838,29 +774,14 @@ where
         }) {
             return;
         }
-        for gks in Self::for_shards(&mut self.shards, |s| s.flush(P::ON)) {
-            for gk in &gks {
-                self.firsts.add(gk);
-            }
-        }
-    }
-
-    fn list_firsts(&mut self) {
-        if !P::ON {
-            return;
-        }
-        self.firsts.clear();
-        for s in self.shards.iter() {
-            for gk in s.groups.keys() {
-                self.firsts.add(gk);
-            }
-        }
+        Self::for_shards(&mut self.shards, |s| {
+            s.flush(false);
+        });
     }
 
     /// Moves every row out, one per key, leaving the store empty.
     pub fn take_rows(&mut self) -> Vec<R> {
         self.flush();
-        self.firsts.clear();
         let n = self
             .shards
             .iter()
@@ -877,11 +798,10 @@ where
     }
 }
 
-impl<R, G, P, M> RelIndexMerge for Common<R, G, P, M>
+impl<R, G, M> RelIndexMerge for Common<R, G, M>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     fn move_index_contents(from: &mut Self, to: &mut Self) {
@@ -900,8 +820,6 @@ where
                 }
             }
         }
-        from.firsts.clear();
-        to.list_firsts();
     }
 
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
@@ -913,44 +831,25 @@ where
         let merge = |((n, d), t): (
             (&mut Shard<_, _, _>, &mut Shard<_, _, _>),
             &mut Shard<_, _, _>,
-        )| { merge_shard(n, d, t, P::ON) };
-        let merged: Vec<Merged<G::Key>> = if M::PAR {
+        )| {
+            merge_shard(n, d, t, false);
+        };
+        if M::PAR {
             new.shards
                 .par_iter_mut()
                 .zip(delta.shards.par_iter_mut())
                 .zip(total.shards.par_iter_mut())
-                .map(merge)
-                .collect()
+                .for_each(merge);
         } else {
-            shards.map(merge).collect()
-        };
-        if !P::ON {
-            return;
-        }
-        new.firsts.clear();
-        delta.firsts.clear();
-        let swapped = merged.iter().any(|m| m.swapped);
-        for m in &merged {
-            for gk in &m.delta {
-                delta.firsts.add(gk);
-            }
-            if !swapped {
-                for gk in &m.total {
-                    total.firsts.add(gk);
-                }
-            }
-        }
-        if swapped {
-            total.list_firsts();
+            shards.for_each(merge);
         }
     }
 }
 
-impl<R, G, P, M> Freezable for Common<R, G, P, M>
+impl<R, G, M> Freezable for Common<R, G, M>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     fn freeze(&mut self) {
@@ -971,14 +870,10 @@ pub struct GroupIdx;
 /// `[]`, when the group key has columns: every group.
 #[derive(Default)]
 pub struct AllIdx;
-/// `[0]`, when the group key is two columns: the groups of the first, through [`ByFirst`].
-#[derive(Default)]
-pub struct FirstIdx;
 
 impl Freezable for FullIdx {}
 impl Freezable for GroupIdx {}
 impl Freezable for AllIdx {}
-impl Freezable for FirstIdx {}
 
 /// A view of a [`Common`], read or written through `&self`.
 pub struct View<'a, I, C>(&'a C, PhantomData<I>);
@@ -1005,32 +900,30 @@ impl<K, V> RelIndexMerge for Noop<K, V> {
 
 macro_rules! to_view {
     ($idx:ident, [$($b:tt)*], $wkey:ty, $wval:ty) => {
-        impl<R, G, P, M> ToRelIndex<Common<R, G, P, M>> for $idx
+        impl<R, G, M> ToRelIndex<Common<R, G, M>> for $idx
         where
             R: LatRow<Lat: LatTop> + Clone,
             G: Cols<R>,
-            P: Firsts<G::Key>,
-            M: Mode,
+                    M: Mode,
             $($b)*
         {
-            type RelIndex<'a> = View<'a, $idx, Common<R, G, P, M>> where Self: 'a, Common<R, G, P, M>: 'a;
+            type RelIndex<'a> = View<'a, $idx, Common<R, G, M>> where Self: 'a, Common<R, G, M>: 'a;
             #[inline(always)]
-            fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, P, M>) -> Self::RelIndex<'a> {
+            fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, M>) -> Self::RelIndex<'a> {
                 View(c, PhantomData)
             }
-            type RelIndexWrite<'a> = Noop<$wkey, $wval> where Self: 'a, Common<R, G, P, M>: 'a;
+            type RelIndexWrite<'a> = Noop<$wkey, $wval> where Self: 'a, Common<R, G, M>: 'a;
             #[inline(always)]
-            fn to_rel_index_write<'a>(&'a mut self, _: &'a mut Common<R, G, P, M>) -> Self::RelIndexWrite<'a> {
+            fn to_rel_index_write<'a>(&'a mut self, _: &'a mut Common<R, G, M>) -> Self::RelIndexWrite<'a> {
                 Noop(PhantomData)
             }
         }
 
-        impl<R, G, P, M> CRelIndexWrite for View<'_, $idx, Common<R, G, P, M>>
+        impl<R, G, M> CRelIndexWrite for View<'_, $idx, Common<R, G, M>>
         where
             R: LatRow<Lat: LatTop> + Clone,
             G: Cols<R>,
-            P: Firsts<G::Key>,
-            M: Mode,
+                    M: Mode,
             $($b)*
         {
             type Key = $wkey;
@@ -1043,52 +936,38 @@ macro_rules! to_view {
 to_view!(GroupIdx, [], G::Key, G::Val);
 to_view!(AllIdx, [], (), R);
 
-/// The [`ByFirst`] list of a row `(a, b, c, l)` grouped by `(a, b)`.
-pub trait FirstOf {
-    type ByFirst;
-}
-
-impl<A, B, C, L> FirstOf for (A, B, C, L) {
-    type ByFirst = ByFirst<A, B>;
-}
-
 // The full index.
 
-impl<R, G, P, M> ToRelIndex<Common<R, G, P, M>> for FullIdx
+impl<R, G, M> ToRelIndex<Common<R, G, M>> for FullIdx
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type RelIndex<'a>
-        = View<'a, FullIdx, Common<R, G, P, M>>
+        = View<'a, FullIdx, Common<R, G, M>>
     where
         Self: 'a,
-        Common<R, G, P, M>: 'a;
+        Common<R, G, M>: 'a;
     #[inline(always)]
-    fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, P, M>) -> Self::RelIndex<'a> {
+    fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, M>) -> Self::RelIndex<'a> {
         View(c, PhantomData)
     }
     type RelIndexWrite<'a>
-        = FullMut<'a, Common<R, G, P, M>>
+        = FullMut<'a, Common<R, G, M>>
     where
         Self: 'a,
-        Common<R, G, P, M>: 'a;
+        Common<R, G, M>: 'a;
     #[inline(always)]
-    fn to_rel_index_write<'a>(
-        &'a mut self,
-        c: &'a mut Common<R, G, P, M>,
-    ) -> Self::RelIndexWrite<'a> {
+    fn to_rel_index_write<'a>(&'a mut self, c: &'a mut Common<R, G, M>) -> Self::RelIndexWrite<'a> {
         FullMut(c)
     }
 }
 
-impl<'a, R, G, P, M> RelFullIndexRead<'a> for View<'a, FullIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> RelFullIndexRead<'a> for View<'a, FullIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = R;
@@ -1098,11 +977,10 @@ where
     }
 }
 
-impl<R, G, P, M> CRelFullIndexWrite for View<'_, FullIdx, Common<R, G, P, M>>
+impl<R, G, M> CRelFullIndexWrite for View<'_, FullIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = R;
@@ -1113,11 +991,10 @@ where
     }
 }
 
-impl<R, G, P, M> CRelIndexWrite for View<'_, FullIdx, Common<R, G, P, M>>
+impl<R, G, M> CRelIndexWrite for View<'_, FullIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = R;
@@ -1128,11 +1005,10 @@ where
     }
 }
 
-impl<R, G, P, M> RelFullIndexWrite for FullMut<'_, Common<R, G, P, M>>
+impl<R, G, M> RelFullIndexWrite for FullMut<'_, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = R;
@@ -1143,11 +1019,10 @@ where
     }
 }
 
-impl<R, G, P, M> RelIndexWrite for FullMut<'_, Common<R, G, P, M>>
+impl<R, G, M> RelIndexWrite for FullMut<'_, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone,
     G: Cols<R>,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = R;
@@ -1165,7 +1040,7 @@ impl<C> RelIndexMerge for FullMut<'_, C> {
     fn merge_delta_to_total_new_to_delta(_: &mut Self, _: &mut Self, _: &mut Self) {}
 }
 
-/// A sequential iterator as a parallel one that does not split: a small group's rows.
+/// A sequential iterator as a parallel one that does not split.
 #[derive(Clone)]
 pub struct SeqPar<I>(pub(crate) I);
 
@@ -1179,7 +1054,7 @@ where
     }
 }
 
-/// The fewest rows a group splits among threads at; a smaller one is read on one.
+/// The fewest items a parallel read splits among threads at; fewer are read on one.
 pub(crate) const PAR_MIN: usize = 64;
 
 /// A group's rows, in parallel if it is large: the groups of a hub function hold hundreds.
@@ -1224,11 +1099,16 @@ pub struct GroupPar<'a, K, L, O> {
 
 impl<K, L, O> Clone for GroupPar<'_, K, L, O> {
     fn clone(&self) -> Self {
-        Self { g: self.g, f: self.f }
+        Self {
+            g: self.g,
+            f: self.f,
+        }
     }
 }
 
-impl<'a, K: Clone + Hash + Eq + Sync, L: LatTop, O: Send> ParallelIterator for GroupPar<'a, K, L, O> {
+impl<'a, K: Clone + Hash + Eq + Sync, L: LatTop, O: Send> ParallelIterator
+    for GroupPar<'a, K, L, O>
+{
     type Item = O;
     fn drive_unindexed<C: UnindexedConsumer<O>>(self, consumer: C) -> C::Result {
         group_par(self.g).map(self.f).drive_unindexed(consumer)
@@ -1266,7 +1146,7 @@ impl<'a, R: LatRow, G: Cols<R>> Iterator for Groups<'a, R, G> {
     }
 }
 
-fn groups<R: LatRow, G: Cols<R>, P, M>(c: &Common<R, G, P, M>) -> Groups<'_, R, G> {
+fn groups<R: LatRow, G: Cols<R>, M>(c: &Common<R, G, M>) -> Groups<'_, R, G> {
     Groups {
         shards: c.shards.iter(),
         cur: None,
@@ -1289,24 +1169,24 @@ where
 }
 
 /// A group's rows as Ascent's index on the group key gives them, in parallel.
-pub type ValParG<'a, R, G> = GroupPar<
-    'a,
-    ValKey<R, G>,
-    <R as LatRow>::Lat,
-    <<G as Cols<R>>::Val as LatRow>::Refs<'a>,
->;
+pub type ValParG<'a, R, G> =
+    GroupPar<'a, ValKey<R, G>, <R as LatRow>::Lat, <<G as Cols<R>>::Val as LatRow>::Refs<'a>>;
 
-fn group_vals_par<'a, R: LatRow<Lat: LatTop> + 'a, G: Cols<R>>(g: &'a GroupT<R, G>) -> ValParG<'a, R, G> {
-    GroupPar { g, f: val_refs::<G::Val> as fn(_) -> _ }
+fn group_vals_par<'a, R: LatRow<Lat: LatTop> + 'a, G: Cols<R>>(
+    g: &'a GroupT<R, G>,
+) -> ValParG<'a, R, G> {
+    GroupPar {
+        g,
+        f: val_refs::<G::Val> as fn(_) -> _,
+    }
 }
 
 // The index on the group key.
 
-impl<'a, R, G, P, M> RelIndexRead<'a> for View<'a, GroupIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> RelIndexRead<'a> for View<'a, GroupIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + 'a,
     G: Cols<R> + 'a,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = G::Key;
@@ -1338,11 +1218,10 @@ impl<'a, R: LatRow<Lat: LatTop> + 'a, G: Cols<R> + 'a> Iterator for GroupsVals<'
     }
 }
 
-impl<'a, R, G, P, M> RelIndexReadAll<'a> for View<'a, GroupIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> RelIndexReadAll<'a> for View<'a, GroupIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + 'a,
     G: Cols<R> + 'a,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = &'a G::Key;
@@ -1355,12 +1234,11 @@ where
     }
 }
 
-impl<'a, R, G, P, M> CRelIndexRead<'a> for View<'a, GroupIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> CRelIndexRead<'a> for View<'a, GroupIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop, Key: Sync> + Clone + Sync + 'a,
     G: Cols<R> + 'a,
     <G::Val as LatRow>::Refs<'a>: Send,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = G::Key;
@@ -1394,12 +1272,11 @@ where
     }
 }
 
-impl<'a, R, G, P, M> CRelIndexReadAll<'a> for View<'a, GroupIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> CRelIndexReadAll<'a> for View<'a, GroupIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
     G: Cols<R> + 'a,
     <G::Val as LatRow>::Refs<'a>: Send,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = &'a G::Key;
@@ -1445,11 +1322,10 @@ impl<'a, R: LatRow<Lat: LatTop> + 'a, G: Cols<R>> Iterator for AllRows<'a, R, G>
     }
 }
 
-impl<'a, R, G, P, M> RelIndexRead<'a> for View<'a, AllIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> RelIndexRead<'a> for View<'a, AllIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + 'a,
     G: Cols<R> + 'a,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = ();
@@ -1472,11 +1348,10 @@ where
     }
 }
 
-impl<'a, R, G, P, M> RelIndexReadAll<'a> for View<'a, AllIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> RelIndexReadAll<'a> for View<'a, AllIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + 'a,
     G: Cols<R> + 'a,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = ();
@@ -1517,12 +1392,11 @@ where
     }
 }
 
-impl<'a, R, G, P, M> CRelIndexRead<'a> for View<'a, AllIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> CRelIndexRead<'a> for View<'a, AllIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
     G: Cols<R> + 'a,
     R::Refs<'a>: Send,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = ();
@@ -1534,12 +1408,11 @@ where
     }
 }
 
-impl<'a, R, G, P, M> CRelIndexReadAll<'a> for View<'a, AllIdx, Common<R, G, P, M>>
+impl<'a, R, G, M> CRelIndexReadAll<'a> for View<'a, AllIdx, Common<R, G, M>>
 where
     R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
     G: Cols<R> + 'a,
     R::Refs<'a>: Send,
-    P: Firsts<G::Key>,
     M: Mode,
 {
     type Key = ();
@@ -1549,309 +1422,6 @@ where
     #[inline]
     fn c_iter_all(&'a self) -> Self::AllIteratorType {
         self.c_index_get(&()).map(|rows| ((), rows)).into_par_iter()
-    }
-}
-
-// `[0]`, over groups keyed by two columns.
-
-/// A group's value `(V, L)` with a column `B` put first: the rows of `[0]` over groups keyed by
-/// `(A, B)`.
-pub trait Prepend<B>: LatRow {
-    type Out: LatRow;
-    fn refs<'a>(b: &'a B, k: &'a Self::Key, l: &'a Self::Lat) -> <Self::Out as LatRow>::Refs<'a>
-    where
-        Self: 'a,
-        B: 'a;
-}
-
-impl<B: Clone + Hash + Eq, V: Clone + Hash + Eq, L: Lattice + Clone> Prepend<B> for (V, L) {
-    type Out = (B, V, L);
-    #[inline]
-    fn refs<'a>(b: &'a B, (v,): &'a (V,), l: &'a L) -> (&'a B, &'a V, &'a L)
-    where
-        Self: 'a,
-        B: 'a,
-    {
-        (b, v, l)
-    }
-}
-
-/// The rows of the groups `(a, b)` of one `a`, each with its `b` first.
-pub struct FirstRows<'a, R: LatRow, G: Cols<R>, A, B, M> {
-    c: &'a Common<R, G, ByFirst<A, B>, M>,
-    a: &'a A,
-    bs: std::slice::Iter<'a, B>,
-    cur: Option<(&'a B, GroupIter<'a, ValKey<R, G>, R::Lat>)>,
-}
-
-impl<R: LatRow, G: Cols<R>, A, B, M> Clone for FirstRows<'_, R, G, A, B, M> {
-    fn clone(&self) -> Self {
-        Self {
-            c: self.c,
-            a: self.a,
-            bs: self.bs.clone(),
-            cur: self.cur.clone(),
-        }
-    }
-}
-
-type FirstOut<R, G, B> = <<G as Cols<R>>::Val as Prepend<B>>::Out;
-
-impl<'a, R, G, A, B, M> Iterator for FirstRows<'a, R, G, A, B, M>
-where
-    R: LatRow<Lat: LatTop> + Clone + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-{
-    type Item = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some((b, it)) = &mut self.cur
-                && let Some((k, l)) = it.next()
-            {
-                return Some(<G::Val as Prepend<B>>::refs(b, k, l));
-            }
-            let b = self.bs.next()?;
-            let g = self
-                .c
-                .group(&(self.a.clone(), b.clone()))
-                .expect("a listed group is held");
-            self.cur = Some((b, g.iter()));
-        }
-    }
-}
-
-impl<R, G, A, B, M> ToRelIndex<Common<R, G, ByFirst<A, B>, M>> for FirstIdx
-where
-    R: LatRow<Lat: LatTop> + Clone,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>>,
-    A: Clone + Hash + Eq + Send + Sync,
-    B: Clone + Hash + Eq + Send + Sync,
-    M: Mode,
-{
-    type RelIndex<'a>
-        = View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-    where
-        Self: 'a,
-        Common<R, G, ByFirst<A, B>, M>: 'a;
-    #[inline(always)]
-    fn to_rel_index<'a>(&'a self, c: &'a Common<R, G, ByFirst<A, B>, M>) -> Self::RelIndex<'a> {
-        View(c, PhantomData)
-    }
-    type RelIndexWrite<'a>
-        = Noop<(A,), FirstOut<R, G, B>>
-    where
-        Self: 'a,
-        Common<R, G, ByFirst<A, B>, M>: 'a;
-    #[inline(always)]
-    fn to_rel_index_write<'a>(
-        &'a mut self,
-        _: &'a mut Common<R, G, ByFirst<A, B>, M>,
-    ) -> Self::RelIndexWrite<'a> {
-        Noop(PhantomData)
-    }
-}
-
-impl<R, G, A, B, M> CRelIndexWrite for View<'_, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>>,
-    A: Clone + Hash + Eq + Send + Sync,
-    B: Clone + Hash + Eq + Send + Sync,
-    M: Mode,
-{
-    type Key = (A,);
-    type Value = FirstOut<R, G, B>;
-    #[inline(always)]
-    fn index_insert(&self, _: (A,), _: FirstOut<R, G, B>) {}
-}
-
-impl<'a, R, G, A, B, M> View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-{
-    #[inline]
-    fn rows(&self, a: &'a A, bs: &'a [B]) -> FirstRows<'a, R, G, A, B, M> {
-        FirstRows {
-            c: self.0,
-            a,
-            bs: bs.iter(),
-            cur: None,
-        }
-    }
-}
-
-impl<'a, R, G, A, B, M> RelIndexRead<'a> for View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-{
-    type Key = (A,);
-    type Value = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    type IteratorType = FirstRows<'a, R, G, A, B, M>;
-    #[inline]
-    fn index_get(&'a self, (a,): &(A,)) -> Option<Self::IteratorType> {
-        let (a, bs) = self.0.firsts.map.get_key_value(a)?;
-        Some(self.rows(a, bs))
-    }
-    #[inline]
-    fn len_estimate(&'a self) -> usize {
-        self.0.firsts.map.len()
-    }
-    #[inline]
-    fn is_empty(&'a self) -> bool {
-        self.0.firsts.map.is_empty()
-    }
-}
-
-/// Every first column with the rows of its groups.
-pub struct FirstsAll<'a, R: LatRow, G: Cols<R>, A, B, M> {
-    view: View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>,
-    it: ascent::hashbrown::hash_map::Iter<'a, A, Vec<B>>,
-}
-
-impl<'a, R, G, A, B, M> Iterator for FirstsAll<'a, R, G, A, B, M>
-where
-    R: LatRow<Lat: LatTop> + Clone + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-{
-    type Item = ((&'a A,), FirstRows<'a, R, G, A, B, M>);
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        let (a, bs) = self.it.next()?;
-        Some(((a,), self.view.rows(a, bs)))
-    }
-}
-
-impl<'a, R, G, A, B, M> RelIndexReadAll<'a> for View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-{
-    type Key = (&'a A,);
-    type Value = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    type ValueIteratorType = FirstRows<'a, R, G, A, B, M>;
-    type AllIteratorType = FirstsAll<'a, R, G, A, B, M>;
-    #[inline]
-    fn iter_all(&'a self) -> Self::AllIteratorType {
-        FirstsAll {
-            view: View(self.0, PhantomData),
-            it: self.0.firsts.map.iter(),
-        }
-    }
-}
-
-impl<'a, R, G, A, B, M> CRelIndexRead<'a> for View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-    <FirstOut<R, G, B> as LatRow>::Refs<'a>: Send,
-{
-    type Key = (A,);
-    type Value = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    type IteratorType = FirstPar<'a, R, G, A, B, M>;
-    #[inline]
-    fn c_index_get(&'a self, (a,): &(A,)) -> Option<Self::IteratorType> {
-        let (a, bs) = self.0.firsts.map.get_key_value(a)?;
-        Some(FirstPar { c: self.0, a, bs })
-    }
-}
-
-/// The rows of the groups `(a, b)` of one `a`, each with its `b` first, in parallel over the
-/// groups and over the rows of a large one.
-pub struct FirstPar<'a, R: LatRow, G: Cols<R>, A, B, M> {
-    c: &'a Common<R, G, ByFirst<A, B>, M>,
-    a: &'a A,
-    bs: &'a [B],
-}
-
-impl<R: LatRow, G: Cols<R>, A, B, M> Clone for FirstPar<'_, R, G, A, B, M> {
-    fn clone(&self) -> Self {
-        Self { c: self.c, a: self.a, bs: self.bs }
-    }
-}
-
-impl<'a, R, G, A, B, M> ParallelIterator for FirstPar<'a, R, G, A, B, M>
-where
-    R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-    <FirstOut<R, G, B> as LatRow>::Refs<'a>: Send,
-{
-    type Item = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    fn drive_unindexed<C: UnindexedConsumer<Self::Item>>(self, consumer: C) -> C::Result {
-        let (c, a) = (self.c, self.a);
-        groups_par(self.bs)
-            .flat_map(|b| {
-                let g = c.group(&(a.clone(), b.clone())).expect("a listed group is held");
-                group_par(g).map(move |(k, l)| <G::Val as Prepend<B>>::refs(b, k, l))
-            })
-            .drive_unindexed(consumer)
-    }
-}
-
-/// Every first column with the rows of its groups, in parallel over the first columns.
-pub struct FirstsPar<'a, R: LatRow, G: Cols<R>, A, B, M>(&'a Common<R, G, ByFirst<A, B>, M>);
-
-impl<'a, R, G, A, B, M> ParallelIterator for FirstsPar<'a, R, G, A, B, M>
-where
-    R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-    <FirstOut<R, G, B> as LatRow>::Refs<'a>: Send,
-{
-    type Item = ((&'a A,), FirstPar<'a, R, G, A, B, M>);
-    fn drive_unindexed<C: UnindexedConsumer<Self::Item>>(self, consumer: C) -> C::Result {
-        let c = self.0;
-        c.firsts
-            .map
-            .par_iter()
-            .map(|(a, bs)| {
-((a,), FirstPar { c, a, bs })
-            })
-            .drive_unindexed(consumer)
-    }
-}
-
-impl<'a, R, G, A, B, M> CRelIndexReadAll<'a> for View<'a, FirstIdx, Common<R, G, ByFirst<A, B>, M>>
-where
-    R: LatRow<Lat: LatTop> + Clone + Sync + 'a,
-    G: Cols<R, Key = (A, B), Val: Prepend<B>> + 'a,
-    A: Clone + Hash + Eq + Send + Sync + 'a,
-    B: Clone + Hash + Eq + Send + Sync + 'a,
-    M: Mode,
-    <FirstOut<R, G, B> as LatRow>::Refs<'a>: Send,
-{
-    type Key = (&'a A,);
-    type Value = <FirstOut<R, G, B> as LatRow>::Refs<'a>;
-    type ValueIteratorType = FirstPar<'a, R, G, A, B, M>;
-    type AllIteratorType = FirstsPar<'a, R, G, A, B, M>;
-    #[inline]
-    fn c_iter_all(&'a self) -> Self::AllIteratorType {
-        FirstsPar(self.0)
     }
 }
 
@@ -2022,8 +1592,7 @@ impl<T> FromIterator<T> for CLatRel<T> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// An index with a copy of its own, for columns that are no prefix of the group key: the rows by
-// those columns, each row's other columns `V` (the lattice value last) by the rest of its key.
+// An index with a copy of its own, for columns that are no prefix of the group key.
 // ---------------------------------------------------------------------------------------------
 
 /// An index on some of the key columns: the rows by those columns, each row's other columns `V`
@@ -2074,8 +1643,7 @@ impl<IK: Clone + Hash + Eq, V: LatRow> RelIndexMerge for LatIndex<IK, V> {
     fn merge_delta_to_total_new_to_delta(new: &mut Self, delta: &mut Self, total: &mut Self) {
         Self::move_index_contents(delta, total);
         for (ik, rows) in new.map.drain() {
-            let t = total.map.get_mut(&ik);
-            match t {
+            match total.map.get_mut(&ik) {
                 None => {
                     delta.map.insert(ik, rows);
                 }
@@ -2191,8 +1759,13 @@ pub(crate) fn shard_index<K: Hash>(k: &K, n: usize) -> usize {
     (h << 7).checked_shr(64 - n.trailing_zeros()).unwrap_or(0) as usize
 }
 
-fn shards<S: Default>() -> Box<[S]> {
-    let n = ascent::internal::shards_count();
+/// A store's shards: [`ascent::internal::shards_count`] of them if `par`, else one.
+fn shards<S: Default>(par: bool) -> Box<[S]> {
+    let n = if par {
+        ascent::internal::shards_count()
+    } else {
+        1
+    };
     debug_assert!(n.is_power_of_two());
     (0..n).map(|_| S::default()).collect()
 }
@@ -2231,7 +1804,9 @@ pub struct CLatIndex<IK, V: LatRow> {
 
 impl<IK, V: LatRow> Default for CLatIndex<IK, V> {
     fn default() -> Self {
-        Self { shards: shards() }
+        Self {
+            shards: shards(true),
+        }
     }
 }
 
@@ -2454,9 +2029,9 @@ where
 // (sorted, the full index among them) picks its store; a list not here is a compile error.
 // ---------------------------------------------------------------------------------------------
 
-/// `collect_rows!(self; r, …)` moves the rows of each `#[ds(crate::lat)]` relation `r` of an
-/// Ascent program out of its store (`__r_ind_common`, private to the module that declares the
-/// program) into its field, after a run.
+/// `collect_rows!(self; r __r_ind_common, …)` moves the rows of each `#[ds(crate::lat)]`
+/// relation `r` of an Ascent program out of its store (`__r_ind_common`, private to the module
+/// that declares the program) into its field, after a run.
 macro_rules! lat_collect_rows {
     ($s:ident; $($rel:ident $common:ident),* $(,)?) => {
         $($s.$rel.collect($s.$common.take_rows());)*
@@ -2490,38 +2065,34 @@ macro_rules! lat_mode {
 pub(crate) use lat_mode as mode;
 
 macro_rules! lat_rel_ind_common {
-    (@ $ft:ty, $cols:ident, $firsts:ty, $par:ident) => {
-        $crate::lat::Common<$ft, $crate::lat::$cols, $firsts, $crate::lat::mode!($par)>
+    (@ $ft:ty, $cols:ident, $par:ident) => {
+        $crate::lat::Common<$ft, $crate::lat::$cols, $crate::lat::mode!($par)>
     };
     // Every index but `[]` is the full one: one group.
     ($name:ident, $ft:ty, [[], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, CNone, $crate::lat::NoFirsts, $par)
-    };
-    // `points`: `[0]` walks the groups `(p, a)` of `p`.
-    ($name:ident, $ft:ty, [[], [0], [0, 1], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C01, <$ft as $crate::lat::FirstOf>::ByFirst, $par)
+        $crate::lat::rel_ind_common!(@ $ft, CNone, $par)
     };
     ($name:ident, $ft:ty, [[0], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C0, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C0, $par)
     };
     ($name:ident, $ft:ty, [[], [0], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C0, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C0, $par)
     };
-    // `edge_at_offset` keeps `[1]` as a copy.
     ($name:ident, $ft:ty, [[0, 1], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C01, $par)
     };
     ($name:ident, $ft:ty, [[], [0, 1], [$($f:tt),*]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C01, $par)
     };
+    // `edge_at_offset` keeps `[1]` as a copy.
     ($name:ident, $ft:ty, [[0, 1], [0, 1, 2, 3, 4], [1]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C01, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C01, $par)
     };
     ($name:ident, $ft:ty, [[0, 1, 2, 3], [1]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C1, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C1, $par)
     };
     ($name:ident, $ft:ty, [[0, 1, 2, 3], [2]], $par:ident, ()) => {
-        $crate::lat::rel_ind_common!(@ $ft, C2, $crate::lat::NoFirsts, $par)
+        $crate::lat::rel_ind_common!(@ $ft, C2, $par)
     };
 }
 pub(crate) use lat_rel_ind_common as rel_ind_common;
@@ -2543,10 +2114,6 @@ macro_rules! lat_rel_ind {
     };
     ($name:ident, $ft:ty, $indices:tt, $par:ident, (), [0, 1], $key:ty, $val:ty) => {
         $crate::lat::GroupIdx
-    };
-    // `[0]` of `points`, over the groups `(p, a)`; elsewhere the group key.
-    ($name:ident, $ft:ty, [[], [0], [0, 1], [$($f:tt),*]], $par:ident, (), [0], $key:ty, $val:ty) => {
-        $crate::lat::FirstIdx
     };
     ($name:ident, $ft:ty, $indices:tt, $par:ident, (), [0], $key:ty, $val:ty) => {
         $crate::lat::GroupIdx

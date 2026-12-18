@@ -7,21 +7,19 @@
 //! other orders:
 //!
 //! - `[0, 1]`: each `(p, sup)` with its `sub`s, each with the row's value, a 4-byte handle for
-//!   [`crate::cond::Conds`]. Looking the value up in the group `(p, sub)` instead made the
-//!   rules that walk this index several times slower. Each shard keeps the list of its own
+//!   [`crate::cond::Conds`]. Looking the value up in the group `(p, sub)` instead would make
+//!   the rules that walk this index several times slower. Each shard keeps the list of its own
 //!   rows, so the store is sharded by `p` alone, which puts `(p, sup)` and every `(p, sub)` of
 //!   the row in one shard.
-//! - `[2]`: each `sub` with the `p`s of its groups `(p, sub)`, one entry per group, as
-//!   [`crate::lat::ByFirst`] lists the groups of `points [0]`.
+//! - `[2]`: each `sub` with the `p`s of its groups `(p, sub)`, one entry per group.
 //!
 //! The lists cover the rows of the store: `new`'s stay empty, since no rule reads `new`. The
 //! merge lists the rows it leaves in `delta`; `total` gets the old `delta`'s rows and those of
 //! the new `delta` whose group it has, which are the rows of `total` that the merge added or
 //! changed, each at its value in `total`.
 //!
-//! `len_estimate` is the number of keys of each index, as an index of its own reported: the
-//! groups for `[0, 2]`, the `(p, sup)` keys for `[0, 1]`, the `sub`s for `[2]`, and one key, or
-//! none when empty, for `[]`.
+//! `len_estimate` is the number of keys of each index: the groups for `[0, 2]`, the `(p, sup)`
+//! keys for `[0, 1]`, the `sub`s for `[2]`, and one key, or none when empty, for `[]`.
 
 use super::*;
 
@@ -293,14 +291,8 @@ pub struct Store<P, A, L, M> {
 
 impl<P, A, L, M: Mode> Default for Store<P, A, L, M> {
     fn default() -> Self {
-        let n = if M::PAR {
-            ascent::internal::shards_count()
-        } else {
-            1
-        };
-        debug_assert!(n.is_power_of_two());
         Self {
-            shards: (0..n).map(|_| EdgeShard::default()).collect(),
+            shards: shards(M::PAR),
             subs: Map::default(),
             _m: PhantomData,
         }

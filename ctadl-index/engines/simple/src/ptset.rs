@@ -32,8 +32,8 @@
 //! `delta`; for one it has, `delta` gets the rows whose value grew, each with its whole value.
 //! So `delta` holds the same rows as under [`crate::lat`], and the rules derive the same rows.
 //!
-//! The views report what [`crate::lat`]'s report as their `len_estimate`: the groups for
-//! `[0, 1]`, the first columns for `[0]`, and one, or none when empty, for `[]`.
+//! The views report as their `len_estimate`: the groups for `[0, 1]`, the first columns for
+//! `[0]`, and one, or none when empty, for `[]`.
 //!
 //! Under `ascent_par!` each store is split into shards by the hash of the group key's first
 //! column, so that the groups of one `a` (one function, for `points`) share their sets, which is
@@ -302,6 +302,13 @@ impl<L> Default for SetGroup<L> {
     }
 }
 
+impl<L> SetGroup<L> {
+    /// The number of rows, its sets read in `arena`.
+    fn len<V: Col>(&self, arena: &Arena<V>) -> usize {
+        arena.ids(&self.always).len() + self.cond.as_ref().map_or(0, |c| c.len())
+    }
+}
+
 /// Joins `rows`, each value with its own key, into `g`; calls `changed` with each value whose
 /// value grew and the value it has now.
 fn join_rows<V: Col, L: LatTop>(
@@ -391,10 +398,7 @@ impl<V, L> Copy for KeyRef<'_, V, L> {}
 
 impl<'a, V: Col, L: LatTop> KeyRef<'a, V, L> {
     fn len(&self) -> usize {
-        self.plain.map_or(0, Group::len)
-            + self.shared.map_or(0, |(g, a)| {
-                a.ids(&g.always).len() + g.cond.as_ref().map_or(0, |c| c.len())
-            })
+        self.plain.map_or(0, Group::len) + self.shared.map_or(0, |(g, a)| g.len(a))
     }
 
     fn get(&self, v: &V) -> Option<&'a L> {
@@ -810,11 +814,7 @@ impl<A: Col, B: Col, V: Col, L: LatTop, M: Mode> Common<A, B, V, L, M> {
         let (mut keys, mut sets, mut elems, mut vals) = (0, 0, 0, 0);
         for s in self.shards.iter() {
             let a = &s.arena;
-            n += s
-                .sets
-                .values()
-                .map(|g| a.ids(&g.always).len() + g.cond.as_ref().map_or(0, |c| c.len()))
-                .sum::<usize>();
+            n += s.sets.values().map(|g| g.len(a)).sum::<usize>();
             keys += s.sets.len();
             sets += a.sets.len();
             elems += a.elems.len();
