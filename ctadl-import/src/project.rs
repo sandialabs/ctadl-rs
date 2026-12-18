@@ -199,7 +199,7 @@ pub const PROJECT_CONFIG_FILE: &str = "project_config.json";
 ///   `<root>_index` and `<root>_global`; a flow variable may be a global (tag 4); the index
 ///   gained `globals.parquet`, the project's globals by declaring import, and
 ///   `global_flow.parquet`, the program-level flows between globals.
-/// - `9`: the index engine is the simple Hybrid Inlining design (`docs/port-changes.md`). A
+/// - `9`: the index engine is the simple Hybrid Inlining design. A
 ///   saved path may hold an index segment, `.[c]` or `.[π]`, which an older reader rejects;
 ///   `index_config.json`'s engine record no longer has `alias_rule` or `hybrid_context`, which
 ///   an older reader requires.
