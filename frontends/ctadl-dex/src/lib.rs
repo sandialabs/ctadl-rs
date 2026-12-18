@@ -1403,7 +1403,7 @@ impl Context {
         // the previous body, it would name a local of that body's table.
         self.call_result = None;
         self.catch_result = None;
-        let items = decode_code_item(code);
+        let items = decode_code_item(code)?;
         // Compute Dex basic blocks.
         let bb_vec = basic_blocks(code, &items);
 

@@ -1,13 +1,14 @@
 //! Smali-format disassembly: format DEX method code as smali-style lines (opcode + operands, no offset prefix).
 
+use crate::error::DexResult;
 use crate::instructions::DispArg;
 use crate::parser::{DecodedCodeItem, DexParser, decode_code_item, parse_type_list};
 use crate::types::{CodeItem, DexConstantPool};
 
 /// Format a code item as smali-style lines (opcode and operands only, no offset prefix).
 /// Payloads (e.g. .sparse-switch, .array-data) emit multiple logical lines; each is a separate string.
-pub fn format_code_item_smali(code: &CodeItem, cp: &DexConstantPool<'_>) -> Vec<String> {
-    let instructions = decode_code_item(code);
+pub fn format_code_item_smali(code: &CodeItem, cp: &DexConstantPool<'_>) -> DexResult<Vec<String>> {
+    let instructions = decode_code_item(code)?;
     let mut result = Vec::new();
 
     for item in instructions {
@@ -23,7 +24,7 @@ pub fn format_code_item_smali(code: &CodeItem, cp: &DexConstantPool<'_>) -> Vec<
         }
     }
 
-    result
+    Ok(result)
 }
 
 fn method_descriptor(parser: &DexParser<'_>, proto_idx: usize) -> String {
@@ -84,7 +85,7 @@ pub fn method_disassembly_smali(parser: &DexParser<'_>) -> Vec<(String, Vec<Stri
                 continue;
             };
 
-            let lines = format_code_item_smali(&code_item, cp);
+            let lines = format_code_item_smali(&code_item, cp).expect("decode");
             out.push((key, lines));
         }
     }
@@ -124,7 +125,7 @@ pub fn method_disassembly_smali_apk(apk: &crate::apk::APKParser) -> Vec<(String,
                 continue;
             };
 
-            let lines = format_code_item_smali(&code_item, cp);
+            let lines = format_code_item_smali(&code_item, cp).expect("decode");
             out.push((key, lines));
         }
     }

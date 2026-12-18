@@ -150,7 +150,7 @@ pub fn dump_ours(parser: &DexParser<'_>) -> Result<String> {
                 continue;
             };
             writeln!(out, "method {}", enc.method_idx)?;
-            for item in decode_code_item(&code) {
+            for item in decode_code_item(&code).map_err(|e| anyhow!("decode: {e}"))? {
                 writeln!(out, "{} {}", item.offset(), describe(&item))?;
             }
         }
@@ -297,7 +297,7 @@ pub fn missing_opcodes(parser: &DexParser<'_>) -> Result<Vec<&'static str>> {
                 .code(parser.data)
                 .map_err(|e| anyhow!("code item: {e}"))?
             {
-                for item in decode_code_item(&code) {
+                for item in decode_code_item(&code).map_err(|e| anyhow!("decode: {e}"))? {
                     if let DecodedCodeItem::Instruction { inst, .. } = item {
                         seen[usize::from(inst.discriminant())] = true;
                     }

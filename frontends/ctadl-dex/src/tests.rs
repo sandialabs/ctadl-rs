@@ -887,10 +887,13 @@ fn methods_with_code<'p>(
 /// The offset in `dex` of the field index of the first field access in `code`, if it has one.
 fn first_field_index(dex: &[u8], code: &CodeItem) -> Option<usize> {
     // iget* .. sput*: 0x52..=0x6d, each with the field index in its second code unit.
-    decode_code_item(code).into_iter().find_map(|item| {
-        let at = code.absolute_offset(&item);
-        (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
-    })
+    decode_code_item(code)
+        .unwrap()
+        .into_iter()
+        .find_map(|item| {
+            let at = code.absolute_offset(&item);
+            (0x52..=0x6d).contains(&dex[at]).then_some(at + 2)
+        })
 }
 
 /// Gives the first field access in a method of `dex` that another method calls directly a field
@@ -905,7 +908,7 @@ fn break_a_called_method(dex: &mut [u8]) -> (String, String) {
     // Who calls each method, by method index, with invoke-static or invoke-direct.
     let mut callers: HashMap<u32, u32> = HashMap::new();
     for (_, enc, code) in &methods {
-        for item in decode_code_item(code) {
+        for item in decode_code_item(code).unwrap() {
             if let DecodedCodeItem::Instruction {
                 inst: Instruction::InvokeStatic(f) | Instruction::InvokeDirect(f),
                 ..
