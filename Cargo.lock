@@ -1326,6 +1326,7 @@ dependencies = [
  "ctadl-ir",
  "immortal",
  "log",
+ "proptest",
  "rustc-hash",
  "streaming-iterator",
 ]
