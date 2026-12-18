@@ -1,5 +1,6 @@
 // G3: a global is its name. Two programs of a project that declare `g` declare one variable, so a
-// store in one is read in the other; `k` and `h` are two names, so two variables.
+// store in one is read in the other, though `g` is declared second in the reader and first in
+// the writer; `k` and `h` are two names, so two variables.
 var g;
 
 def PutG() {
@@ -20,8 +21,8 @@ s:
 }
 
 // --- program ---
-var g;
 var h;
+var g;
 
 def Get() {
 s:

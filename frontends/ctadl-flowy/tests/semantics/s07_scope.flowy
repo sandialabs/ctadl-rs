@@ -10,6 +10,17 @@ s:
   return;
 }
 
+// The same with the label on `x` itself rather than on `x.g`: `l = y; l.f = x` reaches `y.f`.
+def WriteThroughAliasField(y) {
+s:
+  x = source(S);
+  l = y;
+  l.f = x;
+  r = y.f;
+  sink(r, S);
+  return;
+}
+
 // A label copied forward is `Fixed` and never moves back, so a phi does not merge its sources:
 // `x1.f` reaches `y.f` through the phi, but not `x2.f`.
 def PhiDoesNotMerge(x2) {
@@ -27,6 +38,15 @@ j:
   sink(z, S);
   r2 = x2.f;
   errsink(r2, S);
+  return;
+}
+
+// Without a phi: `y = a, b` copies both into `y`, and `a`'s label does not move back to `b`.
+def CopyDoesNotMoveBack() {
+s:
+  a = source(S);
+  y = a, b;
+  errsink(b, S);
   return;
 }
 
@@ -76,5 +96,6 @@ s:
 // expect: ValueForwardOnly: sink(%S)#0 <- %S
 // expect: ValueForwardOnly: sink(%S)#1 <- %S
 // expect: WriteThroughAlias: sink(%S)#0 <- %S
+// expect: WriteThroughAliasField: sink(%S)#0 <- %S
 // expect: WriteThroughPhi: sink(%S)#0 <- %S
 // expect: WriteThroughPhi: sink(%S)#1 <- %S

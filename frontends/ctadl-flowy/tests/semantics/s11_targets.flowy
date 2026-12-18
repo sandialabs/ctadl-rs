@@ -21,5 +21,16 @@ s:
   return;
 }
 
+// The call reads its target at the field itself: `r = o.op(a)` with `o.op = ptr<Id>`.
+def CallAtField() {
+s:
+  o.op = ptr<Id>;
+  a = source(S);
+  r = o.op(a);
+  sink(r, S);
+  return;
+}
+
 // The observable, every sink each label reaches:
+// expect: CallAtField: sink(%S)#0 <- %S
 // expect: CallThrough: sink(%S)#0 <- %S

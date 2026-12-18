@@ -18,5 +18,25 @@ s:
   return;
 }
 
+// The other way: a global stored in the caller is read in the callee, though no argument carries
+// it. A second global, since `Main`'s store to `g` would reach any reader of `g` (G2).
+var h;
+
+def Get(): 1 {
+s:
+  r = h.deref;
+  return r;
+}
+
+def PutThenCall() {
+s:
+  a = source(S);
+  h.deref = a;
+  r = Get();
+  sink(r, S);
+  return;
+}
+
 // The observable, every sink each label reaches:
 // expect: Main: sink(%S)#0 <- %S
+// expect: PutThenCall: sink(%S)#0 <- %S
