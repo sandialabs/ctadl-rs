@@ -38,3 +38,13 @@ jobs:
             '.#checks.x86_64-linux.jvm-reader-tests' \
             '.#checks.x86_64-linux.lsm-property-tests' \
             '.#checks.x86_64-linux.verus'
+
+      # hybrid-set under Miri, through the app rather than a check: a check cannot read the
+      # date, and the cache above would skip it on a night when nothing it depends on changed.
+      # Each run prints its seed first; rerun one with `nix run .#hybrid-set-miri -- --seed S`.
+      - name: Run HybridSet under Miri
+        run: |
+          seed=$(date -u +%Y%m%d)
+          nix run .#hybrid-set-miri -- --seed "$seed" --scale 16
+          nix run .#hybrid-set-miri -- --seed "$seed" --scale 16 --tree-borrows
+          nix run .#hybrid-set-miri -- --seed "$seed" --scale 16 --target s390x-unknown-linux-gnu

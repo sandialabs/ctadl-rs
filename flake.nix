@@ -258,6 +258,10 @@
         # they run as a plain cargo job in the `test` workflow. Nix is reserved
         # for the expensive regression suite, whose toolchain (ctadl + ghidra +
         # the Android SDK) is what makes a reproducible Nix environment worthwhile.
+        # One exception runs per PR: `hybrid-set-miri`, from the `miri` workflow,
+        # because its toolchain is a pinned nightly only this flake provides. The
+        # nightly workflow's Miri runs are `apps.hybrid-set-miri`, not a check,
+        # because each needs a fresh seed.
         checks =
           let
             # The expensive regression suite: every frontend's source-sink taint
