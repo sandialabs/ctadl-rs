@@ -229,6 +229,11 @@ pub enum Error {
     DataFusion(#[from] datafusion_common::DataFusionError),
     #[error("error converting facts: {0}")]
     FactsConvert(String),
+    /// A column of a fact file that does not decode as the type the reader asks of it: it is
+    /// missing, holds another type, is null where a value is required, or holds a value that no
+    /// fact encodes to.
+    #[error("fact column {column:?}: {what}")]
+    CorruptColumn { column: String, what: String },
     #[error("JSON model parsing error")]
     JsonModel(#[from] JsonModelErrors),
     /// A Portcullis file that does not parse, or whose rules do not mean anything. Already
