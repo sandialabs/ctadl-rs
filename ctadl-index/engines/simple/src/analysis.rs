@@ -193,6 +193,13 @@
 //! flow-insensitive: a value read from it may decide a call in a procedure
 //! that runs before the store.
 //!
+//! A procedure's own symbolic value at a global path (`$C.f ∋ par_0`, after
+//! `$C.f = par_0`) cannot pool, and the frame's edges are in no procedure,
+//! so the procedure meets the frame's edges through it, under its condition:
+//! a frame store `$C.f.g ⊇ $D.h` gives `par_0.g ⊇ $D.h`, and a frame load
+//! `$E.e ⊇ $C.f.g` gives `$E.e ∋ par_0.g`, which is published like any flow
+//! from a parameter into a global.
+//!
 //! # What is not here yet
 //!
 //! The ⊤ fallback. A guard that reaches an entry procedure (or one with no
@@ -207,7 +214,7 @@
 //! | stratum | relations | negation |
 //! |---------|-----------|----------|
 //! | A | [`HybridAnalysis::critical`], [`HybridAnalysis::eff_direct`], [`HybridAnalysis::formal_ty`], [`HybridAnalysis::decisive_key`], [`HybridAnalysis::delivery_arg`] | `!formal_type`, an EDB relation |
-//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::offset_key`], [`HybridAnalysis::edge_ext`], [`HybridAnalysis::used_prefix`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
+//! | B | **the SCC**: [`HybridAnalysis::edge`], [`HybridAnalysis::points`], [`HybridAnalysis::edge_at_offset`], [`HybridAnalysis::raw`], [`HybridAnalysis::arg_points`], [`HybridAnalysis::call_site`], [`HybridAnalysis::demand`], [`HybridAnalysis::witness`], [`HybridAnalysis::resolve`], [`HybridAnalysis::intent_str`], [`HybridAnalysis::index_acc`], [`HybridAnalysis::pub_edge`], [`HybridAnalysis::frame_key`], [`HybridAnalysis::frame_offset_key`], [`HybridAnalysis::global_store`], [`HybridAnalysis::store_at`], [`HybridAnalysis::arg_store_at`], [`HybridAnalysis::frame_edge`], [`HybridAnalysis::frame_points`], [`HybridAnalysis::frame_alias`], [`HybridAnalysis::frame_store_at`], [`HybridAnalysis::frame_used_prefix`], [`HybridAnalysis::frame_sym_at`], [`HybridAnalysis::root_key`], [`HybridAnalysis::out_key`], [`HybridAnalysis::pub_src`], [`HybridAnalysis::key_prefix`], [`HybridAnalysis::offset_key`], [`HybridAnalysis::edge_ext`], [`HybridAnalysis::used_prefix`] (the frame's rows are `edge` and `points` rows of [`ctadl_index::facts::GLOBAL_FRAME`]) | `!delivery_arg`, a stratum-A relation, in `store_at` and `arg_store_at` |
 
 // Ascent expands a negated clause (`!formal_type(..)`) to a unit expression.
 #![allow(clippy::unused_unit)]
@@ -943,6 +950,36 @@ ascent_source! { hybrid_rules:
         let rest = dst.strip_prefix(k).unwrap_or_default(), if !rest.is_value(),
         path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, &rest);
 
+    // The frame's facts, with `p` supplying the symbolic value: `p`'s
+    // `$C.f ∋ w`, for a `w` of `p`'s own (a parameter path, say), cannot
+    // pool, so the rules that join a frame fact with it run in `p`, as they
+    // would if the frame's facts were `p`'s. The frame's side holds under
+    // `{true}`, so each result carries the condition of `p`'s row. The rows
+    // are `frame_alias`, `frame_store_at`, `frame_used_prefix` and
+    // `frame_sym_at` (see *Keyed joins*).
+    //
+    // The store rule: the frame's store `$C.f.g ⊇ $D.h` gives `w.g ⊇ $D.h`
+    // in `p`, a read edge, through which `p` reads the frame at `$D.h`.
+    edge(p.clone(), wr, src.clone(), cp.clone()) <--
+        frame_alias(k, p, w, cp), frame_store_at(k, rest, src),
+        path_set(ps), if let Some(wr) = admitted(ps, PathCheck::Store, w, None, rest);
+    // Source-side congruence over the paths the frame uses: `$C.f.g ∋ w.g`.
+    points(p.clone(), u.clone(), PtVal::Path(wr), cp.clone()) <--
+        frame_alias(k, p, w, cp), frame_used_prefix(k, rest, u),
+        path_set(ps), if let Some(wr) = admitted(ps, PathCheck::CongruenceSrc, w, None, rest);
+    // Closure, after source-side congruence or not: the frame's `$D.h ∋
+    // $C.f.g` (its load `$D.h ⊇ $C.f.g`, or a chain of them) gives `$D.h ∋
+    // w.g` in `p`. The frame needs no destination-side mirror and no store
+    // through a frame edge: when `$D.h ∋ $C.f`, its own store rule moves a
+    // store through `$D.h` onto `$C.f`, and its own congruence a value.
+    points(p.clone(), z.clone(), PtVal::Path(wr), cp.clone()) <--
+        frame_alias(k, p, w, cp), frame_sym_at(k, rest, z),
+        path_set(ps), if let Some(wr) = if rest.is_empty() {
+            Some(*w)
+        } else {
+            admitted(ps, PathCheck::CongruenceSrc, w, None, rest)
+        };
+
     // -- keyed joins (performance) ----------------------------------------
     //
     // Ascent runs every delta variant of a rule in the order its clauses are
@@ -1006,6 +1043,39 @@ ascent_source! { hybrid_rules:
     relation frame_points(AccessPath, PtVal, Conds);
     frame_points(w.clone(), v.clone(), cf.clone()) <--
         global_frame(fr), points(fr, w, v, cf);
+
+    /// `frame_alias(k, p, w, C)`: the `points` row `k ∋ w` of `p`, under
+    /// `C`, with `k` a global path and `w` a symbolic value of `p`'s own,
+    /// not a global, so the frame cannot hold it. Keyed by `k` for
+    /// `frame_store_at`, `frame_used_prefix` and `frame_sym_at`.
+    #[ds($crate::lat)]
+    relation frame_alias(AccessPath, Proc, AccessPath, Conds);
+    frame_alias(k.clone(), p.clone(), w.clone(), cp.clone()) <--
+        points(p, k, ?PtVal::Path(w), cp), if k.base.is_global(), if !w.base.is_global(),
+        if *p != GLOBAL_FRAME;
+
+    /// `frame_store_at(k, rest, src)`: the frame's `store_at` row, without
+    /// the frame's name or its `{true}`. Keyed by `k` for `frame_alias`.
+    #[ds($crate::grouped)]
+    relation frame_store_at(AccessPath, Path, AccessPath);
+    frame_store_at(k.clone(), rest.clone(), src.clone()) <--
+        store_at(fr, k, rest, src, _), if *fr == GLOBAL_FRAME;
+
+    /// `frame_used_prefix(k, rest, u)`: the frame's `used_prefix` row. Keyed
+    /// by `k` for `frame_alias`.
+    #[ds($crate::grouped)]
+    relation frame_used_prefix(AccessPath, Path, AccessPath);
+    frame_used_prefix(k.clone(), rest.clone(), u.clone()) <--
+        used_prefix(fr, k, rest, u), if *fr == GLOBAL_FRAME;
+
+    /// `frame_sym_at(k, rest, z)`: the frame's `z ∋ x` for a global path
+    /// `x = k·rest`, `k` being `x` or a proper prefix of it. Keyed by `k`
+    /// for `frame_alias`.
+    #[ds($crate::grouped)]
+    relation frame_sym_at(AccessPath, Path, AccessPath);
+    frame_sym_at(k, rest, z.clone()) <--
+        frame_points(z, ?PtVal::Path(x), _), if x.base.is_global(), path_set(ps),
+        for (k, rest) in std::iter::once((*x, Path::EMPTY)).chain(x.proper_prefixes(ps));
 
     /// `root_key(p, r, a)`: `a` is a key of `p`'s `points` and `r` is its
     /// root. Keyed by `(p, r)` for `out_key` and the deep reads.
@@ -1317,6 +1387,10 @@ macro_rules! lat_relations {
             arg_store_at __arg_store_at_ind_common,
             frame_edge __frame_edge_ind_common,
             frame_points __frame_points_ind_common,
+            frame_alias __frame_alias_ind_common,
+            frame_store_at __frame_store_at_ind_common,
+            frame_used_prefix __frame_used_prefix_ind_common,
+            frame_sym_at __frame_sym_at_ind_common,
             pub_src __pub_src_ind_common,
             edge_ext __edge_ext_ind_common,
             guard_alt __guard_alt_ind_common,

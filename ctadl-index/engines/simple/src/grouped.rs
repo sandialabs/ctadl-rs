@@ -847,6 +847,9 @@ macro_rules! grouped_rel_ind_common {
     ($name:ident, $ft:ty, [[0, 1], [0, 1, 2, 3]], $par:ident, ()) => {
         $crate::grouped::rel_ind_common!(@ $ft, C01, $par)
     };
+    ($name:ident, $ft:ty, [[], [0, 1], [0, 1, 2, 3]], $par:ident, ()) => {
+        $crate::grouped::rel_ind_common!(@ $ft, C01, $par)
+    };
     // One keyed index on other columns.
     ($name:ident, $ft:ty, [[0, 1], [1]], $par:ident, ()) => {
         $crate::grouped::rel_ind_common!(@ $ft, C1, $par)

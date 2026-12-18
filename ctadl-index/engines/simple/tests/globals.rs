@@ -617,6 +617,68 @@ fn store_under_guarded_call_program() -> Program {
     b.finish()
 }
 
+/// ```text
+/// init() { a = new A; $E.e = a; }
+/// st()   { $M.m.g = $E.e; }                 // the frame's store $M.m.g ⊇ $E.e
+/// ld()   { t = $M.m.h; $F.f = t; }          // the frame edge $F.f ⊇ $M.m.h
+/// dec(x) { $M.m = x; }                      // dec: $M.m ∋ par_0@dec
+/// main() { o = new O; b = new B; o.h = b; dec(o); y = o.g; }   // entry
+/// rd()   { z = $F.f; }
+/// ```
+///
+/// `$M.m` holds `dec`'s parameter, which the frame cannot hold, and the store
+/// through it and the load from below it are frame edges, in no procedure.
+fn frame_store_through_param_program() -> Program {
+    let mut b = B::default();
+    b.proc_("init", &[]);
+    b.alloc("I1", "init", "a", "lA", "A");
+    b.assign("I2", "init", global("E", "e"), &[], "a", &[]); // $E.e = a
+    b.proc_("st", &[]);
+    b.assign("S1", "st", global("M", "m"), &["g"], global("E", "e"), &[]); // $M.m.g = $E.e
+    b.proc_("ld", &[]);
+    b.assign("L1", "ld", "t", &[], global("M", "m"), &["h"]); // t = $M.m.h
+    b.assign("L2", "ld", global("F", "f"), &[], "t", &[]); // $F.f = t
+    b.proc_("dec", &["x"]);
+    b.assign("D1", "dec", global("M", "m"), &[], "x", &[]); // $M.m = x
+    b.entry("main", &[]);
+    b.alloc("M1", "main", "o", "lO", "O");
+    b.alloc("M2", "main", "b", "lB", "B");
+    b.assign("M3", "main", "o", &["h"], "b", &[]); // o.h = b
+    b.call("M4", "main", "dec", &["o"]);
+    b.assign("M5", "main", "y", &[], "o", &["g"]); // y = o.g
+    b.proc_("rd", &[]);
+    b.assign("R1", "rd", "z", &[], global("F", "f"), &[]); // z = $F.f
+    b.finish()
+}
+
+/// ```text
+/// init() { a = new A; $E.e = a; }
+/// cp()   { $A.a = $B.b; }                   // the frame edge $A.a ⊇ $B.b
+/// st()   { $A.a.f.g = $E.e; }               // the frame's store $A.a.f.g ⊇ $E.e
+/// dec(x) { $B.b.f = x; }                    // dec: $B.b.f ∋ par_0@dec
+/// main() { o = new O; dec(o); y = o.g; }    // entry
+/// ```
+///
+/// The store reaches `dec`'s parameter only through the frame edge: `$B.b.f`
+/// holds it, so `$A.a.f` does, and the store below `$A.a.f` lands below it.
+fn frame_store_through_aliased_param_program() -> Program {
+    let mut b = B::default();
+    b.proc_("init", &[]);
+    b.alloc("I1", "init", "a", "lA", "A");
+    b.assign("I2", "init", global("E", "e"), &[], "a", &[]); // $E.e = a
+    b.proc_("cp", &[]);
+    b.assign("C1", "cp", global("A", "a"), &[], global("B", "b"), &[]); // $A.a = $B.b
+    b.proc_("st", &[]);
+    b.assign("S1", "st", global("A", "a"), &["f", "g"], global("E", "e"), &[]); // $A.a.f.g = $E.e
+    b.proc_("dec", &["x"]);
+    b.assign("D1", "dec", global("B", "b"), &["f"], "x", &[]); // $B.b.f = x
+    b.entry("main", &[]);
+    b.alloc("M1", "main", "o", "lO", "O");
+    b.call("M2", "main", "dec", &["o"]);
+    b.assign("M3", "main", "y", &[], "o", &["g"]); // y = o.g
+    b.finish()
+}
+
 fn all_programs() -> Vec<(&'static str, Program)> {
     vec![
         ("static_receiver", static_receiver_program()),
@@ -654,6 +716,14 @@ fn all_programs() -> Vec<(&'static str, Program)> {
         (
             "store_under_guarded_call",
             store_under_guarded_call_program(),
+        ),
+        (
+            "frame_store_through_param",
+            frame_store_through_param_program(),
+        ),
+        (
+            "frame_store_through_aliased_param",
+            frame_store_through_aliased_param_program(),
         ),
     ]
 }
@@ -1142,4 +1212,53 @@ fn a_store_into_a_global_under_a_guarded_call_pools_unconditionally() {
     assert_eq!(published_about_globals(&h, &p("q")), Vec::<String>::new());
     assert_eq!(global_keyed(&h, &p("main")), Vec::<String>::new());
     assert_eq!(always_objs(&h, &frame(), &cf), set(&["{lA}"]));
+}
+
+// The frame's store through a parameter (`MultiFormatReader.decode` in
+// remote_control_smack): `dec` puts its parameter in `$M.m`, and the store
+// `$M.m.g ⊇ $E.e` and the load `$F.f ⊇ $M.m.h` are frame edges. `dec` gets
+// both as if they were its own: the store `par_0.g ⊇ $E.e`, a read edge
+// through which `par_0.g` holds the frame's `lA`, and the load: `$M.m.h ∋
+// par_0.h` (and `$M.m.g ∋ par_0.g`, the frame uses `$M.m.g` too) and,
+// through the frame edge, `$F.f ∋ par_0.h`, all published under `{true}` as
+// flows into globals from a parameter. So `main`, which
+// passes `o`, gets `lA` at `o.g`, and its own `lB` at `o.h` reaches `$F.f`
+// and an unrelated reader of it.
+#[test]
+fn a_frame_store_through_a_parameter_held_at_a_global() {
+    let h = run_hybrid(&frame_store_through_param_program());
+    let mut dec = rendered(&h.summaries(), "dec");
+    dec.sort();
+    assert_eq!(
+        dec,
+        [
+            "$F.f ⊇ par_0@dec.h",
+            "$M.m ⊇ par_0@dec",
+            "$M.m.g ⊇ par_0@dec.g",
+            "$M.m.h ⊇ par_0@dec.h",
+            "par_0@dec.g ⊇ $E.e",
+            "par_0@dec.g ⊇ {lA}",
+        ]
+    );
+    assert_eq!(always_objs(&h, &p("main"), &lv("y")), set(&["{lA}"]));
+    assert_eq!(always_objs(&h, &frame(), &gp("F", "f", &[])), set(&["{lB}"]));
+    assert_eq!(always_objs(&h, &p("rd"), &lv("z")), set(&["{lB}"]));
+    assert_eq!(frame_non_global_paths(&h), Vec::<String>::new());
+}
+
+// A parameter held at a global reaches the frame's store through a frame
+// edge: `dec` holds `par_0` at `$B.b.f`, and the store is below `$A.a.f`.
+// The frame's own store rule moves it onto `$B.b.f.g`, since the frame's
+// `$A.a ∋ $B.b`, and from there it lands at `par_0.g` in `dec`, so `main`
+// gets `lA` at `o.g`. The frame's `$A.a.f ∋ $B.b.f` gives `dec` the load
+// `$A.a.f ∋ par_0` too.
+#[test]
+fn a_frame_store_through_a_parameter_aliased_by_a_frame_edge() {
+    let h = run_hybrid(&frame_store_through_aliased_param_program());
+    let dec = rendered(&h.summaries(), "dec");
+    for row in ["$A.a.f ⊇ par_0@dec", "par_0@dec.g ⊇ $E.e", "par_0@dec.g ⊇ {lA}"] {
+        assert!(dec.iter().any(|r| r == row), "{row} missing from {dec:?}");
+    }
+    assert_eq!(always_objs(&h, &p("main"), &lv("y")), set(&["{lA}"]));
+    assert_eq!(frame_non_global_paths(&h), Vec::<String>::new());
 }

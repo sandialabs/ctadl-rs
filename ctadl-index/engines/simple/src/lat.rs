@@ -251,6 +251,7 @@ macro_rules! cols {
 cols!(CNone for (A a, B b, C c) key () val (A a, B b, C c));
 cols!(C0 for (A a, B b) key (A a) val (B b));
 cols!(C0 for (A a, B b, C c) key (A a) val (B b, C c));
+cols!(C0 for (A a, B b, C c, D d) key (A a) val (B b, C c, D d));
 cols!(C01 for (A a, B b, C c) key (A a, B b) val (C c));
 cols!(C01 for (A a, B b, C c, D d) key (A a, B b) val (C c, D d));
 cols!(C1 for (A a, B b, C c) key (B b) val (A a, C c));
