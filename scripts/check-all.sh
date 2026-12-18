@@ -17,6 +17,8 @@ cargo test --release -p dex-reader -p jvm-reader --no-run
 cargo test --release -p lsm --test mmap_props --no-run
 cargo build -p xtask
 cargo build --workspace --bin ctadl
+nix build --no-link .#hybrid-set-miri
+miri_seed=$(date -u +%Y%m%d)
 
 suites=(
   "workspace-tests|cargo test --workspace"
@@ -25,6 +27,10 @@ suites=(
   "jvm-reader|cargo test --release -p jvm-reader"
   "lsm-props|env PROPTEST_CASES=4096 cargo test --release -p lsm --test mmap_props"
   "verus|scripts/verus.sh ."
+  # The nightly workflow's Miri runs, at its dated seed; each builds in a copy of the tree.
+  "miri|nix run .#hybrid-set-miri -- --seed $miri_seed --scale 16"
+  "miri-tree-borrows|nix run .#hybrid-set-miri -- --seed $miri_seed --scale 16 --tree-borrows"
+  "miri-s390x|nix run .#hybrid-set-miri -- --seed $miri_seed --scale 16 --target s390x-unknown-linux-gnu"
 )
 
 if parallel --version 2>/dev/null | grep -q 'GNU parallel'; then

@@ -71,6 +71,26 @@
             ++ rustToolchainFile.components
           )
         );
+        # The nightly that runs hybrid-set under Miri (./nix/miri.nix). Pinned
+        # here, apart from rust-toolchain.toml and from `nix flake update`; to
+        # bump it, change `date` and `sha256` (the hash of that nightly's
+        # manifest) together, to a date whose manifest has `miri` for every
+        # system CI and developers use.
+        miriRelease = {
+          channel = "nightly";
+          date = "2026-12-17";
+          sha256 = "sha256-iYq3yUUA1KLhhav1IiE+kxxbum8asjgQNxhn6tzS7n8=";
+        };
+        miriDist = fenix.packages.${system}.toolchainOf miriRelease;
+        miriToolchain = fenix.packages.${system}.combine (
+          map (c: miriDist.${c}) [
+            "rustc"
+            "cargo"
+            "rust-std"
+            "rust-src"
+            "miri"
+          ]
+        );
         naersk-lib = pkgs.callPackage naersk {
           cargo = rustToolchain;
           rustc = rustToolchain;
@@ -114,6 +134,11 @@
         cil = import ./nix/cil.nix { inherit pkgs cecil dnlib; };
 
         verus = import ./nix/verus.nix { inherit pkgs fenix; };
+
+        miri = import ./nix/miri.nix {
+          inherit pkgs miriToolchain;
+          src = ./.;
+        };
 
         # The external toolchain `xtask regression` expects on PATH.
         # Deliberately excludes this repo's own package so that the
@@ -202,6 +227,8 @@
         packages.ctadl-souffle = ctadl-souffle.packages.${system}.ctadl-full;
         packages.checksarif = checksarif;
         packages.verus = verus;
+        packages.miri-sysroot = miri.sysroot;
+        packages.hybrid-set-miri = miri.run;
         # Example target binaries live under `legacyPackages` rather than
         # `packages` on purpose: `nix flake check` requires every
         # `packages.<system>.<name>` to be a flat derivation, but this is a
@@ -231,6 +258,10 @@
         # they run as a plain cargo job in the `test` workflow. Nix is reserved
         # for the expensive regression suite, whose toolchain (ctadl + ghidra +
         # the Android SDK) is what makes a reproducible Nix environment worthwhile.
+        # One exception runs per PR: `hybrid-set-miri`, from the `miri` workflow,
+        # because its toolchain is a pinned nightly only this flake provides. The
+        # nightly workflow's Miri runs are `apps.hybrid-set-miri`, not a check,
+        # because each needs a fresh seed.
         checks =
           let
             # The expensive regression suite: every frontend's source-sink taint
@@ -346,6 +377,7 @@
             inherit regression lsm-property-tests;
             verus = verusCheck;
             inherit (android) dex-reader-tests jvm-reader-tests;
+            hybrid-set-miri = miri.check;
           };
 
         # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` workflow's checks and
@@ -373,6 +405,13 @@
               '';
             }
           }/bin/check-all";
+        };
+
+        # `nix run .#hybrid-set-miri -- --help`: hybrid-set's tests under Miri, offline,
+        # in a copy of the tree; the nightly workflow runs it with a dated seed.
+        apps.hybrid-set-miri = {
+          type = "app";
+          program = "${miri.run}/bin/hybrid-set-miri";
         };
 
         formatter = pkgs.nixfmt;
@@ -445,6 +484,20 @@
               export ANDROID_LLDB_SERVER
             '';
           };
+
+        # `nix develop .#miri -c cargo miri nextest run -p hybrid-set`: Miri in this
+        # checkout, under its target dir, with the PR run's flags and seed.
+        devShells.miri = pkgs.mkShell {
+          packages = [
+            miriToolchain
+            pkgs.cargo-nextest
+          ];
+          inherit (miri.shellEnv) MIRI_SYSROOT MIRIFLAGS;
+          # sccache cannot wrap Miri.
+          shellHook = ''
+            unset RUSTC_WRAPPER CARGO_BUILD_RUSTC_WRAPPER
+          '';
+        };
       }
     );
 }

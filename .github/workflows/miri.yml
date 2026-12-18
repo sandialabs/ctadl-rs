@@ -1,0 +1,50 @@
+name: Miri
+
+# Runs hybrid-set's tests under Miri at a fixed seed (the `hybrid-set-miri` flake check), on
+# pull requests and pushes to main that touch hybrid-set or the Miri toolchain. The toolchain
+# is a pinned nightly from the flake, so this job runs nix, not a Rust toolchain action.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "hybrid-set/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/miri.nix"
+      - ".github/workflows/miri.yml"
+  pull_request:
+    paths:
+      - "hybrid-set/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "flake.nix"
+      - "flake.lock"
+      - "nix/miri.nix"
+      - ".github/workflows/miri.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Needed for the (tokenless, OIDC-based) FlakeHub Nix cache.
+  id-token: write
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Set up Nix build cache
+        uses: DeterminateSystems/flakehub-cache-action@main
+
+      - name: Run hybrid-set under Miri
+        run: nix build --print-build-logs '.#checks.x86_64-linux.hybrid-set-miri'
