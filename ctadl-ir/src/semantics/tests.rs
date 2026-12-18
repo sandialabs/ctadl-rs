@@ -422,3 +422,35 @@ fn nothing_is_passed_for_a_global_at_a_call() {
     let o = p.eval();
     assert_eq!(reached(&o), 1, "{o:?}");
 }
+
+/// `x = source(); y.f = x; z = y.f.g` places labels at `[]` and `[#value]` (the source labels
+/// `x` and `x.#value`, S17) and at `[f]` and `[f, #value]` (the store carries both under `f`),
+/// and at no path ending in `g`.
+#[test]
+#[ignore = "red: phase 13"]
+fn labeled_paths_are_where_labels_sit() {
+    let mut p = P::new();
+    p.function("F", 0, 0, |fd| {
+        let x = local(fd, "x");
+        let y = local(fd, "y");
+        let z = local(fd, "z");
+        (
+            vec![
+                src(&x),
+                StatementKind::store(y.clone(), f("f"), Exp::variable(x)),
+                StatementKind::assign(z, [Exp::path(ap(&y, &[f("f"), f("g")]))]),
+            ],
+            vec![],
+        )
+    });
+    let o = p.eval();
+    let want: BTreeSet<Vec<PathSegment>> = [
+        vec![],
+        vec![PathSegment::Value],
+        vec![f("f")],
+        vec![f("f"), PathSegment::Value],
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(o.labeled_paths, want, "{o:?}");
+}

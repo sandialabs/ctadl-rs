@@ -19,9 +19,10 @@
 use std::path::{Path, PathBuf};
 
 use ctadl_ascent::codegen::flowy::{
-    Direction, ROWS, engine_observable, reference_observable, without_sinks_on_own_source,
+    Direction, ROWS, engine_observable, engine_run, flowy_index_facts, reference_observable,
+    without_sinks_on_own_source,
 };
-use ctadl_ascent::index_engine::IndexConfig;
+use ctadl_ascent::index_engine::{IndexConfig, taint_index_with_config};
 
 fn corpus() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -144,4 +145,51 @@ fn engines_match_the_reference_up_to_the_register() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// `engine_run` answers what `engine_observable` does on every corpus file a program of which
+/// compiles, reaching its fixpoint with a non-empty admissible set.
+#[test]
+#[ignore = "red: phase 13"]
+fn engine_run_agrees_with_engine_observable() {
+    for file in corpus() {
+        if std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("// expect-error:")
+        {
+            continue;
+        }
+        let run = engine_run(&file, IndexConfig::default()).unwrap();
+        assert_eq!(
+            run.observable,
+            engine_observable(&file, IndexConfig::default()).unwrap(),
+            "{}",
+            file.display()
+        );
+        assert_eq!(run.stop_reason, None, "{}", file.display());
+        assert!(!run.admissible.is_empty(), "{}", file.display());
+    }
+}
+
+/// Indexing `flowy_index_facts` of a corpus file gives the admissible set `engine_run` reports.
+#[test]
+#[ignore = "red: phase 13"]
+fn index_facts_index_to_engine_run() {
+    for file in corpus() {
+        if std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("// expect-error:")
+        {
+            continue;
+        }
+        let run = engine_run(&file, IndexConfig::default()).unwrap();
+        let programs = ctadl_flowy::compile_programs(&file).unwrap();
+        let (facts, source_info) = flowy_index_facts(&programs);
+        let mut indexed =
+            taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites)).paths;
+        let mut admissible = run.admissible;
+        indexed.sort();
+        admissible.sort();
+        assert_eq!(indexed, admissible, "{}", file.display());
+    }
 }

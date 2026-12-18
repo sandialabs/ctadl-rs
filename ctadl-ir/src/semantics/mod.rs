@@ -157,6 +157,9 @@ pub struct Outcome {
     pub unresolved: BTreeSet<String>,
     /// Whether a bound of [`Config`] cut the evaluation short.
     pub truncated: bool,
+    /// The paths, each relative to its variable, at which the run placed any label (taint,
+    /// target, class or string), the empty path included.
+    pub labeled_paths: BTreeSet<Vec<PathSegment>>,
 }
 
 /// Puts every function of `program` in SSA form, pruning unreachable blocks first. A function

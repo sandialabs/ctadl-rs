@@ -580,6 +580,32 @@ pub const ROWS: &[(&str, Direction)] = &[
     ("mem2reg full", Direction::Loses),
 ];
 
+/// What the index and the query compute for a flowy program with no models, and how the index run
+/// went.
+pub struct EngineRun {
+    /// The observable, as [`engine_observable`] gives it.
+    pub observable: std::collections::BTreeSet<String>,
+    /// Which limit of the [`IndexConfig`] stopped the index run; `None` when it reached its
+    /// fixpoint.
+    pub stop_reason: Option<crate::index_engine::stop::StopReason>,
+    /// The admissible paths the index ran with ([`IndexResult::paths`]).
+    pub admissible: Vec<(fx::Path,)>,
+}
+
+/// Compiles, indexes and queries a flowy file as [`engine_observable`] does, and also returns the
+/// index run's stop reason and admissible paths.
+pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Result<EngineRun> {
+    let _ = (file, config);
+    todo!()
+}
+
+/// The index's input facts for compiled flowy programs, indexed as one project, and the source
+/// info that names their functions: the code generation half of [`engine_run`].
+pub fn flowy_index_facts(programs: &[flowy::FlowyProgram]) -> (IndexFacts, IndexSourceInfo) {
+    let _ = programs;
+    todo!()
+}
+
 /// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
 /// it needs to name the sinks.
 pub(crate) struct FlowyQueryFacts {
