@@ -1002,8 +1002,8 @@ pub fn index(
             memory_limit_bytes,
             reached_fixpoint,
             stop_reason,
-            engine: Some(engine.to_string()),
-            conds: Some(cond_mode.to_string()),
+            engine: engine.to_string(),
+            conds: cond_mode.to_string(),
         }),
     )?;
     log::info!("wrote index to {}", path.display());

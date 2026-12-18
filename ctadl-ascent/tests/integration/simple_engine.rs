@@ -364,7 +364,7 @@ fn imported_xfer(name: &str) -> AnalysisProject {
 }
 
 /// The engine `project`'s index record names.
-fn recorded_engine(project: &AnalysisProject) -> Option<String> {
+fn recorded_engine(project: &AnalysisProject) -> String {
     project
         .index_config()
         .and_then(|c| c.engine)
@@ -413,8 +413,8 @@ fn the_default_engine_is_simple_unless_overridden() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(
-            recorded_engine(&project).as_deref(),
-            Some("simple"),
+            recorded_engine(&project),
+            "simple",
             "variable {var:?}, flag {flag:?}"
         );
     }

@@ -201,8 +201,8 @@ pub const PROJECT_CONFIG_FILE: &str = "project_config.json";
 ///   `global_flow.parquet`, the program-level flows between globals.
 /// - `9`: the index engine is the simple Hybrid Inlining design (`docs/port-changes.md`). A
 ///   saved path may hold an index segment, `.[c]` or `.[π]`, which an older reader rejects;
-///   `index_config.json`'s engine record no longer has `alias_rule` or `context_insensitive`,
-///   which an older reader requires.
+///   `index_config.json`'s engine record no longer has `alias_rule` or `hybrid_context`, which
+///   an older reader requires.
 pub const INDEX_FORMAT_VERSION: &str = "9";
 
 /// The front-end convention options set in the environment to something other than their
@@ -272,14 +272,10 @@ pub struct EngineRecord {
     /// fixpoint.
     #[serde(default)]
     pub stop_reason: Option<String>,
-    /// The engine that ran the fixpoint, always `simple`; `None` for a record written before
-    /// this field existed.
-    #[serde(default)]
-    pub engine: Option<String>,
-    /// How the fixpoint represented a fact's conditions (`--conds`), `dnf` or `cartesian`;
-    /// `None` for a record written before this field existed, which is `dnf`.
-    #[serde(default)]
-    pub conds: Option<String>,
+    /// The engine that ran the fixpoint, always `simple`.
+    pub engine: String,
+    /// How the fixpoint represented a fact's conditions (`--conds`), `dnf` or `cartesian`.
+    pub conds: String,
 }
 
 fn reached_fixpoint_default() -> bool {
@@ -1366,6 +1362,8 @@ mod tests {
                 "alias_rule": true,
                 "deref_paths": false,
                 "mem2reg": "off",
+                "engine": "simple",
+                "conds": "dnf",
             },
         }))
         .expect("old engine record");
@@ -1374,7 +1372,7 @@ mod tests {
         assert!(engine.reached_fixpoint);
         assert_eq!(engine.memory_limit_bytes, None);
         assert_eq!(engine.stop_reason, None);
-        assert_eq!(engine.engine, None);
+        assert_eq!(engine.engine, "simple");
     }
 
     /// Hashes an artifact as `hash_artifact` does, but reads each file whole: the reference
