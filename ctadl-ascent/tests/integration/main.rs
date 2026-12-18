@@ -16,6 +16,7 @@ mod flowy_tests;
 mod global_ports;
 mod jni_summary;
 mod json_error_handling;
+mod local_ports;
 mod lua_model_externals;
 mod migration_equivalence;
 mod mixed_directory;
