@@ -118,10 +118,10 @@ being depth 1. The printer refuses a program nested deeper: it writes nothing,
 prints `code objects nest deeper than 1000` to stderr and exits 1, so the import
 fails. Only generated code nests that deep.
 
-The reader assumes the bound and does not check it. It recurses once per
-level; within the bound it fits in the 16 MiB stack imports run on. A deeper
-text is outside the format, and the reader may overflow its stack on one, which
-aborts the process.
+The reader checks the bound too: a text nested deeper is outside the format,
+and the reader rejects it with `code objects nest deeper than 1000` at the
+first block too deep, without reading past it. It recurses once per level;
+within the bound it fits in the 16 MiB stack imports run on.
 
 ## Errors
 

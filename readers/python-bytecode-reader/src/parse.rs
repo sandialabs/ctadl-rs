@@ -3,7 +3,7 @@
 //! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Each
 //! record's fields come in a fixed order, each exactly once. See `FORMAT.md`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use peg::Parse;
 
@@ -13,9 +13,9 @@ use crate::model::*;
 /// The only `bytecode_format` version this reader understands.
 pub const SUPPORTED_FORMAT_VERSION: u32 = 2;
 
-/// The deepest nesting of `code_object` blocks the printer ever writes; the
-/// module's block is depth 1. The printer refuses a program nested deeper, so
-/// the reader never sees such a text.
+/// The deepest nesting of `code_object` blocks in the format; the module's
+/// block is depth 1. The printer refuses a program nested deeper, and the
+/// reader rejects a text nested deeper.
 pub const MAX_NESTING: usize = 1000;
 
 /// Parse stable bytecode text into a [`BytecodeFile`].
@@ -25,16 +25,16 @@ pub const MAX_NESTING: usize = 1000;
 /// Otherwise a text not in the grammar is [`ParseError::Syntax`], and a text in
 /// the grammar with a value that does not convert (an integer overflow, a bad
 /// surrogate pair) is [`ParseError::Extract`] for the first such value in the
-/// text. Never panics on any input.
+/// text. A `code_object` block nested deeper than [`MAX_NESTING`] is
+/// [`ParseError::Extract`] at that block, the parse stopping there. Never panics
+/// on any input.
 ///
-/// Precondition: `code_object` blocks nest at most [`MAX_NESTING`] deep, which
-/// holds for every text the printer writes. The parser recurses once per level
-/// and does not check the depth; within the bound it fits in the 16 MiB stack
-/// imports run on, and a deeper text may overflow the stack, which aborts the
-/// process.
+/// The parser recurses once per nesting level; within the bound it fits in the
+/// 16 MiB stack imports run on.
 pub fn parse(input: &str) -> Result<BytecodeFile, ParseError> {
     let errors = RefCell::new(Vec::new());
-    let (at, version) = bytecode::header(input, &errors).map_err(syntax_error)?;
+    let (at, version) =
+        bytecode::header(input, &errors, &Cell::new(false)).map_err(syntax_error)?;
     let format_version = version
         .parse::<u32>()
         .map_err(|e| extract_error(input, at, format!("invalid u32 `{version}`: {e}")))?;
@@ -50,7 +50,14 @@ pub fn parse(input: &str) -> Result<BytecodeFile, ParseError> {
     }
     // A failed parse runs a second time to collect the expected set, so its
     // `errors` hold duplicates; they are dropped with it.
-    let code_objects = bytecode::file(input, &errors).map_err(syntax_error)?;
+    let too_deep = Cell::new(false);
+    let code_objects = match bytecode::file(input, &errors, &too_deep) {
+        Ok(code_objects) => code_objects,
+        // A block nested too deep fails the parse; its entry in `errors` is
+        // reported below in place of the syntax error that failure becomes.
+        Err(_) if too_deep.get() => Vec::new(),
+        Err(e) => return Err(syntax_error(e)),
+    };
     if let Some((at, message)) = errors.into_inner().into_iter().min_by_key(|(at, _)| *at) {
         return Err(extract_error(input, at, message));
     }
@@ -81,20 +88,35 @@ peg::parser! {
     // `errors` collects each value that does not convert, with its offset and
     // why. An ordered choice fails on its first token, before any converting
     // action runs, so on a successful parse every entry is from the final parse.
-    grammar bytecode(errors: &RefCell<Vec<(usize, String)>>) for str {
+    // `too_deep` is set when a block nested past `MAX_NESTING` fails the parse,
+    // whose entry in `errors` says where.
+    grammar bytecode(errors: &RefCell<Vec<(usize, String)>>, too_deep: &Cell<bool>) for str {
         /// The header's version: its offset and text.
         #[no_eof]
         pub rule header() -> (usize, &'input str) = _ kw("bytecode_format") _ v:int_text() { v }
 
         pub rule file() -> Vec<CodeObject>
-            = _ kw("bytecode_format") _ int_text() _ cs:(code_object() ++ _) _ { cs }
+            = _ kw("bytecode_format") _ int_text() _ cs:(code_object(1) ++ _) _ { cs }
 
         // The recursive path: the fields are read by a rule of their own, so
-        // each nesting level costs one small frame.
-        rule code_object() -> CodeObject
-            = kw("code_object") _ "{" _ co:code_fields() _
-              instructions:(instruction() ** _) _ nested_code_objects:(code_object() ** _) _ "}"
+        // each nesting level costs one small frame. `depth` is this block's.
+        rule code_object(depth: usize) -> CodeObject
+            = at:position!() kw("code_object") nesting(at, depth) _ "{" _ co:code_fields() _
+              instructions:(instruction() ** _) _
+              nested_code_objects:(code_object(depth + 1) ** _) _ "}"
             { CodeObject { instructions, nested_code_objects, ..co } }
+
+        // Fails a block deeper than `MAX_NESTING` before it recurses further.
+        rule nesting(at: usize, depth: usize)
+            = {?
+                if depth <= MAX_NESTING {
+                    Ok(())
+                } else {
+                    errors.borrow_mut().push((at, format!("code objects nest deeper than {MAX_NESTING}")));
+                    too_deep.set(true);
+                    Err("code_object nested at most MAX_NESTING deep")
+                }
+            }
 
         rule code_fields() -> CodeObject
             = kw("name") _ name:string() _
