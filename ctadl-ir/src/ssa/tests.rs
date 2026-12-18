@@ -699,3 +699,19 @@ fn test_phi_order_deterministic() {
         assert_eq!(first, transformed());
     }
 }
+
+/// Every register row a differential pass names is one of the register's rows for the passes
+/// (`docs/limitations.md`), written out here since this crate cannot read the register's mirror.
+#[test]
+fn differential_pass_rows_are_register_rows() {
+    const PASS_ROWS: &[&str] = &["mem2reg window", "mem2reg full", "copy_prop"];
+    for pass in differential_passes() {
+        for row in pass.rows {
+            assert!(
+                PASS_ROWS.contains(row),
+                "{}: `{row}` is not a pass row of the register",
+                pass.name
+            );
+        }
+    }
+}

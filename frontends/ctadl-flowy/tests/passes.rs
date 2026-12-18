@@ -17,7 +17,7 @@ use std::path::Path;
 use common::{corpus, expected_error, rendered, tnt_programs};
 use ctadl_ir::cir::Program;
 use ctadl_ir::semantics::{Config, Ports, evaluate_programs, ssa_form};
-use ctadl_ir::ssa::{self, EscapePolicy, Mem2Reg, Pipeline};
+use ctadl_ir::ssa;
 
 /// The flowy builtins, by name: before SSA, flowy's `source` and `sink` are still calls.
 fn ports() -> Ports {
@@ -26,70 +26,6 @@ fn ports() -> Ports {
         sinks: ["sink", "errsink"].map(String::from).into(),
         ..Ports::default()
     }
-}
-
-/// A pass, applied to the program before SSA, or after it when `after_ssa`.
-struct Pass {
-    name: &'static str,
-    after_ssa: bool,
-    run: fn(&mut Program),
-}
-
-fn passes() -> Vec<Pass> {
-    vec![
-        Pass {
-            name: "dead_temps",
-            after_ssa: false,
-            run: ssa::eliminate_dead_temps,
-        },
-        Pass {
-            name: "coalesce",
-            after_ssa: false,
-            run: ssa::coalesce_copies,
-        },
-        Pass {
-            name: "mem2reg window:8",
-            after_ssa: false,
-            run: |p| {
-                ssa::promote_stack_slots(p, EscapePolicy::Window(8));
-            },
-        },
-        Pass {
-            name: "mem2reg above",
-            after_ssa: false,
-            run: |p| {
-                ssa::promote_stack_slots(p, EscapePolicy::AllAbove);
-            },
-        },
-        Pass {
-            name: "mem2reg full",
-            after_ssa: false,
-            run: |p| {
-                ssa::promote_stack_slots(
-                    p,
-                    Mem2Reg {
-                        escape: EscapePolicy::Window(8),
-                        full_above: Some(0),
-                    },
-                );
-            },
-        },
-        Pass {
-            name: "copy_prop",
-            after_ssa: true,
-            run: ssa::propagate_copies,
-        },
-        Pass {
-            name: "compose_loads",
-            after_ssa: true,
-            run: ssa::compose_loads,
-        },
-        Pass {
-            name: "pipeline",
-            after_ssa: false,
-            run: |p| ssa::run_pipeline(p, Pipeline::index_default()),
-        },
-    ]
 }
 
 /// The passes a program's `// passes: <how> ...` line names, `how` being `loses` or `adds`.
@@ -130,7 +66,7 @@ fn check(file: &Path) -> Vec<String> {
     let losses = declared(&text, "loses");
     let adds = declared(&text, "adds");
     let mut out = Vec::new();
-    for pass in passes() {
+    for pass in ssa::differential_passes() {
         let mut programs = if pass.after_ssa {
             ssa_input.clone()
         } else {

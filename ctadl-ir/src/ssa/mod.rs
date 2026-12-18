@@ -249,6 +249,86 @@ impl Default for Pipeline {
     }
 }
 
+/// One IR pass as the differential test of the passes against the reference implementation of
+/// the semantics (S18 of `docs/ir.md`) runs it.
+pub struct DifferentialPass {
+    /// The pass's name, as a corpus program's `// passes:` line names it.
+    pub name: &'static str,
+    /// Whether the pass runs on the program's SSA form; otherwise it runs before SSA.
+    pub after_ssa: bool,
+    pub run: fn(&mut Program),
+    /// The rows of the approximations register (`docs/limitations.md`) the pass may show, by the
+    /// register's names. They mirror the register, which is the authority.
+    pub rows: &'static [&'static str],
+}
+
+/// The passes the differential test runs, each alone, and the whole [`Pipeline::index_default`]
+/// last.
+pub fn differential_passes() -> Vec<DifferentialPass> {
+    vec![
+        DifferentialPass {
+            name: "dead_temps",
+            after_ssa: false,
+            run: eliminate_dead_temps,
+            rows: &[],
+        },
+        DifferentialPass {
+            name: "coalesce",
+            after_ssa: false,
+            run: coalesce_copies,
+            rows: &[],
+        },
+        DifferentialPass {
+            name: "mem2reg window:8",
+            after_ssa: false,
+            run: |p| {
+                promote_stack_slots(p, EscapePolicy::Window(8));
+            },
+            rows: &["mem2reg window"],
+        },
+        DifferentialPass {
+            name: "mem2reg above",
+            after_ssa: false,
+            run: |p| {
+                promote_stack_slots(p, EscapePolicy::AllAbove);
+            },
+            rows: &[],
+        },
+        DifferentialPass {
+            name: "mem2reg full",
+            after_ssa: false,
+            run: |p| {
+                promote_stack_slots(
+                    p,
+                    Mem2Reg {
+                        escape: EscapePolicy::Window(8),
+                        full_above: Some(0),
+                    },
+                );
+            },
+            rows: &["mem2reg full"],
+        },
+        DifferentialPass {
+            name: "copy_prop",
+            after_ssa: true,
+            run: propagate_copies,
+            rows: &["copy_prop"],
+        },
+        DifferentialPass {
+            name: "compose_loads",
+            after_ssa: true,
+            run: compose_loads,
+            rows: &[],
+        },
+        DifferentialPass {
+            name: "pipeline",
+            after_ssa: false,
+            run: |p| run_pipeline(p, Pipeline::index_default()),
+            rows: &["mem2reg window", "copy_prop"],
+        },
+    ]
+}
+
 /// Runs the passes that `p` selects, in the only order that is valid for them, on one thread.
 ///
 /// Anything that reads an import and then generates facts should call this (or
