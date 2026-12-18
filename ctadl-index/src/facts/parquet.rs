@@ -119,8 +119,8 @@ pub trait EncodeColumns<T> {
 }
 
 pub trait DecodeColumns<T> {
-    /// Decodes tuples from the given batch
-    fn decode_tuples(names: &[&str], batch: &RecordBatch) -> Vec<T>;
+    /// Decodes tuples from the given batch, or says which column does not decode.
+    fn decode_tuples(names: &[&str], batch: &RecordBatch) -> Result<Vec<T>, Error>;
 }
 
 pub trait EncodeColumn<T> {
@@ -130,8 +130,8 @@ pub trait EncodeColumn<T> {
 }
 
 pub trait DecodeColumn<T> {
-    /// Decodes the records from the given batch
-    fn into_decode_array(name: &str, batch: &RecordBatch) -> impl IntoIterator<Item = T>;
+    /// Decodes the records from the given batch, or says why the column does not decode.
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<T>, Error>;
 }
 
 // ---------------------------------------------------------------------------
@@ -157,17 +157,36 @@ impl Reader {
         let file = File::open(&self.path)
             .map_err(Error::from)
             .err_context(|| format!("opening parquet file: {}", self.path.display()))?;
-        let rdr = ParquetRecordBatchReaderBuilder::try_new(file)
+        let mut rdr = ParquetRecordBatchReaderBuilder::try_new(file)
             .and_then(|b| b.build())
             .map_err(Error::Parquet)
             .err_context(|| format!("reading parquet file: {}", self.path.display()))?;
+        let context = || format!("reading parquet file: {}", self.path.display());
         let mut result = Vec::new();
-        for batch_result in rdr {
-            let batch = batch_result.unwrap();
-            result.extend(DefaultDecoder::decode_tuples(column_names, &batch));
+        // Some damaged pages trip an assertion inside the parquet crate rather than returning an
+        // error. `rdr` is not used again after a panic, so its state cannot be observed broken.
+        while let Some(batch) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rdr.next()))
+                .map_err(|payload| Error::ParquetPanic(panic_message(payload.as_ref())))
+                .err_context(context)?
+        {
+            let batch = batch.map_err(Error::Arrow).err_context(context)?;
+            result
+                .extend(DefaultDecoder::decode_tuples(column_names, &batch).err_context(context)?);
         }
         result.shrink_to_fit();
         Ok(result)
+    }
+}
+
+/// The message a panic carries, when it is a string.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    match payload.downcast_ref::<&str>() {
+        Some(message) => (*message).to_owned(),
+        None => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "a panic with no message".to_owned()),
     }
 }
 
@@ -249,6 +268,41 @@ pub struct DefaultEncoder {}
 /// Decoder struct for all the decoding traits. Not for instantiating
 pub struct DefaultDecoder {}
 
+/// The error for column `column` of a fact file, which does not decode: `what` says why.
+fn corrupt(column: &str, what: impl std::fmt::Display) -> Error {
+    Error::CorruptColumn {
+        column: column.to_owned(),
+        what: what.to_string(),
+    }
+}
+
+/// The column `name` of `batch`, as the arrow array `A`.
+fn column<'a, A: Array + 'static>(name: &str, batch: &'a RecordBatch) -> Result<&'a A, Error> {
+    let col = batch
+        .column_by_name(name)
+        .ok_or_else(|| corrupt(name, "missing"))?;
+    col.as_any().downcast_ref::<A>().ok_or_else(|| {
+        corrupt(
+            name,
+            format!(
+                "holds {}, not {}",
+                col.data_type(),
+                std::any::type_name::<A>()
+            ),
+        )
+    })
+}
+
+/// `v`, or an error naming column `column` and saying `what` it lacks.
+fn expect<T>(column: &str, v: Option<T>, what: &str) -> Result<T, Error> {
+    v.ok_or_else(|| corrupt(column, what))
+}
+
+/// A row of a column read as non-null: null is an error.
+fn present<T>(column: &str, v: Option<T>) -> Result<T, Error> {
+    expect(column, v, "null where a value is required")
+}
+
 macro_rules! type_as_underscore {
     ($t:ty) => {
         _
@@ -298,21 +352,21 @@ macro_rules! impl_encode {
             )+
         {
             #[allow(non_snake_case, unused_assignments)]
-            fn decode_tuples(names: &[&str], batch: &RecordBatch) -> Vec<($($T,)+)> {
-                let mut result = Vec::new();
+            fn decode_tuples(
+                names: &[&str],
+                batch: &RecordBatch,
+            ) -> Result<Vec<($($T,)+)>, Error> {
                 paste!{
                     let mut index = 0;
                     $(
                         let [<arr_ $T>] = <DefaultDecoder as DecodeColumn::<$T>>::into_decode_array(
-                            names[index], &batch);
+                            names[index], &batch)?;
                         index += 1;
                     )+
-                    for ($([<v_ $T>]),+) in izip![$([<arr_ $T>]),+] {
-                        result.push(($([<v_ $T>],)+));
-                    }
+                    Ok(izip![$([<arr_ $T>]),+]
+                        .map(|($([<v_ $T>]),+)| ($([<v_ $T>],)+))
+                        .collect())
                 }
-                result.shrink_to_fit();
-                result
             }
         }
     }
@@ -343,18 +397,11 @@ macro_rules! impl_encode_primitive {
         }
         impl DecodeColumn<$rustty> for DefaultDecoder {
             #[inline]
-            fn into_decode_array(
-                name: &str,
-                batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = $rustty> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
-                    .map(|o| o.unwrap())
+            fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<$rustty>, Error> {
+                column::<$parquetty>(name, batch)?
+                    .iter()
+                    .map(|o| present(name, o))
+                    .collect()
             }
         }
         impl EncodeColumn<Option<$rustty>> for DefaultEncoder {
@@ -373,13 +420,8 @@ macro_rules! impl_encode_primitive {
             fn into_decode_array(
                 name: &str,
                 batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = Option<$rustty>> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
+            ) -> Result<Vec<Option<$rustty>>, Error> {
+                Ok(column::<$parquetty>(name, batch)?.iter().collect())
             }
         }
     };
@@ -427,18 +469,11 @@ macro_rules! impl_encode_column {
         }
         impl DecodeColumn<$rustty> for DefaultDecoder {
             #[inline]
-            fn into_decode_array(
-                name: &str,
-                batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = $rustty> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
-                    .map(|o| o.unwrap().into())
+            fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<$rustty>, Error> {
+                column::<$parquetty>(name, batch)?
+                    .iter()
+                    .map(|o| present(name, o).map(Into::into))
+                    .collect()
             }
         }
 
@@ -462,15 +497,11 @@ macro_rules! impl_encode_column {
             fn into_decode_array(
                 name: &str,
                 batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = Option<$rustty>> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
+            ) -> Result<Vec<Option<$rustty>>, Error> {
+                Ok(column::<$parquetty>(name, batch)?
+                    .iter()
                     .map(|s| s.map(|v| v.into()))
+                    .collect())
             }
         }
     };
@@ -508,13 +539,13 @@ macro_rules! impl_encode_newtype {
         }
         impl DecodeColumn<$newty> for DefaultDecoder {
             #[inline]
-            fn into_decode_array(
-                name: &str,
-                batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = $newty> {
-                <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)
-                    .into_iter()
-                    .map(|o| $newty(o.into()))
+            fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<$newty>, Error> {
+                Ok(
+                    <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)?
+                        .into_iter()
+                        .map(|o| $newty(o.into()))
+                        .collect(),
+                )
             }
         }
         impl EncodeColumn<Option<$newty>> for DefaultEncoder {
@@ -536,15 +567,11 @@ macro_rules! impl_encode_newtype {
             fn into_decode_array(
                 name: &str,
                 batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = Option<$newty>> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
+            ) -> Result<Vec<Option<$newty>>, Error> {
+                Ok(column::<$parquetty>(name, batch)?
+                    .iter()
                     .map(|s| s.map(|v| $newty(v.into())))
+                    .collect())
             }
         }
     };
@@ -605,27 +632,25 @@ impl EncodeColumn<facts::Path> for DefaultEncoder {
 
 impl DecodeColumn<facts::Path> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(name: &str, batch: &RecordBatch) -> impl IntoIterator<Item = facts::Path> {
-        batch
-            .column_by_name(name)
-            .unwrap()
-            .as_any()
-            .downcast_ref::<GenericStringArray<i64>>()
-            .unwrap()
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::Path>, Error> {
+        column::<GenericStringArray<i64>>(name, batch)?
             .iter()
-            .map(move |s| {
-                let s = s.unwrap();
+            .map(|s| {
+                let s = present(name, s)?;
                 if s.is_empty() {
-                    return facts::Path::empty();
+                    return Ok(facts::Path::empty());
                 }
-                s.parse().unwrap_or_else(|e| {
-                    panic!(
-                        "corrupt access path {s:?} in fact column {name:?}: {e}\n\
-                         this index was written by an incompatible build; re-run `ctadl index`"
+                s.parse().map_err(|e| {
+                    corrupt(
+                        name,
+                        format!(
+                            "corrupt access path {s:?}: {e}\n\
+                             this index was written by an incompatible build; re-run `ctadl index`"
+                        ),
                     )
                 })
             })
-            .collect_vec()
+            .collect()
     }
 }
 impl_encode_newtype!(facts::Function, Str, GenericStringArray<i64>);
@@ -648,13 +673,13 @@ macro_rules! impl_encode_newtype_field {
         }
         impl DecodeColumn<$newty> for DefaultDecoder {
             #[inline]
-            fn into_decode_array(
-                name: &str,
-                batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = $newty> {
-                <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)
-                    .into_iter()
-                    .map(|o| $newcon(o.into()))
+            fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<$newty>, Error> {
+                Ok(
+                    <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)?
+                        .into_iter()
+                        .map(|o| $newcon(o.into()))
+                        .collect(),
+                )
             }
         }
         impl EncodeColumn<Option<$newty>> for DefaultEncoder {
@@ -676,15 +701,11 @@ macro_rules! impl_encode_newtype_field {
             fn into_decode_array(
                 name: &str,
                 batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = Option<$newty>> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
+            ) -> Result<Vec<Option<$newty>>, Error> {
+                Ok(column::<$parquetty>(name, batch)?
+                    .iter()
                     .map(|s| s.map(|v| $newcon(v.into())))
+                    .collect())
             }
         }
     };
@@ -704,13 +725,13 @@ macro_rules! impl_encode_newtype_from {
         }
         impl DecodeColumn<$newty> for DefaultDecoder {
             #[inline]
-            fn into_decode_array(
-                name: &str,
-                batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = $newty> {
-                <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)
-                    .into_iter()
-                    .map(|o| o.into())
+            fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<$newty>, Error> {
+                Ok(
+                    <Self as DecodeColumn<$rustty>>::into_decode_array(name, batch)?
+                        .into_iter()
+                        .map(|o| o.into())
+                        .collect(),
+                )
             }
         }
         impl EncodeColumn<Option<$newty>> for DefaultEncoder {
@@ -732,15 +753,11 @@ macro_rules! impl_encode_newtype_from {
             fn into_decode_array(
                 name: &str,
                 batch: &RecordBatch,
-            ) -> impl IntoIterator<Item = Option<$newty>> {
-                batch
-                    .column_by_name(name)
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<$parquetty>()
-                    .unwrap()
-                    .into_iter()
+            ) -> Result<Vec<Option<$newty>>, Error> {
+                Ok(column::<$parquetty>(name, batch)?
+                    .iter()
                     .map(|s| s.map(|v| v.into()))
+                    .collect())
             }
         }
     };
@@ -779,19 +796,17 @@ impl EncodeColumn<facts::FormalType> for DefaultEncoder {
 
 impl DecodeColumn<facts::FormalType> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(
-        name: &str,
-        batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::FormalType> {
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::FormalType>, Error> {
         use facts::FormalType::*;
-        <Self as DecodeColumn<u8>>::into_decode_array(name, batch)
+        <Self as DecodeColumn<u8>>::into_decode_array(name, batch)?
             .into_iter()
             .map(|i| match i {
-                0 => SharedFields,
-                1 => Shared,
-                2 => Copied,
-                _ => panic!("bad encoding of FormalType"),
+                0 => Ok(SharedFields),
+                1 => Ok(Shared),
+                2 => Ok(Copied),
+                t => Err(corrupt(name, format!("{t} is not a FormalType tag"))),
             })
+            .collect()
     }
 }
 
@@ -849,32 +864,21 @@ impl EncodeColumn<Option<[u8; 8]>> for DefaultEncoder {
 
 impl DecodeColumn<[u8; 8]> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(name: &str, batch: &RecordBatch) -> impl IntoIterator<Item = [u8; 8]> {
-        batch
-            .column_by_name(name)
-            .unwrap()
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .unwrap()
-            .into_iter()
-            .map(|i| u64::to_be_bytes(i.unwrap()))
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<[u8; 8]>, Error> {
+        column::<UInt64Array>(name, batch)?
+            .iter()
+            .map(|i| present(name, i).map(u64::to_be_bytes))
+            .collect()
     }
 }
 
 impl DecodeColumn<Option<[u8; 8]>> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(
-        name: &str,
-        batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = Option<[u8; 8]>> {
-        batch
-            .column_by_name(name)
-            .unwrap()
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .unwrap()
-            .into_iter()
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<Option<[u8; 8]>>, Error> {
+        Ok(column::<UInt64Array>(name, batch)?
+            .iter()
             .map(|opt| opt.map(u64::to_be_bytes))
+            .collect())
     }
 }
 
@@ -883,10 +887,13 @@ impl DecodeColumn<facts::PackedInsnSiteId> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::PackedInsnSiteId> {
-        <Self as DecodeColumn<[u8; 8]>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(facts::PackedInsnSiteId)
+    ) -> Result<Vec<facts::PackedInsnSiteId>, Error> {
+        Ok(
+            <Self as DecodeColumn<[u8; 8]>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(facts::PackedInsnSiteId)
+                .collect(),
+        )
     }
 }
 
@@ -895,10 +902,13 @@ impl DecodeColumn<Option<facts::PackedInsnSiteId>> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = Option<facts::PackedInsnSiteId>> {
-        <Self as DecodeColumn<Option<[u8; 8]>>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(|o| o.map(facts::PackedInsnSiteId))
+    ) -> Result<Vec<Option<facts::PackedInsnSiteId>>, Error> {
+        Ok(
+            <Self as DecodeColumn<Option<[u8; 8]>>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(|o| o.map(facts::PackedInsnSiteId))
+                .collect(),
+        )
     }
 }
 
@@ -935,27 +945,28 @@ impl EncodeColumn<facts::FlowEdge> for DefaultEncoder {
 
 impl DecodeColumn<facts::FlowEdge> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(
-        name: &str,
-        batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::FlowEdge> {
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::FlowEdge>, Error> {
         use facts::FlowEdge::*;
         let tag_column_name = name.to_owned() + "_tag";
         let site_column_name = name.to_owned() + "_site";
-        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch);
+        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch)?;
         let sites = <Self as DecodeColumn<Option<facts::PackedInsnSiteId>>>::into_decode_array(
             &site_column_name,
             batch,
-        );
+        )?;
+        let site = |site, what| expect(&site_column_name, site, what);
         izip![tags, sites]
-            .map(|(tag, site)| match tag {
-                0 => Intra,
-                1 => Call(site.expect("call FlowEdge missing anchoring site")),
-                2 => Return(site.expect("return FlowEdge missing anchoring site")),
-                3 => Global,
-                _ => panic!("bad encoding of FlowEdge"),
+            .map(|(tag, s)| match tag {
+                0 => Ok(Intra),
+                1 => Ok(Call(site(s, "call FlowEdge missing anchoring site")?)),
+                2 => Ok(Return(site(s, "return FlowEdge missing anchoring site")?)),
+                3 => Ok(Global),
+                t => Err(corrupt(
+                    &tag_column_name,
+                    format!("{t} is not a FlowEdge tag"),
+                )),
             })
-            .collect_vec()
+            .collect()
     }
 }
 
@@ -1017,30 +1028,39 @@ impl DecodeColumn<facts::CallTargetObject> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::CallTargetObject> {
+    ) -> Result<Vec<facts::CallTargetObject>, Error> {
         use facts::CallTargetObjectKind::*;
         let tag_column_name = name.to_owned() + "_tag";
         let func_column_name = name.to_owned() + "_func";
         let symbol_column_name = name.to_owned() + "_symbol";
-        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch);
+        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch)?;
         let funcs = <Self as DecodeColumn<Option<facts::FunctionId>>>::into_decode_array(
             &func_column_name,
             batch,
-        );
+        )?;
         let symbols = <Self as DecodeColumn<Option<ArcIntern<str>>>>::into_decode_array(
             &symbol_column_name,
             batch,
-        );
+        )?;
+        let func = |f, what| expect(&func_column_name, f, what);
+        let symbol = |s, what| expect(&symbol_column_name, s, what);
         izip![tags, funcs, symbols]
-            .map(|(tag, func, symbol)| match tag {
-                0 => FunctionId(func.expect("FunctionId CallTargetObject missing func id")),
-                1 => Symbol(symbol.expect("Symbol CallTargetObject missing symbol")),
-                2 => LuaClass(symbol.expect("LuaClass CallTargetObject missing symbol")),
-                3 => CilClass(symbol.expect("CilClass CallTargetObject missing symbol")),
-                _ => panic!("bad encoding of CallTargetObject"),
+            .map(|(tag, f, s)| {
+                let kind = match tag {
+                    0 => FunctionId(func(f, "FunctionId CallTargetObject missing func id")?),
+                    1 => Symbol(symbol(s, "Symbol CallTargetObject missing symbol")?),
+                    2 => LuaClass(symbol(s, "LuaClass CallTargetObject missing symbol")?),
+                    3 => CilClass(symbol(s, "CilClass CallTargetObject missing symbol")?),
+                    t => {
+                        return Err(corrupt(
+                            &tag_column_name,
+                            format!("{t} is not a CallTargetObject tag"),
+                        ));
+                    }
+                };
+                Ok(facts::CallTargetObject::from(kind))
             })
-            .map(facts::CallTargetObject::from)
-            .collect_vec()
+            .collect()
     }
 }
 
@@ -1102,36 +1122,45 @@ impl DecodeColumn<facts::CallDispatchKey> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::CallDispatchKey> {
+    ) -> Result<Vec<facts::CallDispatchKey>, Error> {
         use facts::CallDispatchKeyKind::*;
         let tag_column_name = name.to_owned() + "_tag";
         let name_column_name = name.to_owned() + "_name";
         let desc_column_name = name.to_owned() + "_desc";
-        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch);
+        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch)?;
         let names = <Self as DecodeColumn<Option<ArcIntern<str>>>>::into_decode_array(
             &name_column_name,
             batch,
-        );
+        )?;
         let descs = <Self as DecodeColumn<Option<ArcIntern<str>>>>::into_decode_array(
             &desc_column_name,
             batch,
-        );
+        )?;
+        let name = |n, what| expect(&name_column_name, n, what);
+        let desc = |d, what| expect(&desc_column_name, d, what);
         izip![tags, names, descs]
-            .map(|(tag, name, desc)| match tag {
-                0 => Java(
-                    name.expect("Java CallDispatchKey missing simple name"),
-                    desc.expect("Java CallDispatchKey missing descriptor"),
-                ),
-                1 => C,
-                2 => Lua(name.expect("Lua CallDispatchKey missing method name")),
-                3 => Cil(
-                    name.expect("Cil CallDispatchKey missing simple name"),
-                    desc.expect("Cil CallDispatchKey missing descriptor"),
-                ),
-                _ => panic!("bad encoding of CallDispatchKey"),
+            .map(|(tag, n, d)| {
+                let kind = match tag {
+                    0 => Java(
+                        name(n, "Java CallDispatchKey missing simple name")?,
+                        desc(d, "Java CallDispatchKey missing descriptor")?,
+                    ),
+                    1 => C,
+                    2 => Lua(name(n, "Lua CallDispatchKey missing method name")?),
+                    3 => Cil(
+                        name(n, "Cil CallDispatchKey missing simple name")?,
+                        desc(d, "Cil CallDispatchKey missing descriptor")?,
+                    ),
+                    t => {
+                        return Err(corrupt(
+                            &tag_column_name,
+                            format!("{t} is not a CallDispatchKey tag"),
+                        ));
+                    }
+                };
+                Ok(facts::CallDispatchKey::from(kind))
             })
-            .map(facts::CallDispatchKey::from)
-            .collect_vec()
+            .collect()
     }
 }
 
@@ -1155,16 +1184,16 @@ impl EncodeColumn<facts::TaintState> for DefaultEncoder {
 
 impl DecodeColumn<facts::TaintState> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(
-        name: &str,
-        batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::TaintState> {
-        <Self as DecodeColumn<bool>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(|s| match s {
-                true => facts::TaintState::Free,
-                false => facts::TaintState::Restricted,
-            })
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::TaintState>, Error> {
+        Ok(
+            <Self as DecodeColumn<bool>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(|s| match s {
+                    true => facts::TaintState::Free,
+                    false => facts::TaintState::Restricted,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1191,13 +1220,16 @@ impl DecodeColumn<facts::TaintDirection> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::TaintDirection> {
-        <Self as DecodeColumn<bool>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(|s| match s {
-                true => facts::TaintDirection::Forward,
-                false => facts::TaintDirection::Backward,
-            })
+    ) -> Result<Vec<facts::TaintDirection>, Error> {
+        Ok(
+            <Self as DecodeColumn<bool>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(|s| match s {
+                    true => facts::TaintDirection::Forward,
+                    false => facts::TaintDirection::Backward,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1224,14 +1256,15 @@ impl DecodeColumn<facts::IntentPairKind> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::IntentPairKind> {
-        <Self as DecodeColumn<u8>>::into_decode_array(name, batch)
+    ) -> Result<Vec<facts::IntentPairKind>, Error> {
+        <Self as DecodeColumn<u8>>::into_decode_array(name, batch)?
             .into_iter()
             .map(|tag| match tag {
-                0 => facts::IntentPairKind::Explicit,
-                1 => facts::IntentPairKind::Implicit,
-                _ => panic!("bad encoding of IntentPairKind"),
+                0 => Ok(facts::IntentPairKind::Explicit),
+                1 => Ok(facts::IntentPairKind::Implicit),
+                t => Err(corrupt(name, format!("{t} is not an IntentPairKind tag"))),
             })
+            .collect()
     }
 }
 
@@ -1265,10 +1298,8 @@ impl EncodeColumn<QueryEndpoint> for DefaultEncoder {
 
 impl DecodeColumn<QueryEndpoint> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(
-        name: &str,
-        batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = QueryEndpoint> {
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<QueryEndpoint>, Error> {
+        let labels_column_name = name.to_owned() + "_labels";
         DefaultDecoder::decode_tuples(
             &[
                 &(name.to_owned() + "_infunc"),
@@ -1279,27 +1310,31 @@ impl DecodeColumn<QueryEndpoint> for DefaultDecoder {
                 &(name.to_owned() + "_call_site"),
             ],
             batch,
-        )
+        )?
         .into_iter()
         .map(
-            move |(infunc, var, path, labels, direction, call_site): (_, _, _, String, _, _)| {
-                QueryEndpoint {
+            |(infunc, var, path, labels, direction, call_site): (_, _, _, String, _, _)| {
+                Ok(QueryEndpoint {
                     infunc,
                     vertex: facts::FlowVertex::new(var, path),
-                    labels: facts::labels_from_text(&labels).unwrap_or_else(|| {
-                        panic!(
-                            "corrupt kinds {labels:?} in fact column \"{name}_labels\"\n\
-                         this index was written by an incompatible build; re-run `ctadl index`"
+                    labels: facts::labels_from_text(&labels).ok_or_else(|| {
+                        corrupt(
+                            &labels_column_name,
+                            format!(
+                                "corrupt kinds {labels:?}\n\
+                                 this index was written by an incompatible build; re-run `ctadl index`"
+                            ),
                         )
-                    }),
+                    })?,
                     direction,
                     call_site,
                     // Not persisted: `saturating` is a search-graph concern re-derived from the
                     // model each query.
                     saturating: false,
-                }
+                })
             },
         )
+        .collect()
     }
 }
 
@@ -1334,10 +1369,13 @@ impl DecodeColumn<facts::PackedCallArg> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::PackedCallArg> {
-        <Self as DecodeColumn<[u8; 8]>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(facts::PackedCallArg)
+    ) -> Result<Vec<facts::PackedCallArg>, Error> {
+        Ok(
+            <Self as DecodeColumn<[u8; 8]>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(facts::PackedCallArg)
+                .collect(),
+        )
     }
 }
 
@@ -1346,10 +1384,13 @@ impl DecodeColumn<Option<facts::PackedCallArg>> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = Option<facts::PackedCallArg>> {
-        <Self as DecodeColumn<Option<[u8; 8]>>>::into_decode_array(name, batch)
-            .into_iter()
-            .map(|o| o.map(facts::PackedCallArg))
+    ) -> Result<Vec<Option<facts::PackedCallArg>>, Error> {
+        Ok(
+            <Self as DecodeColumn<Option<[u8; 8]>>>::into_decode_array(name, batch)?
+                .into_iter()
+                .map(|o| o.map(facts::PackedCallArg))
+                .collect(),
+        )
     }
 }
 
@@ -1384,19 +1425,22 @@ impl EncodeColumn<facts::Root> for DefaultEncoder {
 
 impl DecodeColumn<facts::Root> for DefaultDecoder {
     #[inline]
-    fn into_decode_array(name: &str, batch: &RecordBatch) -> impl IntoIterator<Item = facts::Root> {
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::Root>, Error> {
         let names = [format!("{name}_index"), format!("{name}_global")];
         let names = names.iter().map(|s| s.as_ref()).collect_vec();
         <Self as DecodeColumns<(Option<facts::FormalIndex>, Option<Str>)>>::decode_tuples(
             &names, batch,
-        )
+        )?
         .into_iter()
         .map(|cols| match cols {
-            (Some(i), None) => facts::Root::formal(i),
-            (None, Some(g)) => facts::Root::global(facts::GlobalId(g)),
-            _ => panic!("a root is a formal or a global"),
+            (Some(i), None) => Ok(facts::Root::formal(i)),
+            (None, Some(g)) => Ok(facts::Root::global(facts::GlobalId(g))),
+            _ => Err(corrupt(
+                name,
+                "a root is a formal or a global, and this row is neither or both",
+            )),
         })
-        .collect_vec()
+        .collect()
     }
 }
 
@@ -1455,26 +1499,49 @@ impl DecodeColumn<facts::FlowVariable> for DefaultDecoder {
     fn into_decode_array(
         name: &str,
         batch: &RecordBatch,
-    ) -> impl IntoIterator<Item = facts::FlowVariable> {
-        let tag_column_name: &'static str = Box::leak(format!("{name}_tag").into_boxed_str());
+    ) -> Result<Vec<facts::FlowVariable>, Error> {
+        let tag_column_name = format!("{name}_tag");
         let ref_column_name = name.to_owned() + "_ref";
         let ref_col_names = [
             (ref_column_name.to_owned() + "_name"),
             (ref_column_name.to_owned() + "_ind"),
             (ref_column_name.to_owned() + "_arg"),
         ];
-        let ref_col_names = ref_col_names.iter().map(|s| s.as_ref()).collect_vec();
-        let tag_iter = <Self as DecodeColumn<u8>>::into_decode_array(tag_column_name, batch);
-        let val_iter =
-            <Self as DecodeColumns<FlowVariableRefEncoding>>::decode_tuples(&ref_col_names, batch);
-        izip![tag_iter, val_iter].map(|(tag, val)| match (tag, val) {
-            (0, cols) => facts::FlowVariable::local(cols.0.unwrap()),
-            (1, cols) => facts::FlowVariable::formal_index(cols.1.unwrap()),
-            (2, cols) => facts::FlowVariable::call_arg_packed(cols.2.expect("call_arg")),
-            (3, _) => facts::FlowVariable::default(),
-            (4, cols) => facts::FlowVariable::global(facts::GlobalId(cols.0.unwrap())),
-            _ => panic!("Bad flow variable"),
-        })
+        let [ref_name, ref_ind, ref_arg] = ref_col_names.each_ref().map(String::as_str);
+        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch)?;
+        let vals = <Self as DecodeColumns<FlowVariableRefEncoding>>::decode_tuples(
+            &[ref_name, ref_ind, ref_arg],
+            batch,
+        )?;
+        izip![tags, vals]
+            .map(|(tag, (n, i, a))| match tag {
+                0 => Ok(facts::FlowVariable::local(expect(
+                    ref_name,
+                    n,
+                    "local variable missing name",
+                )?)),
+                1 => Ok(facts::FlowVariable::formal_index(expect(
+                    ref_ind,
+                    i,
+                    "formal variable missing index",
+                )?)),
+                2 => Ok(facts::FlowVariable::call_arg_packed(expect(
+                    ref_arg,
+                    a,
+                    "call argument variable missing argument",
+                )?)),
+                3 => Ok(facts::FlowVariable::default()),
+                4 => Ok(facts::FlowVariable::global(facts::GlobalId(expect(
+                    ref_name,
+                    n,
+                    "global variable missing name",
+                )?))),
+                t => Err(corrupt(
+                    &tag_column_name,
+                    format!("{t} is not a flow variable tag"),
+                )),
+            })
+            .collect()
     }
 }
 
@@ -1525,9 +1592,83 @@ mod tests {
             <DefaultEncoder as EncodeColumn<facts::Path>>::encode_column("p", paths.clone());
         let batch = RecordBatch::try_new(Arc::new(arrowd::Schema::new(fields)), arrays).unwrap();
         let decoded: Vec<facts::Path> =
-            <DefaultDecoder as DecodeColumn<facts::Path>>::into_decode_array("p", &batch)
-                .into_iter()
-                .collect();
+            <DefaultDecoder as DecodeColumn<facts::Path>>::into_decode_array("p", &batch).unwrap();
         assert_eq!(decoded, paths);
+    }
+
+    /// Writes `rows` under `columns` to a fresh file in `dir` and returns its path.
+    fn write_table<T>(dir: &std::path::Path, columns: &[&str], rows: Vec<T>) -> std::path::PathBuf
+    where
+        DefaultEncoder: EncodeColumns<T>,
+    {
+        let path = dir.join("t.parquet");
+        Writer::new(&path).write_iter(columns, rows).unwrap();
+        path
+    }
+
+    /// Reads `path` as `T` under `columns`, catching a panic: `Err(())` if the read panicked.
+    fn read_catching<T>(
+        path: &std::path::Path,
+        columns: &[&str],
+    ) -> Result<Result<Vec<T>, Error>, ()>
+    where
+        DefaultDecoder: DecodeColumns<T>,
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Reader::new(path).read_vec::<T>(columns)
+        }))
+        .map_err(|_| ())
+    }
+
+    /// A byte flipped inside a data page passes the footer checks, so the file opens; reading
+    /// the page must then fail with an error, not panic. The flips are offsets into column
+    /// "s"'s data page: the first byte of its header, which then names no page type, and two
+    /// bytes of its body that trip assertions inside the parquet crate (59.3.0, at
+    /// `util/bit_util.rs:697` and `column/reader/decoder.rs:213`).
+    #[test]
+    fn flipped_byte_in_data_page_reads_as_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows: Vec<(u32, String)> = (0..1000).map(|i| (i, format!("row {i}"))).collect();
+        let path = write_table(dir.path(), &["n", "s"], rows);
+        let meta = {
+            let file = File::open(&path).unwrap();
+            ParquetRecordBatchReaderBuilder::try_new(file)
+                .unwrap()
+                .metadata()
+                .clone()
+        };
+        let page = meta.row_group(0).column(1).data_page_offset() as usize;
+        let intact = std::fs::read(&path).unwrap();
+        for flip in [0, 25, 1444] {
+            let mut bytes = intact.clone();
+            bytes[page + flip] ^= 0xff;
+            std::fs::write(&path, &bytes).unwrap();
+            let read = read_catching::<(u32, String)>(&path, &["n", "s"])
+                .unwrap_or_else(|()| panic!("read with byte {flip} of the page flipped panicked"));
+            assert!(read.is_err(), "byte {flip} of the page flipped read as Ok");
+        }
+    }
+
+    /// A file whose columns do not match what the reader asks for is an error, not a panic:
+    /// a missing column, a column of another type, a null in a column read as non-null, and a
+    /// tag no variant has.
+    #[test]
+    fn mismatched_schema_reads_as_err() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_table(dir.path(), &["a"], vec![(1u32,), (2,)]);
+        let missing = read_catching::<(u32,)>(&path, &["b"]).expect("missing column panicked");
+        assert!(missing.is_err());
+        let wrong_type =
+            read_catching::<(String,)>(&path, &["a"]).expect("wrong column type panicked");
+        assert!(wrong_type.is_err());
+
+        let path = write_table(dir.path(), &["a"], vec![(Some(1u32),), (None,)]);
+        let null = read_catching::<(u32,)>(&path, &["a"]).expect("null in non-null panicked");
+        assert!(null.is_err());
+
+        let path = write_table(dir.path(), &["a"], vec![(0u8,), (7,)]);
+        let bad_tag =
+            read_catching::<(facts::FormalType,)>(&path, &["a"]).expect("bad tag panicked");
+        assert!(bad_tag.is_err());
     }
 }
