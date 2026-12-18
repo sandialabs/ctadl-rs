@@ -16,7 +16,9 @@ pub enum ParseError {
     },
     /// The text is in the grammar, but a value does not convert (an integer
     /// that overflows, a bad surrogate pair) or names a version this reader
-    /// does not support. Located like `Syntax`, at the value's first char.
+    /// does not support, or `code_object` blocks nest deeper than
+    /// [`MAX_NESTING`](crate::MAX_NESTING). Located like `Syntax`, at the
+    /// value's first char or the first block too deep.
     #[error("{line}:{col}: {message}")]
     Extract {
         message: String,

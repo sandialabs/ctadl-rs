@@ -265,6 +265,54 @@ fn parses_at_max_nesting() {
     assert_eq!(parsed_depth, MAX_NESTING);
 }
 
+/// Code objects nested far past [`MAX_NESTING`] are an error, not a stack
+/// overflow. An overflow aborts the whole process, so the test re-runs itself
+/// as a child process, which parses on a thread with the import stack; the
+/// parent sees the abort as a failed child rather than dying with it.
+#[test]
+fn rejects_deep_nesting() {
+    const CHILD_ENV: &str = "CTADL_TEST_PYTHON_BYTECODE_REJECTS_DEEP_NESTING";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "rejects_deep_nesting", "--test-threads", "1"])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "the child failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // `--exact` with a misspelled name runs nothing and succeeds.
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let depth = 100_000;
+    let record = code_object(&[], "");
+    let open = record.strip_suffix("}\n").unwrap();
+    let text = format!("{HEADER}{}{}", open.repeat(depth), "}\n".repeat(depth));
+    let result = std::thread::Builder::new()
+        .stack_size(IMPORT_STACK)
+        .spawn(move || parse(&text).map(|_| ()))
+        .unwrap()
+        .join()
+        .unwrap();
+    match result {
+        Err(ParseError::Extract { message, line, col }) => {
+            assert_eq!(
+                message,
+                format!("code objects nest deeper than {MAX_NESTING}")
+            );
+            // The header is line 1, and each record's opening takes 11 lines,
+            // so the first record too deep opens on line 2 + 11 * MAX_NESTING.
+            assert_eq!((line, col), (2 + 11 * MAX_NESTING, 1));
+        }
+        other => panic!("expected a nesting error, got {other:?}"),
+    }
+}
+
 // --- Semantic rejects (in the grammar, but a value does not convert) -------
 
 #[test]
