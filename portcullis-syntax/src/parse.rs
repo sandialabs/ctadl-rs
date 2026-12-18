@@ -10,7 +10,7 @@ can be "arrow not allowed here" instead of a parse error pointing one token past
 The language itself, and its semantics, are described in [`super`].
 */
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use ctadl_ir::cir::{Offset, PathSegment, Symbol};
 
@@ -24,13 +24,20 @@ use super::{PortcullisError, PortcullisErrors};
 /// so it is reported alone.
 pub fn parse_program(text: &str) -> Result<Program, PortcullisErrors> {
     let overflows = RefCell::new(Vec::new());
-    let raw_rules = match portcullis::program(text, &overflows) {
+    let nesting = Nesting::default();
+    let raw_rules = match portcullis::program(text, &overflows, &nesting) {
         Ok(rules) => rules,
         Err(e) => {
             let mut errors = PortcullisErrors::default();
-            let at = e.location.offset;
+            let (at, message) = match nesting.too_deep.get() {
+                Some(at) => (
+                    at,
+                    format!("parentheses nested more than {MAX_PAREN_DEPTH} deep"),
+                ),
+                None => (e.location.offset, format!("expected {}", e.expected)),
+            };
             errors.push(PortcullisError::Syntax {
-                message: format!("expected {}", e.expected),
+                message,
                 span: Span { start: at, end: at },
             });
             return Err(errors);
@@ -180,14 +187,45 @@ enum RawRelArg<'s> {
 /// A comparison operator's text and where it is.
 struct RawOp<'s>(&'s str, Span);
 
+/// How deep parentheses in a body may nest. The parser, the builder and the checker each recurse
+/// once per level, so without a bound a deep enough body overflows the stack and aborts the
+/// process. The models in the repository nest at most 3 parentheses, counting the ones around
+/// arguments; at this limit a debug build parses and checks in under 512 KiB of stack, a quarter
+/// of a test thread's.
+pub const MAX_PAREN_DEPTH: usize = 64;
+
+/// The parser's count of open body parentheses, and where it first refused to go deeper.
+#[derive(Default)]
+struct Nesting {
+    depth: Cell<usize>,
+    too_deep: Cell<Option<usize>>,
+}
+
+impl Nesting {
+    fn enter(&self, at: usize) -> bool {
+        if self.depth.get() < MAX_PAREN_DEPTH {
+            self.depth.set(self.depth.get() + 1);
+            true
+        } else {
+            self.too_deep.set(Some(at));
+            false
+        }
+    }
+
+    fn leave(&self) {
+        self.depth.set(self.depth.get() - 1);
+    }
+}
+
 fn span(start: usize, end: usize) -> Span {
     Span { start, end }
 }
 
 peg::parser! {
     // `overflows` collects each integer literal that does not fit an `i64`, with its span and
-    // why, for the builder to report against the rule it is in.
-    grammar portcullis(overflows: &RefCell<Vec<(Span, String)>>) for str {
+    // why, for the builder to report against the rule it is in. `nesting` bounds how deep body
+    // parentheses go.
+    grammar portcullis(overflows: &RefCell<Vec<(Span, String)>>, nesting: &Nesting) for str {
         pub rule program() -> Vec<RawRule<'input>> = _ rules:(rule_stmt() ** _) _ { rules }
 
         rule rule_stmt() -> RawRule<'input>
@@ -324,11 +362,21 @@ peg::parser! {
             = negs:("!" !"=" _)* atom:atom_expr()
             { RawUnary { negations: negs.len(), atom } }
 
+        // `leave()` runs on both arms, so a failed `or_expr` still closes the level it opened.
         rule atom_expr() -> RawAtomExpr<'input>
-            = "(" _ o:or_expr() _ ")" { RawAtomExpr::Paren(o) }
+            = "(" _ enter() o:(o:or_expr() leave() { o } / leave() f:fail() { f }) _ ")"
+              { RawAtomExpr::Paren(o) }
             / r:rel_atom() { RawAtomExpr::Rel(r) }
             / s:position!() lhs:term() _ op:attr_op() _ rhs:rhs() e:position!()
               { RawAtomExpr::Test { lhs, op, rhs, span: span(s, e) } }
+
+        rule enter() = #{|_, pos| {
+            if nesting.enter(pos) { peg::RuleResult::Matched(pos, ()) } else { peg::RuleResult::Failed }
+        }}
+
+        rule leave() = #{|_, pos| { nesting.leave(); peg::RuleResult::Matched(pos, ()) }}
+
+        rule fail<T>() -> T = #{|_, _| peg::RuleResult::Failed}
 
         // `subclass*` and `subclass+` are relation names, not postfix operators: there is no
         // recursion in this language, so the closure is a property of the built-in, not of the

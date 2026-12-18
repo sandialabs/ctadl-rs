@@ -651,6 +651,41 @@ fn deep_paren_nesting_is_a_syntax_error() {
     assert!(messages[0].contains("nested"), "{messages:?}");
 }
 
+/// Parentheses nested to the limit parse and check on a 2 MiB stack, each level a disjunction so
+/// the checker recurses as deep as the parser; one level more is a syntax error at the paren
+/// that goes past it.
+#[test]
+fn paren_nesting_limit_is_exact() {
+    let nested = |depth: usize| {
+        let mut body = "A = 0".to_string();
+        for i in 1..=depth {
+            body = format!("(A = {i} || {body})");
+        }
+        format!("sink(F::arg(0)) :- fun(F, arity = A), {body};")
+    };
+    let limit = parse::MAX_PAREN_DEPTH;
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            check_ok(&nested(limit));
+            let text = nested(limit + 1);
+            let errors = match parse::parse_program(&text) {
+                Ok(_) => panic!("expected a syntax error"),
+                Err(e) => e,
+            };
+            let messages: Vec<&str> = errors.iter().map(|e| e.message()).collect();
+            assert_eq!(
+                messages,
+                [format!("parentheses nested more than {limit} deep")]
+            );
+            let past = text.match_indices('(').nth(limit + 3).unwrap().0 + 1;
+            assert_eq!(errors.iter().next().unwrap().span().start, past);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn comments_are_skipped() {
     let program = parse(
