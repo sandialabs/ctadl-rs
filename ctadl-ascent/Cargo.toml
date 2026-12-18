@@ -54,6 +54,7 @@ parquet = "59"
 paste = "1.0"
 peg = "0.8"
 pcode-reader.workspace = true
+portcullis-syntax.workspace = true
 rayon = "1.10"
 regex = "1.12"
 serde = { version = "1.0", features = ["derive"] }

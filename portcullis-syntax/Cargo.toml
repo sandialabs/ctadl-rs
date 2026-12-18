@@ -1,0 +1,12 @@
+[package]
+name = "portcullis-syntax"
+version.workspace = true
+edition = "2024"
+
+[dependencies]
+ctadl-ir.workspace = true
+ctadl-names.workspace = true
+peg = "0.8"
+
+[lints]
+workspace = true

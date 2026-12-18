@@ -1124,6 +1124,7 @@ dependencies = [
  "pcode-reader",
  "peg",
  "percent-encoding",
+ "portcullis-syntax",
  "rayon",
  "regex",
  "rustc-hash",
@@ -3583,6 +3584,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "091397be61a01d4be58e7841595bd4bfedb15f1cd54977d79b8271e94ed799a3"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "portcullis-syntax"
+version = "0.1.9"
+dependencies = [
+ "ctadl-ir",
+ "ctadl-names",
+ "peg",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@ members = [
     "index-canon",
     "multiset-diff",
     "order-laws",
+    "portcullis-syntax",
     "sarif-canon",
     "trie",
     "rustc_graphviz",
@@ -68,6 +69,7 @@ default-members = [
     "index-canon",
     "multiset-diff",
     "order-laws",
+    "portcullis-syntax",
     "sarif-canon",
     "trie",
     "rustc_graphviz",
@@ -105,6 +107,7 @@ jvm-reader = { path = "readers/jvm-reader" }
 multiset-diff = { path = "multiset-diff" }
 order-laws = { path = "order-laws" }
 pcode-reader = { path = "readers/pcode-reader" }
+portcullis-syntax = { path = "portcullis-syntax" }
 python-bytecode-reader = { path = "readers/python-bytecode-reader" }
 rustc_graphviz = { path = "rustc_graphviz" }
 sarif-canon = { path = "sarif-canon" }

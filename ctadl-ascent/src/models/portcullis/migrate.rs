@@ -43,6 +43,8 @@ use ctadl_ir::cir::PathSegment;
 use crate::error::{Error, JsonModelError, JsonModelErrors};
 use crate::models::json_schema;
 
+pub use portcullis_syntax::quote;
+
 /// What a migration produced, and what it left out because the JSON format ignores it too.
 #[derive(Clone, Debug, Default)]
 pub struct MigrationReport {
@@ -1653,24 +1655,6 @@ fn collect_strings(value: &Value, single: &str, plural: &str) -> Vec<String> {
     if let Some(one) = value.get(single).and_then(|v| v.as_str()) {
         out.push(one.to_string());
     }
-    out
-}
-
-/// A DSL string literal. `"`, `\`, newline and tab are escaped; a quoted path segment
-/// carries its dots and brackets literally.
-pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
     out
 }
 

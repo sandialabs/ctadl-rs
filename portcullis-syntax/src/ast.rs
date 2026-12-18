@@ -9,8 +9,7 @@ use std::fmt;
 
 use ctadl_ir::cir::PathSegment;
 
-use crate::facts::Label;
-use crate::models::FormalIndexTypeTag;
+use ctadl_names::{FormalIndexTypeTag, Label};
 
 /// A byte range in the source file, for error reporting.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -187,7 +186,7 @@ impl KindConstraint {
     }
 
     fn canonical_text(&self) -> String {
-        use super::migrate::quote;
+        use crate::quote;
         match self {
             KindConstraint::Eq(k) => format!("kind = {}", quote(k)),
             KindConstraint::Ne(k) => format!("kind != {}", quote(k)),
@@ -622,8 +621,8 @@ impl fmt::Display for Literal {
 }
 
 impl Program {
-    /// Whether any rule's body reads `callsig`. See
-    /// [`PortcullisModelSet::uses_callsig`](super::PortcullisModelSet::uses_callsig).
+    /// Whether any rule's body reads `callsig`. See `PortcullisModelSet::uses_callsig` in
+    /// `ctadl-ascent`.
     pub fn uses_callsig(&self) -> bool {
         fn in_item(item: &BodyItem) -> bool {
             match item {
