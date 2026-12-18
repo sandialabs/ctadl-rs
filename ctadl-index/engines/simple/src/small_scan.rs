@@ -88,12 +88,12 @@ impl<'a, V: 'a + Sync + Send> CRelIndexRead<'a> for NoIndex<V> {
     >;
     #[inline]
     fn c_index_get(&'a self, key: &()) -> Option<Self::IteratorType> {
-        // `index_get` asserts the index is frozen, so no thread writes the vectors.
         let rows = self.0.index_get(key)?;
         let len: usize = self
             .0
             .vec
             .iter()
+            // SAFETY: `index_get` asserts the index is frozen, so no thread writes the vectors.
             .map(|v| unsafe { &*v.data_ptr() }.len())
             .sum();
         if len < PAR_MIN {
