@@ -1,0 +1,27 @@
+// `k` stores its parameter at the global path `Cf.deref` and calls through what it reads back, so
+// the callee is both the global's value and the parameter's: the call decides to the target `main`
+// passes, `y_poly`, and the source `k` passes to it comes back.
+// From `a_global_never_appears_in_a_guard`
+// (`ctadl-index/engines/simple/tests/globals.rs:847`), its program `global_and_param_receiver`.
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def k(x) {
+s:
+  Cf.deref = x;
+  r = Cf.deref;
+  o = source(S);
+  res = r(o);
+  sink(res, S);
+  return;
+}
+
+def main() {
+s:
+  k(ptr<y_poly>);
+  return;
+}

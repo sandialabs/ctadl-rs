@@ -1,0 +1,60 @@
+// `h(x)` stores the global path `Cf.deref` at `Dg.deref.f` twice: first through what its call
+// through `x` returns, a copy of `Dg.deref` only when `x` is `y_poly`, then through a copy of
+// `Dg.deref` sixteen copies later, always. However late the store that holds always arrives, the
+// edge goes to the global frame, and `reader`, which shares no caller with `h`, reads `w`'s source
+// at `Dg.deref.f`.
+// From `an_edge_into_a_global_is_pooled_whatever_order_its_conditions_arrive_in`
+// (`ctadl-index/engines/simple/tests/globals.rs:1035`).
+var Cf;
+var Dg;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def w() {
+s:
+  a = source(S);
+  Cf.deref = a;
+  return;
+}
+
+def h(x) {
+s:
+  d = Dg.deref;
+  t = x(d);
+  t.f = Cf.deref;
+  v0 = Dg.deref;
+  v1 = v0;
+  v2 = v1;
+  v3 = v2;
+  v4 = v3;
+  v5 = v4;
+  v6 = v5;
+  v7 = v6;
+  v8 = v7;
+  v9 = v8;
+  v10 = v9;
+  v11 = v10;
+  v12 = v11;
+  v13 = v12;
+  v14 = v13;
+  v15 = v14;
+  v16 = v15;
+  v16.f = Cf.deref;
+  return;
+}
+
+def main() {
+s:
+  h(ptr<y_poly>);
+  return;
+}
+
+def reader() {
+s:
+  z = Dg.deref.f;
+  sink(z, S);
+  return;
+}

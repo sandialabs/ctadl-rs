@@ -1,0 +1,43 @@
+// `dec` puts its parameter at the global path `Bb.deref.f`; `cp` copies `Bb.deref` into `Aa.deref`,
+// and `st` stores `Ee.deref` at `Aa.deref.f.g`. The store reaches `dec`'s parameter only through
+// `cp`'s flow between globals, so `main`, which passes `o`, reads `init`'s source at `o.g`.
+// From `a_frame_store_through_a_parameter_aliased_by_a_frame_edge`
+// (`ctadl-index/engines/simple/tests/globals.rs:1155`).
+var Bb;
+var Aa;
+var Ee;
+
+def init() {
+s:
+  a = source(S);
+  Ee.deref = a;
+  return;
+}
+
+def cp() {
+s:
+  Aa.deref = Bb.deref;
+  return;
+}
+
+def st() {
+s:
+  Aa.deref.f.g = Ee.deref;
+  return;
+}
+
+def dec(x)
+where summaries [x.g <- Ee.deref]
+{
+s:
+  Bb.deref.f = x;
+  return;
+}
+
+def main() {
+s:
+  dec(o);
+  y = o.g;
+  sink(y, S);
+  return;
+}

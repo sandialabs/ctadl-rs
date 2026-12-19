@@ -1,0 +1,41 @@
+// A call through a target the caller passes, decided by the callers: `hc(x, o, v)` calls `x` on
+// `o` and `v`. `mcY` passes `y_poly`, which stores its second argument through its first, and
+// reads its source back at `o.f`; `mcZ` passes `z_poly`, which stores nothing, and reads nothing
+// there. Its first sink only puts its source on a path.
+// From `a_caller_decided_call_stores_through_its_actual_under_the_guard`
+// (`ctadl-index/engines/simple/tests/write_back.rs:158`) and
+// `a_caller_decided_call_stores_through_to_the_entry_caller` (`:173`).
+
+def y_poly(p, q) {
+s:
+  p.f = q;
+  return;
+}
+
+def z_poly(p, q) {
+s:
+  return;
+}
+
+def hc(x, o, v) {
+s:
+  x(o, v);
+  return;
+}
+
+def mcY() {
+s:
+  v = source(Y);
+  hc(ptr<y_poly>, o, v);
+  sink(o.f, Y);
+  return;
+}
+
+def mcZ() {
+s:
+  v = source(Z);
+  sink(v, Z);
+  hc(ptr<z_poly>, o, v);
+  errsink(o.f, Z);
+  return;
+}

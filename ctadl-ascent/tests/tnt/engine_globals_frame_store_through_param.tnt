@@ -1,0 +1,55 @@
+// `dec` puts its parameter at the global path `Mm.deref`; `st` stores `Ee.deref` below it, at
+// `Mm.deref.g`, and `ld` loads from below it, `Mm.deref.h`, into `Ff.deref`: both in the global
+// frame, in no function of `dec`'s. `dec` gets both as flows of its parameter's, so `main`, which
+// passes `o`, reads `init`'s source at `o.g`, and its own source at `o.h` reaches `Ff.deref` and
+// `rd`, which reads it.
+// From `a_frame_store_through_a_parameter_held_at_a_global`
+// (`ctadl-index/engines/simple/tests/globals.rs:1124`).
+var Mm;
+var Ee;
+var Ff;
+
+def init() {
+s:
+  a = source(A);
+  Ee.deref = a;
+  return;
+}
+
+def st() {
+s:
+  Mm.deref.g = Ee.deref;
+  return;
+}
+
+def ld() {
+s:
+  t = Mm.deref.h;
+  Ff.deref = t;
+  return;
+}
+
+def dec(x)
+where summaries [Mm.deref <- x, Ff.deref <- x.h, x.g <- Ee.deref]
+{
+s:
+  Mm.deref = x;
+  return;
+}
+
+def main() {
+s:
+  b = source(B);
+  o.h = b;
+  dec(o);
+  y = o.g;
+  sink(y, A);
+  return;
+}
+
+def rd() {
+s:
+  z = Ff.deref;
+  sink(z, B);
+  return;
+}

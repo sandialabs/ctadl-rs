@@ -1,0 +1,35 @@
+// `p` stores at the global path `Cf.deref` and `q`, which shares no caller with it, reads it back:
+// the global frame joins two functions no call edge joins. `top_p` calls the storer and `top_q` the
+// reader; neither call changes what `q` reads.
+// From `a_store_in_one_procedure_reaches_a_load_in_an_unrelated_one`
+// (`ctadl-index/engines/simple/tests/globals.rs:666`),
+// `a_reader_holds_no_frame_value_at_the_global` (`:894`),
+// `a_reader_does_not_republish_to_its_callers` (`:909`) and
+// `an_unconditional_store_into_a_global_is_not_published` (`:920`).
+var Cf;
+
+def p() {
+s:
+  a = source(S);
+  Cf.deref = a;
+  return;
+}
+
+def q() {
+s:
+  x = Cf.deref;
+  sink(x, S);
+  return;
+}
+
+def top_p() {
+s:
+  p();
+  return;
+}
+
+def top_q() {
+s:
+  q();
+  return;
+}

@@ -1,0 +1,31 @@
+// `p` stores a source at `o.g` and then `o` at the global path `Cf.deref`, so the source is at
+// `Cf.deref.g`. `q` reads `Cf.deref.g` directly; `q_prefix` reads `Cf.deref` and then `.g` off its
+// copy, and the source lands at the extended path, not at the copy itself.
+// From `a_field_of_a_global_is_reached_through_congruence`
+// (`ctadl-index/engines/simple/tests/globals.rs:784`) and
+// `a_read_through_a_prefix_lands_at_the_extended_destination` (`:977`).
+var Cf;
+
+def p() {
+s:
+  a = source(S);
+  o.g = a;
+  Cf.deref = o;
+  return;
+}
+
+def q() {
+s:
+  y = Cf.deref.g;
+  sink(y, S);
+  return;
+}
+
+def q_prefix() {
+s:
+  x = Cf.deref;
+  errsink(x, S);
+  y = x.g;
+  sink(y, S);
+  return;
+}

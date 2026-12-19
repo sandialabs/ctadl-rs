@@ -1,0 +1,42 @@
+// A call through a target the caller holds itself, decided in the caller: `mF` calls `y_poly`,
+// which stores its second argument through its first, so `o.f`, and `w.f` through the copy
+// `w = o`, get the value of `v`, and `o` and `w` themselves nothing. `mZ` calls `z_poly`, which
+// stores nothing, so `o.f` gets nothing; its first sink only puts its source on a path.
+// From `a_locally_decided_call_stores_through_its_actual`
+// (`ctadl-index/engines/simple/tests/write_back.rs:130`),
+// `a_call_decided_to_a_non_storing_callee_stores_nothing` (`:142`) and
+// `a_locally_decided_actual_holds_only_allocations` (`:277`).
+
+def y_poly(p, q) {
+s:
+  p.f = q;
+  return;
+}
+
+def z_poly(p, q) {
+s:
+  return;
+}
+
+def mF() {
+s:
+  v = source(Y);
+  x = ptr<y_poly>;
+  x(o, v);
+  w = o;
+  sink(o.f, Y);
+  sink(w.f, Y);
+  errsink(o, Y);
+  errsink(w, Y);
+  return;
+}
+
+def mZ() {
+s:
+  v = source(Z);
+  sink(v, Z);
+  x = ptr<z_poly>;
+  x(o, v);
+  errsink(o.f, Z);
+  return;
+}

@@ -1,0 +1,50 @@
+// `h(x)` stores a source at the global path `Cf.deref` twice: first what its call through `x`
+// returns, there only when `x` is `y_poly`, then the source itself after sixteen copies, always.
+// However late the store that holds always arrives after the conditional one, the value goes to the
+// global frame, and `reader`, which shares no caller with `h`, reads it.
+// From `a_global_value_is_pooled_whatever_order_its_conditions_arrive_in`
+// (`ctadl-index/engines/simple/tests/globals.rs:1008`).
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def h(x) {
+s:
+  o = source(S);
+  t = x(o);
+  Cf.deref = t;
+  u0 = o;
+  u1 = u0;
+  u2 = u1;
+  u3 = u2;
+  u4 = u3;
+  u5 = u4;
+  u6 = u5;
+  u7 = u6;
+  u8 = u7;
+  u9 = u8;
+  u10 = u9;
+  u11 = u10;
+  u12 = u11;
+  u13 = u12;
+  u14 = u13;
+  u15 = u14;
+  Cf.deref = u15;
+  return;
+}
+
+def main() {
+s:
+  h(ptr<y_poly>);
+  return;
+}
+
+def reader() {
+s:
+  y = Cf.deref;
+  sink(y, S);
+  return;
+}
