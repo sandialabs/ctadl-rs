@@ -213,7 +213,7 @@ fn guards_on_one_key() -> impl Strategy<Value = [Guard; 2]> {
 }
 
 /// The guards of a condition: 0 to 4, and in 20% of draws two of them on one key.
-fn guards() -> impl Strategy<Value = Vec<Guard>> {
+pub fn guards() -> impl Strategy<Value = Vec<Guard>> {
     prop_oneof![
         8 => vec(guard(), 0..=4),
         2 => (guards_on_one_key(), vec(guard(), 0..=2))
@@ -227,7 +227,7 @@ pub fn cond() -> impl Strategy<Value = Cond> {
 }
 
 /// The alternatives [`conds`] normalizes: 0 to 4 conditions.
-fn alternatives() -> impl Strategy<Value = Vec<Cond>> {
+pub fn alternatives() -> impl Strategy<Value = Vec<Cond>> {
     vec(cond(), 0..=4)
 }
 
@@ -270,25 +270,21 @@ pub fn renaming() -> impl Strategy<Value = Renaming> {
 // -- Pinned examples ---------------------------------------------------------------------------
 
 /// `par_i : {classes}`, classes by name.
-#[expect(dead_code, reason = "the properties use it")]
 pub fn class_guard(i: ArgIdx, classes: &[&str]) -> Guard {
     Guard::class_any(AccessPath::param(i), classes.iter().map(|c| names::ty(c)))
 }
 
 /// `par_i ∋ {consts}`.
-#[expect(dead_code, reason = "the properties use it")]
 pub fn index_guard(i: ArgIdx, consts: &[&str]) -> Guard {
     Guard::index_any(AccessPath::param(i), consts.iter().map(|c| Str::from(*c)))
 }
 
 /// `par_i ∋ new`.
-#[expect(dead_code, reason = "the properties use it")]
 pub fn alloc_guard(i: ArgIdx) -> Guard {
     Guard::index_alloc(AccessPath::param(i))
 }
 
 /// The condition of `gs`.
-#[expect(dead_code, reason = "the properties use it")]
 pub fn cond_of<const N: usize>(gs: [Guard; N]) -> Cond {
     Cond::from_guards(gs)
 }
