@@ -1368,20 +1368,20 @@ impl CompactGraph {
     }
 
     /// One search from `starts`, in sweep order, the blocks being functions (see
-    /// [`sweep_annotated_paths_from_set`]). A state's visited key is its [`CompactState`].
-    pub(crate) fn sweep(
+    /// [`sweep_annotated_paths_from_set`]), each state annotated with an `A`. `key` packs a
+    /// state into its visited key; [`taint_state_key`] is [`TaintState`]'s.
+    pub(crate) fn sweep<A, K>(
         &self,
         scratch: &mut SweepScratch,
         starts: impl IntoIterator<Item = CompactNode>,
-        visit: impl FnMut(&CompactNode, &TaintState) -> Visit,
-    ) -> SweepSearch<CompactNode, FlowEdge, TaintState> {
-        sweep_annotated_paths_from_set(
-            self,
-            scratch,
-            starts,
-            |n: &CompactNode, s: &TaintState| n.with_state(*s),
-            visit,
-        )
+        key: impl Fn(&CompactNode, &A) -> K,
+        visit: impl FnMut(&CompactNode, &A) -> Visit,
+    ) -> SweepSearch<CompactNode, FlowEdge, A>
+    where
+        A: LazyAnnotation<CompactGraph>,
+        K: Eq + std::hash::Hash,
+    {
+        sweep_annotated_paths_from_set(self, scratch, starts, key, visit)
     }
 
     /// The [`TaintNode`] of `node`. It has no origin: a [`TaintNode`] has no place for one.
@@ -1734,6 +1734,12 @@ impl BlockSuccessors for CompactGraph {
     fn successors_into(&self, node: &CompactNode, out: &mut Vec<(CompactNode, FlowEdge)>) {
         CompactGraph::successors_into(self, node, out);
     }
+}
+
+/// The visited key of a state annotated with a [`TaintState`]: its [`CompactState`].
+#[inline]
+pub(crate) fn taint_state_key(node: &CompactNode, state: &TaintState) -> CompactState {
+    node.with_state(*state)
 }
 
 /// The call/return discipline of [`state_after`].
