@@ -25,22 +25,24 @@ struct Args {
     /// The flowy file. A file of several programs is evaluated as one project.
     file: PathBuf,
     /// The longest path, in segments, a label is kept at.
-    #[arg(long)]
-    path_bound: Option<usize>,
+    #[arg(long, default_value_t = Config::default().path_bound)]
+    path_bound: usize,
     /// The deepest call nesting instantiated below a root.
-    #[arg(long)]
-    depth: Option<usize>,
+    #[arg(long, default_value_t = Config::default().depth)]
+    depth: usize,
     /// The only paths a label is kept at, besides the empty path and `#value`. With no paths,
-    /// only those two.
+    /// only those two. [default: every path]
     #[arg(long, num_args = 0..)]
     path_set: Option<Vec<String>>,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let mut config = Config::default();
-    config.path_bound = args.path_bound.unwrap_or(config.path_bound);
-    config.depth = args.depth.unwrap_or(config.depth);
+    let mut config = Config {
+        path_bound: args.path_bound,
+        depth: args.depth,
+        ..Config::default()
+    };
     if let Some(paths) = &args.path_set {
         let mut set = std::collections::BTreeSet::new();
         for p in paths {
