@@ -286,7 +286,7 @@ runs and its 100x criterion (`xtask/src/deep_eval.rs:1725`).
 
 The query's state count on Kong. A callee entered from many callers that pass different
 guards gets one copy of each of its states per distinct `needs`, even on paths that never
-take a conditional edge. D11's bound rests on measured guard counts, not a proof. Limit:
+take a conditional edge. D12's bound rests on measured guard counts, not a proof. Limit:
 `needs` holds only the tracked guards of the current function (those its own or its
 callees' conditions use), and a context with no needed guards is `CtxId` 0. It shows up on
 the first Kong query run after D5-D8. Counting states per context then tells whether the
