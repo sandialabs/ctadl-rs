@@ -268,7 +268,7 @@ derived is not there. The index says it is partial in three places:
     fixpoint ran; its `memoryLimitBytes` and `footprintBytes` properties are the two sizes in
     bytes.
 
-  When no function is heavy, it also holds `topSharePercent`, the largest share of `locals`
+  When no function is heavy, it also holds `topSharePercent`, the largest share of `points`
   rows any one function had, so a low number tells you the growth is spread out. Being a
   warning, it is counted in the warnings `ctadl index` logs at the end, and every `ctadl query`
   on the index copies it into its SARIF. A run that reaches its fixpoint adds none of this.
@@ -278,24 +278,25 @@ All three files are in the project's index directory, such as
 
 ## Heavy functions
 
-After a run stops, the engine counts the `locals` rows of each function, unconditional and
-conditional, in the state the run stopped in. A function is heavy when it holds at least 25% of
-all `locals` rows and at least 1,000,000 of them; at most the 5 with the most rows are reported,
+After a run stops, the engine counts the `points` rows of each function, conditional ones
+included, in the state the run stopped in. A function is heavy when it holds at least 25% of
+all `points` rows and at least 1,000,000 of them; at most the 5 with the most rows are reported,
 most rows first. The global frame counts in the total but is never reported. A function that
-dominates `locals` this way is usually the cause of the blowup, such as sqlite3's VDBE loop or
+dominates `points` this way is usually the cause of the blowup, such as sqlite3's VDBE loop or
 Lua's VM loop.
 
 Each heavy function gets one `CTADL0115.heavy-function` notification, level `note`, after the
 `CTADL0114`. On a sqlite3 binary indexed with `--index-timeout 60 -j 1`, its message
-reads (wrapped here):
+reads as below (wrapped here; the numbers are from an earlier index engine, so they only show the
+form):
 
 ```
-FUN_004a64a4 holds 197858644 of 205326584 `locals` rows (96%) when the index stopped after 66 s.
+FUN_004a64a4 holds 197858644 of 205326584 `points` rows (96%) when the index stopped after 66 s.
 To index without its body, losing every flow through it and the calls it makes unless a
 propagation model keeps them, add to a model file: skip_analysis("FUN_004a64a4");
 ```
 
-Its properties are `function` (the full name), `relation` (`locals`), `rows`, `totalRows`,
+Its properties are `function` (the full name), `relation` (`points`), `rows`, `totalRows`,
 `sharePercent` (an integer, rounded down) and `model`, the line to add to a model file. The line
 names the function by its full name, quoted as a Portcullis string, so it parses and matches
 that function as written:
@@ -695,13 +696,14 @@ compared until `diff-query` reads it.
 # Comparing every relation: `scripts/fact-dump-diff.sh`
 
 The parquet tables hold only the index's outputs. To check that a change derives the same
-fixpoint, including `locals`, the propagation relations and the contextual ones, set
+fixpoint, including the propagation relations and the contextual ones, set
 `CTADL_DUMP_RELATIONS=<dir>` on a `ctadl index` run. Once the fixpoint is reached, the engine
 writes every relation of the index engine to `<dir>/<relation>.tsv`, one row per line with tabs
 between columns, and every column printed by content: a function by its name, a path, string
 or call target by its text, a decision set by its decisions, sorted. No intern id is printed, so
 two builds that intern in different orders print the same rows. The dump panics if a relation
-in the program is missing from `dump_relations` (`ctadl-index/engines/serial/src/dump.rs`).
+in the program is missing from `dump_relations` (`ctadl-index/engines/simple/src/stats.rs:215`); the
+dump itself is `ctadl-index/src/index_engine/dump.rs`.
 
 `scripts/fact-dump-diff.sh` runs the command, sorts each relation (`LC_ALL=C sort -u`), and
 compares the dumps as sets:
@@ -719,10 +721,9 @@ scripts/fact-dump-diff.sh diff ref cand
 
 It exits 0 if every relation is the same set. Otherwise it exits 1 and prints, for each
 differing relation, the row count on each side, how many rows only one side has, and the first
-few of them (`-n N`, default 5). The `config` relation leaves out the engine and storage, so
-dumps of different engines compare.
+few of them (`-n N`, default 5). A relation that only one side dumped counts as a difference.
 
-The dump and the sort scale with the index: `locals` alone is tens of millions of rows on a large
+The dump and the sort scale with the index: the largest relations are millions of rows on a large
 target. Raw dumps and sort's temporary files go under `$TMPDIR`, so point it at a disk with room
 for a few times the dump. A reference is only as good as the build that wrote it: record it with
 a build that has `CTADL_DUMP_RELATIONS`, and pass the same index flags on both sides.
@@ -761,11 +762,11 @@ destination at the call.
 
 | key | what it counts |
 | --- | --- |
-| `site_source_locals_always`, `site_source_locals_conditional` | `locals` rows whose source is a site's result, unconditional and conditional |
+| `site_source_points_always`, `site_source_points_conditional` | `points` rows whose source is a site's result, unconditional and conditional |
 | `max_sites_per_function` | the most deep sites in one function |
-| `site_out_scans` | scans of `locals` by the rule that finds a site's result; absent when the rule never ran |
+| `site_out_scans` | scans of `points` by the rule that finds a site's result; absent when the rule never ran |
 | `deep_skip_calls` | distinct `(caller, insn, callee)` whose call holds only under a hybrid-inlining decision, with a callee that has a deep summary: calls that got no deep read |
-| `deep_skip_matches` | distinct `(function, site, locals row)` for which a deep-read rule would derive a row if that conditional `locals` row held unconditionally |
+| `deep_skip_matches` | distinct `(function, site, points row)` for which a deep-read rule would derive a row if that conditional `points` row held unconditionally |
 | `deep_out_subsumed` | `deep_out` rows `(f, s, n, q·r)` whose `(f, s, n, q)` is also a row |
 | `deep_summary_subsumed` | the same for `deep_summary`, keyed by `(f, dst, dst_path, src)` |
 | `deep_bounds` | per-function checks of `deep_assign`, `site_out` and `deep_out` against their bounds: `{functions, violations, worst}` each, `worst` naming the function with the largest rows-to-bound ratio. `violations` is 0 unless the index engine has a bug |
