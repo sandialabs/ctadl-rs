@@ -67,9 +67,8 @@ In priority order.
   path is feasible, and by the way it required the following conditions".
 - R4. **The corpus agrees.** `funcptr_callee_local_sink.tnt` (in `ctadl-ascent/tests/tnt/`,
   and under `tests/tnt/cartesian/` if Cartesian mode differs) passes, as does
-  `engines_match_the_reference_up_to_the_register` with no register row excusing it, and the
-  two Lua cases of lua-closure-funcptr-captured-flow pass. A new case covers a condition
-  decided two or more calls up.
+  `engines_match_the_reference_up_to_the_register` with no register row excusing it. A new
+  case covers a condition decided two or more calls up.
   *From:* the parent case that started it (intent, "The case that started it").
 - R5. **Cartesian mode.** Under `CondMode::Cartesian`, whose conditions are coarser
   (`cond.rs:59-68`), the query honours the conditions the index saved: it finds every flow R1
