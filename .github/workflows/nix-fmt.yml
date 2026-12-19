@@ -1,0 +1,35 @@
+name: Nix format
+
+# Fails when a tracked *.nix file is not formatted by the flake's `formatter`
+# (nixfmt). It evaluates only the formatter, so it needs no workspace build.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**.nix"
+      - flake.lock
+      - .github/workflows/nix-fmt.yml
+  pull_request:
+    paths:
+      - "**.nix"
+      - flake.lock
+      - .github/workflows/nix-fmt.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix-fmt:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Check nix formatting
+        run: git ls-files -z '*.nix' | xargs -0 nix fmt -- --check

@@ -321,9 +321,9 @@
             inherit (android) dex-reader-tests jvm-reader-tests;
           };
 
-        # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` workflow's checks and
-        # the nightly suite -- against the working tree, outside the sandbox, with the
-        # regression toolchain and the dev shell's settings for it.
+        # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` and `nix-fmt`
+        # workflows' checks and the nightly suite -- against the working tree, outside the
+        # sandbox, with the regression toolchain and the dev shell's settings for it.
         apps.check-all = {
           type = "app";
           program = "${
