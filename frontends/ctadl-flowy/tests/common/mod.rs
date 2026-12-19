@@ -6,11 +6,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use ctadl_flowy::{FlowSpec, FlowyProgram, Port, PortBase};
-use ctadl_ir::cir::{AccessPath, Program, Symbol, VariableRef};
-use ctadl_ir::semantics::{
-    Config, Observer, Outcome, Ports, Seed, SummaryDst, SummaryFlow, evaluate, evaluate_programs,
-};
+use ctadl_flowy::{FlowSpec, FlowyProgram};
+use ctadl_ir::cir::{Program, Symbol};
+use ctadl_ir::semantics::{Config, Observer, Outcome, Ports, Seed, evaluate, evaluate_programs};
 
 /// The corpus files, sorted.
 pub fn corpus() -> Vec<PathBuf> {
@@ -90,52 +88,18 @@ pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requ
             at(line),
         ));
     }
-    let mut functions: Vec<_> = prog.requirements.summary_requires.requires.iter().collect();
-    functions.sort_by(|a, b| a.0.cmp(b.0));
-    for (function, specs) in functions {
-        for spec in specs {
-            let arrow = if spec.deep { "<-*" } else { "<-" };
-            let name =
-                Symbol::from(format!("{function}: {} {arrow} {}", spec.dest, spec.source).as_str());
-            let why = if spec.deep {
-                Some("deep")
-            } else if matches!(spec.source.base, PortBase::Return(_)) {
-                Some("return source")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                requirements.skipped.push(format!("{name} ({why})"));
-                continue;
-            }
-            let formal = |port: &Port| {
-                let base = match &port.base {
-                    PortBase::Var(v) => v.clone(),
-                    PortBase::Global(name) => {
-                        let idx = prog.program_info.program.globals.lookup(name);
-                        VariableRef::global(idx.expect("a summary's global is declared"))
-                    }
-                    PortBase::Return(_) => unreachable!("a return source is skipped"),
-                };
-                AccessPath::new(base, port.fields.iter().cloned())
-            };
-            let dst = match spec.dest.base.return_index() {
-                Some(j) => SummaryDst::Return(j.into(), spec.dest.fields.to_vec()),
-                None => SummaryDst::Formal(formal(&spec.dest)),
-            };
-            ports.summary_flows.push(SummaryFlow {
-                function: function.clone(),
-                name: name.clone(),
-                src: formal(&spec.source),
-                dst,
-            });
-            requirements.summaries.push((
-                name,
-                matches!(spec.flow, FlowSpec::FlowPresent),
-                at(spec.line),
-            ));
-        }
+    let (flows, skipped) = prog.reference_summary_flows();
+    for (flow, spec) in flows {
+        requirements.summaries.push((
+            flow.name.clone(),
+            matches!(spec.flow, FlowSpec::FlowPresent),
+            at(spec.line),
+        ));
+        ports.summary_flows.push(flow);
     }
+    requirements
+        .skipped
+        .extend(skipped.into_iter().map(|(name, why)| format!("{name} ({why})")));
     (ports, requirements)
 }
 

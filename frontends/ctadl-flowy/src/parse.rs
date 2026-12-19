@@ -92,6 +92,8 @@ pub struct SummaryEntry<'s> {
     /// A deep read (`<-*`, `</-*`), checked against the deep summaries.
     pub deep: bool,
     pub source: SummaryPort<'s>,
+    /// The destination and the source as written.
+    pub text: (String, String),
     /// Where the entry starts.
     pub pos: Pos,
 }
@@ -255,8 +257,13 @@ peg::parser! {
             { entries }
 
         rule summary_entry() -> SummaryEntry<'input>
-            = p:position!() dest:summary_path() _ op:summary_op() _ source:summary_path()
-            { let (flow, deep) = op; SummaryEntry { dest, flow, deep, source, pos: lines.pos(p) } }
+            = p:position!() dest:summary_path() de:position!() _ op:summary_op() _
+              ss:position!() source:summary_path() se:position!()
+            {
+                let (flow, deep) = op;
+                let text = (lines.src[p..de].to_string(), lines.src[ss..se].to_string());
+                SummaryEntry { dest, flow, deep, source, text, pos: lines.pos(p) }
+            }
 
         rule summary_path() -> SummaryPort<'input>
             = p:position!() kw("return")

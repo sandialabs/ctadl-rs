@@ -20,6 +20,7 @@ use ctadl_ir::cir::call::VirtualMethodTable;
 use ctadl_ir::cir::visit::MutVisitor;
 use ctadl_ir::cir::*;
 use ctadl_ir::index::idx::Idx;
+use ctadl_ir::semantics::{SummaryDst, SummaryFlow};
 use ctadl_ir::ssa;
 
 pub mod check;
@@ -147,8 +148,19 @@ pub struct SummarySpec {
     /// ones.
     pub deep: bool,
     pub source: Port,
+    /// The destination and the source as written.
+    pub text: (String, String),
     /// The 1-based line of the `summaries` entry.
     pub line: usize,
+}
+
+impl SummarySpec {
+    /// The flow this entry is about, in function `function`, by the names it is written with:
+    /// `F: d <- s`, or `F: d <-* s` for a deep one, whether the entry requires or forbids it.
+    pub fn flow_name(&self, function: &str) -> String {
+        let arrow = if self.deep { "<-*" } else { "<-" };
+        format!("{function}: {} {arrow} {}", self.text.0, self.text.1)
+    }
 }
 
 impl Display for SummarySpec {
@@ -158,6 +170,7 @@ impl Display for SummarySpec {
             flow: spec,
             deep,
             source: src,
+            text: _,
             line: _,
         } = self;
         let spec = match spec {
@@ -374,6 +387,58 @@ pub struct NamedSink<'p> {
 }
 
 impl FlowyProgram {
+    /// The `summaries` entries the reference checks (`ctadl_ir::semantics`), as its summary flows,
+    /// each named by [`SummarySpec::flow_name`] and with its entry, in function then source
+    /// order; and the names of those it does not check, each with why: a deep flow, or one with a
+    /// return source.
+    pub fn reference_summary_flows(
+        &self,
+    ) -> (Vec<(SummaryFlow, &SummarySpec)>, Vec<(String, &'static str)>) {
+        let mut functions: Vec<_> = self.requirements.summary_requires.requires.iter().collect();
+        functions.sort_by(|a, b| a.0.cmp(b.0));
+        let mut flows = Vec::new();
+        let mut skipped = Vec::new();
+        for (function, specs) in functions {
+            for spec in specs {
+                let name = spec.flow_name(function);
+                if spec.deep {
+                    skipped.push((name, "deep"));
+                    continue;
+                }
+                if spec.source.base.return_index().is_some() {
+                    skipped.push((name, "return source"));
+                    continue;
+                }
+                let path = |port: &Port| {
+                    let base = match &port.base {
+                        PortBase::Var(v) => v.clone(),
+                        PortBase::Global(name) => VariableRef::global(
+                            self.program_info.program.globals.lookup(name).expect(
+                                "a summary names a declared global",
+                            ),
+                        ),
+                        PortBase::Return(_) => unreachable!("a return source is skipped"),
+                    };
+                    AccessPath::new(base, port.fields.iter().cloned())
+                };
+                let dst = match spec.dest.base.return_index() {
+                    Some(j) => SummaryDst::Return(j.into(), spec.dest.fields.to_vec()),
+                    None => SummaryDst::Formal(path(&spec.dest)),
+                };
+                flows.push((
+                    SummaryFlow {
+                        function: Symbol::from(&**function),
+                        name: Symbol::from(name.as_str()),
+                        src: path(&spec.source),
+                        dst,
+                    },
+                    spec,
+                ));
+            }
+        }
+        (flows, skipped)
+    }
+
     /// Every source endpoint, with its function.
     pub fn sources(&self) -> Vec<(String, &Endpoint)> {
         let mut out: Vec<(String, &Endpoint)> = self
@@ -967,6 +1032,7 @@ impl FlowyCtx {
                 flow: entry.flow.clone(),
                 deep: entry.deep,
                 source: parse_summary_ap(locals, &entry.source, arity)?,
+                text: entry.text.clone(),
                 line: entry.pos.line,
             };
             self.summary_requires
