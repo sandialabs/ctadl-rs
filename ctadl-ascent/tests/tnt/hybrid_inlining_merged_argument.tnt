@@ -1,0 +1,49 @@
+// Passing a merge `a = x, y` to a callee does not store `y.g`'s value into `x`'s object. `mid`
+// stores an object of its own at `y.g` and `mid_sym` stores its parameter `w` there; each passes
+// the merge to `reads`, which reads `.g` of it, and to `writes_nothing`. Neither publishes
+// anything at its parameter `x`'s `.g`, so the callers' `o.g` stays clean.
+// From `a_merged_argument_does_not_alias_its_objects_fields`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:2129`).
+
+def reads(p) {
+s:
+  q = p.g;
+  return;
+}
+
+def writes_nothing(p) {
+s:
+  return;
+}
+
+def mid(x) {
+s:
+  z = source(C);
+  y.g = z;
+  a = x, y;
+  reads(a);
+  writes_nothing(a);
+  sink(y.g, C);
+  return;
+}
+
+def mid_sym(x, w)
+where summaries [x.g </- w] {
+s:
+  y.g = w;
+  a = x, y;
+  reads(a);
+  writes_nothing(a);
+  sink(y.g, W);
+  return;
+}
+
+def main() {
+s:
+  mid(o);
+  errsink(o.g, C);
+  w = source(W);
+  mid_sym(p, w);
+  errsink(p.g, W);
+  return;
+}

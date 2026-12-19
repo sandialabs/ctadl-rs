@@ -1,0 +1,60 @@
+// A call through a target the caller passes, whose result is read or not: `g(x, o, v)` calls `x`
+// on `o` and `v` and returns what it returns. `y_poly` stores `v` at `o.f` and returns it;
+// `z_poly` does neither. The `y_poly` callers get `v` at `o.f`, and back as `r` where they read
+// it; the `z_poly` callers get nothing, read or not.
+// From `a_guarded_summary_onto_an_unread_result_is_not_staged`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1951`) and
+// `an_unread_guarded_result_leaves_the_decisions_unchanged` (`:1965`).
+
+def y_poly(p, q): 1 {
+s:
+  p.f = q;
+  return q;
+}
+
+def z_poly(p, q): 1 {
+s:
+  return "none";
+}
+
+def g(x, o, v): 1 {
+s:
+  r = x(o, v);
+  return r;
+}
+
+def mcY() {
+s:
+  v = source(Y);
+  r = g(ptr<y_poly>, o, v);
+  sink(r, Y);
+  sink(o.f, Y);
+  return;
+}
+
+def mcZ() {
+s:
+  v = source(Z);
+  sink(v, Z);
+  r = g(ptr<z_poly>, o, v);
+  errsink(r, Z);
+  errsink(o.f, Z);
+  return;
+}
+
+def mcY_unread() {
+s:
+  v = source(YU);
+  g(ptr<y_poly>, o, v);
+  sink(o.f, YU);
+  return;
+}
+
+def mcZ_unread() {
+s:
+  v = source(ZU);
+  sink(v, ZU);
+  g(ptr<z_poly>, o, v);
+  errsink(o.f, ZU);
+  return;
+}

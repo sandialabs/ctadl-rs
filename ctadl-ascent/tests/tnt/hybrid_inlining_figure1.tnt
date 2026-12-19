@@ -1,0 +1,67 @@
+// Figure 1 of the Hybrid Inlining paper. The virtual call `tx.poly(obj)` in `foo` is a call
+// through the target its receiver holds: `bar1` passes `y_poly`, the identity, and `bar2` passes
+// `z_poly`, which returns an object of its own (`L14`). `foo` and `mid` cannot decide the call;
+// `bar1` and `bar2` can, each for its own target. So `bar1` returns its argument and `bar2` does
+// not: `service`'s `second` holds `first`, and `third` holds `z_poly`'s object and not `first`.
+// From `ctadl-index/engines/simple/tests/hybrid_inlining.rs`:
+// `id_publishes_exactly_figure_2b` (:65), `service_verifies_both_assertions` (:144),
+// `foo_and_mid_decide_the_critical_call_conditionally` (:158),
+// `bar1_and_bar2_match_figures_3c_and_3f` (:193), `the_spurious_call_edge_is_never_derived`
+// (:213), `the_receiver_is_what_keeps_a_decision_conditional` (:247),
+// `resolution_happens_inside_the_one_fixpoint` (:272).
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  t = source(L14);
+  return t;
+}
+
+def id(x): 1
+where summaries [return <- x] {
+s:
+  tv = x;
+  return tv;
+}
+
+def foo(x, obj): 1 {
+s:
+  tx = id(x);
+  r = tx(obj);
+  return r;
+}
+
+def mid(x, obj): 1 {
+s:
+  r = foo(x, obj);
+  return r;
+}
+
+def bar1(obj): 1
+where summaries [return <- obj] {
+s:
+  r = mid(ptr<y_poly>, obj);
+  return r;
+}
+
+def bar2(obj): 1
+where summaries [return </- obj] {
+s:
+  r = mid(ptr<z_poly>, obj);
+  return r;
+}
+
+def service() {
+s:
+  first = source(L37);
+  second = bar1(first);
+  third = bar2(first);
+  sink(second, L37);
+  sink(third, L14);
+  errsink(third, L37);
+  return;
+}

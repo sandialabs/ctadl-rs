@@ -1,0 +1,27 @@
+// A known call `r = foo(a, b)` with `foo(a, b) { r = a.f; return r; }`: `foo`'s summary is
+// instantiated between the call's own argument and result, so `main` gets back what it stored at
+// `a.f`, and nothing of `b` or of `a` itself.
+// From `a_known_call_instantiates_its_summary_between_its_argument_vertices`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1223`).
+
+def foo(a, b): 1
+where summaries [return <- a.f, return </- a, return </- b] {
+s:
+  r = a.f;
+  return r;
+}
+
+def main() {
+s:
+  a = source(LA);
+  x = source(LX);
+  a.f = x;
+  b = source(LB);
+  r = foo(a, b);
+  sink(r, LX);
+  errsink(r, LA);
+  errsink(r, LB);
+  sink(a, LA);
+  sink(b, LB);
+  return;
+}

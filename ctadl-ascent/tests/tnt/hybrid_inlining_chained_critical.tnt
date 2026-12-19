@@ -1,0 +1,50 @@
+// Two chained indirect calls in one function: the first, `g()`, returns the target the second,
+// `r(o)`, calls through. `main` passes `p_get`, which returns `y_poly`, the identity, so the second
+// call goes to `y_poly` alone, decided from what the first returned, and `res` is `o` and never
+// `z_poly`'s `L14`. `q_get` returns `z_poly`; `other` takes that path.
+// From `a_chained_critical_resolves_from_what_actually_flows`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:878`).
+
+def p_get(): 1 {
+s:
+  return ptr<y_poly>;
+}
+
+def q_get(): 1 {
+s:
+  return ptr<z_poly>;
+}
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  t = source(L14);
+  return t;
+}
+
+def main() {
+s:
+  g = ptr<p_get>;
+  r = g();
+  o = source(LO);
+  res = r(o);
+  sink(res, LO);
+  errsink(res, L14);
+  return;
+}
+
+def other() {
+s:
+  g = ptr<q_get>;
+  r = g();
+  o = source(LQ);
+  res = r(o);
+  sink(res, L14);
+  errsink(res, LQ);
+  sink(o, LQ);
+  return;
+}
