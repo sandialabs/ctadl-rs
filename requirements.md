@@ -33,33 +33,38 @@ computes) and `docs/query.md` (what the query guarantees about the paths it repo
 - **Conditional edge**: a flow inside a function that the index derives only under a
   condition. **Conditional call**: a call the index resolves to a callee only under a
   condition.
-- **Entry chain**: the calls by which execution reached a function, from an entry point.
-  A condition holds or not on a given entry chain.
+- **Consistent**: a path is consistent with the index's conditions when the condition of
+  each conditional step it takes can hold, given the calls and returns the path itself
+  takes. At a call the path crosses, the callee's condition is met or not by what the caller
+  passes. A condition over the parameters of a function the path never leaves by such a
+  call or return stays *open*, and an open condition is allowed. There are no entry points:
+  every function is analysed, and no step depends on how a function might be reached.
 
 ## Requirements
 
 In priority order.
 
 - R1. **Conditional flows are found.** Every flow the index derives under a condition is
-  reported by the query from a source along an entry chain on which that condition holds,
-  however many calls up the chain the condition is decided: the repro's `sink(t, U)` is
-  reported, and so is the same flow when `main` passes `ptr<first>` to `h` through one or
-  more forwarding functions.
+  reported along every path consistent with it, however many calls separate the step from
+  the call that meets its condition. The repro's `sink(t, U)` is reported, and so is the same
+  flow when `main` passes `ptr<first>` to `h` through one or more forwarding functions.
   *From:* "the query doesn't load conditional edges"; "We are absolutely not going to throw
   away the precision of those edges".
 - R2. **Conditions are honoured.** The query takes a step the index derives only under a
   condition (a flow edge inside a function, or a call to a callee the index resolved
-  conditionally, entered or returned from) only on entry chains where that condition holds,
+  conditionally, entered or returned from) only on a path consistent with that condition,
   at any call depth. The repro's `errsink(t, V)` and `errsink(t, W)` stay silent, and a callee
   decided only for `ptr<first>` is not entered from the caller that passes `ptr<second>`. See
   C1.
   *From:* "We are absolutely not going to throw away the precision of those edges during the
   relatively cheap query step." (A decided call is the index's conditional edge of the call
   graph.)
-- R3. **Paths with no known entry chain.** A path that starts inside a function (a source
-  there), or reaches it by a return or through a global, and takes a conditional edge, is
-  reported only if some entry chain the index knows of meets the conditions it took. See C2.
-  *From:* "not going to throw away the precision of those edges".
+- R3. **Open conditions are allowed.** A path whose conditions stay open is reported. That
+  covers a source inside `h` taking `h`'s conditional edge, whoever calls `h`, and a path
+  that reaches `h` through a global. The query computes nothing about reachability from
+  entry points.
+  *From:* "There should be no entry point analysis or concept"; "we found that a data flow
+  path is feasible, and by the way it required the following conditions".
 - R4. **The corpus agrees.** `funcptr_callee_local_sink.tnt` (in `ctadl-ascent/tests/tnt/`,
   and under `tests/tnt/cartesian/` if Cartesian mode differs) passes, as does
   `engines_match_the_reference_up_to_the_register` with no register row excusing it, and the
@@ -73,12 +78,12 @@ In priority order.
 - R6. **Cheap where there are no conditions.** On an index with no conditional rows the
   query's time and peak memory are main's within noise (its findings are R10's). On Kong, apisix and the regression suite, query and index time and peak
   memory are reported against main's, and the query's peak against the 100x IR budget. See
-  C4.
+  C3.
   *From:* "the relatively cheap query step".
 - R7. **Saved, and versioned.** A saved index holds what the query needs to meet R1-R3, and
   the index format version goes from 9 to 10 (`ctadl-import/src/project.rs:209`): a version-9
   index is refused with the existing "re-run `ctadl index`" error
-  (`project.rs:1049-1072`). See C5.
+  (`project.rs:1049-1072`). See C4.
   *From:* "give me the relations of the index that need to be persisted".
 - R8. **Documented.** `docs/spec.md` (Summaries, `docs/spec.md:200-203`) says the index saves
   conditional flows and the query follows them under their conditions; `docs/query.md`'s
@@ -101,10 +106,10 @@ In priority order.
 
 ## Non-goals
 
-- The ⊤ fallback: a guard still open at an entry function is not decided "for every outcome"
-  (`analysis.rs:203-210`, "What is not here yet"). R3 judges paths by the entry chains the
-  index knows of.
-- Showing a path's conditions in its SARIF result.
+- Changing what the index derives: the query takes the index's conditions as given (no ⊤
+  fallback is added to the index, `analysis.rs:203-210`, "What is not here yet").
+- Showing a path's conditions in its SARIF result (the user may add it later; for now they
+  only prune).
 - Making deep reads, or the global frame, condition-aware.
 
 ## Cut list
@@ -112,7 +117,7 @@ In priority order.
 <details><summary>9 candidates merged, dropped or moved to design</summary>
 
 - **One frame of entry context is enough (option a).** Dropped by R1's "however many calls
-  up"; see C3.
+  up"; see C2.
 - **The query carries a per-state bitset of conditions (option b).** Moved to design: the
   user has not committed to it, and R1-R3 can be met otherwise.
 - **The index enumerates entry contexts (option c).** Moved to design, as above.
@@ -139,7 +144,7 @@ In priority order.
   only for `ptr<first>` from every caller of `h`, including the one that passes
   `ptr<second>`. On the regression suite 24 of 119 decided calls hold only under a condition, on
   Kong 36 of 416, on apisix 16 of 49 (`relations.md`, table 2). Honouring them (R2's call clause) removes paths that run through such a
-  call on the wrong entry chain, so it can remove findings main reports today, though by the
+  call on a path that crosses the wrong caller, so it can remove findings main reports today, though by the
   index's own conditions they are false.
   - (a) *Recommended.* In scope, as R2 says: the same intent, and the same tables serve it.
     Every finding it removes on Kong, apisix and the suite is listed with the condition it
@@ -148,29 +153,14 @@ In priority order.
     decided callee from every caller; R2 loses its call clause and the loss stays a register row.
   Until settled the requirements assume (a).
 
-- C2. **Conditions no entry chain settles.** The index drops a guarded fact whose guard is
-  still open at an entry function (no ⊤ fallback, `analysis.rs:203-210`). A query path that
-  starts inside `h` (a source in `h`) and takes `h`'s conditional edge has no entry chain
-  of its own. Should it be reported when some known caller chain passes `ptr<first>`, and
-  not when none does?
-  - (a) *Recommended.* Reported only if some entry chain the index knows of meets the
-    conditions the path took (R3 as written). Consistent with what the index itself derives;
-    a function no one calls (an exported API) reports no flow through its conditional edges.
-  - (b) Reported whenever the path stays inside `h` and its callees, whatever the callers
-    pass: simpler, but it adds paths whose conditions no caller meets.
-  - (c) As (a), but an entry function with no callers counts as meeting every condition
-    over its own parameters (a ⊤ fallback in the query only): finds flows through exported
-    APIs, at the price of disagreeing with the index.
-  Until settled the requirements assume (a).
-
-- C3. **Exact at any depth rules out option (a).** R1 requires the flow when the condition
-  is decided two or more calls up. Option (a) (one frame of entry context) loses it, so R1
+- C2. **Exact at any depth rules out option (a).** R1 requires the flow when the condition
+  is decided two or more calls up. Option (a) (one frame of caller context) loses it, so R1
   as written leaves only (b) and (c). Kong has 35 settlements that pass a condition up to a
   caller's own parameter (`relations.md`, table 4), so deeper chains are real there.
   - (a) *Recommended.* Keep R1 at any depth.
   - (b) Relax R1 to one call up, which admits option (a) and registers the deeper loss.
 
-- C4. **A number for "cheap".** The intent says the query step is cheap but gives no budget.
+- C3. **A number for "cheap".** The intent says the query step is cheap but gives no budget.
   - (a) *Recommended.* R6 as written: identical on indexes with no conditional rows; on
     Kong, apisix and the suite, report the cost against main's and the 100x budget, and
     treat any query run over budget, or a query time more than 10% over main's beyond the
@@ -179,7 +169,7 @@ In priority order.
     apisix.
   - (c) No number: report only.
 
-- C5. **Old indexes.** R7 assumes a saved index of the old format is refused and must be
+- C4. **Old indexes.** R7 assumes a saved index of the old format is refused and must be
   rebuilt, as every earlier format bump did (`ctadl-import/src/project.rs:89-208`), with no
   migration. If that is the project's standing rule it belongs in `intent.md`'s
   Assumptions.
@@ -188,7 +178,7 @@ In priority order.
   - (b) Old indexes must keep working with the query (it then treats them as having no
     conditional rows).
 
-- C6. **Conditional summaries for `--summary` consumers.** A project that loads another's
+- C5. **Conditional summaries for `--summary` consumers.** A project that loads another's
   summaries maps only their unconditional rows (`ctadl-ascent/src/cli/mod.rs:2004-2005`;
   register row `docs/limitations.md:88`). The query does not read `summary`, and a callee's
   conditional summary already reaches the query as its callers' conditional edges, so the
