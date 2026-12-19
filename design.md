@@ -216,31 +216,38 @@ indexes silently lose R1 (C5a).
 
 ### D10. How we know it's right
 
-**Decision.**
-- **Reference parity.** The reference interpreter
-  (`ctadl_ir::semantics::evaluate_programs`, `ctadl-ir/src/semantics/mod.rs:196`) is the
-  oracle for R1-R3 and R5, through `engines_match_the_reference_up_to_the_register`
-  (`ctadl-ascent/tests/integration/reference_parity.rs:156`). It evaluates the program's
-  exact semantics, so a lost flow or an extra flow is a real mismatch, not a weaker check
-  passing. New `.tnt` cases with `sink`/`errsink`:
-  - the repro;
-  - the same decided one and two calls up;
-  - a conditional call (R3);
-  - a source inside `h` with and without a caller that meets the guard (R4);
+**Decision.** Three oracles, none of which asks the reference interpreter about a path that
+starts mid-program. The reference runs a whole program from its roots and can't answer that.
+- **Hand-written expectations** for R1-R4 and R6. These are `.tnt` cases whose `sink`/`errsink`
+  lines state the intended answer, checked by `flowy::check`, not against the reference
+  (`ctadl-ascent/src/codegen/flowy.rs:186-202`):
+  - the repro, and the same condition decided one and two calls up;
+  - a conditional call;
   - a Return out of a conditional edge;
-  - each repeated under `tests/tnt/cartesian/` (R6).
+  - a source inside `h` with a caller that meets the guard (`sink`) and without one (`errsink`).
+
+  The cases that start mid-program go in a subdirectory with its own runner, as
+  `tests/tnt/cartesian/` has (`ctadl-ascent/tests/cartesian_flowy.rs:11-45`), outside
+  reference parity. Whole-program cases stay top-level, so
+  `engines_match_the_reference_up_to_the_register` still checks them (R5).
+- **A cloning oracle** (new, for the user to vet). It copies each function once per call
+  chain from the roots, with recursion bounded. In each copy every guard is decided, so the
+  copy's index has no conditional rows. Main's condition-free query on the copies, mapped
+  back to the original functions, must equal the new query on the original. An uncalled
+  function has one copy with nothing known about its parameters, which is C2a by
+  construction. It runs on generated small programs (function pointers and dispatch through
+  forwarding chains of depth 1-3) written so that `callee cells merge`, which cloning undoes,
+  does not arise. A difference is a bug, or a register row to name.
 - **Settlement against `Report`.** For every conditional decision, the functions where
   `settle` makes its condition feasible with nothing assumed must equal those where
-  `Report::reach` settles it (`report.rs:39-71`). That is existing code computing the same
-  thing a different way, per decision. A disagreement points at D3.
-- **Unchanged tables.** R10 and R11 by `ctadl diff-index` / `diff-query` against main on the
-  regression suite. R12 by two index runs of the suite and of Kong compared by `diff-index`.
+  `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
-R4's no-caller case (C2a) may disagree with the reference, which treats every function as a
-root (`semantics/mod.rs:193-195`). If so, it is a register row (C1 below).
-**Satisfies.** R5, R10-R12, and checks R1-R4, R6.
-**Reuses.** As cited.
-**Touches.** `ctadl-ascent/tests/tnt/`, `tests/tnt/cartesian/`, `ctadl-ascent/src/codegen/flowy.rs:548-559`.
+R10 and R11 are checked by `diff-index`/`diff-query` against main, and R12 by two runs
+compared with `diff-index`.
+**Satisfies.** R5, R10-R12; checks R1-R4 and R6.
+**Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`; main's query.
+**Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory); a new test binary for the
+cloning oracle.
 
 ### D11. Cost
 
@@ -279,15 +286,11 @@ None.
 
 ## Concerns
 
-- C1. **R4 against the reference.** Under C2a, a function no one calls reports no flow
-  through its conditional edges. The reference treats every function as a root, with
-  parameters that hold nothing, so it probably agrees (no `ptr<first>` reaches `x1`). If a
-  case shows otherwise, a register row records it. Assumed: agrees.
-- C2. **The settle pass under a timeout.** D3 runs it under the remaining budget of the
+- C1. **The settle pass under a timeout.** D3 runs it under the remaining budget of the
   index's `StopPolicy`. A run that stops there has a full `assign` and a partial `settle`,
   which loses conditional flows only. Assumed: the same stop handling as the fixpoint, with
   its own `stop_reason`.
-- C3. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
+- C2. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
   vertex now has several states. The reported path for a finding may differ from main's
   where a conditional edge offers an earlier route. R11 covers only inputs with no
   conditional rows, so this is allowed, but `diff-query` on Kong will show it.
