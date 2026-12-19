@@ -17,6 +17,8 @@ mkdir -p "$out"
   --allow-missing-repository --skip-license --out "$out/flowy.vsix")
 
 Xvfb :99 -screen 0 1600x1000x24 >/dev/null 2>&1 &
+xvfb=$!
+trap 'kill "$xvfb" 2>/dev/null' EXIT
 export DISPLAY=:99
 
 # The screenshot, once suite.js shows the fixture.
@@ -29,7 +31,8 @@ export DISPLAY=:99
     sleep 0.5
   done
 ) &
+screenshot=$!
 
 WORK="$WORK" FLOWY_VSIX="$out/flowy.vsix" FLOWY_REPO="$REPO" FLOWY_OUT="$out" \
   NODE_PATH="$WORK/node_modules" node "$EXT/test/runTest.js"
-wait
+wait "$screenshot"
