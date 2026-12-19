@@ -94,9 +94,9 @@ mode coarsens them as the main fixpoint does, `cond.rs:896-924`).
 for programs over a finished analysis (`:1128-1129`). `Report`'s way of seeding a program
 from finished relations (`report.rs:76-86`).
 **Invariants.** Only the `points` rows at call-argument vertices are copied in, not all of
-`points` as `Report` does. The pass runs under the index's `StopPolicy` (`run_until`); when
-it stops, the index is marked stopped as a stopped fixpoint is (`engine.rs:97-101`). A
-missing `settle` row only loses flows (R2 still holds).
+`points` as `Report` does. The pass runs to completion, outside the index's `StopPolicy`
+(accepted 2026-12-18: it is small on every input measured, `relations.md` table 4), and its
+time is recorded in the index profile beside `fixpoint_secs`.
 **Touches.** new `ctadl-index/engines/simple/src/settle.rs`; `engine.rs:59-120`.
 
 ### D4. Existing tables stay as they are
@@ -286,11 +286,7 @@ None.
 
 ## Concerns
 
-- C1. **The settle pass under a timeout.** D3 runs it under the remaining budget of the
-  index's `StopPolicy`. A run that stops there has a full `assign` and a partial `settle`,
-  which loses conditional flows only. Assumed: the same stop handling as the fixpoint, with
-  its own `stop_reason`.
-- C2. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
+- C1. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
   vertex now has several states. The reported path for a finding may differ from main's
   where a conditional edge offers an earlier route. R11 covers only inputs with no
   conditional rows, so this is allowed, but `diff-query` on Kong will show it.
