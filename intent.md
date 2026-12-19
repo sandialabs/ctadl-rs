@@ -17,6 +17,15 @@ The user's words:
   the relations of the index that need to be persisted. Also we will need
   to register this as an intent and enter the intent-requirements-design-plan
   flow"
+- 2026-12-18: "*all code* is analyzed and entry points aren't considered
+  anywhere. What the query has to do is simply follow paths *consistent with
+  the conditions as presented by the index*. [...] for the query step, the
+  index produces constraints on traversals of its graph and we have to make
+  sure they're honored. There should be no entry point analysis or concept.
+  The point of the results isn't "this is reachable from entry" it's "we
+  found that a data flow path is feasible, and by the way it required the
+  following conditions"." For now the conditions are used only to prune;
+  showing them in SARIF may come later.
 
 ## What option 1b is
 
@@ -40,3 +49,10 @@ with `x1 = ptr<first>`, where `first` returns its first argument. The
 reference interpreter finds the flow to `sink(t, U)`; the index and query
 do not. A second caller passes `ptr<second>` with `W` in `u`, so
 `errsink(t, W)` and `errsink(t, V)` must stay silent.
+
+## Assumptions
+
+- No entry points: every function is analysed, and the query has no notion
+  of reachability from an entry. A path is valid when its steps are
+  consistent with the conditions the index attached to them; conditions it
+  leaves open are allowed.
