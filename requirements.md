@@ -35,10 +35,12 @@ computes) and `docs/query.md` (what the query guarantees about the paths it repo
   condition.
 - **Consistent**: a path is consistent with the index's conditions when the condition of
   each conditional step it takes can hold, given the calls and returns the path itself
-  takes. At a call the path crosses, the callee's condition is met or not by what the caller
-  passes. A condition over the parameters of a function the path never leaves by such a
-  call or return stays *open*, and an open condition is allowed. There are no entry points:
-  every function is analysed, and no step depends on how a function might be reached.
+  takes. At a call the path crosses, the callee's condition is met or not as the index says
+  for that call. A condition over the parameters of a function the path never leaves by such
+  a call or return stays *open*, and an open condition is allowed. There are no entry points:
+  every function is analysed, and no step depends on how a function might be reached. The
+  saved index is the only arbiter: neither the program nor the IR is consulted, since the
+  index's settings, abstractions or user rules may add or drop flows on purpose.
 
 ## Requirements
 
