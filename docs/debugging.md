@@ -268,7 +268,7 @@ derived is not there. The index says it is partial in three places:
     fixpoint ran; its `memoryLimitBytes` and `footprintBytes` properties are the two sizes in
     bytes.
 
-  When no function is heavy, it also holds `topSharePercent`, the largest share of `locals`
+  When no function is heavy, it also holds `topSharePercent`, the largest share of `points`
   rows any one function had, so a low number tells you the growth is spread out. Being a
   warning, it is counted in the warnings `ctadl index` logs at the end, and every `ctadl query`
   on the index copies it into its SARIF. A run that reaches its fixpoint adds none of this.
@@ -278,24 +278,25 @@ All three files are in the project's index directory, such as
 
 ## Heavy functions
 
-After a run stops, the engine counts the `locals` rows of each function, unconditional and
-conditional, in the state the run stopped in. A function is heavy when it holds at least 25% of
-all `locals` rows and at least 1,000,000 of them; at most the 5 with the most rows are reported,
+After a run stops, the engine counts the `points` rows of each function, conditional ones
+included, in the state the run stopped in. A function is heavy when it holds at least 25% of
+all `points` rows and at least 1,000,000 of them; at most the 5 with the most rows are reported,
 most rows first. The global frame counts in the total but is never reported. A function that
-dominates `locals` this way is usually the cause of the blowup, such as sqlite3's VDBE loop or
+dominates `points` this way is usually the cause of the blowup, such as sqlite3's VDBE loop or
 Lua's VM loop.
 
 Each heavy function gets one `CTADL0115.heavy-function` notification, level `note`, after the
 `CTADL0114`. On a sqlite3 binary indexed with `--index-timeout 60 -j 1`, its message
-reads (wrapped here):
+reads as below (wrapped here; the numbers are from an earlier index engine, so they only show the
+form):
 
 ```
-FUN_004a64a4 holds 197858644 of 205326584 `locals` rows (96%) when the index stopped after 66 s.
+FUN_004a64a4 holds 197858644 of 205326584 `points` rows (96%) when the index stopped after 66 s.
 To index without its body, losing every flow through it and the calls it makes unless a
 propagation model keeps them, add to a model file: skip_analysis("FUN_004a64a4");
 ```
 
-Its properties are `function` (the full name), `relation` (`locals`), `rows`, `totalRows`,
+Its properties are `function` (the full name), `relation` (`points`), `rows`, `totalRows`,
 `sharePercent` (an integer, rounded down) and `model`, the line to add to a model file. The line
 names the function by its full name, quoted as a Portcullis string, so it parses and matches
 that function as written:
@@ -761,11 +762,11 @@ destination at the call.
 
 | key | what it counts |
 | --- | --- |
-| `site_source_locals_always`, `site_source_locals_conditional` | `locals` rows whose source is a site's result, unconditional and conditional |
+| `site_source_points_always`, `site_source_points_conditional` | `points` rows whose source is a site's result, unconditional and conditional |
 | `max_sites_per_function` | the most deep sites in one function |
-| `site_out_scans` | scans of `locals` by the rule that finds a site's result; absent when the rule never ran |
+| `site_out_scans` | scans of `points` by the rule that finds a site's result; absent when the rule never ran |
 | `deep_skip_calls` | distinct `(caller, insn, callee)` whose call holds only under a hybrid-inlining decision, with a callee that has a deep summary: calls that got no deep read |
-| `deep_skip_matches` | distinct `(function, site, locals row)` for which a deep-read rule would derive a row if that conditional `locals` row held unconditionally |
+| `deep_skip_matches` | distinct `(function, site, points row)` for which a deep-read rule would derive a row if that conditional `points` row held unconditionally |
 | `deep_out_subsumed` | `deep_out` rows `(f, s, n, q·r)` whose `(f, s, n, q)` is also a row |
 | `deep_summary_subsumed` | the same for `deep_summary`, keyed by `(f, dst, dst_path, src)` |
 | `deep_bounds` | per-function checks of `deep_assign`, `site_out` and `deep_out` against their bounds: `{functions, violations, worst}` each, `worst` naming the function with the largest rows-to-bound ratio. `violations` is 0 unless the index engine has a bug |
