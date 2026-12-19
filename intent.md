@@ -33,7 +33,7 @@ From the parent ticket's first pass (funcptr-callee-local-sink-lost): the
 index saves its conditional edges with their conditions, plus the tables
 that say which call sites up the call chain settle each condition; on
 entering a callee, the query's search computes which of the callee's
-conditions hold on this entry chain (a small bitset, interned to one id per
+conditions hold on the calls the path has taken (a small bitset, interned to one id per
 state), and takes a conditional edge only if its condition holds. Exact at
 any call depth; costs extra states only in functions that have conditional
 edges.
