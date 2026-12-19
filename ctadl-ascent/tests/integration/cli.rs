@@ -1031,9 +1031,9 @@ fn test_cli_check_against_knows_declared_fields() {
         let flowy = dir.path().join("n.tnt");
         std::fs::write(
             &flowy,
-            "def Java_Inst_finish(this shared): 1 {\n\
+            "def Java_Inst_finish(shared this): 1 {\n\
              s:\n  r = value(this.\"<LInst;->mNativePtr:J>\".st);\n  return r;\n}\n\n\
-             def Java_Inst_update(this shared, a0 shared) {\n\
+             def Java_Inst_update(shared this, shared a0) {\n\
              s:\n  this.\"<LInst;->mNativePtrr:J>\".st = value(a0);\n\
              \x20 this.\"<LNope;->q:I>\".st = value(a0);\n  return;\n}\n",
         )
@@ -3070,13 +3070,13 @@ fn check_takes_several_files() {
     let b = dir.path().join("b.tnt");
     std::fs::write(
         &a,
-        "def F(x, y shared) {\ns:\n  y.#value = value(x);\n  return;\n}\n",
+        "def F(x, shared y) {\ns:\n  y.#value = value(x);\n  return;\n}\n",
     )
     .unwrap();
     std::fs::write(
         &b,
         "def G(x): 1 {\ns:\n  r = value(x);\n  return r;\n}\n\
-         def F(x, y shared) {\ns:\n  return;\n}\n",
+         def F(x, shared y) {\ns:\n  return;\n}\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ctadl"))

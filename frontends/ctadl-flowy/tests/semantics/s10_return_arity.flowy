@@ -1,0 +1,6 @@
+// S10: every return carries as many values as the function declares.
+// expect-error: this returns 1 value(s), but 'F' is declared to return 2
+def F(a): 2 {
+s:
+  return a;
+}

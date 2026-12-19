@@ -126,8 +126,8 @@ fn isout_mirrors_ctadl() {
 // param_passing.tnt
 // =========================================================================
 
-/// `SharedFieldsRebind(p shared_fields, q) { p = q; }`: no `p.f <- q.f`.
-/// `SharedRebind(p shared, q) { p = q; }`: no `p <- q`, no `p.f <- q.f`.
+/// `SharedFieldsRebind(shared_fields p, q) { p = q; }`: no `p.f <- q.f`.
+/// `SharedRebind(shared p, q) { p = q; }`: no `p <- q`, no `p.f <- q.f`.
 /// Rebinding writes the local `p` only, so nothing rooted at `par_0` is
 /// published, whatever its type. A caller's `o.f` keeps only its own value.
 #[test]
@@ -154,7 +154,7 @@ fn rebinding_a_parameter_never_reaches_the_caller() {
     }
 }
 
-/// `SharedRebindThenWrite(p shared, q, v) { p = q; p.f = v; }`: no
+/// `SharedRebindThenWrite(shared p, q, v) { p = q; p.f = v; }`: no
 /// `p.f <- v`. In SSA form, `p1 = q; p1.f = v`: the write lands on `q`'s
 /// object (`q` is undeclared, so `Shared`), not on `p`'s.
 #[test]
@@ -180,8 +180,8 @@ fn a_write_after_rebinding_lands_on_the_new_object() {
     );
 }
 
-/// `FieldWriteSharedFields(p shared_fields, v) { p.f = v; }` and
-/// `FieldWriteShared(p shared, v) { p.f = v; }`: `p.f <- v` in both, and a
+/// `FieldWriteSharedFields(shared_fields p, v) { p.f = v; }` and
+/// `FieldWriteShared(shared p, v) { p.f = v; }`: `p.f <- v` in both, and a
 /// caller sees the write. Also with the formal undeclared (`Shared`).
 #[test]
 fn a_field_write_reaches_the_caller_through_a_shared_parameter() {
@@ -197,7 +197,7 @@ fn a_field_write_reaches_the_caller_through_a_shared_parameter() {
     }
 }
 
-/// `FieldWriteCopied(p copied, v) { p.f = v; }`: `p.f </- v`. The write
+/// `FieldWriteCopied(copied p, v) { p.f = v; }`: `p.f </- v`. The write
 /// still reaches the callee's own `p.f`, but neither its summary nor its
 /// caller.
 #[test]
@@ -213,7 +213,7 @@ fn a_field_write_to_a_copied_parameter_is_not_published() {
     assert_eq!(pt(&h, "main", "o", &["f"]), set(&[]));
 }
 
-/// `CallWritesCopied(p copied, v) { FieldWriteSharedFields(p, v); }`:
+/// `CallWritesCopied(copied p, v) { FieldWriteSharedFields(p, v); }`:
 /// `p.f </- v`, though the callee's write reaches `CallWritesCopied`'s own
 /// `p.f`. Its caller sees nothing.
 #[test]
@@ -279,7 +279,7 @@ fn an_allocation_stored_below_a_copied_parameter_is_not_published() {
     }
 }
 
-/// The filter is per formal: `two(p copied, q, v) { p.f = v; q.f = v; }`
+/// The filter is per formal: `two(copied p, q, v) { p.f = v; q.f = v; }`
 /// publishes the write through `q` only.
 #[test]
 fn a_copied_parameter_does_not_filter_its_neighbours() {
@@ -301,7 +301,7 @@ fn a_copied_parameter_does_not_filter_its_neighbours() {
 }
 
 /// Reading a copied parameter is unaffected, and so are returns and globals:
-/// `rd(p copied) { $G.g = p; r = p.f; return r; }` publishes both, and the
+/// `rd(copied p) { $G.g = p; r = p.f; return r; }` publishes both, and the
 /// congruence row `$G.g.f ⊇ par_0.f` the read of `p.f` brings.
 #[test]
 fn a_copied_parameter_still_flows_to_the_return_and_globals() {
@@ -340,7 +340,7 @@ fn a_whole_parameter_write_is_never_published() {
     }
 }
 
-/// `sv(p shared_fields, v) { p.#value = v; p.f.#value = v; }`: a value held
+/// `sv(shared_fields p, v) { p.#value = v; p.f.#value = v; }`: a value held
 /// in the parameter's own cell is not shared with the caller (S8 of
 /// `docs/ir.md`), a
 /// value held in memory below it is.
@@ -360,7 +360,7 @@ fn a_shared_fields_value_store_is_not_published() {
 }
 
 /// Write-back stops at the first copied frame:
-/// `leaf(p shared_fields, v) { p.f = v; }`, `mid(p, v) { leaf(p, v); }`,
+/// `leaf(shared_fields p, v) { p.f = v; }`, `mid(p, v) { leaf(p, v); }`,
 /// `main() { mid(o, v); }`. With `mid`'s `p` copied, the write reaches
 /// `mid`'s own `p.f` but not `main`'s `o.f`; with it shared, it does.
 #[test]

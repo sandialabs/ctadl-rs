@@ -1,7 +1,7 @@
 def Main() {
 start:
   x.bar = source(Network);
-  r = A(x, y);
+  A(x, y);
   sink(y.foo, Network);
   return;
 }
@@ -9,7 +9,7 @@ start:
 def A(ain, aout)
 where summaries [aout.foo <- ain.bar] {
 start:
-  r = B(ain, aout);
+  B(ain, aout);
   return;
 }
 

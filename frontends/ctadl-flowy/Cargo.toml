@@ -16,6 +16,9 @@ source-info.workspace = true
 thiserror = "2"
 serde       = { version = "1", features = ["derive"], optional = true }
 
+[dev-dependencies]
+clap = { version = "4.5", features = ["derive"] }
+
 [features]
 serde = ["dep:serde", "ctadl-ir/serde", "source-info/serde", "internment/serde"]
 

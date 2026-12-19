@@ -4,6 +4,9 @@
 // no caller with `h`. `mainZ` passes `z_poly`; its first sink only puts its source on a path.
 // From `a_conditional_store_to_a_global_pools_at_every_caller`
 // (`ctadl-index/engines/simple/tests/globals.rs:746`).
+// The reference checks `h`'s summary in `h`'s own instance, where `x` has no call target, so the
+// flow is the index's alone.
+// parity: conditional global stores adds: h: Cf.deref <- v
 var Cf;
 
 def y_poly(obj): 1 {

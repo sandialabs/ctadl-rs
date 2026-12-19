@@ -444,7 +444,7 @@ fn stubs_for(
             .map(|(param, ty)| {
                 // A reference is shared whole, so a write to its `.#value` reaches the caller.
                 if ty.starts_with(['L', '[']) || param == "this" {
-                    format!("{param} shared")
+                    format!("shared {param}")
                 } else {
                     param.clone()
                 }
@@ -525,8 +525,8 @@ mod tests {
         let dex = stubs_for("app", &[(vmt.clone(), SlotModel::Register)], None, None);
         assert_eq!((dex.natives, dex.skipped), (4, 0));
         for def in [
-            "def Java_p_C_f(a0, a0_hi, a1 shared): 1 {",
-            "def Java_p_C_g(this shared, a0 shared) {",
+            "def Java_p_C_f(a0, a0_hi, shared a1): 1 {",
+            "def Java_p_C_g(shared this, shared a0) {",
             "def Java_p_C_h__I(a0) {",
             "def Java_p_C_h__D(a0, a0_hi) {",
         ] {
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(named.implemented, Some(1));
 
         let jvm = stubs_for("app", &[(vmt.clone(), SlotModel::Argument)], None, None);
-        assert!(jvm.flowy.contains("def Java_p_C_f(a0, a1 shared): 1 {"));
+        assert!(jvm.flowy.contains("def Java_p_C_f(a0, shared a1): 1 {"));
 
         // Two splits: a method both declare is stubbed once, and an overload in another split
         // still gives both the long name.

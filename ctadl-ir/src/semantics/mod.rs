@@ -35,12 +35,25 @@ The least labeling closed under the rules, over the program's unfolding:
 
 Every function is a root of the unfolding, and the observable is the union over instances.
 
+# Summary flows
+
+A summary (S14) is not computed: it holds the flows of the unfolding between a function's formal
+and global paths and its returns, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`]
+of its own at its source, scope `Fixed` as the copy into a formal gives, in the function's root
+instances only. It flows into and out of callees like any label, and the flow holds when the label
+reaches its destination. A global end is the global's one cell (G2): a flow through it in any
+instance, in the function's calls or not, counts. Both ends are exact paths: unlike a source or a sink, neither takes in its
+`#value`, which a summary names as a path of its own. [`Outcome::summary_flows`] lists the flows
+that hold.
+
 # Bounds
 
-Two explicit inputs keep the evaluation finite, and each is an approximation of the semantics
-in the direction that loses flows: [`Config::path_bound`] drops labels at paths longer than it,
-and [`Config::depth`] drops calls nested deeper than it. [`Outcome::truncated`] says whether
-either bound was reached, so a test can tell "not derived" from "not explored".
+The unfolding is infinite in general: recursion nests instances without end, and a store into a
+cycle (`p.f = p`) labels ever longer paths. Three bounds under-approximate the semantics.
+[`Config::path_bound`] drops labels at paths longer than it and [`Config::depth`] drops calls
+nested deeper than it; these two keep the evaluation finite. [`Config::path_set`], when set,
+drops labels at paths outside it, independently of the path bound. [`Outcome::truncated`] says
+which bounds were reached, so a test can tell "not derived" from "not explored".
 
 # Input
 
@@ -53,8 +66,8 @@ use std::fmt;
 use crate::cir::path::{self, PathClass};
 use crate::cir::{
     AccessPath, BasicBlockIdx, CallEdges, CallObject, CallStyle, Exp, FunctionData, FunctionIdx,
-    ParameterType, PathSegment, Program, SourceInfo, StatementKind, TerminatorKind, Variable,
-    VariableRef,
+    ParameterType, PathSegment, Program, SourceInfo, StatementKind, Symbol, TerminatorKind,
+    Variable, VariableRef,
 };
 use crate::index::idx::Idx;
 
@@ -65,13 +78,15 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
     /// A taint label introduced by a source.
-    Taint(String),
+    Taint(Symbol),
     /// A function reference: a call target.
-    Target(String),
+    Target(Symbol),
     /// A class reference from an allocation.
-    Class(String),
+    Class(Symbol),
     /// A constant string.
-    Str(String),
+    Str(Symbol),
+    /// The seed of the [`SummaryFlow`] of this name.
+    Formal(Symbol),
 }
 
 /// Whether a label may move backward along assignments (S4, S7).
@@ -83,13 +98,16 @@ pub enum Scope {
     All,
 }
 
-/// The two bounds that keep the evaluation finite. See the module documentation.
-#[derive(Clone, Copy, Debug)]
+/// The bounds of the evaluation. See the module documentation.
+#[derive(Clone, Debug)]
 pub struct Config {
     /// The longest path, in segments, a label is kept at.
     pub path_bound: usize,
     /// The deepest call nesting instantiated below a root.
     pub depth: usize,
+    /// When set, the only paths, each relative to its variable, a label is kept at. The empty
+    /// path and `#value` are always allowed: sources place their labels there.
+    pub path_set: Option<BTreeSet<Vec<PathSegment>>>,
 }
 
 impl Default for Config {
@@ -97,6 +115,7 @@ impl Default for Config {
         Config {
             path_bound: 6,
             depth: 5,
+            path_set: None,
         }
     }
 }
@@ -106,48 +125,92 @@ impl Default for Config {
 pub struct Ports {
     /// A direct call to one of these labels its first result with the label its first
     /// argument names (a string constant), or with the callee's name.
-    pub sources: BTreeSet<String>,
+    pub sources: BTreeSet<Symbol>,
     /// A direct call to one of these observes its first argument.
-    pub sinks: BTreeSet<String>,
+    pub sinks: BTreeSet<Symbol>,
     /// Labels placed at a path of a function, in every instance of it.
     pub seeds: Vec<Seed>,
     /// Paths of a function observed in every instance of it.
     pub observers: Vec<Observer>,
+    /// Flows between a function's formal and global paths and its return values to check.
+    pub summary_flows: Vec<SummaryFlow>,
+}
+
+/// A flow of a function's summary (S14), `dst <- src`: whether a label at the path `src` reaches
+/// the path `dst` in the function's root instances.
+#[derive(Clone, Debug)]
+pub struct SummaryFlow {
+    pub function: Symbol,
+    /// Names the flow in [`Outcome::summary_flows`].
+    pub name: Symbol,
+    /// A path rooted at a formal or a global.
+    pub src: AccessPath,
+    pub dst: SummaryDst,
+}
+
+/// The destination of a [`SummaryFlow`].
+#[derive(Clone, Debug)]
+pub enum SummaryDst {
+    /// A path rooted at a formal or a global.
+    Formal(AccessPath),
+    /// A path of return value `j`, counting from 0.
+    Return(usize, Vec<PathSegment>),
 }
 
 /// A source at an access path: `label` at `path` and `path.#value`, scope `All`.
 #[derive(Clone, Debug)]
 pub struct Seed {
-    pub function: String,
+    pub function: Symbol,
     pub path: AccessPath,
-    pub label: String,
+    pub label: Symbol,
 }
 
 /// A sink at an access path: it observes `path` and `path.#value`.
 #[derive(Clone, Debug)]
 pub struct Observer {
-    pub function: String,
+    pub function: Symbol,
     pub path: AccessPath,
     /// What the observation calls the sink.
-    pub name: String,
+    pub name: Symbol,
 }
 
 /// One observation: a taint label at a sink's port.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Observation {
     /// The function the sink is in.
-    pub function: String,
+    pub function: Symbol,
     /// The sink: an [`Observer::name`], or `callee(label)@span` for a [`Ports::sinks`] call,
     /// `label` its second argument when that is a string and `span` the call's source span,
     /// which, unlike its position, survives the IR passes.
-    pub site: String,
+    pub site: Symbol,
     /// The taint label observed.
-    pub label: String,
+    pub label: Symbol,
 }
 
 impl fmt::Display for Observation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {} <- {}", self.function, self.site, self.label)
+    }
+}
+
+/// A bound of [`Config`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Bound {
+    /// [`Config::path_bound`]: a label at a longer path was dropped.
+    PathBound,
+    /// [`Config::depth`]: a call nested deeper was not instantiated.
+    Depth,
+    /// [`Config::path_set`]: a label at a path outside it was dropped.
+    PathSet,
+}
+
+impl fmt::Display for Bound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Bound::PathBound => "path bound",
+            Bound::Depth => "depth",
+            Bound::PathSet => "path set",
+        })
     }
 }
 
@@ -159,11 +222,13 @@ pub struct Outcome {
     /// Calls that are zero assignments: no body, or no target (S10). Each is
     /// `function@block:statement: why`.
     pub unresolved: BTreeSet<String>,
-    /// Whether a bound of [`Config`] cut the evaluation short.
-    pub truncated: bool,
+    /// The bounds of [`Config`] that cut the evaluation short; empty when none did.
+    pub truncated: BTreeSet<Bound>,
     /// The paths, each relative to its variable, at which the run placed any label (taint,
     /// target, class or string), the empty path included.
     pub labeled_paths: BTreeSet<Vec<PathSegment>>,
+    /// The names of the [`SummaryFlow`]s that hold.
+    pub summary_flows: BTreeSet<Symbol>,
 }
 
 /// Puts every function of `program` in SSA form, pruning unreachable blocks first. A function
@@ -200,6 +265,7 @@ pub fn evaluate(program: &Program, ports: &Ports, config: &Config) -> Outcome {
 pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) -> Outcome {
     let mut eval = Eval::new(programs, ports, config);
     eval.run();
+    eval.outcome.summary_flows = eval.summary_flows();
     eval.outcome.labeled_paths = eval
         .cells
         .values()
@@ -216,6 +282,9 @@ pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) 
 enum Owner {
     Instance(usize),
     Global(crate::cir::Symbol),
+    /// Return value `j` of root instance `inst`, as a caller's result receives it:
+    /// `Return(inst, j)`.
+    Return(usize, usize),
 }
 
 /// A variable of one instance.
@@ -238,6 +307,7 @@ struct Eval<'a> {
     programs: &'a [&'a Program],
     ports: &'a Ports,
     config: &'a Config,
+    path_set: Option<BTreeSet<Vec<PathSegment>>>,
     by_name: HashMap<&'a str, (usize, FunctionIdx)>,
     instances: Vec<Instance>,
     cells: HashMap<Var, BTreeMap<Vec<PathSegment>, Labels>>,
@@ -268,10 +338,16 @@ impl<'a> Eval<'a> {
                 children: HashMap::new(),
             })
             .collect();
+        let path_set = config.path_set.clone().map(|mut set| {
+            set.insert(vec![]);
+            set.insert(vec![PathSegment::Value]);
+            set
+        });
         Eval {
             programs,
             ports,
             config,
+            path_set,
             by_name,
             instances,
             cells: HashMap::new(),
@@ -311,6 +387,45 @@ impl<'a> Eval<'a> {
         }
     }
 
+    /// The variable of [`Owner::Return`]: its variable reference is a placeholder, as a global's
+    /// is.
+    fn return_var(inst: usize, j: usize) -> Var {
+        (
+            Owner::Return(inst, j),
+            VariableRef::global(crate::cir::GlobalIdx::new(0)),
+        )
+    }
+
+    /// The names of the [`SummaryFlow`]s whose label reaches their destination in a root
+    /// instance of their function.
+    fn summary_flows(&self) -> BTreeSet<Symbol> {
+        let mut out = BTreeSet::new();
+        for (inst, instance) in self.instances.iter().enumerate() {
+            if instance.depth != 0 {
+                continue;
+            }
+            let name = &self.function_of(inst).name;
+            for flow in self
+                .ports
+                .summary_flows
+                .iter()
+                .filter(|f| &f.function == name)
+            {
+                let (var, p) = match &flow.dst {
+                    SummaryDst::Formal(ap) => (self.var(inst, &ap.base), &ap.segments[..]),
+                    SummaryDst::Return(j, p) => (Self::return_var(inst, *j), &p[..]),
+                };
+                if self
+                    .read(&var, p)
+                    .contains_key(&Label::Formal(flow.name.clone()))
+                {
+                    out.insert(flow.name.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// The function of instance `inst`.
     fn function_of(&self, inst: usize) -> &'a FunctionData {
         let Instance {
@@ -319,8 +434,8 @@ impl<'a> Eval<'a> {
         &self.programs[program][function]
     }
 
-    /// Adds `labels` at `var.p`, which must be a location within the path bound, each with at
-    /// least `scope`.
+    /// Adds `labels` at `var.p`, which must be a location within the path bound and the path
+    /// set, each with at least `scope`.
     fn add<'l>(
         &mut self,
         var: &Var,
@@ -331,7 +446,13 @@ impl<'a> Eval<'a> {
             return;
         }
         if p.len() > self.config.path_bound {
-            self.outcome.truncated = true;
+            self.outcome.truncated.insert(Bound::PathBound);
+            return;
+        }
+        if let Some(set) = &self.path_set
+            && !set.contains(p)
+        {
+            self.outcome.truncated.insert(Bound::PathSet);
             return;
         }
         let cell = self
@@ -473,13 +594,15 @@ impl<'a> Eval<'a> {
             }
             Exp::ObjectRef(obj) => {
                 let label = match obj {
-                    CallObject::FunctionPtr(f) => Label::Target(f.to_string()),
-                    other => Label::Class(other.to_string()),
+                    CallObject::FunctionPtr(f) => {
+                        Label::Target(Symbol::from(f.to_string().as_str()))
+                    }
+                    other => Label::Class(Symbol::from(other.to_string().as_str())),
                 };
                 self.add(dst, d, [(&label, scope)]);
             }
             Exp::Str(s) => {
-                let label = Label::Str(s.to_string());
+                let label = Label::Str(s.clone());
                 self.add(dst, d, [(&label, scope)]);
             }
             Exp::Int(_) | Exp::Bytes(_) => {}
@@ -498,6 +621,36 @@ impl<'a> Eval<'a> {
         }
         for obs in ports.observers.iter().filter(|o| o.function == f.name) {
             self.observe(inst, &obs.path, obs.name.clone());
+        }
+        let flows: Vec<&SummaryFlow> = ports
+            .summary_flows
+            .iter()
+            .filter(|flow| flow.function == f.name)
+            .collect();
+        if self.instances[inst].depth == 0 && !flows.is_empty() {
+            for flow in &flows {
+                let var = self.var(inst, &flow.src.base);
+                let label = Label::Formal(flow.name.clone());
+                self.add(&var, &flow.src.segments, [(&label, Scope::Fixed)]);
+            }
+            let returns: BTreeSet<usize> = flows
+                .iter()
+                .filter_map(|flow| match flow.dst {
+                    SummaryDst::Return(j, _) => Some(j),
+                    SummaryDst::Formal(_) => None,
+                })
+                .collect();
+            for j in returns {
+                let dst = Self::return_var(inst, j);
+                for (_, b) in f.blocks.iter_enumerated() {
+                    if let Some(TerminatorKind::Return { args }) =
+                        b.terminator_opt().map(|t| &t.kind)
+                        && let Some(e) = args.get(j)
+                    {
+                        self.assign_exp(&dst, &[], inst, e, ParameterType::SharedFields);
+                    }
+                }
+            }
         }
         for (bb, block) in f.blocks.iter_enumerated() {
             for (i, stmt) in block.statements.iter().enumerate() {
@@ -551,15 +704,15 @@ impl<'a> Eval<'a> {
         rets: &[VariableRef],
         args: &[Exp],
     ) {
-        let targets: Vec<String> = match style {
+        let targets: Vec<Symbol> = match style {
             CallStyle::DirectCall {
                 call_edges: CallEdges::Explicit(names),
-            } => names.iter().cloned().collect(),
+            } => names.iter().map(|n| Symbol::from(n.as_str())).collect(),
             CallStyle::FuncPtrCall { callee, .. } => {
                 // The target labels at the callee path and at its value (S11).
                 let var = self.var(inst, &callee.base);
                 let value = path::concat(&callee.segments, &[PathSegment::Value]);
-                let mut names: BTreeSet<String> = BTreeSet::new();
+                let mut names: BTreeSet<Symbol> = BTreeSet::new();
                 for p in [&callee.segments[..], &value[..]] {
                     for label in self.read(&var, p).into_keys() {
                         if let Label::Target(f) = label {
@@ -590,7 +743,7 @@ impl<'a> Eval<'a> {
                 self.source(inst, &name, rets, args);
             } else if self.ports.sinks.contains(&name) {
                 self.sink(inst, span, &name, args);
-            } else if let Some(&callee) = self.by_name.get(name.as_str()) {
+            } else if let Some(&callee) = self.by_name.get(&*name) {
                 self.instantiate(inst, bb, i, callee, rets, args);
             } else {
                 let site = self.site(inst, bb, i);
@@ -606,8 +759,8 @@ impl<'a> Eval<'a> {
             return;
         };
         let label = match args.first() {
-            Some(Exp::Str(s)) => Label::Taint(s.to_string()),
-            _ => Label::Taint(name.to_string()),
+            Some(Exp::Str(s)) => Label::Taint(s.clone()),
+            _ => Label::Taint(Symbol::from(name)),
         };
         let var = self.var(inst, r);
         self.add(&var, &[], [(&label, Scope::All)]);
@@ -622,17 +775,17 @@ impl<'a> Eval<'a> {
             Some(Exp::Str(s)) => s.to_string(),
             _ => "_".to_string(),
         };
-        let site = format!("{name}({port_label})@{span}");
+        let site = Symbol::from(format!("{name}({port_label})@{span}").as_str());
         self.observe(inst, ap, site);
     }
 
     /// Records every taint label at `ap` and `ap.#value` in `inst` as observed at `site`.
-    fn observe(&mut self, inst: usize, ap: &AccessPath, site: String) {
+    fn observe(&mut self, inst: usize, ap: &AccessPath, site: Symbol) {
         let var = self.var(inst, &ap.base);
         let value = path::concat(&ap.segments, &[PathSegment::Value]);
         let mut labels = self.read(&var, &ap.segments);
         labels.extend(self.read(&var, &value));
-        let function = self.function_of(inst).name.clone();
+        let function = Symbol::from(self.function_of(inst).name.as_str());
         for label in labels.into_keys() {
             if let Label::Taint(label) = label {
                 let obs = Observation {
@@ -664,7 +817,7 @@ impl<'a> Eval<'a> {
             None => {
                 let depth = self.instances[inst].depth + 1;
                 if depth > self.config.depth {
-                    self.outcome.truncated = true;
+                    self.outcome.truncated.insert(Bound::Depth);
                     return;
                 }
                 self.instances.push(Instance {

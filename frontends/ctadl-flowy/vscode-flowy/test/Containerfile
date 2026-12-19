@@ -1,0 +1,7 @@
+# Node, a virtual display, and the libraries VS Code's Electron needs, for in-container.sh.
+FROM docker.io/library/node:22-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      xvfb xauth imagemagick \
+      libnss3 libatk1.0-0 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2 \
+      libxkbfile1 libsecret-1-0 libxss1 libdrm2 libxshmfence1 \
+    && rm -rf /var/lib/apt/lists/*

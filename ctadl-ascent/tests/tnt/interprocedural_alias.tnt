@@ -1,5 +1,5 @@
 // Test inter-procedural flow with aliasing through a shared parameter
-def SetValue(target shared, val) 
+def SetValue(shared target, val) 
 where summaries [target.inner <- val]
 {
 start:

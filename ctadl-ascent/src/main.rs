@@ -1371,11 +1371,13 @@ struct CheckFlow {
     deep: bool,
 }
 
-/// The summaries of the index in `index_dir`, by function name. A formal is printed as the
-/// parameter's name in `params`, and the return as `return`.
+/// The summaries of the index in `index_dir`, by function name. `functions` gives each
+/// function's parameter names and return arity: a formal is printed as the parameter's name, and
+/// return `j` as a summary names it, `return` in a function that returns one value and
+/// `return(j)` otherwise.
 fn check_summaries(
     index_dir: &Path,
-    params: &std::collections::HashMap<String, Vec<String>>,
+    functions: &std::collections::HashMap<String, (Vec<String>, u8)>,
 ) -> anyhow::Result<std::collections::BTreeMap<String, Vec<CheckFlow>>> {
     use ctadl_ascent::facts::{self, RootKind, schema};
     let names: std::collections::HashMap<_, String> = schema::function_id::try_load(index_dir)?
@@ -1384,12 +1386,16 @@ fn check_summaries(
         .collect();
     let port = |function: &str, root: facts::Root, path: &facts::Path| {
         let base = match root.kind() {
-            RootKind::Formal(i) if *i >= 0 => params
+            RootKind::Formal(i) if *i >= 0 => functions
                 .get(function)
-                .and_then(|ps| ps.get(*i as usize).cloned())
+                .and_then(|(ps, _)| ps.get(*i as usize).cloned())
                 .unwrap_or_else(|| format!("arg{}", *i)),
-            RootKind::Formal(i) if *i == -1 => "return".to_string(),
-            RootKind::Formal(i) => format!("return{}", -1 - *i),
+            RootKind::Formal(i)
+                if *i == -1 && functions.get(function).is_none_or(|(_, k)| *k <= 1) =>
+            {
+                "return".to_string()
+            }
+            RootKind::Formal(i) => format!("return({})", -1 - *i),
             RootKind::Global(g) => g.to_string(),
             RootKind::Site(_) => "<call result>".to_string(),
         };
@@ -1562,8 +1568,15 @@ fn check_against(
                     None => format!("name it as `ctadl stub-natives {app}` does"),
                 },
             )),
-            Some(stub) if stub.slots.len() != f.params.len() || stub.returns != f.returns => {
-                let returns = |r| if r { "a value" } else { "nothing" };
+            Some(stub)
+                if stub.slots.len() != f.params.len()
+                    || u8::from(stub.returns) != f.return_arity =>
+            {
+                let returns = |k: u8| match k {
+                    0 => "nothing".to_string(),
+                    1 => "a value".to_string(),
+                    k => format!("{k} values"),
+                };
                 out.push(warning(
                     "stub-signature",
                     Some(f.line),
@@ -1573,10 +1586,10 @@ fn check_against(
                          returns {}: the bridge joins them slot for slot",
                         f.name,
                         f.params.len(),
-                        returns(f.returns),
+                        returns(f.return_arity),
                         stub.method,
                         stub.slots.len(),
-                        returns(stub.returns)
+                        returns(u8::from(stub.returns))
                     ),
                     format!(
                         "restore the parameters `ctadl stub-natives {app}` wrote: ({}){}",
@@ -1685,13 +1698,13 @@ fn check_file(path: &Path, name: &str, scratch: &Path) -> anyhow::Result<FileChe
         let run = import_artifact_to_store(import).and_then(|_| index_artifacts_to_store(index));
         match run {
             Ok(()) => {
-                let params = check
+                let functions = check
                     .functions
                     .iter()
-                    .map(|f| (f.name.clone(), f.params.clone()))
+                    .map(|f| (f.name.clone(), (f.params.clone(), f.return_arity)))
                     .collect();
                 let project = project::AnalysisProject::try_load_name(name)?;
-                summaries = check_summaries(&project.index_path()?, &params)?;
+                summaries = check_summaries(&project.index_path()?, &functions)?;
                 indexed = true;
             }
             Err(e) => check.diagnostics.push(Diagnostic {

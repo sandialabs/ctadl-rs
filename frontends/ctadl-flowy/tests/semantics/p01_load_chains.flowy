@@ -79,9 +79,9 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Main: sink(%S)#0 <- %S
-// expect: Main: sink(%T)#1 <- %T
-// expect: Main: sink(%U)#2 <- %U
-// expect: Main: sink(%U)#3 <- %U
-// expect: ReadPastValue: sink(%V)#0 <- %V
-// expect: StorePastValue: sink(%W)#0 <- %W
+// expect: Main: sink(r1, S) <- %S
+// expect: Main: sink(r2, T) <- %T
+// expect: Main: sink(r3, U) <- %U
+// expect: Main: sink(r4, U) <- %U
+// expect: ReadPastValue: sink(t, V) <- %V
+// expect: StorePastValue: sink(x, W) <- %W

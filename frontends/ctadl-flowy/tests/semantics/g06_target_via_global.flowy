@@ -41,5 +41,5 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Fire: sink(%S)#0 <- %S
-// expect: FireCopied: sink(%T)#0 <- %T
+// expect: Fire: sink(r, S) <- %S
+// expect: FireCopied: sink(r, T) <- %T

@@ -10,7 +10,7 @@ s:
   return b;
 }
 
-def G(c shared): 1
+def G(shared c): 1
 where summaries [return <- c]
 {
 s:

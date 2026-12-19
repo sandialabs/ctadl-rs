@@ -92,10 +92,10 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: PhiDoesNotMerge: sink(%S)#0 <- %S
-// expect: ValueForwardOnly: sink(%S)#0 <- %S
-// expect: ValueForwardOnly: sink(%S)#1 <- %S
-// expect: WriteThroughAlias: sink(%S)#0 <- %S
-// expect: WriteThroughAliasField: sink(%S)#0 <- %S
-// expect: WriteThroughPhi: sink(%S)#0 <- %S
-// expect: WriteThroughPhi: sink(%S)#1 <- %S
+// expect: PhiDoesNotMerge: sink(z, S) <- %S
+// expect: ValueForwardOnly: sink(d, S) <- %S
+// expect: ValueForwardOnly: sink(r, S) <- %S
+// expect: WriteThroughAlias: sink(r, S) <- %S
+// expect: WriteThroughAliasField: sink(r, S) <- %S
+// expect: WriteThroughPhi: sink(r1, S) <- %S
+// expect: WriteThroughPhi: sink(r2, S) <- %S

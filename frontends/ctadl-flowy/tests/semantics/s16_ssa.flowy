@@ -19,4 +19,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Memory: sink(%S)#0 <- %S
+// expect: Memory: sink(y, S) <- %S

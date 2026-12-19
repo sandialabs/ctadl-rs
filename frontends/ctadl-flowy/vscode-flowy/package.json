@@ -1,0 +1,37 @@
+{
+  "name": "flowy",
+  "displayName": "Flowy",
+  "description": "Syntax highlighting for Flowy (.tnt, .flowy), the IR test language of CTADL.",
+  "version": "0.1.0",
+  "publisher": "ctadl",
+  "private": true,
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "flowy",
+        "aliases": [
+          "Flowy",
+          "flowy"
+        ],
+        "extensions": [
+          ".tnt",
+          ".flowy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "flowy",
+        "scopeName": "source.flowy",
+        "path": "./syntaxes/flowy.tmLanguage.json"
+      }
+    ]
+  }
+}

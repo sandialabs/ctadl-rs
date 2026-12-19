@@ -3,16 +3,17 @@
 //!
 //! Each `tests/semantics/*.flowy` program pins one rule of `docs/ir.md`. Its `sink(x, L)` calls
 //! assert that label `L` reaches `x`, its `errsink(x, L)` calls that it does not, and a trailing
-//! block of `// expect: <function>: <sink>(<label>)#<n> <- <label>` lines (or `// expect: none`)
-//! lists the whole observable, so a flow nobody asked about cannot appear unnoticed. `#<n>`
-//! numbers a function's sinks of one kind in source order. A program whose text has a
-//! `// expect-error: <text>` line must instead fail to compile with an error that says `<text>`.
-//! A file of several programs separated by `// --- program ---` lines is the programs of one
-//! project, evaluated together.
+//! block of `// expect: <function>: <sink> <- <label>` lines (or `// expect: none`) lists the
+//! whole observable, so a flow nobody asked about cannot appear unnoticed. A sink is named by its
+//! call as written, `sink(q, X)`, with `#k` after it when its function has several calls of that
+//! text ([`ctadl_flowy::NamedSink::name`]). A program whose text has a `// expect-error: <text>`
+//! line must instead fail to compile with an error that says `<text>`. A file of several programs
+//! separated by `// --- program ---` lines is the programs of one project, evaluated together.
 
 mod common;
 
 use common::{corpus, evaluate_flowy, expected, expected_error, rendered};
+use ctadl_ir::semantics::Config;
 
 #[test]
 fn corpus_matches_the_semantics() {
@@ -30,7 +31,7 @@ fn corpus_matches_the_semantics() {
             }
             continue;
         }
-        let run = evaluate_flowy(&file, &text);
+        let run = evaluate_flowy(&file, &text, &Config::default());
         let mut failures = run.assertion_failures();
         if std::env::var_os("SEMANTICS_PRINT").is_some() {
             eprintln!("== {}", file.display());
@@ -46,8 +47,14 @@ fn corpus_matches_the_semantics() {
                 ));
             }
         }
-        if run.outcome.truncated {
-            failures.push("a bound of the evaluation was reached".to_string());
+        if !run.outcome.truncated.is_empty() {
+            let bounds: Vec<String> = run
+                .outcome
+                .truncated
+                .iter()
+                .map(|b| b.to_string())
+                .collect();
+            failures.push(format!("truncated by: {}", bounds.join(", ")));
         }
         if !failures.is_empty() {
             failed.push(format!("{}:\n  {}", file.display(), failures.join("\n  ")));

@@ -10,4 +10,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: ExactPorts: sink(%S)#0 <- %S
+// expect: ExactPorts: sink(v, S) <- %S

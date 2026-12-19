@@ -20,6 +20,7 @@ use ctadl_ir::cir::call::VirtualMethodTable;
 use ctadl_ir::cir::visit::MutVisitor;
 use ctadl_ir::cir::*;
 use ctadl_ir::index::idx::Idx;
+use ctadl_ir::semantics::{SummaryDst, SummaryFlow};
 use ctadl_ir::ssa;
 
 pub mod check;
@@ -30,8 +31,9 @@ pub mod parse;
 #[derive(Debug, Eq, PartialEq, Hash, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PortBase {
-    /// Denotes the return value in a summary requirement
-    Return,
+    /// A return value in a summary requirement: `return(j)`, or `None` for a bare `return`,
+    /// which is `return(0)` and allowed only in a function that returns one value.
+    Return(Option<u8>),
     /// A parameter
     Var(VariableRef),
     /// A global, by name: a requirement is read apart from the program, so it names the global
@@ -39,10 +41,21 @@ pub enum PortBase {
     Global(ArcIntern<str>),
 }
 
+impl PortBase {
+    /// The index of the return value this port is on, counting from 0.
+    pub fn return_index(&self) -> Option<u8> {
+        match self {
+            PortBase::Return(j) => Some(j.unwrap_or(0)),
+            _ => None,
+        }
+    }
+}
+
 impl Display for PortBase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PortBase::Return => write!(f, "return"),
+            PortBase::Return(None) => write!(f, "return"),
+            PortBase::Return(Some(j)) => write!(f, "return({j})"),
             PortBase::Var(v) => write!(f, "{v}"),
             PortBase::Global(name) => {
                 write!(f, "$")?;
@@ -135,6 +148,19 @@ pub struct SummarySpec {
     /// ones.
     pub deep: bool,
     pub source: Port,
+    /// The destination and the source as written.
+    pub text: (String, String),
+    /// The 1-based line of the `summaries` entry.
+    pub line: usize,
+}
+
+impl SummarySpec {
+    /// The flow this entry is about, in function `function`, by the names it is written with:
+    /// `F: d <- s`, or `F: d <-* s` for a deep one, whether the entry requires or forbids it.
+    pub fn flow_name(&self, function: &str) -> String {
+        let arrow = if self.deep { "<-*" } else { "<-" };
+        format!("{function}: {} {arrow} {}", self.text.0, self.text.1)
+    }
 }
 
 impl Display for SummarySpec {
@@ -144,6 +170,8 @@ impl Display for SummarySpec {
             flow: spec,
             deep,
             source: src,
+            text: _,
+            line: _,
         } = self;
         let spec = match spec {
             FlowSpec::FlowPresent => "",
@@ -202,6 +230,8 @@ pub struct Endpoint {
     /// source) this endpoint -- this is how we encode the call-site-distinct
     /// path expectation that formal-anchored endpoints currently collapse.
     pub path_count: Option<usize>,
+    /// The call as written, whitespace collapsed and without its `;`: `sink(q, X)`.
+    pub call: String,
 }
 
 impl Endpoint {
@@ -228,6 +258,7 @@ impl Display for Endpoint {
             formal: _,
             source_info,
             path_count,
+            call: _,
         } = self;
         write!(
             f,
@@ -348,14 +379,71 @@ pub fn compile_programs<P: AsRef<std::path::Path>>(
 pub struct NamedSink<'p> {
     pub function: String,
     pub endpoint: &'p Endpoint,
-    /// `sink(<label>)#<n>` or `errsink(<label>)#<n>`, `n` numbering the function's sinks of
-    /// that kind in source order.
+    /// The call as written ([`Endpoint::call`]), `sink(q, X)`; when the function has several
+    /// calls of that text, `#k` after it, `k` counting them from 1 in source order.
     pub name: String,
     /// Whether the flow is required (`sink`) or forbidden (`errsink`).
     pub present: bool,
 }
 
 impl FlowyProgram {
+    /// The `summaries` entries the reference checks (`ctadl_ir::semantics`), as its summary flows,
+    /// each named by [`SummarySpec::flow_name`] and with its entry, in function then source
+    /// order; and the names of those it does not check, each with why: a deep flow, or one with a
+    /// return source.
+    pub fn reference_summary_flows(
+        &self,
+    ) -> (
+        Vec<(SummaryFlow, &SummarySpec)>,
+        Vec<(String, &'static str)>,
+    ) {
+        let mut functions: Vec<_> = self.requirements.summary_requires.requires.iter().collect();
+        functions.sort_by(|a, b| a.0.cmp(b.0));
+        let mut flows = Vec::new();
+        let mut skipped = Vec::new();
+        for (function, specs) in functions {
+            for spec in specs {
+                let name = spec.flow_name(function);
+                if spec.deep {
+                    skipped.push((name, "deep"));
+                    continue;
+                }
+                if spec.source.base.return_index().is_some() {
+                    skipped.push((name, "return source"));
+                    continue;
+                }
+                let path = |port: &Port| {
+                    let base = match &port.base {
+                        PortBase::Var(v) => v.clone(),
+                        PortBase::Global(name) => VariableRef::global(
+                            self.program_info
+                                .program
+                                .globals
+                                .lookup(name)
+                                .expect("a summary names a declared global"),
+                        ),
+                        PortBase::Return(_) => unreachable!("a return source is skipped"),
+                    };
+                    AccessPath::new(base, port.fields.iter().cloned())
+                };
+                let dst = match spec.dest.base.return_index() {
+                    Some(j) => SummaryDst::Return(j.into(), spec.dest.fields.to_vec()),
+                    None => SummaryDst::Formal(path(&spec.dest)),
+                };
+                flows.push((
+                    SummaryFlow {
+                        function: Symbol::from(&**function),
+                        name: Symbol::from(name.as_str()),
+                        src: path(&spec.source),
+                        dst,
+                    },
+                    spec,
+                ));
+            }
+        }
+        (flows, skipped)
+    }
+
     /// Every source endpoint, with its function.
     pub fn sources(&self) -> Vec<(String, &Endpoint)> {
         let mut out: Vec<(String, &Endpoint)> = self
@@ -386,18 +474,26 @@ impl FlowyProgram {
                 .filter(|(e, _)| matches!(e.direction, EndpointDirection::Sink))
                 .collect();
             endpoints.sort_by_key(|(e, _)| e.source_info);
-            let mut n: HashMap<&str, usize> = HashMap::new();
+            let mut total: HashMap<&str, usize> = HashMap::new();
+            for (e, _) in &endpoints {
+                *total.entry(e.call.as_str()).or_default() += 1;
+            }
+            let mut seen: HashMap<&str, usize> = HashMap::new();
             for (endpoint, spec) in endpoints {
-                let present = matches!(spec, FlowSpec::FlowPresent);
-                let kind = if present { "sink" } else { "errsink" };
-                let k = n.entry(kind).or_default();
+                let call = endpoint.call.as_str();
+                let k = seen.entry(call).or_default();
+                *k += 1;
+                let name = if total[call] > 1 {
+                    format!("{call}#{k}")
+                } else {
+                    call.to_string()
+                };
                 out.push(NamedSink {
                     function: function.to_string(),
                     endpoint,
-                    name: format!("{kind}({})#{k}", endpoint.label),
-                    present,
+                    name,
+                    present: matches!(spec, FlowSpec::FlowPresent),
                 });
-                *k += 1;
             }
         }
         out
@@ -447,9 +543,21 @@ pub fn compile_program_contents(
         .program
         .functions
         .extend(ssa_funcs.into_iter().rev());
-    let endpoint_requires = EndpointRequires {
+    let mut endpoint_requires = EndpointRequires {
         requires: find_specs.endpoint_requires,
     };
+    for (endpoint, _) in endpoint_requires.requires.values_mut().flatten() {
+        if let Some((_, span)) = result
+            .program_info
+            .source_info
+            .resolve(endpoint.source_info.span_id)
+            && let source_info::SpanLen::ByteLen(len) = span.len
+            && let Some(text) = contents.get(span.start as usize..(span.start + len) as usize)
+        {
+            let text = text.trim_end().trim_end_matches(';');
+            endpoint.call = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
     result.requirements = FlowyRequires {
         endpoint_requires,
         summary_requires,
@@ -469,6 +577,8 @@ struct FlowyCtx {
     summary_requires: HashMap<ArcIntern<str>, Vec<SummarySpec>>,
     /// Global variables, by name.
     toplevel_vars: HashMap<String, GlobalIdx>,
+    /// The return arity of each function the program defines, by name.
+    arities: HashMap<String, u8>,
     /// Used for temporaries
     counter: Counter,
 }
@@ -488,6 +598,7 @@ impl FlowyCtx {
             source_info_builder: source_info::SourceInfoBuilder::new(artifact_metadata),
             summary_requires: Default::default(),
             toplevel_vars: Default::default(),
+            arities: Default::default(),
             counter: Default::default(),
         }
     }
@@ -509,6 +620,8 @@ impl FlowyCtx {
                 }
                 parse::Def::Function(f) => {
                     defined_functions.insert(f.name.name.to_string());
+                    self.arities
+                        .insert(f.name.name.to_string(), f.return_arity.unwrap_or(0));
                     func_defs.push(f);
                 }
             }
@@ -559,7 +672,7 @@ impl FlowyCtx {
             self.program.functions[function].set_return_type(ReturnType { arity });
         }
         if let Some(entries) = &def.summaries {
-            self.parse_where_clause(entries, &env, function)?;
+            self.parse_where_clause(entries, &env, function, def.return_arity.unwrap_or(0))?;
         }
 
         // Parse the blocks, associating block labels with their basic block number and goto
@@ -660,17 +773,27 @@ impl FlowyCtx {
                 };
                 Ok(Some((targets, b.terminator.pos)))
             }
-            parse::TerminatorKind::Return(value) => {
+            parse::TerminatorKind::Return(values) => {
                 let func = &mut self.program[function];
+                let arity = usize::from(func.return_type.arity);
+                if values.len() != arity {
+                    return Err(compile_error(
+                        b.terminator.pos,
+                        format!(
+                            "this returns {} value(s), but '{}' is declared to return {arity}{}",
+                            values.len(),
+                            func.name,
+                            if arity == 0 { " (no ': k')" } else { "" },
+                        ),
+                    ));
+                }
                 let data = &mut func.blocks[block];
                 let local_table = &mut func.locals;
-                let args = match value {
-                    Some(value) => {
-                        let r = parse_ref(locals, local_table, value, defined_functions)?;
-                        vec![lower_ref(r)]
-                    }
-                    None => vec![],
-                };
+                let mut args = Vec::with_capacity(values.len());
+                for value in values {
+                    let r = parse_ref(locals, local_table, value, defined_functions)?;
+                    args.push(lower_ref(r));
+                }
                 data.terminator = Some(Terminator::new(
                     TerminatorKind::Return { args: args.into() },
                     source_info,
@@ -717,11 +840,23 @@ impl FlowyCtx {
                     source_info,
                 ));
             }
-            parse::StmtKind::AssignCall { dest, callee, args } => {
-                let dest_pos = dest.base.pos;
-                let dest = parse_access_path(locals, local_table, dest)?;
-                reject_whole_global_write(&dest, dest_pos)?;
-                let callee = parse_access_path(locals, local_table, callee)?;
+            parse::StmtKind::AssignCall {
+                dests,
+                callee: callee_ap,
+                args,
+            } => {
+                let mut dest_paths = Vec::with_capacity(dests.len());
+                for dest in dests {
+                    dest_paths.push(match dest {
+                        parse::Dest::Path(ap) => {
+                            let dest = parse_access_path(locals, local_table, ap)?;
+                            reject_whole_global_write(&dest, ap.base.pos)?;
+                            Some(dest)
+                        }
+                        parse::Dest::Ignore(_) => None,
+                    });
+                }
+                let callee = parse_access_path(locals, local_table, callee_ap)?;
                 let actuals = parse_actuals(locals, local_table, args, defined_functions)?;
                 let style = lower_call_style(
                     local_table,
@@ -748,22 +883,61 @@ impl FlowyCtx {
                     }
                 }
 
-                // use a temporary for the result of the call
-                let tmp = VariableRef::new_local_idx(
-                    local_table.get_or_intern(&format!("t{}?", self.counter.next())),
-                );
+                // A call of a function the program defines has one destination per value it
+                // returns.
+                if let CallStyle::DirectCall {
+                    call_edges: CallEdges::Explicit(edges),
+                } = &style
+                    && let Some(&arity) = self.arities.get::<str>(edges[0].as_ref())
+                    && dests.len() != usize::from(arity)
+                {
+                    let ignore = vec!["_"; usize::from(arity)].join(", ");
+                    let fix = match arity {
+                        0 => format!(
+                            "'{}' returns nothing: call it as '{}(...);'",
+                            edges[0], edges[0]
+                        ),
+                        _ => format!(
+                            "name one destination per value, '_' for one to ignore \
+                             ('{ignore} = {}(...);'), or none to ignore them all",
+                            edges[0]
+                        ),
+                    };
+                    return Err(compile_error(
+                        stmt.pos,
+                        format!(
+                            "this call has {} destination(s), but '{}' returns {arity} value(s): {fix}",
+                            dests.len(),
+                            edges[0],
+                        ),
+                    ));
+                }
+
+                // A temporary for each result of the call, then each assigned to its
+                // destination: a copy, or a store to a path. An ignored result's temporary is
+                // never read.
+                let tmps: ThinVec<VariableRef> = dest_paths
+                    .iter()
+                    .map(|_| {
+                        VariableRef::new_local_idx(
+                            local_table.get_or_intern(&format!("t{}?", self.counter.next())),
+                        )
+                    })
+                    .collect();
                 let call = CallAssign {
                     style,
-                    rets: thin_vec![tmp.clone()],
+                    rets: tmps.clone(),
                     args,
                 };
                 data.push_back(Statement::new(call, source_info));
-
-                // assign the temporary to the destination: a copy, or a store to a path.
-                data.push_back(Statement::new(
-                    StatementKind::assign(dest, [Exp::variable(tmp)]),
-                    source_info,
-                ));
+                for (dest, tmp) in dest_paths.into_iter().zip(tmps) {
+                    if let Some(dest) = dest {
+                        data.push_back(Statement::new(
+                            StatementKind::assign(dest, [Exp::variable(tmp)]),
+                            source_info,
+                        ));
+                    }
+                }
             }
             parse::StmtKind::Call { callee, args } => {
                 let callee = parse_access_path(locals, local_table, callee)?;
@@ -853,15 +1027,18 @@ impl FlowyCtx {
         entries: &[parse::SummaryEntry<'_>],
         locals: &Env,
         function: FunctionIdx,
+        arity: u8,
     ) -> Result<(), FlowyError> {
         // TODO this can just parse into a local type instead of indexing by function name
         let target = ArcIntern::<str>::from(self.program[function].name.clone());
         for entry in entries {
             let spec = SummarySpec {
-                dest: parse_summary_ap(locals, &entry.dest)?,
+                dest: parse_summary_ap(locals, &entry.dest, arity)?,
                 flow: entry.flow.clone(),
                 deep: entry.deep,
-                source: parse_summary_ap(locals, &entry.source)?,
+                source: parse_summary_ap(locals, &entry.source, arity)?,
+                text: entry.text.clone(),
+                line: entry.pos.line,
             };
             self.summary_requires
                 .entry(target.clone())
@@ -884,15 +1061,58 @@ struct BlockLabel(String);
 
 /// A summary access path is parsed into a port, which is a spec for the parameters or return value
 /// of a function.
-fn parse_summary_ap(env: &Env, ap: &parse::AccessPath<'_>) -> Result<Port, FlowyError> {
+/// `arity` is the function's return arity, which bounds a return port.
+fn parse_summary_ap(
+    env: &Env,
+    port: &parse::SummaryPort<'_>,
+    arity: u8,
+) -> Result<Port, FlowyError> {
+    let ap = match port {
+        parse::SummaryPort::Return {
+            index,
+            segments,
+            pos,
+        } => {
+            let index = match *index {
+                None if arity > 1 => {
+                    return Err(compile_error(
+                        *pos,
+                        format!(
+                            "the function returns {arity} values, so a summary names which: \
+                             'return(0)' to 'return({})'",
+                            arity - 1
+                        ),
+                    ));
+                }
+                None if arity == 0 => {
+                    return Err(compile_error(
+                        *pos,
+                        "a summary names the return value, but the function returns nothing \
+                         (no ': k')",
+                    ));
+                }
+                None => None,
+                Some((j, jpos)) => match u8::try_from(j) {
+                    Ok(j) if j < arity => Some(j),
+                    _ => {
+                        return Err(compile_error(
+                            jpos,
+                            format!(
+                                "'return({j})' names no return value: the function returns {arity}"
+                            ),
+                        ));
+                    }
+                },
+            };
+            return Ok(Port {
+                base: PortBase::Return(index),
+                fields: path_segments(segments)?,
+            });
+        }
+        parse::SummaryPort::Path(ap) => ap,
+    };
     let name = ap.base.name;
     let field_accesses = path_segments(&ap.segments)?;
-    if name == "return" {
-        return Ok(Port {
-            base: PortBase::Return,
-            fields: field_accesses,
-        });
-    }
     // The port has to refer to a formal or a global.
     if let Some(v) = env.parameters.get(name) {
         Ok(Port {
@@ -1217,6 +1437,8 @@ impl MutVisitor for ExtractSpec {
                 label: label.str().unwrap().to_string(),
                 source_info: statement.source_info,
                 path_count: count.and_then(exp_to_count),
+                // Filled from the source text once the program is compiled.
+                call: String::new(),
             };
             self.endpoint_requires
                 .entry(self.function.clone())

@@ -1,0 +1,26 @@
+// Every construct of the PEG grammar in frontends/ctadl-flowy/src/parse.rs, for the grammar test.
+var g;
+
+def callee(copied a, shared_fields b, shared c): 1
+where summaries [return <- a, b.f </- c.#value, return.deref <-* a.[8], c </-* b]
+{
+entry:
+  r = a;
+  return r;
+}
+
+def main() {
+start:
+  x = source(Secret);
+  y.f.#value = x;
+  z = value(y.f);
+  p = ptr<callee>;
+  q = callee(x, y, z);
+  w = "esc \" \u00e9 \n", 42, -7;
+  t.[16].deref = q;
+  u."Lp/C;->f:J" = t; // a quoted field
+  sink(u, Secret);
+  goto start, done;
+done:
+  return;
+}
