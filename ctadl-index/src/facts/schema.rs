@@ -165,6 +165,54 @@ tables! {
         pub const COLUMNS: [&str; 3] = ["func_id", "insn_id", "target_id"];
     }
 
+    cond_edge {
+        use crate::facts::CondId;
+        /// A flow of function `func_id` that holds only under condition `cond_id`, a
+        /// conjunction of guards closed in `func_id`. A flow that holds under either of two
+        /// conditions has a row for each. A flow that holds always is in [`assign`] only.
+        pub type Record = (FunctionId, FlowVariable, Path, FlowVariable, Path, CondId);
+        pub const COLUMNS: [&str; 6] =
+            ["func_id", "dst_var", "dst_path", "src_var", "src_path", "cond_id"];
+    }
+
+    cond_call {
+        use crate::facts::CondId;
+        /// A call (or intent send) the index resolved to `target_id` only under condition
+        /// `cond_id` of `func_id`. [`resolved_call`] holds the decision too, without it.
+        pub type Record = (FunctionId, InsnId, FunctionId, CondId);
+        pub const COLUMNS: [&str; 4] = ["func_id", "insn_id", "target_id", "cond_id"];
+    }
+
+    cond_guard {
+        use crate::facts::{CallTargetObject, CondId, GuardKind, Str};
+        /// One outcome of one guard of condition `cond_id`, over `var.path`, a parameter's
+        /// access path in `func_id`. The condition is the conjunction of its guards, and a
+        /// guard with several outcomes holds if any one does. The outcome is a class for
+        /// [`GuardKind::Class`], a string for [`GuardKind::IndexConst`], and none for
+        /// [`GuardKind::IndexAlloc`].
+        pub type Record = (
+            FunctionId,
+            CondId,
+            GuardKind,
+            FlowVariable,
+            Path,
+            Option<CallTargetObject>,
+            Option<Str>,
+        );
+        pub const COLUMNS: [&str; 7] =
+            ["func_id", "cond_id", "kind", "var", "path", "outcome", "outcome_str"];
+    }
+
+    settle {
+        use crate::facts::CondId;
+        /// At call `insn_id` in `caller_id`, the callee's guard (the single-guard condition
+        /// `callee_guard_cond_id`) holds when the caller's condition `cond_id` holds and, if
+        /// `by_cond_id` is set, the caller's own guard `by_cond_id` does.
+        pub type Record = (FunctionId, InsnId, CondId, Option<CondId>, CondId);
+        pub const COLUMNS: [&str; 5] =
+            ["caller_id", "insn_id", "callee_guard_cond_id", "by_cond_id", "cond_id"];
+    }
+
     summary {
         /// A function's flow from root `src.src_path` to root `dst.dst_path`.
         pub type Record = (FunctionId, Root, Path, Root, Path);
@@ -302,7 +350,7 @@ mod tests {
         let names: std::collections::BTreeSet<_> =
             super::Table::ALL.iter().map(|t| t.filename()).collect();
         assert_eq!(names.len(), super::Table::ALL.len());
-        assert_eq!(super::Table::ALL.len(), 24);
+        assert_eq!(super::Table::ALL.len(), 28);
     }
 
     /// A table's file name and name lead back to it; a file no table is stored in leads
@@ -375,6 +423,14 @@ mod tests {
         assert!(super::Table::DeepAssign.absent_is_empty());
         assert!(super::Table::DeepSummary.absent_is_empty());
         assert!(!super::Table::Summary.absent_is_empty());
+        for t in [
+            super::Table::CondEdge,
+            super::Table::CondCall,
+            super::Table::CondGuard,
+            super::Table::Settle,
+        ] {
+            assert!(!t.absent_is_empty(), "{}", t.name());
+        }
     }
 
     /// The `call_target_assign` schema encodes a [`CallTargetObject`] into a tag column
@@ -420,6 +476,104 @@ mod tests {
         super::call_target_assign::try_save(dir.path(), records.clone()).unwrap();
         let loaded = super::call_target_assign::try_load(dir.path()).unwrap();
         assert_eq!(loaded, records);
+    }
+
+    /// The `cond_guard` schema encodes an optional [`CallTargetObject`] (a nullable tag plus
+    /// nullable function-id and symbol columns) beside a nullable string: a row of each guard
+    /// kind round-trips, `IndexAlloc` with neither outcome, `IndexConst` with a string only, and
+    /// `Class` with a function pointer or a class.
+    #[test]
+    fn cond_guard_outcomes_round_trip() {
+        use crate::facts::{CondId, GuardKind, Str};
+        let param = FlowVariable::formal_index(crate::facts::FormalIndex::new(0));
+        let field: Path = ".f".parse().unwrap();
+        let records: Vec<super::cond_guard::Record> = vec![
+            (
+                FunctionId::new(1),
+                CondId(0),
+                GuardKind::Class,
+                param,
+                Path::empty(),
+                Some(CallTargetObjectKind::FunctionId(FunctionId::new(9)).into()),
+                None,
+            ),
+            (
+                FunctionId::new(1),
+                CondId(1),
+                GuardKind::Class,
+                param,
+                field,
+                Some(CallTargetObjectKind::LuaClass(ctadl_ir::Symbol::from("lua$class$A")).into()),
+                None,
+            ),
+            (
+                FunctionId::new(2),
+                CondId(2),
+                GuardKind::IndexConst,
+                param,
+                field,
+                None,
+                Some(Str::from("key")),
+            ),
+            (
+                FunctionId::new(2),
+                CondId(3),
+                GuardKind::IndexAlloc,
+                param,
+                Path::empty(),
+                None,
+                None,
+            ),
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        super::cond_guard::try_save(dir.path(), records.clone()).unwrap();
+        assert_eq!(super::cond_guard::try_load(dir.path()).unwrap(), records);
+    }
+
+    /// The `settle` schema's optional condition column round-trips set and unset, and the other
+    /// condition tables round-trip their condition ids.
+    #[test]
+    fn condition_tables_round_trip() {
+        use crate::facts::CondId;
+        let dir = tempfile::tempdir().unwrap();
+        let settle: Vec<super::settle::Record> = vec![
+            (
+                FunctionId::new(1),
+                InsnId::new(10),
+                CondId(4),
+                None,
+                CondId(5),
+            ),
+            (
+                FunctionId::new(1),
+                InsnId::new(11),
+                CondId(4),
+                Some(CondId(6)),
+                CondId(7),
+            ),
+        ];
+        super::settle::try_save(dir.path(), settle.clone()).unwrap();
+        assert_eq!(super::settle::try_load(dir.path()).unwrap(), settle);
+        let var = FlowVariable::default();
+        let cond_edge: Vec<super::cond_edge::Record> = vec![(
+            FunctionId::new(1),
+            var,
+            Path::empty(),
+            var,
+            Path::empty(),
+            CondId(3),
+        )];
+        super::cond_edge::try_save(dir.path(), cond_edge.clone()).unwrap();
+        assert_eq!(super::cond_edge::try_load(dir.path()).unwrap(), cond_edge);
+        let cond_call: Vec<super::cond_call::Record> = vec![(
+            FunctionId::new(1),
+            InsnId::new(12),
+            FunctionId::new(2),
+            CondId(8),
+        )];
+        super::cond_call::try_save(dir.path(), cond_call.clone()).unwrap();
+        assert_eq!(super::cond_call::try_load(dir.path()).unwrap(), cond_call);
     }
 
     /// The `callee_info` schema encodes a [`CallDispatchKey`] (tag + nullable name/desc

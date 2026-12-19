@@ -659,6 +659,7 @@ impl_encode_newtype!(facts::FormalIndex, i16, Int16Array);
 impl_encode_newtype!(facts::GlobalId, Str, GenericStringArray<i64>);
 impl_encode_newtype!(source_info::FileSpanId, u32, UInt32Array);
 impl_encode_newtype!(facts::ImportId, u32, UInt32Array);
+impl_encode_newtype!(facts::CondId, u32, UInt32Array);
 
 macro_rules! impl_encode_newtype_field {
     ($newty:path, $newcon:path, $rustty:ty, $fld:ident, $parquetty:ty) => {
@@ -973,53 +974,120 @@ impl DecodeColumn<facts::FlowEdge> for DefaultDecoder {
 // A `CallTargetObject` spans three arrow columns: a `<name>_tag` byte (0 =
 // FunctionId, 1 = Symbol, 2 = LuaClass, 3 = CilClass), a nullable `<name>_func` holding the target
 // function id (present iff the variant is `FunctionId`), and a nullable `<name>_symbol` holding
-// the class name (present iff the variant is `Symbol`, `LuaClass` or `CilClass`).
+// the class name (present iff the variant is `Symbol`, `LuaClass` or `CilClass`). An
+// `Option<CallTargetObject>` is the same three columns with the tag nullable too: `None` is null in
+// all three.
+fn encode_call_targets(
+    name: &str,
+    col: &[Option<&facts::CallTargetObject>],
+    nullable: bool,
+) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
+    use facts::CallTargetObjectKind::*;
+    let tag_column_name = name.to_owned() + "_tag";
+    let func_column_name = name.to_owned() + "_func";
+    let symbol_column_name = name.to_owned() + "_symbol";
+    let tags = col.iter().map(|o| {
+        o.map(|o| match o.kind() {
+            FunctionId(_) => 0u8,
+            Symbol(_) => 1,
+            LuaClass(_) => 2,
+            CilClass(_) => 3,
+        })
+    });
+    let (mut fields, mut arrays) = if nullable {
+        <DefaultEncoder as EncodeColumn<Option<u8>>>::encode_column(
+            &tag_column_name,
+            tags.collect_vec(),
+        )
+    } else {
+        <DefaultEncoder as EncodeColumn<u8>>::encode_column(
+            &tag_column_name,
+            tags.map(|t| t.expect("a non-null call target column holds no None"))
+                .collect_vec(),
+        )
+    };
+    let (func_fields, func_arrays) =
+        <DefaultEncoder as EncodeColumn<Option<facts::FunctionId>>>::encode_column(
+            &func_column_name,
+            col.iter()
+                .map(|o| match o.map(|o| o.kind()) {
+                    Some(FunctionId(f)) => Some(*f),
+                    Some(Symbol(_) | LuaClass(_) | CilClass(_)) | None => None,
+                })
+                .collect_vec(),
+        );
+    let (symbol_fields, symbol_arrays) =
+        <DefaultEncoder as EncodeColumn<Option<ArcIntern<str>>>>::encode_column(
+            &symbol_column_name,
+            col.iter()
+                .map(|o| match o.map(|o| o.kind()) {
+                    Some(FunctionId(_)) | None => None,
+                    Some(Symbol(s) | LuaClass(s) | CilClass(s)) => Some(s.clone()),
+                })
+                .collect_vec(),
+        );
+    fields.extend(func_fields);
+    arrays.extend(func_arrays);
+    fields.extend(symbol_fields);
+    arrays.extend(symbol_arrays);
+    (fields, arrays)
+}
+
+/// The call targets of column `name`, `None` where the tag is null, as [`encode_call_targets`]
+/// writes them. A null tag with a payload is an error.
+fn decode_call_targets(
+    name: &str,
+    batch: &RecordBatch,
+) -> Result<Vec<Option<facts::CallTargetObject>>, Error> {
+    use facts::CallTargetObjectKind::*;
+    let tag_column_name = name.to_owned() + "_tag";
+    let func_column_name = name.to_owned() + "_func";
+    let symbol_column_name = name.to_owned() + "_symbol";
+    let tags =
+        <DefaultDecoder as DecodeColumn<Option<u8>>>::into_decode_array(&tag_column_name, batch)?;
+    let funcs = <DefaultDecoder as DecodeColumn<Option<facts::FunctionId>>>::into_decode_array(
+        &func_column_name,
+        batch,
+    )?;
+    let symbols = <DefaultDecoder as DecodeColumn<Option<ArcIntern<str>>>>::into_decode_array(
+        &symbol_column_name,
+        batch,
+    )?;
+    let func = |f, what| expect(&func_column_name, f, what);
+    let symbol = |s, what| expect(&symbol_column_name, s, what);
+    izip![tags, funcs, symbols]
+        .map(|(tag, f, s)| {
+            let kind = match tag {
+                None if f.is_none() && s.is_none() => return Ok(None),
+                None => {
+                    return Err(corrupt(
+                        &tag_column_name,
+                        "a CallTargetObject payload with a null tag",
+                    ));
+                }
+                Some(0) => FunctionId(func(f, "FunctionId CallTargetObject missing func id")?),
+                Some(1) => Symbol(symbol(s, "Symbol CallTargetObject missing symbol")?),
+                Some(2) => LuaClass(symbol(s, "LuaClass CallTargetObject missing symbol")?),
+                Some(3) => CilClass(symbol(s, "CilClass CallTargetObject missing symbol")?),
+                Some(t) => {
+                    return Err(corrupt(
+                        &tag_column_name,
+                        format!("{t} is not a CallTargetObject tag"),
+                    ));
+                }
+            };
+            Ok(Some(facts::CallTargetObject::from(kind)))
+        })
+        .collect()
+}
+
 impl EncodeColumn<facts::CallTargetObject> for DefaultEncoder {
     #[inline]
     fn encode_column(
         name: &str,
         col: Vec<facts::CallTargetObject>,
     ) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
-        use facts::CallTargetObjectKind::*;
-        let tag_column_name = name.to_owned() + "_tag";
-        let func_column_name = name.to_owned() + "_func";
-        let symbol_column_name = name.to_owned() + "_symbol";
-        let (mut fields, mut arrays) = <Self as EncodeColumn<u8>>::encode_column(
-            &tag_column_name,
-            col.iter()
-                .map(|o| match o.kind() {
-                    FunctionId(_) => 0u8,
-                    Symbol(_) => 1,
-                    LuaClass(_) => 2,
-                    CilClass(_) => 3,
-                })
-                .collect_vec(),
-        );
-        let (func_fields, func_arrays) =
-            <Self as EncodeColumn<Option<facts::FunctionId>>>::encode_column(
-                &func_column_name,
-                col.iter()
-                    .map(|o| match o.kind() {
-                        FunctionId(f) => Some(*f),
-                        Symbol(_) | LuaClass(_) | CilClass(_) => None,
-                    })
-                    .collect_vec(),
-            );
-        let (symbol_fields, symbol_arrays) =
-            <Self as EncodeColumn<Option<ArcIntern<str>>>>::encode_column(
-                &symbol_column_name,
-                col.iter()
-                    .map(|o| match o.kind() {
-                        FunctionId(_) => None,
-                        Symbol(s) | LuaClass(s) | CilClass(s) => Some(s.clone()),
-                    })
-                    .collect_vec(),
-            );
-        fields.extend(func_fields);
-        arrays.extend(func_arrays);
-        fields.extend(symbol_fields);
-        arrays.extend(symbol_arrays);
-        (fields, arrays)
+        encode_call_targets(name, &col.iter().map(Some).collect_vec(), false)
     }
 }
 
@@ -1029,36 +1097,63 @@ impl DecodeColumn<facts::CallTargetObject> for DefaultDecoder {
         name: &str,
         batch: &RecordBatch,
     ) -> Result<Vec<facts::CallTargetObject>, Error> {
-        use facts::CallTargetObjectKind::*;
         let tag_column_name = name.to_owned() + "_tag";
-        let func_column_name = name.to_owned() + "_func";
-        let symbol_column_name = name.to_owned() + "_symbol";
-        let tags = <Self as DecodeColumn<u8>>::into_decode_array(&tag_column_name, batch)?;
-        let funcs = <Self as DecodeColumn<Option<facts::FunctionId>>>::into_decode_array(
-            &func_column_name,
-            batch,
-        )?;
-        let symbols = <Self as DecodeColumn<Option<ArcIntern<str>>>>::into_decode_array(
-            &symbol_column_name,
-            batch,
-        )?;
-        let func = |f, what| expect(&func_column_name, f, what);
-        let symbol = |s, what| expect(&symbol_column_name, s, what);
-        izip![tags, funcs, symbols]
-            .map(|(tag, f, s)| {
-                let kind = match tag {
-                    0 => FunctionId(func(f, "FunctionId CallTargetObject missing func id")?),
-                    1 => Symbol(symbol(s, "Symbol CallTargetObject missing symbol")?),
-                    2 => LuaClass(symbol(s, "LuaClass CallTargetObject missing symbol")?),
-                    3 => CilClass(symbol(s, "CilClass CallTargetObject missing symbol")?),
-                    t => {
-                        return Err(corrupt(
-                            &tag_column_name,
-                            format!("{t} is not a CallTargetObject tag"),
-                        ));
-                    }
-                };
-                Ok(facts::CallTargetObject::from(kind))
+        decode_call_targets(name, batch)?
+            .into_iter()
+            .map(|t| present(&tag_column_name, t))
+            .collect()
+    }
+}
+
+impl EncodeColumn<Option<facts::CallTargetObject>> for DefaultEncoder {
+    #[inline]
+    fn encode_column(
+        name: &str,
+        col: Vec<Option<facts::CallTargetObject>>,
+    ) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
+        encode_call_targets(name, &col.iter().map(Option::as_ref).collect_vec(), true)
+    }
+}
+
+impl DecodeColumn<Option<facts::CallTargetObject>> for DefaultDecoder {
+    #[inline]
+    fn into_decode_array(
+        name: &str,
+        batch: &RecordBatch,
+    ) -> Result<Vec<Option<facts::CallTargetObject>>, Error> {
+        decode_call_targets(name, batch)
+    }
+}
+
+impl EncodeColumn<facts::GuardKind> for DefaultEncoder {
+    #[inline]
+    fn encode_column(
+        name: &str,
+        col: Vec<facts::GuardKind>,
+    ) -> (Vec<arrowd::Field>, Vec<ArrayRef>) {
+        <Self as EncodeColumn<u8>>::encode_column(
+            name,
+            col.into_iter()
+                .map(|kind| match kind {
+                    facts::GuardKind::Class => 0,
+                    facts::GuardKind::IndexConst => 1,
+                    facts::GuardKind::IndexAlloc => 2,
+                })
+                .collect_vec(),
+        )
+    }
+}
+
+impl DecodeColumn<facts::GuardKind> for DefaultDecoder {
+    #[inline]
+    fn into_decode_array(name: &str, batch: &RecordBatch) -> Result<Vec<facts::GuardKind>, Error> {
+        <Self as DecodeColumn<u8>>::into_decode_array(name, batch)?
+            .into_iter()
+            .map(|tag| match tag {
+                0 => Ok(facts::GuardKind::Class),
+                1 => Ok(facts::GuardKind::IndexConst),
+                2 => Ok(facts::GuardKind::IndexAlloc),
+                t => Err(corrupt(name, format!("{t} is not a GuardKind tag"))),
             })
             .collect()
     }

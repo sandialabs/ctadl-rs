@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use ctadl_index::facts::{
     CallDispatchKey, CallTargetObject, CallTargetObjectKind, FormalIndex, FormalType, FunctionId,
-    GlobalId, IntentPairKind, Path, Root, Str, TaintDirection, TaintState,
+    GlobalId, GuardKind, IntentPairKind, Path, Root, Str, TaintDirection, TaintState,
 };
 use ctadl_index::index_engine::dump::{self, DumpCol};
 
@@ -134,7 +134,8 @@ content_by_ord!(
     FType,
     TaintState,
     TaintDirection,
-    IntentPairKind
+    IntentPairKind,
+    GuardKind
 );
 
 macro_rules! content_by_content_cmp {

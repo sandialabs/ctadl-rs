@@ -635,6 +635,14 @@ pub struct IndexResult {
     /// The deep sites without their ids, `(f, y, d, x, key)`: `y.d` gets the labels of every
     /// location under `x.key`. Distinct.
     pub deep_assign: Vec<AssignLikeRow>,
+    /// The flows that hold only under a condition, a row per disjunct.
+    pub cond_edge: Vec<crate::facts::schema::cond_edge::Record>,
+    /// The call decisions that hold only under a condition, a row per disjunct.
+    pub cond_call: Vec<crate::facts::schema::cond_call::Record>,
+    /// The guards of every condition the other three tables name.
+    pub cond_guard: Vec<crate::facts::schema::cond_guard::Record>,
+    /// How each call meets its callee's guards.
+    pub settle: Vec<crate::facts::schema::settle::Record>,
     pub stats: IndexStats,
 }
 
@@ -682,6 +690,10 @@ impl IndexResult {
         // write could leave an earlier run's rows behind.
         deep_summary::try_save(&dir, self.deep_summary)?;
         deep_assign::try_save(&dir, self.deep_assign)?;
+        cond_edge::try_save(&dir, self.cond_edge)?;
+        cond_call::try_save(&dir, self.cond_call)?;
+        cond_guard::try_save(&dir, self.cond_guard)?;
+        settle::try_save(&dir, self.settle)?;
         // After the tables, so the sizes include anything writing them interned.
         let mut profile = self.stats.profile;
         profile.memory.read_interned();
@@ -709,6 +721,10 @@ impl IndexResult {
         let global_flow = global_flow::try_load(&dir)?;
         let deep_summary = deep_summary::try_load_or_empty(&dir)?;
         let deep_assign = deep_assign::try_load_or_empty(&dir)?;
+        let cond_edge = cond_edge::try_load(&dir)?;
+        let cond_call = cond_call::try_load(&dir)?;
+        let cond_guard = cond_guard::try_load(&dir)?;
+        let settle = settle::try_load(&dir)?;
         Ok(IndexResult {
             summary,
             assign_like,
@@ -719,6 +735,10 @@ impl IndexResult {
             global_flow,
             deep_summary,
             deep_assign,
+            cond_edge,
+            cond_call,
+            cond_guard,
+            settle,
             stats: IndexStats::default(),
         })
     }

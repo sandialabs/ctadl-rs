@@ -334,6 +334,10 @@ index_tables! {
     callee_info: |r, (f, insn, v, p, k)| (r.f(f), r.i(insn), r.var(v), p, k);
     callee_resolvents: |r, (o, k, t)| (r.target(o), k, r.f(t));
     resolved_call: |r, (f, insn, t)| (r.f(f), r.i(insn), r.f(t));
+    cond_edge: |r, (f, dv, dp, sv, sp, c)| (r.f(f), r.var(dv), dp, r.var(sv), sp, c);
+    cond_call: |r, (f, insn, t, c)| (r.f(f), r.i(insn), r.f(t), c);
+    cond_guard: |r, (f, c, k, v, p, o, s)| (r.f(f), c, k, r.var(v), p, o.map(|o| r.target(o)), s);
+    settle: |r, (f, insn, g, by, c)| (r.f(f), r.i(insn), g, by, c);
     summary: |r, (f, d, dp, s, sp)| (r.f(f), d, dp, s, sp);
     deep_summary: |r, (f, d, dp, s, sp)| (r.f(f), d, dp, s, sp);
     deep_assign: |r, (f, dv, dp, sv, sp)| (r.f(f), r.var(dv), dp, r.var(sv), sp);

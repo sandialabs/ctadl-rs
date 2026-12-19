@@ -98,7 +98,7 @@ impl SigVar {
         }
     }
 
-    fn content_cmp(&self, other: &Self) -> Ordering {
+    pub(crate) fn content_cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (SigVar::Local(a), SigVar::Local(b)) => a.content_cmp(b),
             (SigVar::Formal(a), SigVar::Formal(b)) | (SigVar::This(a), SigVar::This(b)) => a.cmp(b),

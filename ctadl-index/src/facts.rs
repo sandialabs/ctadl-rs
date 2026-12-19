@@ -1145,6 +1145,27 @@ impl InsnId {
 #[repr(transparent)]
 pub struct ImportId(pub u32);
 
+/// A condition of a saved index: the conjunction of the guards
+/// [`schema::cond_guard`](crate::facts::schema::cond_guard) holds under this id. Ids are numbered
+/// per run, as instructions are, so two runs may give the same condition different ids; `ctadl
+/// diff-index` names a condition by its guards.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Default)]
+#[repr(transparent)]
+pub struct CondId(pub u32);
+
+/// What a guard of [`schema::cond_guard`](crate::facts::schema::cond_guard) requires of the
+/// points-to set of its access path, and so which outcome column a row of it fills.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum GuardKind {
+    /// It holds an object, or a function pointer, of the row's class: the outcome is a
+    /// [`CallTargetObject`].
+    Class,
+    /// It holds the row's constant: the outcome is a string.
+    IndexConst,
+    /// It holds an allocation: the row has no outcome.
+    IndexAlloc,
+}
+
 /// A variable with metadata that relates it to functions and call sites
 ///
 /// Flow variables are crafted to be 8 bytes. There are six variants, four of them told apart by

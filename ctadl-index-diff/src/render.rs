@@ -1,27 +1,35 @@
-//! Printing canonical rows by content. A column that holds no instruction prints as the index
-//! dump prints it ([`DumpCol`]); one that does needs the signatures, which [`Cx`] carries.
+//! Printing canonical rows by content. A column that holds no instruction or condition prints as
+//! the index dump prints it ([`DumpCol`]); one that does needs the signatures or the conditions,
+//! which [`Cx`] carries.
 
 use ctadl_index::index_engine::dump::{self, DumpCol};
 
+use crate::cond::Conditions;
 use crate::insn::Signatures;
 
 /// What a canonical row needs to be ordered and printed by content.
 pub struct Cx<'a> {
     dump: dump::Cx<'a>,
     signatures: &'a Signatures,
+    conditions: &'a Conditions,
 }
 
 impl<'a> Cx<'a> {
-    pub fn new(signatures: &'a Signatures) -> Self {
+    pub fn new(signatures: &'a Signatures, conditions: &'a Conditions) -> Self {
         // A canonical row holds no function id, so no id map is needed.
         Cx {
             dump: dump::Cx::new(None),
             signatures,
+            conditions,
         }
     }
 
     pub fn signatures(&self) -> &'a Signatures {
         self.signatures
+    }
+
+    pub fn conditions(&self) -> &'a Conditions {
+        self.conditions
     }
 }
 

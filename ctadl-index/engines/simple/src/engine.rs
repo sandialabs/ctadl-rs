@@ -146,6 +146,10 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
         global_flow,
         deep_summary,
         deep_assign,
+        cond_edge: Vec::new(),
+        cond_call: Vec::new(),
+        cond_guard: Vec::new(),
+        settle: Vec::new(),
         stats,
     };
     (result, h)
