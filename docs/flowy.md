@@ -13,7 +13,8 @@ The two are one language; the extension says which harness runs a file. `ctadl i
 code and tests can cite them. Every example below is a program the test of F17 runs, and each
 names the fixture it is taken from.
 
-The grammar is in `frontends/ctadl-flowy/src/parse.rs:169`.
+The grammar is in `frontends/ctadl-flowy/src/parse.rs:169`. The VS Code extension in
+`frontends/ctadl-flowy/vscode-flowy` highlights it, and its grammar must follow this one.
 
 ## Syntax
 

@@ -1,0 +1,11 @@
+{
+  "name": "flowy-grammar-test",
+  "displayName": "Flowy grammar test host",
+  "description": "Hosts the Flowy grammar test; see run-in-vm.sh.",
+  "version": "0.0.0",
+  "publisher": "ctadl",
+  "private": true,
+  "engines": {
+    "vscode": "^1.75.0"
+  }
+}
