@@ -131,7 +131,7 @@ pub struct Ports {
     pub seeds: Vec<Seed>,
     /// Paths of a function observed in every instance of it.
     pub observers: Vec<Observer>,
-    /// Flows between a function's formal paths and its return to check.
+    /// Flows between a function's formal paths and its return values to check.
     pub summary_flows: Vec<SummaryFlow>,
 }
 
@@ -386,8 +386,8 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// Return value `j` of root instance `inst`: its variable reference is a placeholder, as a
-    /// global's is.
+    /// The variable of [`Owner::Return`]: its variable reference is a placeholder, as a global's
+    /// is.
     fn return_var(inst: usize, j: usize) -> Var {
         (
             Owner::Return(inst, j),

@@ -31,7 +31,7 @@ pub mod parse;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PortBase {
     /// A return value in a summary requirement: `return(j)`, or `None` for a bare `return`,
-    /// which is `return(0)` and allowed only in a function that returns at most one value.
+    /// which is `return(0)` and allowed only in a function that returns one value.
     Return(Option<u8>),
     /// A parameter
     Var(VariableRef),

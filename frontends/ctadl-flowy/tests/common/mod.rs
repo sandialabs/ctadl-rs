@@ -137,16 +137,15 @@ pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requ
     (ports, requirements)
 }
 
-/// A flowy program evaluated on the reference, with its sinks' requirements.
+/// A flowy program evaluated on the reference, with its requirements.
 pub struct Run {
     pub outcome: Outcome,
     pub requirements: Requirements,
 }
 
 impl Run {
-    /// One line per observation of a sink's own taint label: what the corpus's `// expect:`
-    /// lines list. Another label at a sink's port is not reported; a program that means to rule
-    /// one out says so with an `errsink` of that label.
+    /// One line per observation of a sink's own taint label; another label at a sink's port is
+    /// left out.
     pub fn rendered(&self) -> BTreeSet<String> {
         self.outcome
             .observed

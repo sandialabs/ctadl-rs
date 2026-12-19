@@ -258,7 +258,6 @@ peg::parser! {
             = p:position!() dest:summary_path() _ op:summary_op() _ source:summary_path()
             { let (flow, deep) = op; SummaryEntry { dest, flow, deep, source, pos: lines.pos(p) } }
 
-        // A summary's port: an access path, or one on a return value.
         rule summary_path() -> SummaryPort<'input>
             = p:position!() kw("return")
               index:(_ "(" _ i:position!() n:int() _ ")" { (n, lines.pos(i)) })?

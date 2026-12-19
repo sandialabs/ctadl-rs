@@ -5,12 +5,11 @@
 //! assert that label `L` reaches `x`, its `errsink(x, L)` calls that it does not, and a trailing
 //! block of `// expect: <function>: <sink> <- <label>` lines (or `// expect: none`) lists every
 //! sink its own taint label reaches; another label at a sink is ruled out by an `errsink` of that
-//! label, not listed. A sink is named by its
-//! call as written, `sink(q, X)`, with `#k` after it when its function has several calls of that
-//! text ([`ctadl_flowy::NamedSink::name`]). A program whose text has a
-//! `// expect-error: <text>` line must instead fail to compile with an error that says `<text>`.
-//! A file of several programs separated by `// --- program ---` lines is the programs of one
-//! project, evaluated together.
+//! label, not listed. A sink is named by its call as written, `sink(q, X)`, with `#k` after it
+//! when its function has several calls of that text ([`ctadl_flowy::NamedSink::name`]). A program
+//! whose text has a `// expect-error: <text>` line must instead fail to compile with an error that
+//! says `<text>`. A file of several programs separated by `// --- program ---` lines is the
+//! programs of one project, evaluated together.
 
 mod common;
 

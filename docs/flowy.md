@@ -69,10 +69,9 @@ block_label   = ident ;
 field         = ident | keyword ;
 ```
 
-The last four are all identifiers; the nonterminal says what one names. Only a field may be a
-keyword. `source`, `errsource`,
-`sink` and `errsink` are not in the grammar: an endpoint is written as a call (F9), and its taint
-label is an identifier in an operand's place.
+The last four are identifiers, and a field may also be a keyword; the nonterminal says what one
+names. `source`, `errsource`, `sink` and `errsink` are not in the grammar: an endpoint is written
+as a call (F9), and its taint label is an identifier in an operand's place.
 
 ### Programs and files
 
@@ -111,9 +110,9 @@ s:
 
 - **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
   `shared`, default `shared_fields`), written before its name (`shared p`), is the IR's
-  `ParameterType`: which of its access paths the
-  caller shares with the callee, and so which of the callee's writes to it reach the caller's
-  argument ([ir.md S10](ir.md#calls)). A parameter may not have a global's name.
+  `ParameterType`: which of its access paths the caller shares with the callee, and so which of
+  the callee's writes to it reach the caller's argument ([ir.md S10](ir.md#calls)). A parameter
+  may not have a global's name.
 - **`: k`** is the return arity, 0 when absent: every `return` carries `k` values, or it is a
   compile error.
 - **Variables** are not declared. A name that is not a parameter or a global is a local of the
@@ -161,11 +160,11 @@ or a call result can be stored. A call of a function the program defines has no 
 one for each value the function returns (F4), `_` for one it ignores; any other count is a compile
 error. A call of any other callee may name any number, and a destination its callee returns no
 value for gets none (S10). `ctadl-ascent/tests/tnt/multiple_returns.tnt` returns two values and
-checks each result and each `return(j)` port. A callee that is the bare name of a function the program defines
-is a direct call; any other callee is an indirect call through its access path, a local holding
-`ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An undefined bare name
-is an indirect call through a local no one wrote: zero assignments (S10). Extra actuals bind no
-formal.
+checks each result and each `return(j)` port. A callee that is the bare name of a function the
+program defines is a direct call; any other callee is an indirect call through its access path,
+a local holding `ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An
+undefined bare name is an indirect call through a local no one wrote: zero assignments (S10).
+Extra actuals bind no formal.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/value_flow.tnt
@@ -295,16 +294,16 @@ s:
 ### Summaries
 
 **F8.** `where summaries [d <- s, ...]` requires `F`'s summary to have the flow from the port `s`
-to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on
-a return value, a parameter, or a global. `return(j)` is return value `j`, counting from 0, of a
-function that returns `k` values (F4), `j` less than `k`. Bare `return` is `return(0)` when `k` is
-1; when `k` is 2 or more, a port names its return value with `return(j)`, and when `k` is 0 there
-is no return port. Each is otherwise a compile error
+to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on a return value, a
+parameter, or a global. `return(j)` is return value `j`, counting from 0, of a function that
+returns `k` values (F4), `j` less than `k`. Bare `return` is `return(0)` when `k` is 1; when `k` is
+2 or more, a port names its return value with `return(j)`, and when `k` is 0 there is no return
+port. Each is otherwise a compile error
 (`frontends/ctadl-flowy/tests/semantics/s14_return_port_names_one.flowy`). `d <-* s` and
-`d </-* s` do the same for a deep summary, which
-only a model's deep read makes ([portcullis.md](portcullis.md#deep-reads)):
-`where summaries [return.#value <-* o]` requires that the value of the return reads `o` and every
-access path under it (`ctadl-ascent/tests/tnt/deep_to_string.tnt`).
+`d </-* s` do the same for a deep summary, which only a model's deep read makes
+([portcullis.md](portcullis.md#deep-reads)): `where summaries [return.#value <-* o]` requires
+that the value of the return reads `o` and every access path under it
+(`ctadl-ascent/tests/tnt/deep_to_string.tnt`).
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/ex3.tnt
@@ -657,8 +656,8 @@ their own:
   program's observable with the engines and with the reference, each sink restricted to its own
   taint label, and requires every difference to be a row of the
   [approximations register](limitations.md#approximations-register), declared by a line
-  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. A line no
-  difference matches is a failure too. A program with a sibling model file, or an `//
+  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. A line
+  no difference matches is a failure too. A program with a sibling model file, or an `//
   expect-error:` line, is skipped. A sink that a source of its own taint label is on (F13) is
   left out of both sides (`ctadl-ascent/tests/integration/common.rs:589`), and so such a program
   is a `.tnt` fixture, never a corpus program, whose sinks the reference must all satisfy.
