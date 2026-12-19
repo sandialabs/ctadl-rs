@@ -34,7 +34,7 @@ s:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: AddressDestination: sink(p, S) <- %S
 // expect: AddressDestination: sink(r, T) <- %T
 // expect: StoreThenLoad: sink(z, S) <- %S

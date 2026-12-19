@@ -629,8 +629,7 @@ s:
 - **The semantics corpus** (`frontends/ctadl-flowy/tests/semantics.rs:1`) evaluates each program
   on `ctadl_ir::semantics`. A `sink` must be reached by its taint label and an `errsink` must not.
   A trailing block of `// expect: <function>: <sink> <- <label>` lines, or `// expect: none`,
-  lists the observable: every sink its own taint label reaches. Another label at a sink is not
-  listed; a program rules one out with an `errsink` of that label. A sink is named by its call as
+  lists the whole observable, every sink each taint label reaches. A sink is named by its call as
   written, whitespace collapsed (`sink(q, X)`), and `#k` follows when its function has several
   calls of that text, `k` counting them from 1 in source order. A failed assertion is reported
   with the `file:line` of its sink or `summaries` entry. A file with a

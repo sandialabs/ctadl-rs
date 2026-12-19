@@ -144,24 +144,6 @@ pub struct Run {
 }
 
 impl Run {
-    /// One line per observation of a sink's own taint label; another label at a sink's port is
-    /// left out.
-    pub fn rendered(&self) -> BTreeSet<String> {
-        self.outcome
-            .observed
-            .iter()
-            .filter(|o| {
-                self.requirements
-                    .sinks
-                    .iter()
-                    .any(|(function, name, label, ..)| {
-                        &o.function == function && &o.site == name && &o.label == label
-                    })
-            })
-            .map(|o| o.to_string())
-            .collect()
-    }
-
     /// Each `sink` the semantics does not reach and each `errsink` it does, and each summary
     /// flow that does not hold as its `summaries` clause says.
     pub fn assertion_failures(&self) -> Vec<String> {
@@ -250,7 +232,7 @@ pub fn evaluate_with(program: &Program, ports: &Ports) -> Outcome {
     evaluate(&ssa, ports, &Config::default())
 }
 
-/// One line per observation, of any label.
+/// One line per observation.
 pub fn rendered(outcome: &Outcome) -> BTreeSet<String> {
     outcome.observed.iter().map(|o| o.to_string()).collect()
 }

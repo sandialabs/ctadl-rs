@@ -91,7 +91,7 @@ s:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: PhiDoesNotMerge: sink(z, S) <- %S
 // expect: ValueForwardOnly: sink(d, S) <- %S
 // expect: ValueForwardOnly: sink(r, S) <- %S

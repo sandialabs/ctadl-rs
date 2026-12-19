@@ -35,6 +35,6 @@ s:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: SharedThroughCopy: sink(a, S) <- %S
 // expect: SharedThroughLoad: sink(a, S) <- %S

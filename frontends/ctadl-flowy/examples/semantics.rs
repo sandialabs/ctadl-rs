@@ -68,11 +68,10 @@ fn main() -> ExitCode {
     let o = &run.outcome;
 
     println!("source/sink observed:");
-    let observed = run.rendered();
-    if observed.is_empty() {
+    if o.observed.is_empty() {
         println!("  // expect: none");
     }
-    for line in observed {
+    for line in common::rendered(o) {
         println!("  // expect: {line}");
     }
     if !o.unresolved.is_empty() {

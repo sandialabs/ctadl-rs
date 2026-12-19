@@ -21,5 +21,5 @@ a:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: StoreLoadAcrossBlocks: sink(z, S) <- %S

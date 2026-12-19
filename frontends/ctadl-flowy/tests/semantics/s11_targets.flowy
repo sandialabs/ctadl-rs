@@ -31,6 +31,6 @@ s:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: CallAtField: sink(r, S) <- %S
 // expect: CallThrough: sink(r, S) <- %S

@@ -37,6 +37,6 @@ s:
   return;
 }
 
-// The observable, every sink its own label reaches:
+// The observable, every sink each label reaches:
 // expect: Main: sink(r, S) <- %S
 // expect: PutThenCall: sink(r, S) <- %S
