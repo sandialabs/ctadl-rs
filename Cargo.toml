@@ -170,7 +170,7 @@ strip = "none"
 
 # The PR run's tests and the property tests: the dev profile, with its checks, line tables and
 # per-package opt-levels, but ctadl-index-simple, where the property tests run, is optimized.
-# Optimizing the whole workspace made PR CI's test job about 4x as long.
+# Optimizing the whole workspace too would make PR CI's test job about 4x as long.
 [profile.pbt]
 inherits = "dev"
 

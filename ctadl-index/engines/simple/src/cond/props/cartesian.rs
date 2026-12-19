@@ -13,10 +13,6 @@ fn cart(cs: impl IntoIterator<Item = Cond>) -> Conds {
     Conds::from_conds_in(CondMode::Cartesian, cs)
 }
 
-fn dnf(cs: impl IntoIterator<Item = Cond>) -> Conds {
-    Conds::from_conds_in(CondMode::Dnf, cs)
-}
-
 /// Printing in the procedure `foo`.
 fn cx() -> crate::access_path::Cx<'static> {
     names::cx(names::proc_("foo"))
@@ -274,11 +270,11 @@ fn check_cartesian_join(a: &Conds, b: &Conds) -> TestCaseResult {
     Ok(())
 }
 
-/// C8's case: classes `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`, `b = {p : Y}` and
-/// `c = {p : {Y, Z}}`. The classes are three of the pool's, sorted by id when the test runs,
-/// since ids follow hashing; they print with their own names, which the returned string maps
-/// to the roles.
-fn c8_case() -> ([Conds; 3], String) {
+/// The pinned case on which the Cartesian join depends on the order of its operands: classes
+/// `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`, `b = {p : Y}` and `c = {p : {Y, Z}}`. The
+/// classes are three of the pool's, sorted by id when the test runs, since ids follow hashing;
+/// they print with their own names, which the returned string maps to the roles.
+fn join_order_case() -> ([Conds; 3], String) {
     let mut classes = ["W", "Y", "Z"].map(names::ty);
     classes.sort();
     let [w, y, z] = classes;
@@ -335,8 +331,8 @@ fn cartesian_join_is_a_commutative_upper_bound() {
                 assert!(j.join_mut(cart([c(&[y2.clone()])])));
                 assert_eq!(j, Conds::single(c(&[y2])));
 
-                // C8's case, which property 11 fails on: each join is still an upper bound.
-                let ([a, b, c], _) = c8_case();
+                // The case property 11 fails on: each join is still an upper bound.
+                let ([a, b, c], _) = join_order_case();
                 let (ab, bc) = (join(&a, &b), join(&b, &c));
                 for (x, y) in [(&a, &b), (&b, &c), (&ab, &c), (&a, &bc)] {
                     check_cartesian_join(x, y).unwrap();
@@ -446,15 +442,15 @@ fn check_associative(a: &Conds, b: &Conds, c: &Conds) -> TestCaseResult {
 }
 
 #[test]
-#[ignore = "red: ctadl-cartesian-join-order"]
+#[ignore = "red: the Cartesian join depends on the order of its operands"]
 fn cartesian_join_is_associative() {
     in_own_process(
         "cond::props::cartesian::cartesian_join_is_associative",
         || {
             with_mode(CondMode::Cartesian, || {
-                let ([a, b, c], roles) = c8_case();
+                let ([a, b, c], roles) = join_order_case();
                 if let Err(e) = check_associative(&a, &b, &c) {
-                    panic!("C8's case ({roles}): {e}");
+                    panic!("the pinned case ({roles}): {e}");
                 }
 
                 let operands = (

@@ -41,6 +41,10 @@ where
     }
 }
 
+fn dnf(cs: impl IntoIterator<Item = Cond>) -> Conds {
+    Conds::from_conds_in(CondMode::Dnf, cs)
+}
+
 // -- The model -----------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -480,7 +484,6 @@ fn covers_and_partial_cmp_are_the_order() {
     let y = cond_of([class_guard(1, &["Y"])]);
     let z = cond_of([class_guard(1, &["Z"])]);
     let yz = cond_of([class_guard(1, &["Y", "Z"])]);
-    let dnf = |cs: Vec<Cond>| Conds::from_conds_in(CondMode::Dnf, cs);
     let pinned = [
         Conds::default(),
         Conds::always(),
@@ -793,8 +796,6 @@ fn check_and_guard(a: &Conds, g: &Guard) -> TestCaseResult {
 
 #[test]
 fn dnf_is_a_distributive_lattice() {
-    let dnf = |cs: Vec<Cond>| Conds::from_conds_in(CondMode::Dnf, cs);
-
     // join_grows_and_reports_change
     let y = cond_of([class_guard(1, &["Y"])]);
     let z = cond_of([class_guard(1, &["Z"])]);
