@@ -205,11 +205,14 @@ indexes silently lose R1 (the requirements' C4, option a).
 
 ### D9. How we know it's right
 
-**Decision.** Three oracles, none of which asks the reference interpreter about a path that
-starts mid-program. The reference runs a whole program from its roots and can't answer that.
-- **Hand-written expectations** for R1-R3 and R5. These are `.tnt` cases whose `sink`/`errsink`
-  lines state the intended answer, checked by `flowy::check`, not against the reference
-  (`ctadl-ascent/src/codegen/flowy.rs:186-202`):
+**Decision.** The query is right when it is consistent with the saved index, and only the
+path oracle (D10) judges that, over the index's tables alone. The other checks are about the
+index, or about the index and the query together against the program. Nothing about the
+query's correctness rests on them, since the index may add or drop flows on purpose
+(requirements, Terms).
+- **End to end: hand-written expectations** for R1-R3 and R5. These are `.tnt` cases whose
+  `sink`/`errsink` lines state the intended answer for the default index, checked by
+  `flowy::check`, not against the reference (`ctadl-ascent/src/codegen/flowy.rs:186-202`):
   - the repro, and the same condition decided one and two calls up;
   - a conditional call;
   - a Return out of a conditional edge;
@@ -220,8 +223,8 @@ starts mid-program. The reference runs a whole program from its roots and can't 
   `tests/tnt/cartesian/` has (`ctadl-ascent/tests/cartesian_flowy.rs:11-45`), outside
   reference parity. Whole-program cases stay top-level, so
   `engines_match_the_reference_up_to_the_register` still checks them (R4).
-- **A path oracle** (D10).
-- **Settlement against `Report`.** For every conditional decision, the functions where
+- **The query: the path oracle** (D10).
+- **The index: settlement against `Report`.** For every conditional decision, the functions where
   composing `settle` rows up from the decision leaves no guard open must equal those where
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
@@ -236,25 +239,30 @@ edge can offer an earlier one.
 
 ### D10. The path oracle
 
-**Decision.** A brute-force checker over a saved index, for small programs, for the user to
-vet. It enumerates every path of the taint graph up to a length bound, with the query's
+**Decision.** A brute-force checker over a saved index's tables, for the user to vet. It reads
+no program and no IR. It enumerates every path of the taint graph up to a length bound, with the query's
 call/return discipline (`search.rs:128-137`), and keeps each path's whole sequence of steps.
 For each path it decides consistency straight from the definition (requirements, Terms):
 - it carries each conditional step's condition along the path's own calls and returns, by
-  those calls' `settle` rows;
+  those calls' `settle` rows, taken as given;
 - the path is consistent if some choice of rows makes every condition hold or leaves it open.
 
 The (source, sink) pairs with a consistent path must equal the query's findings. It shares
-the `settle` table, which `Report` checks (D9), but none of D5-D6's machinery: contexts,
-interning, antichains, memoized transitions.
-It runs on generated small programs: function pointers and dispatch through forwarding chains
-of depth 1-3, with returns and globals mixed in.
+none of D5-D7's machinery: contexts, interning, antichains, memoized transitions, the
+compact graph. Its inputs are small indexes of three kinds:
+- tables generated directly, at random, within the schema's invariants (D1): every
+  `cond_id` defined, guards closed in their function, `settle` rows at real calls. These
+  reach shapes no program produces;
+- hand-edited indexes, rows added or dropped as a user's rules would;
+- indexes built from the flowy corpus and from small generated programs (function pointers
+  and dispatch through forwarding chains of depth 1-3, with returns and globals).
 **Instead of.** Cloning each function per call chain from the roots. That is an entry-point
 notion (`intent.md`, Assumptions), and it would treat open conditions as false. Also instead
 of the reference interpreter, which cannot judge a path that starts mid-program.
 **Satisfies.** Checks R1-R3 at depth, beyond the hand-written cases.
-**Reuses.** The `CompactGraph` built from the index (`compact.rs:737`), walked without the
-sweep.
+**Reuses.** `IndexResult::try_load` (`ctadl-index/src/index_engine/mod.rs:691-714`). It
+builds its own naive graph from the rows rather than `CompactGraph`, so a loading bug in D7
+shows up as a difference.
 **Touches.** a new test binary.
 
 ### D11. Cost
