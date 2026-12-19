@@ -230,14 +230,7 @@ starts mid-program. The reference runs a whole program from its roots and can't 
   `tests/tnt/cartesian/` has (`ctadl-ascent/tests/cartesian_flowy.rs:11-45`), outside
   reference parity. Whole-program cases stay top-level, so
   `engines_match_the_reference_up_to_the_register` still checks them (R5).
-- **A cloning oracle** (new, for the user to vet). It copies each function once per call
-  chain from the roots, with recursion bounded. In each copy every guard is decided, so the
-  copy's index has no conditional rows. Main's condition-free query on the copies, mapped
-  back to the original functions, must equal the new query on the original. An uncalled
-  function has one copy with nothing known about its parameters, which is C2a by
-  construction. It runs on generated small programs (function pointers and dispatch through
-  forwarding chains of depth 1-3) written so that `callee cells merge`, which cloning undoes,
-  does not arise. A difference is a bug, or a register row to name.
+- **A cloning oracle** (D11).
 - **Settlement against `Report`.** For every conditional decision, the functions where
   `settle` makes its condition feasible with nothing assumed must equal those where
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
@@ -248,11 +241,27 @@ and sink. A finding whose path differs is listed, not failed (accepted 2026-12-1
 keeps the first route to each state (`ctadl-ir/src/graph/sweep.rs:382`), and a conditional
 edge can offer an earlier one.
 **Satisfies.** R5, R10-R12; checks R1-R4 and R6.
-**Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`; main's query.
-**Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory); a new test binary for the
-cloning oracle.
+**Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`.
+**Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory).
 
-### D11. Cost
+### D11. The cloning oracle
+
+**Decision.** A new checker, for the user to vet. It copies each function once per call
+chain from the roots, with recursion bounded. In each copy every guard is decided, so the
+copy's index has no conditional rows. Main's condition-free query on the copies, mapped back
+to the original functions, must equal the new query on the original. The query still starts
+anywhere: a source inside `h` is in every copy of `h`. An uncalled function has one copy with
+nothing known about its parameters, which is C2a by construction.
+It runs on generated small programs (function pointers and dispatch through forwarding chains
+of depth 1-3) written so that `callee cells merge`, which cloning undoes, does not arise. A
+difference is a bug, or a register row to name.
+**Instead of.** The reference interpreter, which runs a whole program from its roots and
+cannot judge a path that starts mid-program.
+**Satisfies.** Checks R1-R4 at depth, beyond the hand-written cases.
+**Reuses.** Main's query, with no knowledge of conditions, as the trusted side.
+**Touches.** a new test binary.
+
+### D12. Cost
 
 **Decision.**
 - **Index.** The settle pass is one positive stratum over at most (calls into
