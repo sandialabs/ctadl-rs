@@ -47,13 +47,13 @@ that hold.
 
 # Bounds
 
-The unfolding is infinite in general: recursion nests instances without end, and a store into
-a cycle (`p.f = p`) labels ever longer paths. Three bounds approximate the semantics, each in
-the direction that loses flows.
-[`Config::path_bound`] drops labels at paths longer than it and [`Config::depth`] drops calls
-nested deeper than it; these two keep the evaluation finite. [`Config::path_set`], when set,
-drops labels at paths outside it, independently of the path bound. [`Outcome::truncated`] says
-which bounds were reached, so a test can tell "not derived" from "not explored".
+The unfolding is infinite in general: recursion nests instances without end, and a store into a
+cycle (`p.f = p`) labels ever longer paths. Three bounds approximate the semantics, each in the
+direction that loses flows. [`Config::path_bound`] drops labels at paths longer than it and
+[`Config::depth`] drops calls nested deeper than it; these two keep the evaluation finite.
+[`Config::path_set`], when set, drops labels at paths outside it, independently of the path
+bound. [`Outcome::truncated`] says which bounds were reached, so a test can tell "not derived"
+from "not explored".
 
 # Input
 
