@@ -1,0 +1,41 @@
+// A flow between two globals made inside `Copy`, which two callers reach (`C1` and `C2`, one
+// through the other), reaches a reader that shares no caller with it: the flow is the globals'
+// own, not a summary that only `Copy`'s callers apply. `Put` and `Get` have no caller.
+// From `a_flow_between_two_globals_is_a_frame_edge_not_a_summary`
+// (`ctadl-ascent/src/index_engine_tests.rs:914`).
+var a;
+var b;
+
+def Put() {
+s:
+  x = source(S);
+  a.deref = x;
+  return;
+}
+
+def Copy() {
+s:
+  t = a.deref;
+  b.deref = t;
+  return;
+}
+
+def C1() {
+s:
+  Copy();
+  return;
+}
+
+def C2() {
+s:
+  C1();
+  Copy();
+  return;
+}
+
+def Get() {
+s:
+  r = b.deref;
+  sink(r, S);
+  return;
+}

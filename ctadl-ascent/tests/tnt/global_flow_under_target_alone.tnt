@@ -1,0 +1,35 @@
+// `global_flow_under_target.tnt` without `Main`: no caller passes `Run` a target, so its call
+// decides nothing and the flow between the globals never holds. `Put`'s sink only puts its
+// source on a path.
+// From `a_conditional_flow_between_globals_lands_in_the_frame_at_its_establishing_caller`
+// (`ctadl-ascent/src/index_engine_tests.rs:1058`).
+var a;
+var b;
+
+def Set(dst, v) {
+s:
+  dst.deref = v;
+  return;
+}
+
+def Run(f) {
+s:
+  v = a.deref;
+  f(b, v);
+  return;
+}
+
+def Put() {
+s:
+  x = source(S);
+  sink(x, S);
+  a.deref = x;
+  return;
+}
+
+def Get() {
+s:
+  r = b.deref;
+  errsink(r, S);
+  return;
+}

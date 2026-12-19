@@ -1,0 +1,40 @@
+// `Run` moves `a.deref` into `b.deref` only if the target its caller passes does so; `Main`
+// passes `Set`, which does, so the flow between the globals holds and `Put`'s source reaches
+// `Get`'s sink. `global_flow_under_target_alone.tnt` drops `Main`, and the flow with it.
+// From `a_conditional_flow_between_globals_lands_in_the_frame_at_its_establishing_caller`
+// (`ctadl-ascent/src/index_engine_tests.rs:1058`).
+var a;
+var b;
+
+def Set(dst, v) {
+s:
+  dst.deref = v;
+  return;
+}
+
+def Run(f) {
+s:
+  v = a.deref;
+  f(b, v);
+  return;
+}
+
+def Put() {
+s:
+  x = source(S);
+  a.deref = x;
+  return;
+}
+
+def Get() {
+s:
+  r = b.deref;
+  sink(r, S);
+  return;
+}
+
+def Main() {
+s:
+  Run(ptr<Set>);
+  return;
+}

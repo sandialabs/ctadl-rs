@@ -1,0 +1,29 @@
+// A store through a copy of a global, `l = g; l.deref.f = v`, reaches the global's own path
+// `g.deref.f`: `Main`, which calls `F`, reads it, and so does `Get`, which shares no caller with
+// `F`, because a global is the same in every instance.
+// From `a_store_through_a_copy_of_a_global_reaches_the_global`
+// (`ctadl-ascent/src/index_engine_tests.rs:1091`).
+var g;
+
+def F(v) {
+s:
+  l = g;
+  l.deref.f = v;
+  return;
+}
+
+def Main() {
+s:
+  a = source(S);
+  F(a);
+  r = g.deref.f;
+  sink(r, S);
+  return;
+}
+
+def Get() {
+s:
+  q = g.deref.f;
+  sink(q, S);
+  return;
+}

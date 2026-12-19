@@ -1,0 +1,44 @@
+// A target stored at the global path `t.deref.a` comes down at the paths a function reads:
+// a call through `t.deref.a` resolves to `Id`, one through `t.deref.b` resolves to nothing, and
+// one through a copy of the whole cell `t.deref` resolves at its extension `.a`. None of the
+// readers has a caller. `FireB`'s first sink only puts its source on a path.
+// From `labels_come_down_at_the_paths_a_function_reads`
+// (`ctadl-ascent/src/index_engine_tests.rs:1014`).
+var t;
+
+def Id(p): 1 {
+s:
+  return p;
+}
+
+def Install() {
+s:
+  t.deref.a = ptr<Id>;
+  return;
+}
+
+def FireA() {
+s:
+  x = source(S);
+  r = t.deref.a(x);
+  sink(r, S);
+  return;
+}
+
+def FireB() {
+s:
+  x = source(T);
+  sink(x, T);
+  r = t.deref.b(x);
+  errsink(r, T);
+  return;
+}
+
+def FireCopy() {
+s:
+  l = t.deref;
+  x = source(U);
+  r = l.a(x);
+  sink(r, U);
+  return;
+}
