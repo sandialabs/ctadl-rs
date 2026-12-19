@@ -142,18 +142,6 @@ pub fn key_path() -> impl Strategy<Value = AccessPath> {
     (0..4usize, 0..3usize).prop_map(|(r, a)| AccessPath::with_accessors(roots()[r], accessors()[a]))
 }
 
-/// One of 4 classes.
-#[expect(dead_code, reason = "no property draws a lone class yet")]
-pub fn class() -> impl Strategy<Value = CallTargetObject> {
-    (0..CLASSES.len()).prop_map(|i| names::ty(CLASSES[i]))
-}
-
-/// One of 4 constants.
-#[expect(dead_code, reason = "no property draws a lone constant yet")]
-pub fn constant() -> impl Strategy<Value = Str> {
-    (0..CONSTS.len()).prop_map(|i| Str::from(CONSTS[i]))
-}
-
 /// 1 to 3 distinct pool entries, 2 or more in 30% of draws.
 fn outcomes<T: Clone + fmt::Debug + 'static>(pool: [T; 4]) -> impl Strategy<Value = Vec<T>> {
     let pool = pool.to_vec();
