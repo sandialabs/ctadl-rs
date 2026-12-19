@@ -695,13 +695,14 @@ compared until `diff-query` reads it.
 # Comparing every relation: `scripts/fact-dump-diff.sh`
 
 The parquet tables hold only the index's outputs. To check that a change derives the same
-fixpoint, including `locals`, the propagation relations and the contextual ones, set
+fixpoint, including the propagation relations and the contextual ones, set
 `CTADL_DUMP_RELATIONS=<dir>` on a `ctadl index` run. Once the fixpoint is reached, the engine
 writes every relation of the index engine to `<dir>/<relation>.tsv`, one row per line with tabs
 between columns, and every column printed by content: a function by its name, a path, string
 or call target by its text, a decision set by its decisions, sorted. No intern id is printed, so
 two builds that intern in different orders print the same rows. The dump panics if a relation
-in the program is missing from `dump_relations` (`ctadl-index/engines/serial/src/dump.rs`).
+in the program is missing from `dump_relations` (`ctadl-index/engines/simple/src/stats.rs:215`); the
+dump itself is `ctadl-index/src/index_engine/dump.rs`.
 
 `scripts/fact-dump-diff.sh` runs the command, sorts each relation (`LC_ALL=C sort -u`), and
 compares the dumps as sets:
@@ -719,10 +720,9 @@ scripts/fact-dump-diff.sh diff ref cand
 
 It exits 0 if every relation is the same set. Otherwise it exits 1 and prints, for each
 differing relation, the row count on each side, how many rows only one side has, and the first
-few of them (`-n N`, default 5). The `config` relation leaves out the engine and storage, so
-dumps of different engines compare.
+few of them (`-n N`, default 5). A relation that only one side dumped counts as a difference.
 
-The dump and the sort scale with the index: `locals` alone is tens of millions of rows on a large
+The dump and the sort scale with the index: the largest relations are millions of rows on a large
 target. Raw dumps and sort's temporary files go under `$TMPDIR`, so point it at a disk with room
 for a few times the dump. A reference is only as good as the build that wrote it: record it with
 a build that has `CTADL_DUMP_RELATIONS`, and pass the same index flags on both sides.
