@@ -91,7 +91,9 @@ there, not hypothetical.
   below `f` need, which is the domain of the per-state bitset. Derivable from tables 1, 2
   and 4. Kong: 60 over 32 functions, at most 5 in one function; apisix: 20 over 12, at most
   3; suite 39 over 36, at most 2.
-- **Feasible**: whether a condition of `f` is settled by some chain of callers. A search
+- **Feasible** (superseded: the query has no entry-point notion and judges a condition only at
+  the calls and returns a path takes, `intent.md` Assumptions; nothing uses this):
+  whether a condition of `f` is settled by some chain of callers. A search
   that starts inside `f` (a source there), or reaches it by a Return or a Global step, has
   no entry chain; whether it may report a flow that took a conditional edge depends on it
   (requirements C2). Derivable by walking table 4 up the call graph; saved, it would be at most one
