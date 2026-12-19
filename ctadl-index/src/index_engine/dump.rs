@@ -309,12 +309,12 @@ pub fn push_escaped(out: &mut String, write: impl FnOnce(&mut String)) {
     }
 }
 
-/// The dump of one run, in progress.
+/// The dump of one run, in progress. Relations may be written from several threads at once.
 pub struct RelationDump<'a> {
     dir: PathBuf,
     format: DumpFormat,
     cx: Cx<'a>,
-    written: Vec<String>,
+    written: std::sync::Mutex<Vec<String>>,
 }
 
 /// The file of one relation, in progress.
@@ -454,13 +454,13 @@ impl<'a> RelationDump<'a> {
             dir,
             format,
             cx: Cx::new(id_map),
-            written: Vec::new(),
+            written: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// Writes relation `name`, whose rows `fill` passes to the writer. Refuses to overwrite an
     /// earlier dump, so a second index run in one process cannot silently replace the first.
-    pub fn relation(&mut self, name: &str, fill: impl FnOnce(&mut RelationWriter<'_, 'a>)) {
+    pub fn relation(&self, name: &str, fill: impl FnOnce(&mut RelationWriter<'_, 'a>)) {
         let path = self.dir.join(format!("{name}.{}", self.format.extension()));
         let file = std::fs::File::create_new(&path)
             .unwrap_or_else(|e| panic!("{DUMP_ENV}: creating {}: {e}", path.display()));
@@ -484,14 +484,15 @@ impl<'a> RelationDump<'a> {
         };
         fill(&mut w);
         w.finish();
-        self.written.push(name.to_string());
+        self.written.lock().unwrap().push(name.to_string());
     }
 
     /// Checks that every relation in `relations`, the program's, was written.
     pub fn finish<'n>(self, relations: impl IntoIterator<Item = &'n str>) {
+        let written = self.written.into_inner().unwrap();
         let missing: Vec<_> = relations
             .into_iter()
-            .filter(|name| !self.written.iter().any(|w| w == name))
+            .filter(|name| !written.iter().any(|w| w == name))
             .collect();
         assert!(
             missing.is_empty(),
@@ -500,7 +501,7 @@ impl<'a> RelationDump<'a> {
         );
         log::info!(
             "dumped {} relations to {}",
-            self.written.len(),
+            written.len(),
             self.dir.display()
         );
     }
@@ -551,7 +552,7 @@ mod tests {
         let n = PARQUET_ROWS_PER_GROUP as i64 + 5;
         let rows: Vec<(String, i64)> = (0..n).map(|i| (format!("a\tb\\{i}\n"), i)).collect();
         let write = |format, dir: &std::path::Path| {
-            let mut dump = RelationDump::with_format(dir.to_path_buf(), format, None);
+            let dump = RelationDump::with_format(dir.to_path_buf(), format, None);
             dump.relation("r", |w| rows.iter().for_each(|r| w.row(r)));
             dump.relation("empty", |_| {});
             dump.finish(["r", "empty"]);
