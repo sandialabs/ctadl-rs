@@ -1,0 +1,97 @@
+//! Runs the reference implementation of the IR's semantics (`ctadl_ir::semantics`) on a flowy
+//! (`.tnt`) file, as the semantics corpus test does, and prints what it found:
+//!
+//! ```sh
+//! cargo run -p ctadl-flowy --example semantics -- FILE [--path-bound N] [--depth N]
+//!     [--path-set [PATH ...]]
+//! ```
+//!
+//! Paths are written in the canonical syntax, `.f.#value`, the empty path as `""`: the labeled
+//! paths it prints can be passed back to `--path-set`.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use ctadl_ir::cir::path_syntax::{parse_segments_with_index, path_to_string};
+use ctadl_ir::semantics::Config;
+
+#[derive(Parser)]
+struct Args {
+    /// The flowy file. A file of several programs is evaluated as one project.
+    file: PathBuf,
+    /// The longest path, in segments, a label is kept at.
+    #[arg(long)]
+    path_bound: Option<usize>,
+    /// The deepest call nesting instantiated below a root.
+    #[arg(long)]
+    depth: Option<usize>,
+    /// The only paths a label is kept at, besides the empty path and `#value`. With no paths,
+    /// only those two.
+    #[arg(long, num_args = 0..)]
+    path_set: Option<Vec<String>>,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let mut config = Config::default();
+    config.path_bound = args.path_bound.unwrap_or(config.path_bound);
+    config.depth = args.depth.unwrap_or(config.depth);
+    if let Some(paths) = &args.path_set {
+        let mut set = std::collections::BTreeSet::new();
+        for p in paths {
+            match parse_segments_with_index(p) {
+                Ok(segs) => set.insert(segs),
+                Err(e) => {
+                    eprintln!("--path-set {p:?}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        }
+        config.path_set = Some(set);
+    }
+
+    let text = match std::fs::read_to_string(&args.file) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("{}: {e}", args.file.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let run = common::evaluate_flowy(&args.file, &text, &config);
+    let o = &run.outcome;
+
+    println!("observed:");
+    if o.observed.is_empty() {
+        println!("  // expect: none");
+    }
+    for line in common::rendered(o) {
+        println!("  // expect: {line}");
+    }
+    let failures = run.assertion_failures();
+    if !failures.is_empty() {
+        println!("assertions that fail:");
+        for f in &failures {
+            println!("  {f}");
+        }
+    }
+    if !o.unresolved.is_empty() {
+        println!("unresolved calls:");
+        for u in &o.unresolved {
+            println!("  {u}");
+        }
+    }
+    println!("truncated: {}", o.truncated);
+    println!("labeled paths:");
+    for p in &o.labeled_paths {
+        println!("  {:?}", path_to_string(p));
+    }
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

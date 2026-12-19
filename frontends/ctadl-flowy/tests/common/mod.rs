@@ -95,7 +95,7 @@ impl Run {
 
 /// Compiles `text`, every program of it ([`ctadl_flowy::split_programs`]), and evaluates the
 /// programs together on the reference with their own endpoints.
-pub fn evaluate_flowy(file: &Path, text: &str) -> Run {
+pub fn evaluate_flowy(file: &Path, text: &str, config: &Config) -> Run {
     let progs: Vec<FlowyProgram> = ctadl_flowy::split_programs(text)
         .iter()
         .map(|text| {
@@ -112,7 +112,7 @@ pub fn evaluate_flowy(file: &Path, text: &str) -> Run {
         requirements.extend(r);
     }
     let programs: Vec<&Program> = progs.iter().map(|p| &p.program_info.program).collect();
-    let outcome = evaluate_programs(&programs, &ports, &Config::default());
+    let outcome = evaluate_programs(&programs, &ports, config);
     Run {
         outcome,
         requirements,

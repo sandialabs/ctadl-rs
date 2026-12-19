@@ -13,6 +13,7 @@
 mod common;
 
 use common::{corpus, evaluate_flowy, expected, expected_error, rendered};
+use ctadl_ir::semantics::Config;
 
 #[test]
 fn corpus_matches_the_semantics() {
@@ -30,7 +31,7 @@ fn corpus_matches_the_semantics() {
             }
             continue;
         }
-        let run = evaluate_flowy(&file, &text);
+        let run = evaluate_flowy(&file, &text, &Config::default());
         let mut failures = run.assertion_failures();
         if std::env::var_os("SEMANTICS_PRINT").is_some() {
             eprintln!("== {}", file.display());
