@@ -47,11 +47,11 @@ that hold.
 
 # Bounds
 
-Two explicit inputs keep the evaluation finite, and each is an approximation of the semantics
-in the direction that loses flows: [`Config::path_bound`] drops labels at paths longer than it,
-and [`Config::depth`] drops calls nested deeper than it. A third, [`Config::path_set`], drops
-labels at paths outside a given set, independently of the path bound. [`Outcome::truncated`]
-says which bounds were reached, so a test can tell "not derived" from "not explored".
+Three bounds approximate the semantics, each in the direction that loses flows.
+[`Config::path_bound`] drops labels at paths longer than it and [`Config::depth`] drops calls
+nested deeper than it; these two keep the evaluation finite. [`Config::path_set`], when set,
+drops labels at paths outside it, independently of the path bound. [`Outcome::truncated`] says
+which bounds were reached, so a test can tell "not derived" from "not explored".
 
 # Input
 
