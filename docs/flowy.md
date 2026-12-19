@@ -107,11 +107,9 @@ s:
 **F4.** `def F(p_0, ..., p_n): k where summaries [...] { blocks }` defines `F`.
 
 - **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
-  `shared`, default `shared_fields`) is the IR's `ParameterType`
-  (`ctadl-ir/src/cir/mod.rs:874`): which of its access paths the caller shares with the callee. The
-  reference implementation does not read it, the engines do (the `shared formals` and `copied
-  formals` rows of the [register](limitations.md#approximations-register)). A parameter may not
-  have a global's name.
+  `shared`, default `shared_fields`) is the IR's `ParameterType`: which of its access paths the
+  caller shares with the callee, and so which of the callee's writes to it reach the caller's
+  argument ([ir.md S10](ir.md#calls)). A parameter may not have a global's name.
 - **`: k`** is the return arity, 0 when absent. Every `return` must carry `k` values and Flowy
   writes at most one, so `k` is 0 or 1.
 - **Variables** are not declared. A name that is not a parameter or a global is a local of the

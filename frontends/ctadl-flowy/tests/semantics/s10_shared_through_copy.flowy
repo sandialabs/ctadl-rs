@@ -1,0 +1,40 @@
+// S10: a `shared` parameter's write-back lands on the argument, and not on what the argument was
+// copied from: `a = b` makes `a` a variable of its own, and the backward rule (S8) carries
+// nothing at the empty suffix or `#value`.
+//
+// `copy_prop` replaces `a` by `b`, which moves the write-back onto `b` itself: the `copy_prop` row
+// of the approximations register (docs/limitations.md).
+// passes: adds copy_prop, pipeline
+//
+// The query carries the write-back on, along the copy and the load: the `shared formals` row.
+// parity: shared formals adds: SharedThroughCopy: errsink(%S)#0 <- %S
+// parity: shared formals adds: SharedThroughLoad: errsink(%S)#0 <- %S
+def SetValueShared(p shared) {
+s:
+  p.#value = source(S);
+  return;
+}
+
+def SharedThroughCopy() {
+s:
+  a = b;
+  SetValueShared(a);
+  sink(a, S);
+  errsink(b, S);
+  return;
+}
+
+// Nor on the field the argument was loaded from.
+def SharedThroughLoad() {
+s:
+  a = h.f;
+  SetValueShared(a);
+  sink(a, S);
+  r = h.f;
+  errsink(r, S);
+  return;
+}
+
+// The observable, every sink each label reaches:
+// expect: SharedThroughCopy: sink(%S)#0 <- %S
+// expect: SharedThroughLoad: sink(%S)#0 <- %S

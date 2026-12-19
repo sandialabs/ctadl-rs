@@ -38,6 +38,44 @@ s:
   return;
 }
 
+// What reaches the caller of a callee's writes to a parameter depends on the parameter's type
+// (S10): nothing of a `copied` one, what is below the root of a `shared_fields` one, and every
+// path of a `shared` one, its `#value` included.
+def SetFCopied(p copied) {
+s:
+  p.f = source(S);
+  return;
+}
+
+def SetValueSharedFields(p shared_fields) {
+s:
+  p.#value = source(S);
+  return;
+}
+
+def SetValueShared(p shared) {
+s:
+  p.#value = source(S);
+  return;
+}
+
+def WriteBackByType() {
+s:
+  SetFCopied(c);
+  r = c.f;
+  errsink(r, S);
+  SetF(sf);
+  t = sf.f;
+  sink(t, S);
+  SetValueSharedFields(v);
+  errsink(v, S);
+  SetValueShared(w);
+  sink(w, S);
+  return;
+}
+
 // The observable, every sink each label reaches:
 // expect: Instances: sink(%S)#0 <- %S
 // expect: WriteBack: sink(%S)#0 <- %S
+// expect: WriteBackByType: sink(%S)#0 <- %S
+// expect: WriteBackByType: sink(%S)#1 <- %S

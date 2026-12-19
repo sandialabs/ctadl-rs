@@ -453,3 +453,73 @@ fn labeled_paths_are_where_labels_sit() {
     .collect();
     assert_eq!(o.labeled_paths, want, "{o:?}");
 }
+
+/// Which of a caller's paths see what a callee writes to the parameter it passed `a` to, by the
+/// parameter's type: `W(p, v)` stores `v` at `p.f` and at `p.#value`, and the caller observes
+/// `a.f` (port `field`) and `a` with `a.#value` (port `whole`).
+fn written_back(ty: ParameterType) -> BTreeSet<String> {
+    let mut p = P::new();
+    p.function("W", 2, 0, |fd| {
+        fd.params[ParameterIdx::new(0)] = ty;
+        let param = VariableRef::new_parameter(ParameterIdx::new(0));
+        let v = Exp::variable(VariableRef::new_parameter(ParameterIdx::new(1)));
+        (
+            vec![
+                StatementKind::store(param.clone(), f("f"), v.clone()),
+                StatementKind::store(param, PathSegment::Value, v),
+            ],
+            vec![],
+        )
+    });
+    p.function("F", 1, 0, |fd| {
+        let a = VariableRef::new_parameter(ParameterIdx::new(0));
+        let x = local(fd, "x");
+        let r = local(fd, "r");
+        let port = |e, name: &str| call("sink", vec![], vec![e, Exp::new_str(name)]);
+        (
+            vec![
+                src(&x),
+                call(
+                    "W",
+                    vec![],
+                    vec![Exp::variable(a.clone()), Exp::variable(x)],
+                ),
+                StatementKind::assign(r.clone(), [Exp::path(ap(&a, &[f("f")]))]),
+                port(Exp::variable(r), "field"),
+                port(Exp::variable(a), "whole"),
+            ],
+            vec![],
+        )
+    });
+    p.eval()
+        .observed
+        .iter()
+        .filter(|o| o.function == "F")
+        .map(|o| o.site.split('@').next().unwrap().to_string())
+        .collect()
+}
+
+/// A `copied` parameter is the callee's own copy: nothing it writes reaches the caller.
+#[test]
+fn a_copied_parameter_writes_nothing_back() {
+    assert_eq!(written_back(ParameterType::Copied), BTreeSet::new());
+}
+
+/// A `shared_fields` parameter writes back what it writes below its root, not its root or
+/// `#value` (S8 along the copy into the formal).
+#[test]
+fn a_shared_fields_parameter_writes_back_its_fields() {
+    assert_eq!(
+        written_back(ParameterType::SharedFields),
+        BTreeSet::from(["sink(field)".to_string()])
+    );
+}
+
+/// A `shared` parameter writes back every path, its `#value` included.
+#[test]
+fn a_shared_parameter_writes_back_every_path() {
+    assert_eq!(
+        written_back(ParameterType::Shared),
+        BTreeSet::from(["sink(field)".to_string(), "sink(whole)".to_string()])
+    );
+}
