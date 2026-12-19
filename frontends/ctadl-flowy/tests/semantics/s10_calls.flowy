@@ -39,7 +39,7 @@ s:
 }
 
 // What reaches the caller of a callee's writes to a parameter depends on the parameter's type
-// (F4): nothing of a `copied` one, what is below the root of a `shared_fields` one, and every
+// (S10): nothing of a `copied` one, what is below the root of a `shared_fields` one, and every
 // path of a `shared` one, its `#value` included.
 def SetFCopied(p copied) {
 s:

@@ -365,9 +365,9 @@ impl<'a> Eval<'a> {
             .unwrap_or_default()
     }
 
-    /// The assignment `dst.d = src.s` (S5–S8). `store` gives forward labels scope `All`. `back`
-    /// says which suffixes move backward, as it would for a parameter `dst` of that type: S8's
-    /// rule is `SharedFields`, and a call's copy into a formal takes the formal's type.
+    /// The assignment `dst.d = src.s` (S5–S8). `store` gives forward labels scope `All`. The
+    /// suffixes that move backward are those a parameter of type `back` shares (S10); S8's are
+    /// `SharedFields`'.
     fn assign(
         &mut self,
         dst: &Var,
@@ -696,8 +696,8 @@ impl<'a> Eval<'a> {
             .collect();
         for ret in returns {
             for (r, e) in rets.iter().zip(ret.iter()) {
-                let back = ParameterType::SharedFields;
-                self.assign_exp(&self.var(inst, r), &[], child, e, back);
+                let dst = self.var(inst, r);
+                self.assign_exp(&dst, &[], child, e, ParameterType::SharedFields);
             }
         }
     }
