@@ -1,0 +1,24 @@
+// A deep read's result stored through a whole-variable copy of a formal: `digest` is modelled
+// `F::return.#value <-* F::arg(0)`. `tmp = this; tmp.x = digest(tmp.y)` is Dex's register copy
+// of `this.x = this.y.toString()`. `tmp` points where `this` does, so the deep result stored
+// through it lands in `this.x`.
+def digest(v): 1
+where summaries [return.#value <-* v]
+{
+start:
+  w = "nothing";
+  return w;
+}
+
+def f(this shared, o shared)
+where summaries [this.x.#value <-* this.y, this.z.#value <-* o, this.x </- this.y]
+{
+start:
+  tmp = this;
+  y = tmp.y;
+  r = digest(y);
+  tmp.x = r;
+  s = digest(o);
+  tmp.z = s;
+  return;
+}
