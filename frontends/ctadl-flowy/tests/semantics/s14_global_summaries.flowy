@@ -27,6 +27,8 @@ s:
   return r;
 }
 
+// The index keeps a flow between globals in the global frame, not in `Move`'s summary.
+// parity: global-to-global summaries loses: Move: m.deref <- k.deref
 def Move()
 where summaries [m.deref <- k.deref, m.deref </- g.deref] {
 s:

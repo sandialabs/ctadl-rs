@@ -18,6 +18,7 @@ use ctadl_flowy as flowy;
 use ctadl_flowy::{EndpointRequires, FlowSpec, Port, PortBase, SummaryRequires, SummarySpec};
 use ctadl_ir::cir::Variable;
 use ctadl_ir::index::idx::Idx;
+use internment::ArcIntern;
 
 /// Loads flowy requirements for an import.
 fn load_requirements(
@@ -41,38 +42,21 @@ fn index_check_summaries(
 
     for (func_name, flow_specs) in summary_requires.requires {
         for flow_spec in flow_specs.iter() {
-            let SummarySpec {
-                dest: dst_port,
-                flow,
-                deep,
-                source: src_port,
-                line: _,
-            } = flow_spec;
-            let dst_binding = port_to_index(dst_port);
-            let Ok((dst, dst_path)) = dst_binding else {
-                log::warn!("{}", dst_binding.unwrap_err());
-                continue;
+            let has = match index_has_flow(index_result, sites, &func_name, flow_spec) {
+                Ok(Some(has)) => has,
+                Ok(None) => {
+                    log::warn!("Function {func_name} not found in index");
+                    fail_count += 1;
+                    continue;
+                }
+                Err(e) => {
+                    log::warn!("{e}");
+                    continue;
+                }
             };
-            let src_binding = port_to_index(src_port);
-            let Ok((src, src_path)) = src_binding else {
-                log::warn!("{}", src_binding.unwrap_err());
-                continue;
-            };
-            let func_id = sites.get_function_id(func_name.clone().into());
-            let Some(func_id) = func_id else {
-                log::warn!("Function {func_name} not found in index");
-                fail_count += 1;
-                continue;
-            };
-            let record = (func_id, dst, dst_path, src, src_path);
-            let summaries = if *deep {
-                &index_result.deep_summary
-            } else {
-                &index_result.summary
-            };
-            match flow {
+            match flow_spec.flow {
                 FlowSpec::FlowPresent => {
-                    if !summaries.contains(&record) {
+                    if !has {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} required summary flow is absent: {flow_spec}"
@@ -82,7 +66,7 @@ fn index_check_summaries(
                     }
                 }
                 FlowSpec::FlowAbsent => {
-                    if summaries.contains(&record) {
+                    if has {
                         fail_count += 1;
                         log::warn!(
                             "Function {func_name} forbidden summary flow is present: {flow_spec}"
@@ -95,6 +79,28 @@ fn index_check_summaries(
         }
     }
     Ok((pass_count, fail_count))
+}
+
+/// Whether the index's summaries of `function` have the flow of the entry `spec`, its deep
+/// summaries for a deep entry; `None` when the index has no such function.
+fn index_has_flow(
+    index_result: &IndexResult,
+    sites: &fx::IdMap,
+    function: &ArcIntern<str>,
+    spec: &SummarySpec,
+) -> anyhow::Result<Option<bool>> {
+    let (dst, dst_path) = port_to_index(&spec.dest)?;
+    let (src, src_path) = port_to_index(&spec.source)?;
+    let Some(func_id) = sites.get_function_id(function.clone().into()) else {
+        return Ok(None);
+    };
+    let record = (func_id, dst, dst_path, src, src_path);
+    let summaries = if spec.deep {
+        &index_result.deep_summary
+    } else {
+        &index_result.summary
+    };
+    Ok(Some(summaries.contains(&record)))
 }
 
 /// Checks summary requirements for a flowy import.
@@ -465,6 +471,18 @@ pub fn engine_observable<P: AsRef<Path>>(
 pub fn reference_observable(
     programs: &[flowy::FlowyProgram],
 ) -> std::collections::BTreeSet<String> {
+    reference_run(programs).0
+}
+
+/// The [`reference_observable`] of `programs`, and the flows of their `summaries` entries that
+/// the reference checks ([`flowy::FlowyProgram::reference_summary_flows`]) and finds, by
+/// [`flowy::SummarySpec::flow_name`]: what [`EngineRun::summaries`] lists for the index.
+pub fn reference_run(
+    programs: &[flowy::FlowyProgram],
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     use ctadl_ir::cir::Symbol;
     use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
     let mut ports = Ports::default();
@@ -490,15 +508,26 @@ pub fn reference_observable(
                 name,
             });
         }
+        let (flows, _) = prog.reference_summary_flows();
+        ports
+            .summary_flows
+            .extend(flows.into_iter().map(|(flow, _)| flow));
     }
     let programs: Vec<&ctadl_ir::cir::Program> =
         programs.iter().map(|p| &p.program_info.program).collect();
-    evaluate_programs(&programs, &ports, &Config::default())
+    let outcome = evaluate_programs(&programs, &ports, &Config::default());
+    let observable = outcome
         .observed
         .into_iter()
         .filter(|o| own_label.get(&(o.function.clone(), o.site.clone())) == Some(&o.label))
         .map(|o| o.to_string())
-        .collect()
+        .collect();
+    let summaries = outcome
+        .summary_flows
+        .into_iter()
+        .map(|name| name.to_string())
+        .collect();
+    (observable, summaries)
 }
 
 /// The sinks (`function: sink`) of the compiled flowy programs `programs` that a source of their
@@ -552,6 +581,8 @@ pub enum Direction {
 pub const ROWS: &[(&str, Direction)] = &[
     ("admissible paths", Direction::Loses),
     ("callee cells merge", Direction::Adds),
+    ("conditional global stores", Direction::Adds),
+    ("global-to-global summaries", Direction::Loses),
     ("resolution ladder", Direction::Adds),
     ("backward alias rule", Direction::Loses),
     ("shared formals", Direction::Adds),
@@ -571,6 +602,11 @@ pub struct EngineRun {
     pub stop_reason: Option<crate::index_engine::stop::StopReason>,
     /// The admissible paths the index ran with ([`IndexResult::paths`]).
     pub admissible: Vec<(fx::Path,)>,
+    /// The flows of the `summaries` entries the reference checks
+    /// ([`flowy::FlowyProgram::reference_summary_flows`]) that the index's summaries have, by
+    /// [`flowy::SummarySpec::flow_name`]. An entry's requirement plays no part: a forbidden flow
+    /// the index has is listed.
+    pub summaries: std::collections::BTreeSet<String>,
 }
 
 /// Compiles, indexes and queries a flowy file with no models (several programs are one project):
@@ -582,6 +618,7 @@ pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Resul
         sites,
         final_call,
         stop_reason,
+        summaries,
     } = flowy_query_facts(file, config)?;
     let reach = crate::query_engine::reach_projection(&query_facts);
     let mut observable = std::collections::BTreeSet::new();
@@ -603,6 +640,7 @@ pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Resul
         observable,
         stop_reason,
         admissible: query_facts.paths,
+        summaries,
     })
 }
 
@@ -635,6 +673,8 @@ pub(crate) struct FlowyQueryFacts {
     pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
     /// The index run's [`EngineRun::stop_reason`].
     pub stop_reason: Option<crate::index_engine::stop::StopReason>,
+    /// [`EngineRun::summaries`].
+    pub summaries: std::collections::BTreeSet<String>,
 }
 
 /// Compiles and indexes a flowy file (several programs are one project) and builds the query
@@ -647,6 +687,15 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
     let (index_facts, source_info) = flowy_index_facts(&programs);
     let mut sinks: Vec<(String, String, flowy::Endpoint)> = Vec::new();
     let mut endpoint_requires = Vec::new();
+    let mut summary_specs = Vec::new();
+    for program in &programs {
+        let (flows, _) = program.reference_summary_flows();
+        summary_specs.extend(
+            flows
+                .into_iter()
+                .map(|(flow, spec)| (flow.function, flow.name, spec.clone())),
+        );
+    }
     for program in programs {
         sinks.extend(
             program
@@ -668,6 +717,12 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
     let stop_reason = index_result.stats.profile.stop_reason;
+    let mut summaries = std::collections::BTreeSet::new();
+    for (function, name, spec) in &summary_specs {
+        if index_has_flow(&index_result, &source_info.sites, function, spec)? == Some(true) {
+            summaries.insert(name.to_string());
+        }
+    }
     let mut endpoints = endpoint_requires
         .iter()
         .flat_map(|e| {
@@ -693,6 +748,7 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         sites: source_info.sites,
         final_call,
         stop_reason,
+        summaries,
     })
 }
 

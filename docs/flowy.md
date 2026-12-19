@@ -622,7 +622,7 @@ s:
 | `sink`, `errsink` | reached, not reached | on a flow path, on none | a sink of the run |
 | `source`, `errsource` | seeds its taint label | on a flow path, on none | a source of the run |
 | flow-path count `n` | ignored | exactly `n` flow paths | ignored |
-| `where summaries` | ignored | the summary has the flow, or not | checked by `index`, failures logged |
+| `where summaries` | the reference has the flow, or not | the summary has the flow, or not | checked by `index`, failures logged |
 | models | none | a sibling `<stem>.models.jsonl` or `.models.ctadl` | `--models` |
 | several programs (F3) | one project | not split (see [Gaps](#gaps)) | not split |
 
@@ -655,8 +655,11 @@ their own:
   program's observable with the engines and with the reference, each sink restricted to its own
   taint label, and requires every difference to be a row of the
   [approximations register](limitations.md#approximations-register), declared by a line
-  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. A line
-  no difference matches is a failure too. A program with a sibling model file, or an `//
+  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. It
+  also compares the flow of each `summaries` entry, the index's summary against the reference's,
+  whatever the entry requires, and declares a difference as `// parity: <row> <adds|loses>:
+  <function>: <dest> <- <source>`, the ports as the entry writes them; deep entries and those with
+  a return source are not compared. A line no difference matches is a failure too. A program with a sibling model file, or an `//
   expect-error:` line, is skipped. A sink that a source of its own taint label is on (F13) is
   left out of both sides (`ctadl-ascent/tests/integration/common.rs:589`), and so such a program
   is a `.tnt` fixture, never a corpus program, whose sinks the reference must all satisfy.

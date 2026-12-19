@@ -3,14 +3,17 @@
 //! For every program of the semantics corpus (`frontends/ctadl-flowy/tests/semantics`) and
 //! every `.tnt` program, this computes the observable twice, once with the index and the query
 //! and once with `ctadl_ir::semantics`, each sink restricted to its own label, and diffs them.
-//! Every difference must be a row of the approximations register (`docs/limitations.md`), and
-//! the program that shows it says so on a line
+//! It diffs the flows of the `summaries` entries the same way, the index's summaries against the
+//! reference's, whatever each entry requires; the reference leaves out deep entries and those
+//! with a return source. Every difference must be a row of the approximations register
+//! (`docs/limitations.md`), and the program that shows it says so on a line
 //!
 //! ```text
 //! // parity: <row> <adds|loses>: <function>: <sink> <- <label>
+//! // parity: <row> <adds|loses>: <function>: <dest> <- <source>
 //! ```
 //!
-//! naming the row and the observation. A difference with no such line is a bug in the engines
+//! naming the row and the observation, a summary flow by its ports as the entry writes them. A difference with no such line is a bug in the engines
 //! or the reference, and so is a line no difference matches. A `.tnt` program with a sibling
 //! model file is not compared: models are applied by the engines and not by the reference. A sink
 //! that a source of its own label is on is left out of both sides
@@ -19,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use ctadl_ascent::codegen::flowy::{
-    Direction, ROWS, engine_run, flowy_index_facts, reference_observable,
+    Direction, ROWS, engine_run, flowy_index_facts, reference_run,
     without_sinks_on_own_source,
 };
 use ctadl_ascent::index_engine::{IndexConfig, taint_index_with_config};
@@ -106,8 +109,11 @@ fn check(file: &Path, has_models: bool) -> Vec<String> {
     if has_models {
         return out;
     }
-    let engine = without_sinks_on_own_source(&programs, &run.observable);
-    let reference = without_sinks_on_own_source(&programs, &reference_observable(&programs));
+    let (reference, reference_summaries) = reference_run(&programs);
+    let mut engine = without_sinks_on_own_source(&programs, &run.observable);
+    engine.extend(run.summaries);
+    let mut reference = without_sinks_on_own_source(&programs, &reference);
+    reference.extend(reference_summaries);
     let mut diffs: Vec<(Direction, String)> = engine
         .difference(&reference)
         .map(|o| (Direction::Adds, o.clone()))
