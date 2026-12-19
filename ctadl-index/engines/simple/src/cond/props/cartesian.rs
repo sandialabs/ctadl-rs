@@ -270,12 +270,12 @@ fn check_cartesian_join(a: &Conds, b: &Conds) -> TestCaseResult {
     Ok(())
 }
 
-/// The pinned case for associativity, where `a` has two equally narrow guards on one key, and a
-/// merge that kept only the first by id would give `(a ⊔ b) ⊔ c = {p : {W, Y, Z}}` but
-/// `a ⊔ (b ⊔ c) = {p : {Y, Z}}`: classes `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`,
-/// `b = {p : Y}` and `c = {p : {Y, Z}}`. The
-/// classes are three of the pool's, sorted by id when the test runs, since ids follow hashing;
-/// they print with their own names, which the returned string maps to the roles.
+/// The pinned case for associativity: classes `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`,
+/// `b = {p : Y}` and `c = {p : {Y, Z}}`. `a` has two equally narrow guards on `p`, so a merge
+/// that kept one guard per key would depend on which it kept and on the grouping; both
+/// groupings are `{p : {Y, Z}}`. The classes are three of the pool's, sorted by id when the
+/// test runs, since ids follow hashing; they print with their own names, which the returned
+/// string maps to the roles.
 fn join_order_case() -> ([Conds; 3], String) {
     let mut classes = ["W", "Y", "Z"].map(names::ty);
     classes.sort();
