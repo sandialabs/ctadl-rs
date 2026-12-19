@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let run = common::evaluate_flowy(&args.file, &text, &config);
     let o = &run.outcome;
 
-    println!("observed:");
+    println!("source/sink observed:");
     if o.observed.is_empty() {
         println!("  // expect: none");
     }
