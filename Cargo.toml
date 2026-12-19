@@ -168,6 +168,15 @@ inherits = "release"
 debug = true
 strip = "none"
 
+# The PR run's tests and the property tests: the dev profile, with its checks, line tables and
+# per-package opt-levels, but ctadl-index-simple, where the property tests run, is optimized.
+# Optimizing the whole workspace too would make PR CI's test job about 4x as long.
+[profile.pbt]
+inherits = "dev"
+
+[profile.pbt.package.ctadl-index-simple]
+opt-level = 3
+
 # ascent_macro 0.8.0 with https://github.com/s-arash/ascent/pull/88; see `third_party/ascent_macro/CTADL.md`.
 [patch.crates-io]
 ascent_macro = { path = "third_party/ascent_macro" }
