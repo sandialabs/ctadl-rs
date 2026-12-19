@@ -45,7 +45,7 @@ A `settle` row means: at call `insn_id` in `caller_id`, the callee's guard holds
 the caller's condition `cond_id` holds and, if `by` is set, the caller's guard `by` holds.
 **Instead of.** Condition columns on `assign` and `resolved_call` (rejected in D4), or
 guards inline in each row, which repeats variable-length data on every edge.
-**Satisfies.** R1-R4, R8.
+**Satisfies.** R1-R3, R7.
 **Reuses.** The `tables!` macro (`ctadl-index/src/facts/schema.rs:119`) and the
 `CallTargetObject` encoding (tag column plus nullable payloads) of `call_target_assign`
 (`ctadl-index/src/facts/parquet.rs:973-1024`). The id-to-content table pattern of
@@ -66,7 +66,7 @@ them to their `cond_guard` content, as it joins `import_id`. The SQL cross-check
 outside it, as `assign` and `resolved_call` already are.
 **Instead of.** Saving the in-memory `Conds`/`Guard` handles, which are interned in run order
 (`ctadl-index/engines/simple/src/cond.rs:37-40`) and would differ between runs.
-**Satisfies.** R12.
+**Satisfies.** R11.
 **Reuses.** `Guard`'s content order (`cond.rs:295-296`); `diff-index`'s name join for
 `import_id` (`ctadl-index-diff/src/table.rs:298-311`); canonical instructions (`CanonInsn`,
 `ctadl-index-diff/src/insn.rs:1-38`).
@@ -87,8 +87,8 @@ which carries each whole decision up per `(holder, stmt)`, so rows multiply with
 and fact. Keyed by guard, a guard settled at a call is settled once for every fact that
 needs it. (b) Adding the rules to the main program: `open_guard`/`guard_alt` feed the main
 fixpoint's staging (`analysis.rs:836-848`), so seeding them there would change the main
-fixpoint's results (R10).
-**Satisfies.** R1-R4, R6 (it builds `Conds` through the same constructors, so Cartesian
+fixpoint's results (R9).
+**Satisfies.** R1-R3, R5 (it builds `Conds` through the same constructors, so Cartesian
 mode coarsens them as the main fixpoint does, `cond.rs:896-924`).
 **Reuses.** `guard_rules` (`ctadl-index/engines/simple/src/analysis.rs:1130-1154`), meant
 for programs over a finished analysis (`:1128-1129`). `Report`'s way of seeding a program
@@ -109,8 +109,8 @@ such a decision would be absent from `cond_call` (measured: none on suite, Kong,
 `relations.md` table 2).
 **Instead of.** Dropping conditional rows from `resolved_call`. That changes what other
 readers see (the Lua front end, `--summary` consumers, `ctadl-index/src/index_engine/mod.rs:776-789`),
-and R10 holds trivially only for the tables that do not change. Accepted (2026-12-18).
-**Satisfies.** R10, R13, R14.
+and R9 holds trivially only for the tables that do not change. Accepted (2026-12-18).
+**Satisfies.** R9, R12, R13.
 **Reuses.** `final_call` as the query's call graph (`index_engine/mod.rs:776-789`).
 **Touches.** `ctadl-ascent/src/cli/mod.rs:1496-1512` (building `QueryFacts`).
 
@@ -133,8 +133,8 @@ is the empty context.
 **Instead of.** A bitset of held guards per state, as `intent.md` sketched. That cannot
 express a path that starts inside a function (or arrives by a Return or a Global step) and
 relies on a guard its callers have not yet met. The search has no entry chain there
-(`ctadl-ascent/src/query_engine/search.rs:128-137`), and R4 needs exactly that case.
-**Satisfies.** R1-R4.
+(`ctadl-ascent/src/query_engine/search.rs:128-137`), and R3 needs exactly that case.
+**Satisfies.** R1-R3.
 **Reuses.** The sweep's `LazyAnnotation` and its `expand`, which can prune an edge
 (`ctadl-ir/src/graph/mod.rs:255-257`). The visited key already includes the annotation
 (`ctadl-ir/src/graph/sweep.rs:382`).
@@ -162,8 +162,8 @@ otherwise):
 A disjunctive condition is several `cond_edge` rows, so several edges.
 **Instead of.** Checking conditions only at the end of a path, which needs the whole path's
 history in the state.
-**Satisfies.** R1 (depth: `needs` composes across any number of calls), R2, R3 (calls and
-returns take the call's condition), R4.
+**Satisfies.** R1 (depth: `needs` composes across any number of calls), R2 (edges, and calls and
+returns, take their condition), R3.
 **Reuses.** `state_after`'s structure (`search.rs:128-137`); `successors_cut`'s Call and
 Return loops (`compact.rs:1676-1708`).
 **Touches.** `compact.rs:1467-1708`.
@@ -180,7 +180,7 @@ by sets of guards, which the index cannot list in advance. Checking feasibility 
 sinks: sink matching counts a vertex on its first visit, whatever the state
 (`ctadl-ascent/src/query_engine/answer.rs:483-491`), so an infeasible state that reached a
 sink first would mask a feasible one.
-**Satisfies.** R4, and keeps first-visit sink matching and absorption sound under D5.
+**Satisfies.** R3, and keeps first-visit sink matching and absorption sound under D5.
 **Reuses.** `settle` and `final_call`; nothing new is saved.
 **Invariants.** Every discovered state's `assumed` is feasible from its root.
 **Touches.** new module beside `compact.rs`; `answer.rs:478-494` (unchanged, relies on it).
@@ -196,7 +196,7 @@ states, keys and memory are main's. Path replay (`search.rs:242-260`) and
 `reach_projection` (`search.rs:338-393`) project the annotation back to `TaintState`.
 **Instead of.** Putting the context in `CompactNode`'s bits: it has none free
 (`compact.rs:198-213`).
-**Satisfies.** R7, R11.
+**Satisfies.** R6, R10.
 **Reuses.** `Adjacency` (`compact.rs:569-637`), `SideTable` (`compact.rs:497-552`).
 **Touches.** `compact.rs:675-706`, `:737-1207`; `search.rs:242-260`, `:338-393`.
 
@@ -204,12 +204,12 @@ states, keys and memory are main's. Path replay (`search.rs:242-260`) and
 
 **Decision.** `INDEX_FORMAT_VERSION` goes from 9 to 10 with a line in its history. The four
 tables are required on load, not `absent_is_empty`, so a version-9 index is refused by the
-existing check. `docs/spec.md` (Summaries) and `docs/query.md` (`Paths`) get the text R9 asks
+existing check. `docs/spec.md` (Summaries) and `docs/query.md` (`Paths`) get the text R8 asks
 for. The register gains rows only for what is still not honoured (none expected beyond the
 existing non-goals).
 **Instead of.** Loading missing tables as empty (`schema.rs:95-97`), which would make old
 indexes silently lose R1 (C5a).
-**Satisfies.** R8, R9.
+**Satisfies.** R7, R8.
 **Reuses.** `check_index_config` (`ctadl-import/src/project.rs:1049-1073`).
 **Touches.** `ctadl-import/src/project.rs:177-209`; `docs/spec.md:200-203`;
 `docs/query.md:65-72`; `docs/limitations.md:62-90`.
@@ -218,7 +218,7 @@ indexes silently lose R1 (C5a).
 
 **Decision.** Three oracles, none of which asks the reference interpreter about a path that
 starts mid-program. The reference runs a whole program from its roots and can't answer that.
-- **Hand-written expectations** for R1-R4 and R6. These are `.tnt` cases whose `sink`/`errsink`
+- **Hand-written expectations** for R1-R3 and R5. These are `.tnt` cases whose `sink`/`errsink`
   lines state the intended answer, checked by `flowy::check`, not against the reference
   (`ctadl-ascent/src/codegen/flowy.rs:186-202`):
   - the repro, and the same condition decided one and two calls up;
@@ -229,18 +229,18 @@ starts mid-program. The reference runs a whole program from its roots and can't 
   The cases that start mid-program go in a subdirectory with its own runner, as
   `tests/tnt/cartesian/` has (`ctadl-ascent/tests/cartesian_flowy.rs:11-45`), outside
   reference parity. Whole-program cases stay top-level, so
-  `engines_match_the_reference_up_to_the_register` still checks them (R5).
+  `engines_match_the_reference_up_to_the_register` still checks them (R4).
 - **A cloning oracle** (D11).
 - **Settlement against `Report`.** For every conditional decision, the functions where
   `settle` makes its condition feasible with nothing assumed must equal those where
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
-R10 and R11 are checked by `diff-index`/`diff-query` against main, and R12 by two runs
+R9 and R10 are checked by `diff-index`/`diff-query` against main, and R11 by two runs
 compared with `diff-index`. On Kong and apisix, findings are compared with main's by source
 and sink. A finding whose path differs is listed, not failed (accepted 2026-12-18): the sweep
 keeps the first route to each state (`ctadl-ir/src/graph/sweep.rs:382`), and a conditional
 edge can offer an earlier one.
-**Satisfies.** R5, R10-R12; checks R1-R4 and R6.
+**Satisfies.** R4, R8-R10; checks R1-R3 and R5.
 **Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`.
 **Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory).
 
@@ -257,7 +257,7 @@ of depth 1-3) written so that `callee cells merge`, which cloning undoes, does n
 difference is a bug, or a register row to name.
 **Instead of.** The reference interpreter, which runs a whole program from its roots and
 cannot judge a path that starts mid-program.
-**Satisfies.** Checks R1-R4 at depth, beyond the hand-written cases.
+**Satisfies.** Checks R1-R3 at depth, beyond the hand-written cases.
 **Reuses.** Main's query, with no knowledge of conditions, as the trusted side.
 **Touches.** a new test binary.
 
@@ -277,7 +277,7 @@ cannot judge a path that starts mid-program.
 
 No path becomes asymptotically worse; the worst case is multiplicative in tracked guards per
 function, measured small.
-**Satisfies.** R7.
+**Satisfies.** R6.
 **Reuses.** `AnswerStats` state counts (`answer.rs:113-127`); `xtask deep_eval`'s memguarded
 runs and its 100x criterion (`xtask/src/deep_eval.rs:1725`).
 **Touches.** nothing beyond D3 and D8.
