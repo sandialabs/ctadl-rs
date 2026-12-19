@@ -1,0 +1,7 @@
+// S14: `return(j)` names one of the values the function returns, counting from 0.
+// expect-error: 'return(2)' names no return value: the function returns 2
+def F(a): 2
+where summaries [return(2) <- a] {
+s:
+  return a, a;
+}

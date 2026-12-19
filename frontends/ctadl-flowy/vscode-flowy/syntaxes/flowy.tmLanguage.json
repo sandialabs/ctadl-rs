@@ -154,6 +154,14 @@
               "name": "variable.language.return.flowy"
             },
             {
+              "match": "\\(\\s*([0-9]+)\\s*\\)",
+              "captures": {
+                "1": {
+                  "name": "constant.numeric.integer.flowy"
+                }
+              }
+            },
+            {
               "include": "#segment"
             },
             {
@@ -195,6 +203,10 @@
         {
           "match": "\\breturn\\b",
           "name": "keyword.control.return.flowy"
+        },
+        {
+          "match": "\\b_\\b",
+          "name": "variable.language.ignore.flowy"
         },
         {
           "include": "#label"

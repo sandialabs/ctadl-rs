@@ -90,7 +90,7 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
                 Symbol::from(format!("{function}: {} {arrow} {}", spec.dest, spec.source).as_str());
             let why = if spec.deep {
                 Some("deep")
-            } else if matches!(spec.source.base, PortBase::Return) {
+            } else if matches!(spec.source.base, PortBase::Return(_)) {
                 Some("return source")
             } else if [&spec.source, &spec.dest]
                 .iter()
@@ -108,9 +108,9 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
                 PortBase::Var(v) => AccessPath::new(v.clone(), port.fields.iter().cloned()),
                 _ => unreachable!("only a formal is left"),
             };
-            let dst = match spec.dest.base {
-                PortBase::Return => SummaryDst::Return(spec.dest.fields.to_vec()),
-                _ => SummaryDst::Formal(formal(&spec.dest)),
+            let dst = match spec.dest.base.return_index() {
+                Some(j) => SummaryDst::Return(j.into(), spec.dest.fields.to_vec()),
+                None => SummaryDst::Formal(formal(&spec.dest)),
             };
             ports.summary_flows.push(SummaryFlow {
                 function: function.clone(),

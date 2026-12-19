@@ -38,7 +38,7 @@ Every function is a root of the unfolding, and the observable is the union over 
 # Summary flows
 
 A summary (S14) is not computed: it holds the flows of the unfolding between a function's formal
-paths and its return, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`] of its own
+paths and its returns, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`] of its own
 at its source, scope `Fixed` as the copy into a formal gives, in the function's root instances
 only. It flows into and out of callees like any label, and the flow holds when the label reaches
 its destination. Both ends are exact paths: unlike a source or a sink, neither takes in its
@@ -152,8 +152,8 @@ pub struct SummaryFlow {
 pub enum SummaryDst {
     /// A path rooted at a formal.
     Formal(AccessPath),
-    /// A path of the first return value.
-    Return(Vec<PathSegment>),
+    /// A path of return value `j`, counting from 0.
+    Return(usize, Vec<PathSegment>),
 }
 
 /// A source at an access path: `label` at `path` and `path.#value`, scope `All`.
@@ -281,8 +281,9 @@ pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) 
 enum Owner {
     Instance(usize),
     Global(crate::cir::Symbol),
-    /// The first return value of a root instance, as a caller's result receives it.
-    Return(usize),
+    /// Return value `j` of root instance `inst`, as a caller's result receives it:
+    /// `Return(inst, j)`.
+    Return(usize, usize),
 }
 
 /// A variable of one instance.
@@ -385,11 +386,11 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// The first return value of root instance `inst`: its variable reference is a
-    /// placeholder, as a global's is.
-    fn return_var(inst: usize) -> Var {
+    /// Return value `j` of root instance `inst`: its variable reference is a placeholder, as a
+    /// global's is.
+    fn return_var(inst: usize, j: usize) -> Var {
         (
-            Owner::Return(inst),
+            Owner::Return(inst, j),
             VariableRef::global(crate::cir::GlobalIdx::new(0)),
         )
     }
@@ -411,7 +412,7 @@ impl<'a> Eval<'a> {
             {
                 let (var, p) = match &flow.dst {
                     SummaryDst::Formal(ap) => (self.var(inst, &ap.base), &ap.segments[..]),
-                    SummaryDst::Return(p) => (Self::return_var(inst), &p[..]),
+                    SummaryDst::Return(j, p) => (Self::return_var(inst, *j), &p[..]),
                 };
                 if self
                     .read(&var, p)
@@ -631,15 +632,19 @@ impl<'a> Eval<'a> {
                 let label = Label::Formal(flow.name.clone());
                 self.add(&var, &flow.src.segments, [(&label, Scope::Fixed)]);
             }
-            if flows
+            let returns: BTreeSet<usize> = flows
                 .iter()
-                .any(|flow| matches!(flow.dst, SummaryDst::Return(_)))
-            {
-                let dst = Self::return_var(inst);
+                .filter_map(|flow| match flow.dst {
+                    SummaryDst::Return(j, _) => Some(j),
+                    SummaryDst::Formal(_) => None,
+                })
+                .collect();
+            for j in returns {
+                let dst = Self::return_var(inst, j);
                 for (_, b) in f.blocks.iter_enumerated() {
                     if let Some(TerminatorKind::Return { args }) =
                         b.terminator_opt().map(|t| &t.kind)
-                        && let Some(e) = args.first()
+                        && let Some(e) = args.get(j)
                     {
                         self.assign_exp(&dst, &[], inst, e, ParameterType::SharedFields);
                     }

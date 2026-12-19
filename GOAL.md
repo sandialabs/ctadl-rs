@@ -2,7 +2,8 @@
 
 # Goal
 
-- [ ] Multiple-return handling in flowy.
+- [x] Multiple-return handling in flowy: `x.f, _, y = f(a);`, `return a, b;`, and `return(j)` in
+      summaries.
 - [ ] Variable/constant indexing in flowy.
 - [x] A `path_set` bound for the reference interpreter (`semantics::Config`): when set, labels
       are kept only at those paths, plus the always-allowed empty path and `#value`.

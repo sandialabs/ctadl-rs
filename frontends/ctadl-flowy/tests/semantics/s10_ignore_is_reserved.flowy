@@ -1,0 +1,7 @@
+// `_` ignores a call's result, so it names no variable.
+// expect-error: parse error
+def F(a) {
+s:
+  _ = a;
+  return;
+}

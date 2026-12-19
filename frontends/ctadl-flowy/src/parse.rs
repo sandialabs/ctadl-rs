@@ -1,8 +1,9 @@
 //! The flowy grammar and the syntax tree it produces.
 //!
 //! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Keywords
-//! ([`KEYWORDS`]) are reserved, except as a field name after `.`; a summary names the return
-//! port with the keyword `return` (`return <- a`).
+//! ([`KEYWORDS`]) are reserved, except as a field name after `.`; a summary names a return
+//! port with the keyword `return` (`return <- a`, `return(1) <- a`), and a call ignores a result
+//! with `_` (`q, _ = divmod(a, b);`).
 
 use std::ops::Range;
 
@@ -11,7 +12,7 @@ use ctadl_ir::cir::ParameterType;
 use crate::FlowSpec;
 
 /// The words that cannot name a variable, function, global, parameter or block.
-pub const KEYWORDS: [&str; 11] = [
+pub const KEYWORDS: [&str; 12] = [
     "var",
     "def",
     "where",
@@ -23,6 +24,7 @@ pub const KEYWORDS: [&str; 11] = [
     "return",
     "ptr",
     "value",
+    "_",
 ];
 
 /// A line and column, both 1-based. The column counts characters, not bytes.
@@ -85,11 +87,24 @@ pub struct Param<'s> {
 /// `dest </-* source`.
 #[derive(Debug)]
 pub struct SummaryEntry<'s> {
-    pub dest: AccessPath<'s>,
+    pub dest: SummaryPort<'s>,
     pub flow: FlowSpec,
     /// A deep read (`<-*`, `</-*`), checked against the deep summaries.
     pub deep: bool,
-    pub source: AccessPath<'s>,
+    pub source: SummaryPort<'s>,
+}
+
+/// A summary's port: a path on a return value, or an access path rooted at a formal or global.
+#[derive(Debug)]
+pub enum SummaryPort<'s> {
+    /// `return.f` or `return(1).f`. `index` is the `(1)` and its position, absent for a bare
+    /// `return`; `pos` is the keyword's.
+    Return {
+        index: Option<(i64, Pos)>,
+        segments: Vec<Segment<'s>>,
+        pos: Pos,
+    },
+    Path(AccessPath<'s>),
 }
 
 #[derive(Debug)]
@@ -114,9 +129,9 @@ pub enum StmtKind<'s> {
         dest: AccessPath<'s>,
         sources: Vec<Operand<'s>>,
     },
-    /// `dest = callee(args);`
+    /// `d_0, d_1, ... = callee(args);`, one destination per result.
     AssignCall {
-        dest: AccessPath<'s>,
+        dests: Vec<Dest<'s>>,
         callee: AccessPath<'s>,
         args: Vec<Operand<'s>>,
     },
@@ -125,6 +140,23 @@ pub enum StmtKind<'s> {
         callee: AccessPath<'s>,
         args: Vec<Operand<'s>>,
     },
+}
+
+/// A destination of a call's result.
+#[derive(Debug)]
+pub enum Dest<'s> {
+    Path(AccessPath<'s>),
+    /// `_`: the result is ignored.
+    Ignore(Pos),
+}
+
+impl<'s> Dest<'s> {
+    pub fn path(&self) -> Option<&AccessPath<'s>> {
+        match self {
+            Dest::Path(ap) => Some(ap),
+            Dest::Ignore(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -138,7 +170,8 @@ pub struct Terminator<'s> {
 #[derive(Debug)]
 pub enum TerminatorKind<'s> {
     Goto(Vec<Ident<'s>>),
-    Return(Option<Operand<'s>>),
+    /// `return a, b, ...;`, one operand per return value.
+    Return(Vec<Operand<'s>>),
 }
 
 /// An operand.
@@ -223,11 +256,13 @@ peg::parser! {
             = dest:summary_path() _ op:summary_op() _ source:summary_path()
             { let (flow, deep) = op; SummaryEntry { dest, flow, deep, source } }
 
-        // A summary's port: an access path, or one on the return value.
-        rule summary_path() -> AccessPath<'input>
-            = p:position!() kw("return") segments:segments()
-              { AccessPath { base: Ident { name: "return", pos: lines.pos(p) }, segments } }
-            / access_path()
+        // A summary's port: an access path, or one on a return value.
+        rule summary_path() -> SummaryPort<'input>
+            = p:position!() kw("return")
+              index:(_ "(" _ i:position!() n:int() _ ")" { (n, lines.pos(i)) })?
+              segments:segments()
+              { SummaryPort::Return { index, segments, pos: lines.pos(p) } }
+            / ap:access_path() { SummaryPort::Path(ap) }
 
         // The deep forms first: `<-` is a prefix of `<-*`.
         rule summary_op() -> (FlowSpec, bool)
@@ -247,8 +282,8 @@ peg::parser! {
         rule stmt_kind() -> StmtKind<'input>
             = dest:access_path() _ "=" _ sources:(operand() ++ (_ "," _)) _ ";"
               { StmtKind::Assign { dest, sources } }
-            / dest:access_path() _ "=" _ callee:access_path() _ args:actuals() _ ";"
-              { StmtKind::AssignCall { dest, callee, args } }
+            / dests:(dest() ++ (_ "," _)) _ "=" _ callee:access_path() _ args:actuals() _ ";"
+              { StmtKind::AssignCall { dests, callee, args } }
             / callee:access_path() _ args:actuals() _ ";"
               { StmtKind::Call { callee, args } }
 
@@ -258,7 +293,11 @@ peg::parser! {
 
         rule terminator_kind() -> TerminatorKind<'input>
             = kw("goto") _ targets:(ident() ++ (_ "," _)) _ ";" { TerminatorKind::Goto(targets) }
-            / kw("return") _ value:operand()? _ ";" { TerminatorKind::Return(value) }
+            / kw("return") _ values:(operand() ** (_ "," _)) _ ";" { TerminatorKind::Return(values) }
+
+        rule dest() -> Dest<'input>
+            = p:position!() kw("_") { Dest::Ignore(lines.pos(p)) }
+            / ap:access_path() { Dest::Path(ap) }
 
         rule actuals() -> Vec<Operand<'input>>
             = "(" _ args:(operand() ** (_ "," _)) _ ")" { args }

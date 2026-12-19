@@ -1,0 +1,53 @@
+// A call's results come back in order: result j from return value j of every return.
+def Swap(a, b): 2
+where summaries [return(0) <- b, return(1) <- a, return(0) </- a, return(1) </- b] {
+s:
+  return b, a;
+}
+
+def Results() {
+s:
+  x = source(X);
+  y = source(Y);
+  p, q = Swap(x, y);
+  sink(p, Y);
+  errsink(p, X);
+  sink(q, X);
+  errsink(q, Y);
+  return;
+}
+
+// A destination with a path is a store, and `_` ignores its result.
+def Destinations() {
+s:
+  x = source(X);
+  y = errsource(Y);
+  o.f, _ = Swap(y, x);
+  r = o.f;
+  sink(r, X);
+  errsink(r, Y);
+  return;
+}
+
+// Result j has return value j of each return.
+def Branches(a, b): 2
+where summaries [return(0) <- a, return(0) <- b, return(1) </- a, return(1) </- b] {
+s:
+  goto l, r;
+l:
+  return a, c;
+r:
+  return b, c;
+}
+
+def BranchResults() {
+s:
+  x = source(X);
+  y = source(Y);
+  p, q = Branches(x, y);
+  sink(p, X);
+  sink(p, Y);
+  errsink(q, X);
+  errsink(q, Y);
+  return;
+}

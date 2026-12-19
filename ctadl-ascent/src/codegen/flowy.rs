@@ -770,7 +770,8 @@ fn port_to_index(port: &Port) -> anyhow::Result<(fx::Root, fx::Path)> {
     let Port { base, fields } = port;
     let path = fx::Path::from_accesses(fields.iter().cloned());
     match base {
-        PortBase::Return => Ok(((-1i16).into(), path)),
+        // Return j is the formal index -(j+1), as a call's results are.
+        PortBase::Return(j) => Ok(((-1 - i16::from(j.unwrap_or(0))).into(), path)),
         PortBase::Var(v) => match &v.variable {
             Variable::Param(idx) => Ok((fx::FormalIndex::try_from(idx.index())?.into(), path)),
             Variable::Local(_) => {

@@ -40,8 +40,8 @@ pub struct FunctionInfo {
     pub params: Vec<String>,
     /// Statements in its blocks, terminators not counted.
     pub statements: usize,
-    /// Whether it is declared to return a value (`: 1`).
-    pub returns: bool,
+    /// How many values it is declared to return (`: k`), 0 when it returns none.
+    pub return_arity: u8,
 }
 
 /// A field in an access path whose name is not an identifier, so it was written quoted: a name
@@ -245,14 +245,9 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
         let stmts = || f.blocks.iter().flat_map(|b| &b.stmts);
         // Locals something writes whole; a call through one of them may have a target.
         let written: HashSet<&str> = stmts()
-            .filter_map(|s| match &s.kind {
-                StmtKind::Assign { dest, .. } | StmtKind::AssignCall { dest, .. }
-                    if dest.segments.is_empty() =>
-                {
-                    Some(dest.base.name)
-                }
-                _ => None,
-            })
+            .flat_map(|s| dests(&s.kind))
+            .filter(|dest| dest.segments.is_empty())
+            .map(|dest| dest.base.name)
             .collect();
         let mut warn = |id, pos: parse::Pos, message: String, fix: String| {
             out.diagnostics.push(Diagnostic {
@@ -286,84 +281,107 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                 }
             };
         for s in stmts() {
-            let (dest, callee, args) = match &s.kind {
-                StmtKind::Assign { dest, sources } => {
+            let (callee, args) = match &s.kind {
+                StmtKind::Assign { sources, .. } => {
                     operands(sources, &mut warn);
-                    (Some(dest), None, None)
+                    (None, None)
                 }
-                StmtKind::AssignCall { dest, callee, args } => {
-                    (Some(dest), Some(callee), Some(args))
+                StmtKind::AssignCall { callee, args, .. } | StmtKind::Call { callee, args } => {
+                    (Some(callee), Some(args))
                 }
-                StmtKind::Call { callee, args } => (None, Some(callee), Some(args)),
             };
-            if let Some(dest) = dest
-                && dest.segments.is_empty()
-                && params.contains(dest.base.name)
-            {
-                let p = dest.base.name;
-                warn(
-                    "parameter-rebound",
-                    s.pos,
-                    format!(
-                        "this assigns the parameter '{p}' as a whole, which the caller never sees: \
+            let all_dests = dests(&s.kind);
+            // A destination after one that writes its base whole: in `x.f, x = g();` the copy
+            // into `x` comes after the store to `x.f`, so `x` has none of it.
+            for (i, later) in all_dests.iter().enumerate() {
+                let base = later.base.name;
+                if let Some(earlier) = all_dests[..i].iter().find(|d| d.base.name == base)
+                    && (later.segments.is_empty() || earlier.segments.is_empty())
+                {
+                    warn(
+                        "destination-overwritten",
+                        later.base.pos,
+                        format!(
+                            "'{base}' is written whole by one destination of this call and \
+                             below by another: results are assigned left to right, so the \
+                             later write replaces or lands in the earlier one"
+                        ),
+                        format!(
+                            "use a different variable for one of them, or write '{base}' \
+                             before '{base}.f' in a separate statement"
+                        ),
+                    );
+                }
+            }
+            for dest in all_dests {
+                if dest.segments.is_empty() && params.contains(dest.base.name) {
+                    let p = dest.base.name;
+                    warn(
+                        "parameter-rebound",
+                        s.pos,
+                        format!(
+                            "this assigns the parameter '{p}' as a whole, which the caller never sees: \
                          it gives '{fname}' no summary"
-                    ),
-                    match param_ty[p] {
-                        ParameterType::Shared => format!(
-                            "to write what the caller passed, assign below it: '{p}.#value = ...' \
+                        ),
+                        match param_ty[p] {
+                            ParameterType::Shared => format!(
+                                "to write what the caller passed, assign below it: '{p}.#value = ...' \
                              for its value (an output array or string), or a field such as \
                              '{p}.f = ...'"
-                        ),
-                        ParameterType::SharedFields => format!(
-                            "to write what the caller passed, assign a field below it, such as \
+                            ),
+                            ParameterType::SharedFields => format!(
+                                "to write what the caller passed, assign a field below it, such as \
                              '{p}.f = ...'; '{p}' is not declared 'shared', so a write to its \
                              value would not reach the caller either"
-                        ),
-                        ParameterType::Copied => format!(
-                            "'{p}' is declared 'copied', so no write to it reaches the caller: \
+                            ),
+                            ParameterType::Copied => format!(
+                                "'{p}' is declared 'copied', so no write to it reaches the caller: \
                              write the flow to the return value or another parameter"
-                        ),
-                    },
-                );
-            }
-            // A write below a parameter the caller does not share: `p.#value` when `p` is not
-            // `shared`, anything when it is `copied`.
-            if let Some(dest) = dest
-                && let Some(&ty) = param_ty.get(dest.base.name)
-                && !dest.segments.is_empty()
-            {
-                let p = dest.base.name;
-                let unseen = match ty {
-                    ParameterType::Shared => false,
-                    ParameterType::SharedFields => {
-                        matches!(dest.segments.as_slice(), [parse::Segment::Value])
-                    }
-                    ParameterType::Copied => true,
-                };
-                if unseen {
-                    let (why, fix) = if ty == ParameterType::Copied {
-                        (
-                            format!("'{p}' is declared 'copied', so the callee has its own copy"),
-                            "write the flow to the return value or another parameter".to_string(),
-                        )
-                    } else {
-                        (
-                            format!(
-                                "'{p}' is not declared 'shared', so its value is the callee's own \
-                                 copy (a Java primitive, such as a long handle, is passed by value)"
                             ),
-                            format!(
-                                "for an object or array, declare it 'shared {p}'; for a primitive, \
-                                 keep the data in a field below it ('{p}.st = ...') or return it"
-                            ),
-                        )
-                    };
-                    warn(
-                        "unshared-write",
-                        s.pos,
-                        format!("the caller never sees this write: {why}"),
-                        fix,
+                        },
                     );
+                }
+                // A write below a parameter the caller does not share: `p.#value` when `p` is not
+                // `shared`, anything when it is `copied`.
+                if let Some(&ty) = param_ty.get(dest.base.name)
+                    && !dest.segments.is_empty()
+                {
+                    let p = dest.base.name;
+                    let unseen = match ty {
+                        ParameterType::Shared => false,
+                        ParameterType::SharedFields => {
+                            matches!(dest.segments.as_slice(), [parse::Segment::Value])
+                        }
+                        ParameterType::Copied => true,
+                    };
+                    if unseen {
+                        let (why, fix) = if ty == ParameterType::Copied {
+                            (
+                                format!(
+                                    "'{p}' is declared 'copied', so the callee has its own copy"
+                                ),
+                                "write the flow to the return value or another parameter"
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "'{p}' is not declared 'shared', so its value is the callee's own \
+                                 copy (a Java primitive, such as a long handle, is passed by value)"
+                                ),
+                                format!(
+                                    "for an object or array, declare it 'shared {p}'; for a primitive, \
+                                 keep the data in a field below it ('{p}.st = ...') or return it"
+                                ),
+                            )
+                        };
+                        warn(
+                            "unshared-write",
+                            s.pos,
+                            format!("the caller never sees this write: {why}"),
+                            fix,
+                        );
+                    }
                 }
             }
             let (Some(callee), Some(args)) = (callee, args) else {
@@ -403,8 +421,8 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
             }
         }
         for b in &f.blocks {
-            if let TerminatorKind::Return(Some(op)) = &b.terminator.kind {
-                operands(std::slice::from_ref(op), &mut warn);
+            if let TerminatorKind::Return(ops) = &b.terminator.kind {
+                operands(ops, &mut warn);
             }
         }
         // The fields not spelled as identifiers, from every access path of the function.
@@ -412,17 +430,23 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
         let mut paths: Vec<(&parse::AccessPath<'_>, parse::Pos)> = Vec::new();
         for b in &f.blocks {
             for s in &b.stmts {
-                let (dest, callee, ops) = match &s.kind {
-                    StmtKind::Assign { dest, sources } => (Some(dest), None, sources),
-                    StmtKind::AssignCall { dest, callee, args } => (Some(dest), Some(callee), args),
-                    StmtKind::Call { callee, args } => (None, Some(callee), args),
+                let (callee, ops) = match &s.kind {
+                    StmtKind::Assign { sources, .. } => (None, sources),
+                    StmtKind::AssignCall { callee, args, .. } | StmtKind::Call { callee, args } => {
+                        (Some(callee), args)
+                    }
                 };
-                paths.extend(dest.into_iter().chain(callee).map(|ap| (ap, s.pos)));
+                paths.extend(
+                    dests(&s.kind)
+                        .into_iter()
+                        .chain(callee)
+                        .map(|ap| (ap, s.pos)),
+                );
                 paths.extend(operand_paths(ops).map(|ap| (ap, s.pos)));
             }
-            if let TerminatorKind::Return(Some(op)) = &b.terminator.kind {
+            if let TerminatorKind::Return(ops) = &b.terminator.kind {
                 let pos = b.terminator.pos;
-                paths.extend(operand_paths(std::slice::from_ref(op)).map(|ap| (ap, pos)));
+                paths.extend(operand_paths(ops).map(|ap| (ap, pos)));
             }
         }
         for (ap, pos) in paths {
@@ -447,11 +471,20 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
             line: f.name.pos.line,
             params: f.params.iter().map(|p| p.name.name.to_string()).collect(),
             statements: stmts().count(),
-            returns: f.return_arity.unwrap_or(0) > 0,
+            return_arity: f.return_arity.unwrap_or(0),
         });
     }
     out.cleaned = Some(text.clone());
     out
+}
+
+/// The access paths a statement writes: an assignment's destination, or a call's, `_` left out.
+fn dests<'a, 's>(kind: &'a StmtKind<'s>) -> Vec<&'a parse::AccessPath<'s>> {
+    match kind {
+        StmtKind::Assign { dest, .. } => vec![dest],
+        StmtKind::AssignCall { dests, .. } => dests.iter().filter_map(parse::Dest::path).collect(),
+        StmtKind::Call { .. } => vec![],
+    }
 }
 
 #[cfg(test)]
@@ -511,7 +544,7 @@ mod tests {
         let c = check_source("t", src);
         let fields: Vec<_> = c.fields.iter().map(|f| (f.name.as_str(), f.line)).collect();
         assert_eq!(fields, [("<Lp/C;->f:J>", 3), ("[]", 3)]);
-        assert!(c.functions[0].returns);
+        assert_eq!(c.functions[0].return_arity, 1);
     }
 
     #[test]

@@ -30,8 +30,9 @@ pub mod parse;
 #[derive(Debug, Eq, PartialEq, Hash, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PortBase {
-    /// Denotes the return value in a summary requirement
-    Return,
+    /// A return value in a summary requirement: `return(j)`, or `None` for a bare `return`,
+    /// which is `return(0)` and allowed only in a function that returns at most one value.
+    Return(Option<u8>),
     /// A parameter
     Var(VariableRef),
     /// A global, by name: a requirement is read apart from the program, so it names the global
@@ -39,10 +40,21 @@ pub enum PortBase {
     Global(ArcIntern<str>),
 }
 
+impl PortBase {
+    /// The index of the return value this port is on, counting from 0.
+    pub fn return_index(&self) -> Option<u8> {
+        match self {
+            PortBase::Return(j) => Some(j.unwrap_or(0)),
+            _ => None,
+        }
+    }
+}
+
 impl Display for PortBase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PortBase::Return => write!(f, "return"),
+            PortBase::Return(None) => write!(f, "return"),
+            PortBase::Return(Some(j)) => write!(f, "return({j})"),
             PortBase::Var(v) => write!(f, "{v}"),
             PortBase::Global(name) => {
                 write!(f, "$")?;
@@ -469,6 +481,8 @@ struct FlowyCtx {
     summary_requires: HashMap<ArcIntern<str>, Vec<SummarySpec>>,
     /// Global variables, by name.
     toplevel_vars: HashMap<String, GlobalIdx>,
+    /// The return arity of each function the program defines, by name.
+    arities: HashMap<String, u8>,
     /// Used for temporaries
     counter: Counter,
 }
@@ -488,6 +502,7 @@ impl FlowyCtx {
             source_info_builder: source_info::SourceInfoBuilder::new(artifact_metadata),
             summary_requires: Default::default(),
             toplevel_vars: Default::default(),
+            arities: Default::default(),
             counter: Default::default(),
         }
     }
@@ -509,6 +524,8 @@ impl FlowyCtx {
                 }
                 parse::Def::Function(f) => {
                     defined_functions.insert(f.name.name.to_string());
+                    self.arities
+                        .insert(f.name.name.to_string(), f.return_arity.unwrap_or(0));
                     func_defs.push(f);
                 }
             }
@@ -559,7 +576,7 @@ impl FlowyCtx {
             self.program.functions[function].set_return_type(ReturnType { arity });
         }
         if let Some(entries) = &def.summaries {
-            self.parse_where_clause(entries, &env, function)?;
+            self.parse_where_clause(entries, &env, function, def.return_arity.unwrap_or(0))?;
         }
 
         // Parse the blocks, associating block labels with their basic block number and goto
@@ -660,17 +677,27 @@ impl FlowyCtx {
                 };
                 Ok(Some((targets, b.terminator.pos)))
             }
-            parse::TerminatorKind::Return(value) => {
+            parse::TerminatorKind::Return(values) => {
                 let func = &mut self.program[function];
+                let arity = usize::from(func.return_type.arity);
+                if values.len() != arity {
+                    return Err(compile_error(
+                        b.terminator.pos,
+                        format!(
+                            "this returns {} value(s), but '{}' is declared to return {arity}{}",
+                            values.len(),
+                            func.name,
+                            if arity == 0 { " (no ': k')" } else { "" },
+                        ),
+                    ));
+                }
                 let data = &mut func.blocks[block];
                 let local_table = &mut func.locals;
-                let args = match value {
-                    Some(value) => {
-                        let r = parse_ref(locals, local_table, value, defined_functions)?;
-                        vec![lower_ref(r)]
-                    }
-                    None => vec![],
-                };
+                let mut args = Vec::with_capacity(values.len());
+                for value in values {
+                    let r = parse_ref(locals, local_table, value, defined_functions)?;
+                    args.push(lower_ref(r));
+                }
                 data.terminator = Some(Terminator::new(
                     TerminatorKind::Return { args: args.into() },
                     source_info,
@@ -717,11 +744,23 @@ impl FlowyCtx {
                     source_info,
                 ));
             }
-            parse::StmtKind::AssignCall { dest, callee, args } => {
-                let dest_pos = dest.base.pos;
-                let dest = parse_access_path(locals, local_table, dest)?;
-                reject_whole_global_write(&dest, dest_pos)?;
-                let callee = parse_access_path(locals, local_table, callee)?;
+            parse::StmtKind::AssignCall {
+                dests,
+                callee: callee_ap,
+                args,
+            } => {
+                let mut dest_paths = Vec::with_capacity(dests.len());
+                for dest in dests {
+                    dest_paths.push(match dest {
+                        parse::Dest::Path(ap) => {
+                            let dest = parse_access_path(locals, local_table, ap)?;
+                            reject_whole_global_write(&dest, ap.base.pos)?;
+                            Some(dest)
+                        }
+                        parse::Dest::Ignore(_) => None,
+                    });
+                }
+                let callee = parse_access_path(locals, local_table, callee_ap)?;
                 let actuals = parse_actuals(locals, local_table, args, defined_functions)?;
                 let style = lower_call_style(
                     local_table,
@@ -748,22 +787,61 @@ impl FlowyCtx {
                     }
                 }
 
-                // use a temporary for the result of the call
-                let tmp = VariableRef::new_local_idx(
-                    local_table.get_or_intern(&format!("t{}?", self.counter.next())),
-                );
+                // A call of a function the program defines has one destination per value it
+                // returns.
+                if let CallStyle::DirectCall {
+                    call_edges: CallEdges::Explicit(edges),
+                } = &style
+                    && let Some(&arity) = self.arities.get::<str>(edges[0].as_ref())
+                    && dests.len() != usize::from(arity)
+                {
+                    let ignore = vec!["_"; usize::from(arity)].join(", ");
+                    let fix = match arity {
+                        0 => format!(
+                            "'{}' returns nothing: call it as '{}(...);'",
+                            edges[0], edges[0]
+                        ),
+                        _ => format!(
+                            "name one destination per value, '_' for one to ignore \
+                             ('{ignore} = {}(...);'), or none to ignore them all",
+                            edges[0]
+                        ),
+                    };
+                    return Err(compile_error(
+                        stmt.pos,
+                        format!(
+                            "this call has {} destination(s), but '{}' returns {arity} value(s): {fix}",
+                            dests.len(),
+                            edges[0],
+                        ),
+                    ));
+                }
+
+                // A temporary for each result of the call, then each assigned to its
+                // destination: a copy, or a store to a path. An ignored result's temporary is
+                // never read.
+                let tmps: ThinVec<VariableRef> = dest_paths
+                    .iter()
+                    .map(|_| {
+                        VariableRef::new_local_idx(
+                            local_table.get_or_intern(&format!("t{}?", self.counter.next())),
+                        )
+                    })
+                    .collect();
                 let call = CallAssign {
                     style,
-                    rets: thin_vec![tmp.clone()],
+                    rets: tmps.clone(),
                     args,
                 };
                 data.push_back(Statement::new(call, source_info));
-
-                // assign the temporary to the destination: a copy, or a store to a path.
-                data.push_back(Statement::new(
-                    StatementKind::assign(dest, [Exp::variable(tmp)]),
-                    source_info,
-                ));
+                for (dest, tmp) in dest_paths.into_iter().zip(tmps) {
+                    if let Some(dest) = dest {
+                        data.push_back(Statement::new(
+                            StatementKind::assign(dest, [Exp::variable(tmp)]),
+                            source_info,
+                        ));
+                    }
+                }
             }
             parse::StmtKind::Call { callee, args } => {
                 let callee = parse_access_path(locals, local_table, callee)?;
@@ -853,15 +931,16 @@ impl FlowyCtx {
         entries: &[parse::SummaryEntry<'_>],
         locals: &Env,
         function: FunctionIdx,
+        arity: u8,
     ) -> Result<(), FlowyError> {
         // TODO this can just parse into a local type instead of indexing by function name
         let target = ArcIntern::<str>::from(self.program[function].name.clone());
         for entry in entries {
             let spec = SummarySpec {
-                dest: parse_summary_ap(locals, &entry.dest)?,
+                dest: parse_summary_ap(locals, &entry.dest, arity)?,
                 flow: entry.flow.clone(),
                 deep: entry.deep,
-                source: parse_summary_ap(locals, &entry.source)?,
+                source: parse_summary_ap(locals, &entry.source, arity)?,
             };
             self.summary_requires
                 .entry(target.clone())
@@ -884,15 +963,58 @@ struct BlockLabel(String);
 
 /// A summary access path is parsed into a port, which is a spec for the parameters or return value
 /// of a function.
-fn parse_summary_ap(env: &Env, ap: &parse::AccessPath<'_>) -> Result<Port, FlowyError> {
+/// `arity` is the function's return arity, which bounds a return port.
+fn parse_summary_ap(
+    env: &Env,
+    port: &parse::SummaryPort<'_>,
+    arity: u8,
+) -> Result<Port, FlowyError> {
+    let ap = match port {
+        parse::SummaryPort::Return {
+            index,
+            segments,
+            pos,
+        } => {
+            let index = match *index {
+                None if arity > 1 => {
+                    return Err(compile_error(
+                        *pos,
+                        format!(
+                            "the function returns {arity} values, so a summary names which: \
+                             'return(0)' to 'return({})'",
+                            arity - 1
+                        ),
+                    ));
+                }
+                None if arity == 0 => {
+                    return Err(compile_error(
+                        *pos,
+                        "a summary names the return value, but the function returns nothing \
+                         (no ': k')",
+                    ));
+                }
+                None => None,
+                Some((j, jpos)) => match u8::try_from(j) {
+                    Ok(j) if j < arity => Some(j),
+                    _ => {
+                        return Err(compile_error(
+                            jpos,
+                            format!(
+                                "'return({j})' names no return value: the function returns {arity}"
+                            ),
+                        ));
+                    }
+                },
+            };
+            return Ok(Port {
+                base: PortBase::Return(index),
+                fields: path_segments(segments)?,
+            });
+        }
+        parse::SummaryPort::Path(ap) => ap,
+    };
     let name = ap.base.name;
     let field_accesses = path_segments(&ap.segments)?;
-    if name == "return" {
-        return Ok(Port {
-            base: PortBase::Return,
-            fields: field_accesses,
-        });
-    }
     // The port has to refer to a formal or a global.
     if let Some(v) = env.parameters.get(name) {
         Ok(Port {
