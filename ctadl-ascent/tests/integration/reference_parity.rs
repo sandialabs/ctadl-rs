@@ -166,3 +166,18 @@ fn engines_match_the_reference_up_to_the_register() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// Every register row a differential pass (`ctadl_ir::ssa::differential_passes`) names is a row
+/// of [`ROWS`].
+#[test]
+fn differential_pass_rows_are_register_rows() {
+    for pass in ctadl_ir::ssa::differential_passes() {
+        for row in pass.rows {
+            assert!(
+                ROWS.iter().any(|(name, _)| name == row),
+                "{}: `{row}` is not a row of the register",
+                pass.name
+            );
+        }
+    }
+}
