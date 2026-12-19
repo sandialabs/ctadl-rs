@@ -137,11 +137,14 @@ path that arrives by a Return or a Global step, where the search has no caller
 (`ctadl-ascent/src/query_engine/search.rs:128-137`). R3 allows that path, and if it later
 returns out of `h`, the guard must still be checked at that call.
 **Satisfies.** R1-R3.
-**Reuses.** The sweep's `LazyAnnotation` and its `expand`, which can prune an edge
-(`ctadl-ir/src/graph/mod.rs:255-257`). The visited key already includes the annotation
-(`ctadl-ir/src/graph/sweep.rs:382`).
-**Invariants.** Contexts are interned per query run. A transition `(CtxId, step)` is
-memoized, so each is computed once.
+**Reuses.** The sweep's `LazyAnnotation`, whose `expand` can prune an edge
+(`ctadl-ir/src/graph/mod.rs:255`). It yields at most one annotation per edge and the sweep
+calls it once per edge (`ctadl-ir/src/graph/sweep.rs:379`), so the trait gains a method that
+yields several, defaulting to `expand`; D6's choices use it, and every existing annotation is
+unchanged. The visited key already includes the annotation (`sweep.rs:382`).
+**Invariants.** Contexts are interned per query run, in a table held in a `RefCell` beside
+the graph, since `expand` sees only `&self` and `&G` (the query runs on one thread). A
+transition `(CtxId, step)` is memoized, so each is computed once.
 **Touches.** `ctadl-ascent/src/query_engine/compact.rs:1739-1755`, `search.rs:128-137`.
 
 ### D6. The step rules
