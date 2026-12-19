@@ -1,0 +1,67 @@
+// `hc(x, o, v) { x(o, v); }` with `x` one of `store_y` and `store_z`, which both store `o.f = v`,
+// or `store_none`, which does not. In DNF `hc` has the store once per target; in Cartesian the
+// two merge into one literal, `x` is `store_y` or `store_z`, which `mid` renames onto its own
+// parameter. A caller passing either target discharges it, directly (`mc_y`, `mc_z`) or through
+// `mid` (`mm`). `mc_z` also passes `store_none`, a target outside the literal, and gets no store
+// there.
+// From `a_set_literal_is_discharged_by_an_allocation_of_one_outcome`
+// (`ctadl-index/engines/simple/tests/cartesian.rs:207`).
+
+def store_y(p, q) {
+start:
+  p.f = q;
+  return;
+}
+
+def store_z(p, q) {
+start:
+  p.f = q;
+  return;
+}
+
+def store_none(p, q) {
+start:
+  return;
+}
+
+def hc(x, o, v) {
+start:
+  x(o, v);
+  return;
+}
+
+def mid(x, o, v) {
+start:
+  hc(x, o, v);
+  return;
+}
+
+def mc_y() {
+start:
+  v = source(V);
+  hc(ptr<store_y>, o, v);
+  r = o.f;
+  sink(r, V);
+  return;
+}
+
+def mc_z() {
+start:
+  v = source(V);
+  hc(ptr<store_z>, o, v);
+  r = o.f;
+  sink(r, V);
+  hc(ptr<store_none>, n, v);
+  rn = n.f;
+  errsink(rn, V);
+  return;
+}
+
+def mm() {
+start:
+  v = source(V);
+  mid(ptr<store_z>, o, v);
+  r = o.f;
+  sink(r, V);
+  return;
+}

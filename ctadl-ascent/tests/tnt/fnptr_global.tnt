@@ -1,0 +1,33 @@
+// `init` stores `ptr<f>` in the global `fp` and `main`, another entry, calls through what it reads
+// there: the global frame gives `x` the value `ptr<f>`, which decides the call.
+// From `a_function_pointer_read_from_a_global_is_resolved`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:312`).
+var fp;
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(v): 1 {
+start:
+  sink_f(v);
+  return v;
+}
+
+def init() {
+start:
+  k = ptr<f>;
+  fp.deref = k;
+  return;
+}
+
+def main() {
+start:
+  a = source(A);
+  x = fp.deref;
+  r = x(a);
+  sink(r, A);
+  return;
+}

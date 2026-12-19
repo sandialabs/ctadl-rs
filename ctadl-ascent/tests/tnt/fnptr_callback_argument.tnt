@@ -1,0 +1,59 @@
+// `x(y, a)` with `x` holding `ptr<f>` and `y` holding `ptr<h>`: only `x` is the callee. `y` is
+// `f`'s first parameter and `f` never calls it, so `h` is never called and its errsink stays
+// silent. `apply` does call its first parameter, so `ptr<k>` passed there is called with `a`.
+// From `a_callback_passed_as_argument_0_is_not_the_callee`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:354`).
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def sink_h(v) {
+start:
+  errsink(v, A);
+  return;
+}
+
+def sink_k(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(cb, v) {
+start:
+  sink_f(v);
+  return;
+}
+
+def h(v) {
+start:
+  sink_h(v);
+  return;
+}
+
+def k(v) {
+start:
+  sink_k(v);
+  return;
+}
+
+def apply(cb, v) {
+start:
+  cb(v);
+  return;
+}
+
+def main() {
+start:
+  a = source(A);
+  x = ptr<f>;
+  y = ptr<h>;
+  x(y, a);
+  z = ptr<apply>;
+  w = ptr<k>;
+  z(w, a);
+  return;
+}

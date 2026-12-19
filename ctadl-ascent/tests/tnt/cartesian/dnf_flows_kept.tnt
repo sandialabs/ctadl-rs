@@ -1,0 +1,63 @@
+// Cartesian over-approximates DNF: every flow DNF finds is still found. Figure 1 of the Hybrid
+// Inlining paper with function pointers for its virtual call: `foo` calls the target its callers
+// pass, through `id`, under a chain (`mid`), two calls of one level from the next (`twice`) and
+// two callers (fan-in). `keep` returns its argument and `fresh` does not, so the flow holds under
+// one target and the calls passing `fresh` stay clean in both modes.
+// From `cartesian_points_and_resolve_include_dnfs`
+// (`ctadl-index/engines/simple/tests/cartesian.rs:403`).
+
+def keep(obj): 1 {
+start:
+  return obj;
+}
+
+def fresh(obj): 1 {
+start:
+  return "fresh";
+}
+
+def id(x): 1 {
+start:
+  tv = x;
+  return tv;
+}
+
+def foo(x, obj): 1 {
+start:
+  tx = id(x);
+  r = tx(obj);
+  return r;
+}
+
+def mid(x, obj): 1 {
+start:
+  r = foo(x, obj);
+  return r;
+}
+
+def twice(x, obj): 1 {
+start:
+  r1 = mid(x, obj);
+  r2 = mid(x, r1);
+  return r2;
+}
+
+def bar() {
+start:
+  o = source(O);
+  r = twice(ptr<keep>, o);
+  sink(r, O);
+  q = twice(ptr<fresh>, o);
+  errsink(q, O);
+  return;
+}
+
+def direct() {
+start:
+  o = source(O);
+  r = foo(ptr<keep>, o);
+  sink(r, O);
+  q = foo(ptr<fresh>, o);
+  errsink(q, O);
+  return;
+}

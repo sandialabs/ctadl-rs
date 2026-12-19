@@ -1,0 +1,31 @@
+// `x = mk(); r = x(a)` where `mk` returns `ptr<f>`: the target arrives through a direct call's
+// return and decides the call outright.
+// From `a_returned_function_pointer_is_resolved`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:370`).
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(v): 1 {
+start:
+  sink_f(v);
+  return v;
+}
+
+def mk(): 1 {
+start:
+  t = ptr<f>;
+  return t;
+}
+
+def main() {
+start:
+  a = source(A);
+  x = mk();
+  r = x(a);
+  sink(r, A);
+  return;
+}

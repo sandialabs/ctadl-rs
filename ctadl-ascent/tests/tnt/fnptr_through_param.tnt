@@ -1,0 +1,54 @@
+// `g(p, a) { r = p(a); return r; }`, called with a different target by each caller: `g` decides
+// its call once per target its callers pass, and each caller discharges only its own. `keep`
+// returns its argument and `drop` does not, so `m_drop` gets nothing back; a decision that leaked
+// from `m_keep` to `m_drop` would reach `m_drop`'s errsink. Each target's argument reaches the
+// sink in that target. A target's cells merge all its callers (`callee cells merge`), so no
+// errsink says the other caller's argument stays out of it.
+// From `a_function_pointer_parameter_is_decided_per_caller`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:237`).
+
+def sink_keep(v) {
+start:
+  sink(v, K);
+  return;
+}
+
+def sink_drop(v) {
+start:
+  sink(v, D);
+  return;
+}
+
+def keep(v): 1 {
+start:
+  sink_keep(v);
+  return v;
+}
+
+def drop(v): 1 {
+start:
+  sink_drop(v);
+  return "none";
+}
+
+def g(p, a): 1 {
+start:
+  r = p(a);
+  return r;
+}
+
+def m_keep() {
+start:
+  o = source(K);
+  res = g(ptr<keep>, o);
+  sink(res, K);
+  return;
+}
+
+def m_drop() {
+start:
+  o = source(D);
+  res = g(ptr<drop>, o);
+  errsink(res, D);
+  return;
+}

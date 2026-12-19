@@ -1,0 +1,26 @@
+// `x = ptr<f>; r = x(a)`: the callee operand holds `ptr<f>`, so the call is decided in `main`
+// outright. `a` is `f`'s first parameter (the callee operand is not an argument), so it reaches
+// the sink in `f` and comes back as `r`.
+// From `a_local_function_pointer_is_resolved_unconditionally`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:219`).
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(v): 1 {
+start:
+  sink_f(v);
+  return v;
+}
+
+def main() {
+start:
+  a = source(A);
+  x = ptr<f>;
+  r = x(a);
+  sink(r, A);
+  return;
+}

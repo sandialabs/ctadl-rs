@@ -1,0 +1,45 @@
+// `x` holds `ptr<f>` on one branch and `ptr<h>` on the other, then `r = x(a)`: the call goes to
+// both, so `a` reaches the sinks in both and comes back as `r`. `funcptr_two_targets.tnt` reads
+// the pointer from a field.
+// From `a_pointer_with_two_targets_calls_both`
+// (`ctadl-index/engines/simple/tests/fnptr.rs:297`).
+
+def sink_f(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def sink_h(v) {
+start:
+  sink(v, A);
+  return;
+}
+
+def f(v): 1 {
+start:
+  sink_f(v);
+  return v;
+}
+
+def h(v): 1 {
+start:
+  sink_h(v);
+  return v;
+}
+
+def main() {
+start:
+  a = source(A);
+  goto pf, ph;
+pf:
+  x = ptr<f>;
+  goto call;
+ph:
+  x = ptr<h>;
+  goto call;
+call:
+  r = x(a);
+  sink(r, A);
+  return;
+}
