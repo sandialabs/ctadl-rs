@@ -419,8 +419,7 @@ fn in_own_process(test: &str) -> bool {
 
 /// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The
 /// interners are process-wide and the other tests in this binary intern into them from other
-/// threads, so the test re-runs itself as a child process that runs nothing else, and the child
-/// does the checking.
+/// threads, so the test runs in its own process.
 #[test]
 fn fixpoint_interns_nothing() {
     if !in_own_process("fixpoint_interns_nothing") {
