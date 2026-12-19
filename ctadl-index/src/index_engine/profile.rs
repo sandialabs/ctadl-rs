@@ -46,6 +46,8 @@ pub struct IndexProfile {
     pub relations: BTreeMap<String, usize>,
     pub sccs: Vec<SccProfile>,
     pub memory: MemoryProfile,
+    /// The work the fixpoint's condition lattice did.
+    pub conds_work: CondsWork,
     /// The `points` rows whose value is a site, ones that hold always. Only when the run has
     /// deep sites, as are the next two.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,6 +226,40 @@ pub struct BoundWorst {
     pub sites: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pairs: Option<usize>,
+}
+
+/// What the condition lattice (`Conds` in the simple engine) did during one fixpoint, by count.
+/// The engine reads its process-wide counters before and after the fixpoint, so a run that
+/// shares the process with another run counts that run's work too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct CondsWork {
+    /// Calls of `Conds::and`, the trivial ones (an operand always, never, or both equal)
+    /// included.
+    pub and_calls: u64,
+    /// The `and` calls that found their result in the memo, and those that computed it.
+    pub and_memo_hits: u64,
+    pub and_memo_misses: u64,
+    /// The misses whose result the memo did not store, because another thread held the slot.
+    pub and_memo_lost_stores: u64,
+    /// Joins of two values: each `join_mut`, and `n - 1` for each `n` values joined at once.
+    pub joins: u64,
+    /// The normalizations that merged two or more alternatives into one condition, in the
+    /// Cartesian mode. 0 in DNF.
+    pub cartesian_merges: u64,
+}
+
+impl CondsWork {
+    /// The counts of `self` less those of `before`, an earlier reading.
+    pub fn since(&self, before: &CondsWork) -> CondsWork {
+        CondsWork {
+            and_calls: self.and_calls - before.and_calls,
+            and_memo_hits: self.and_memo_hits - before.and_memo_hits,
+            and_memo_misses: self.and_memo_misses - before.and_memo_misses,
+            and_memo_lost_stores: self.and_memo_lost_stores - before.and_memo_lost_stores,
+            joins: self.joins - before.joins,
+            cartesian_merges: self.cartesian_merges - before.cartesian_merges,
+        }
+    }
 }
 
 /// Where the interned values' bytes are.

@@ -606,6 +606,16 @@ impl IndexStats {
             self.final_points,
             self.conditional_summary
         );
+        let w = &self.profile.conds_work;
+        log::debug!(
+            "conds work: and: {} calls, memo {} hits, {} misses, {} lost stores; joins: {}; cartesian merges: {}",
+            w.and_calls,
+            w.and_memo_hits,
+            w.and_memo_misses,
+            w.and_memo_lost_stores,
+            w.joins,
+            w.cartesian_merges
+        );
     }
 }
 

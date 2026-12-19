@@ -321,6 +321,20 @@ the index spends its rows, and decide per function whether its flows matter.
 `share_percent`; the key is absent for a run that reached its fixpoint. The counts depend on
 where the run stopped, so they vary from run to run (see *`index` is not deterministic*).
 
+## Condition work
+
+The conditions under which a fact holds (`--conds`) cost work of their own. `profile.json`'s
+`conds_work` counts what the fixpoint did with them, stopped or not, and `ctadl index` logs the
+same counts at debug level (`conds work: …`, target `ctadl_index::index_engine`):
+
+| key | what it counts |
+| --- | --- |
+| `and_calls` | conjunctions of two sets of conditions, the trivial ones (one side always or never, or both equal) included |
+| `and_memo_hits`, `and_memo_misses` | the non-trivial conjunctions found in the memo, and those computed |
+| `and_memo_lost_stores` | the misses whose result was not stored, because another thread held the memo slot |
+| `joins` | joins of two sets of conditions in a lattice row; `n` values joined at once count `n - 1` |
+| `cartesian_merges` | the times two or more alternatives were merged into one condition under `--conds cartesian`; 0 under `dnf` |
+
 # Comparing two index runs
 
 To check whether two `ctadl index` runs wrote the same index (serial and parallel, before and
