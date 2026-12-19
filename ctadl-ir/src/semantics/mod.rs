@@ -157,6 +157,9 @@ pub struct Outcome {
     pub unresolved: BTreeSet<String>,
     /// Whether a bound of [`Config`] cut the evaluation short.
     pub truncated: bool,
+    /// The paths, each relative to its variable, at which the run placed any label (taint,
+    /// target, class or string), the empty path included.
+    pub labeled_paths: BTreeSet<Vec<PathSegment>>,
 }
 
 /// Puts every function of `program` in SSA form, pruning unreachable blocks first. A function
@@ -193,6 +196,13 @@ pub fn evaluate(program: &Program, ports: &Ports, config: &Config) -> Outcome {
 pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) -> Outcome {
     let mut eval = Eval::new(programs, ports, config);
     eval.run();
+    eval.outcome.labeled_paths = eval
+        .cells
+        .values()
+        .flat_map(|paths| paths.iter())
+        .filter(|(_, labels)| !labels.is_empty())
+        .map(|(path, _)| path.clone())
+        .collect();
     eval.outcome
 }
 

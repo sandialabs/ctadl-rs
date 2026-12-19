@@ -934,7 +934,7 @@ pub struct Program {
 
 /// Program together with all metadata that enables CTADL analysis. This is the target datatype for
 /// frontend languages.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProgramInfo {
     /// Program in CTADL IR
     pub program: Program,

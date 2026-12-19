@@ -454,14 +454,134 @@ pub fn engine_observable<P: AsRef<Path>>(
     file: P,
     config: IndexConfig,
 ) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    Ok(engine_run(file, config)?.observable)
+}
+
+/// The observable of the reference implementation of the IR's semantics (`docs/ir.md`) for the
+/// compiled flowy programs `programs`, each sink restricted to its own label, as
+/// `function: sink <- label`: what [`engine_observable`] computes with the index and the query.
+/// The programs of one file ([`flowy::compile_programs`]) are evaluated as one project.
+pub fn reference_observable(
+    programs: &[flowy::FlowyProgram],
+) -> std::collections::BTreeSet<String> {
+    use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
+    let mut ports = Ports::default();
+    let mut own_label = std::collections::HashMap::new();
+    for prog in programs {
+        for (function, endpoint) in prog.sources() {
+            ports.seeds.push(Seed {
+                function,
+                path: endpoint.port.clone(),
+                label: endpoint.label.clone(),
+            });
+        }
+        for sink in prog.named_sinks() {
+            own_label.insert(
+                (sink.function.clone(), sink.name.clone()),
+                sink.endpoint.label.clone(),
+            );
+            ports.observers.push(Observer {
+                function: sink.function,
+                path: sink.endpoint.port.clone(),
+                name: sink.name,
+            });
+        }
+    }
+    let programs: Vec<&ctadl_ir::cir::Program> =
+        programs.iter().map(|p| &p.program_info.program).collect();
+    evaluate_programs(&programs, &ports, &Config::default())
+        .observed
+        .into_iter()
+        .filter(|o| own_label.get(&(o.function.clone(), o.site.clone())) == Some(&o.label))
+        .map(|o| o.to_string())
+        .collect()
+}
+
+/// The sinks (`function: sink`) of the compiled flowy programs `programs` that a source of their
+/// own label is on. The reference evaluator observes such a sink at once, by the source itself,
+/// and cannot tell that from a route back to it, which is all the engines report; so a comparison
+/// with the reference leaves those sinks out.
+pub fn sinks_on_own_source(programs: &[flowy::FlowyProgram]) -> std::collections::BTreeSet<String> {
+    let mut on_own = std::collections::BTreeSet::new();
+    for prog in programs {
+        let sources = prog.sources();
+        for sink in prog.named_sinks() {
+            if sources.iter().any(|(_, source)| {
+                source.label == sink.endpoint.label && source.on_same_vertex(sink.endpoint)
+            }) {
+                on_own.insert(format!("{}: {}", sink.function, sink.name));
+            }
+        }
+    }
+    on_own
+}
+
+/// An observable (`function: sink <- label`) of the compiled flowy programs `programs` without
+/// their [`sinks_on_own_source`].
+pub fn without_sinks_on_own_source(
+    programs: &[flowy::FlowyProgram],
+    observable: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let skipped = sinks_on_own_source(programs);
+    observable
+        .iter()
+        .filter(|o| {
+            let (sink, _) = o
+                .rsplit_once(" <- ")
+                .expect("an observation names its label");
+            !skipped.contains(sink)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether a register row's deviation adds flows or loses them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    Adds,
+    Loses,
+}
+
+/// The rows of the approximations register that the engines can show on a flowy program, by the
+/// name a `// parity:` line of `tests/integration/reference_parity.rs` uses, with their
+/// direction. The register in `docs/limitations.md` is the authority; this mirrors it.
+pub const ROWS: &[(&str, Direction)] = &[
+    ("admissible paths", Direction::Loses),
+    ("callee cells merge", Direction::Adds),
+    ("resolution ladder", Direction::Adds),
+    ("backward alias rule", Direction::Loses),
+    ("shared formals", Direction::Adds),
+    ("copied formals", Direction::Loses),
+    ("object hop", Direction::Adds),
+    ("copy_prop", Direction::Adds),
+    ("mem2reg window", Direction::Loses),
+    ("mem2reg full", Direction::Loses),
+];
+
+/// What the index and the query compute for a flowy program with no models, and how the index run
+/// went.
+pub struct EngineRun {
+    /// The observable, as [`engine_observable`] gives it.
+    pub observable: std::collections::BTreeSet<String>,
+    /// Which limit of the [`IndexConfig`] stopped the index run; `None` when it reached its
+    /// fixpoint.
+    pub stop_reason: Option<crate::index_engine::stop::StopReason>,
+    /// The admissible paths the index ran with ([`IndexResult::paths`]).
+    pub admissible: Vec<(fx::Path,)>,
+}
+
+/// Compiles, indexes and queries a flowy file with no models (several programs are one project):
+/// its [`engine_observable`], and the index run's stop reason and admissible paths.
+pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Result<EngineRun> {
     let FlowyQueryFacts {
         facts: query_facts,
         sinks,
         sites,
         final_call,
+        stop_reason,
     } = flowy_query_facts(file, config)?;
     let reach = crate::query_engine::reach_projection(&query_facts);
-    let mut out = std::collections::BTreeSet::new();
+    let mut observable = std::collections::BTreeSet::new();
     for (function, name, endpoint) in sinks {
         let label = fx::Label(endpoint.label.clone().into());
         let qes = from_flowy_endpoint(&sites, &final_call, &endpoint);
@@ -473,10 +593,33 @@ pub fn engine_observable<P: AsRef<Path>>(
                     .any(|qe| r.0 == qe.infunc && r.2 == qe.vertex.0 && r.3 == qe.vertex.1)
         });
         if reached {
-            out.insert(format!("{function}: {name} <- {}", endpoint.label));
+            observable.insert(format!("{function}: {name} <- {}", endpoint.label));
         }
     }
-    Ok(out)
+    Ok(EngineRun {
+        observable,
+        stop_reason,
+        admissible: query_facts.paths,
+    })
+}
+
+/// The index's input facts for compiled flowy programs, indexed as one project, and the source
+/// info that names their functions: the code generation half of [`engine_run`].
+pub fn flowy_index_facts(programs: &[flowy::FlowyProgram]) -> (IndexFacts, IndexSourceInfo) {
+    let mut index_facts = IndexFacts::default();
+    let mut source_info = IndexSourceInfo::default();
+    let model_matches = crate::models::ProgramModelMatches::default();
+    for program in programs {
+        codegen_program(
+            program.program_info.clone(),
+            &mut index_facts,
+            &mut source_info,
+            CallResolutionStrategy::Mixed,
+            crate::codegen::CallPolicy::default(),
+            &model_matches,
+        );
+    }
+    (index_facts, source_info)
 }
 
 /// The query facts of a flowy file with no models, as [`engine_observable`] answers them, and what
@@ -487,6 +630,8 @@ pub(crate) struct FlowyQueryFacts {
     pub sinks: Vec<(String, String, flowy::Endpoint)>,
     pub sites: fx::IdMap,
     pub final_call: Vec<(fx::PackedInsnSiteId, fx::FunctionId)>,
+    /// The index run's [`EngineRun::stop_reason`].
+    pub stop_reason: Option<crate::index_engine::stop::StopReason>,
 }
 
 /// Compiles and indexes a flowy file (several programs are one project) and builds the query
@@ -496,10 +641,8 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
     config: IndexConfig,
 ) -> anyhow::Result<FlowyQueryFacts> {
     let programs = flowy::compile_programs(file.as_ref())?;
+    let (index_facts, source_info) = flowy_index_facts(&programs);
     let mut sinks: Vec<(String, String, flowy::Endpoint)> = Vec::new();
-    let mut index_facts = IndexFacts::default();
-    let mut source_info = IndexSourceInfo::default();
-    let model_matches = crate::models::ProgramModelMatches::default();
     let mut endpoint_requires = Vec::new();
     for program in programs {
         sinks.extend(
@@ -517,18 +660,11 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
                 .flatten()
                 .map(|(ep, _)| ep),
         );
-        codegen_program(
-            program.program_info,
-            &mut index_facts,
-            &mut source_info,
-            CallResolutionStrategy::Mixed,
-            crate::codegen::CallPolicy::default(),
-            &model_matches,
-        );
     }
     let index_result =
         taint_index_with_config(index_facts.clone(), config, Some(&source_info.sites));
     let final_call = index_result.final_call(&index_facts.call);
+    let stop_reason = index_result.stats.profile.stop_reason;
     let mut endpoints = endpoint_requires
         .iter()
         .flat_map(|e| {
@@ -553,6 +689,7 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         sinks,
         sites: source_info.sites,
         final_call,
+        stop_reason,
     })
 }
 

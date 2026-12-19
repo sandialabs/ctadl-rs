@@ -1,6 +1,5 @@
 //! What the tests in this binary share.
 
-use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -12,7 +11,6 @@ use ctadl_ascent::index_engine::{
 };
 use ctadl_ascent::project::init_store_path;
 use ctadl_ir::ProgramInfo;
-use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
 use tempfile::TempDir;
 
 /// The store every test in this binary uses, set up on first call.
@@ -583,80 +581,6 @@ fn step_problem(step: &serde_json::Value, message: &str) -> Option<String> {
         (Some(c), None) => Some(format!("callee {c} is not a string")),
         (None, Some(s)) => Some(format!("summarized {s} is not true")),
     }
-}
-
-/// The observable of the reference implementation of the IR's semantics (`docs/ir.md`) for the
-/// flowy program `file`, each sink restricted to its own label, as `function: sink <- label`:
-/// what [`engine_observable`](ctadl_ascent::codegen::flowy::engine_observable) computes with the
-/// index and the query. A file of several programs is evaluated as one project.
-pub fn reference_observable(file: &Path) -> BTreeSet<String> {
-    let progs = ctadl_flowy::compile_programs(file).unwrap();
-    let mut ports = Ports::default();
-    let mut own_label = HashMap::new();
-    for prog in &progs {
-        for (function, endpoint) in prog.sources() {
-            ports.seeds.push(Seed {
-                function,
-                path: endpoint.port.clone(),
-                label: endpoint.label.clone(),
-            });
-        }
-        for sink in prog.named_sinks() {
-            own_label.insert(
-                (sink.function.clone(), sink.name.clone()),
-                sink.endpoint.label.clone(),
-            );
-            ports.observers.push(Observer {
-                function: sink.function,
-                path: sink.endpoint.port.clone(),
-                name: sink.name,
-            });
-        }
-    }
-    let programs: Vec<&ctadl_ir::cir::Program> =
-        progs.iter().map(|p| &p.program_info.program).collect();
-    evaluate_programs(&programs, &ports, &Config::default())
-        .observed
-        .into_iter()
-        .filter(|o| own_label.get(&(o.function.clone(), o.site.clone())) == Some(&o.label))
-        .map(|o| o.to_string())
-        .collect()
-}
-
-/// The sinks (`function: sink`) of the flowy program `file` that a source of their own label is
-/// on. The reference evaluator observes such a sink at once, by the source itself, and cannot
-/// tell that from a route back to it, which is all the engines report; so a comparison with the
-/// reference leaves those sinks out.
-pub fn sinks_on_own_source(file: &Path) -> BTreeSet<String> {
-    let progs = ctadl_flowy::compile_programs(file).unwrap();
-    let mut on_own = BTreeSet::new();
-    for prog in &progs {
-        let sources = prog.sources();
-        for sink in prog.named_sinks() {
-            if sources.iter().any(|(_, source)| {
-                source.label == sink.endpoint.label && source.on_same_vertex(sink.endpoint)
-            }) {
-                on_own.insert(format!("{}: {}", sink.function, sink.name));
-            }
-        }
-    }
-    on_own
-}
-
-/// An observable (`function: sink <- label`) of the flowy program `file` without its
-/// [`sinks_on_own_source`].
-pub fn without_sinks_on_own_source(file: &Path, observable: &BTreeSet<String>) -> BTreeSet<String> {
-    let skipped = sinks_on_own_source(file);
-    observable
-        .iter()
-        .filter(|o| {
-            let (sink, _) = o
-                .rsplit_once(" <- ")
-                .expect("an observation names its label");
-            !skipped.contains(sink)
-        })
-        .cloned()
-        .collect()
 }
 
 /// Lowers one C translation unit through SSA and code generation: the facts the index runs

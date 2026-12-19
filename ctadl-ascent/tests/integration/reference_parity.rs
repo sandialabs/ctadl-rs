@@ -12,39 +12,17 @@
 //!
 //! naming the row and the observation. A difference with no such line is a bug in the engines
 //! or the reference, and so is a line no difference matches. A `.tnt` program with a sibling
-//! model file is skipped: models are applied by the engines and not by the reference. A sink
+//! model file is not compared: models are applied by the engines and not by the reference. A sink
 //! that a source of its own label is on is left out of both sides
 //! ([`without_sinks_on_own_source`]).
 
 use std::path::{Path, PathBuf};
 
-use ctadl_ascent::codegen::flowy::engine_observable;
-use ctadl_ascent::index_engine::IndexConfig;
-
-use crate::common::{reference_observable, without_sinks_on_own_source};
-
-/// Whether a register row's deviation adds flows or loses them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Direction {
-    Adds,
-    Loses,
-}
-
-/// The register's rows that the engines can show on a flowy program, by the name a `// parity:`
-/// line uses, with their direction. The register in `docs/limitations.md` is the authority; this
-/// mirrors it.
-const ROWS: &[(&str, Direction)] = &[
-    ("admissible paths", Direction::Loses),
-    ("callee cells merge", Direction::Adds),
-    ("resolution ladder", Direction::Adds),
-    ("backward alias rule", Direction::Loses),
-    ("shared formals", Direction::Adds),
-    ("copied formals", Direction::Loses),
-    ("object hop", Direction::Adds),
-    ("copy_prop", Direction::Adds),
-    ("mem2reg window", Direction::Loses),
-    ("mem2reg full", Direction::Loses),
-];
+use ctadl_ascent::codegen::flowy::{
+    Direction, ROWS, engine_run, flowy_index_facts, reference_observable,
+    without_sinks_on_own_source,
+};
+use ctadl_ascent::index_engine::{IndexConfig, taint_index_with_config};
 
 fn corpus() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -90,18 +68,46 @@ fn declared(text: &str) -> Vec<(String, Direction, String)> {
     out
 }
 
-/// The unexplained differences of one program, empty when there are none.
-fn check(file: &Path) -> Vec<String> {
+/// What is wrong with one program, empty when nothing is: its index run must reach its fixpoint
+/// with a non-empty admissible set, the one indexing its [`flowy_index_facts`] gives; and,
+/// unless it has models, its differences from the reference must be the declared ones.
+fn check(file: &Path, has_models: bool) -> Vec<String> {
     let text = std::fs::read_to_string(file).unwrap();
     // A program that must not compile has no observable.
     if text.contains("// expect-error:") {
         return Vec::new();
     }
-    let engine = match engine_observable(file, IndexConfig::default()) {
-        Ok(o) => without_sinks_on_own_source(file, &o),
+    let programs = match ctadl_flowy::compile_programs(file) {
+        Ok(p) => p,
+        Err(e) => return vec![format!("does not compile: {e:#}")],
+    };
+    let run = match engine_run(file, IndexConfig::default()) {
+        Ok(run) => run,
         Err(e) => return vec![format!("the engines failed: {e:#}")],
     };
-    let reference = without_sinks_on_own_source(file, &reference_observable(file));
+    let mut out = Vec::new();
+    if let Some(stop) = run.stop_reason {
+        out.push(format!("the index stopped short of its fixpoint: {stop:?}"));
+    }
+    if run.admissible.is_empty() {
+        out.push("the index ran with no admissible path".to_string());
+    }
+    let (facts, source_info) = flowy_index_facts(&programs);
+    let mut indexed =
+        taint_index_with_config(facts, IndexConfig::default(), Some(&source_info.sites)).paths;
+    let mut admissible = run.admissible;
+    indexed.sort();
+    admissible.sort();
+    if indexed != admissible {
+        out.push(format!(
+            "indexing flowy_index_facts gives the admissible set {indexed:?}, not {admissible:?}"
+        ));
+    }
+    if has_models {
+        return out;
+    }
+    let engine = without_sinks_on_own_source(&programs, &run.observable);
+    let reference = without_sinks_on_own_source(&programs, &reference_observable(&programs));
     let mut diffs: Vec<(Direction, String)> = engine
         .difference(&reference)
         .map(|o| (Direction::Adds, o.clone()))
@@ -112,7 +118,6 @@ fn check(file: &Path) -> Vec<String> {
             .map(|o| (Direction::Loses, o.clone())),
     );
     let declared = declared(&text);
-    let mut out = Vec::new();
     for (row, direction, _) in &declared {
         if !ROWS.contains(&(row.as_str(), *direction)) {
             out.push(format!(
@@ -154,13 +159,25 @@ fn engines_match_the_reference_up_to_the_register() {
         let has_models = ["models.jsonl", "models.ctadl"]
             .iter()
             .any(|ext| file.with_extension(ext).exists());
-        if has_models {
-            continue;
-        }
-        let failures = check(&file);
+        let failures = check(&file, has_models);
         if !failures.is_empty() {
             failed.push(format!("{}:\n  {}", file.display(), failures.join("\n  ")));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Every register row a differential pass (`ctadl_ir::ssa::differential_passes`) names is a row
+/// of [`ROWS`].
+#[test]
+fn differential_pass_rows_are_register_rows() {
+    for pass in ctadl_ir::ssa::differential_passes() {
+        for row in pass.rows {
+            assert!(
+                ROWS.iter().any(|(name, _)| name == row),
+                "{}: `{row}` is not a row of the register",
+                pass.name
+            );
+        }
+    }
 }
