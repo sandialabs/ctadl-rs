@@ -45,11 +45,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
-use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64};
+use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::{Arc, LazyLock};
 
 use ascent::Lattice;
 use ctadl_index::facts::{CallTargetObject, FlowVariable, FunctionId, Path, Root, Str};
+use ctadl_index::index_engine::profile::CondsWork;
 use ctadl_ir::cir::{Offset, PathSegment};
 
 use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, IdNames, Names, Show};
@@ -796,7 +797,8 @@ impl Memo {
         (slot.seq.load(atomic::Ordering::Relaxed) == s1 && k == key).then_some(v)
     }
 
-    fn put(&self, key: u64, value: u32) {
+    /// Stores `value` under `key`; false if another writer held the slot.
+    fn put(&self, key: u64, value: u32) -> bool {
         let slot = self.slot(key);
         let s = slot.seq.load(atomic::Ordering::Relaxed);
         if s & 1 == 1
@@ -810,7 +812,7 @@ impl Memo {
                 )
                 .is_err()
         {
-            return;
+            return false;
         }
         // Pairs with the reader's acquire fence: a reader that sees either store below also
         // sees the odd sequence, so its second load of `seq` rejects the slot.
@@ -818,11 +820,65 @@ impl Memo {
         slot.key.store(key, atomic::Ordering::Relaxed);
         slot.value.store(value, atomic::Ordering::Relaxed);
         slot.seq.store(s.wrapping_add(2), atomic::Ordering::Release);
+        true
     }
 }
 
 /// [`Conds::and`] of two handles, one memo per [`CondMode`]: the mode decides the result.
 static AND_MEMO: [Memo; 2] = [Memo::new(), Memo::new()];
+
+/// What [`work`] counts.
+#[derive(Clone, Copy)]
+enum Count {
+    AndCalls,
+    AndMemoHits,
+    AndMemoMisses,
+    AndMemoLostStores,
+    Joins,
+    CartesianMerges,
+}
+
+const COUNTS: usize = Count::CartesianMerges as usize + 1;
+
+/// One thread's counts, on a cache line of its own: a thread bumps only its own stripe, so the
+/// threads of a parallel fixpoint never contend for a counter. Threads past [`STRIPES`] share.
+#[repr(align(128))]
+struct Stripe([AtomicU64; COUNTS]);
+
+const STRIPES: usize = 64;
+
+static STRIPE: [Stripe; STRIPES] =
+    [const { Stripe([const { AtomicU64::new(0) }; COUNTS]) }; STRIPES];
+
+static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static MY_STRIPE: &'static Stripe =
+        &STRIPE[NEXT_STRIPE.fetch_add(1, atomic::Ordering::Relaxed) % STRIPES];
+}
+
+#[inline]
+fn count(c: Count, n: u64) {
+    MY_STRIPE.with(|s| s.0[c as usize].fetch_add(n, atomic::Ordering::Relaxed));
+}
+
+/// The [`Conds`] work counted so far in this process, never reset.
+pub fn work() -> CondsWork {
+    let sum = |c: Count| {
+        STRIPE
+            .iter()
+            .map(|s| s.0[c as usize].load(atomic::Ordering::Relaxed))
+            .sum()
+    };
+    CondsWork {
+        and_calls: sum(Count::AndCalls),
+        and_memo_hits: sum(Count::AndMemoHits),
+        and_memo_misses: sum(Count::AndMemoMisses),
+        and_memo_lost_stores: sum(Count::AndMemoLostStores),
+        joins: sum(Count::Joins),
+        cartesian_merges: sum(Count::CartesianMerges),
+    }
+}
 
 /// The minimal conditions under which a fact holds: an antichain of
 /// [`Cond`]s under implication, sorted. The empty antichain is "never"
@@ -898,6 +954,7 @@ impl Conds {
         if m == CondMode::Dnf || min.len() <= 1 {
             return Self::intern(&min);
         }
+        count(Count::CartesianMerges, 1);
         let mut merged = min[0].narrowest_per_key();
         for c in &min[1..] {
             let next = c.narrowest_per_key();
@@ -977,6 +1034,7 @@ impl Conds {
 
     /// `self ∧ other`: pairwise conjunction, normalized.
     pub fn and(&self, other: &Conds) -> Conds {
+        count(Count::AndCalls, 1);
         if other.holds_always() || self == other {
             return self.clone();
         }
@@ -991,12 +1049,16 @@ impl Conds {
         let key = if a < b { a | b << 32 } else { b | a << 32 };
         let memo = &AND_MEMO[mode() as usize];
         if let Some(raw) = memo.get(key) {
+            count(Count::AndMemoHits, 1);
             // The memo returns only a whole result `put` stored, the bits of a handle `and`
             // returned (never 0).
             return Self(NonZeroU32::new(raw).expect("a stored handle"));
         }
+        count(Count::AndMemoMisses, 1);
         let r = self.and_uncached(other);
-        memo.put(key, r.0.get());
+        if !memo.put(key, r.0.get()) {
+            count(Count::AndMemoLostStores, 1);
+        }
         r
     }
 
@@ -1056,6 +1118,7 @@ impl Lattice for Conds {
     }
 
     fn join_mut(&mut self, other: Self) -> bool {
+        count(Count::Joins, 1);
         // Nothing new: the value stays. Otherwise the join covers a member
         // of `other` that `self` did not, in either mode, so it changed.
         if *self == other || self.holds_always() || other.members().iter().all(|c| self.covers(c)) {
@@ -1087,6 +1150,7 @@ impl crate::lat::LatTop for Conds {
             return l;
         }
         if mode() == CondMode::Dnf {
+            count(Count::Joins, ls.len() as u64);
             return Self::from_conds_in(
                 CondMode::Dnf,
                 std::iter::once(l)
