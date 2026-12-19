@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     }
     let failures = run.assertion_failures();
     if !failures.is_empty() {
-        println!("assertions that fail:");
+        println!("!!! assertions that fail:");
         for f in &failures {
             println!("  {f}");
         }
