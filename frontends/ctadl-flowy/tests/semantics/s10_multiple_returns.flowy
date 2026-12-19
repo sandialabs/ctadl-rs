@@ -52,7 +52,7 @@ s:
   return;
 }
 
-// The observable, every sink each label reaches:
+// The observable, every sink its own label reaches:
 // expect: BranchResults: sink(p, X) <- %X
 // expect: BranchResults: sink(p, Y) <- %Y
 // expect: Destinations: sink(r, X) <- %X
