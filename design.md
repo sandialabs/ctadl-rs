@@ -57,23 +57,26 @@ guards inline in each row, which repeats variable-length data on every edge.
 **Touches.** `ctadl-index/src/facts/schema.rs:119-290`; `ctadl-index/src/index_engine/mod.rs:614-714`
 (`IndexResult`, `try_save`, `try_load`); `ctadl-index/engines/simple/src/output.rs:34-107`.
 
-### D2. Condition ids are numbered by content
+### D2. Condition ids are per run; diff-index names them by content
 
-**Decision.** `cond_id` is the rank of the condition's canonical content (its sorted guards:
-kind, function, variable, path, outcomes) among all saved conditions, so two runs number
-the same conditions the same way. `diff-index` does not rely on that numbering: it names
-each `cond_id` by its set of `cond_guard` rows with `index_canon::Names`, as it names
+**Decision.** `cond_id` is a dense id the index assigns per run, in whatever order it saves
+conditions; two runs may number the same conditions differently, as they may number
+instructions. `diff-index` names each `cond_id` by its set of `cond_guard` rows with `index_canon::Names`, as it names
 instructions by their signature rows (`ctadl-index-diff/src/insn.rs:220`). Names' Verus
 theorem (`index-canon/src/lib.rs`, `theorem_names`) then says two conditions, on either side,
 get one name exactly when they have the same rows; it needs no new proof. Like the
 instruction case, it assumes the comparison on `cond_guard` rows is a total order
 (`index-canon/src/lib.rs:1146-1147`), which is not proved. The SQL cross-check covers
-`cond_guard` (no instruction column). The other three tables name an instruction and are
+`cond_guard` (no instruction column). Its id-to-name joins are one to one (`function_id`,
+`import_id`, `xtask/src/diff_sql.rs:22-28`), so it gains a third kind of column: a
+condition, named in SQL by the sorted list of its `cond_guard` rows. That makes it an
+independent check of the `Names` path. The other three tables name an instruction and are
 outside it, as `assign` and `resolved_call` already are.
-**Instead of.** Saving the in-memory `Conds`/`Guard` handles, which are interned in run order
-(`ctadl-index/engines/simple/src/cond.rs:37-40`) and would differ between runs.
+**Instead of.** Numbering conditions by their rank in content order in the index, so two runs
+write the same ids: R11 asks only that `diff-index` find two runs identical, as the
+determinism test does for every index table (`ctadl-ascent/tests/integration/determinism.rs:1-9`).
 **Satisfies.** R11.
-**Reuses.** `Guard`'s content order (`cond.rs:295-296`); `index_canon::Names` and its theorem
+**Reuses.** `index_canon::Names` and its theorem
 (`index-canon/src/lib.rs:1139`); canonical instructions (`CanonInsn`,
 `ctadl-index-diff/src/insn.rs:1-38`).
 **Touches.** `ctadl-index-diff/src/table.rs:139-170`, `:360-387`, `:504-535`; a new
