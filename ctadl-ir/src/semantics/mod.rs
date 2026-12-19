@@ -35,6 +35,16 @@ The least labeling closed under the rules, over the program's unfolding:
 
 Every function is a root of the unfolding, and the observable is the union over instances.
 
+# Summary flows
+
+A summary (S14) is not computed: it holds the flows of the unfolding between a function's formal
+paths and its return, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`] of its own
+at its source, scope `Fixed` as the copy into a formal gives, in the function's root instances
+only. It flows into and out of callees like any label, and the flow holds when the label reaches
+its destination. Both ends are exact paths: unlike a source or a sink, neither takes in its
+`#value`, which a summary names as a path of its own. [`Outcome::summary_flows`] lists the flows
+that hold.
+
 # Bounds
 
 Two explicit inputs keep the evaluation finite, and each is an approximation of the semantics
@@ -73,6 +83,8 @@ pub enum Label {
     Class(String),
     /// A constant string.
     Str(String),
+    /// The seed of the [`SummaryFlow`] of this name.
+    Formal(String),
 }
 
 /// Whether a label may move backward along assignments (S4, S7).
@@ -118,6 +130,29 @@ pub struct Ports {
     pub seeds: Vec<Seed>,
     /// Paths of a function observed in every instance of it.
     pub observers: Vec<Observer>,
+    /// Flows between a function's formal paths and its return to check.
+    pub summary_flows: Vec<SummaryFlow>,
+}
+
+/// A flow of a function's summary (S14), `dst <- src`: whether a label at the formal path `src`
+/// reaches the path `dst` in the function's root instances.
+#[derive(Clone, Debug)]
+pub struct SummaryFlow {
+    pub function: String,
+    /// Names the flow in [`Outcome::summary_flows`].
+    pub name: String,
+    /// A path rooted at a formal.
+    pub src: AccessPath,
+    pub dst: SummaryDst,
+}
+
+/// The destination of a [`SummaryFlow`].
+#[derive(Clone, Debug)]
+pub enum SummaryDst {
+    /// A path rooted at a formal.
+    Formal(AccessPath),
+    /// A path of the first return value.
+    Return(Vec<PathSegment>),
 }
 
 /// A source at an access path: `label` at `path` and `path.#value`, scope `All`.
@@ -169,6 +204,8 @@ pub struct Outcome {
     /// The paths, each relative to its variable, at which the run placed any label (taint,
     /// target, class or string), the empty path included.
     pub labeled_paths: BTreeSet<Vec<PathSegment>>,
+    /// The names of the [`SummaryFlow`]s that hold.
+    pub summary_flows: BTreeSet<String>,
 }
 
 /// Puts every function of `program` in SSA form, pruning unreachable blocks first. A function
@@ -205,6 +242,7 @@ pub fn evaluate(program: &Program, ports: &Ports, config: &Config) -> Outcome {
 pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) -> Outcome {
     let mut eval = Eval::new(programs, ports, config);
     eval.run();
+    eval.outcome.summary_flows = eval.summary_flows();
     eval.outcome.labeled_paths = eval
         .cells
         .values()
@@ -221,6 +259,8 @@ pub fn evaluate_programs(programs: &[&Program], ports: &Ports, config: &Config) 
 enum Owner {
     Instance(usize),
     Global(crate::cir::Symbol),
+    /// The first return value of a root instance, as a caller's result receives it.
+    Return(usize),
 }
 
 /// A variable of one instance.
@@ -321,6 +361,40 @@ impl<'a> Eval<'a> {
             }
             _ => (Owner::Instance(inst), v.clone()),
         }
+    }
+
+    /// The first return value of root instance `inst`: its variable reference is a
+    /// placeholder, as a global's is.
+    fn return_var(inst: usize) -> Var {
+        (
+            Owner::Return(inst),
+            VariableRef::global(crate::cir::GlobalIdx::new(0)),
+        )
+    }
+
+    /// The names of the [`SummaryFlow`]s whose label reaches their destination in a root
+    /// instance of their function.
+    fn summary_flows(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for (inst, instance) in self.instances.iter().enumerate() {
+            if instance.depth != 0 {
+                continue;
+            }
+            let name = &self.function_of(inst).name;
+            for flow in self.ports.summary_flows.iter().filter(|f| &f.function == name) {
+                let (var, p) = match &flow.dst {
+                    SummaryDst::Formal(ap) => (self.var(inst, &ap.base), &ap.segments[..]),
+                    SummaryDst::Return(p) => (Self::return_var(inst), &p[..]),
+                };
+                if self
+                    .read(&var, p)
+                    .contains_key(&Label::Formal(flow.name.clone()))
+                {
+                    out.insert(flow.name.clone());
+                }
+            }
+        }
+        out
     }
 
     /// The function of instance `inst`.
@@ -516,6 +590,32 @@ impl<'a> Eval<'a> {
         }
         for obs in ports.observers.iter().filter(|o| o.function == f.name) {
             self.observe(inst, &obs.path, obs.name.clone());
+        }
+        let flows: Vec<&SummaryFlow> = ports
+            .summary_flows
+            .iter()
+            .filter(|flow| flow.function == f.name)
+            .collect();
+        if self.instances[inst].depth == 0 && !flows.is_empty() {
+            for flow in &flows {
+                let var = self.var(inst, &flow.src.base);
+                let label = Label::Formal(flow.name.clone());
+                self.add(&var, &flow.src.segments, [(&label, Scope::Fixed)]);
+            }
+            if flows
+                .iter()
+                .any(|flow| matches!(flow.dst, SummaryDst::Return(_)))
+            {
+                let dst = Self::return_var(inst);
+                for (_, b) in f.blocks.iter_enumerated() {
+                    if let Some(TerminatorKind::Return { args }) =
+                        b.terminator_opt().map(|t| &t.kind)
+                        && let Some(e) = args.first()
+                    {
+                        self.assign_exp(&dst, &[], inst, e, ParameterType::SharedFields);
+                    }
+                }
+            }
         }
         for (bb, block) in f.blocks.iter_enumerated() {
             for (i, stmt) in block.statements.iter().enumerate() {
