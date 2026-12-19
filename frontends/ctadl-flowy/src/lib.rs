@@ -393,7 +393,10 @@ impl FlowyProgram {
     /// return source.
     pub fn reference_summary_flows(
         &self,
-    ) -> (Vec<(SummaryFlow, &SummarySpec)>, Vec<(String, &'static str)>) {
+    ) -> (
+        Vec<(SummaryFlow, &SummarySpec)>,
+        Vec<(String, &'static str)>,
+    ) {
         let mut functions: Vec<_> = self.requirements.summary_requires.requires.iter().collect();
         functions.sort_by(|a, b| a.0.cmp(b.0));
         let mut flows = Vec::new();
@@ -413,9 +416,11 @@ impl FlowyProgram {
                     let base = match &port.base {
                         PortBase::Var(v) => v.clone(),
                         PortBase::Global(name) => VariableRef::global(
-                            self.program_info.program.globals.lookup(name).expect(
-                                "a summary names a declared global",
-                            ),
+                            self.program_info
+                                .program
+                                .globals
+                                .lookup(name)
+                                .expect("a summary names a declared global"),
                         ),
                         PortBase::Return(_) => unreachable!("a return source is skipped"),
                     };

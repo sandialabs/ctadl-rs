@@ -22,8 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use ctadl_ascent::codegen::flowy::{
-    Direction, ROWS, engine_run, flowy_index_facts, reference_run,
-    without_sinks_on_own_source,
+    Direction, ROWS, engine_run, flowy_index_facts, reference_run, without_sinks_on_own_source,
 };
 use ctadl_ascent::index_engine::{IndexConfig, taint_index_with_config};
 

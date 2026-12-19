@@ -97,9 +97,11 @@ pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requ
         ));
         ports.summary_flows.push(flow);
     }
-    requirements
-        .skipped
-        .extend(skipped.into_iter().map(|(name, why)| format!("{name} ({why})")));
+    requirements.skipped.extend(
+        skipped
+            .into_iter()
+            .map(|(name, why)| format!("{name} ({why})")),
+    );
     (ports, requirements)
 }
 
