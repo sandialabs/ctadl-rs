@@ -181,6 +181,22 @@ gives `r2` only `b`'s labels. Nothing is passed for a global at a call (G5). A c
 function without a body is zero assignments unless a model supplies them, and the analysis
 reports it, never hides it.
 
+Each parameter has a type (`ParameterType`, `ctadl-ir/src/cir/mod.rs:881`) saying which of its
+access paths the caller shares with the callee, and so which suffixes `t` the backward rule (S8)
+carries from `p_i.t` to `a_i.t` along the copy `p_i = a_i`:
+
+| type | shared suffixes | right for |
+| --- | --- | --- |
+| `copied` | none: the callee works on its own copy, fields and all | a C struct passed by value |
+| `shared_fields` (the default) | S8's: every one but the empty suffix and `#value` | a parameter whose root is the callee's own |
+| `shared` | every one, the empty suffix and `#value` included | a Java object reference, a C pointer: a handle whose root stands for contents the caller sees |
+
+A `shared` write-back lands on the argument `a_i` only. It does not move on along the caller's
+copies of `a_i`, which are other variables: `a = b; f(a)` gives `b` none of what `f` writes to
+its parameter's root. Rebinding a parameter (`p = q`) never reaches the caller, whatever its type:
+SSA (S16) makes that a new variable, and only what flows into the parameter's entry version is
+written back.
+
 **S11.** A function reference is a label: `x = ptr<f>` puts the target label `f` at `x`, and
 `x = new C` puts the class label `C`. An indirect call `r = (*e)(a_1, ..., a_n)` is the call of
 `f` for every target label `f` at `e` and `e.#value`; a virtual call is the same with the receiver's

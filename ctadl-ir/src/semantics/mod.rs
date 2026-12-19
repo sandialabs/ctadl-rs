@@ -18,7 +18,10 @@ The least labeling closed under the rules, over the program's unfolding:
   non-empty `t` other than `#value`.
 - **Values.** `y = value(p)` is the store `y.#value = p`.
 - **Calls** (S10, S11). A call to a function with a body is an *instance* of it: the copies
-  `p_i = a_i` into fresh formals, the body, and the copies `r_j = ret_j` back. A target label
+  `p_i = a_i` into fresh formals, the body, and the copies `r_j = ret_j` back. Along `p_i = a_i`,
+  the backward rule carries the suffixes the parameter's [`ParameterType`] shares: none for
+  `Copied`, S8's for `SharedFields`, and every one, the empty suffix and `#value` included, for
+  `Shared`. A target label
   (`ptr<f>`) at an indirect call's callee path, or at its `#value`, makes it a call of `f`, so
   instances appear as labels do. A call to a function without a body, or with no target, is
   zero assignments and is reported in [`Outcome::unresolved`].
@@ -50,7 +53,8 @@ use std::fmt;
 use crate::cir::path::{self, PathClass};
 use crate::cir::{
     AccessPath, BasicBlockIdx, CallEdges, CallObject, CallStyle, Exp, FunctionData, FunctionIdx,
-    PathSegment, Program, SourceInfo, StatementKind, TerminatorKind, Variable, VariableRef,
+    ParameterType, PathSegment, Program, SourceInfo, StatementKind, TerminatorKind, Variable,
+    VariableRef,
 };
 use crate::index::idx::Idx;
 
@@ -361,8 +365,18 @@ impl<'a> Eval<'a> {
             .unwrap_or_default()
     }
 
-    /// The assignment `dst.d = src.s` (S5–S8). `store` gives forward labels scope `All`.
-    fn assign(&mut self, dst: &Var, d: &[PathSegment], src: &Var, s: &[PathSegment], store: bool) {
+    /// The assignment `dst.d = src.s` (S5–S8). `store` gives forward labels scope `All`. `back`
+    /// says which suffixes move backward, as it would for a parameter `dst` of that type: S8's
+    /// rule is `SharedFields`, and a call's copy into a formal takes the formal's type.
+    fn assign(
+        &mut self,
+        dst: &Var,
+        d: &[PathSegment],
+        src: &Var,
+        s: &[PathSegment],
+        store: bool,
+        back: ParameterType,
+    ) {
         if path::classify(d) == PathClass::Void || path::classify(s) == PathClass::Void {
             return;
         }
@@ -390,7 +404,7 @@ impl<'a> Eval<'a> {
                 self.add(dst, &target, labels.keys().map(|l| (l, fwd_scope)));
             }
         }
-        // Backward (S8): labels of scope `All` at `dst.d.t`, `t` non-empty and not `#value`.
+        // Backward (S8): labels of scope `All` at `dst.d.t`, for each `t` that `back` shares.
         let dst_cells: Vec<(Vec<PathSegment>, Vec<Label>)> = self
             .cells
             .get(dst)
@@ -412,7 +426,12 @@ impl<'a> Eval<'a> {
             let Some(t) = path::strip_prefix(q, d) else {
                 continue;
             };
-            if t.is_empty() || t == [PathSegment::Value] {
+            let shared = match back {
+                ParameterType::Copied => false,
+                ParameterType::SharedFields => !t.is_empty() && t != [PathSegment::Value],
+                ParameterType::Shared => true,
+            };
+            if !shared {
                 continue;
             }
             let target = path::concat(s, &t);
@@ -420,18 +439,37 @@ impl<'a> Eval<'a> {
         }
     }
 
-    /// `dst.d = e`, with `e` read in instance `src_inst`.
-    fn assign_exp(&mut self, dst: &Var, d: &[PathSegment], src_inst: usize, e: &Exp) {
+    /// `dst.d = e`, with `e` read in instance `src_inst`; `back` as for [`Self::assign`].
+    fn assign_exp(
+        &mut self,
+        dst: &Var,
+        d: &[PathSegment],
+        src_inst: usize,
+        e: &Exp,
+        back: ParameterType,
+    ) {
         let store = !d.is_empty();
         let scope = if store { Scope::All } else { Scope::Fixed };
         match e {
-            Exp::Path(ap) => {
-                self.assign(dst, d, &self.var(src_inst, &ap.base), &ap.segments, store)
-            }
+            Exp::Path(ap) => self.assign(
+                dst,
+                d,
+                &self.var(src_inst, &ap.base),
+                &ap.segments,
+                store,
+                back,
+            ),
             // `y = value(p)` is the store `y.#value = p`.
             Exp::Value(ap) => {
                 let d = path::concat(d, &[PathSegment::Value]);
-                self.assign(dst, &d, &self.var(src_inst, &ap.base), &ap.segments, true)
+                self.assign(
+                    dst,
+                    &d,
+                    &self.var(src_inst, &ap.base),
+                    &ap.segments,
+                    true,
+                    back,
+                )
             }
             Exp::ObjectRef(obj) => {
                 let label = match obj {
@@ -466,14 +504,25 @@ impl<'a> Eval<'a> {
                 match &stmt.kind {
                     StatementKind::Assign { dest, sources } => {
                         let dst = self.var(inst, &dest.base);
+                        // SSA's entry binding `p@0 = p` continues the copy into the formal, so
+                        // it shares what the parameter's type shares.
+                        let back = match dest.base.variable {
+                            Variable::Param(idx)
+                                if dest.base.version == Some(0) && dest.segments.is_empty() =>
+                            {
+                                f.params[idx]
+                            }
+                            _ => ParameterType::SharedFields,
+                        };
                         for e in sources {
-                            self.assign_exp(&dst, &dest.segments, inst, e);
+                            self.assign_exp(&dst, &dest.segments, inst, e, back);
                         }
                     }
                     StatementKind::Phi { dest, operands } => {
                         let dst = self.var(inst, dest);
                         for (_, op) in operands {
-                            self.assign(&dst, &[], &self.var(inst, op), &[], false);
+                            let src = self.var(inst, op);
+                            self.assign(&dst, &[], &src, &[], false, ParameterType::SharedFields);
                         }
                     }
                     StatementKind::CallAssign { style, rets, args } => {
@@ -632,9 +681,9 @@ impl<'a> Eval<'a> {
         };
         let f = &self.programs[callee_program][callee];
         // `p_i = a_i`. Nothing is passed for a global (G5).
-        for (idx, arg) in args.iter().enumerate().take(f.num_parameters()) {
-            let formal = VariableRef::new_parameter(crate::cir::ParameterIdx::new(idx));
-            self.assign_exp(&self.var(child, &formal), &[], inst, arg);
+        for ((idx, &ty), arg) in f.params.iter_enumerated().zip(args) {
+            let formal = VariableRef::new_parameter(idx);
+            self.assign_exp(&self.var(child, &formal), &[], inst, arg, ty);
         }
         // `r_j = ret_j`, for every return.
         let returns: Vec<Vec<Exp>> = f
@@ -647,7 +696,8 @@ impl<'a> Eval<'a> {
             .collect();
         for ret in returns {
             for (r, e) in rets.iter().zip(ret.iter()) {
-                self.assign_exp(&self.var(inst, r), &[], child, e);
+                let back = ParameterType::SharedFields;
+                self.assign_exp(&self.var(inst, r), &[], child, e, back);
             }
         }
     }

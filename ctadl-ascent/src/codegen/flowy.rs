@@ -551,7 +551,6 @@ pub const ROWS: &[(&str, Direction)] = &[
     ("resolution ladder", Direction::Adds),
     ("backward alias rule", Direction::Loses),
     ("shared formals", Direction::Adds),
-    ("copied formals", Direction::Loses),
     ("object hop", Direction::Adds),
     ("copy_prop", Direction::Adds),
     ("mem2reg window", Direction::Loses),
