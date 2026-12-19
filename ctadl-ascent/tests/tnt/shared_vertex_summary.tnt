@@ -3,7 +3,7 @@
 // `cp_loop`, `cp_value` and `cp_field` copies its argument 0 into its argument 1, and is not
 // analyzed, so the endpoints in a body are only its parameters' at each call. Each function has
 // labels of its own.
-def cp_loop(a, b shared) {
+def cp_loop(a, shared b) {
 s:
   return;
 }
@@ -26,7 +26,7 @@ out:
 
 // A source and a sink on argument 1 at the call, a value: a value taint does not hop back along
 // the summary's copy, so there is no path.
-def cp_value(a, b shared) {
+def cp_value(a, shared b) {
 s:
   errsource(b, V);
   errsink(b, V);
@@ -41,7 +41,7 @@ s:
 
 // The same at field `f`: a field taint hops back to the argument the summary copies, and the
 // copy carries it forward again. The read of `y.f` puts `.f` among the paths.
-def cp_field(a, b shared) {
+def cp_field(a, shared b) {
 s:
   source(b.f, F);
   sink(b.f, F);

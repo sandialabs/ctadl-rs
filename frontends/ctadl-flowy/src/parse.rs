@@ -188,8 +188,8 @@ peg::parser! {
         rule params() -> Vec<Param<'input>> = "(" _ ps:(param() ** (_ "," _)) _ ")" { ps }
 
         rule param() -> Param<'input>
-            = name:ident() ty:(_ t:param_type() { t })?
-            { Param { name, ty: ty.unwrap_or(ParameterType::SharedFields) } }
+            = ty:param_type() _ name:ident() { Param { name, ty } }
+            / name:ident() { Param { name, ty: ParameterType::SharedFields } }
 
         rule param_type() -> ParameterType
             = kw("copied") { ParameterType::Copied }

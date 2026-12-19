@@ -9,7 +9,7 @@
 // The query carries the write-back on, along the copy and the load: the `shared formals` row.
 // parity: shared formals adds: SharedThroughCopy: errsink(%S)#0 <- %S
 // parity: shared formals adds: SharedThroughLoad: errsink(%S)#0 <- %S
-def SetValueShared(p shared) {
+def SetValueShared(shared p) {
 s:
   p.#value = source(S);
   return;

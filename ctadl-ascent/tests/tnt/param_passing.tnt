@@ -3,7 +3,7 @@
 
 // Rebinding a `shared_fields` parameter does not reach the caller, not even the fields of what
 // it was rebound to.
-def SharedFieldsRebind(p shared_fields, q)
+def SharedFieldsRebind(shared_fields p, q)
 where summaries [p.f </- q.f]
 {
 start:
@@ -12,7 +12,7 @@ start:
 }
 
 // Nor does rebinding a `shared` parameter: the caller's argument still names the same object.
-def SharedRebind(p shared, q)
+def SharedRebind(shared p, q)
 where summaries [p </- q, p.f </- q.f]
 {
 start:
@@ -21,7 +21,7 @@ start:
 }
 
 // A write after the rebinding lands on the new object, not on the caller's.
-def SharedRebindThenWrite(p shared, q, v)
+def SharedRebindThenWrite(shared p, q, v)
 where summaries [p.f </- v]
 {
 start:
@@ -31,7 +31,7 @@ start:
 }
 
 // A field write reaches the caller whether or not the root is shared.
-def FieldWriteSharedFields(p shared_fields, v)
+def FieldWriteSharedFields(shared_fields p, v)
 where summaries [p.f <- v]
 {
 start:
@@ -39,7 +39,7 @@ start:
   return;
 }
 
-def FieldWriteShared(p shared, v)
+def FieldWriteShared(shared p, v)
 where summaries [p.f <- v]
 {
 start:
@@ -48,7 +48,7 @@ start:
 }
 
 // Nothing a callee writes to a `copied` parameter reaches the caller: not a field write,
-def FieldWriteCopied(p copied, v)
+def FieldWriteCopied(copied p, v)
 where summaries [p.f </- v]
 {
 start:
@@ -57,7 +57,7 @@ start:
 }
 
 // nor a callee's write to the argument it was passed, though that write reaches this function.
-def CallWritesCopied(p copied, v)
+def CallWritesCopied(copied p, v)
 where summaries [p.f </- v]
 {
 start:

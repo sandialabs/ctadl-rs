@@ -24,26 +24,26 @@ start:
   return;
 }
 
-def get_strips(im shared, h):1 {
+def get_strips(shared im, h):1 {
 start:
   sink_strips(h);
   return h;
 }
 
-def get_tiles(im shared, h):1 {
+def get_tiles(shared im, h):1 {
 start:
   sink_tiles(h);
   return h;
 }
 
-def put_never(im shared, h):1 {
+def put_never(shared im, h):1 {
 start:
   sink_clean(h);
   return h;
 }
 
 // Installs the targets. No indirect call here.
-def pick(im shared) {
+def pick(shared im) {
 start:
   goto tiled, strips;
 tiled:

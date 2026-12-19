@@ -1,7 +1,7 @@
 // Every construct of the PEG grammar in frontends/ctadl-flowy/src/parse.rs, for the grammar test.
 var g;
 
-def callee(a copied, b shared_fields, c shared): 1
+def callee(copied a, shared_fields b, shared c): 1
 where summaries [return <- a, b.f </- c.#value, return.deref <-* a.[8], c </-* b]
 {
 entry:

@@ -45,7 +45,7 @@ program       = { def } ;
 def           = "var" variable ";"
               | "def" function_name "(" [ param { "," param } ] ")" [ ":" int ] [ where ]
                 "{" { block } "}" ;
-param         = variable [ "copied" | "shared_fields" | "shared" ] ;
+param         = [ "copied" | "shared_fields" | "shared" ] variable ;
 where         = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
 entry         = access_path ( "<-" | "</-" | "<-*" | "</-*" ) access_path ;
 block         = block_label ":" { stmt } terminator ;
@@ -106,7 +106,8 @@ s:
 **F4.** `def F(p_0, ..., p_n): k where summaries [...] { blocks }` defines `F`.
 
 - **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
-  `shared`, default `shared_fields`) is the IR's `ParameterType`: which of its access paths the
+  `shared`, default `shared_fields`), written before its name (`shared p`), is the IR's
+  `ParameterType`: which of its access paths the
   caller shares with the callee, and so which of the callee's writes to it reach the caller's
   argument ([ir.md S10](ir.md#calls)). A parameter may not have a global's name.
 - **`: k`** is the return arity, 0 when absent. Every `return` must carry `k` values and Flowy

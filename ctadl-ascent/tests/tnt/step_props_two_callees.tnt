@@ -17,14 +17,14 @@ start:
   return;
 }
 
-def get_a(im shared, h):1 {
+def get_a(shared im, h):1 {
 start:
   sink(h, Height);
   sink_a(h);
   return h;
 }
 
-def get_b(im shared, h):1 {
+def get_b(shared im, h):1 {
 start:
   sink(h, Height);
   sink_b(h);

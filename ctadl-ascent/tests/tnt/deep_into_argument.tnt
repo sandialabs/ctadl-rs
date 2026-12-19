@@ -3,7 +3,7 @@
 // first argument, and from there reaches the caller's `b`, the object that argument holds. The
 // write reaches the caller because `dst` is `shared`: under `shared_fields`, a write to a
 // parameter's `#value` stays in the callee.
-def fill(dst shared, src)
+def fill(shared dst, src)
 {
 start:
   return;

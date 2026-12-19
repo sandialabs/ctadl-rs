@@ -10,7 +10,7 @@ start:
   return w;
 }
 
-def f(this shared, o shared)
+def f(shared this, shared o)
 where summaries [this.x.#value <-* this.y, this.z.#value <-* o, this.x </- this.y]
 {
 start:

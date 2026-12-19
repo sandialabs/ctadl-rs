@@ -9,15 +9,15 @@ def value_sf(p, x)
 where summaries [p.#value </- x]
 { start: return; }
 
-def value_sh(p shared, x)
+def value_sh(shared p, x)
 where summaries [p.#value <- x]
 { start: return; }
 
-def whole_sf(p shared_fields, x)
+def whole_sf(shared_fields p, x)
 where summaries [p </- x]
 { start: return; }
 
-def whole_sh(p shared, x)
+def whole_sh(shared p, x)
 where summaries [p <- x]
 { start: return; }
 
@@ -25,7 +25,7 @@ def field_sf(p, x)
 where summaries [p.f <- x]
 { start: return; }
 
-def field_cp(p copied, x)
+def field_cp(copied p, x)
 where summaries [p.f </- x]
 { start: return; }
 

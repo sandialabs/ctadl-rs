@@ -353,7 +353,7 @@ pub fn check_source(artifact_name: &str, contents: &str) -> SourceCheck {
                                  copy (a Java primitive, such as a long handle, is passed by value)"
                             ),
                             format!(
-                                "for an object or array, declare it '{p} shared'; for a primitive, \
+                                "for an object or array, declare it 'shared {p}'; for a primitive, \
                                  keep the data in a field below it ('{p}.st = ...') or return it"
                             ),
                         )
@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn warns_about_statements_that_mean_nothing() {
         let src = "def F(a, b) {\ns:\n  return;\n}\n\
-                   def G(o shared, i shared) {\ns:\n  o = value(i);\n  F(i);\n  nope(i);\n  \
+                   def G(shared o, shared i) {\ns:\n  o = value(i);\n  F(i);\n  nope(i);\n  \
                    t = ptr<missing>;\n  return;\n}\n";
         let c = check_source("t", src);
         assert_eq!(
@@ -495,7 +495,7 @@ mod tests {
         // `a.#value` on a parameter that is not `shared` (a Java long handle) and anything below
         // a `copied` one is the callee's own; a field below an unshared one and the value of a
         // shared one reach the caller.
-        let src = "def F(a, a_hi, o shared, c copied) {\ns:\n  a.#value = value(o);\n  \
+        let src = "def F(a, a_hi, shared o, copied c) {\ns:\n  a.#value = value(o);\n  \
                    a.st = value(o);\n  o.#value = value(a);\n  c.f = value(o);\n  return;\n}\n";
         let c = check_source("t", src);
         assert_eq!(

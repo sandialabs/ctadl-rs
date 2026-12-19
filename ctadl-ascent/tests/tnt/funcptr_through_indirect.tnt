@@ -29,26 +29,26 @@ start:
   return;
 }
 
-def encode(c shared, v) {
+def encode(shared c, v) {
 start:
   sink_up(v);
   return;
 }
 
-def decode(c shared, v) {
+def decode(shared c, v) {
 start:
   sink_clean(v);
   return;
 }
 
-def init(c shared) {
+def init(shared c) {
 start:
   c.enc = ptr<encode>;
   c.dec = ptr<decode>;
   return;
 }
 
-def setup(c shared, fn) {
+def setup(shared c, fn) {
 start:
   fn(c);
   return;
