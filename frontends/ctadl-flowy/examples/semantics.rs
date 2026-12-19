@@ -67,25 +67,12 @@ fn main() -> ExitCode {
     let run = common::evaluate_flowy(&args.file, &text, &config);
     let o = &run.outcome;
 
-    if o.truncated.is_empty() {
-        println!("truncated: no");
-    } else {
-        let bounds: Vec<String> = o.truncated.iter().map(|b| b.to_string()).collect();
-        println!("truncated by: {}", bounds.join(", "));
-    }
     println!("source/sink observed:");
     if o.observed.is_empty() {
         println!("  // expect: none");
     }
     for line in common::rendered(o) {
         println!("  // expect: {line}");
-    }
-    let failures = run.assertion_failures();
-    if !failures.is_empty() {
-        println!("!!! assertions that fail:");
-        for f in &failures {
-            println!("  {f}");
-        }
     }
     if !o.unresolved.is_empty() {
         println!("unresolved calls:");
@@ -111,6 +98,19 @@ fn main() -> ExitCode {
     println!("labeled paths:");
     for p in &o.labeled_paths {
         println!("  {:?}", path_to_string(p));
+    }
+    let failures = run.assertion_failures();
+    if !failures.is_empty() {
+        println!("!!! assertions that fail:");
+        for f in &failures {
+            println!("  {f}");
+        }
+    }
+    if o.truncated.is_empty() {
+        println!("truncated: no");
+    } else {
+        let bounds: Vec<String> = o.truncated.iter().map(|b| b.to_string()).collect();
+        println!("truncated by: {}", bounds.join(", "));
     }
     if failures.is_empty() {
         ExitCode::SUCCESS
