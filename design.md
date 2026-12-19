@@ -61,18 +61,23 @@ guards inline in each row, which repeats variable-length data on every edge.
 
 **Decision.** `cond_id` is the rank of the condition's canonical content (its sorted guards:
 kind, function, variable, path, outcomes) among all saved conditions, so two runs number
-the same conditions the same way. `diff-index` canonicalizes `cond_id` columns by joining
-them to their `cond_guard` content, as it joins `import_id`. The SQL cross-check covers
+the same conditions the same way. `diff-index` does not rely on that numbering: it names
+each `cond_id` by its set of `cond_guard` rows with `index_canon::Names`, as it names
+instructions by their signature rows (`ctadl-index-diff/src/insn.rs:220`). Names' Verus
+theorem (`index-canon/src/lib.rs`, `theorem_names`) then says two conditions, on either side,
+get one name exactly when they have the same rows; it needs no new proof. Like the
+instruction case, it assumes the comparison on `cond_guard` rows is a total order
+(`index-canon/src/lib.rs:1146-1147`), which is not proved. The SQL cross-check covers
 `cond_guard` (no instruction column). The other three tables name an instruction and are
 outside it, as `assign` and `resolved_call` already are.
 **Instead of.** Saving the in-memory `Conds`/`Guard` handles, which are interned in run order
 (`ctadl-index/engines/simple/src/cond.rs:37-40`) and would differ between runs.
 **Satisfies.** R11.
-**Reuses.** `Guard`'s content order (`cond.rs:295-296`); `diff-index`'s name join for
-`import_id` (`ctadl-index-diff/src/table.rs:298-311`); canonical instructions (`CanonInsn`,
+**Reuses.** `Guard`'s content order (`cond.rs:295-296`); `index_canon::Names` and its theorem
+(`index-canon/src/lib.rs:1139`); canonical instructions (`CanonInsn`,
 `ctadl-index-diff/src/insn.rs:1-38`).
-**Touches.** `ctadl-index-diff/src/table.rs:139-170`, `:360-387`, `:504-535`;
-`xtask/src/diff_sql.rs:32-88`.
+**Touches.** `ctadl-index-diff/src/table.rs:139-170`, `:360-387`, `:504-535`; a new
+conditions module beside `ctadl-index-diff/src/insn.rs`; `xtask/src/diff_sql.rs:32-88`.
 
 ### D3. The settlement pass: one program after the fixpoint, keyed by guard
 
