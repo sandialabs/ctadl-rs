@@ -12,15 +12,16 @@ the conditions themselves, and a settlement table: for each call and each guard 
 callee, how the caller meets it. The query's search state gains a context, interned to one
 id: the guards the path has assumed about the root function's parameters, and what each
 tracked guard of the current function needs. A conditional edge is taken only if its
-condition can hold in that context. A state whose assumptions no known entry chain meets is
-never created.
+condition can hold in that context, and a call or return is crossed only if the path's
+assumptions survive it. Assumptions left open are allowed (R3); nothing depends on entry
+points.
 
 ```
  index fixpoint ──► edge, resolve (with Conds) ──► settle pass (D3) ──► settle
         │                                                                  │
         ▼                                                                  ▼
  cond_edge, cond_call, cond_guard (D1)                                 settle (D1)
-        └────────────────────────► query: CompactGraph + context (D5-D8) ◄┘
+        └────────────────────────► query: CompactGraph + context (D5-D7) ◄┘
 ```
 
 ## Decisions
@@ -124,16 +125,17 @@ struct Ctx { assumed: GuardSet, needs: Map<GuardId, Antichain<GuardSet>> }
 ```
 
 The **root** is the function the path was last `Free` in. `assumed` holds the guards over the
-root's parameters that the path's conditional steps relied on, which the root's callers must
-meet. `needs` is only non-empty while `Restricted`. It says, for each tracked guard of the
-current function, the alternative sets of root guards under which the entry chain since the
-root makes it hold (`∅` means it holds outright). A guard missing from `needs` does not hold.
+root's parameters that the path's conditional steps relied on. They stay open unless the
+path returns from the root, where the call it returns through must meet them. `needs` is only non-empty while `Restricted`. It says, for each tracked guard of the
+current function, the alternative sets of root guards under which the calls the path took
+since the root make it hold (`∅` means it holds outright). A guard missing from `needs` does not hold.
 In a `Free` state the current function is the root and each guard needs itself. `CtxId` 0
 is the empty context.
 **Instead of.** A bitset of held guards per state, as `intent.md` sketched. That cannot
-express a path that starts inside a function (or arrives by a Return or a Global step) and
-relies on a guard its callers have not yet met. The search has no entry chain there
-(`ctadl-ascent/src/query_engine/search.rs:128-137`), and R3 needs exactly that case.
+express a path that relies on a guard no call it took has met: a source inside `h`, or a
+path that arrives by a Return or a Global step, where the search has no caller
+(`ctadl-ascent/src/query_engine/search.rs:128-137`). R3 allows that path, and if it later
+returns out of `h`, the guard must still be checked at that call.
 **Satisfies.** R1-R3.
 **Reuses.** The sweep's `LazyAnnotation` and its `expand`, which can prune an edge
 (`ctadl-ir/src/graph/mod.rs:255-257`). The visited key already includes the annotation
@@ -156,36 +158,23 @@ otherwise):
   caller, combined.
 - **Return** at `t` (only `Free`): every guard in `assumed` must settle at `t`. Choose one
   `settle` row each, and take the call's `c` in the caller. The by-guards and the guards of
-  `d` become the caller's `assumed`.
-- **Global**: `assumed` must be feasible (D7). The new state is `Free` with the empty context.
+  `d` become the caller's `assumed`. A guard with no row at `t` prunes the step.
+- **Global**: the new state is `Free` with the empty context. The path's assumptions about
+  the function it left stay open (R3).
 
 A disjunctive condition is several `cond_edge` rows, so several edges.
 **Instead of.** Checking conditions only at the end of a path, which needs the whole path's
 history in the state.
+**Invariants.** Every discovered state lies on a consistent path. So first-visit sink
+matching and absorption (`ctadl-ascent/src/query_engine/answer.rs:483-491`) stay sound: the
+first state to reach a sink is a valid finding.
 **Satisfies.** R1 (depth: `needs` composes across any number of calls), R2 (edges, and calls and
 returns, take their condition), R3.
 **Reuses.** `state_after`'s structure (`search.rs:128-137`); `successors_cut`'s Call and
 Return loops (`compact.rs:1676-1708`).
 **Touches.** `compact.rs:1467-1708`.
 
-### D7. Infeasible contexts are never created
-
-**Decision.** `feasible(f, A)` holds when `A` is empty, or some call `t` of `f` in `q` settles
-every guard of `A` (one `settle` row each, plus the call's condition) into an `A'` with
-`feasible(q, A')`. A function with no callers settles nothing (C2a: no ⊤ fallback). The query
-computes it on demand, memoized by `(f, A)`, as a least fixpoint that handles recursion. Any
-step whose new `assumed` is infeasible is pruned.
-**Instead of.** A saved "feasible" table (`relations.md`, optional tables): it would be keyed
-by sets of guards, which the index cannot list in advance. Checking feasibility only at
-sinks: sink matching counts a vertex on its first visit, whatever the state
-(`ctadl-ascent/src/query_engine/answer.rs:483-491`), so an infeasible state that reached a
-sink first would mask a feasible one.
-**Satisfies.** R3, and keeps first-visit sink matching and absorption sound under D5.
-**Reuses.** `settle` and `final_call`; nothing new is saved.
-**Invariants.** Every discovered state's `assumed` is feasible from its root.
-**Touches.** new module beside `compact.rs`; `answer.rs:478-494` (unchanged, relies on it).
-
-### D8. Where it lives in the graph, and the context-free path
+### D7. Where it lives in the graph, and the context-free path
 
 **Decision.** `CompactGraph` gets a `cond_by_src` adjacency for `cond_edge` rows, labelled
 with their `CondId`, and a side table of conditional calls keyed by `(site, target)`. The
@@ -200,7 +189,7 @@ states, keys and memory are main's. Path replay (`search.rs:242-260`) and
 **Reuses.** `Adjacency` (`compact.rs:569-637`), `SideTable` (`compact.rs:497-552`).
 **Touches.** `compact.rs:675-706`, `:737-1207`; `search.rs:242-260`, `:338-393`.
 
-### D9. Format version and documentation
+### D8. Format version and documentation
 
 **Decision.** `INDEX_FORMAT_VERSION` goes from 9 to 10 with a line in its history. The four
 tables are required on load, not `absent_is_empty`, so a version-9 index is refused by the
@@ -208,13 +197,13 @@ existing check. `docs/spec.md` (Summaries) and `docs/query.md` (`Paths`) get the
 for. The register gains rows only for what is still not honoured (none expected beyond the
 existing non-goals).
 **Instead of.** Loading missing tables as empty (`schema.rs:95-97`), which would make old
-indexes silently lose R1 (C5a).
+indexes silently lose R1 (the requirements' C4, option a).
 **Satisfies.** R7, R8.
 **Reuses.** `check_index_config` (`ctadl-import/src/project.rs:1049-1073`).
 **Touches.** `ctadl-import/src/project.rs:177-209`; `docs/spec.md:200-203`;
 `docs/query.md:65-72`; `docs/limitations.md:62-90`.
 
-### D10. How we know it's right
+### D9. How we know it's right
 
 **Decision.** Three oracles, none of which asks the reference interpreter about a path that
 starts mid-program. The reference runs a whole program from its roots and can't answer that.
@@ -224,15 +213,16 @@ starts mid-program. The reference runs a whole program from its roots and can't 
   - the repro, and the same condition decided one and two calls up;
   - a conditional call;
   - a Return out of a conditional edge;
-  - a source inside `h` with a caller that meets the guard (`sink`) and without one (`errsink`).
+  - a source inside `h` taking its conditional edge, reported whoever calls `h` (R3), and the
+    same path returning to a caller that fails the guard, where the return is pruned.
 
   The cases that start mid-program go in a subdirectory with its own runner, as
   `tests/tnt/cartesian/` has (`ctadl-ascent/tests/cartesian_flowy.rs:11-45`), outside
   reference parity. Whole-program cases stay top-level, so
   `engines_match_the_reference_up_to_the_register` still checks them (R4).
-- **A cloning oracle** (D11).
+- **A path oracle** (D10).
 - **Settlement against `Report`.** For every conditional decision, the functions where
-  `settle` makes its condition feasible with nothing assumed must equal those where
+  composing `settle` rows up from the decision leaves no guard open must equal those where
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
 R9 and R10 are checked by `diff-index`/`diff-query` against main, and R11 by two runs
@@ -244,52 +234,57 @@ edge can offer an earlier one.
 **Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`.
 **Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory).
 
-### D11. The cloning oracle
+### D10. The path oracle
 
-**Decision.** A new checker, for the user to vet. It copies each function once per call
-chain from the roots, with recursion bounded. In each copy every guard is decided, so the
-copy's index has no conditional rows. Main's condition-free query on the copies, mapped back
-to the original functions, must equal the new query on the original. The query still starts
-anywhere: a source inside `h` is in every copy of `h`. An uncalled function has one copy with
-nothing known about its parameters, which is C2a by construction.
-It runs on generated small programs (function pointers and dispatch through forwarding chains
-of depth 1-3) written so that `callee cells merge`, which cloning undoes, does not arise. A
-difference is a bug, or a register row to name.
-**Instead of.** The reference interpreter, which runs a whole program from its roots and
-cannot judge a path that starts mid-program.
+**Decision.** A brute-force checker over a saved index, for small programs, for the user to
+vet. It enumerates every path of the taint graph up to a length bound, with the query's
+call/return discipline (`search.rs:128-137`), and keeps each path's whole sequence of steps.
+For each path it decides consistency straight from the definition (requirements, Terms):
+- it carries each conditional step's condition along the path's own calls and returns, by
+  those calls' `settle` rows;
+- the path is consistent if some choice of rows makes every condition hold or leaves it open.
+
+The (source, sink) pairs with a consistent path must equal the query's findings. It shares
+the `settle` table, which `Report` checks (D9), but none of D5-D6's machinery: contexts,
+interning, antichains, memoized transitions.
+It runs on generated small programs: function pointers and dispatch through forwarding chains
+of depth 1-3, with returns and globals mixed in.
+**Instead of.** Cloning each function per call chain from the roots. That is an entry-point
+notion (`intent.md`, Assumptions), and it would treat open conditions as false. Also instead
+of the reference interpreter, which cannot judge a path that starts mid-program.
 **Satisfies.** Checks R1-R3 at depth, beyond the hand-written cases.
-**Reuses.** Main's query, with no knowledge of conditions, as the trusted side.
+**Reuses.** The `CompactGraph` built from the index (`compact.rs:737`), walked without the
+sweep.
 **Touches.** a new test binary.
 
-### D12. Cost
+### D11. Cost
 
 **Decision.**
 - **Index.** The settle pass is one positive stratum over at most (calls into
   tracked functions) × (tracked guards) keys: about 205 carried rows over 59 functions on
   Kong (`relations.md`). The main fixpoint is unchanged. Its input copy is the call-argument
   slice of `points`, not all of it.
-- **Query, no conditional rows.** It is main's instantiation (D8): same states and memory.
+- **Query, no conditional rows.** It is main's instantiation (D7): same states and memory.
 - **Query, conditional rows.** The visited key grows by 4 bytes (`CtxId`) on every state of
   that run (about 50-60 B per state today). States multiply only in functions on a path down
   to a conditional edge or call, by the number of distinct contexts there, which is bounded
-  by alternative sets of at most 5 tracked guards per function on Kong. `feasible` is
-  memoized and small.
+  by alternative sets of at most 5 tracked guards per function on Kong.
 
 No path becomes asymptotically worse; the worst case is multiplicative in tracked guards per
 function, measured small.
 **Satisfies.** R6.
 **Reuses.** `AnswerStats` state counts (`answer.rs:113-127`); `xtask deep_eval`'s memguarded
 runs and its 100x criterion (`xtask/src/deep_eval.rs:1725`).
-**Touches.** nothing beyond D3 and D8.
+**Touches.** nothing beyond D3 and D7.
 
 ## Riskiest part
 
 The query's state count on Kong. A callee entered from many callers that pass different
 guards gets one copy of each of its states per distinct `needs`, even on paths that never
-take a conditional edge. D12's bound rests on measured guard counts, not a proof. Limit:
+take a conditional edge. D11's bound rests on measured guard counts, not a proof. Limit:
 `needs` holds only the tracked guards of the current function (those its own or its
 callees' conditions use), and a context with no needed guards is `CtxId` 0. It shows up on
-the first Kong query run after D5-D8. Counting states per context then tells whether the
+the first Kong query run after D5-D7. Counting states per context then tells whether the
 tracked set must be narrowed further.
 
 ## Corrections to requirements
