@@ -243,7 +243,10 @@ starts mid-program. The reference runs a whole program from its roots and can't 
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
 R10 and R11 are checked by `diff-index`/`diff-query` against main, and R12 by two runs
-compared with `diff-index`.
+compared with `diff-index`. On Kong and apisix, findings are compared with main's by source
+and sink. A finding whose path differs is listed, not failed (accepted 2026-12-18): the sweep
+keeps the first route to each state (`ctadl-ir/src/graph/sweep.rs:382`), and a conditional
+edge can offer an earlier one.
 **Satisfies.** R5, R10-R12; checks R1-R4 and R6.
 **Reuses.** `flowy::check`; the Cartesian runner's pattern; `Report`; main's query.
 **Touches.** `ctadl-ascent/tests/tnt/` (a new subdirectory); a new test binary for the
@@ -286,7 +289,4 @@ None.
 
 ## Concerns
 
-- C1. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
-  vertex now has several states. The reported path for a finding may differ from main's
-  where a conditional edge offers an earlier route. R11 covers only inputs with no
-  conditional rows, so this is allowed, but `diff-query` on Kong will show it.
+None open.
