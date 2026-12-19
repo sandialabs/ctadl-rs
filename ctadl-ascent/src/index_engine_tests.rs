@@ -395,25 +395,35 @@ const SRC_NESTED_TARGET: &str = r"
         return call(&c, x) + call(&b, x);
     }";
 
+/// Whether this is the child process that runs only `index_engine_tests::<test>`. If not,
+/// runs that child, asserts that it passed, and returns false. A test that reads process-wide
+/// state, which the tests on other threads change, does its checks in the child.
+fn in_own_process(test: &str) -> bool {
+    const CHILD_ENV: &str = "CTADL_TEST_IN_OWN_PROCESS";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        return true;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("index_engine_tests::{test}"),
+            "--test-threads",
+            "1",
+        ])
+        .env(CHILD_ENV, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child failed");
+    false
+}
+
 /// The fixpoint interns no `Path`, `Str`, `CallTargetObject` or `CallDispatchKey`. The
 /// interners are process-wide and the other tests in this binary intern into them from other
 /// threads, so the test re-runs itself as a child process that runs nothing else, and the child
 /// does the checking.
 #[test]
 fn fixpoint_interns_nothing() {
-    const CHILD_ENV: &str = "CTADL_TEST_FIXPOINT_INTERNS_NOTHING";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "index_engine_tests::fixpoint_interns_nothing",
-                "--test-threads",
-                "1",
-            ])
-            .env(CHILD_ENV, "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "the child failed");
+    if !in_own_process("fixpoint_interns_nothing") {
         return;
     }
     for src in [SRC, SRC_OFFSETS, SRC_NESTED_TARGET] {
@@ -443,6 +453,64 @@ fn fixpoint_interns_nothing() {
             "the fixpoint interned {interned:?}"
         );
     }
+}
+
+/// Two calls through function pointers, one feeding the other, with two candidates each: the
+/// conditions on `compose`'s summary are conjunctions of a guard on each pointer, and its return
+/// holds under several of them.
+const SRC_COMPOSE: &str = r"
+    int id(int p) { return p; }
+    int twice(int p) { return p + p; }
+    int compose(int (*f)(int), int (*g)(int), int x) { return f(g(x)); }
+    int wrap(int a) { return compose(id, twice, a) + compose(twice, id, a); }";
+
+/// A run's profile counts the work of its condition lattice: `Conds::and` calls, the memo's
+/// hits and misses, joins, and, in the Cartesian mode only, merges. The counters are
+/// process-wide, so the test runs in its own process.
+#[test]
+fn a_run_counts_its_conds_work() {
+    if !in_own_process("a_run_counts_its_conds_work") {
+        return;
+    }
+    let (program, _) = program_from_string(SRC_COMPOSE);
+    let (facts, source_info) = index_program(program);
+    let run = |cond_mode| {
+        let config = IndexConfig {
+            cond_mode,
+            ..IndexConfig::default()
+        };
+        let result = taint_index_with_config(facts.clone(), config, Some(&source_info.sites));
+        assert!(result.stats.profile.reached_fixpoint);
+        result.stats.profile.conds_work
+    };
+    let mut first = None;
+    for mode in [CondMode::Dnf, CondMode::Cartesian] {
+        let w = run(mode);
+        first.get_or_insert(w);
+        assert!(w.and_calls > 0, "{mode:?}: {w:?}");
+        assert!(w.and_memo_misses > 0, "{mode:?}: {w:?}");
+        assert!(
+            w.and_memo_hits + w.and_memo_misses <= w.and_calls,
+            "{mode:?}: {w:?}"
+        );
+        assert!(
+            w.and_memo_lost_stores <= w.and_memo_misses,
+            "{mode:?}: {w:?}"
+        );
+        assert!(w.joins > 0, "{mode:?}: {w:?}");
+        assert_eq!(
+            w.cartesian_merges > 0,
+            mode == CondMode::Cartesian,
+            "{mode:?}: {w:?}"
+        );
+    }
+    // The memo outlives a run, and the conditions are interned the same: a second DNF run finds
+    // in it what the first computed.
+    let (first, again) = (first.unwrap(), run(CondMode::Dnf));
+    assert!(
+        again.and_memo_misses < first.and_memo_misses,
+        "{first:?} then {again:?}"
+    );
 }
 
 /// A memory limit stops the engine. A one-byte limit stops each run at its first check, so two

@@ -63,6 +63,7 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     deep::seed(&mut h, rest.deep_summary);
 
     let interned_before = MemoryProfile::frozen_interner_entries();
+    let conds_before = cond::work();
     let fixpoint_start = Instant::now();
     let mut stop_policy = StopPolicy::new(index_timeout, index_memory_limit);
     let stop = || {
@@ -81,6 +82,7 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     let force_partial = config.force_partial;
     let reached_fixpoint = ran_to_fixpoint && force_partial.is_none();
     let fixpoint_secs = fixpoint_start.elapsed().as_secs_f64();
+    stats.profile.conds_work = cond::work().since(&conds_before);
     let interned = stats::Interned {
         before: interned_before,
         after: MemoryProfile::frozen_interner_entries(),
