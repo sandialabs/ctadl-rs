@@ -13,9 +13,7 @@ The two are one language; the extension says which harness runs a file. `ctadl i
 code and tests can cite them. Every example below is a program the test of F17 runs, and each
 names the fixture it is taken from.
 
-The grammar in `frontends/ctadl-flowy/src/parse.rs:169` is authoritative. The tree-sitter grammar,
-`frontends/ctadl-flowy/tree-sitter-flowy/grammar.js`, is a port of it for editors that nothing in
-the workspace builds; where the two differ ([Gaps](#gaps)), it is wrong.
+The grammar is in `frontends/ctadl-flowy/src/parse.rs:169`.
 
 ## Syntax
 
@@ -741,6 +739,3 @@ Where the implementation does not yet match the design above:
 - The `.tnt` harness and `ctadl import` compile a file as one program
   (`ctadl-ascent/src/codegen/flowy.rs:298`), so a `// --- program ---` line in a `.tnt` file is a
   comment there, while reference parity and the pass differential split it.
-- The tree-sitter grammar accepts a statement `y = [x := e];` the language does not have, and
-  rejects `.#value` and `value(..)` (it fails on five fixtures, such as
-  `frontends/ctadl-flowy/tests/semantics/s17_ports.flowy`).
