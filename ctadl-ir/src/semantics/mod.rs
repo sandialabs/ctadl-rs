@@ -39,8 +39,9 @@ Every function is a root of the unfolding, and the observable is the union over 
 
 Two explicit inputs keep the evaluation finite, and each is an approximation of the semantics
 in the direction that loses flows: [`Config::path_bound`] drops labels at paths longer than it,
-and [`Config::depth`] drops calls nested deeper than it. [`Outcome::truncated`] says whether
-either bound was reached, so a test can tell "not derived" from "not explored".
+and [`Config::depth`] drops calls nested deeper than it. A third, [`Config::path_set`], drops
+labels at paths outside a given set, independently of the path bound. [`Outcome::truncated`]
+says whether any bound was reached, so a test can tell "not derived" from "not explored".
 
 # Input
 
@@ -83,13 +84,16 @@ pub enum Scope {
     All,
 }
 
-/// The two bounds that keep the evaluation finite. See the module documentation.
-#[derive(Clone, Copy, Debug)]
+/// The bounds of the evaluation. See the module documentation.
+#[derive(Clone, Debug)]
 pub struct Config {
     /// The longest path, in segments, a label is kept at.
     pub path_bound: usize,
     /// The deepest call nesting instantiated below a root.
     pub depth: usize,
+    /// When set, the only paths, each relative to its variable, a label is kept at. The empty
+    /// path and `#value` are always allowed: sources place their labels there.
+    pub path_set: Option<BTreeSet<Vec<PathSegment>>>,
 }
 
 impl Default for Config {
@@ -97,6 +101,7 @@ impl Default for Config {
         Config {
             path_bound: 6,
             depth: 5,
+            path_set: None,
         }
     }
 }
@@ -238,6 +243,7 @@ struct Eval<'a> {
     programs: &'a [&'a Program],
     ports: &'a Ports,
     config: &'a Config,
+    path_set: Option<BTreeSet<Vec<PathSegment>>>,
     by_name: HashMap<&'a str, (usize, FunctionIdx)>,
     instances: Vec<Instance>,
     cells: HashMap<Var, BTreeMap<Vec<PathSegment>, Labels>>,
@@ -268,10 +274,16 @@ impl<'a> Eval<'a> {
                 children: HashMap::new(),
             })
             .collect();
+        let path_set = config.path_set.clone().map(|mut set| {
+            set.insert(vec![]);
+            set.insert(vec![PathSegment::Value]);
+            set
+        });
         Eval {
             programs,
             ports,
             config,
+            path_set,
             by_name,
             instances,
             cells: HashMap::new(),
@@ -319,8 +331,8 @@ impl<'a> Eval<'a> {
         &self.programs[program][function]
     }
 
-    /// Adds `labels` at `var.p`, which must be a location within the path bound, each with at
-    /// least `scope`.
+    /// Adds `labels` at `var.p`, which must be a location within the path bound and the path
+    /// set, each with at least `scope`.
     fn add<'l>(
         &mut self,
         var: &Var,
@@ -331,6 +343,12 @@ impl<'a> Eval<'a> {
             return;
         }
         if p.len() > self.config.path_bound {
+            self.outcome.truncated = true;
+            return;
+        }
+        if let Some(set) = &self.path_set
+            && !set.contains(p)
+        {
             self.outcome.truncated = true;
             return;
         }
