@@ -1,0 +1,78 @@
+// A cascade of indirect calls, each through the target the previous one returned: `t0` returns
+// `t1`, ..., `t7` returns `fin`, the identity, and `main` calls down the chain and then calls
+// `fin` on its source. Each call is decided only once the one before it is, all in one fixpoint.
+// `d_step` is a decoy no chain returns.
+// From `a_cascade_of_decisions_is_one_fixpoint`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1083`).
+
+def t0(): 1 {
+s:
+  return ptr<t1>;
+}
+
+def t1(): 1 {
+s:
+  return ptr<t2>;
+}
+
+def t2(): 1 {
+s:
+  return ptr<t3>;
+}
+
+def t3(): 1 {
+s:
+  return ptr<t4>;
+}
+
+def t4(): 1 {
+s:
+  return ptr<t5>;
+}
+
+def t5(): 1 {
+s:
+  return ptr<t6>;
+}
+
+def t6(): 1 {
+s:
+  return ptr<t7>;
+}
+
+def t7(): 1 {
+s:
+  return ptr<fin>;
+}
+
+def fin(x): 1 {
+s:
+  return x;
+}
+
+def d_step(): 1 {
+s:
+  return ptr<d_fin>;
+}
+
+def d_fin(x): 1 {
+s:
+  return "none";
+}
+
+def main() {
+s:
+  g0 = ptr<t0>;
+  g1 = g0();
+  g2 = g1();
+  g3 = g2();
+  g4 = g3();
+  g5 = g4();
+  g6 = g5();
+  g7 = g6();
+  g8 = g7();
+  a = source(S);
+  r = g8(a);
+  sink(r, S);
+  return;
+}

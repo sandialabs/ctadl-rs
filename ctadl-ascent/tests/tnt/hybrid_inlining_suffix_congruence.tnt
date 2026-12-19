@@ -1,0 +1,25 @@
+// `through(a, x) { b = a; a.f = x; return b.f; }`: reading the store back through `b`, an alias
+// of its base, needs suffix congruence (`b ⊇ a` gives `b.f ⊇ a.f`). The update is weak, so the
+// result is both `x` and whatever the caller left at `a.f`.
+// From `suffix_congruence_carries_a_store_through_an_alias`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:523`).
+
+def through(a, x): 1
+where summaries [a.f <- x, return <- a.f, return <- x] {
+s:
+  b = a;
+  a.f = x;
+  y = b.f;
+  return y;
+}
+
+def main() {
+s:
+  o.f = source(OLD);
+  x = source(NEW);
+  r = through(o, x);
+  sink(r, OLD);
+  sink(r, NEW);
+  sink(o.f, NEW);
+  return;
+}

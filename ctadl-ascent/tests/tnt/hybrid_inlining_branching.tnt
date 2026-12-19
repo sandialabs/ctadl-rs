@@ -1,0 +1,81 @@
+// A call through a target at the bottom of a chain in which every level calls the one below from
+// two sites: `p0(x, obj)` calls `x` on `obj`, and `p1`..`p3` each call the level below twice. Only
+// `entry` passes a target, `c0`, the identity, so `entry` gets back exactly its own object and
+// never what `c1` or `c2` return. `others` calls those two directly.
+// From `fanout_and_branching_answer_precisely`
+// (`ctadl-index/engines/simple/tests/scaling.rs:71`).
+
+def c0(obj): 1 {
+s:
+  return obj;
+}
+
+def c1(obj): 1 {
+s:
+  t = source(L1);
+  return t;
+}
+
+def c2(obj): 1 {
+s:
+  t = source(L2);
+  return t;
+}
+
+def p0(x, obj): 1 {
+s:
+  r = x(obj);
+  return r;
+}
+
+def p1(x, obj): 1 {
+s:
+  ra = p0(x, obj);
+  rb = p0(x, obj);
+  goto a, b;
+a:
+  return ra;
+b:
+  return rb;
+}
+
+def p2(x, obj): 1 {
+s:
+  ra = p1(x, obj);
+  rb = p1(x, obj);
+  goto a, b;
+a:
+  return ra;
+b:
+  return rb;
+}
+
+def p3(x, obj): 1 {
+s:
+  ra = p2(x, obj);
+  rb = p2(x, obj);
+  goto a, b;
+a:
+  return ra;
+b:
+  return rb;
+}
+
+def entry() {
+s:
+  first = source(LF);
+  res = p3(ptr<c0>, first);
+  sink(res, LF);
+  errsink(res, L1);
+  errsink(res, L2);
+  return;
+}
+
+def others() {
+s:
+  a = c1(0);
+  sink(a, L1);
+  b = c2(0);
+  sink(b, L2);
+  return;
+}

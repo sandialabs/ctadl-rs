@@ -1,0 +1,63 @@
+// A call through a value that holds no target has no callee and no flow. `hc(x, o, v)` calls `x`
+// on `o` and `v`, and `y_poly` stores `v` at `o.f`. `mcY` passes `y_poly` and gets `v` at `o.f`;
+// `mcW` passes a string and `mcN` a local nothing wrote, and neither gets anything. The same where
+// the call is local: `mY` calls `y_poly` through a local, `mW` calls through a string.
+// From `an_undecided_critical_site_has_no_edges`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:2285`).
+
+def y_poly(p, q) {
+s:
+  p.f = q;
+  return;
+}
+
+def hc(x, o, v) {
+s:
+  x(o, v);
+  return;
+}
+
+def mcY() {
+s:
+  v = source(Y);
+  hc(ptr<y_poly>, o, v);
+  sink(o.f, Y);
+  return;
+}
+
+def mcW() {
+s:
+  v = source(W);
+  sink(v, W);
+  hc("W", o, v);
+  errsink(o.f, W);
+  return;
+}
+
+def mcN() {
+s:
+  v = source(N);
+  sink(v, N);
+  hc(x, o, v);
+  errsink(o.f, N);
+  return;
+}
+
+def mY() {
+s:
+  v = source(LY);
+  x = ptr<y_poly>;
+  x(o, v);
+  sink(o.f, LY);
+  return;
+}
+
+def mW() {
+s:
+  v = source(LW);
+  sink(v, LW);
+  x = "W";
+  x(o, v);
+  errsink(o.f, LW);
+  return;
+}

@@ -1,0 +1,41 @@
+// Reading a call's result or not changes nothing else: `read` binds the results of `id(x)` and
+// `mk()` and gets `x`'s source and `mk`'s own back; `unread` calls the same two and binds neither,
+// and its `x` keeps its source. `id`'s summary is the same either way.
+// From `ctadl-index/engines/simple/tests/hybrid_inlining.rs`:
+// `an_unread_result_vertex_gets_no_instantiated_rows` (:1777),
+// `a_read_result_vertex_keeps_its_instantiated_rows` (:1795),
+// `reading_a_result_changes_nothing_but_its_own_rows` (:1814).
+
+def id(a): 1
+where summaries [return <- a] {
+s:
+  return a;
+}
+
+def mk(): 1 {
+s:
+  n = source(LN);
+  return n;
+}
+
+def read() {
+s:
+  x = source(LX);
+  r = id(x);
+  n = mk();
+  sink(r, LX);
+  sink(n, LN);
+  errsink(r, LN);
+  errsink(n, LX);
+  return;
+}
+
+def unread() {
+s:
+  x = source(LU);
+  id(x);
+  mk();
+  sink(x, LU);
+  errsink(x, LN);
+  return;
+}

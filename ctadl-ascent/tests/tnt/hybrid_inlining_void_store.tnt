@@ -1,0 +1,40 @@
+// A callee with no result stores an object of its own through its parameter, `t(a) { a.g = n; }`.
+// `mid` passes its own parameter to `t`, and `mid2` passes its own to `pass`, which passes it to
+// `t`: the store reaches each caller's argument, one and two levels up.
+// From `a_void_callees_store_into_its_parameter_reaches_the_callers_summary`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:2034`) and
+// `a_void_callees_store_into_its_parameter_reaches_two_levels_up` (`:2049`).
+
+def t(a) {
+s:
+  n = source(LA);
+  a.g = n;
+  return;
+}
+
+def mid(x) {
+s:
+  t(x);
+  return;
+}
+
+def pass(p) {
+s:
+  t(p);
+  return;
+}
+
+def mid2(x) {
+s:
+  pass(x);
+  return;
+}
+
+def main() {
+s:
+  mid(o);
+  sink(o.g, LA);
+  mid2(q);
+  sink(q.g, LA);
+  return;
+}

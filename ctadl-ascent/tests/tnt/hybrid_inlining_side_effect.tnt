@@ -1,0 +1,50 @@
+// A callee's stores through its argument survive an unread result: `t(a, b)` stores `b` at `a.f`
+// and an object of its own at `a.g`, through a copy of `a`, and returns that copy. `mid` ignores
+// the result and `mid_read` binds it; both publish the store at `a.f`, and `main`'s `x` gets both
+// fields either way.
+// From `side_effects_survive_an_unread_result`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1898`) and
+// `a_store_through_an_unread_result_gets_no_rows` (`:1918`).
+
+def t(a, b): 1 {
+s:
+  r = a;
+  r.f = b;
+  n = source(LA);
+  r.g = n;
+  return r;
+}
+
+def mid(a, b)
+where summaries [a.f <- b] {
+s:
+  t(a, b);
+  return;
+}
+
+def mid_read(a, b)
+where summaries [a.f <- b] {
+s:
+  r = t(a, b);
+  return;
+}
+
+def main() {
+s:
+  y = source(LY);
+  mid(x, y);
+  sink(x.f, LY);
+  sink(x.g, LA);
+  errsink(x.g, LY);
+  return;
+}
+
+def main_read() {
+s:
+  y = source(LR);
+  mid_read(x, y);
+  sink(x.f, LR);
+  sink(x.g, LA);
+  errsink(x.g, LR);
+  return;
+}
