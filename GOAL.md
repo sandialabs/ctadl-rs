@@ -8,3 +8,7 @@
       are kept only at those paths, plus the always-allowed empty path and `#value`.
 - [x] A `ctadl-flowy` example, `semantics`, that runs the reference interpreter on a flowy file
       and prints what it observes.
+- [x] Check `summaries` clauses on the reference interpreter: a `Formal` label seeded at each
+      flow's source formal path, in the function's root instance, flows into and out of callees
+      as normal; the flow holds when it reaches the destination path. Deep flows and globals
+      are not checked.
