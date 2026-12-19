@@ -284,8 +284,10 @@ shows up as a difference.
   Kong (`relations.md`). The main fixpoint is unchanged. Its input copy is the call-argument
   slice of `points`, not all of it.
 - **Query, no conditional rows.** It is main's instantiation (D7): same states and memory.
-- **Query, conditional rows.** The visited key grows by 4 bytes (`CtxId`) on every state of
-  that run (about 50-60 B per state today). States multiply only in functions on a path down
+- **Query, conditional rows.** Every state of that run grows by about 11 bytes: the visited
+  key from 12 to about 16 bytes (`ctadl-ascent/src/query_engine/compact.rs:212-213`), and the
+  annotation each `SearchState` stores (`ctadl-ir/src/graph/mod.rs:262`) from 1 byte to about
+  8 (about 50-60 B per state today). States multiply only in functions on a path down
   to a conditional edge or call, by the number of distinct contexts there, which is bounded
   by alternative sets of at most 5 tracked guards per function on Kong.
 
