@@ -1,0 +1,66 @@
+// S14, G2: a summary's port may be a global's path, read at the global's one cell. A flow from a
+// formal into a global, from a global into a formal or a return, and from a global to a global.
+var g;
+var h;
+var k;
+var m;
+
+def Put(p, q)
+where summaries [g.deref <- p, g.deref </- q] {
+s:
+  g.deref = p;
+  return;
+}
+
+def Fill(p)
+where summaries [p.f <- h.deref, p.f </- g.deref] {
+s:
+  t = h.deref;
+  p.f = t;
+  return;
+}
+
+def Read(): 1
+where summaries [return <- k.deref, return </- h.deref] {
+s:
+  r = k.deref;
+  return r;
+}
+
+def Move()
+where summaries [m.deref <- k.deref, m.deref </- g.deref] {
+s:
+  t = k.deref;
+  m.deref = t;
+  return;
+}
+
+// Through a callee: `Put` stores its first parameter in `g`.
+def PutVia(a, b)
+where summaries [g.deref <- a, g.deref </- b] {
+s:
+  Put(a, b);
+  return;
+}
+
+// A global is one cell for every instance (G2), so a flow through it counts though it passes
+// through a function `Publish` does not call: `Relay` copies `n.deref` into `o.deref`.
+var n;
+var o;
+
+def Publish(p)
+where summaries [o.deref <- p] {
+s:
+  n.deref = p;
+  return;
+}
+
+def Relay() {
+s:
+  t = n.deref;
+  o.deref = t;
+  return;
+}
+
+// The observable, every sink each label reaches:
+// expect: none

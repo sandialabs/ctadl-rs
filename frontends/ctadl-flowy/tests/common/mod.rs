@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ctadl_flowy::{FlowSpec, FlowyProgram, Port, PortBase};
-use ctadl_ir::cir::{AccessPath, Program, Symbol};
+use ctadl_ir::cir::{AccessPath, Program, Symbol, VariableRef};
 use ctadl_ir::semantics::{
     Config, Observer, Outcome, Ports, Seed, SummaryDst, SummaryFlow, evaluate, evaluate_programs,
 };
@@ -44,7 +44,7 @@ pub struct Requirements {
     /// `(summary flow name, whether the flow must hold, file:line of its entry)`.
     pub summaries: Vec<(Symbol, bool, String)>,
     /// The summary flows the reference does not check, each with why: deep flows, and flows
-    /// with a global or a return source.
+    /// with a return source.
     pub skipped: Vec<String>,
 }
 
@@ -101,11 +101,6 @@ pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requ
                 Some("deep")
             } else if matches!(spec.source.base, PortBase::Return(_)) {
                 Some("return source")
-            } else if [&spec.source, &spec.dest]
-                .iter()
-                .any(|p| matches!(p.base, PortBase::Global(_)))
-            {
-                Some("global")
             } else {
                 None
             };
@@ -113,9 +108,16 @@ pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requ
                 requirements.skipped.push(format!("{name} ({why})"));
                 continue;
             }
-            let formal = |port: &Port| match &port.base {
-                PortBase::Var(v) => AccessPath::new(v.clone(), port.fields.iter().cloned()),
-                _ => unreachable!("only a formal is left"),
+            let formal = |port: &Port| {
+                let base = match &port.base {
+                    PortBase::Var(v) => v.clone(),
+                    PortBase::Global(name) => {
+                        let idx = prog.program_info.program.globals.lookup(name);
+                        VariableRef::global(idx.expect("a summary's global is declared"))
+                    }
+                    PortBase::Return(_) => unreachable!("a return source is skipped"),
+                };
+                AccessPath::new(base, port.fields.iter().cloned())
             };
             let dst = match spec.dest.base.return_index() {
                 Some(j) => SummaryDst::Return(j.into(), spec.dest.fields.to_vec()),

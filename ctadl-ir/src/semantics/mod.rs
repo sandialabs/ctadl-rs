@@ -38,10 +38,11 @@ Every function is a root of the unfolding, and the observable is the union over 
 # Summary flows
 
 A summary (S14) is not computed: it holds the flows of the unfolding between a function's formal
-paths and its returns, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`] of its own
-at its source, scope `Fixed` as the copy into a formal gives, in the function's root instances
-only. It flows into and out of callees like any label, and the flow holds when the label reaches
-its destination. Both ends are exact paths: unlike a source or a sink, neither takes in its
+and global paths and its returns, so a [`SummaryFlow`] is checked by seeding a [`Label::Formal`]
+of its own at its source, scope `Fixed` as the copy into a formal gives, in the function's root
+instances only. It flows into and out of callees like any label, and the flow holds when the label
+reaches its destination. A global end is the global's one cell (G2): a flow through it in any
+instance, in the function's calls or not, counts. Both ends are exact paths: unlike a source or a sink, neither takes in its
 `#value`, which a summary names as a path of its own. [`Outcome::summary_flows`] lists the flows
 that hold.
 
@@ -131,18 +132,18 @@ pub struct Ports {
     pub seeds: Vec<Seed>,
     /// Paths of a function observed in every instance of it.
     pub observers: Vec<Observer>,
-    /// Flows between a function's formal paths and its return values to check.
+    /// Flows between a function's formal and global paths and its return values to check.
     pub summary_flows: Vec<SummaryFlow>,
 }
 
-/// A flow of a function's summary (S14), `dst <- src`: whether a label at the formal path `src`
-/// reaches the path `dst` in the function's root instances.
+/// A flow of a function's summary (S14), `dst <- src`: whether a label at the path `src` reaches
+/// the path `dst` in the function's root instances.
 #[derive(Clone, Debug)]
 pub struct SummaryFlow {
     pub function: Symbol,
     /// Names the flow in [`Outcome::summary_flows`].
     pub name: Symbol,
-    /// A path rooted at a formal.
+    /// A path rooted at a formal or a global.
     pub src: AccessPath,
     pub dst: SummaryDst,
 }
@@ -150,7 +151,7 @@ pub struct SummaryFlow {
 /// The destination of a [`SummaryFlow`].
 #[derive(Clone, Debug)]
 pub enum SummaryDst {
-    /// A path rooted at a formal.
+    /// A path rooted at a formal or a global.
     Formal(AccessPath),
     /// A path of return value `j`, counting from 0.
     Return(usize, Vec<PathSegment>),
