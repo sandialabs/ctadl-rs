@@ -109,7 +109,7 @@ such a decision would be absent from `cond_call` (measured: none on suite, Kong,
 `relations.md` table 2).
 **Instead of.** Dropping conditional rows from `resolved_call`. That changes what other
 readers see (the Lua front end, `--summary` consumers, `ctadl-index/src/index_engine/mod.rs:776-789`),
-and R10 holds trivially only for the tables that do not change. See C1 below.
+and R10 holds trivially only for the tables that do not change. Accepted (2026-12-18).
 **Satisfies.** R10, R13, R14.
 **Reuses.** `final_call` as the query's call graph (`index_engine/mod.rs:776-789`).
 **Touches.** `ctadl-ascent/src/cli/mod.rs:1496-1512` (building `QueryFacts`).
@@ -237,7 +237,7 @@ indexes silently lose R1 (C5a).
   regression suite. R12 by two index runs of the suite and of Kong compared by `diff-index`.
 
 R4's no-caller case (C2a) may disagree with the reference, which treats every function as a
-root (`semantics/mod.rs:193-195`). If so, it is a register row (C2 below).
+root (`semantics/mod.rs:193-195`). If so, it is a register row (C1 below).
 **Satisfies.** R5, R10-R12, and checks R1-R4, R6.
 **Reuses.** As cited.
 **Touches.** `ctadl-ascent/tests/tnt/`, `tests/tnt/cartesian/`, `ctadl-ascent/src/codegen/flowy.rs:548-559`.
@@ -279,18 +279,15 @@ None.
 
 ## Concerns
 
-- C1. **Conditional rows stay in `resolved_call`.** D4 keeps `resolved_call` as is, so a
-  reader other than the query still sees conditional decisions as unconditional. Dropping
-  them would be cleaner for the query, but it changes a table other code reads. Assumed: kept.
-- C2. **R4 against the reference.** Under C2a, a function no one calls reports no flow
+- C1. **R4 against the reference.** Under C2a, a function no one calls reports no flow
   through its conditional edges. The reference treats every function as a root, with
   parameters that hold nothing, so it probably agrees (no `ptr<first>` reaches `x1`). If a
   case shows otherwise, a register row records it. Assumed: agrees.
-- C3. **The settle pass under a timeout.** D3 runs it under the remaining budget of the
+- C2. **The settle pass under a timeout.** D3 runs it under the remaining budget of the
   index's `StopPolicy`. A run that stops there has a full `assign` and a partial `settle`,
   which loses conditional flows only. Assumed: the same stop handling as the fixpoint, with
   its own `stop_reason`.
-- C4. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
+- C3. **Path choice.** The sweep keeps the first parent per state (`sweep.rs:382`), and a
   vertex now has several states. The reported path for a finding may differ from main's
   where a conditional edge offers an earlier route. R11 covers only inputs with no
   conditional rows, so this is allowed, but `diff-query` on Kong will show it.
