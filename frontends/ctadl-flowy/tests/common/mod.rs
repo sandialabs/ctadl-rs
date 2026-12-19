@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ctadl_flowy::{FlowSpec, FlowyProgram, Port, PortBase};
-use ctadl_ir::cir::{AccessPath, Program};
+use ctadl_ir::cir::{AccessPath, Program, Symbol};
 use ctadl_ir::semantics::{
     Config, Observer, Outcome, Ports, Seed, SummaryDst, SummaryFlow, evaluate, evaluate_programs,
 };
@@ -42,7 +42,7 @@ pub struct Requirements {
     /// `(function, sink name, label, whether the flow must be present)`.
     pub sinks: Vec<(String, String, String, bool)>,
     /// `(summary flow name, whether the flow must hold)`.
-    pub summaries: Vec<(String, bool)>,
+    pub summaries: Vec<(Symbol, bool)>,
     /// The summary flows the reference does not check, each with why: deep flows, and flows
     /// with a global or a return source.
     pub skipped: Vec<String>,
@@ -62,17 +62,17 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
     let mut ports = Ports::default();
     for (function, endpoint) in prog.sources() {
         ports.seeds.push(Seed {
-            function,
+            function: Symbol::from(function.as_str()),
             path: endpoint.port.clone(),
-            label: endpoint.label.clone(),
+            label: Symbol::from(endpoint.label.as_ref()),
         });
     }
     let mut requirements = Requirements::default();
     for sink in prog.named_sinks() {
         ports.observers.push(Observer {
-            function: sink.function.clone(),
+            function: Symbol::from(sink.function.as_str()),
             path: sink.endpoint.port.clone(),
-            name: sink.name.clone(),
+            name: Symbol::from(sink.name.as_str()),
         });
         requirements.sinks.push((
             sink.function,
@@ -86,7 +86,8 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
     for (function, specs) in functions {
         for spec in specs {
             let arrow = if spec.deep { "<-*" } else { "<-" };
-            let name = format!("{function}: {} {arrow} {}", spec.dest, spec.source);
+            let name =
+                Symbol::from(format!("{function}: {} {arrow} {}", spec.dest, spec.source).as_str());
             let why = if spec.deep {
                 Some("deep")
             } else if matches!(spec.source.base, PortBase::Return) {
@@ -112,7 +113,7 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
                 _ => SummaryDst::Formal(formal(&spec.dest)),
             };
             ports.summary_flows.push(SummaryFlow {
-                function: function.to_string(),
+                function: function.clone(),
                 name: name.clone(),
                 src: formal(&spec.source),
                 dst,

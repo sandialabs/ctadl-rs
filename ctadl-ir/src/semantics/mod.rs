@@ -64,8 +64,8 @@ use std::fmt;
 use crate::cir::path::{self, PathClass};
 use crate::cir::{
     AccessPath, BasicBlockIdx, CallEdges, CallObject, CallStyle, Exp, FunctionData, FunctionIdx,
-    ParameterType, PathSegment, Program, SourceInfo, StatementKind, TerminatorKind, Variable,
-    VariableRef,
+    ParameterType, PathSegment, Program, SourceInfo, StatementKind, Symbol, TerminatorKind,
+    Variable, VariableRef,
 };
 use crate::index::idx::Idx;
 
@@ -76,15 +76,15 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
     /// A taint label introduced by a source.
-    Taint(String),
+    Taint(Symbol),
     /// A function reference: a call target.
-    Target(String),
+    Target(Symbol),
     /// A class reference from an allocation.
-    Class(String),
+    Class(Symbol),
     /// A constant string.
-    Str(String),
+    Str(Symbol),
     /// The seed of the [`SummaryFlow`] of this name.
-    Formal(String),
+    Formal(Symbol),
 }
 
 /// Whether a label may move backward along assignments (S4, S7).
@@ -123,9 +123,9 @@ impl Default for Config {
 pub struct Ports {
     /// A direct call to one of these labels its first result with the label its first
     /// argument names (a string constant), or with the callee's name.
-    pub sources: BTreeSet<String>,
+    pub sources: BTreeSet<Symbol>,
     /// A direct call to one of these observes its first argument.
-    pub sinks: BTreeSet<String>,
+    pub sinks: BTreeSet<Symbol>,
     /// Labels placed at a path of a function, in every instance of it.
     pub seeds: Vec<Seed>,
     /// Paths of a function observed in every instance of it.
@@ -138,9 +138,9 @@ pub struct Ports {
 /// reaches the path `dst` in the function's root instances.
 #[derive(Clone, Debug)]
 pub struct SummaryFlow {
-    pub function: String,
+    pub function: Symbol,
     /// Names the flow in [`Outcome::summary_flows`].
-    pub name: String,
+    pub name: Symbol,
     /// A path rooted at a formal.
     pub src: AccessPath,
     pub dst: SummaryDst,
@@ -158,31 +158,31 @@ pub enum SummaryDst {
 /// A source at an access path: `label` at `path` and `path.#value`, scope `All`.
 #[derive(Clone, Debug)]
 pub struct Seed {
-    pub function: String,
+    pub function: Symbol,
     pub path: AccessPath,
-    pub label: String,
+    pub label: Symbol,
 }
 
 /// A sink at an access path: it observes `path` and `path.#value`.
 #[derive(Clone, Debug)]
 pub struct Observer {
-    pub function: String,
+    pub function: Symbol,
     pub path: AccessPath,
     /// What the observation calls the sink.
-    pub name: String,
+    pub name: Symbol,
 }
 
 /// One observation: a taint label at a sink's port.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Observation {
     /// The function the sink is in.
-    pub function: String,
+    pub function: Symbol,
     /// The sink: an [`Observer::name`], or `callee(label)@span` for a [`Ports::sinks`] call,
     /// `label` its second argument when that is a string and `span` the call's source span,
     /// which, unlike its position, survives the IR passes.
-    pub site: String,
+    pub site: Symbol,
     /// The taint label observed.
-    pub label: String,
+    pub label: Symbol,
 }
 
 impl fmt::Display for Observation {
@@ -205,7 +205,7 @@ pub struct Outcome {
     /// target, class or string), the empty path included.
     pub labeled_paths: BTreeSet<Vec<PathSegment>>,
     /// The names of the [`SummaryFlow`]s that hold.
-    pub summary_flows: BTreeSet<String>,
+    pub summary_flows: BTreeSet<Symbol>,
 }
 
 /// Puts every function of `program` in SSA form, pruning unreachable blocks first. A function
@@ -374,14 +374,19 @@ impl<'a> Eval<'a> {
 
     /// The names of the [`SummaryFlow`]s whose label reaches their destination in a root
     /// instance of their function.
-    fn summary_flows(&self) -> BTreeSet<String> {
+    fn summary_flows(&self) -> BTreeSet<Symbol> {
         let mut out = BTreeSet::new();
         for (inst, instance) in self.instances.iter().enumerate() {
             if instance.depth != 0 {
                 continue;
             }
             let name = &self.function_of(inst).name;
-            for flow in self.ports.summary_flows.iter().filter(|f| &f.function == name) {
+            for flow in self
+                .ports
+                .summary_flows
+                .iter()
+                .filter(|f| &f.function == name)
+            {
                 let (var, p) = match &flow.dst {
                     SummaryDst::Formal(ap) => (self.var(inst, &ap.base), &ap.segments[..]),
                     SummaryDst::Return(p) => (Self::return_var(inst), &p[..]),
@@ -565,13 +570,15 @@ impl<'a> Eval<'a> {
             }
             Exp::ObjectRef(obj) => {
                 let label = match obj {
-                    CallObject::FunctionPtr(f) => Label::Target(f.to_string()),
-                    other => Label::Class(other.to_string()),
+                    CallObject::FunctionPtr(f) => {
+                        Label::Target(Symbol::from(f.to_string().as_str()))
+                    }
+                    other => Label::Class(Symbol::from(other.to_string().as_str())),
                 };
                 self.add(dst, d, [(&label, scope)]);
             }
             Exp::Str(s) => {
-                let label = Label::Str(s.to_string());
+                let label = Label::Str(s.clone());
                 self.add(dst, d, [(&label, scope)]);
             }
             Exp::Int(_) | Exp::Bytes(_) => {}
@@ -669,15 +676,15 @@ impl<'a> Eval<'a> {
         rets: &[VariableRef],
         args: &[Exp],
     ) {
-        let targets: Vec<String> = match style {
+        let targets: Vec<Symbol> = match style {
             CallStyle::DirectCall {
                 call_edges: CallEdges::Explicit(names),
-            } => names.iter().cloned().collect(),
+            } => names.iter().map(|n| Symbol::from(n.as_str())).collect(),
             CallStyle::FuncPtrCall { callee, .. } => {
                 // The target labels at the callee path and at its value (S11).
                 let var = self.var(inst, &callee.base);
                 let value = path::concat(&callee.segments, &[PathSegment::Value]);
-                let mut names: BTreeSet<String> = BTreeSet::new();
+                let mut names: BTreeSet<Symbol> = BTreeSet::new();
                 for p in [&callee.segments[..], &value[..]] {
                     for label in self.read(&var, p).into_keys() {
                         if let Label::Target(f) = label {
@@ -708,7 +715,7 @@ impl<'a> Eval<'a> {
                 self.source(inst, &name, rets, args);
             } else if self.ports.sinks.contains(&name) {
                 self.sink(inst, span, &name, args);
-            } else if let Some(&callee) = self.by_name.get(name.as_str()) {
+            } else if let Some(&callee) = self.by_name.get(&*name) {
                 self.instantiate(inst, bb, i, callee, rets, args);
             } else {
                 let site = self.site(inst, bb, i);
@@ -724,8 +731,8 @@ impl<'a> Eval<'a> {
             return;
         };
         let label = match args.first() {
-            Some(Exp::Str(s)) => Label::Taint(s.to_string()),
-            _ => Label::Taint(name.to_string()),
+            Some(Exp::Str(s)) => Label::Taint(s.clone()),
+            _ => Label::Taint(Symbol::from(name)),
         };
         let var = self.var(inst, r);
         self.add(&var, &[], [(&label, Scope::All)]);
@@ -740,17 +747,17 @@ impl<'a> Eval<'a> {
             Some(Exp::Str(s)) => s.to_string(),
             _ => "_".to_string(),
         };
-        let site = format!("{name}({port_label})@{span}");
+        let site = Symbol::from(format!("{name}({port_label})@{span}").as_str());
         self.observe(inst, ap, site);
     }
 
     /// Records every taint label at `ap` and `ap.#value` in `inst` as observed at `site`.
-    fn observe(&mut self, inst: usize, ap: &AccessPath, site: String) {
+    fn observe(&mut self, inst: usize, ap: &AccessPath, site: Symbol) {
         let var = self.var(inst, &ap.base);
         let value = path::concat(&ap.segments, &[PathSegment::Value]);
         let mut labels = self.read(&var, &ap.segments);
         labels.extend(self.read(&var, &value));
-        let function = self.function_of(inst).name.clone();
+        let function = Symbol::from(self.function_of(inst).name.as_str());
         for label in labels.into_keys() {
             if let Label::Taint(label) = label {
                 let obs = Observation {

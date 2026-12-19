@@ -464,26 +464,29 @@ pub fn engine_observable<P: AsRef<Path>>(
 pub fn reference_observable(
     programs: &[flowy::FlowyProgram],
 ) -> std::collections::BTreeSet<String> {
+    use ctadl_ir::cir::Symbol;
     use ctadl_ir::semantics::{Config, Observer, Ports, Seed, evaluate_programs};
     let mut ports = Ports::default();
     let mut own_label = std::collections::HashMap::new();
     for prog in programs {
         for (function, endpoint) in prog.sources() {
             ports.seeds.push(Seed {
-                function,
+                function: Symbol::from(function.as_str()),
                 path: endpoint.port.clone(),
-                label: endpoint.label.clone(),
+                label: Symbol::from(endpoint.label.as_str()),
             });
         }
         for sink in prog.named_sinks() {
+            let function = Symbol::from(sink.function.as_str());
+            let name = Symbol::from(sink.name.as_str());
             own_label.insert(
-                (sink.function.clone(), sink.name.clone()),
-                sink.endpoint.label.clone(),
+                (function.clone(), name.clone()),
+                Symbol::from(sink.endpoint.label.as_str()),
             );
             ports.observers.push(Observer {
-                function: sink.function,
+                function,
                 path: sink.endpoint.port.clone(),
-                name: sink.name,
+                name,
             });
         }
     }

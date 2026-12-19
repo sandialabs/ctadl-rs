@@ -15,15 +15,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use common::{corpus, expected_error, rendered, tnt_programs};
-use ctadl_ir::cir::Program;
+use ctadl_ir::cir::{Program, Symbol};
 use ctadl_ir::semantics::{Config, Ports, evaluate_programs, ssa_form};
 use ctadl_ir::ssa;
 
 /// The flowy builtins, by name: before SSA, flowy's `source` and `sink` are still calls.
 fn ports() -> Ports {
     Ports {
-        sources: ["source", "errsource"].map(String::from).into(),
-        sinks: ["sink", "errsink"].map(String::from).into(),
+        sources: ["source", "errsource"].map(Symbol::from).into(),
+        sinks: ["sink", "errsink"].map(Symbol::from).into(),
         ..Ports::default()
     }
 }
