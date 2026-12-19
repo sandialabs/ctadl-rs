@@ -240,7 +240,7 @@ query's correctness rests on them, since the index may add or drop flows on purp
   `Report::reach` settles it (`ctadl-index/engines/simple/src/report.rs:39-71`).
 
 R9 and R10 are checked by `diff-index`/`diff-query` against main, and R11 by two runs
-compared with `diff-index`. On Kong and apisix, findings are compared with main's by source
+compared with `diff-index`. On Kong, apisix and TaintBench, findings are compared with main's by source
 and sink. A finding whose path differs is listed, not failed (accepted 2026-12-18): the sweep
 keeps the first route to each state (`ctadl-ir/src/graph/sweep.rs:382`), and a conditional
 edge can offer an earlier one.
@@ -294,8 +294,12 @@ shows up as a difference.
 No path becomes asymptotically worse; the worst case is multiplicative in tracked guards per
 function, measured small.
 **Satisfies.** R6.
-**Reuses.** `AnswerStats` state counts (`answer.rs:113-127`); `xtask deep_eval`'s memguarded
-runs and its 100x criterion (`xtask/src/deep_eval.rs:1725`).
+**Reuses.** `AnswerStats` state counts (`answer.rs:113-127`). Kong, apisix and TaintBench
+run as plain `ctadl import`/`index`/`query` commands under memguard and `/usr/bin/time -l`,
+with a main build and this branch's, from a script kept outside the repo (TaintBench stays
+out of it by design). TaintBench imports with `--no-native-libs` and no `GHIDRA_HOME`, so no
+pcode runs. The 100x budget is peak footprint over 100 x the import's
+`ir-program.bitcode` size.
 **Touches.** nothing beyond D3 and D7.
 
 ## Riskiest part
