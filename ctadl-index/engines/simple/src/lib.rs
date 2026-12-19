@@ -33,3 +33,5 @@ pub mod ptset;
 pub mod report;
 pub mod small_scan;
 pub mod stats;
+#[cfg(test)]
+pub(crate) mod testing;

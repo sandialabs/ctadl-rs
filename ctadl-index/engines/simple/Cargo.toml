@@ -12,5 +12,8 @@ log = "0.4"
 rustc-hash = "2"
 streaming-iterator = { version = "0.1", features = ["alloc"] }
 
+[dev-dependencies]
+proptest = "1"
+
 [lints]
 workspace = true
