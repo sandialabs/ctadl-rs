@@ -65,6 +65,7 @@ fn main() -> ExitCode {
     let run = common::evaluate_flowy(&args.file, &text, &config);
     let o = &run.outcome;
 
+    println!("truncated: {}", o.truncated);
     println!("source/sink observed:");
     if o.observed.is_empty() {
         println!("  // expect: none");
@@ -100,7 +101,6 @@ fn main() -> ExitCode {
             println!("  {s}");
         }
     }
-    println!("truncated: {}", o.truncated);
     println!("labeled paths:");
     for p in &o.labeled_paths {
         println!("  {:?}", path_to_string(p));
