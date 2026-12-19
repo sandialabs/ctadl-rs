@@ -16,8 +16,10 @@ runs it on every function it lowers.
 Within one block, a copy `t = v·s` with a single access-path source makes `t` stand for `v·s`,
 composed onto what `v` stands for. A store through `t`, and a read through memory from it (a path
 with a field, `deref` or `#value`), is rewritten onto what `t` stands for; a read of `t` itself or
-of an address `t.[k]` is not. The map is built over the whole block before anything is
-rewritten, so a temporary assigned twice stands for its last assignment.
+of an address `t.[k]` is not, nor is a path that would compose into a void one (S3): with
+`t = v.#value`, `t.f` is a location of `t` but `v.#value.f` holds nothing. The map is built over
+the whole block before anything is rewritten, so a temporary assigned twice stands for its last
+assignment.
 
 # Correctness (S18 of `docs/ir.md`)
 
@@ -66,14 +68,16 @@ pub fn compose_loads_function(f: &mut FunctionData) -> usize {
 type Captures = HashMap<VariableRef, AccessPath>;
 
 /// `ap` composed onto what its base stands for, or `None` when its base is not a load-chain
-/// temporary.
+/// temporary or the composition is void.
 fn composed(captures: &Captures, ap: &AccessPath) -> Option<AccessPath> {
     let cap = captures.get(&ap.base)?;
+    let segments = path::concat(&cap.segments, &ap.segments);
+    if path::is_void(&segments) {
+        return None;
+    }
     Some(AccessPath {
         base: cap.base.clone(),
-        segments: path::concat(&cap.segments, &ap.segments)
-            .into_iter()
-            .collect(),
+        segments: segments.into_iter().collect(),
     })
 }
 

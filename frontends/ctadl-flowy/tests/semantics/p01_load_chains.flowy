@@ -29,6 +29,38 @@ s:
   return p;
 }
 
+// A chain through `#value` would compose into a void path (`p.#value.deref`, S3). The void path
+// holds nothing and the temporary holds nothing there either, so the read gets nothing, and a
+// store through the temporary stays on it.
+def ReadPastValue(p) {
+s:
+  source(p, V);
+  t = p.#value;
+  sink(t, V);
+  x = t.deref;
+  errsink(x, V);
+  return;
+}
+
+def ReadPastValueThroughCopy(p) {
+s:
+  source(p.f, V);
+  t = p.f.#value;
+  p = t;
+  x = p.deref;
+  errsink(x, V);
+  return;
+}
+
+def StorePastValue(p) {
+s:
+  t = p.#value;
+  t.f = source(W);
+  x = t.f;
+  sink(x, W);
+  return;
+}
+
 def Main() {
 s:
   StoreThroughChain(o);
@@ -51,3 +83,5 @@ s:
 // expect: Main: sink(%T)#1 <- %T
 // expect: Main: sink(%U)#2 <- %U
 // expect: Main: sink(%U)#3 <- %U
+// expect: ReadPastValue: sink(%V)#0 <- %V
+// expect: StorePastValue: sink(%W)#0 <- %W
