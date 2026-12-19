@@ -77,7 +77,8 @@ In priority order.
   requires and may report more than DNF mode, never fewer.
   *From:* "not going to throw away the precision" (whatever precision the index kept).
 - R6. **Cheap where there are no conditions.** On an index with no conditional rows the
-  query's time and peak memory are main's within noise (its findings are R10's). On Kong, apisix and the regression suite, query and index time and peak
+  query's time and peak memory are main's within noise (its findings are R10's). On Kong, apisix, the 38 TaintBench apps (their Dex only, no native libraries) and the
+  regression suite, query and index time and peak
   memory are reported against main's, and the query's peak against the 100x IR budget. See
   C3.
   *From:* "the relatively cheap query step".
@@ -148,7 +149,7 @@ In priority order.
   call on a path that crosses the wrong caller, so it can remove findings main reports today, though by the
   index's own conditions they are false.
   - (a) *Recommended.* In scope, as R2 says: the same intent, and the same tables serve it.
-    Every finding it removes on Kong, apisix and the suite is listed with the condition it
+    Every finding it removes on Kong, apisix, TaintBench and the suite is listed with the condition it
     fails.
   - (b) Out of scope: the query honours conditional edges only, and keeps entering every
     decided callee from every caller; R2 loses its call clause and the loss stays a register row.
