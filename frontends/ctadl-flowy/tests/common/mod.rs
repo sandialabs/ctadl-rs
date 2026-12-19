@@ -6,9 +6,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use ctadl_flowy::FlowyProgram;
-use ctadl_ir::cir::Program;
-use ctadl_ir::semantics::{Config, Observer, Outcome, Ports, Seed, evaluate, evaluate_programs};
+use ctadl_flowy::{FlowSpec, FlowyProgram, Port, PortBase};
+use ctadl_ir::cir::{AccessPath, Program};
+use ctadl_ir::semantics::{
+    Config, Observer, Outcome, Ports, Seed, SummaryDst, SummaryFlow, evaluate, evaluate_programs,
+};
 
 /// The corpus files, sorted.
 pub fn corpus() -> Vec<PathBuf> {
@@ -34,9 +36,29 @@ pub fn tnt_programs() -> Vec<PathBuf> {
     files
 }
 
-/// A flowy program's sources and sinks as the reference's ports, and the sinks' requirements:
-/// `(function, sink name, label, whether the flow must be present)`.
-pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Vec<(String, String, String, bool)>) {
+/// What a flowy program requires of the reference.
+#[derive(Default)]
+pub struct Requirements {
+    /// `(function, sink name, label, whether the flow must be present)`.
+    pub sinks: Vec<(String, String, String, bool)>,
+    /// `(summary flow name, whether the flow must hold)`.
+    pub summaries: Vec<(String, bool)>,
+    /// The summary flows the reference does not check, each with why: deep flows, and flows
+    /// with a global or a return source.
+    pub skipped: Vec<String>,
+}
+
+impl Requirements {
+    fn extend(&mut self, other: Requirements) {
+        self.sinks.extend(other.sinks);
+        self.summaries.extend(other.summaries);
+        self.skipped.extend(other.skipped);
+    }
+}
+
+/// A flowy program's sources, sinks and `summaries` clauses as the reference's ports, and what
+/// it requires of them.
+pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Requirements) {
     let mut ports = Ports::default();
     for (function, endpoint) in prog.sources() {
         ports.seeds.push(Seed {
@@ -45,19 +67,60 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Vec<(String, String, String, 
             label: endpoint.label.clone(),
         });
     }
-    let mut requirements = Vec::new();
+    let mut requirements = Requirements::default();
     for sink in prog.named_sinks() {
         ports.observers.push(Observer {
             function: sink.function.clone(),
             path: sink.endpoint.port.clone(),
             name: sink.name.clone(),
         });
-        requirements.push((
+        requirements.sinks.push((
             sink.function,
             sink.name,
             sink.endpoint.label.clone(),
             sink.present,
         ));
+    }
+    let mut functions: Vec<_> = prog.requirements.summary_requires.requires.iter().collect();
+    functions.sort_by(|a, b| a.0.cmp(b.0));
+    for (function, specs) in functions {
+        for spec in specs {
+            let arrow = if spec.deep { "<-*" } else { "<-" };
+            let name = format!("{function}: {} {arrow} {}", spec.dest, spec.source);
+            let why = if spec.deep {
+                Some("deep")
+            } else if matches!(spec.source.base, PortBase::Return) {
+                Some("return source")
+            } else if [&spec.source, &spec.dest]
+                .iter()
+                .any(|p| matches!(p.base, PortBase::Global(_)))
+            {
+                Some("global")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                requirements.skipped.push(format!("{name} ({why})"));
+                continue;
+            }
+            let formal = |port: &Port| match &port.base {
+                PortBase::Var(v) => AccessPath::new(v.clone(), port.fields.iter().cloned()),
+                _ => unreachable!("only a formal is left"),
+            };
+            let dst = match spec.dest.base {
+                PortBase::Return => SummaryDst::Return(spec.dest.fields.to_vec()),
+                _ => SummaryDst::Formal(formal(&spec.dest)),
+            };
+            ports.summary_flows.push(SummaryFlow {
+                function: function.to_string(),
+                name: name.clone(),
+                src: formal(&spec.source),
+                dst,
+            });
+            requirements
+                .summaries
+                .push((name, matches!(spec.flow, FlowSpec::FlowPresent)));
+        }
     }
     (ports, requirements)
 }
@@ -65,14 +128,15 @@ pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Vec<(String, String, String, 
 /// A flowy program evaluated on the reference, with its sinks' requirements.
 pub struct Run {
     pub outcome: Outcome,
-    pub requirements: Vec<(String, String, String, bool)>,
+    pub requirements: Requirements,
 }
 
 impl Run {
-    /// Each `sink` the semantics does not reach and each `errsink` it does.
+    /// Each `sink` the semantics does not reach and each `errsink` it does, and each summary
+    /// flow that does not hold as its `summaries` clause says.
     pub fn assertion_failures(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for (function, name, label, present) in &self.requirements {
+        for (function, name, label, present) in &self.requirements.sinks {
             let reached = self
                 .outcome
                 .observed
@@ -85,6 +149,19 @@ impl Run {
                         "is not reached"
                     } else {
                         "is reached"
+                    }
+                ));
+            }
+        }
+        for (name, present) in &self.requirements.summaries {
+            let holds = self.outcome.summary_flows.contains(name);
+            if holds != *present {
+                out.push(format!(
+                    "{name}: {}",
+                    if *present {
+                        "required summary flow does not hold"
+                    } else {
+                        "forbidden summary flow holds"
                     }
                 ));
             }
@@ -104,11 +181,12 @@ pub fn evaluate_flowy(file: &Path, text: &str, config: &Config) -> Run {
         })
         .collect();
     let mut ports = Ports::default();
-    let mut requirements = Vec::new();
+    let mut requirements = Requirements::default();
     for prog in &progs {
         let (p, r) = flowy_ports(prog);
         ports.seeds.extend(p.seeds);
         ports.observers.extend(p.observers);
+        ports.summary_flows.extend(p.summary_flows);
         requirements.extend(r);
     }
     let programs: Vec<&Program> = progs.iter().map(|p| &p.program_info.program).collect();

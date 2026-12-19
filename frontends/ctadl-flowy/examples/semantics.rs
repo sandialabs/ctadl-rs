@@ -1,5 +1,6 @@
 //! Runs the reference implementation of the IR's semantics (`ctadl_ir::semantics`) on a flowy
-//! (`.tnt`) file, as the semantics corpus test does, and prints what it found:
+//! (`.tnt`) file, as the semantics corpus test does, and prints what it found, the `summaries`
+//! clauses checked included:
 //!
 //! ```sh
 //! cargo run -p ctadl-flowy --example semantics -- FILE [--path-bound N] [--depth N]
@@ -82,6 +83,21 @@ fn main() -> ExitCode {
         println!("unresolved calls:");
         for u in &o.unresolved {
             println!("  {u}");
+        }
+    }
+    let summaries = &run.requirements.summaries;
+    if !summaries.is_empty() {
+        println!("summary flows that hold:");
+        for (name, _) in summaries {
+            if o.summary_flows.contains(name) {
+                println!("  {name}");
+            }
+        }
+    }
+    if !run.requirements.skipped.is_empty() {
+        println!("summary flows not checked:");
+        for s in &run.requirements.skipped {
+            println!("  {s}");
         }
     }
     println!("truncated: {}", o.truncated);
