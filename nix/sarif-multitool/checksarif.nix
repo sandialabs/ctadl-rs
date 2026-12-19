@@ -3,8 +3,9 @@
   callPackage,
   fetchFromGitHub,
   writeShellScriptBin,
-}: let
-  sarif-multitool = callPackage ./default.nix {};
+}:
+let
+  sarif-multitool = callPackage ./default.nix { };
   sarif-spec = stdenv.mkDerivation {
     name = "sarif-spec";
     version = "2.1.0";
@@ -20,7 +21,7 @@
     '';
   };
 in
-  writeShellScriptBin "checksarif" ''
-    export DOTNET_ROLL_FORWARD=Major
-    exec ${sarif-multitool}/bin/sarif validate -c ${./sarif-validation.xml} -j ${sarif-spec}/Schemata/sarif-schema-2.1.0.json "$@"
-  ''
+writeShellScriptBin "checksarif" ''
+  export DOTNET_ROLL_FORWARD=Major
+  exec ${sarif-multitool}/bin/sarif validate -c ${./sarif-validation.xml} -j ${sarif-spec}/Schemata/sarif-schema-2.1.0.json "$@"
+''

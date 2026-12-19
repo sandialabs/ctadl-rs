@@ -169,7 +169,8 @@
             # The PHP dynamic oracle (`xtask/src/oracle/php.rs`) runs each PHP case under this
             # PHP; Xdebug gives it the lines each case executed. Without it the oracle self-skips.
             (pkgs.php.withExtensions ({ enabled, all }: enabled ++ [ all.xdebug ]))
-          ] ++ pythons;
+          ]
+          ++ pythons;
         };
 
         release = import ./nix/release.nix {
@@ -320,9 +321,9 @@
             inherit (android) dex-reader-tests jvm-reader-tests;
           };
 
-        # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` workflow's checks and
-        # the nightly suite -- against the working tree, outside the sandbox, with the
-        # regression toolchain and the dev shell's settings for it.
+        # `nix run .#check-all` runs ./scripts/check-all.sh -- the `test` and `nix-fmt`
+        # workflows' checks and the nightly suite -- against the working tree, outside the
+        # sandbox, with the regression toolchain and the dev shell's settings for it.
         apps.check-all = {
           type = "app";
           program = "${

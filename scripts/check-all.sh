@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Runs the `test` workflow's checks and the nightly suite against the working tree. Builds
-# everything first, so no build replaces a binary a running suite uses, then runs the suites
-# in parallel (with GNU parallel when it is on PATH), each output line prefixed with its name.
+# Runs the `test` and `nix-fmt` workflows' checks and the nightly suite against the working
+# tree. Builds everything first, so no build replaces a binary a running suite uses, then runs
+# the suites in parallel (with GNU parallel when it is on PATH), each output line prefixed with
+# its name.
 # Exits 1 if anything fails.
 #
 # `nix run .#check-all` runs it with the regression toolchain on PATH.
@@ -11,6 +12,7 @@ set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 cargo fmt --all -- --check
+git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
 cargo clippy --workspace -- -Dwarnings
 cargo test --workspace --no-run
 cargo test --release -p dex-reader -p jvm-reader --no-run
