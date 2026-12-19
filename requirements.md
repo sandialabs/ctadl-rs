@@ -47,7 +47,7 @@ computes) and `docs/query.md` (what the query guarantees about the paths it repo
 In priority order.
 
 - R1. **Conditional flows are found.** Every flow the index derives under a condition is
-  reported along every path consistent with it, however many calls separate the step from
+  reported whenever some path consistent with it exists, however many calls separate the step from
   the call that meets its condition. The repro's `sink(t, U)` is reported, and so is the same
   flow when `main` passes `ptr<first>` to `h` through one or more forwarding functions.
   *From:* "the query doesn't load conditional edges"; "We are absolutely not going to throw
