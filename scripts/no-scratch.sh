@@ -106,22 +106,36 @@ is_agent_file() { # path
   return 1
 }
 
+# Git output goes through temp files, not process substitution, so a git
+# failure (a bad BASE or HEAD) stops the check instead of passing it with
+# nothing checked.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+git_or_die() { # git args...
+  if ! git "$@"; then
+    echo "git $* failed" >&2
+    exit 2
+  fi
+}
+
+git_or_die diff -z --name-only --diff-filter=AM "$BASE...$HEAD_REF" >"$tmp/changed"
 changed=()
 while IFS= read -r -d '' f; do
   changed+=("$f")
-done < <(git diff -z --name-only --diff-filter=AM "$BASE...$HEAD_REF")
+done <"$tmp/changed"
 
 # Directories marked with .do-not-merge, each with a trailing slash ("" is the
 # repository root). Markers are looked up in HEAD, so a file the range adds to
 # an already-marked directory is caught too.
+git_or_die ls-tree -r -z --name-only "$HEAD_REF" >"$tmp/tree"
 dnm_dirs=()
 while IFS= read -r -d '' m; do
   case "$m" in
-    */*) dnm_dirs+=("${m%/*}/") ;;
-    *) dnm_dirs+=("") ;;
+    .do-not-merge) dnm_dirs+=("") ;;
+    */.do-not-merge) dnm_dirs+=("${m%/*}/") ;;
   esac
-done < <(git ls-tree -r -z --name-only "$HEAD_REF" \
-  | grep -z -E '(^|/)\.do-not-merge$')
+done <"$tmp/tree"
 
 # Prints the marked directory containing $1, if any.
 dnm_dir_of() { # path
@@ -159,9 +173,8 @@ for f in "${changed[@]+"${changed[@]}"}"; do
   # Use grep -c (reads to EOF) rather than grep -q (exits early):
   # under pipefail, grep -q's early exit SIGPIPEs the upstream greps,
   # and that 141 becomes the pipeline status, silently masking a match.
-  if [ "$(git diff "$BASE...$HEAD_REF" -- "$f" \
-    | grep -v '^+++' \
-    | grep -c "^+.*$marker")" -gt 0 ]
+  git_or_die diff "$BASE...$HEAD_REF" -- "$f" >"$tmp/diff"
+  if [ "$(grep -v '^+++' "$tmp/diff" | grep -c "^+.*$marker")" -gt 0 ]
   then
     report "$f" "added line contains $marker"
     fail=1
