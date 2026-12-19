@@ -3,8 +3,9 @@
 //!
 //! Each `tests/semantics/*.flowy` program pins one rule of `docs/ir.md`. Its `sink(x, L)` calls
 //! assert that label `L` reaches `x`, its `errsink(x, L)` calls that it does not, and a trailing
-//! block of `// expect: <function>: <sink> <- <label>` lines (or `// expect: none`) lists the
-//! whole observable, so a flow nobody asked about cannot appear unnoticed. A sink is named by its
+//! block of `// expect: <function>: <sink> <- <label>` lines (or `// expect: none`) lists every
+//! sink its own taint label reaches; another label at a sink is ruled out by an `errsink` of that
+//! label, not listed. A sink is named by its
 //! call as written, `sink(q, X)`, with `#k` after it when its function has several calls of that
 //! text ([`ctadl_flowy::NamedSink::name`]). A program whose text has a
 //! `// expect-error: <text>` line must instead fail to compile with an error that says `<text>`.
@@ -13,7 +14,7 @@
 
 mod common;
 
-use common::{corpus, evaluate_flowy, expected, expected_error, rendered};
+use common::{corpus, evaluate_flowy, expected, expected_error};
 use ctadl_ir::semantics::Config;
 
 #[test]
@@ -36,12 +37,12 @@ fn corpus_matches_the_semantics() {
         let mut failures = run.assertion_failures();
         if std::env::var_os("SEMANTICS_PRINT").is_some() {
             eprintln!("== {}", file.display());
-            for line in rendered(&run.outcome) {
+            for line in run.rendered() {
                 eprintln!("// expect: {line}");
             }
         }
         if let Some(want) = expected(&text) {
-            let got = rendered(&run.outcome);
+            let got = run.rendered();
             if got != want {
                 failures.push(format!(
                     "observable differs from the expect block:\n  expected {want:#?}\n  got {got:#?}"

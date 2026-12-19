@@ -144,6 +144,25 @@ pub struct Run {
 }
 
 impl Run {
+    /// One line per observation of a sink's own taint label: what the corpus's `// expect:`
+    /// lines list. Another label at a sink's port is not reported; a program that means to rule
+    /// one out says so with an `errsink` of that label.
+    pub fn rendered(&self) -> BTreeSet<String> {
+        self.outcome
+            .observed
+            .iter()
+            .filter(|o| {
+                self.requirements
+                    .sinks
+                    .iter()
+                    .any(|(function, name, label, ..)| {
+                        &o.function == function && &o.site == name && &o.label == label
+                    })
+            })
+            .map(|o| o.to_string())
+            .collect()
+    }
+
     /// Each `sink` the semantics does not reach and each `errsink` it does, and each summary
     /// flow that does not hold as its `summaries` clause says.
     pub fn assertion_failures(&self) -> Vec<String> {
@@ -232,7 +251,7 @@ pub fn evaluate_with(program: &Program, ports: &Ports) -> Outcome {
     evaluate(&ssa, ports, &Config::default())
 }
 
-/// One line per observation.
+/// One line per observation, of any label.
 pub fn rendered(outcome: &Outcome) -> BTreeSet<String> {
     outcome.observed.iter().map(|o| o.to_string()).collect()
 }
