@@ -1,0 +1,27 @@
+// `init` copies the global path `Dh.deref` into `Cf.deref`, and `st` stores a source at
+// `Cf.deref.g` without reading `Cf.deref`: the store goes through what `Cf.deref` holds in the
+// global frame, `Dh.deref`, so `rd` reads the source at `Dh.deref.g`.
+// From `a_store_through_a_global_held_in_the_frame`
+// (`ctadl-index/engines/simple/tests/globals.rs:956`).
+var Dh;
+var Cf;
+
+def init() {
+s:
+  Cf.deref = Dh.deref;
+  return;
+}
+
+def st() {
+s:
+  v = source(S);
+  Cf.deref.g = v;
+  return;
+}
+
+def rd() {
+s:
+  y = Dh.deref.g;
+  sink(y, S);
+  return;
+}

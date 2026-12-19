@@ -1,0 +1,48 @@
+// `h(x, v)` stores at `Cf.deref` what its call through `x` returns: `v` when `x` is `y_poly`,
+// nothing when it is `z_poly`. A store into a global drops the condition of the flow into it, so
+// `h`'s summary has `Cf.deref <- v` outright, and `mainY`'s source reaches `reader`, which shares
+// no caller with `h`. `mainZ` passes `z_poly`; its first sink only puts its source on a path.
+// From `a_conditional_store_to_a_global_pools_at_every_caller`
+// (`ctadl-index/engines/simple/tests/globals.rs:746`).
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  return "none";
+}
+
+def h(x, v)
+where summaries [Cf.deref <- v]
+{
+s:
+  t = x(v);
+  Cf.deref = t;
+  return;
+}
+
+def mainY() {
+s:
+  o = source(Y);
+  h(ptr<y_poly>, o);
+  return;
+}
+
+def mainZ() {
+s:
+  o = source(Z);
+  sink(o, Z);
+  h(ptr<z_poly>, o);
+  return;
+}
+
+def reader() {
+s:
+  y = Cf.deref;
+  sink(y, Y);
+  return;
+}

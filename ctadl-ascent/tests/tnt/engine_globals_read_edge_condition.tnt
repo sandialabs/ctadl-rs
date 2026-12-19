@@ -1,0 +1,46 @@
+// `q(x)` stores the global path `Cf.deref` at `y.f`, where `y` is what its call through `x`
+// returns: `x` itself when `x` is `y_poly`, nothing when it is `z_poly`. The read of `Cf.deref`
+// keeps that condition, so `mainY`, which passes `y_poly`, gets `w`'s source at its argument's
+// `.f`, and `mainZ`, which passes `z_poly`, does not.
+// From `a_read_edge_keeps_its_condition` (`ctadl-index/engines/simple/tests/globals.rs:994`).
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  return "none";
+}
+
+def w() {
+s:
+  a = source(S);
+  Cf.deref = a;
+  return;
+}
+
+def q(x) {
+s:
+  y = x(x);
+  y.f = Cf.deref;
+  return;
+}
+
+def mainY() {
+s:
+  o = ptr<y_poly>;
+  q(o);
+  sink(o.f, S);
+  return;
+}
+
+def mainZ() {
+s:
+  o = ptr<z_poly>;
+  q(o);
+  errsink(o.f, S);
+  return;
+}

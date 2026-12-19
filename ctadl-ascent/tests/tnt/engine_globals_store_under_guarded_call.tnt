@@ -1,0 +1,39 @@
+// `q(x)` passes a source to its call through `x`, and `y_put`, the target `main` passes, stores its
+// argument at the global path `Cf.deref`. The flow into the global drops the call's condition, so
+// `reader`, which shares no caller with `q`, reads the source.
+// From `a_store_into_a_global_under_a_guarded_call_pools_unconditionally`
+// (`ctadl-index/engines/simple/tests/globals.rs:1103`).
+var Cf;
+
+def y_put(obj)
+where summaries [Cf.deref <- obj]
+{
+s:
+  Cf.deref = obj;
+  return;
+}
+
+def z_put(obj) {
+s:
+  return;
+}
+
+def q(x) {
+s:
+  a = source(S);
+  x(a);
+  return;
+}
+
+def main() {
+s:
+  q(ptr<y_put>);
+  return;
+}
+
+def reader() {
+s:
+  y = Cf.deref;
+  sink(y, S);
+  return;
+}

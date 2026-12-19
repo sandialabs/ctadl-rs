@@ -1,0 +1,43 @@
+// `init` stores the target `y_poly` at the global path `Cf.deref`, and `use`, which shares no
+// caller with it, calls through what it reads there: the global frame gives `r` the target
+// `y_poly`, so the call decides to `y_poly` alone. `other` puts `z_poly` at another global path,
+// `Df.deref`, which `use` never reads, so a call that also decided to `z_poly` would reach its
+// errsink.
+// From `a_static_receiver_decides_without_demand`
+// (`ctadl-index/engines/simple/tests/globals.rs:634`).
+var Cf;
+var Df;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  errsink(obj, S);
+  return "none";
+}
+
+def init() {
+s:
+  y = ptr<y_poly>;
+  Cf.deref = y;
+  return;
+}
+
+def other() {
+s:
+  z = ptr<z_poly>;
+  Df.deref = z;
+  return;
+}
+
+def use() {
+s:
+  o = source(S);
+  r = Cf.deref;
+  res = r(o);
+  sink(res, S);
+  return;
+}

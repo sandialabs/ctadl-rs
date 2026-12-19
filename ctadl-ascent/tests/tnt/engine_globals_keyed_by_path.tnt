@@ -1,0 +1,40 @@
+// What a function reads from the global frame is keyed by path: `rd` reads `Cf.deref` and gets
+// `w`'s first source, never its second, stored at `Dg.deref`. `st` stores a third source at
+// `Dg.deref` without reading it; `rd_d` reads `Dg.deref` and gets the second and third, never the
+// first.
+// From `reads_are_keyed_by_path` (`ctadl-index/engines/simple/tests/globals.rs:767`).
+var Cf;
+var Dg;
+
+def w() {
+s:
+  a = source(A);
+  Cf.deref = a;
+  b = source(B);
+  Dg.deref = b;
+  return;
+}
+
+def rd() {
+s:
+  x = Cf.deref;
+  sink(x, A);
+  errsink(x, B);
+  return;
+}
+
+def st() {
+s:
+  c = source(O);
+  Dg.deref = c;
+  return;
+}
+
+def rd_d() {
+s:
+  z = Dg.deref;
+  sink(z, B);
+  sink(z, O);
+  errsink(z, A);
+  return;
+}

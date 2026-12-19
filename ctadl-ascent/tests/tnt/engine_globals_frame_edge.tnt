@@ -1,0 +1,28 @@
+// `m` copies the global path `Cf.deref` into `Dg.deref`, a flow between two globals, in no
+// function's frame. `n` stores a source at `Cf.deref`, and `r`, which reads `Dg.deref` alone, sees
+// it.
+// From `a_flow_between_globals_is_a_frame_edge`
+// (`ctadl-index/engines/simple/tests/globals.rs:718`).
+var Cf;
+var Dg;
+
+def m() {
+s:
+  t = Cf.deref;
+  Dg.deref = t;
+  return;
+}
+
+def n() {
+s:
+  a = source(S);
+  Cf.deref = a;
+  return;
+}
+
+def r() {
+s:
+  x = Dg.deref;
+  sink(x, S);
+  return;
+}

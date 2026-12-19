@@ -1,0 +1,45 @@
+// `q(x)` returns what its call through `x` makes of the global path `Cf.deref`: `Cf.deref` itself
+// when `x` is `y_poly`, nothing when it is `z_poly`. The flow out of the global keeps that
+// condition, so `mainY`, which passes `y_poly`, gets `w`'s source back, and `mainZ`, which passes
+// `z_poly`, does not.
+// From `a_guarded_read_of_a_global_into_the_return_stays_guarded`
+// (`ctadl-index/engines/simple/tests/globals.rs:1068`).
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  return "none";
+}
+
+def w() {
+s:
+  a = source(S);
+  Cf.deref = a;
+  return;
+}
+
+def q(x): 1 {
+s:
+  y = Cf.deref;
+  r = x(y);
+  return r;
+}
+
+def mainY() {
+s:
+  res = q(ptr<y_poly>);
+  sink(res, S);
+  return;
+}
+
+def mainZ() {
+s:
+  res = q(ptr<z_poly>);
+  errsink(res, S);
+  return;
+}

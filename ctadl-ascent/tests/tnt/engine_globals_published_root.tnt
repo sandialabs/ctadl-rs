@@ -1,0 +1,27 @@
+// A global is a port of the function that names it: `set` stores its parameter at `Cf.deref`, and
+// its summary has that flow. `main` passes a source to `set`, and `reader`, which shares no caller
+// with either, reads it at `Cf.deref`.
+// From `a_global_is_a_published_root` (`ctadl-index/engines/simple/tests/globals.rs:683`).
+var Cf;
+
+def set(v)
+where summaries [Cf.deref <- v]
+{
+s:
+  Cf.deref = v;
+  return;
+}
+
+def main() {
+s:
+  a = source(S);
+  set(a);
+  return;
+}
+
+def reader() {
+s:
+  x = Cf.deref;
+  sink(x, S);
+  return;
+}
