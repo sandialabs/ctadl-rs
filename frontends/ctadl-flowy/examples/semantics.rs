@@ -67,7 +67,12 @@ fn main() -> ExitCode {
     let run = common::evaluate_flowy(&args.file, &text, &config);
     let o = &run.outcome;
 
-    println!("truncated: {}", o.truncated);
+    if o.truncated.is_empty() {
+        println!("truncated: no");
+    } else {
+        let bounds: Vec<String> = o.truncated.iter().map(|b| b.to_string()).collect();
+        println!("truncated by: {}", bounds.join(", "));
+    }
     println!("source/sink observed:");
     if o.observed.is_empty() {
         println!("  // expect: none");

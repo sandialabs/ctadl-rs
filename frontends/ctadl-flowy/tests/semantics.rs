@@ -47,8 +47,14 @@ fn corpus_matches_the_semantics() {
                 ));
             }
         }
-        if run.outcome.truncated {
-            failures.push("a bound of the evaluation was reached".to_string());
+        if !run.outcome.truncated.is_empty() {
+            let bounds: Vec<String> = run
+                .outcome
+                .truncated
+                .iter()
+                .map(|b| b.to_string())
+                .collect();
+            failures.push(format!("truncated by: {}", bounds.join(", ")));
         }
         if !failures.is_empty() {
             failed.push(format!("{}:\n  {}", file.display(), failures.join("\n  ")));

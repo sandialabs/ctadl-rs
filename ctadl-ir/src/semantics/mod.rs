@@ -51,7 +51,7 @@ Two explicit inputs keep the evaluation finite, and each is an approximation of 
 in the direction that loses flows: [`Config::path_bound`] drops labels at paths longer than it,
 and [`Config::depth`] drops calls nested deeper than it. A third, [`Config::path_set`], drops
 labels at paths outside a given set, independently of the path bound. [`Outcome::truncated`]
-says whether any bound was reached, so a test can tell "not derived" from "not explored".
+says which bounds were reached, so a test can tell "not derived" from "not explored".
 
 # Input
 
@@ -191,6 +191,27 @@ impl fmt::Display for Observation {
     }
 }
 
+/// A bound of [`Config`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Bound {
+    /// [`Config::path_bound`]: a label at a longer path was dropped.
+    PathBound,
+    /// [`Config::depth`]: a call nested deeper was not instantiated.
+    Depth,
+    /// [`Config::path_set`]: a label at a path outside it was dropped.
+    PathSet,
+}
+
+impl fmt::Display for Bound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Bound::PathBound => "path bound",
+            Bound::Depth => "depth",
+            Bound::PathSet => "path set",
+        })
+    }
+}
+
 /// What [`evaluate`] found.
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
@@ -199,8 +220,8 @@ pub struct Outcome {
     /// Calls that are zero assignments: no body, or no target (S10). Each is
     /// `function@block:statement: why`.
     pub unresolved: BTreeSet<String>,
-    /// Whether a bound of [`Config`] cut the evaluation short.
-    pub truncated: bool,
+    /// The bounds of [`Config`] that cut the evaluation short; empty when none did.
+    pub truncated: BTreeSet<Bound>,
     /// The paths, each relative to its variable, at which the run placed any label (taint,
     /// target, class or string), the empty path included.
     pub labeled_paths: BTreeSet<Vec<PathSegment>>,
@@ -422,13 +443,13 @@ impl<'a> Eval<'a> {
             return;
         }
         if p.len() > self.config.path_bound {
-            self.outcome.truncated = true;
+            self.outcome.truncated.insert(Bound::PathBound);
             return;
         }
         if let Some(set) = &self.path_set
             && !set.contains(p)
         {
-            self.outcome.truncated = true;
+            self.outcome.truncated.insert(Bound::PathSet);
             return;
         }
         let cell = self
@@ -789,7 +810,7 @@ impl<'a> Eval<'a> {
             None => {
                 let depth = self.instances[inst].depth + 1;
                 if depth > self.config.depth {
-                    self.outcome.truncated = true;
+                    self.outcome.truncated.insert(Bound::Depth);
                     return;
                 }
                 self.instances.push(Instance {
