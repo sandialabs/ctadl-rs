@@ -147,6 +147,8 @@ pub struct SummarySpec {
     /// ones.
     pub deep: bool,
     pub source: Port,
+    /// The 1-based line of the `summaries` entry.
+    pub line: usize,
 }
 
 impl Display for SummarySpec {
@@ -156,6 +158,7 @@ impl Display for SummarySpec {
             flow: spec,
             deep,
             source: src,
+            line: _,
         } = self;
         let spec = match spec {
             FlowSpec::FlowPresent => "",
@@ -214,6 +217,8 @@ pub struct Endpoint {
     /// source) this endpoint -- this is how we encode the call-site-distinct
     /// path expectation that formal-anchored endpoints currently collapse.
     pub path_count: Option<usize>,
+    /// The call as written, whitespace collapsed and without its `;`: `sink(q, X)`.
+    pub call: String,
 }
 
 impl Endpoint {
@@ -240,6 +245,7 @@ impl Display for Endpoint {
             formal: _,
             source_info,
             path_count,
+            call: _,
         } = self;
         write!(
             f,
@@ -360,8 +366,8 @@ pub fn compile_programs<P: AsRef<std::path::Path>>(
 pub struct NamedSink<'p> {
     pub function: String,
     pub endpoint: &'p Endpoint,
-    /// `sink(<label>)#<n>` or `errsink(<label>)#<n>`, `n` numbering the function's sinks of
-    /// that kind in source order.
+    /// The call as written ([`Endpoint::call`]), `sink(q, X)`; when the function has several
+    /// calls of that text, `#k` after it, `k` counting them from 1 in source order.
     pub name: String,
     /// Whether the flow is required (`sink`) or forbidden (`errsink`).
     pub present: bool,
@@ -398,18 +404,26 @@ impl FlowyProgram {
                 .filter(|(e, _)| matches!(e.direction, EndpointDirection::Sink))
                 .collect();
             endpoints.sort_by_key(|(e, _)| e.source_info);
-            let mut n: HashMap<&str, usize> = HashMap::new();
+            let mut total: HashMap<&str, usize> = HashMap::new();
+            for (e, _) in &endpoints {
+                *total.entry(e.call.as_str()).or_default() += 1;
+            }
+            let mut seen: HashMap<&str, usize> = HashMap::new();
             for (endpoint, spec) in endpoints {
-                let present = matches!(spec, FlowSpec::FlowPresent);
-                let kind = if present { "sink" } else { "errsink" };
-                let k = n.entry(kind).or_default();
+                let call = endpoint.call.as_str();
+                let k = seen.entry(call).or_default();
+                *k += 1;
+                let name = if total[call] > 1 {
+                    format!("{call}#{k}")
+                } else {
+                    call.to_string()
+                };
                 out.push(NamedSink {
                     function: function.to_string(),
                     endpoint,
-                    name: format!("{kind}({})#{k}", endpoint.label),
-                    present,
+                    name,
+                    present: matches!(spec, FlowSpec::FlowPresent),
                 });
-                *k += 1;
             }
         }
         out
@@ -459,9 +473,21 @@ pub fn compile_program_contents(
         .program
         .functions
         .extend(ssa_funcs.into_iter().rev());
-    let endpoint_requires = EndpointRequires {
+    let mut endpoint_requires = EndpointRequires {
         requires: find_specs.endpoint_requires,
     };
+    for (endpoint, _) in endpoint_requires.requires.values_mut().flatten() {
+        if let Some((_, span)) = result
+            .program_info
+            .source_info
+            .resolve(endpoint.source_info.span_id)
+            && let source_info::SpanLen::ByteLen(len) = span.len
+            && let Some(text) = contents.get(span.start as usize..(span.start + len) as usize)
+        {
+            let text = text.trim_end().trim_end_matches(';');
+            endpoint.call = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
     result.requirements = FlowyRequires {
         endpoint_requires,
         summary_requires,
@@ -941,6 +967,7 @@ impl FlowyCtx {
                 flow: entry.flow.clone(),
                 deep: entry.deep,
                 source: parse_summary_ap(locals, &entry.source, arity)?,
+                line: entry.pos.line,
             };
             self.summary_requires
                 .entry(target.clone())
@@ -1339,6 +1366,8 @@ impl MutVisitor for ExtractSpec {
                 label: label.str().unwrap().to_string(),
                 source_info: statement.source_info,
                 path_count: count.and_then(exp_to_count),
+                // Filled from the source text once the program is compiled.
+                call: String::new(),
             };
             self.endpoint_requires
                 .entry(self.function.clone())

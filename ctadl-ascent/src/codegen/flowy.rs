@@ -46,6 +46,7 @@ fn index_check_summaries(
                 flow,
                 deep,
                 source: src_port,
+                line: _,
             } = flow_spec;
             let dst_binding = port_to_index(dst_port);
             let Ok((dst, dst_path)) = dst_binding else {

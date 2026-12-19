@@ -83,7 +83,7 @@ fn main() -> ExitCode {
     let summaries = &run.requirements.summaries;
     if !summaries.is_empty() {
         println!("summary flows that hold:");
-        for (name, _) in summaries {
+        for (name, ..) in summaries {
             if o.summary_flows.contains(name) {
                 println!("  {name}");
             }

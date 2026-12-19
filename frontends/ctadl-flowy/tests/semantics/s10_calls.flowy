@@ -75,7 +75,7 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Instances: sink(%S)#0 <- %S
-// expect: WriteBack: sink(%S)#0 <- %S
-// expect: WriteBackByType: sink(%S)#0 <- %S
-// expect: WriteBackByType: sink(%S)#1 <- %S
+// expect: Instances: sink(r1, S) <- %S
+// expect: WriteBack: sink(r, S) <- %S
+// expect: WriteBackByType: sink(t, S) <- %S
+// expect: WriteBackByType: sink(w, S) <- %S

@@ -8,7 +8,7 @@
 // one block, so here the program mentions only `f` and `g`, and the flow is lost. Any other
 // function of the program that mentions `f.g`, or a model that does, restores it, so this file
 // holds no other function.
-// parity: admissible paths loses: StoreLoadAcrossBlocks: sink(%S)#0 <- %S
+// parity: admissible paths loses: StoreLoadAcrossBlocks: sink(z, S) <- %S
 def StoreLoadAcrossBlocks(o) {
 s:
   t.g = source(S);
@@ -22,4 +22,4 @@ a:
 }
 
 // The observable, every sink each label reaches:
-// expect: StoreLoadAcrossBlocks: sink(%S)#0 <- %S
+// expect: StoreLoadAcrossBlocks: sink(z, S) <- %S

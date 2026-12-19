@@ -53,13 +53,13 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: BranchResults: sink(%X)#0 <- %X
-// expect: BranchResults: sink(%X)#0 <- %Y
-// expect: BranchResults: sink(%Y)#1 <- %X
-// expect: BranchResults: sink(%Y)#1 <- %Y
-// expect: Destinations: errsink(%Y)#0 <- %X
-// expect: Destinations: sink(%X)#0 <- %X
-// expect: Results: errsink(%X)#0 <- %Y
-// expect: Results: errsink(%Y)#1 <- %X
-// expect: Results: sink(%X)#1 <- %X
-// expect: Results: sink(%Y)#0 <- %Y
+// expect: BranchResults: sink(p, X) <- %X
+// expect: BranchResults: sink(p, X) <- %Y
+// expect: BranchResults: sink(p, Y) <- %X
+// expect: BranchResults: sink(p, Y) <- %Y
+// expect: Destinations: errsink(r, Y) <- %X
+// expect: Destinations: sink(r, X) <- %X
+// expect: Results: errsink(p, X) <- %Y
+// expect: Results: errsink(q, Y) <- %X
+// expect: Results: sink(p, Y) <- %Y
+// expect: Results: sink(q, X) <- %X

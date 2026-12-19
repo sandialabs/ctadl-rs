@@ -629,9 +629,11 @@ s:
 
 - **The semantics corpus** (`frontends/ctadl-flowy/tests/semantics.rs:1`) evaluates each program
   on `ctadl_ir::semantics`. A `sink` must be reached by its taint label and an `errsink` must not.
-  A trailing block of `// expect: <function>: <sink>(<label>)#<n> <- <label>` lines, or
-  `// expect: none`, lists the whole observable, every sink each taint label reaches, `#<n>`
-  numbering a function's sinks of one kind in source order. A file with a
+  A trailing block of `// expect: <function>: <sink> <- <label>` lines, or `// expect: none`,
+  lists the whole observable, every sink each taint label reaches. A sink is named by its call as
+  written, whitespace collapsed (`sink(q, X)`), and `#k` follows when its function has several
+  calls of that text, `k` counting them from 1 in source order. A failed assertion is reported
+  with the `file:line` of its sink or `summaries` entry. A file with a
   `// expect-error: <text>` line must fail to compile with an error that says `<text>`.
 - **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:32`) index each program
   and query it, `each source -> each sink`. A flow path
@@ -654,7 +656,7 @@ their own:
   program's observable with the engines and with the reference, each sink restricted to its own
   taint label, and requires every difference to be a row of the
   [approximations register](limitations.md#approximations-register), declared by a line
-  `// parity: <row> <adds|loses>: <function>: <sink>(<label>)#<n> <- <label>`. A line no
+  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. A line no
   difference matches is a failure too. A program with a sibling model file, or an `//
   expect-error:` line, is skipped. A sink that a source of its own taint label is on (F13) is
   left out of both sides (`ctadl-ascent/tests/integration/common.rs:589`), and so such a program

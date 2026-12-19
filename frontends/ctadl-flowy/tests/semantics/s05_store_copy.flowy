@@ -35,7 +35,7 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: AddressDestination: sink(%S)#0 <- %S
-// expect: AddressDestination: sink(%T)#1 <- %T
-// expect: StoreThenLoad: sink(%S)#0 <- %S
-// expect: SuffixThroughCopy: sink(%S)#0 <- %S
+// expect: AddressDestination: sink(p, S) <- %S
+// expect: AddressDestination: sink(r, T) <- %T
+// expect: StoreThenLoad: sink(z, S) <- %S
+// expect: SuffixThroughCopy: sink(z, S) <- %S

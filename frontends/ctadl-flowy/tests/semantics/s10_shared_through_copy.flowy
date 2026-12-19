@@ -7,8 +7,8 @@
 // passes: adds copy_prop, pipeline
 //
 // The query carries the write-back on, along the copy and the load: the `shared formals` row.
-// parity: shared formals adds: SharedThroughCopy: errsink(%S)#0 <- %S
-// parity: shared formals adds: SharedThroughLoad: errsink(%S)#0 <- %S
+// parity: shared formals adds: SharedThroughCopy: errsink(b, S) <- %S
+// parity: shared formals adds: SharedThroughLoad: errsink(r, S) <- %S
 def SetValueShared(shared p) {
 s:
   p.#value = source(S);
@@ -36,5 +36,5 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: SharedThroughCopy: sink(%S)#0 <- %S
-// expect: SharedThroughLoad: sink(%S)#0 <- %S
+// expect: SharedThroughCopy: sink(a, S) <- %S
+// expect: SharedThroughLoad: sink(a, S) <- %S
