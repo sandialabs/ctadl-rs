@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Flowy",
   "scopeName": "source.flowy",
-  "comment": "Follows the PEG grammar in frontends/ctadl-flowy/src/parse.rs. Keywords are not reserved there, so each is matched only where that grammar expects it.",
+  "comment": "Follows the PEG grammar in frontends/ctadl-flowy/src/parse.rs. Each keyword is matched where that grammar expects it; after a `.` it is a field name.",
   "patterns": [
     {
       "include": "#comment"

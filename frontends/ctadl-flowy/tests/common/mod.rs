@@ -177,8 +177,14 @@ pub fn evaluate_flowy(file: &Path, text: &str, config: &Config) -> Run {
     let progs: Vec<FlowyProgram> = ctadl_flowy::split_programs(text)
         .iter()
         .map(|text| {
-            ctadl_flowy::compile_program_contents(&file.to_string_lossy(), text)
-                .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+            ctadl_flowy::compile_program_contents(&file.to_string_lossy(), text).unwrap_or_else(
+                |e| {
+                    let detail = std::error::Error::source(&e)
+                        .map(|s| format!(": {s}"))
+                        .unwrap_or_default();
+                    panic!("{}: {e}{detail}", file.display())
+                },
+            )
         })
         .collect();
     let mut ports = Ports::default();

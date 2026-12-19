@@ -1,14 +1,29 @@
 //! The flowy grammar and the syntax tree it produces.
 //!
-//! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Keywords are
-//! not reserved: `return` is an ordinary identifier wherever a keyword cannot appear, which is how
-//! a summary names the return port (`return <- a`).
+//! The grammar is a PEG, so alternatives are ordered and the first that matches wins. Keywords
+//! ([`KEYWORDS`]) are reserved, except as a field name after `.`; a summary names the return
+//! port with the keyword `return` (`return <- a`).
 
 use std::ops::Range;
 
 use ctadl_ir::cir::ParameterType;
 
 use crate::FlowSpec;
+
+/// The words that cannot name a variable, function, global, parameter or block.
+pub const KEYWORDS: [&str; 11] = [
+    "var",
+    "def",
+    "where",
+    "summaries",
+    "copied",
+    "shared_fields",
+    "shared",
+    "goto",
+    "return",
+    "ptr",
+    "value",
+];
 
 /// A line and column, both 1-based. The column counts characters, not bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +203,8 @@ peg::parser! {
         rule params() -> Vec<Param<'input>> = "(" _ ps:(param() ** (_ "," _)) _ ")" { ps }
 
         rule param() -> Param<'input>
-            = ty:param_type() _ name:ident() { Param { name, ty } }
-            / name:ident() { Param { name, ty: ParameterType::SharedFields } }
+            = ty:(t:param_type() _ { t })? name:ident()
+            { Param { name, ty: ty.unwrap_or(ParameterType::SharedFields) } }
 
         rule param_type() -> ParameterType
             = kw("copied") { ParameterType::Copied }
@@ -205,8 +220,14 @@ peg::parser! {
             { entries }
 
         rule summary_entry() -> SummaryEntry<'input>
-            = dest:access_path() _ op:summary_op() _ source:access_path()
+            = dest:summary_path() _ op:summary_op() _ source:summary_path()
             { let (flow, deep) = op; SummaryEntry { dest, flow, deep, source } }
+
+        // A summary's port: an access path, or one on the return value.
+        rule summary_path() -> AccessPath<'input>
+            = p:position!() kw("return") segments:segments()
+              { AccessPath { base: Ident { name: "return", pos: lines.pos(p) }, segments } }
+            / access_path()
 
         // The deep forms first: `<-` is a prefix of `<-*`.
         rule summary_op() -> (FlowSpec, bool)
@@ -251,13 +272,14 @@ peg::parser! {
             / s:string() { Operand::Str(s) }
 
         rule access_path() -> AccessPath<'input>
-            = base:ident() segments:(_ s:segment() { s })*
-            { AccessPath { base, segments } }
+            = base:ident() segments:segments() { AccessPath { base, segments } }
+
+        rule segments() -> Vec<Segment<'input>> = (_ s:segment() { s })*
 
         rule segment() -> Segment<'input>
             = p:position!() "." _ "*" { Segment::Star(lines.pos(p)) }
             / "." _ "#value" { Segment::Value }
-            / "." _ f:ident() { if f.name == "deref" { Segment::Deref } else { Segment::Field(f.name) } }
+            / "." _ f:field_name() { if f.name == "deref" { Segment::Deref } else { Segment::Field(f.name) } }
             / "." _ "[" _ n:int() _ "]" { Segment::Offset(n) }
             // EXPERIMENT (native-index-validation): a quoted field, for names that are not
             // identifiers: a Java field (`."Lp/C;->f:J"`) or the array element (`."[]"`).
@@ -270,11 +292,15 @@ peg::parser! {
             / expected!(k)
 
         rule ident() -> Ident<'input>
-            = quiet!{
-                p:position!() name:$(['a'..='z' | 'A'..='Z' | '_'] ident_char()*)
-                { Ident { name, pos: lines.pos(p) } }
-            }
+            = quiet!{ w:word() {? if KEYWORDS.contains(&w.name) { Err("identifier") } else { Ok(w) } } }
             / expected!("identifier")
+
+        // A field is named after a `.`, where a keyword is unambiguous.
+        rule field_name() -> Ident<'input> = quiet!{ word() } / expected!("identifier")
+
+        rule word() -> Ident<'input>
+            = p:position!() name:$(['a'..='z' | 'A'..='Z' | '_'] ident_char()*)
+            { Ident { name, pos: lines.pos(p) } }
 
         rule ident_char() = ['a'..='z' | 'A'..='Z' | '0'..='9' | '_']
 

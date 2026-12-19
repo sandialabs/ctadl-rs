@@ -25,9 +25,10 @@ and may appear between any two of them, even inside an access path.
 
 - An **identifier** is `[A-Za-z_][A-Za-z0-9_]*`.
 - The **keywords** are `var`, `def`, `where`, `summaries`, `copied`, `shared_fields`, `shared`,
-  `goto`, `return`, `ptr` and `value`. None is reserved: a keyword is one only where the grammar
-  expects it and an identifier everywhere else (a summary names the return value `return`). A
-  keyword is a whole word, so `returnx;` is not `return x;`.
+  `goto`, `return`, `ptr` and `value`. They are reserved: none names a variable, function,
+  global, parameter or block label, though one may name a field after a `.` (`p.value`). A
+  summary names the return value with `return`. A keyword is a whole word, so `returnx` is an
+  identifier.
 - An **integer** is decimal with an optional sign, and fits in 64 bits.
 - A **string** is double-quoted, with the escapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`
   and `\uXXXX`; its text is kept as written.
@@ -47,7 +48,8 @@ def           = "var" variable ";"
                 "{" { block } "}" ;
 param         = [ "copied" | "shared_fields" | "shared" ] variable ;
 where         = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
-entry         = access_path ( "<-" | "</-" | "<-*" | "</-*" ) access_path ;
+entry         = port ( "<-" | "</-" | "<-*" | "</-*" ) port ;
+port          = "return" { segment } | access_path ;
 block         = block_label ":" { stmt } terminator ;
 stmt          = access_path "=" operand { "," operand } ";"     (* assignment *)
               | access_path "=" access_path actuals ";"         (* call with a result *)
@@ -63,10 +65,11 @@ segment       = "." ( "*" | "#value" | field | "[" int "]" | string ) ;
 function_name = ident ;
 variable      = ident ;
 block_label   = ident ;
-field         = ident ;
+field         = ident | keyword ;
 ```
 
-The last four are all identifiers; the nonterminal says what one names. `source`, `errsource`,
+The last four are all identifiers; the nonterminal says what one names. Only a field may be a
+keyword. `source`, `errsource`,
 `sink` and `errsink` are not in the grammar: an endpoint is written as a call (F9), and its taint
 label is an identifier in an operand's place.
 
