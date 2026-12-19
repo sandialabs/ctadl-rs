@@ -1,0 +1,33 @@
+// A formal stored into a global (`Put`), the global returned (`Get`), and a caller that passes
+// its own formal on (`Outer`) inheriting the first: `Main`'s source reaches its sink through
+// all three.
+// From `a_flow_between_a_formal_and_a_global_is_a_summary_rooted_at_the_global`
+// (`ctadl-ascent/src/index_engine_tests.rs:954`).
+var g;
+
+def Put(x) {
+s:
+  g.deref = x;
+  return;
+}
+
+def Get(): 1 {
+s:
+  r = g.deref;
+  return r;
+}
+
+def Outer(y) {
+s:
+  Put(y);
+  return;
+}
+
+def Main() {
+s:
+  a = source(S);
+  Outer(a);
+  b = Get();
+  sink(b, S);
+  return;
+}
