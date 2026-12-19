@@ -494,3 +494,22 @@ Not touched:
 - C5 (`--summary` consumers keeping conditional summaries): a follow-up ticket if wanted.
 - A Lua or TaintBench input kind for `xtask deep-eval`: not wanted (TaintBench stays out of the
   repo).
+
+## Implementation prompt
+
+> Read @intent.md @requirements.md @design.md and @plan.md and implement the plan. Keep
+> yourself as the controller. Fan out an agent for each phase, wave by wave; the phases in one
+> wave run in parallel. After each, verify it did what the phase says and its gate passes. A
+> green phase goes to a fresh agent, not the one that wrote its red phase; it must not change
+> the red tests, and if it thinks one is wrong, it stops and reports. Commit as you work, and
+> add an "As built" note to a phase wherever the implementation departs from it. Paste the
+> "sccache" section of my CLAUDE.md verbatim into every agent that builds. No TaintBench code,
+> script or path goes in the repo; benchmark scripts and outputs live outside it.
+>
+> - Wave 0: Phase 0 (baseline at the merge base, in its own worktree).
+> - Wave 1: Phases 1, 2, 3.
+> - Wave 2: Phases 4, 5.
+> - Wave 3: Phases 6, 7, 8. Then stop: I review Phase 8's path oracle before Wave 4.
+> - Wave 4: Phase 9 (green for 3 and 8).
+> - Wave 5: Phase 10 (measurements); show me the summary before Wave 6.
+> - Wave 6: Phase 11 (docs).
