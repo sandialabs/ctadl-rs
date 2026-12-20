@@ -43,10 +43,10 @@ use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::num::NonZeroU32;
 use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use ascent::Lattice;
 use ctadl_index::facts::{CallTargetObject, FlowVariable, FunctionId, Path, Root, Str};
@@ -84,13 +84,33 @@ pub fn mode() -> CondMode {
 }
 
 /// What a guard's outcome can be: a class or a constant.
-pub trait Outcome: Copy + Eq + Hash {
+pub trait Outcome: Copy + Eq + Ord + Hash + 'static {
     /// The order of outcomes within a guard: a constant by its string, a class by its id, which
     /// is all a [`CallTargetObject`] has without a [`Names`] table.
     fn outcome_cmp(&self, other: &Self) -> Ordering;
 
     /// The outcome's name, as printed.
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str>;
+
+    /// The handle of a sorted set of two or more outcomes, interned.
+    fn intern_set(ts: &[Self]) -> NonZeroU32;
+
+    /// The set `intern_set` returned `raw` for.
+    ///
+    /// # Safety
+    ///
+    /// `raw` came from `intern_set` of this type.
+    unsafe fn set(raw: NonZeroU32) -> &'static [Self];
+}
+
+immortal::id_handle! {
+    /// A set of two or more classes.
+    struct ClassSetId([CallTargetObject]) in 4 shards;
+}
+
+immortal::id_handle! {
+    /// A set of two or more constants.
+    struct ConstSetId([Str]) in 4 shards;
 }
 
 impl Outcome for CallTargetObject {
@@ -100,6 +120,16 @@ impl Outcome for CallTargetObject {
 
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str> {
         names.object(*self)
+    }
+
+    fn intern_set(ts: &[Self]) -> NonZeroU32 {
+        NonZeroU32::new(ClassSetId::intern(ts).raw()).expect("ids are never 0")
+    }
+
+    #[inline]
+    unsafe fn set(raw: NonZeroU32) -> &'static [Self] {
+        // SAFETY: the caller's contract.
+        unsafe { ClassSetId::from_raw_unchecked(raw.get()) }.get()
     }
 }
 
@@ -111,17 +141,29 @@ impl Outcome for Str {
     fn name<'a>(&self, _: &'a dyn Names) -> Cow<'a, str> {
         Cow::Borrowed(self.as_str())
     }
+
+    fn intern_set(ts: &[Self]) -> NonZeroU32 {
+        NonZeroU32::new(ConstSetId::intern(ts).raw()).expect("ids are never 0")
+    }
+
+    #[inline]
+    unsafe fn set(raw: NonZeroU32) -> &'static [Self] {
+        // SAFETY: the caller's contract.
+        unsafe { ConstSetId::from_raw_unchecked(raw.get()) }.get()
+    }
 }
 
-/// A sorted, non-empty set without duplicates. A single outcome is stored
-/// inline.
-#[derive(Clone)]
+/// A sorted (by [`Outcome::outcome_cmp`]), non-empty set without duplicates. A single outcome
+/// is stored inline, and a larger set is a handle to it, interned: so equal sets are equal
+/// handles, and equality, hashing and order act on the handle.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Outcomes<T>(Repr<T>);
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Repr<T> {
     One(T),
-    Many(Arc<[T]>),
+    /// An [`Outcome::intern_set`] handle.
+    Many(NonZeroU32),
 }
 
 impl<T: Outcome> Outcomes<T> {
@@ -134,49 +176,65 @@ impl<T: Outcome> Outcomes<T> {
         let mut v: Vec<T> = items.into_iter().collect();
         v.sort_by(T::outcome_cmp);
         v.dedup();
-        Self::from_sorted(v)
+        Self::from_sorted(&v)
     }
 
-    fn from_sorted(mut v: Vec<T>) -> Self {
-        match v.len() {
-            0 => panic!("a guard needs at least one outcome"),
-            1 => Self::one(v.pop().unwrap()),
-            _ => Self(Repr::Many(v.into())),
+    fn from_sorted(v: &[T]) -> Self {
+        match v {
+            [] => panic!("a guard needs at least one outcome"),
+            [t] => Self::one(*t),
+            _ => Self(Repr::Many(T::intern_set(v))),
         }
     }
 
+    #[inline]
     pub fn as_slice(&self) -> &[T] {
         match &self.0 {
             Repr::One(t) => std::slice::from_ref(t),
-            Repr::Many(ts) => ts,
+            // SAFETY: a `Many` holds an `intern_set` handle.
+            Repr::Many(raw) => unsafe { T::set(*raw) },
         }
     }
 
     /// `t ∈ self`.
     fn contains(&self, t: &T) -> bool {
-        self.as_slice()
-            .binary_search_by(|x| x.outcome_cmp(t))
-            .is_ok()
+        match &self.0 {
+            Repr::One(u) => u == t,
+            Repr::Many(_) => self
+                .as_slice()
+                .binary_search_by(|x| x.outcome_cmp(t))
+                .is_ok(),
+        }
     }
 
     /// `self ⊆ other`.
+    #[inline]
     fn is_subset(&self, other: &Self) -> bool {
-        if self.ptr_eq(other) {
+        if self == other {
             return true;
         }
-        let mut it = other.as_slice().iter();
-        self.as_slice()
-            .iter()
-            .all(|x| it.by_ref().find(|y| y.outcome_cmp(x) != Ordering::Less) == Some(x))
+        match (&self.0, &other.0) {
+            (Repr::One(_), Repr::One(_)) | (Repr::Many(_), Repr::One(_)) => false,
+            (Repr::One(t), Repr::Many(_)) => other.contains(t),
+            (Repr::Many(_), Repr::Many(_)) => {
+                let (a, b) = (self.as_slice(), other.as_slice());
+                if a.len() > b.len() {
+                    return false;
+                }
+                let mut it = b.iter();
+                a.iter()
+                    .all(|x| it.by_ref().find(|y| y.outcome_cmp(x) != Ordering::Less) == Some(x))
+            }
+        }
     }
 
     /// `self ∪ other`.
     fn union(&self, other: &Self) -> Self {
         if self.is_subset(other) {
-            return other.clone();
+            return *other;
         }
         if other.is_subset(self) {
-            return self.clone();
+            return *self;
         }
         let (a, b) = (self.as_slice(), other.as_slice());
         let mut v = Vec::with_capacity(a.len() + b.len());
@@ -200,7 +258,12 @@ impl<T: Outcome> Outcomes<T> {
         }
         v.extend_from_slice(&a[i..]);
         v.extend_from_slice(&b[j..]);
-        Self::from_sorted(v)
+        Self::from_sorted(&v)
+    }
+
+    #[inline]
+    fn is_one(&self) -> bool {
+        matches!(self.0, Repr::One(_))
     }
 
     /// The outcomes' names, sorted: the order printing uses.
@@ -224,45 +287,6 @@ impl<T: Outcome> Outcomes<T> {
                 write!(f, "}}")
             }
         }
-    }
-
-    /// The same shared set: equal without comparing elements.
-    fn ptr_eq(&self, other: &Self) -> bool {
-        matches!((&self.0, &other.0), (Repr::Many(a), Repr::Many(b)) if Arc::ptr_eq(a, b))
-    }
-}
-
-impl<T: Outcome> PartialEq for Outcomes<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.ptr_eq(other) || self.as_slice() == other.as_slice()
-    }
-}
-
-impl<T: Outcome> Eq for Outcomes<T> {}
-
-impl<T: Outcome> PartialOrd for Outcomes<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T: Outcome> Ord for Outcomes<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        if self.ptr_eq(other) {
-            return Ordering::Equal;
-        }
-        let (a, b) = (self.as_slice(), other.as_slice());
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| x.outcome_cmp(y))
-            .find(|o| o.is_ne())
-            .unwrap_or_else(|| a.len().cmp(&b.len()))
-    }
-}
-
-impl<T: Outcome> Hash for Outcomes<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_slice().hash(state)
     }
 }
 
@@ -295,7 +319,7 @@ pub fn class_set<'a>(
 ///
 /// The derived order sorts by kind, then by key — the path — then by
 /// outcomes, so the guards of one key are adjacent in a [`Cond`].
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Guard {
     /// `pt(recv)` holds an object of one of `classes`.
     Class { recv: AccessPath, classes: Classes },
@@ -368,11 +392,11 @@ impl Guard {
         match self {
             Guard::Class { classes, .. } => Guard::Class {
                 recv: path,
-                classes: classes.clone(),
+                classes: *classes,
             },
             Guard::IndexConst { values, .. } => Guard::IndexConst {
                 index: path,
-                values: values.clone(),
+                values: *values,
             },
             Guard::IndexAlloc { .. } => Guard::IndexAlloc { index: path },
         }
@@ -403,9 +427,14 @@ impl Guard {
         matches!(self, Guard::IndexAlloc { .. })
     }
 
-    /// The number of outcomes: 1 for an allocation guard.
-    fn width(&self) -> usize {
-        self.classes().len().max(self.consts().len()).max(1)
+    /// One outcome, or an allocation guard.
+    #[inline]
+    fn is_narrow(&self) -> bool {
+        match self {
+            Guard::Class { classes, .. } => classes.is_one(),
+            Guard::IndexConst { values, .. } => values.is_one(),
+            Guard::IndexAlloc { .. } => true,
+        }
     }
 
     /// Orders by kind and key, ignoring the outcomes: a prefix of the
@@ -557,7 +586,7 @@ fn canonical(mut v: Vec<Guard>) -> Vec<Guard> {
     v.sort();
     v.dedup();
     // Distinct one-outcome guards never imply each other.
-    if v.iter().any(|g| g.width() > 1) {
+    if v.iter().any(|g| !g.is_narrow()) {
         let mut keep = Vec::with_capacity(v.len());
         let mut i = 0;
         while i < v.len() {
@@ -635,7 +664,13 @@ immortal::id_handle! {
 
 /// The entries and heap bytes of the conditions' interners, which never free.
 pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
-    [("Cond", GuardsId::stats()), ("Conds", CondsId::stats())]
+    // The outcome sets are part of the conditions' memory.
+    let (g, c, k) = (GuardsId::stats(), ClassSetId::stats(), ConstSetId::stats());
+    let cond = immortal::Stats {
+        entries: g.entries + c.entries + k.entries,
+        bytes: g.bytes + c.bytes + k.bytes,
+    };
+    [("Cond", cond), ("Conds", CondsId::stats())]
 }
 
 /// A conjunction of guards: sorted, without duplicates, and without a guard
@@ -1146,7 +1181,7 @@ impl Conds {
                 .then_with(|| a.cmp(b))
         });
         v.dedup();
-        let sets = v.iter().any(|c| c.guards().iter().any(|g| g.width() > 1));
+        let sets = v.iter().any(|c| c.guards().iter().any(|g| !g.is_narrow()));
         let mut keep: Vec<Cond> = Vec::with_capacity(v.len());
         for c in v {
             if keep.iter().any(|k| k.implied_by(&c)) {
