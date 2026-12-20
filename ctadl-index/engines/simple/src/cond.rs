@@ -538,6 +538,18 @@ impl Guard {
     /// The guard's word ([`GUARDS`]), interning the guard if it is new.
     fn word(&self) -> u64 {
         let h = hash_of(self);
+        let slot = &WORD_CACHE[(h >> (u64::BITS - WORD_CACHE_BITS)) as usize];
+        let w = slot.load(atomic::Ordering::Acquire);
+        if w != 0 && GUARDS.get((w & GID) as u32).guard == *self {
+            return w;
+        }
+        let w = self.word_uncached(h);
+        slot.store(w, atomic::Ordering::Release);
+        w
+    }
+
+    /// [`word`](Self::word) through [`GUARDS`] alone; `h` is the guard's hash.
+    fn word_uncached(&self, h: u64) -> u64 {
         if let Some(id) = GUARDS.find(h, |r| r.guard == *self) {
             return GUARDS.get(id).word;
         }
@@ -684,6 +696,14 @@ struct GuardRec {
 
 static GUARDS: Interner<GuardRec, (), 64, 30> = Interner::new();
 static KEYS: Interner<(u8, AccessPath), (), 16, 32> = Interner::new();
+
+/// A direct-mapped cache of guards' words by the guards' hashes, in front of [`GUARDS`]: a hit
+/// reads one slot and the guard's record to check it. A word is stored with `Release` after
+/// its guard was interned, so a reader that loads it with `Acquire` may read the record.
+static WORD_CACHE: [AtomicU64; 1 << WORD_CACHE_BITS] = [const { AtomicU64::new(0) }; 1 << WORD_CACHE_BITS];
+
+/// 32 KiB.
+const WORD_CACHE_BITS: u32 = 12;
 
 /// The guard has more than one outcome, so a guard of its key with fewer may imply it.
 const WIDE: u64 = 1 << 31;
