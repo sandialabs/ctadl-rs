@@ -1802,28 +1802,34 @@ impl Conds {
                             start = end;
                         }
                     }
-                    let chunks = &chunks[..];
-                    // SAFETY: `u32` and `Cond` are both 4 bytes; only the hash reads them.
-                    let as_conds = unsafe {
-                        std::slice::from_raw_parts(chunks.as_ptr().cast::<Cond>(), chunks.len())
-                    };
-                    CONDS_SETS.intern(
-                        hash_words_u32(as_conds) ^ 0x5bd1_e995,
-                        |r| r.chunks == chunks,
-                        |_, arena| CondsRec {
-                            members: &[],
-                            filters: &[],
-                            chunks: arena.chunks.alloc(chunks.iter().copied()),
-                            len: min.len() as u32,
-                            wide: chunks.iter().any(|&id| CONDS_SETS.get(id).wide),
-                            bloom: chunks.iter().fold(0, |b, &id| b | CONDS_SETS.get(id).bloom),
-                        },
-                    )
+                    return Self::intern_chunks(&chunks, min.len());
                 };
                 assert!(id < MANY, "too many antichains");
                 Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
             }
         }
+    }
+
+    /// The chunked antichain of `len` members, more than [`CHUNKED_FROM`], whose chunks are
+    /// the flat records `chunks`, cut as [`chunk_ends_at`] says.
+    fn intern_chunks(chunks: &[u32], len: usize) -> Self {
+        // SAFETY: `u32` and `Cond` are both 4 bytes; only the hash reads them.
+        let as_conds =
+            unsafe { std::slice::from_raw_parts(chunks.as_ptr().cast::<Cond>(), chunks.len()) };
+        let id = CONDS_SETS.intern(
+            hash_words_u32(as_conds) ^ 0x5bd1_e995,
+            |r| r.chunks == chunks,
+            |_, arena| CondsRec {
+                members: &[],
+                filters: &[],
+                chunks: arena.chunks.alloc(chunks.iter().copied()),
+                len: len as u32,
+                wide: chunks.iter().any(|&id| CONDS_SETS.get(id).wide),
+                bloom: chunks.iter().fold(0, |b, &id| b | CONDS_SETS.get(id).bloom),
+            },
+        );
+        assert!(id < MANY, "too many antichains");
+        Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
     }
 
     /// The id of the flat record of `min`, sorted by handle and not empty.
@@ -2329,21 +2335,7 @@ impl Conds {
         let r = if fresh.is_empty() {
             self.clone()
         } else if m == CondMode::Dnf {
-            // Both are antichains, so the minimal members of the union are the fresh ones and
-            // the members of `self` no fresh one is implied by: a member of `other` that `self`
-            // covers is implied by some member of `self`, which is then no weaker than it.
-            let mut v: Handles = self
-                .with_filters()
-                .filter(|(a, af)| {
-                    !fresh
-                        .iter()
-                        .any(|(b, bf)| bf & !af == 0 && b.implied_by(a))
-                })
-                .map(|(a, _)| a.raw())
-                .chain(fresh.iter().map(|(b, _)| b.raw()))
-                .collect();
-            v.sort_unstable();
-            Self::intern_handles(&v)
+            self.join_fresh(&fresh)
         } else {
             let mut v: Handles = self
                 .members()
@@ -2354,6 +2346,108 @@ impl Conds {
         };
         MEMO.put(key, r.0.get() as u64);
         r
+    }
+
+    /// The DNF join of `self` with `fresh`, members of another antichain that `self` does not
+    /// cover, sorted by handle.
+    ///
+    /// Both are antichains, so the minimal members of the union are the fresh ones and the
+    /// members of `self` no fresh one is implied by: a member of the other antichain that
+    /// `self` covers is implied by some member of `self`, which is then no weaker than it.
+    fn join_fresh(&self, fresh: &[(Cond, u64)]) -> Conds {
+        let stale = |a: &Cond, af: u64| {
+            fresh
+                .iter()
+                .any(|(b, bf)| bf & !af == 0 && b.implied_by(a))
+        };
+        if let Some(rec) = self.rec()
+            && !rec.chunks.is_empty()
+        {
+            return Self::rejoin_chunks(rec, fresh, stale);
+        }
+        // A merge: both are sorted by handle, and none is in both.
+        let mut v = Handles::with_capacity(self.len() + fresh.len());
+        let mut ins = fresh.iter().map(|(b, _)| b.raw()).peekable();
+        for (a, af) in self.with_filters() {
+            v.extend(std::iter::from_fn(|| ins.next_if(|&b| b < a.raw())));
+            if !stale(a, af) {
+                v.push(a.raw());
+            }
+        }
+        v.extend(ins);
+        Self::intern_handles(&v)
+    }
+
+    /// [`join_fresh`](Self::join_fresh) of a chunked antichain: the chunks up to the first
+    /// that gains or loses a member are kept, members are cut into chunks again from there,
+    /// and once the changes are behind and a cut falls where an old one did, the remaining
+    /// chunks are kept too, since cuts depend only on the members since the last cut.
+    fn rejoin_chunks(
+        rec: &'static CondsRec,
+        fresh: &[(Cond, u64)],
+        stale: impl Fn(&Cond, u64) -> bool,
+    ) -> Conds {
+        let mut out: SmallVec<[u32; 64]> = SmallVec::with_capacity(rec.chunks.len() + 2);
+        let mut cur: SmallVec<[Cond; CHUNK_MAX]> = SmallVec::new();
+        let push = |out: &mut SmallVec<[u32; 64]>, cur: &mut SmallVec<[Cond; CHUNK_MAX]>, c: &Cond| {
+            cur.push(c.clone());
+            if chunk_ends_at(cur) {
+                out.push(Self::intern_flat(cur));
+                cur.clear();
+            }
+        };
+        let (mut fi, mut removed) = (0, 0);
+        for (i, &id) in rec.chunks.iter().enumerate() {
+            let ch = CONDS_SETS.get(id);
+            // The fresh members up to this chunk's last, or all that are left in the last one.
+            let fend = if i + 1 == rec.chunks.len() {
+                fresh.len()
+            } else {
+                let hi = ch.members[ch.members.len() - 1].raw();
+                fi + fresh[fi..].partition_point(|(b, _)| b.raw() < hi)
+            };
+            let members = || ch.members.iter().zip(ch.filters);
+            if cur.is_empty() && fend == fi && !members().any(|(a, &af)| stale(a, af)) {
+                // No cut is pending and nothing changes here.
+                out.push(id);
+                continue;
+            }
+            let mut ins = fresh[fi..fend].iter().map(|(b, _)| b).peekable();
+            for (a, &af) in members() {
+                while let Some(b) = ins.next_if(|b| b.raw() < a.raw()) {
+                    push(&mut out, &mut cur, b);
+                }
+                if stale(a, af) {
+                    removed += 1;
+                } else {
+                    push(&mut out, &mut cur, a);
+                }
+            }
+            for b in ins {
+                push(&mut out, &mut cur, b);
+            }
+            fi = fend;
+        }
+        let len = rec.len as usize + fresh.len() - removed;
+        if !cur.is_empty() {
+            out.push(Self::intern_flat(&cur));
+        }
+        if len > CHUNKED_FROM {
+            let r = Self::intern_chunks(&out, len);
+            // The same record as cutting the members from the start (not on the scale
+            // tests' large antichains, where it would be most of the time).
+            #[cfg(test)]
+            if len < 1024 {
+                assert_eq!(r, Self::intern(&r.members().cloned().collect::<Vec<_>>()));
+            }
+            return r;
+        }
+        let flat: SmallVec<[Cond; CHUNKED_FROM]> = out
+            .iter()
+            .flat_map(|&id| CONDS_SETS.get(id).members)
+            .cloned()
+            .collect();
+        Self::intern(&flat)
     }
 
     fn fmt_conds<C>(

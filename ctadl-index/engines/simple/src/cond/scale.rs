@@ -148,6 +148,97 @@ fn case(n: usize) {
     println!("n={n:5} join_all     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lj.len(), ft.as_secs_f64() / lt.as_secs_f64());
 }
 
+/// Grows one antichain to `n * n` members by `n * n` joins of one two-guard member each, the
+/// way a relation's value grows over a fixpoint, then conjoins it with a two-member
+/// antichain on another key, then makes `n` joins that each evict a row of `n` members.
+/// With `wide`, every `wide`th member's first guard is a set of two classes of its own, as in
+/// real DNF antichains. Prints the time per join and the `Conds` interner's growth; the frozen
+/// copy runs only while `n * n` is at most `frozen_max`.
+fn grow(n: usize, frozen_max: usize, wide: Option<usize>) {
+    let run = format!("g{n}_{wide:?}_");
+    macro_rules! go {
+        ($m:ident) => {{
+            let pair = |k: usize| {
+                let (i, j) = (k % n, k / n);
+                let first = match wide {
+                    Some(w) if k % w == 0 => $m::Guard::class_any(
+                        AccessPath::param(0),
+                        [class(&run, n + 2 * k), class(&run, n + 2 * k + 1)],
+                    ),
+                    _ => $m::Guard::class_is(AccessPath::param(0), class(&run, i)),
+                };
+                $m::Conds::single($m::Cond::from_guards([
+                    first,
+                    $m::Guard::class_is(AccessPath::param(1), class(&run, j)),
+                ]))
+            };
+            // Ahead of the clock: interning the singles is not the join's work.
+            let singles: Vec<_> = (0..n * n).map(pair).collect();
+            let two = $m::Conds::from_conds_in(
+                $m::CondMode::Dnf,
+                (0..2).map(|i| {
+                    $m::Cond::from_guards([$m::Guard::class_is(AccessPath::param(2), class(&run, i))])
+                }),
+            );
+            let rows: Vec<_> = (0..n)
+                .map(|i| {
+                    $m::Conds::single($m::Cond::from_guards([$m::Guard::class_is(
+                        AccessPath::param(0),
+                        class(&run, i),
+                    )]))
+                })
+                .collect();
+            let b0 = conds_bytes($m::interner_stats());
+            let mut x = $m::Conds::default();
+            let (_, tg) = time(|| {
+                for s in &singles {
+                    x.join_mut(s.clone());
+                }
+            });
+            let grown = x.len();
+            let bg = conds_bytes($m::interner_stats()) - b0;
+            let (anded, ta) = time(|| x.and(&two).len());
+            let (_, te) = time(|| {
+                for r in &rows {
+                    x.join_mut(r.clone());
+                }
+            });
+            (grown, tg, bg, anded, ta, x.len(), te)
+        }};
+    }
+    let (lg, ltg, lbg, la, lta, le, lte) = go!(live);
+    let per = |t: Duration, k: usize| t / k as u32;
+    print!(
+        "n={n:4} wide={wide:?} grow {lg:6} by joins: live {:>10?}/join +{lbg} B; and -> {la}: live {lta:>10?}; evict {n} rows -> {le}: live {:>10?}/join",
+        per(ltg, n * n),
+        per(lte, n)
+    );
+    if n * n <= frozen_max {
+        let (fg, ftg, fbg, fa, fta, fe, fte) = go!(frozen);
+        assert_eq!((lg, la, le), (fg, fa, fe));
+        print!(
+            "; frozen {:>10?}/join +{fbg} B ({:.1}x), and {fta:>10?} ({:.1}x), evict {:>10?}/join ({:.1}x)",
+            per(ftg, n * n),
+            ftg.as_secs_f64() / ltg.as_secs_f64(),
+            fta.as_secs_f64() / lta.as_secs_f64(),
+            per(fte, n),
+            fte.as_secs_f64() / lte.as_secs_f64()
+        );
+    }
+    println!();
+}
+
+#[test]
+#[ignore]
+fn antichains_grow() {
+    let frozen_max = std::env::var("GROW_FROZEN_MAX").ok().and_then(|m| m.parse().ok()).unwrap_or(1024);
+    for wide in [None, Some(16)] {
+        for n in [16, 32, 64, 128] {
+            grow(n, frozen_max, wide);
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn antichains_scale() {
