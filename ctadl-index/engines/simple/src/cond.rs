@@ -93,14 +93,34 @@ pub fn mode() -> CondMode {
 }
 
 /// What a guard's outcome can be: a class or a constant.
-pub trait Outcome: Copy + Eq + Hash {
+pub trait Outcome: Copy + Eq + Hash + Send + Sync + 'static {
     /// The order of outcomes within a guard: a constant by its string, a class by its id, which
     /// is all a [`CallTargetObject`] has without a [`Names`] table.
     fn outcome_cmp(&self, other: &Self) -> Ordering;
 
     /// The outcome's name, as printed.
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str>;
+
+    /// The interned sets of two or more outcomes of this type.
+    fn sets() -> &'static OutcomeSets<Self>;
 }
+
+/// The interned sets of two or more outcomes of one type, each a slice in [`OutcomeArena`].
+type OutcomeSets<T> = Interner<&'static [T], OutcomeArena<T>, 4, 32>;
+
+/// [`OutcomeSets`]' slices.
+pub struct OutcomeArena<T>(Bump<T>);
+
+impl<T: Send> Arena for OutcomeArena<T> {
+    const EMPTY: Self = OutcomeArena(Bump::new());
+
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+}
+
+static CLASS_SETS: OutcomeSets<CallTargetObject> = Interner::new();
+static CONST_SETS: OutcomeSets<Str> = Interner::new();
 
 impl Outcome for CallTargetObject {
     fn outcome_cmp(&self, other: &Self) -> Ordering {
@@ -109,6 +129,10 @@ impl Outcome for CallTargetObject {
 
     fn name<'a>(&self, names: &'a dyn Names) -> Cow<'a, str> {
         names.object(*self)
+    }
+
+    fn sets() -> &'static OutcomeSets<Self> {
+        &CLASS_SETS
     }
 }
 
@@ -120,17 +144,21 @@ impl Outcome for Str {
     fn name<'a>(&self, _: &'a dyn Names) -> Cow<'a, str> {
         Cow::Borrowed(self.as_str())
     }
+
+    fn sets() -> &'static OutcomeSets<Self> {
+        &CONST_SETS
+    }
 }
 
 /// A sorted, non-empty set without duplicates. A single outcome is stored
-/// inline.
-#[derive(Clone)]
-pub struct Outcomes<T>(Repr<T>);
+/// inline; a set of more is interned, so equal sets are the same slice.
+#[derive(Clone, Copy)]
+pub struct Outcomes<T: 'static>(Repr<T>);
 
-#[derive(Clone)]
-enum Repr<T> {
+#[derive(Clone, Copy)]
+enum Repr<T: 'static> {
     One(T),
-    Many(std::sync::Arc<[T]>),
+    Many(&'static [T]),
 }
 
 impl<T: Outcome> Outcomes<T> {
@@ -150,7 +178,15 @@ impl<T: Outcome> Outcomes<T> {
         match v.len() {
             0 => panic!("a guard needs at least one outcome"),
             1 => Self::one(v.pop().unwrap()),
-            _ => Self(Repr::Many(v.into())),
+            _ => {
+                let sets = T::sets();
+                let id = sets.intern(
+                    hash_of(&v[..]),
+                    |r| **r == v[..],
+                    |_, arena| arena.0.alloc(v.iter().copied()),
+                );
+                Self(Repr::Many(sets.get(id)))
+            }
         }
     }
 
@@ -237,8 +273,14 @@ impl<T: Outcome> Outcomes<T> {
 }
 
 impl<T: Outcome> PartialEq for Outcomes<T> {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+        match (&self.0, &other.0) {
+            (Repr::One(a), Repr::One(b)) => a == b,
+            // Interned: equal sets are the same slice.
+            (Repr::Many(a), Repr::Many(b)) => ptr::eq(*a, *b),
+            _ => false,
+        }
     }
 }
 
@@ -298,7 +340,7 @@ pub fn class_set<'a>(
 ///
 /// The derived order sorts by kind, then by key — the path — then by
 /// outcomes, so the guards of one key are adjacent in a [`Cond`].
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Guard {
     /// `pt(recv)` holds an object of one of `classes`.
     Class { recv: AccessPath, classes: Classes },
@@ -914,12 +956,12 @@ impl Arena for CondsArena {
 static CONDS_SETS: Interner<CondsRec, CondsArena, 64, 32> = Interner::new();
 
 /// The entries and heap bytes of the conditions' interners, which never free. `Cond` counts
-/// the guards' and keys' interners too.
+/// the guards', keys' and outcome sets' interners too.
 pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
     let (c, g, k) = (CONDS.stats(), GUARDS.stats(), KEYS.stats());
     let cond = immortal::Stats {
         entries: c.entries,
-        bytes: c.bytes + g.bytes + k.bytes,
+        bytes: c.bytes + g.bytes + k.bytes + CLASS_SETS.stats().bytes + CONST_SETS.stats().bytes,
     };
     [("Cond", cond), ("Conds", CONDS_SETS.stats())]
 }

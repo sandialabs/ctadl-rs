@@ -98,7 +98,7 @@ struct Shard<R: 'static, A> {
 }
 
 /// A record type's arena, for the slices records point into.
-pub(super) trait Arena: Send + Sized {
+pub trait Arena: Send + Sized {
     /// An empty arena.
     const EMPTY: Self;
 
@@ -115,7 +115,7 @@ impl Arena for () {
 }
 
 /// A sharded, append-only interner of records `R`, whose ids fit in `BITS` bits.
-pub(super) struct Interner<R: 'static, A, const S: usize, const BITS: u32> {
+pub struct Interner<R: 'static, A, const S: usize, const BITS: u32> {
     shards: [Shard<R, A>; S],
 }
 
