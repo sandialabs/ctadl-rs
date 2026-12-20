@@ -315,6 +315,9 @@ pub enum Op {
     HoldsAlways(usize),
     Covers(usize, usize),
     And(usize, usize),
+    /// `and` of every pair of antichain registers, each in both orders: thousands of distinct
+    /// pairs, so that two of them share a slot of the `and` memo.
+    AndEvery,
     AndGuard(usize, GSpec),
     JoinMut(usize, usize),
     MeetMut(usize, usize),
@@ -335,6 +338,7 @@ pub enum Out {
     Guard(Option<PGuard>),
     Cond { value: Option<PCond>, eq: Vec<bool> },
     Conds { value: PConds, changed: Option<bool>, eq: Vec<bool> },
+    Many(Vec<PConds>),
 }
 
 /// One implementation's registers.
@@ -442,6 +446,14 @@ impl<S: Side> State<S> {
             }
             Op::HoldsAlways(x) => Out::Bool(S::holds_always(self.x(*x))),
             Op::Covers(x, c) => Out::Bool(S::covers(self.x(*x), self.c(*c))),
+            Op::AndEvery => {
+                let xs = &self.conds;
+                Out::Many(
+                    xs.iter()
+                        .flat_map(|x| xs.iter().map(move |y| S::plain_conds(&S::and(x, y))))
+                        .collect(),
+                )
+            }
             Op::And(x, y) => {
                 let z = S::and(self.x(*x), self.x(*y));
                 self.put_conds(z, None)
@@ -563,6 +575,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => reg().prop_map(Op::HoldsAlways),
         3 => (reg(), reg()).prop_map(|(x, c)| Op::Covers(x, c)),
         6 => (reg(), reg()).prop_map(|(x, y)| Op::And(x, y)),
+        1 => Just(Op::AndEvery),
         3 => (reg(), gspec()).prop_map(|(x, g)| Op::AndGuard(x, g)),
         6 => (reg(), reg()).prop_map(|(x, y)| Op::JoinMut(x, y)),
         2 => (reg(), reg()).prop_map(|(x, y)| Op::MeetMut(x, y)),
