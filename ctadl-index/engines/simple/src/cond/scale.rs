@@ -365,6 +365,11 @@ fn spot_check(w: &Workload) {
         New::members(&y).iter().map(|c| New::guards(c).len()).max().unwrap_or(0)
     }).collect();
     println!("guards/cond ands {:?}", hist(&mut anded.into_iter()));
+    for l in w.lists.iter().take(2000) {
+        let x = <Old as Side>::Conds::join_all(l.iter().map(|&j| o.singles[j].clone()).collect());
+        let y = <New as Side>::Conds::join_all(l.iter().map(|&j| n.singles[j].clone()).collect());
+        assert_eq!(Old::plain_conds(&x), New::plain_conds(&y), "join_all {l:?}");
+    }
     for &(a, c) in w.pairs.iter().take(2000) {
         let mut x = o.singles[a].clone();
         x.join_mut(o.singles[c].clone());
@@ -406,6 +411,7 @@ fn scale() {
             // Many pairs per condition, so most of the time is the op's.
             let w = workload(seed + 1000 + i, n / 5, 20 * n);
             let (b, _) = build::<New>(&w);
+            println!("profile start");
             let (c, _) = run_op::<New>(&b, &w, threads[0], &op);
             println!("profile {op} cold {:.1} ms", c.as_secs_f64() * 1e3);
         }
@@ -414,37 +420,49 @@ fn scale() {
     let w = workload(seed, n / 5, n);
     spot_check(&w);
     println!("mode {mode:?} conds {} pairs {} lists {}", w.conds.len(), w.pairs.len(), w.lists.len());
+    // Each repetition takes fresh inputs (a new seed), so its cold pass is cold; the minimum
+    // over repetitions is reported, to stand against a loaded machine.
+    let reps: u64 = std::env::var("CONDS_SCALE_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
     for (ti, &t) in threads.iter().enumerate() {
-        let w = workload(seed + 1 + ti as u64, n / 5, n);
-        let (bo, to) = build::<Old>(&w);
-        let (bn, tn) = build::<New>(&w);
-        println!(
-            "T{t:<2} build        frozen {:>9.1} ms live {:>9.1} ms ({:>5.2}x)",
-            to.as_secs_f64() * 1e3,
-            tn.as_secs_f64() * 1e3,
-            to.as_secs_f64() / tn.as_secs_f64()
-        );
-        for op in ops() {
-            let (o0, n0) = (crate::cond_oracle::frozen::work(), crate::cond::work());
-            let (oc, ow) = run_op::<Old>(&bo, &w, t, &op);
-            let (nc, nw) = run_op::<New>(&bn, &w, t, &op);
-            let (o1, n1) = (crate::cond_oracle::frozen::work(), crate::cond::work());
-            let rate = |h1: u64, h0: u64, m1: u64, m0: u64| {
-                (h1 - h0) as f64 / ((h1 - h0 + m1 - m0).max(1)) as f64
-            };
+        let ops = ops();
+        // Per op: frozen cold, warm, live cold, warm; and-memo hits and misses per side.
+        let mut best = vec![[Duration::MAX; 4]; ops.len()];
+        let mut hits = vec![[0u64; 4]; ops.len()];
+        for rep in 0..reps {
+            let w = workload(seed + 1 + ti as u64 + 100 * rep, n / 5, n);
+            let (bo, _) = build::<Old>(&w);
+            let (bn, _) = build::<New>(&w);
+            for (k, op) in ops.iter().enumerate() {
+                let (o0, n0) = (crate::cond_oracle::frozen::work(), crate::cond::work());
+                let (oc, ow) = run_op::<Old>(&bo, &w, t, op);
+                let (nc, nw) = run_op::<New>(&bn, &w, t, op);
+                let (o1, n1) = (crate::cond_oracle::frozen::work(), crate::cond::work());
+                for (b, d) in best[k].iter_mut().zip([oc, ow, nc, nw]) {
+                    *b = (*b).min(d);
+                }
+                hits[k][0] += o1.and_memo_hits - o0.and_memo_hits;
+                hits[k][1] += o1.and_memo_misses - o0.and_memo_misses;
+                hits[k][2] += n1.and_memo_hits - n0.and_memo_hits;
+                hits[k][3] += n1.and_memo_misses - n0.and_memo_misses;
+            }
+        }
+        for (k, op) in ops.iter().enumerate() {
+            let [oc, ow, nc, nw] = best[k];
+            let rate = |h: u64, m: u64| h as f64 / (h + m).max(1) as f64;
             println!(
-                "T{t:<2} {op:<12} and memo hit rate frozen {:.3} live {:.3}",
-                rate(o1.and_memo_hits, o0.and_memo_hits, o1.and_memo_misses, o0.and_memo_misses),
-                rate(n1.and_memo_hits, n0.and_memo_hits, n1.and_memo_misses, n0.and_memo_misses),
-            );
-            println!(
-                "T{t:<2} {op:<12} cold frozen {:>9.1} ms live {:>9.1} ms ({:>5.2}x)  warm frozen {:>9.1} ms live {:>9.1} ms ({:>5.2}x)",
-                oc.as_secs_f64() * 1e3,
-                nc.as_secs_f64() * 1e3,
-                oc.as_secs_f64() / nc.as_secs_f64(),
-                ow.as_secs_f64() * 1e3,
-                nw.as_secs_f64() * 1e3,
-                ow.as_secs_f64() / nw.as_secs_f64(),
+                "T{t:<2} {op:<12} cold frozen {:>8.1} ms live {:>8.1} ms ({:>5.2}x)  warm frozen {:>8.1} ms live {:>8.1} ms ({:>5.2}x)  and-hit {:.2}/{:.2}",
+                ms(oc),
+                ms(nc),
+                ms(oc) / ms(nc),
+                ms(ow),
+                ms(nw),
+                ms(ow) / ms(nw),
+                rate(hits[k][0], hits[k][1]),
+                rate(hits[k][2], hits[k][3]),
             );
         }
     }
