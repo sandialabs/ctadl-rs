@@ -44,6 +44,11 @@ pub const DUMP_FORMAT_ENV: &str = "CTADL_DUMP_FORMAT";
 /// The rows a parquet dump buffers before writing them out as one row group.
 const PARQUET_ROWS_PER_GROUP: usize = 64 * 1024;
 
+/// The bytes of text a parquet dump buffers before writing a row group, whatever its row count. A
+/// string column of one row group holds under 2 GiB (arrow's offsets are 32-bit), and a row's
+/// conditions can run to many kilobytes. Small under test, so a test can cross it.
+const PARQUET_BYTES_PER_GROUP: usize = if cfg!(test) { 1 << 16 } else { 512 << 20 };
+
 /// How a dump writes each relation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DumpFormat {
@@ -340,6 +345,8 @@ struct ParquetSink {
     cols: Vec<String>,
     builders: Vec<StringBuilder>,
     rows: usize,
+    /// The text bytes of the buffered rows.
+    bytes: usize,
 }
 
 impl ParquetSink {
@@ -355,9 +362,10 @@ impl ParquetSink {
         );
         for (b, c) in self.builders.iter_mut().zip(&self.cols) {
             b.append_value(c);
+            self.bytes += c.len();
         }
         self.rows += 1;
-        if self.rows == PARQUET_ROWS_PER_GROUP {
+        if self.rows == PARQUET_ROWS_PER_GROUP || self.bytes >= PARQUET_BYTES_PER_GROUP {
             self.write_group()?;
         }
         Ok(())
@@ -390,8 +398,12 @@ impl ParquetSink {
                 .expect("the file, until the writer takes it");
             self.writer = Some(ArrowWriter::try_new(file, schema, Some(props))?);
         }
-        self.writer.as_mut().unwrap().write(&batch)?;
+        let writer = self.writer.as_mut().unwrap();
+        writer.write(&batch)?;
+        // Ends the row group here, so a group holds no more than one batch's bytes.
+        writer.flush()?;
         self.rows = 0;
+        self.bytes = 0;
         Ok(())
     }
 
@@ -475,6 +487,7 @@ impl<'a> RelationDump<'a> {
                 cols: Vec::new(),
                 builders: Vec::new(),
                 rows: 0,
+                bytes: 0,
             }),
         };
         let mut w = RelationWriter {
@@ -574,5 +587,32 @@ mod tests {
         let (names, got) = read_parquet(&base.join("parquet/empty.parquet"));
         assert!(names.is_empty() && got.is_empty(), "{names:?} {got:?}");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Rows with long text end a row group by its bytes, well before its row count, and read
+    /// back whole.
+    #[test]
+    fn a_parquet_dump_ends_row_groups_by_bytes() {
+        let dir = std::env::temp_dir().join(format!("ctadl-dump-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let row_bytes = PARQUET_BYTES_PER_GROUP / 4 + 1;
+        let rows: Vec<(String,)> = (0..10)
+            .map(|i| (format!("{i}").repeat(row_bytes),))
+            .collect();
+        let dump = RelationDump::with_format(dir.clone(), DumpFormat::Parquet, None);
+        dump.relation("long", |w| rows.iter().for_each(|r| w.row(r)));
+        dump.finish(["long"]);
+
+        let path = dir.join("long.parquet");
+        let (_, got) = read_parquet(&path);
+        let want: Vec<Vec<String>> = rows.iter().map(|(s,)| vec![s.clone()]).collect();
+        assert_eq!(got, want);
+        let meta =
+            parquet::file::reader::SerializedFileReader::new(std::fs::File::open(&path).unwrap())
+                .unwrap();
+        use parquet::file::reader::FileReader as _;
+        // Four rows reach the bound, so ten rows make three groups.
+        assert_eq!(meta.metadata().num_row_groups(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
