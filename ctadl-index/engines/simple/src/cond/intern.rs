@@ -220,10 +220,7 @@ impl<R: Send + Sync + 'static, A: Arena, const S: usize, const BITS: u32> Intern
         let local = w.len;
         let id = (local as u64 + 1) << Self::LOG2_S | (h & (S as u64 - 1));
         if id >= 1 << BITS {
-            panic!(
-                "cond interner of {} is full",
-                std::any::type_name::<R>()
-            );
+            panic!("cond interner of {} is full", std::any::type_name::<R>());
         }
         let id = id as u32;
         let (b, i) = split(local as u64);

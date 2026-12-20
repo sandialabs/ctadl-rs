@@ -299,7 +299,11 @@ impl<T: Outcome> PartialEq for Outcomes<T> {
             (Repr::Many(a), Repr::Many(b)) => {
                 let same = ptr::eq(*a, *b);
                 #[cfg(test)]
-                assert!(same || a != b, "an outcome set not made by its interner: {:p}", *a);
+                assert!(
+                    same || a != b,
+                    "an outcome set not made by its interner: {:p}",
+                    *a
+                );
                 same
             }
             _ => false,
@@ -585,7 +589,11 @@ impl Guard {
         let key = (guard_rank(self), *self.path());
         let k = KEYS.intern(hash_of(&key), |r| *r == key, |_, _| key) as u64;
         let wide = if self.width() > 1 { WIDE } else { 0 };
-        let param = if self.path().base.is_param() { PARAM } else { 0 };
+        let param = if self.path().base.is_param() {
+            PARAM
+        } else {
+            0
+        };
         let id = GUARDS.intern(
             h,
             |r| r.guard == *self,
@@ -729,7 +737,8 @@ static KEYS: Interner<(u8, AccessPath), (), 16, 32> = Interner::new();
 /// A direct-mapped cache of guards' words by the guards' hashes, in front of [`GUARDS`]: a hit
 /// reads one slot and the guard's record to check it. A word is stored with `Release` after
 /// its guard was interned, so a reader that loads it with `Acquire` may read the record.
-static WORD_CACHE: [AtomicU64; 1 << WORD_CACHE_BITS] = [const { AtomicU64::new(0) }; 1 << WORD_CACHE_BITS];
+static WORD_CACHE: [AtomicU64; 1 << WORD_CACHE_BITS] =
+    [const { AtomicU64::new(0) }; 1 << WORD_CACHE_BITS];
 
 /// 32 KiB.
 const WORD_CACHE_BITS: u32 = 12;
@@ -750,7 +759,9 @@ fn gref(w: u64) -> &'static Guard {
 /// `h` implies `g` (words of one key): only a wide guard is implied by another.
 #[inline]
 fn w_implied_by(g: u64, h: u64) -> bool {
-    g == h || (g & WIDE != 0 && strictly_within(GUARDS.get((g & GID) as u32), GUARDS.get((h & GID) as u32)))
+    g == h
+        || (g & WIDE != 0
+            && strictly_within(GUARDS.get((g & GID) as u32), GUARDS.get((h & GID) as u32)))
 }
 
 /// `h`'s outcomes are a proper subset of `g`'s (distinct guards of one key). A subset is
@@ -817,8 +828,10 @@ fn canonical_len(v: &mut [u64]) -> usize {
             out += 1;
         } else {
             // Decide the whole run before overwriting any of it. Its guards are distinct.
-            let run: SmallVec<[&GuardRec; 16]> =
-                v[i..end].iter().map(|&w| GUARDS.get((w & GID) as u32)).collect();
+            let run: SmallVec<[&GuardRec; 16]> = v[i..end]
+                .iter()
+                .map(|&w| GUARDS.get((w & GID) as u32))
+                .collect();
             for g in &run {
                 if g.word & WIDE == 0 || !run.iter().any(|h| strictly_within(g, h)) {
                     v[out] = g.word;
@@ -871,7 +884,8 @@ struct Union {
 impl Union {
     #[inline]
     fn guard(&self) -> &Guard {
-        self.rec.map_or_else(|| self.guard.as_ref().expect("a guard"), |r| &r.guard)
+        self.rec
+            .map_or_else(|| self.guard.as_ref().expect("a guard"), |r| &r.guard)
     }
 
     /// `h`'s outcomes are a proper subset of `self`'s, as [`strictly_within`].
@@ -920,14 +934,20 @@ fn run_unions(a: &[u64], b: &[u64], out: &mut Words) {
     }
     if us.len() == 1 {
         let u = us.pop().expect("one union");
-        out.push(u.rec.map_or_else(|| u.guard.expect("a guard").word(), |r| r.word));
+        out.push(
+            u.rec
+                .map_or_else(|| u.guard.expect("a guard").word(), |r| r.word),
+        );
         return;
     }
     for x in &us {
         if x.width > 1 && us.iter().any(|y| x.strictly_contains(y)) {
             continue;
         }
-        out.push(x.rec.map_or_else(|| x.guard.as_ref().expect("a guard").word(), |r| r.word));
+        out.push(
+            x.rec
+                .map_or_else(|| x.guard.as_ref().expect("a guard").word(), |r| r.word),
+        );
     }
 }
 
@@ -1109,7 +1129,11 @@ impl CondsRec {
     /// Chunked: its chunks' ids. Flat: empty.
     #[inline]
     fn chunks(&self) -> &'static [u32] {
-        if self.filters.is_empty() { self.items } else { &[] }
+        if self.filters.is_empty() {
+            self.items
+        } else {
+            &[]
+        }
     }
 
     /// The members, each with its filter, in order.
@@ -1158,7 +1182,10 @@ impl CondsRec {
         if self.filters.is_empty() {
             self.each().any(implied)
         } else {
-            self.members().iter().zip(self.filters.iter().copied()).any(implied)
+            self.members()
+                .iter()
+                .zip(self.filters.iter().copied())
+                .any(implied)
         }
     }
 }
@@ -1472,10 +1499,16 @@ impl Cond {
             hash_words(ws),
             |r| &r.words[1..] == ws,
             |_, arena| CondRec {
-                words: arena
-                    .words
-                    .alloc((0..n + 1).map(|k| if k == 0 { a.words[0] | b.words[0] } else { ws[k - 1] })),
-                guards: arena.guards.alloc(gs[..n].iter().map(|g| g.expect("merged"))),
+                words: arena.words.alloc((0..n + 1).map(|k| {
+                    if k == 0 {
+                        a.words[0] | b.words[0]
+                    } else {
+                        ws[k - 1]
+                    }
+                })),
+                guards: arena
+                    .guards
+                    .alloc(gs[..n].iter().map(|g| g.expect("merged"))),
             },
         );
         Self(NonZeroU32::new(id))
@@ -1774,7 +1807,7 @@ impl<const N: usize> Memo16<N> {
         // another's in the same pattern.
         let m = mix(key ^ (t as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
         let stored = tag(t) | m & ((1 << 60) - 1);
-        (&self.0[((m >> 32) * N as u64 >> 32) as usize], stored)
+        (&self.0[(((m >> 32) * N as u64) >> 32) as usize], stored)
     }
 
     #[inline]
@@ -2115,6 +2148,7 @@ type Handles = SmallVec<[u32; 16]>;
 /// profiles that optimize only this crate otherwise link `sort_unstable::<u32>` from an
 /// unoptimized dependency that instantiated it, 18x slower.
 #[inline]
+#[allow(clippy::unnecessary_sort_by)] // through a closure of ours, see above
 fn sort_handles(v: &mut [u32]) {
     v.sort_unstable_by(|a, b| a.cmp(b));
 }
@@ -2240,8 +2274,11 @@ impl Conds {
                 filters: arena.filters.alloc(min.iter().map(Cond::filter)),
                 len: min.len() as u32,
                 wides: {
-                    let mut ws: SmallVec<[u64; 16]> =
-                        min.iter().filter(|c| c.has_wide()).map(wide_entry).collect();
+                    let mut ws: SmallVec<[u64; 16]> = min
+                        .iter()
+                        .filter(|c| c.has_wide())
+                        .map(wide_entry)
+                        .collect();
                     ws.sort_unstable();
                     arena.filters.alloc(ws.into_iter())
                 },
@@ -2521,7 +2558,7 @@ impl Conds {
             .iter()
             .map(|&c| (Cond::from_raw(c).words().len() as u32, c))
             .collect();
-        by_len.sort_unstable_by(|a, b| a.cmp(b));
+        by_len.sort_unstable();
         let mut keep: SmallVec<[(Cond, u64); 16]> = SmallVec::new();
         for (_, c) in by_len {
             let c = Cond::from_raw(c);
@@ -2618,12 +2655,23 @@ impl Conds {
         let lo = a.min(b);
         if lo <= ALWAYS || a == b {
             count(Count::AndTrivial, 1);
-            return Self(if lo == NEVER { Self::default().0 } else { self.0.max(other.0) });
+            return Self(if lo == NEVER {
+                Self::default().0
+            } else {
+                self.0.max(other.0)
+            });
         }
         // In either mode `{c} ∧ {d}` is `{c ∧ d}`: one memo entry, the conditions'.
         if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
             let (r, hit, lost) = c.and_memo(&d);
-            count(if hit { Count::AndMemoHits } else { Count::AndMemoMisses }, 1);
+            count(
+                if hit {
+                    Count::AndMemoHits
+                } else {
+                    Count::AndMemoMisses
+                },
+                1,
+            );
             if lost {
                 count(Count::AndMemoLostStores, 1);
             }
@@ -2816,11 +2864,8 @@ impl Conds {
     /// members of `self` no fresh one is implied by: a member of the other antichain that
     /// `self` covers is implied by some member of `self`, which is then no weaker than it.
     fn join_fresh(&self, fresh: &[(Cond, u64)]) -> Conds {
-        let stale = |a: &Cond, af: u64| {
-            fresh
-                .iter()
-                .any(|(b, bf)| bf & !af == 0 && b.implied_by(a))
-        };
+        let stale =
+            |a: &Cond, af: u64| fresh.iter().any(|(b, bf)| bf & !af == 0 && b.implied_by(a));
         if let Some(rec) = self.rec()
             && !rec.chunks().is_empty()
         {
@@ -2850,13 +2895,14 @@ impl Conds {
     ) -> Conds {
         let mut out: SmallVec<[u32; 64]> = SmallVec::with_capacity(rec.chunks().len() + 2);
         let mut cur: SmallVec<[Cond; CHUNK_MAX]> = SmallVec::new();
-        let push = |out: &mut SmallVec<[u32; 64]>, cur: &mut SmallVec<[Cond; CHUNK_MAX]>, c: &Cond| {
-            cur.push(c.clone());
-            if chunk_ends_at(cur) {
-                out.push(Self::intern_flat(cur));
-                cur.clear();
-            }
-        };
+        let push =
+            |out: &mut SmallVec<[u32; 64]>, cur: &mut SmallVec<[Cond; CHUNK_MAX]>, c: &Cond| {
+                cur.push(c.clone());
+                if chunk_ends_at(cur) {
+                    out.push(Self::intern_flat(cur));
+                    cur.clear();
+                }
+            };
         let (mut fi, mut removed) = (0, 0);
         let mut wide_changed = fresh.iter().any(|(b, _)| b.has_wide());
         for (i, &id) in rec.chunks().iter().enumerate() {
@@ -2872,13 +2918,13 @@ impl Conds {
             // Whether some member's filter admits some fresh one: a pass over the filters
             // without an early exit, which vectorizes, before any member is read.
             let admits = || {
-                fresh
-                    .iter()
-                    .any(|(_, bf)| ch.filters.iter().fold(false, |acc, af| acc | (bf & !af == 0)))
+                fresh.iter().any(|(_, bf)| {
+                    ch.filters
+                        .iter()
+                        .fold(false, |acc, af| acc | (bf & !af == 0))
+                })
             };
-            if cur.is_empty()
-                && fend == fi
-                && !(admits() && members().any(|(a, &af)| stale(a, af)))
+            if cur.is_empty() && fend == fi && !(admits() && members().any(|(a, &af)| stale(a, af)))
             {
                 // No cut is pending and nothing changes here.
                 out.push(id);
@@ -2912,8 +2958,11 @@ impl Conds {
             #[cfg(test)]
             if len < 1024 && !UNCHECKED.load(atomic::Ordering::Relaxed) {
                 assert_eq!(r, Self::intern(&r.members().cloned().collect::<Vec<_>>()));
-                let mut ws: Vec<u64> =
-                    r.members().filter(|c| c.has_wide()).map(wide_entry).collect();
+                let mut ws: Vec<u64> = r
+                    .members()
+                    .filter(|c| c.has_wide())
+                    .map(wide_entry)
+                    .collect();
                 ws.sort_unstable();
                 assert_eq!(r.rec().expect("chunked").wides, &ws[..]);
             }
@@ -3123,7 +3172,9 @@ impl Show for Conds {
 /// The conditions' `Debug`, in stored order.
 impl fmt::Debug for Conds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Conds::fmt_conds(&self.members().collect::<Vec<_>>(), f, |c, f| fmt::Debug::fmt(*c, f))
+        Conds::fmt_conds(&self.members().collect::<Vec<_>>(), f, |c, f| {
+            fmt::Debug::fmt(*c, f)
+        })
     }
 }
 
@@ -3418,8 +3469,10 @@ mod tests {
     fn compact_memo_never_answers_for_another_key() {
         let memo: Memo16<24> = Memo16::new();
         // A value that differs for keys that differ in any bit.
-        let value = |t: Tag, k: u64| (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 ^ t as u32;
-        let ok = |t: Tag, k: u64| matches!(memo.get(t, k), None) || memo.get(t, k) == Some(value(t, k));
+        let value =
+            |t: Tag, k: u64| (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 ^ t as u32;
+        let ok =
+            |t: Tag, k: u64| matches!(memo.get(t, k), None) || memo.get(t, k) == Some(value(t, k));
         let keys = (0..4096u64)
             .map(|i| i.wrapping_mul(0x1_0000_0001) ^ i << 40)
             .chain(0..4096);
@@ -3439,8 +3492,9 @@ mod tests {
     /// from 400 classes, sparse and dense.
     #[test]
     fn outcome_subsets_by_merge_and_gallop() {
-        let all: Vec<CallTargetObject> =
-            (0..400).map(|i| CallTargetObjectKind::FunctionId(FunctionId::new(i)).into()).collect();
+        let all: Vec<CallTargetObject> = (0..400)
+            .map(|i| CallTargetObjectKind::FunctionId(FunctionId::new(i)).into())
+            .collect();
         let x = std::cell::Cell::new(0x2545_F491_4F6C_DD1Du64);
         let next = || {
             let mut y = x.get();
@@ -3453,7 +3507,9 @@ mod tests {
         for _ in 0..3000 {
             let set = |n: u64, span: u64| -> BTreeSet<CallTargetObject> {
                 let base = next() % (400 - span);
-                (0..n).map(|_| all[(base + next() % span) as usize]).collect()
+                (0..n)
+                    .map(|_| all[(base + next() % span) as usize])
+                    .collect()
             };
             let small = next() % 8 + 1;
             let a = set(small, if next() % 2 == 0 { 20 } else { 399 });
@@ -3461,7 +3517,10 @@ mod tests {
             let mut b2 = b.clone();
             b2.extend(&a);
             for (a, b) in [(&a, &b), (&a, &b2), (&b, &a)] {
-                let (oa, ob) = (Classes::collect(a.iter().copied()), Classes::collect(b.iter().copied()));
+                let (oa, ob) = (
+                    Classes::collect(a.iter().copied()),
+                    Classes::collect(b.iter().copied()),
+                );
                 assert_eq!(oa.is_subset(&ob), a.is_subset(b), "{a:?} ⊆ {b:?}");
             }
         }

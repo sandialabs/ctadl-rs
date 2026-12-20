@@ -35,7 +35,10 @@ macro_rules! antichain {
         $m::Conds::from_conds_in(
             $m::CondMode::Dnf,
             (0..$n).map(|i| {
-                $m::Cond::from_guards([$m::Guard::class_is(AccessPath::param($param), class($run, i))])
+                $m::Cond::from_guards([$m::Guard::class_is(
+                    AccessPath::param($param),
+                    class($run, i),
+                )])
             }),
         )
     };
@@ -60,34 +63,61 @@ macro_rules! wide_antichain {
 /// and on one key, shifted by one.
 fn wide_case(n: usize) {
     let run = format!("w{n}_");
-    let (la, lb) = (wide_antichain!(live, &run, 0, 0, n), wide_antichain!(live, &run, 1, 0, n));
-    let (fa, fb) = (wide_antichain!(frozen, &run, 0, 0, n), wide_antichain!(frozen, &run, 1, 0, n));
+    let (la, lb) = (
+        wide_antichain!(live, &run, 0, 0, n),
+        wide_antichain!(live, &run, 1, 0, n),
+    );
+    let (fa, fb) = (
+        wide_antichain!(frozen, &run, 0, 0, n),
+        wide_antichain!(frozen, &run, 1, 0, n),
+    );
     assert_eq!(la.len(), n);
     let (lp, lt) = time(|| la.and(&lb));
     let (fp, ft) = time(|| fa.and(&fb));
     assert_eq!(lp.len(), fp.len());
-    println!("n={n:5} wide and     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lp.len(), ft.as_secs_f64() / lt.as_secs_f64());
-    let (ls, fs) = (wide_antichain!(live, &run, 0, 1, n), wide_antichain!(frozen, &run, 0, 1, n));
+    println!(
+        "n={n:5} wide and     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x",
+        lp.len(),
+        ft.as_secs_f64() / lt.as_secs_f64()
+    );
+    let (ls, fs) = (
+        wide_antichain!(live, &run, 0, 1, n),
+        wide_antichain!(frozen, &run, 0, 1, n),
+    );
     let (lo, lt) = time(|| la.and(&ls));
     let (fo, ft) = time(|| fa.and(&fs));
     assert_eq!(lo.len(), fo.len());
-    println!("n={n:5} wide overlap ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lo.len(), ft.as_secs_f64() / lt.as_secs_f64());
+    println!(
+        "n={n:5} wide overlap ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x",
+        lo.len(),
+        ft.as_secs_f64() / lt.as_secs_f64()
+    );
 }
 
 /// Prints frozen and live times of `and`, `join_mut` and `join_all` on antichains of `n`.
 fn case(n: usize) {
     let run = format!("s{n}_");
     let (la, lb) = (antichain!(live, &run, 0, n), antichain!(live, &run, 1, n));
-    let (fa, fb) = (antichain!(frozen, &run, 0, n), antichain!(frozen, &run, 1, n));
+    let (fa, fb) = (
+        antichain!(frozen, &run, 0, n),
+        antichain!(frozen, &run, 1, n),
+    );
 
     let (lp, lt) = time(|| la.and(&lb));
     let (fp, ft) = time(|| fa.and(&fb));
     assert_eq!(lp.len(), fp.len());
-    println!("n={n:5} and          ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lp.len(), ft.as_secs_f64() / lt.as_secs_f64());
+    println!(
+        "n={n:5} and          ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x",
+        lp.len(),
+        ft.as_secs_f64() / lt.as_secs_f64()
+    );
 
     // A product joined with one more member: the join's covers scan.
     let extra = |m: usize| (n + m) % n;
-    let (lb0, fb0) = (conds_bytes(live::interner_stats()), conds_bytes(frozen::interner_stats()));
+    let (lb0, fb0) = (
+        conds_bytes(live::interner_stats()),
+        conds_bytes(frozen::interner_stats()),
+    );
     let (lj, lt) = time(|| {
         let mut x = lp.clone();
         for m in 0..64 {
@@ -122,7 +152,10 @@ fn case(n: usize) {
         let l = live::Conds::from_conds_in(
             live::CondMode::Dnf,
             (m..n + m).map(|i| {
-                live::Cond::from_guards([live::Guard::class_is(AccessPath::param(0), class(&run, i))])
+                live::Cond::from_guards([live::Guard::class_is(
+                    AccessPath::param(0),
+                    class(&run, i),
+                )])
             }),
         );
         let f = frozen::Conds::from_conds_in(
@@ -140,12 +173,22 @@ fn case(n: usize) {
     let (lo, lt) = time(|| la.and(&ls));
     let (fo, ft) = time(|| fa.and(&fs));
     assert_eq!(lo.len(), fo.len());
-    println!("n={n:5} and overlap  ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lo.len(), ft.as_secs_f64() / lt.as_secs_f64());
+    println!(
+        "n={n:5} and overlap  ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x",
+        lo.len(),
+        ft.as_secs_f64() / lt.as_secs_f64()
+    );
 
-    let (lj, lt) = time(|| <live::Conds as LatTop>::join_all(vec![la.clone(), lb.clone(), lp.clone()]));
-    let (fj, ft) = time(|| <frozen::Conds as LatTop>::join_all(vec![fa.clone(), fb.clone(), fp.clone()]));
+    let (lj, lt) =
+        time(|| <live::Conds as LatTop>::join_all(vec![la.clone(), lb.clone(), lp.clone()]));
+    let (fj, ft) =
+        time(|| <frozen::Conds as LatTop>::join_all(vec![fa.clone(), fb.clone(), fp.clone()]));
     assert_eq!(lj.len(), fj.len());
-    println!("n={n:5} join_all     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lj.len(), ft.as_secs_f64() / lt.as_secs_f64());
+    println!(
+        "n={n:5} join_all     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x",
+        lj.len(),
+        ft.as_secs_f64() / lt.as_secs_f64()
+    );
 }
 
 /// Grows one antichain to `n * n` members by `n * n` joins of one two-guard member each, the
@@ -177,7 +220,10 @@ fn grow(n: usize, frozen_max: usize, wide: Option<usize>) {
             let two = $m::Conds::from_conds_in(
                 $m::CondMode::Dnf,
                 (0..2).map(|i| {
-                    $m::Cond::from_guards([$m::Guard::class_is(AccessPath::param(2), class(&run, i))])
+                    $m::Cond::from_guards([$m::Guard::class_is(
+                        AccessPath::param(2),
+                        class(&run, i),
+                    )])
                 }),
             );
             let rows: Vec<_> = (0..n)
@@ -231,7 +277,10 @@ fn grow(n: usize, frozen_max: usize, wide: Option<usize>) {
 #[test]
 #[ignore]
 fn antichains_grow() {
-    let frozen_max = std::env::var("GROW_FROZEN_MAX").ok().and_then(|m| m.parse().ok()).unwrap_or(1024);
+    let frozen_max = std::env::var("GROW_FROZEN_MAX")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(1024);
     for wide in [None, Some(16)] {
         for n in [16, 32, 64, 128] {
             grow(n, frozen_max, wide);
@@ -243,7 +292,11 @@ fn antichains_grow() {
 #[ignore]
 fn antichains_scale() {
     for n in [8, 32, 64, 128] {
-        if std::env::var_os("SCALE_MAX").is_some_and(|m| m.to_str().and_then(|m| m.parse::<usize>().ok()).is_some_and(|m| n > m)) {
+        if std::env::var_os("SCALE_MAX").is_some_and(|m| {
+            m.to_str()
+                .and_then(|m| m.parse::<usize>().ok())
+                .is_some_and(|m| n > m)
+        }) {
             break;
         }
         case(n);
@@ -304,7 +357,11 @@ fn one_key(n: usize, wide: usize) {
             let x = $x;
             let (y, other_key, asks, extra) = inputs!($m);
             let (a1, t_and1) = time(|| x.and(&other_key).len());
-            let (a2, t_and2) = if $slow { time(|| x.and(&y).len()) } else { (0, Duration::ZERO) };
+            let (a2, t_and2) = if $slow {
+                time(|| x.and(&y).len())
+            } else {
+                (0, Duration::ZERO)
+            };
             let (pc, t_pc) = time(|| x.partial_cmp(&y));
             let (cv, t_cv) = time(|| asks.iter().filter(|c| x.covers(c)).count());
             let (jn, t_jn) = time(|| {
@@ -317,7 +374,9 @@ fn one_key(n: usize, wide: usize) {
             ((a1, a2, pc, cv, jn), [t_and1, t_and2, t_pc, t_cv, t_jn])
         }};
     }
-    let singles: Vec<_> = (0..n).map(|i| live::Conds::single(member!(live, i))).collect();
+    let singles: Vec<_> = (0..n)
+        .map(|i| live::Conds::single(member!(live, i)))
+        .collect();
     let b0 = conds_bytes(live::interner_stats());
     let mut lx = live::Conds::default();
     let (_, t_grow) = time(|| {
@@ -341,8 +400,20 @@ fn one_key(n: usize, wide: usize) {
     if !slow {
         lr.1 = 0;
     }
-    assert_eq!((lr.0, lr.1, lr.2.is_some(), lr.3, lr.4), (fr.0, fr.1, fr.2.is_some(), fr.3, fr.4));
-    for (k, name) in ["and other key", "and 1% apart", "partial_cmp", "covers x n/3", "64 join_mut"].iter().enumerate() {
+    assert_eq!(
+        (lr.0, lr.1, lr.2.is_some(), lr.3, lr.4),
+        (fr.0, fr.1, fr.2.is_some(), fr.3, fr.4)
+    );
+    for (k, name) in [
+        "and other key",
+        "and 1% apart",
+        "partial_cmp",
+        "covers x n/3",
+        "64 join_mut",
+    ]
+    .iter()
+    .enumerate()
+    {
         println!(
             "  {name:14}: frozen {:>12?} live {:>12?} {:8.1}x",
             ft[k],
@@ -405,7 +476,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) % n as u64) as usize
     }
 
@@ -431,17 +505,22 @@ macro_rules! pool {
     ($m:ident, $run:expr) => {{
         let mut pool = vec![$m::Conds::always(), $m::Conds::default()];
         for i in 0..POOL_SINGLES {
-            pool.push($m::Conds::single($m::Cond::from_guards([$m::Guard::class_is(
-                AccessPath::param(0),
-                class($run, i),
-            )])));
+            pool.push($m::Conds::single($m::Cond::from_guards([
+                $m::Guard::class_is(AccessPath::param(0), class($run, i)),
+            ])));
         }
         for i in 0..POOL_PAIRS {
             pool.push($m::Conds::from_conds_in(
                 $m::CondMode::Dnf,
                 [
-                    $m::Cond::from_guards([$m::Guard::class_is(AccessPath::param(0), class($run, 2 * i))]),
-                    $m::Cond::from_guards([$m::Guard::class_is(AccessPath::param(1), class($run, i))]),
+                    $m::Cond::from_guards([$m::Guard::class_is(
+                        AccessPath::param(0),
+                        class($run, 2 * i),
+                    )]),
+                    $m::Cond::from_guards([$m::Guard::class_is(
+                        AccessPath::param(1),
+                        class($run, i),
+                    )]),
                 ],
             ));
         }
@@ -499,7 +578,12 @@ fn join_pairs(mix: &[(JoinKind, u32)]) -> Vec<(u16, u16)> {
 
 /// Nanoseconds per call of `f` over `pairs`, `rounds` times, on each of `threads` threads at
 /// once (wall time over one thread's calls).
-fn per_call(threads: usize, rounds: usize, pairs: &[(u16, u16)], f: impl Fn(u16, u16) + Sync) -> f64 {
+fn per_call(
+    threads: usize,
+    rounds: usize,
+    pairs: &[(u16, u16)],
+    f: impl Fn(u16, u16) + Sync,
+) -> f64 {
     let t = Instant::now();
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -527,15 +611,24 @@ fn trivial_mix() {
     let (ands, joins) = (and_pairs(&AND_MIX), join_pairs(&JOIN_MIX));
     // Warm the memos, and check.
     for &(a, b) in &ands {
-        let (l, f) = (lp[a as usize].and(&lp[b as usize]), fp[a as usize].and(&fp[b as usize]));
+        let (l, f) = (
+            lp[a as usize].and(&lp[b as usize]),
+            fp[a as usize].and(&fp[b as usize]),
+        );
         assert_eq!(l.len(), f.len());
     }
     for &(a, b) in &joins {
         let (mut l, mut f) = (lp[a as usize].clone(), fp[a as usize].clone());
-        assert_eq!(l.join_mut(lp[b as usize].clone()), f.join_mut(fp[b as usize].clone()));
+        assert_eq!(
+            l.join_mut(lp[b as usize].clone()),
+            f.join_mut(fp[b as usize].clone())
+        );
         assert_eq!(l.len(), f.len());
     }
-    let rounds: usize = std::env::var("MIX_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let rounds: usize = std::env::var("MIX_ROUNDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(200);
     for threads in [1, 8] {
         let fa = per_call(threads, rounds, &ands, |a, b| {
             black_box(fp[a as usize].and(&fp[b as usize]));
@@ -543,7 +636,10 @@ fn trivial_mix() {
         let la = per_call(threads, rounds, &ands, |a, b| {
             black_box(lp[a as usize].and(&lp[b as usize]));
         });
-        println!("and  mix, {threads} threads: frozen {fa:6.2} ns/call live {la:6.2} ns/call {:6.1}x", fa / la);
+        println!(
+            "and  mix, {threads} threads: frozen {fa:6.2} ns/call live {la:6.2} ns/call {:6.1}x",
+            fa / la
+        );
         let fj = per_call(threads, rounds, &joins, |a, b| {
             let mut x = fp[a as usize].clone();
             black_box(x.join_mut(fp[b as usize].clone()));
@@ -554,7 +650,10 @@ fn trivial_mix() {
             black_box(x.join_mut(lp[b as usize].clone()));
             black_box(x);
         });
-        println!("join mix, {threads} threads: frozen {fj:6.2} ns/call live {lj:6.2} ns/call {:6.1}x", fj / lj);
+        println!(
+            "join mix, {threads} threads: frozen {fj:6.2} ns/call live {lj:6.2} ns/call {:6.1}x",
+            fj / lj
+        );
         // A relation's "already holds" check, `new <= old`, on the join mix's pairs.
         let fl = per_call(threads, rounds, &joins, |a, b| {
             black_box(fp[b as usize] <= fp[a as usize]);
@@ -562,7 +661,10 @@ fn trivial_mix() {
         let ll = per_call(threads, rounds, &joins, |a, b| {
             black_box(lp[b as usize] <= lp[a as usize]);
         });
-        println!("<=   mix, {threads} threads: frozen {fl:6.2} ns/call live {ll:6.2} ns/call {:6.1}x", fl / ll);
+        println!(
+            "<=   mix, {threads} threads: frozen {fl:6.2} ns/call live {ll:6.2} ns/call {:6.1}x",
+            fl / ll
+        );
     }
     // Each kind alone, on one thread.
     for (k, _) in AND_MIX {
@@ -573,7 +675,11 @@ fn trivial_mix() {
         let l = per_call(1, rounds, &ands, |a, b| {
             black_box(lp[a as usize].and(&lp[b as usize]));
         });
-        println!("  and  {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x", format!("{k:?}"), f / l);
+        println!(
+            "  and  {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x",
+            format!("{k:?}"),
+            f / l
+        );
     }
     for (k, _) in JOIN_MIX {
         let joins = join_pairs(&[(k, 1000)]);
@@ -587,13 +693,21 @@ fn trivial_mix() {
             black_box(x.join_mut(lp[b as usize].clone()));
             black_box(x);
         });
-        println!("  join {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x", format!("{k:?}"), f / l);
+        println!(
+            "  join {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x",
+            format!("{k:?}"),
+            f / l
+        );
         let f = per_call(1, rounds, &joins, |a, b| {
             black_box(fp[b as usize] <= fp[a as usize]);
         });
         let l = per_call(1, rounds, &joins, |a, b| {
             black_box(lp[b as usize] <= lp[a as usize]);
         });
-        println!("  <=   {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x", format!("{k:?}"), f / l);
+        println!(
+            "  <=   {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x",
+            format!("{k:?}"),
+            f / l
+        );
     }
 }

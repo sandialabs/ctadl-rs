@@ -47,14 +47,19 @@ struct Workload {
 fn env(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
-        .map(|v| v.parse().unwrap_or_else(|_| panic!("{name}={v}: not a number")))
+        .map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("{name}={v}: not a number"))
+        })
         .unwrap_or(default)
 }
 
 impl Workload {
     fn from_env() -> Self {
         let seed = match std::env::var("CONDS_BENCH_SEED") {
-            Ok(v) => v.parse().unwrap_or_else(|_| panic!("CONDS_BENCH_SEED={v}: not a number")),
+            Ok(v) => v
+                .parse()
+                .unwrap_or_else(|_| panic!("CONDS_BENCH_SEED={v}: not a number")),
             Err(_) => {
                 use std::hash::{BuildHasher, RandomState};
                 RandomState::new().hash_one(std::time::SystemTime::now())
@@ -70,8 +75,10 @@ impl Workload {
 }
 
 /// Every call `programs` make on side `S`, by operation, in the current mode.
-fn calls<S: Side>(w: &Workload, programs: &[Vec<ctadl_index_simple::cond_oracle::Op>])
--> BTreeMap<&'static str, Vec<Call<S>>> {
+fn calls<S: Side>(
+    w: &Workload,
+    programs: &[Vec<ctadl_index_simple::cond_oracle::Op>],
+) -> BTreeMap<&'static str, Vec<Call<S>>> {
     let mut by_op: BTreeMap<&'static str, Vec<Call<S>>> = BTreeMap::new();
     for ops in programs {
         let mut state = State::<S>::with_max_members(w.max_members);
@@ -91,7 +98,12 @@ fn stats_json<S: Side>() -> String {
         if i > 0 {
             s.push_str(", ");
         }
-        write!(s, "\"{name}\": {{\"entries\": {}, \"bytes\": {}}}", st.entries, st.bytes).unwrap();
+        write!(
+            s,
+            "\"{name}\": {{\"entries\": {}, \"bytes\": {}}}",
+            st.entries, st.bytes
+        )
+        .unwrap();
     }
     s.push('}');
     s
@@ -104,13 +116,20 @@ fn target_dir() -> PathBuf {
 fn bench_side<S: Side>(c: &mut Criterion, mode: &str, op: &str, calls: &[Call<S>]) {
     let mut g = c.benchmark_group(format!("{mode}/{op}"));
     g.throughput(Throughput::Elements(calls.len() as u64));
-    g.bench_function(if S::NAME == "frozen" { "frozen" } else { "live" }, |b| {
-        b.iter_batched(
-            || calls.to_vec(),
-            |calls| calls.into_iter().for_each(Call::run),
-            BatchSize::LargeInput,
-        )
-    });
+    g.bench_function(
+        if S::NAME == "frozen" {
+            "frozen"
+        } else {
+            "live"
+        },
+        |b| {
+            b.iter_batched(
+                || calls.to_vec(),
+                |calls| calls.into_iter().for_each(Call::run),
+                BatchSize::LargeInput,
+            )
+        },
+    );
     g.finish();
 }
 
@@ -129,8 +148,10 @@ fn conds(c: &mut Criterion) {
         set_modes(m);
         let live = calls::<New>(&w, &programs);
         let frozen = calls::<Old>(&w, &programs);
-        let counts: Vec<String> =
-            live.iter().map(|(op, cs)| format!("\"{op}\": {}", cs.len())).collect();
+        let counts: Vec<String> = live
+            .iter()
+            .map(|(op, cs)| format!("\"{op}\": {}", cs.len()))
+            .collect();
         if i > 0 {
             report.push_str(", ");
         }

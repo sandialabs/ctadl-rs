@@ -18,12 +18,12 @@ use ascent::Lattice;
 use ctadl_index::facts::CallTargetObject;
 
 use crate::access_path::AccessPath;
-use ctadl_index::facts::Path;
-use ctadl_ir::cir::PathSegment;
 use crate::cond::CondMode;
 use crate::cond_oracle::{GSpec, New, Old, Side};
 use crate::lat::LatTop;
 use crate::names;
+use ctadl_index::facts::Path;
+use ctadl_ir::cir::PathSegment;
 
 struct Rng(u64);
 
@@ -61,7 +61,10 @@ fn keys() -> Vec<AccessPath> {
     let mut v = Vec::new();
     for i in 0..3 {
         v.push(AccessPath::param(i));
-        v.push(AccessPath::with_accessors(AccessPath::param(i).base, f("f")));
+        v.push(AccessPath::with_accessors(
+            AccessPath::param(i).base,
+            f("f"),
+        ));
         v.push(AccessPath::with_accessors(
             AccessPath::param(i).base,
             Path::from_accesses([PathSegment::Deref]),
@@ -178,7 +181,11 @@ fn workload(seed: u64, n_conds: usize, n_pairs: usize) -> Workload {
         }
         families.push((start, conds.len()));
     }
-    let key_of = |i: usize| (0..keys.len()).find(|&k| by_key[k].binary_search(&i).is_ok()).unwrap_or(0);
+    let key_of = |i: usize| {
+        (0..keys.len())
+            .find(|&k| by_key[k].binary_search(&i).is_ok())
+            .unwrap_or(0)
+    };
     let pick_near = |r: &mut Rng, a: usize| -> usize {
         let (s, e) = families[family_of[a]];
         match r.below(100) {
@@ -278,9 +285,18 @@ fn ops() -> Vec<String> {
     std::env::var("CONDS_SCALE_OPS")
         .map(|s| s.split(',').map(str::to_owned).collect())
         .unwrap_or_else(|_| {
-            ["join", "and", "and_guard", "covers", "join_all", "from_conds", "partial_cmp", "mixed"]
-                .map(str::to_owned)
-                .to_vec()
+            [
+                "join",
+                "and",
+                "and_guard",
+                "covers",
+                "join_all",
+                "from_conds",
+                "partial_cmp",
+                "mixed",
+            ]
+            .map(str::to_owned)
+            .to_vec()
         })
 }
 
@@ -362,21 +378,51 @@ fn spot_check(w: &Workload) {
     let hist = |xs: &mut dyn Iterator<Item = usize>| {
         let mut h = [0usize; 8];
         for x in xs {
-            h[match x { 0 => 0, 1 => 1, 2 => 2, 3..=4 => 3, 5..=8 => 4, 9..=20 => 5, 21..=40 => 6, _ => 7 }] += 1;
+            h[match x {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                3..=4 => 3,
+                5..=8 => 4,
+                9..=20 => 5,
+                21..=40 => 6,
+                _ => 7,
+            }] += 1;
         }
         h
     };
-    println!("guards/cond [0,1,2,3-4,5-8,9-20,21-40,>40] inputs {:?}", hist(&mut n.conds.iter().map(|c| New::guards(c).len())));
-    let joined: Vec<usize> = w.pairs.iter().take(5000).map(|&(a, c)| {
-        let mut y = n.singles[a].clone();
-        y.join_mut(n.singles[c].clone());
-        New::members(&y).iter().map(|c| New::guards(c).len()).max().unwrap_or(0)
-    }).collect();
+    println!(
+        "guards/cond [0,1,2,3-4,5-8,9-20,21-40,>40] inputs {:?}",
+        hist(&mut n.conds.iter().map(|c| New::guards(c).len()))
+    );
+    let joined: Vec<usize> = w
+        .pairs
+        .iter()
+        .take(5000)
+        .map(|&(a, c)| {
+            let mut y = n.singles[a].clone();
+            y.join_mut(n.singles[c].clone());
+            New::members(&y)
+                .iter()
+                .map(|c| New::guards(c).len())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     println!("guards/cond joins {:?}", hist(&mut joined.into_iter()));
-    let anded: Vec<usize> = w.pairs.iter().take(5000).map(|&(a, c)| {
-        let y = New::and(&n.singles[a], &n.singles[c]);
-        New::members(&y).iter().map(|c| New::guards(c).len()).max().unwrap_or(0)
-    }).collect();
+    let anded: Vec<usize> = w
+        .pairs
+        .iter()
+        .take(5000)
+        .map(|&(a, c)| {
+            let y = New::and(&n.singles[a], &n.singles[c]);
+            New::members(&y)
+                .iter()
+                .map(|c| New::guards(c).len())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     println!("guards/cond ands {:?}", hist(&mut anded.into_iter()));
     for l in w.lists.iter().take(2000) {
         let x = <Old as Side>::Conds::join_all(l.iter().map(|&j| o.singles[j].clone()).collect());
@@ -432,7 +478,12 @@ fn scale() {
     // Each thread count gets fresh inputs (a new seed), so its cold pass is cold.
     let w = workload(seed, n / 5, n);
     spot_check(&w);
-    println!("mode {mode:?} conds {} pairs {} lists {}", w.conds.len(), w.pairs.len(), w.lists.len());
+    println!(
+        "mode {mode:?} conds {} pairs {} lists {}",
+        w.conds.len(),
+        w.pairs.len(),
+        w.lists.len()
+    );
     // Each repetition takes fresh inputs (a new seed), so its cold pass is cold; the minimum
     // over repetitions is reported, to stand against a loaded machine.
     let reps: u64 = std::env::var("CONDS_SCALE_REPS")

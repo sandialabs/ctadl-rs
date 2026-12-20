@@ -86,9 +86,18 @@ fn p_guard(path: &AccessPath, classes: &[CallTargetObject], consts: &[Str], allo
     let (kind, outs): (_, BTreeSet<String>) = if alloc {
         ("alloc", BTreeSet::new())
     } else if !classes.is_empty() {
-        ("class", classes.iter().map(|&t| cx.names.object(t).into_owned()).collect())
+        (
+            "class",
+            classes
+                .iter()
+                .map(|&t| cx.names.object(t).into_owned())
+                .collect(),
+        )
     } else {
-        ("const", consts.iter().map(|s| s.as_str().to_owned()).collect())
+        (
+            "const",
+            consts.iter().map(|s| s.as_str().to_owned()).collect(),
+        )
     };
     PGuard {
         key: format!("{kind} {path}"),
@@ -133,8 +142,12 @@ pub trait Side {
     fn from_guards(gs: Vec<Self::Guard>) -> Self::Cond;
     fn is_always(c: &Self::Cond) -> bool;
     fn map_roots(c: &Self::Cond, r: &Renaming) -> Option<Self::Cond>;
-    fn discharge(c: &Self::Cond, g: &Self::Guard, by: &Option<Self::Guard>, extra: &Self::Cond)
-    -> Self::Cond;
+    fn discharge(
+        c: &Self::Cond,
+        g: &Self::Guard,
+        by: &Option<Self::Guard>,
+        extra: &Self::Cond,
+    ) -> Self::Cond;
     fn first_open(c: &Self::Cond, holder: FunctionId, q: FunctionId) -> Option<Self::Guard>;
     fn is_closed_in(c: &Self::Cond, holder: FunctionId, q: FunctionId) -> bool;
 
@@ -225,7 +238,11 @@ macro_rules! side {
                 c.discharge(g, by, extra)
             }
 
-            fn first_open(c: &Self::Cond, holder: FunctionId, q: FunctionId) -> Option<Self::Guard> {
+            fn first_open(
+                c: &Self::Cond,
+                holder: FunctionId,
+                q: FunctionId,
+            ) -> Option<Self::Guard> {
                 c.first_open(holder, q)
             }
 
@@ -358,8 +375,15 @@ pub enum Out {
     Bool(bool),
     Order(Option<Ordering>),
     Guard(Option<PGuard>),
-    Cond { value: Option<PCond>, eq: Vec<bool> },
-    Conds { value: PConds, changed: Option<bool>, eq: Vec<bool> },
+    Cond {
+        value: Option<PCond>,
+        eq: Vec<bool>,
+    },
+    Conds {
+        value: PConds,
+        changed: Option<bool>,
+        eq: Vec<bool>,
+    },
     Many(Vec<PConds>),
 }
 
@@ -397,7 +421,10 @@ impl<S: Side> State<S> {
 
     fn put_cond(&mut self, c: Option<S::Cond>) -> Out {
         let Some(c) = c else {
-            return Out::Cond { value: None, eq: vec![] };
+            return Out::Cond {
+                value: None,
+                eq: vec![],
+            };
         };
         let eq = self.cond.iter().map(|d| *d == c).collect();
         let value = Some(S::plain_cond(&c));
@@ -416,8 +443,10 @@ impl<S: Side> State<S> {
 
     /// The guard of `c` whose plain value is the `k`-th in plain order.
     fn pick(c: &S::Cond, k: usize) -> Option<S::Guard> {
-        let mut gs: Vec<(PGuard, S::Guard)> =
-            S::guards(c).into_iter().map(|g| (S::plain_guard(&g), g)).collect();
+        let mut gs: Vec<(PGuard, S::Guard)> = S::guards(c)
+            .into_iter()
+            .map(|g| (S::plain_guard(&g), g))
+            .collect();
         gs.sort_by(|a, b| a.0.cmp(&b.0));
         (!gs.is_empty()).then(|| gs.swap_remove(k % gs.len()).1)
     }
@@ -448,13 +477,17 @@ impl<S: Side> State<S> {
                 let d = S::discharge(&c0, &g, &by, &self.c(*extra).clone());
                 self.put_cond(Some(d))
             }
-            Op::FirstOpen(c, other) => {
-                Out::Guard(S::first_open(self.c(*c), holder(), q(*other)).as_ref().map(S::plain_guard))
-            }
+            Op::FirstOpen(c, other) => Out::Guard(
+                S::first_open(self.c(*c), holder(), q(*other))
+                    .as_ref()
+                    .map(S::plain_guard),
+            ),
             Op::IsClosedIn(c, other) => Out::Bool(S::is_closed_in(self.c(*c), holder(), q(*other))),
             Op::Member(x, k) => {
-                let mut ms: Vec<(PCond, S::Cond)> =
-                    S::members(self.x(*x)).into_iter().map(|c| (S::plain_cond(&c), c)).collect();
+                let mut ms: Vec<(PCond, S::Cond)> = S::members(self.x(*x))
+                    .into_iter()
+                    .map(|c| (S::plain_cond(&c), c))
+                    .collect();
                 if ms.is_empty() {
                     return Out::Skip;
                 }
