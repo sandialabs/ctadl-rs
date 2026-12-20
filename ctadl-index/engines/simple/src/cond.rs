@@ -1424,19 +1424,20 @@ impl Cond {
         if a == b {
             return self.clone();
         }
+        // One implying the other is decided faster than a memo lookup, and takes no entry.
+        if self.implied_by(other) {
+            return self.clone();
+        }
+        if other.implied_by(self) {
+            return other.clone();
+        }
         let (x, y) = if a < b { (a, b) } else { (b, a) };
         // The key is unordered: the lub is commutative.
         let key = [tag(Tag::Lub) | x.get() as u64, y.get() as u64];
         if let Some(raw) = MEMO.get(key) {
             return Cond::from_raw(raw as u32);
         }
-        let r = if self.implied_by(other) {
-            self.clone()
-        } else if other.implied_by(self) {
-            other.clone()
-        } else {
-            Cond::intern(&guards_both_imply(self.gw(), other.gw()))
-        };
+        let r = Cond::intern(&guards_both_imply(self.gw(), other.gw()));
         MEMO.put(key, r.raw() as u64);
         r
     }
@@ -2499,6 +2500,11 @@ impl Conds {
             return other.clone();
         }
         let m = mode();
+        // Never joined with an antichain is that antichain, except that in Cartesian one of
+        // several alternatives (made in DNF) must be merged.
+        if self.is_empty() && (m == CondMode::Dnf || other.single_cond().is_some()) {
+            return other.clone();
+        }
         // In Cartesian the join of two conditions is their lub: `self` when `other` implies
         // it, and the merge of both otherwise. It shares the lub's memo entries.
         if m == CondMode::Cartesian
