@@ -813,29 +813,79 @@ impl Arena for CondArena {
 
 static CONDS: Interner<CondRec, CondArena, 64, 32> = Interner::new();
 
-/// A [`Conds`] of two or more members in [`CONDS_SETS`]: its members, sorted by handle, and
-/// each member's [`Cond::filter`], so a scan of the members reads one array.
+/// A [`Conds`] of two or more members in [`CONDS_SETS`], its members sorted by handle. A flat
+/// record holds the members and each member's [`Cond::filter`], so a scan of the members reads
+/// one array. A large antichain is chunked: it holds the ids of flat records of runs of its
+/// members, cut where the members' handles say ([`chunk_ends_at`]), so the chunks depend only
+/// on the members, and an antichain that differs from another in a few members shares the rest
+/// of its chunks.
 struct CondsRec {
+    /// Flat: the members. Chunked: empty.
     members: &'static [Cond],
     filters: &'static [u64],
+    /// Chunked: its chunks' ids, in order. Flat: empty.
+    chunks: &'static [u32],
+    /// The number of members.
+    len: u32,
     /// Some member has a guard with more than one outcome.
     wide: bool,
 }
 
+/// [`Conds::intern`] chunks antichains of more members than this.
+const CHUNKED_FROM: usize = 128;
+
+/// A chunk ends at a member whose handle hashes to 0 modulo this, so chunks average this many
+/// members.
+const CHUNK_AVG: u64 = 32;
+
+/// A chunk ends at this many members at the most.
+const CHUNK_MAX: usize = 128;
+
+/// Whether the chunk of `run` (members from the chunk's start) ends at its last member.
+#[inline]
+fn chunk_ends_at(run: &[Cond]) -> bool {
+    let last = run[run.len() - 1].raw() as u64;
+    run.len() >= CHUNK_MAX || last.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32 & (CHUNK_AVG - 1) == 0
+}
+
 impl CondsRec {
+    /// The members, each with its filter, in order.
+    #[inline]
+    fn each(&'static self) -> impl Iterator<Item = (&'static Cond, u64)> {
+        self.members
+            .iter()
+            .zip(self.filters.iter().copied())
+            .chain(self.chunks.iter().flat_map(|&id| {
+                let r = CONDS_SETS.get(id);
+                r.members.iter().zip(r.filters.iter().copied())
+            }))
+    }
+
+    /// Whether the condition with handle `raw` is a member.
+    fn contains(&'static self, raw: u32) -> bool {
+        let find = |ms: &[Cond]| ms.binary_search_by_key(&raw, Cond::raw).is_ok();
+        if self.chunks.is_empty() {
+            return find(self.members);
+        }
+        // The first chunk whose last member is not below `raw`.
+        let i = self
+            .chunks
+            .partition_point(|&id| CONDS_SETS.get(id).members.last().map_or(0, Cond::raw) < raw);
+        self.chunks
+            .get(i)
+            .is_some_and(|&id| find(CONDS_SETS.get(id).members))
+    }
+
     /// Some member is implied by `c`, whose filter is `f`.
     #[inline]
-    fn covers(&self, c: &Cond, f: u64) -> bool {
-        if self.members.len() > SUBSETS_FROM
+    fn covers(&'static self, c: &Cond, f: u64) -> bool {
+        if self.len as usize > SUBSETS_FROM
             && !self.wide
-            && let Some(covered) = Conds::covers_by_subsets(self.members, c)
+            && let Some(covered) = Conds::covers_by_subsets(self, c)
         {
             return covered;
         }
-        self.members
-            .iter()
-            .zip(self.filters)
-            .any(|(k, &kf)| kf & !f == 0 && k.implied_by(c))
+        self.each().any(|(k, kf)| kf & !f == 0 && k.implied_by(c))
     }
 }
 
@@ -843,16 +893,18 @@ impl CondsRec {
 struct CondsArena {
     members: Bump<Cond>,
     filters: Bump<u64>,
+    chunks: Bump<u32>,
 }
 
 impl Arena for CondsArena {
     const EMPTY: Self = CondsArena {
         members: Bump::new(),
         filters: Bump::new(),
+        chunks: Bump::new(),
     };
 
     fn bytes(&self) -> usize {
-        self.members.bytes() + self.filters.bytes()
+        self.members.bytes() + self.filters.bytes() + self.chunks.bytes()
     }
 }
 
@@ -1590,20 +1642,53 @@ impl Conds {
             [] => Self::default(),
             [c] => Self::of_one(c),
             _ => {
-                let h = hash_words_u32(min);
-                let id = CONDS_SETS.intern(
-                    h,
-                    |r| r.members == min,
-                    |_, arena| CondsRec {
-                        members: arena.members.alloc(min.iter().cloned()),
-                        filters: arena.filters.alloc(min.iter().map(Cond::filter)),
-                        wide: min.iter().any(Cond::has_wide),
-                    },
-                );
+                let id = if min.len() <= CHUNKED_FROM {
+                    Self::intern_flat(min)
+                } else {
+                    let mut chunks: SmallVec<[u32; 64]> = SmallVec::new();
+                    let mut start = 0;
+                    for end in 1..=min.len() {
+                        if end == min.len() || chunk_ends_at(&min[start..end]) {
+                            chunks.push(Self::intern_flat(&min[start..end]));
+                            start = end;
+                        }
+                    }
+                    let chunks = &chunks[..];
+                    // SAFETY: `u32` and `Cond` are both 4 bytes; only the hash reads them.
+                    let as_conds = unsafe {
+                        std::slice::from_raw_parts(chunks.as_ptr().cast::<Cond>(), chunks.len())
+                    };
+                    CONDS_SETS.intern(
+                        hash_words_u32(as_conds) ^ 0x5bd1_e995,
+                        |r| r.chunks == chunks,
+                        |_, arena| CondsRec {
+                            members: &[],
+                            filters: &[],
+                            chunks: arena.chunks.alloc(chunks.iter().copied()),
+                            len: min.len() as u32,
+                            wide: chunks.iter().any(|&id| CONDS_SETS.get(id).wide),
+                        },
+                    )
+                };
                 assert!(id < MANY, "too many antichains");
                 Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
             }
         }
+    }
+
+    /// The id of the flat record of `min`, sorted by handle and not empty.
+    fn intern_flat(min: &[Cond]) -> u32 {
+        CONDS_SETS.intern(
+            hash_words_u32(min),
+            |r| r.members == min,
+            |_, arena| CondsRec {
+                members: arena.members.alloc(min.iter().cloned()),
+                filters: arena.filters.alloc(min.iter().map(Cond::filter)),
+                chunks: &[],
+                len: min.len() as u32,
+                wide: min.iter().any(Cond::has_wide),
+            },
+        )
     }
 
     fn intern_handles(min: &[u32]) -> Self {
@@ -1614,9 +1699,18 @@ impl Conds {
         Self::intern(conds)
     }
 
-    /// The members, read without a lock.
+    /// The members, in order, read without a lock.
     #[inline]
-    fn members(&self) -> &[Cond] {
+    fn members(&self) -> impl Iterator<Item = &Cond> {
+        let chunks = self.rec().map_or(&[][..], |r| r.chunks);
+        self.head()
+            .iter()
+            .chain(chunks.iter().flat_map(|&id| CONDS_SETS.get(id).members))
+    }
+
+    /// The members of an antichain that is not chunked; empty for a chunked one.
+    #[inline]
+    fn head(&self) -> &[Cond] {
         match self.0.get() {
             NEVER => &[],
             ALWAYS => &ALWAYS_MEMBERS,
@@ -1638,12 +1732,16 @@ impl Conds {
 
     /// The members, each with its [`Cond::filter`].
     #[inline]
-    fn with_filters(&self) -> impl Iterator<Item = (&Cond, u64)> {
-        let fs = self.rec().map(|r| r.filters);
-        self.members()
-            .iter()
-            .enumerate()
-            .map(move |(i, c)| (c, fs.map_or_else(|| c.filter(), |fs| fs[i])))
+    fn with_filters<'a>(&'a self) -> impl Iterator<Item = (&'a Cond, u64)> {
+        let rec = self.rec();
+        let one = match rec {
+            Some(_) => &[][..],
+            None => self.head(),
+        };
+        one.iter().map(|c| (c, c.filter())).chain(
+            rec.into_iter()
+                .flat_map(|r| r.each().map(|(c, f)| -> (&'a Cond, u64) { (c, f) })),
+        )
     }
 
     /// Some member is implied by `c`, whose filter is `f`.
@@ -1654,7 +1752,7 @@ impl Conds {
             // `true` is implied by every condition.
             ALWAYS => true,
             raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).covers(c, f),
-            _ => self.members()[0].implied_by(c),
+            _ => self.head()[0].implied_by(c),
         }
     }
 
@@ -1668,7 +1766,7 @@ impl Conds {
     /// `c`'s, so it is one of the subsets of `c`'s guards, each looked up and then searched for
     /// among `members`, which are sorted by handle and do not hold `true`. `None` if `c` has
     /// too many guards.
-    fn covers_by_subsets(members: &[Cond], c: &Cond) -> Option<bool> {
+    fn covers_by_subsets(rec: &'static CondsRec, c: &Cond) -> Option<bool> {
         let gs = c.gw();
         let n = gs.len();
         if n > SUBSET_GUARDS_MAX {
@@ -1678,8 +1776,7 @@ impl Conds {
         Some((1..1u32 << n).any(|mask| {
             sub.clear();
             sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
-            Cond::find(&sub)
-                .is_some_and(|k| members.binary_search_by_key(&k.raw(), Cond::raw).is_ok())
+            Cond::find(&sub).is_some_and(|k| rec.contains(k.raw()))
         }))
     }
 
@@ -1842,11 +1939,14 @@ impl Conds {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Cond> {
-        self.members().iter()
+        self.members()
     }
 
     pub fn len(&self) -> usize {
-        self.members().len()
+        match self.rec() {
+            Some(r) => r.len as usize,
+            None => self.head().len(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1865,7 +1965,7 @@ impl Conds {
         let Some(rec) = self.rec() else {
             return self.covers_f(c, c.filter());
         };
-        if rec.members.len() <= 2 {
+        if rec.len <= 2 {
             return rec.covers(c, c.filter());
         }
         let key = [tag(Tag::Covers) | c.raw() as u64, self.0.get() as u64];
@@ -1922,11 +2022,10 @@ impl Conds {
     /// all its conjunctions, and likewise a member of `other` that `self` covers. Only the
     /// members neither side covers are paired.
     fn products(&self, other: &Conds) -> Handles {
-        let (ma, mb) = (self.members(), other.members());
         let mut v = Handles::new();
-        if ma.len() * mb.len() <= PRODUCTS_PLAIN_MAX {
-            for a in ma {
-                for b in mb {
+        if self.len() * other.len() <= PRODUCTS_PLAIN_MAX {
+            for a in self.members() {
+                for b in other.members() {
                     v.push(a.and(b).raw());
                 }
             }
@@ -1973,7 +2072,7 @@ impl Conds {
         if let Some(raw) = MEMO.get(key) {
             return Self::from_raw(raw as u32);
         }
-        let mut v: Handles = self.members().iter().map(|c| c.with_word(w).raw()).collect();
+        let mut v: Handles = self.members().map(|c| c.with_word(w).raw()).collect();
         let r = Self::from_handles(m, &mut v);
         MEMO.put(key, r.0.get() as u64);
         r
@@ -2035,7 +2134,6 @@ impl Conds {
         } else {
             let mut v: Handles = self
                 .members()
-                .iter()
                 .chain(other.members())
                 .map(Cond::raw)
                 .collect();
@@ -2165,7 +2263,7 @@ impl crate::lat::LatTop for Conds {
 /// order ([`guard_cmp_in`]), as the order of names would sort them.
 impl Show for Conds {
     fn fmt_in(&self, cx: Cx<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut cs: Vec<Vec<&Guard>> = self.members().iter().map(|c| c.sorted_in(cx)).collect();
+        let mut cs: Vec<Vec<&Guard>> = self.members().map(|c| c.sorted_in(cx)).collect();
         cs.sort_by(|a, b| {
             a.iter()
                 .zip(b)
@@ -2182,7 +2280,7 @@ impl Show for Conds {
 /// The conditions' `Debug`, in stored order.
 impl fmt::Debug for Conds {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Conds::fmt_conds(self.members(), f, fmt::Debug::fmt)
+        Conds::fmt_conds(&self.members().collect::<Vec<_>>(), f, |c, f| fmt::Debug::fmt(*c, f))
     }
 }
 
