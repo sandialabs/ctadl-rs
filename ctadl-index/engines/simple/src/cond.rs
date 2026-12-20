@@ -733,6 +733,18 @@ fn strictly_within(g: &GuardRec, h: &GuardRec) -> bool {
 /// Guards' words, on the stack while there are few.
 type Words = SmallVec<[u64; 16]>;
 
+/// Collects words by pushing them, which is inlined. `collect` would call
+/// `SmallVec::extend`, which for an iterator of only the standard library's types the
+/// profiles that optimize only this crate link from an unoptimized dependency.
+#[inline]
+fn words_of(it: impl Iterator<Item = u64>) -> Words {
+    let mut v = Words::new();
+    for w in it {
+        v.push(w);
+    }
+    v
+}
+
 /// The end of the run of guards in `gs[i..]` that share `gs[i]`'s key.
 #[inline]
 fn key_run_end(gs: &[u64], i: usize) -> usize {
@@ -809,7 +821,7 @@ fn guards_both_imply(a: &[u64], b: &[u64]) -> Words {
         }
     }
     out.sort_unstable();
-    out.dedup();
+    out.dedup_by(|a, b| a == b);
     out
 }
 
@@ -1374,7 +1386,7 @@ impl Cond {
 
     #[inline(never)]
     fn and_memo_miss(&self, other: &Cond, key: u64) -> (Cond, bool, bool) {
-        let mut v: Words = self.gw().iter().chain(other.gw()).copied().collect();
+        let mut v = words_of(self.gw().iter().chain(other.gw()).copied());
         let r = Self::from_slice(&mut v);
         let stored = OP_MEMO.put(Tag::CondAnd, key, r.raw());
         (r, false, !stored)
@@ -1386,7 +1398,7 @@ impl Cond {
     }
 
     fn with_word(&self, g: u64) -> Cond {
-        let mut v: Words = self.gw().iter().copied().chain([g]).collect();
+        let mut v = words_of(self.gw().iter().copied().chain([g]));
         Self::from_slice(&mut v)
     }
 
@@ -2008,6 +2020,14 @@ impl Default for Conds {
 /// Handles of conditions, on the stack while there are few.
 type Handles = SmallVec<[u32; 16]>;
 
+/// Sorts handles. Through a closure of this crate's, so the sort is compiled here: the
+/// profiles that optimize only this crate otherwise link `sort_unstable::<u32>` from an
+/// unoptimized dependency that instantiated it, 18x slower.
+#[inline]
+fn sort_handles(v: &mut [u32]) {
+    v.sort_unstable_by(|a, b| a.cmp(b));
+}
+
 /// The key half of a [`Cond::filter`].
 const KEY_BITS: u64 = 0xFFFF_FFFF;
 
@@ -2307,8 +2327,8 @@ impl Conds {
             }
             given[..n].copy_from_slice(v);
         }
-        v.sort_unstable();
-        v.dedup();
+        sort_handles(v);
+        v.dedup_by(|a, b| a == b);
         let r = Self::from_sorted(m, v);
         if as_given && v[..] != given[..n] {
             LIST_MEMO.put(ListTag::FromCondsDnf, &given[..n], r.0.get());
@@ -2392,7 +2412,7 @@ impl Conds {
             .iter()
             .map(|&c| (Cond::from_raw(c).words().len() as u32, c))
             .collect();
-        by_len.sort_unstable();
+        by_len.sort_unstable_by(|a, b| a.cmp(b));
         let mut keep: SmallVec<[(Cond, u64); 16]> = SmallVec::new();
         for (_, c) in by_len {
             let c = Cond::from_raw(c);
@@ -2406,7 +2426,7 @@ impl Conds {
             keep.push((c, f));
         }
         let mut out: Handles = keep.iter().map(|(c, _)| c.raw()).collect();
-        out.sort_unstable();
+        sort_handles(&mut out);
         out
     }
 
@@ -2429,7 +2449,7 @@ impl Conds {
             let dominated = (1..(1u32 << n) - 1).any(|mask| {
                 sub.clear();
                 sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
-                Cond::find(&sub).is_some_and(|k| v.binary_search(&k.raw()).is_ok())
+                Cond::find(&sub).is_some_and(|k| v.binary_search_by(|x| x.cmp(&k.raw())).is_ok())
             }) || {
                 let c = Cond::from_raw(c);
                 wides_implied_by(wides, &c, c.filter())
@@ -2548,7 +2568,7 @@ impl Conds {
                 v.push(a.and(b).raw());
             }
         }
-        v.sort_unstable();
+        sort_handles(&mut v);
         Self::intern_handles(&v)
     }
 
