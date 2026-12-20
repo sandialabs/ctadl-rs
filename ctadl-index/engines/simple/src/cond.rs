@@ -1412,12 +1412,17 @@ pub fn work() -> CondsWork {
 /// (bottom); `{true}` is "always" (top). In [`CondMode::Cartesian`] it holds
 /// at most one condition.
 ///
-/// A handle: `NEVER` and `ALWAYS` are reserved, and any other is a [`CONDS_SETS`] id, which is at
-/// least 64 (ids are `(local + 1) << 6 | shard` over 64 shards). The members are sorted by
+/// A handle: `NEVER` and `ALWAYS` are reserved; an antichain of one condition other than `true`
+/// is that condition's bits, so it takes no interning; any other is a [`CONDS_SETS`] id with
+/// [`MANY`] set. Both kinds of ids are at least 64 (ids are `(local + 1) << 6 | shard` over 64
+/// shards) and below [`MANY`]. The members are sorted by
 /// handle.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Conds(NonZeroU32);
+
+/// The tag of a [`Conds`] handle of two or more members.
+const MANY: u32 = 1 << 31;
 
 /// The empty antichain's handle.
 const NEVER: u32 = 1;
@@ -1453,14 +1458,27 @@ impl Conds {
     }
 
     pub fn single(c: Cond) -> Self {
-        Self::intern(std::slice::from_ref(&c))
+        Self::of_one(&c)
+    }
+
+    /// `{c}`, which takes no interning: a one-member antichain other than `{true}` is its
+    /// member's bits.
+    #[inline]
+    fn of_one(c: &Cond) -> Self {
+        match c.0 {
+            None => Self::always(),
+            Some(id) => {
+                assert!(id.get() < MANY, "too many conditions");
+                Self(id)
+            }
+        }
     }
 
     /// The antichain whose members are `min`, which are already minimal and sorted by handle.
     fn intern(min: &[Cond]) -> Self {
         match min {
             [] => Self::default(),
-            [c] if c.is_always() => Self::always(),
+            [c] => Self::of_one(c),
             _ => {
                 let h = hash_words_u32(min);
                 let id = CONDS_SETS.intern(
@@ -1468,7 +1486,8 @@ impl Conds {
                     |r| *r == min,
                     |_, arena| arena.0.alloc(min.iter().cloned()),
                 );
-                Self(NonZeroU32::new(id).expect("ids are never 0"))
+                assert!(id < MANY, "too many antichains");
+                Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
             }
         }
     }
@@ -1483,13 +1502,16 @@ impl Conds {
 
     /// The members, read without a lock.
     #[inline]
-    fn members(&self) -> &'static [Cond] {
+    fn members(&self) -> &[Cond] {
         match self.0.get() {
             NEVER => &[],
             ALWAYS => &ALWAYS_MEMBERS,
-            // A handle that is not reserved is an id `CONDS_SETS` issued, and its holder
-            // happens after that.
-            raw => CONDS_SETS.get(raw),
+            // A handle with `MANY` is an id `CONDS_SETS` issued, and its holder happens after
+            // that.
+            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY),
+            // SAFETY: any other handle is a `Cond`'s bits (`of_one`), and `Cond` is a
+            // `repr(transparent)` `Option<NonZeroU32>` whose `Some` has the same bits.
+            _ => std::slice::from_ref(unsafe { &*(self as *const Conds).cast::<Cond>() }),
         }
     }
 
