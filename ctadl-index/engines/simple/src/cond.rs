@@ -1488,6 +1488,16 @@ impl Conds {
         Self::of_one(&c)
     }
 
+    /// The one member other than `true`, when that is all there is.
+    #[inline]
+    fn single_cond(&self) -> Option<Cond> {
+        match self.0.get() {
+            NEVER | ALWAYS => None,
+            raw if raw & MANY != 0 => None,
+            raw => Some(Cond::from_raw(raw)),
+        }
+    }
+
     /// `{c}`, which takes no interning: a one-member antichain other than `{true}` is its
     /// member's bits.
     #[inline]
@@ -1567,6 +1577,11 @@ impl Conds {
             // `true` is implied by every condition.
             [0, ..] => return Self::always(),
             [_] => return Self::intern_handles(v),
+            // Two alternatives merge through the pairwise memo alone.
+            &[a, b] if m == CondMode::Cartesian => {
+                count(Count::CartesianMerges, 1);
+                return Self::of_one(&Cond::from_raw(a).lub(&Cond::from_raw(b)));
+            }
             _ => {}
         }
         let t = match m {
@@ -1746,6 +1761,14 @@ impl Conds {
             return other.clone();
         }
         let m = mode();
+        // In Cartesian the join of two conditions is their lub: `self` when `other` implies
+        // it, and the merge of both otherwise. It shares the lub's memo entries.
+        if m == CondMode::Cartesian
+            && let (Some(c), Some(d)) = (self.single_cond(), other.single_cond())
+        {
+            count(Count::CartesianMerges, 1);
+            return Self::of_one(&c.lub(&d));
+        }
         let key = [
             tag(match m {
                 CondMode::Dnf => Tag::JoinDnf,
