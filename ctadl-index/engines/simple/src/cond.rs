@@ -1872,6 +1872,11 @@ impl Conds {
             return other.clone();
         }
         let m = mode();
+        // Never joined with an antichain is that antichain, except that in Cartesian one of
+        // several alternatives (made in DNF) must be merged.
+        if self.is_empty() && (m == CondMode::Dnf || other.single_cond().is_some()) {
+            return other.clone();
+        }
         // In Cartesian the join of two conditions is their lub: `self` when `other` implies
         // it, and the merge of both otherwise. It shares the lub's memo entries.
         if m == CondMode::Cartesian
