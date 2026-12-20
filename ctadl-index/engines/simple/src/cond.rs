@@ -1455,11 +1455,20 @@ impl Cond {
     /// the stored order compares ids, which depend on the order in which the process interned
     /// them, and the guard chosen here decides which staged facts are derived.
     pub fn first_open(&self, holder: FunctionId, q: FunctionId) -> Option<Guard> {
-        let gs = self.guards();
-        if gs.is_empty() {
-            return None;
-        }
+        let r = self.rec()?;
+        let gs = r.guards;
         let same = holder == q;
+        // A guard is closed exactly when it is over a parameter and `holder` is `q`; with at
+        // most one open guard there is nothing to order.
+        let mut open = r.words[1..]
+            .iter()
+            .enumerate()
+            .filter(|&(_, &w)| !(same && w & PARAM != 0));
+        match (open.next(), open.next()) {
+            (None, _) => return None,
+            (Some((i, _)), None) => return Some(gs[i]),
+            _ => {}
+        }
         let key = [tag(Tag::FirstOpen) | same as u64, self.raw() as u64];
         if let Some(i) = MEMO.get(key) {
             return i.checked_sub(1).map(|i| gs[i as usize].clone());
