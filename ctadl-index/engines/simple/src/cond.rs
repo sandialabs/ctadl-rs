@@ -946,10 +946,71 @@ struct CondsRec {
     chunks: &'static [u32],
     /// The number of members.
     len: u32,
-    /// Some member has a guard with more than one outcome.
-    wide: bool,
+    /// The members with a guard with more than one outcome, as sorted [`wide_entry`]s.
+    wides: &'static [u64],
     /// The union of the members' filters.
     bloom: u64,
+}
+
+/// The subset lookups ([`Conds::minimal_by_subsets`], [`Conds::covers_by_subsets`]) look up
+/// conditions with set-valued guards by anchor, so they are used only while at most one
+/// condition in this many has one.
+const WIDE_SHARE: usize = 4;
+
+/// A 32-bit mix of `x`, for an anchor.
+#[inline]
+fn anchor_mix(x: u64) -> u64 {
+    x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32
+}
+
+/// The anchor of a guard with one outcome (word `w`).
+#[inline]
+fn guard_anchor(w: u64) -> u64 {
+    anchor_mix(w & GID)
+}
+
+/// The anchor of the key of the guard with word `w`.
+#[inline]
+fn key_anchor(w: u64) -> u64 {
+    anchor_mix(w >> 32 | 1 << 40)
+}
+
+/// A condition `k` with a guard with more than one outcome, for [`wides_implied_by`]: its
+/// anchor in the high half, its handle in the low. The anchor is its first guard with one
+/// outcome's, which a condition that implies `k` has too, or else its first key's, on which
+/// such a condition has a guard.
+fn wide_entry(k: &Cond) -> u64 {
+    let gs = k.gw();
+    let a = match gs.iter().find(|&&w| w & WIDE == 0) {
+        Some(&w) => guard_anchor(w),
+        None => key_anchor(gs[0]),
+    };
+    a << 32 | k.raw() as u64
+}
+
+/// Some condition of `wides` (sorted [`wide_entry`]s) other than `c` is implied by `c`, whose
+/// filter is `f`: one of those under the anchors of `c`'s guards and keys.
+fn wides_implied_by(wides: &[u64], c: &Cond, f: u64) -> bool {
+    if wides.is_empty() {
+        return false;
+    }
+    let under = |a: u64| {
+        let lo = wides.partition_point(|&e| e >> 32 < a);
+        wides[lo..].iter().take_while(|&&e| e >> 32 == a).any(|&e| {
+            let k = Cond::from_raw(e as u32);
+            k != *c && k.filter() & !f == 0 && k.implied_by(c)
+        })
+    };
+    let mut key = u64::MAX;
+    c.gw().iter().any(|&w| {
+        if w & WIDE == 0 && under(guard_anchor(w)) {
+            return true;
+        }
+        w >> 32 != key && {
+            key = w >> 32;
+            under(key_anchor(w))
+        }
+    })
 }
 
 /// [`Conds::intern`] chunks antichains of more members than this.
@@ -1001,8 +1062,8 @@ impl CondsRec {
     #[inline]
     fn covers(&'static self, c: &Cond, f: u64) -> bool {
         if self.len as usize > SUBSETS_FROM
-            && !self.wide
-            && let Some(covered) = Conds::covers_by_subsets(self, c)
+            && self.wides.len() * WIDE_SHARE <= self.len as usize
+            && let Some(covered) = Conds::covers_by_subsets(self, c, f)
         {
             return covered;
         }
@@ -1802,7 +1863,7 @@ impl Conds {
                             start = end;
                         }
                     }
-                    return Self::intern_chunks(&chunks, min.len());
+                    return Self::intern_chunks(&chunks, min.len(), None);
                 };
                 assert!(id < MANY, "too many antichains");
                 Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
@@ -1811,8 +1872,9 @@ impl Conds {
     }
 
     /// The chunked antichain of `len` members, more than [`CHUNKED_FROM`], whose chunks are
-    /// the flat records `chunks`, cut as [`chunk_ends_at`] says.
-    fn intern_chunks(chunks: &[u32], len: usize) -> Self {
+    /// the flat records `chunks`, cut as [`chunk_ends_at`] says. `wides`, if given, are its
+    /// [`CondsRec::wides`], shared with an antichain that has the same ones.
+    fn intern_chunks(chunks: &[u32], len: usize, wides: Option<&'static [u64]>) -> Self {
         // SAFETY: `u32` and `Cond` are both 4 bytes; only the hash reads them.
         let as_conds =
             unsafe { std::slice::from_raw_parts(chunks.as_ptr().cast::<Cond>(), chunks.len()) };
@@ -1824,7 +1886,15 @@ impl Conds {
                 filters: &[],
                 chunks: arena.chunks.alloc(chunks.iter().copied()),
                 len: len as u32,
-                wide: chunks.iter().any(|&id| CONDS_SETS.get(id).wide),
+                wides: wides.unwrap_or_else(|| {
+                    let mut ws: SmallVec<[u64; 16]> = chunks
+                        .iter()
+                        .flat_map(|&id| CONDS_SETS.get(id).wides)
+                        .copied()
+                        .collect();
+                    ws.sort_unstable();
+                    arena.filters.alloc(ws.into_iter())
+                }),
                 bloom: chunks.iter().fold(0, |b, &id| b | CONDS_SETS.get(id).bloom),
             },
         );
@@ -1842,7 +1912,12 @@ impl Conds {
                 filters: arena.filters.alloc(min.iter().map(Cond::filter)),
                 chunks: &[],
                 len: min.len() as u32,
-                wide: min.iter().any(Cond::has_wide),
+                wides: {
+                    let mut ws: SmallVec<[u64; 16]> =
+                        min.iter().filter(|c| c.has_wide()).map(wide_entry).collect();
+                    ws.sort_unstable();
+                    arena.filters.alloc(ws.into_iter())
+                },
                 bloom: min.iter().fold(0, |b, c| b | c.filter()),
             },
         )
@@ -1927,23 +2002,26 @@ impl Conds {
         self.with_filters().all(|(c, f)| other.covers_f(c, f))
     }
 
-    /// Whether some member of `members` is implied by `c`, when no member has a guard with
-    /// more than one outcome: such a member is implied by `c` exactly when its guards are among
-    /// `c`'s, so it is one of the subsets of `c`'s guards, each looked up and then searched for
-    /// among `members`, which are sorted by handle and do not hold `true`. `None` if `c` has
-    /// too many guards.
-    fn covers_by_subsets(rec: &'static CondsRec, c: &Cond) -> Option<bool> {
+    /// [`covers_f`](Self::covers_f) by looking up subsets. A member without a guard with more
+    /// than one outcome is implied by `c` exactly when its guards are among `c`'s (a guard with
+    /// one outcome is implied only by itself), so it is one of the subsets of `c`'s guards,
+    /// each looked up and then searched for among the members, which are sorted by handle and
+    /// do not hold `true`; the members with such a guard are found by anchor
+    /// ([`wides_implied_by`]). `None` if `c` has too many guards.
+    fn covers_by_subsets(rec: &'static CondsRec, c: &Cond, f: u64) -> Option<bool> {
         let gs = c.gw();
         let n = gs.len();
         if n > SUBSET_GUARDS_MAX {
             return None;
         }
         let mut sub = Words::new();
-        Some((1..1u32 << n).any(|mask| {
-            sub.clear();
-            sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
-            Cond::find(&sub).is_some_and(|k| rec.contains(k.raw()))
-        }))
+        Some(
+            (1..1u32 << n).any(|mask| {
+                sub.clear();
+                sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
+                Cond::find(&sub).is_some_and(|k| rec.contains(k.raw()))
+            }) || wides_implied_by(rec.wides, c, f),
+        )
     }
 
     /// `conds` normalized in the process-wide [`mode`].
@@ -2065,12 +2143,18 @@ impl Conds {
     /// The minimal elements of `v` (sorted, distinct, without `true`) under implication,
     /// sorted by handle.
     fn minimal(v: &[u32]) -> Handles {
-        let wide = v.iter().any(|&c| Cond::from_raw(c).has_wide());
-        if !wide
-            && v.len() > SUBSETS_FROM
-            && let Some(out) = Self::minimal_by_subsets(v)
-        {
-            return out;
+        let mut wides: SmallVec<[u64; 4]> = v
+            .iter()
+            .map(|&c| Cond::from_raw(c))
+            .filter(Cond::has_wide)
+            .map(|c| wide_entry(&c))
+            .collect();
+        let wide = !wides.is_empty();
+        if v.len() > SUBSETS_FROM && wides.len() * WIDE_SHARE <= v.len() {
+            wides.sort_unstable();
+            if let Some(out) = Self::minimal_by_subsets(v, &wides) {
+                return out;
+            }
         }
         // Shorter first. With one-outcome guards, implication is `⊆`, so
         // every potential subsumer is seen before the sets it subsumes. A
@@ -2098,11 +2182,13 @@ impl Conds {
         out
     }
 
-    /// [`minimal`](Self::minimal) when no guard of `v` has more than one outcome, so that
-    /// implication is `⊆` on guards: a condition is minimal exactly when none of its proper
-    /// subsets is in `v`. Each subset is looked up by its guards, so the work grows with `v`
-    /// times `2^guards`, not with `v` squared. `None` if a condition has too many guards.
-    fn minimal_by_subsets(v: &[u32]) -> Option<Handles> {
+    /// [`minimal`](Self::minimal) by looking up subsets. A condition without a guard with more
+    /// than one outcome is implied by `c` exactly when its guards are among `c`'s, so `c` is
+    /// minimal exactly when none of its proper subsets is in `v` and none of `wides`, the
+    /// conditions of `v` with such a guard, is implied by it. Each subset is looked up by its
+    /// guards, so the work grows with `v` times `2^guards` and the wides under `c`'s anchors,
+    /// not with `v` squared. `None` if a condition has too many guards.
+    fn minimal_by_subsets(v: &[u32], wides: &[u64]) -> Option<Handles> {
         let mut out = Handles::new();
         let mut sub = Words::new();
         for &c in v {
@@ -2116,7 +2202,10 @@ impl Conds {
                 sub.clear();
                 sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
                 Cond::find(&sub).is_some_and(|k| v.binary_search(&k.raw()).is_ok())
-            });
+            }) || {
+                let c = Cond::from_raw(c);
+                wides_implied_by(wides, &c, c.filter())
+            };
             if !dominated {
                 out.push(c);
             }
@@ -2397,6 +2486,7 @@ impl Conds {
             }
         };
         let (mut fi, mut removed) = (0, 0);
+        let mut wide_changed = fresh.iter().any(|(b, _)| b.has_wide());
         for (i, &id) in rec.chunks.iter().enumerate() {
             let ch = CONDS_SETS.get(id);
             // The fresh members up to this chunk's last, or all that are left in the last one.
@@ -2419,6 +2509,7 @@ impl Conds {
                 }
                 if stale(a, af) {
                     removed += 1;
+                    wide_changed |= a.has_wide();
                 } else {
                     push(&mut out, &mut cur, a);
                 }
@@ -2433,12 +2524,16 @@ impl Conds {
             out.push(Self::intern_flat(&cur));
         }
         if len > CHUNKED_FROM {
-            let r = Self::intern_chunks(&out, len);
+            let r = Self::intern_chunks(&out, len, (!wide_changed).then_some(rec.wides));
             // The same record as cutting the members from the start (not on the scale
             // tests' large antichains, where it would be most of the time).
             #[cfg(test)]
             if len < 1024 {
                 assert_eq!(r, Self::intern(&r.members().cloned().collect::<Vec<_>>()));
+                let mut ws: Vec<u64> =
+                    r.members().filter(|c| c.has_wide()).map(wide_entry).collect();
+                ws.sort_unstable();
+                assert_eq!(r.rec().expect("chunked").wides, &ws[..]);
             }
             return r;
         }
