@@ -708,14 +708,27 @@ fn key_run_end(gs: &[u64], i: usize) -> usize {
 /// `v` sorted, without duplicates, and without a guard another one implies: a [`Cond`]'s
 /// guards.
 fn canonicalize(v: &mut Words) {
+    let n = canonical_len(v);
+    v.truncate(n);
+}
+
+/// [`canonicalize`] in place: the canonical guards are `v[..n]` for the `n` returned.
+fn canonical_len(v: &mut [u64]) -> usize {
     if v.len() < 2 {
-        return;
+        return v.len();
     }
     v.sort_unstable();
-    v.dedup();
+    let mut n = 1;
+    for i in 1..v.len() {
+        if v[i] != v[n - 1] {
+            v[n] = v[i];
+            n += 1;
+        }
+    }
+    let v = &mut v[..n];
     // Only a wide guard is implied by a guard other than itself.
     if v.iter().all(|&w| w & WIDE == 0) {
-        return;
+        return n;
     }
     let mut out = 0;
     let mut i = 0;
@@ -741,7 +754,7 @@ fn canonicalize(v: &mut Words) {
         }
         i = end;
     }
-    v.truncate(out);
+    out
 }
 
 /// The strongest conjunction of guards that both `a` and `b` imply, canonical: on each key both
@@ -1085,13 +1098,30 @@ impl Cond {
             .map(|id| Self(NonZeroU32::new(id)))
     }
 
-    fn from_words(mut v: Words) -> Self {
-        canonicalize(&mut v);
-        Self::intern(&v)
+    /// The condition of the guards' words `v`, in any order, which it reorders.
+    fn from_slice(v: &mut [u64]) -> Self {
+        let n = canonical_len(v);
+        Self::intern(&v[..n])
     }
 
     pub fn from_guards(guards: impl IntoIterator<Item = Guard>) -> Self {
-        Self::from_words(guards.into_iter().map(|g| g.word()).collect())
+        // The words on the stack while there are few.
+        let mut buf = [0u64; 16];
+        let mut n = 0;
+        let mut it = guards.into_iter();
+        while let Some(g) = it.next() {
+            if n == buf.len() {
+                let mut v: Words = buf
+                    .into_iter()
+                    .chain([g.word()])
+                    .chain(it.map(|g| g.word()))
+                    .collect();
+                return Self::from_slice(&mut v);
+            }
+            buf[n] = g.word();
+            n += 1;
+        }
+        Self::from_slice(&mut buf[..n])
     }
 
     pub fn is_always(&self) -> bool {
@@ -1118,7 +1148,8 @@ impl Cond {
         if let Some(w) = MEMO.get(key) {
             return Self::from_raw(w as u32);
         }
-        let r = Self::from_words(self.gw().iter().chain(other.gw()).copied().collect());
+        let mut v: Words = self.gw().iter().chain(other.gw()).copied().collect();
+        let r = Self::from_slice(&mut v);
         MEMO.put(key, r.raw() as u64);
         r
     }
@@ -1129,7 +1160,8 @@ impl Cond {
     }
 
     fn with_word(&self, g: u64) -> Cond {
-        Self::from_words(self.gw().iter().copied().chain([g]).collect())
+        let mut v: Words = self.gw().iter().copied().chain([g]).collect();
+        Self::from_slice(&mut v)
     }
 
     /// `other` is at least as strong: every guard of `self` is implied by
@@ -1243,15 +1275,15 @@ impl Cond {
         if let Some(w) = MEMO.get(key) {
             return Self::from_raw(w as u32);
         }
-        let r = Self::from_words(
-            self.gw()
-                .iter()
-                .copied()
-                .filter(|&h| h != g)
-                .chain(by)
-                .chain(extra.gw().iter().copied())
-                .collect(),
-        );
+        let mut v: Words = self
+            .gw()
+            .iter()
+            .copied()
+            .filter(|&h| h != g)
+            .chain(by)
+            .chain(extra.gw().iter().copied())
+            .collect();
+        let r = Self::from_slice(&mut v);
         MEMO.put(key, r.raw() as u64);
         r
     }
@@ -1287,7 +1319,7 @@ impl Cond {
         if !changed {
             return Some(self.clone());
         }
-        Some(Self::from_words(out))
+        Some(Self::from_slice(&mut out))
     }
 
     /// The guards in the order printing uses ([`guard_cmp_in`]).
