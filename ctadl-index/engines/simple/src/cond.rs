@@ -131,8 +131,14 @@ pub struct Outcomes<T>(Repr<T>);
 #[derive(Clone)]
 enum Repr<T> {
     One(T),
-    /// Two or more, and the hash of the slice.
-    Many(std::sync::Arc<[T]>, u64),
+    Many(std::sync::Arc<Many<T>>),
+}
+
+/// Two or more outcomes, and the hash of their slice. Behind one thin pointer, so a guard is
+/// no larger than with the slice alone.
+struct Many<T> {
+    hash: u64,
+    items: Box<[T]>,
 }
 
 impl<T: Outcome> Outcomes<T> {
@@ -153,8 +159,11 @@ impl<T: Outcome> Outcomes<T> {
             0 => panic!("a guard needs at least one outcome"),
             1 => Self::one(v.pop().unwrap()),
             _ => {
-                let h = hash_of(v.as_slice());
-                Self(Repr::Many(v.into(), h))
+                let hash = hash_of(v.as_slice());
+                Self(Repr::Many(std::sync::Arc::new(Many {
+                    hash,
+                    items: v.into(),
+                })))
             }
         }
     }
@@ -162,7 +171,7 @@ impl<T: Outcome> Outcomes<T> {
     pub fn as_slice(&self) -> &[T] {
         match &self.0 {
             Repr::One(t) => std::slice::from_ref(t),
-            Repr::Many(ts, _) => ts,
+            Repr::Many(m) => &m.items,
         }
     }
 
@@ -260,8 +269,8 @@ impl<T: Outcome> PartialEq for Outcomes<T> {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Repr::One(a), Repr::One(b)) => a == b,
-            (Repr::Many(a, ha), Repr::Many(b, hb)) => {
-                std::sync::Arc::ptr_eq(a, b) || ha == hb && a == b
+            (Repr::Many(a), Repr::Many(b)) => {
+                std::sync::Arc::ptr_eq(a, b) || a.hash == b.hash && a.items == b.items
             }
             _ => false,
         }
@@ -291,7 +300,7 @@ impl<T: Outcome> Hash for Outcomes<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match &self.0 {
             Repr::One(t) => t.hash(state),
-            Repr::Many(_, h) => state.write_u64(*h),
+            Repr::Many(m) => state.write_u64(m.hash),
         }
     }
 }
