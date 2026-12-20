@@ -370,6 +370,16 @@ fn scale() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0x5eed);
     crate::cond_oracle::set_modes(mode);
+    // For a profiler: live only, `op` cold over fresh workloads, until killed.
+    if let Ok(op) = std::env::var("CONDS_SCALE_PROFILE") {
+        for i in 0.. {
+            // Many pairs per condition, so most of the time is the op's.
+            let w = workload(seed + 1000 + i, n / 5, 20 * n);
+            let (b, _) = build::<New>(&w);
+            let (c, _) = run_op::<New>(&b, &w, threads[0], &op);
+            println!("profile {op} cold {:.1} ms", c.as_secs_f64() * 1e3);
+        }
+    }
     // Each thread count gets fresh inputs (a new seed), so its cold pass is cold.
     let w = workload(seed, n / 5, n);
     spot_check(&w);
