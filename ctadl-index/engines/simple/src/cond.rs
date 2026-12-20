@@ -61,8 +61,9 @@ use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, IdNames, Nam
 pub enum CondMode {
     /// Keep every minimal alternative: exact.
     Dnf,
-    /// Merge the alternatives into at most one conjunction, keeping a key
-    /// every alternative constrains, with the union of their outcomes: an
+    /// Merge the alternatives into at most one conjunction, the strongest
+    /// every one of them implies: it keeps a key every alternative
+    /// constrains, with unions of their outcomes there. An
     /// over-approximation that loses correlations between keys.
     Cartesian,
 }
