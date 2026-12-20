@@ -1,4 +1,5 @@
-//! The Cartesian properties: the merge over-approximates DNF, and the join is an upper bound.
+//! The Cartesian properties: the merge over-approximates DNF, and the join is an associative
+//! upper bound.
 //!
 //! Property 8 calls only `from_conds_in`, which takes the mode as an argument, so it runs in the
 //! test binary's threads. Properties 9 to 11 call operations that read the process-wide mode, so
@@ -23,22 +24,36 @@ fn m_key(g: &MGuard) -> (Kind, AccessPath) {
     (g.kind, g.path)
 }
 
-/// The guards of `c` on `key` with the fewest outcomes.
-fn m_narrowest(c: &MCond, key: (Kind, AccessPath)) -> Vec<&MGuard> {
-    let on_key: Vec<&MGuard> = c.iter().filter(|g| m_key(g) == key).collect();
-    let width = on_key.iter().map(|g| g.outs.len().max(1)).min();
-    on_key
-        .into_iter()
-        .filter(|g| Some(g.outs.len().max(1)) == width)
-        .collect()
+/// The strongest conjunction every one of `min` implies: on each key all of them have guards
+/// on, a guard for each way of picking one guard of each there, whose outcomes are the union of
+/// the picked guards'; normalized.
+fn m_strongest_implied(min: &MConds) -> MCond {
+    let mut alts = min.iter();
+    let first = alts.next().expect("an alternative");
+    let mut picks: Vec<MGuard> = first.iter().cloned().collect();
+    for c in alts {
+        picks = picks
+            .iter()
+            .flat_map(|g| {
+                c.iter()
+                    .filter(move |h| m_key(h) == m_key(g))
+                    .map(move |h| MGuard {
+                        outs: &g.outs | &h.outs,
+                        ..g.clone()
+                    })
+            })
+            .collect();
+    }
+    m_norm(picks)
 }
 
 // -- Property 8: the Cartesian merge over-approximates DNF ----------------------------------
 
 /// `from_conds_in(Cartesian, cs)` has at most one member, is the DNF normal form when that has
-/// at most one, and is otherwise the merge: a guard on each key every minimal alternative has,
-/// whose outcomes are the union of one narrowest guard of each alternative on that key. So it is
-/// ≥ DNF, and it does not depend on the order of `cs`.
+/// at most one, and is otherwise the strongest conjunction of guards every minimal alternative
+/// implies: its keys are those every alternative has a guard on, and each of its guards' outcomes
+/// is the union of one guard of each alternative there. So it is ≥ DNF, and it does not depend
+/// on the order of `cs`.
 fn check_cartesian_merge(cs: &[Cond], shuffled: &[Cond]) -> TestCaseResult {
     let x = cart(cs.to_vec());
     let mx = m_conds(&x);
@@ -58,28 +73,7 @@ fn check_cartesian_merge(cs: &[Cond], shuffled: &[Cond]) -> TestCaseResult {
         .reduce(|a, b| &a & &b)
         .expect("two or more alternatives");
     prop_assert_eq!(&keys, &common, "the keys of {:?} from {:?}", x, cs);
-    prop_assert_eq!(merged.len(), keys.len(), "one guard per key in {:?}", x);
-    for g in merged {
-        let mut widest = BTreeSet::new();
-        for c in &min {
-            let narrowest = m_narrowest(c, m_key(g));
-            prop_assert!(
-                narrowest.iter().any(|h| h.outs.is_subset(&g.outs)),
-                "{:?} in {:?} holds no narrowest guard of {:?}",
-                g,
-                x,
-                c
-            );
-            widest.extend(narrowest.into_iter().flat_map(|h| h.outs.iter().copied()));
-        }
-        prop_assert!(
-            g.outs.is_subset(&widest),
-            "{:?} in {:?} is wider than the union of the narrowest guards of {:?}",
-            g,
-            x,
-            min
-        );
-    }
+    prop_assert_eq!(merged, &m_strongest_implied(&min), "the merge of {:?}", min);
     Ok(())
 }
 
@@ -160,12 +154,18 @@ fn cartesian_over_approximates_dnf() {
         Conds::single(cond_of([class_guard(1, &["W", "Y", "Z"])]))
     );
     // Not from that test, whose first alternative normalizes to one guard: here `p : W` and
-    // `p : {Y, Z}` both stay, and only the narrower, `p : W`, joins the union.
+    // `p : {Y, Z}` both stay, and each joins `p : Y` in a guard of its own.
     let cs = check(vec![
         cond_of([class_guard(1, &["W"]), class_guard(1, &["Y", "Z"])]),
         cond_of([y1()]),
     ]);
-    assert_eq!(cs, Conds::single(cond_of([class_guard(1, &["W", "Y"])])));
+    assert_eq!(
+        cs,
+        Conds::single(cond_of([
+            class_guard(1, &["W", "Y"]),
+            class_guard(1, &["Y", "Z"])
+        ]))
+    );
 
     // cartesian_true_absorbs_and_bottom_stays_bottom
     assert_eq!(
@@ -270,10 +270,12 @@ fn check_cartesian_join(a: &Conds, b: &Conds) -> TestCaseResult {
     Ok(())
 }
 
-/// The pinned case on which the Cartesian join depends on the order of its operands: classes
-/// `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`, `b = {p : Y}` and `c = {p : {Y, Z}}`. The
-/// classes are three of the pool's, sorted by id when the test runs, since ids follow hashing;
-/// they print with their own names, which the returned string maps to the roles.
+/// The pinned case for associativity: classes `W < Y < Z` by id, `a = {p : {Y, Z} ∧ p : {W, Z}}`,
+/// `b = {p : Y}` and `c = {p : {Y, Z}}`. `a` has two equally narrow guards on `p`, so a merge
+/// that kept one guard per key would depend on which it kept and on the grouping; both
+/// groupings are `{p : {Y, Z}}`. The classes are three of the pool's, sorted by id when the
+/// test runs, since ids follow hashing; they print with their own names, which the returned
+/// string maps to the roles.
 fn join_order_case() -> ([Conds; 3], String) {
     let mut classes = ["W", "Y", "Z"].map(names::ty);
     classes.sort();
@@ -331,7 +333,7 @@ fn cartesian_join_is_a_commutative_upper_bound() {
                 assert!(j.join_mut(cart([c(&[y2.clone()])])));
                 assert_eq!(j, Conds::single(c(&[y2])));
 
-                // The case property 11 fails on: each join is still an upper bound.
+                // Property 11's pinned case: each join is an upper bound.
                 let ([a, b, c], _) = join_order_case();
                 let (ab, bc) = (join(&a, &b), join(&b, &c));
                 for (x, y) in [(&a, &b), (&b, &c), (&ab, &c), (&a, &bc)] {
@@ -423,7 +425,7 @@ fn cartesian_operations_are_above_dnf() {
     );
 }
 
-// -- Property 11: the Cartesian join is associative (red) -----------------------------------
+// -- Property 11: the Cartesian join is associative -----------------------------------------
 
 /// `(a ⊔ b) ⊔ c = a ⊔ (b ⊔ c)`, printed in the engine's notation when not.
 fn check_associative(a: &Conds, b: &Conds, c: &Conds) -> TestCaseResult {
@@ -442,7 +444,6 @@ fn check_associative(a: &Conds, b: &Conds, c: &Conds) -> TestCaseResult {
 }
 
 #[test]
-#[ignore = "red: the Cartesian join depends on the order of its operands"]
 fn cartesian_join_is_associative() {
     in_own_process(
         "cond::props::cartesian::cartesian_join_is_associative",

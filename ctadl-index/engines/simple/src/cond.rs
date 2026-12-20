@@ -61,8 +61,9 @@ use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, IdNames, Nam
 pub enum CondMode {
     /// Keep every minimal alternative: exact.
     Dnf,
-    /// Merge the alternatives into at most one conjunction, keeping a key
-    /// every alternative constrains, with the union of their outcomes: an
+    /// Merge the alternatives into at most one conjunction, the strongest
+    /// every one of them implies: it keeps a key every alternative
+    /// constrains, with unions of their outcomes there. An
     /// over-approximation that loses correlations between keys.
     Cartesian,
 }
@@ -515,6 +516,59 @@ fn key_run_end(gs: &[Guard], i: usize) -> usize {
     j
 }
 
+/// `v` sorted, without duplicates, and without a guard another one implies: a [`Cond`]'s guards.
+fn canonical(mut v: Vec<Guard>) -> Vec<Guard> {
+    v.sort();
+    v.dedup();
+    // Distinct one-outcome guards never imply each other.
+    if v.iter().any(|g| g.width() > 1) {
+        let mut keep = Vec::with_capacity(v.len());
+        let mut i = 0;
+        while i < v.len() {
+            let end = key_run_end(&v, i);
+            let run = &v[i..end];
+            for (a, g) in run.iter().enumerate() {
+                if !run
+                    .iter()
+                    .enumerate()
+                    .any(|(b, h)| a != b && g.implied_by(h))
+                {
+                    keep.push(g.clone());
+                }
+            }
+            i = end;
+        }
+        v = keep;
+    }
+    v
+}
+
+/// The strongest conjunction of guards that both `a` and `b` imply, canonical: on each key both
+/// have guards on, the union of each guard of `a` there with each of `b`'s. Both are canonical.
+///
+/// A guard is implied by `a` and by `b` exactly when its outcomes include those of a guard of
+/// each, so these unions and the guards they imply are all of them: the result is the least
+/// upper bound of `a` and `b` among conjunctions, and folding it over alternatives does not
+/// depend on their order or grouping.
+fn guards_both_imply(a: &[Guard], b: &[Guard]) -> Vec<Guard> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let (end_a, end_b) = (key_run_end(a, i), key_run_end(b, j));
+        match a[i].key_cmp(&b[j]) {
+            Ordering::Less => i = end_a,
+            Ordering::Greater => j = end_b,
+            Ordering::Equal => {
+                for g in &a[i..end_a] {
+                    out.extend(b[j..end_b].iter().map(|h| g.union(h)));
+                }
+                (i, j) = (end_a, end_b);
+            }
+        }
+    }
+    canonical(out)
+}
+
 immortal::id_handle! {
     /// The guards of a [`Cond`] other than `true`.
     struct GuardsId([Guard]) in 64 shards;
@@ -564,30 +618,7 @@ impl Cond {
     }
 
     pub fn from_guards(guards: impl IntoIterator<Item = Guard>) -> Self {
-        let mut v: Vec<Guard> = guards.into_iter().collect();
-        v.sort();
-        v.dedup();
-        // Distinct one-outcome guards never imply each other.
-        if v.iter().any(|g| g.width() > 1) {
-            let mut keep = Vec::with_capacity(v.len());
-            let mut i = 0;
-            while i < v.len() {
-                let end = key_run_end(&v, i);
-                let run = &v[i..end];
-                for (a, g) in run.iter().enumerate() {
-                    if !run
-                        .iter()
-                        .enumerate()
-                        .any(|(b, h)| a != b && g.implied_by(h))
-                    {
-                        keep.push(g.clone());
-                    }
-                }
-                i = end;
-            }
-            v = keep;
-        }
-        Self::intern(&v)
+        Self::intern(&canonical(guards.into_iter().collect()))
     }
 
     pub fn is_always(&self) -> bool {
@@ -688,26 +719,6 @@ impl Cond {
             out.push(g.with_path(path.rebase(f(path.base.as_root()?)?)));
         }
         Some(Self::from_guards(out))
-    }
-
-    /// One guard per key: of several on a key, the one with the fewest
-    /// outcomes, ties going to the first in order. `self` implies each of
-    /// them, so any choice is sound; this one keeps the merge deterministic
-    /// and as tight as one guard per key allows.
-    fn narrowest_per_key(&self) -> Vec<Guard> {
-        let gs = self.guards();
-        let mut out = Vec::with_capacity(gs.len());
-        let mut i = 0;
-        while i < gs.len() {
-            let end = key_run_end(gs, i);
-            let narrowest = gs[i..end]
-                .iter()
-                .min_by_key(|g| g.width())
-                .expect("a run is non-empty");
-            out.push(narrowest.clone());
-            i = end;
-        }
-        out
     }
 
     /// The guards in the order printing uses ([`guard_cmp_in`]).
@@ -946,37 +957,23 @@ impl Conds {
 
     /// `conds` normalized in `m`. In [`CondMode::Dnf`], their minimal
     /// elements. In [`CondMode::Cartesian`], a single condition: the minimal
-    /// elements, if there is only one, and otherwise their merge, which
-    /// keeps each key every alternative has a guard on, with the union of
-    /// each alternative's narrowest outcomes there.
+    /// elements, if there is only one, and otherwise the strongest
+    /// conjunction of guards every one of them implies: on each key every
+    /// alternative has a guard on, the union of one guard of each, for each
+    /// choice of those guards, less the unions another implies.
     pub fn from_conds_in(m: CondMode, conds: impl IntoIterator<Item = Cond>) -> Self {
         let min = Self::minimal(conds.into_iter().collect());
         if m == CondMode::Dnf || min.len() <= 1 {
             return Self::intern(&min);
         }
         count(Count::CartesianMerges, 1);
-        let mut merged = min[0].narrowest_per_key();
+        let mut merged = min[0].guards().to_vec();
         for c in &min[1..] {
-            let next = c.narrowest_per_key();
-            let mut out = Vec::with_capacity(merged.len().min(next.len()));
-            let (mut i, mut j) = (0, 0);
-            while i < merged.len() && j < next.len() {
-                match merged[i].key_cmp(&next[j]) {
-                    Ordering::Less => i += 1,
-                    Ordering::Greater => j += 1,
-                    Ordering::Equal => {
-                        out.push(merged[i].union(&next[j]));
-                        i += 1;
-                        j += 1;
-                    }
-                }
-            }
-            merged = out;
+            merged = guards_both_imply(&merged, c.guards());
             if merged.is_empty() {
                 break;
             }
         }
-        // One guard per key, in key order: already a canonical `Cond`.
         Self::single(Cond::intern(&merged))
     }
 
@@ -1141,8 +1138,10 @@ impl crate::lat::LatTop for Conds {
         &TOP
     }
 
-    /// In [`CondMode::Dnf`], the minimal members of the union, found once. A Cartesian merge
-    /// depends on the order of the joins, so it joins them one at a time.
+    /// In [`CondMode::Dnf`], the minimal members of the union, found once. In
+    /// [`CondMode::Cartesian`], one join at a time, which skips each value the result already
+    /// covers instead of comparing every pair; the join is associative, so the order does not
+    /// matter.
     fn join_all(ls: Vec<Self>) -> Self {
         let mut ls = ls.into_iter();
         let mut l = ls.next().expect("a value to join");
@@ -1801,7 +1800,7 @@ mod tests {
         );
     }
 
-    // Each alternative contributes its smallest set on the key: here
+    // An alternative's guards are canonical before they merge: here
     // `p : {Y, Z} ∧ p : {W, Y, Z}` is already `p : {Y, Z}`.
     #[test]
     fn cartesian_unions_each_alternatives_smallest_set() {
