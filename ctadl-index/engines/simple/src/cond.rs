@@ -838,10 +838,25 @@ impl Cond {
         if self.is_always() {
             return Some(self.clone());
         }
-        let mut out = Vec::with_capacity(self.guards().len());
-        for g in self.guards() {
+        let gs = self.guards();
+        let mut out = Vec::with_capacity(gs.len());
+        // Guards often share a root: map each distinct root once.
+        let mut seen: [(FlowVariable, FlowVariable); 8] = Default::default();
+        let mut n = 0;
+        for g in gs {
             let path = g.path();
-            out.push(g.with_path(path.rebase(f(path.base.as_root()?)?)));
+            let base = match seen[..n].iter().find(|(b, _)| *b == path.base) {
+                Some(&(_, image)) => image,
+                None => {
+                    let image = f(path.base.as_root()?)?;
+                    if n < seen.len() {
+                        seen[n] = (path.base, image);
+                        n += 1;
+                    }
+                    image
+                }
+            };
+            out.push(g.with_path(path.rebase(base)));
         }
         Some(Self::from_guards(out))
     }
@@ -999,13 +1014,27 @@ static STRIPE: [Stripe; STRIPES] =
 static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
-    static MY_STRIPE: &'static Stripe =
-        &STRIPE[NEXT_STRIPE.fetch_add(1, atomic::Ordering::Relaxed) % STRIPES];
+    /// This thread's turn at taking a stripe, `usize::MAX` before it took one. The first
+    /// [`STRIPES`] threads own their stripes, so they count with a plain load and store
+    /// instead of a read-modify-write; later threads share, and add atomically.
+    static MY_STRIPE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 #[inline]
 fn count(c: Count, n: u64) {
-    MY_STRIPE.with(|s| s.0[c as usize].fetch_add(n, atomic::Ordering::Relaxed));
+    MY_STRIPE.with(|s| {
+        let mut i = s.get();
+        if i == usize::MAX {
+            i = NEXT_STRIPE.fetch_add(1, atomic::Ordering::Relaxed);
+            s.set(i);
+        }
+        let ctr = &STRIPE[i % STRIPES].0[c as usize];
+        if i < STRIPES {
+            ctr.store(ctr.load(atomic::Ordering::Relaxed) + n, atomic::Ordering::Relaxed);
+        } else {
+            ctr.fetch_add(n, atomic::Ordering::Relaxed);
+        }
+    });
 }
 
 /// The [`Conds`] work counted so far in this process, never reset.
