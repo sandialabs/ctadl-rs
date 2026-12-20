@@ -1303,7 +1303,6 @@ enum ListTag {
     FromCondsDnf = 1,
     FromCondsCartesian,
     JoinAllDnf,
-    JoinAllCartesian,
 }
 
 impl ListMemo {
@@ -1911,10 +1910,15 @@ impl crate::lat::LatTop for Conds {
         }
         count(Count::Joins, n as u64 - 1);
         let m = mode();
-        let t = match m {
-            CondMode::Dnf => ListTag::JoinAllDnf,
-            CondMode::Cartesian => ListTag::JoinAllCartesian,
-        };
+        if m == CondMode::Cartesian {
+            // Each join of two conditions is one memoized lub: a list memo saves nothing.
+            let mut l = ls[0].clone();
+            for x in &ls[1..] {
+                l = l.join_memo(x);
+            }
+            return l;
+        }
+        let t = ListTag::JoinAllDnf;
         // SAFETY: `Conds` is a `repr(transparent)` `NonZeroU32`.
         let keys = unsafe { std::slice::from_raw_parts(ls.as_ptr().cast::<u32>(), n) };
         if n <= LIST_MAX
