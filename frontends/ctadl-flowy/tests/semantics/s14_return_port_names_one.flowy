@@ -1,0 +1,7 @@
+// S14: a summary of a function that returns several values names which, as `return(j)`.
+// expect-error: so a summary names which: 'return(0)' to 'return(1)'
+def F(a): 2
+where summaries [return <- a] {
+s:
+  return a, a;
+}

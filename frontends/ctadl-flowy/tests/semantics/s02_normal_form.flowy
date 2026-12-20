@@ -17,7 +17,7 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Offsets: sink(%S)#0 <- %S
-// expect: Offsets: sink(%S)#1 <- %S
-// expect: Offsets: sink(%S)#2 <- %S
-// expect: Offsets: sink(%S)#3 <- %S
+// expect: Offsets: sink(w, S) <- %S
+// expect: Offsets: sink(x, S) <- %S
+// expect: Offsets: sink(y, S) <- %S
+// expect: Offsets: sink(z, S) <- %S

@@ -1,0 +1,12 @@
+// S10: a function that returns nothing gives a call no result to assign.
+// expect-error: this call has 1 destination(s), but 'Nothing' returns 0 value(s)
+def Nothing(a) {
+s:
+  return;
+}
+
+def F(a) {
+s:
+  x = Nothing(a);
+  return;
+}

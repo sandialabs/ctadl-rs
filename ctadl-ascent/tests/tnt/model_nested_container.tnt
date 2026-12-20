@@ -7,7 +7,7 @@
 // lose the value one container down. `put` also reads its value deeply into the element's value,
 // which stays one level deep however far the containers nest. The model is
 // `model_nested_container.models.ctadl`.
-def put(o shared, k, v): 1
+def put(shared o, k, v): 1
 {
 start:
   w = "nothing";
@@ -36,7 +36,7 @@ start:
   return;
 }
 
-def str(o shared): 1
+def str(shared o): 1
 {
 start:
   w = "nothing";

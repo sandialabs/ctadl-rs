@@ -21,4 +21,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: FullLoss: sink(%S)#0 <- %S
+// expect: FullLoss: sink(r, S) <- %S

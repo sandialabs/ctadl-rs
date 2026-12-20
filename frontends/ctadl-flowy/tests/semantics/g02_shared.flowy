@@ -17,4 +17,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: Get: sink(%S)#0 <- %S
+// expect: Get: sink(r, S) <- %S

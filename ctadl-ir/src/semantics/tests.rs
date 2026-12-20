@@ -71,8 +71,8 @@ impl P {
 
 fn ports() -> Ports {
     Ports {
-        sources: ["source".to_string()].into_iter().collect(),
-        sinks: ["sink".to_string()].into_iter().collect(),
+        sources: [Symbol::from("source")].into(),
+        sinks: [Symbol::from("sink")].into(),
         ..Ports::default()
     }
 }

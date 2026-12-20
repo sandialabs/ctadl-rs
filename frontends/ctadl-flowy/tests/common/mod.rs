@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use ctadl_flowy::FlowyProgram;
-use ctadl_ir::cir::Program;
+use ctadl_flowy::{FlowSpec, FlowyProgram};
+use ctadl_ir::cir::{Program, Symbol};
 use ctadl_ir::semantics::{Config, Observer, Outcome, Ports, Seed, evaluate, evaluate_programs};
 
 /// The corpus files, sorted.
@@ -34,45 +34,89 @@ pub fn tnt_programs() -> Vec<PathBuf> {
     files
 }
 
-/// A flowy program's sources and sinks as the reference's ports, and the sinks' requirements:
-/// `(function, sink name, label, whether the flow must be present)`.
-pub fn flowy_ports(prog: &FlowyProgram) -> (Ports, Vec<(String, String, String, bool)>) {
+/// What a flowy program requires of the reference.
+#[derive(Default)]
+pub struct Requirements {
+    /// `(function, sink name, label, whether the flow must be present, file:line of the sink)`.
+    pub sinks: Vec<(String, String, String, bool, String)>,
+    /// `(summary flow name, whether the flow must hold, file:line of its entry)`.
+    pub summaries: Vec<(Symbol, bool, String)>,
+    /// The summary flows the reference does not check, each with why: deep flows, and flows
+    /// with a return source.
+    pub skipped: Vec<String>,
+}
+
+impl Requirements {
+    fn extend(&mut self, other: Requirements) {
+        self.sinks.extend(other.sinks);
+        self.summaries.extend(other.summaries);
+        self.skipped.extend(other.skipped);
+    }
+}
+
+/// A flowy program's sources, sinks and `summaries` clauses as the reference's ports, and what
+/// it requires of them. `file` is the path the program was compiled from, and `text` its text, for
+/// the line of each requirement.
+pub fn flowy_ports(prog: &FlowyProgram, file: &Path, text: &str) -> (Ports, Requirements) {
+    let line_of = |offset: usize| text[..offset.min(text.len())].matches('\n').count() + 1;
+    let at = |line: usize| format!("{}:{line}", file.display());
     let mut ports = Ports::default();
     for (function, endpoint) in prog.sources() {
         ports.seeds.push(Seed {
-            function,
+            function: Symbol::from(function.as_str()),
             path: endpoint.port.clone(),
-            label: endpoint.label.clone(),
+            label: Symbol::from(endpoint.label.as_ref()),
         });
     }
-    let mut requirements = Vec::new();
+    let mut requirements = Requirements::default();
     for sink in prog.named_sinks() {
         ports.observers.push(Observer {
-            function: sink.function.clone(),
+            function: Symbol::from(sink.function.as_str()),
             path: sink.endpoint.port.clone(),
-            name: sink.name.clone(),
+            name: Symbol::from(sink.name.as_str()),
         });
-        requirements.push((
+        let line = prog
+            .program_info
+            .source_info
+            .resolve(sink.endpoint.source_info.span_id)
+            .map_or(0, |(_, span)| line_of(span.start as usize));
+        requirements.sinks.push((
             sink.function,
             sink.name,
             sink.endpoint.label.clone(),
             sink.present,
+            at(line),
         ));
     }
+    let (flows, skipped) = prog.reference_summary_flows();
+    for (flow, spec) in flows {
+        requirements.summaries.push((
+            flow.name.clone(),
+            matches!(spec.flow, FlowSpec::FlowPresent),
+            at(spec.line),
+        ));
+        ports.summary_flows.push(flow);
+    }
+    requirements.skipped.extend(
+        skipped
+            .into_iter()
+            .map(|(name, why)| format!("{name} ({why})")),
+    );
     (ports, requirements)
 }
 
-/// A flowy program evaluated on the reference, with its sinks' requirements.
+/// A flowy program evaluated on the reference, with its requirements.
 pub struct Run {
     pub outcome: Outcome,
-    pub requirements: Vec<(String, String, String, bool)>,
+    pub requirements: Requirements,
 }
 
 impl Run {
-    /// Each `sink` the semantics does not reach and each `errsink` it does.
+    /// Each `sink` the semantics does not reach and each `errsink` it does, and each summary
+    /// flow that does not hold as its `summaries` clause says.
     pub fn assertion_failures(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for (function, name, label, present) in &self.requirements {
+        for (function, name, label, present, at) in &self.requirements.sinks {
             let reached = self
                 .outcome
                 .observed
@@ -80,11 +124,24 @@ impl Run {
                 .any(|o| &o.function == function && &o.site == name && &o.label == label);
             if reached != *present {
                 out.push(format!(
-                    "{function}: {name} {}",
+                    "{at}: {function}: {name} {}",
                     if *present {
                         "is not reached"
                     } else {
                         "is reached"
+                    }
+                ));
+            }
+        }
+        for (name, present, at) in &self.requirements.summaries {
+            let holds = self.outcome.summary_flows.contains(name);
+            if holds != *present {
+                out.push(format!(
+                    "{at}: {name}: {}",
+                    if *present {
+                        "required summary flow does not hold"
+                    } else {
+                        "forbidden summary flow holds"
                     }
                 ));
             }
@@ -95,24 +152,32 @@ impl Run {
 
 /// Compiles `text`, every program of it ([`ctadl_flowy::split_programs`]), and evaluates the
 /// programs together on the reference with their own endpoints.
-pub fn evaluate_flowy(file: &Path, text: &str) -> Run {
-    let progs: Vec<FlowyProgram> = ctadl_flowy::split_programs(text)
+pub fn evaluate_flowy(file: &Path, text: &str, config: &Config) -> Run {
+    let texts = ctadl_flowy::split_programs(text);
+    let progs: Vec<FlowyProgram> = texts
         .iter()
         .map(|text| {
-            ctadl_flowy::compile_program_contents(&file.to_string_lossy(), text)
-                .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+            ctadl_flowy::compile_program_contents(&file.to_string_lossy(), text).unwrap_or_else(
+                |e| {
+                    let detail = std::error::Error::source(&e)
+                        .map(|s| format!(": {s}"))
+                        .unwrap_or_default();
+                    panic!("{}: {e}{detail}", file.display())
+                },
+            )
         })
         .collect();
     let mut ports = Ports::default();
-    let mut requirements = Vec::new();
-    for prog in &progs {
-        let (p, r) = flowy_ports(prog);
+    let mut requirements = Requirements::default();
+    for (prog, text) in progs.iter().zip(&texts) {
+        let (p, r) = flowy_ports(prog, file, text);
         ports.seeds.extend(p.seeds);
         ports.observers.extend(p.observers);
+        ports.summary_flows.extend(p.summary_flows);
         requirements.extend(r);
     }
     let programs: Vec<&Program> = progs.iter().map(|p| &p.program_info.program).collect();
-    let outcome = evaluate_programs(&programs, &ports, &Config::default());
+    let outcome = evaluate_programs(&programs, &ports, config);
     Run {
         outcome,
         requirements,

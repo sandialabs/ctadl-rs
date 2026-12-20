@@ -11,4 +11,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: AddressReadsBase: sink(%S)#0 <- %S
+// expect: AddressReadsBase: sink(p, S) <- %S

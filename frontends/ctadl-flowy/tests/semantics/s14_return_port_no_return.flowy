@@ -1,0 +1,7 @@
+// S14: a function that returns nothing has no return port.
+// expect-error: the function returns nothing
+def F(a)
+where summaries [return <- a] {
+s:
+  return;
+}

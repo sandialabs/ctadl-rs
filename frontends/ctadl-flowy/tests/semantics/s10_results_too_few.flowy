@@ -1,0 +1,12 @@
+// S10: a call names a destination for every value its callee returns, or none.
+// expect-error: this call has 1 destination(s), but 'Pair' returns 2 value(s)
+def Pair(a): 2 {
+s:
+  return a, a;
+}
+
+def F(a) {
+s:
+  x = Pair(a);
+  return;
+}

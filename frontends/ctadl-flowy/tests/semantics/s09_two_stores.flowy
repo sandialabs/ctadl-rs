@@ -4,7 +4,7 @@
 //
 // The index moves a label backward only along copy chains rooted at a formal and at program
 // stores, and `y.f` is neither, so the engines do not derive this:
-// parity: backward alias rule loses: TwoStoresMerge: sink(%S)#0 <- %S
+// parity: backward alias rule loses: TwoStoresMerge: sink(z, S) <- %S
 def TwoStoresMerge() {
 s:
   x.g = source(S);
@@ -16,4 +16,4 @@ s:
 }
 
 // The observable, every sink each label reaches:
-// expect: TwoStoresMerge: sink(%S)#0 <- %S
+// expect: TwoStoresMerge: sink(z, S) <- %S

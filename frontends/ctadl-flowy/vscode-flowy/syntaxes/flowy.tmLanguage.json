@@ -1,0 +1,429 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Flowy",
+  "scopeName": "source.flowy",
+  "comment": "Follows the PEG grammar in frontends/ctadl-flowy/src/parse.rs. Each keyword is matched where that grammar expects it; after a `.` it is a field name.",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#var-def"
+    },
+    {
+      "include": "#function"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "match": "(//).*$",
+      "name": "comment.line.double-slash.flowy",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.comment.flowy"
+        }
+      }
+    },
+    "var-def": {
+      "match": "\\b(var)\\b\\s*([A-Za-z_][A-Za-z0-9_]*)?\\s*(;)?",
+      "captures": {
+        "1": {
+          "name": "storage.type.var.flowy"
+        },
+        "2": {
+          "name": "variable.other.global.flowy"
+        },
+        "3": {
+          "name": "punctuation.terminator.flowy"
+        }
+      }
+    },
+    "function": {
+      "name": "meta.function.flowy",
+      "begin": "\\b(def)\\b\\s*([A-Za-z_][A-Za-z0-9_]*)?",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.function.flowy"
+        },
+        "2": {
+          "name": "entity.name.function.flowy"
+        }
+      },
+      "end": "(?<=\\})",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#params"
+        },
+        {
+          "include": "#arity"
+        },
+        {
+          "include": "#where"
+        },
+        {
+          "include": "#body"
+        }
+      ]
+    },
+    "params": {
+      "name": "meta.parameters.flowy",
+      "begin": "\\(",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.begin.flowy"
+        }
+      },
+      "end": "\\)",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.end.flowy"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "\\b(copied|shared_fields|shared)\\b",
+          "name": "storage.modifier.flowy"
+        },
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_]*",
+          "name": "variable.parameter.flowy"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.flowy"
+        }
+      ]
+    },
+    "arity": {
+      "match": "(:)\\s*(\\+?[0-9]+)",
+      "captures": {
+        "1": {
+          "name": "punctuation.separator.arity.flowy"
+        },
+        "2": {
+          "name": "constant.numeric.integer.flowy"
+        }
+      }
+    },
+    "where": {
+      "begin": "\\b(where)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.where.flowy"
+        }
+      },
+      "end": "(?<=\\])",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "\\bsummaries\\b",
+          "name": "keyword.other.summaries.flowy"
+        },
+        {
+          "name": "meta.summaries.flowy",
+          "begin": "\\[",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.begin.flowy"
+            }
+          },
+          "end": "\\]",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.end.flowy"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comment"
+            },
+            {
+              "match": "</-\\*|<-\\*|</-|<-",
+              "name": "keyword.operator.flow.flowy"
+            },
+            {
+              "match": "\\breturn\\b",
+              "name": "variable.language.return.flowy"
+            },
+            {
+              "match": "\\(\\s*([0-9]+)\\s*\\)",
+              "captures": {
+                "1": {
+                  "name": "constant.numeric.integer.flowy"
+                }
+              }
+            },
+            {
+              "include": "#segment"
+            },
+            {
+              "match": "[A-Za-z_][A-Za-z0-9_]*",
+              "name": "variable.parameter.flowy"
+            },
+            {
+              "match": ",",
+              "name": "punctuation.separator.comma.flowy"
+            }
+          ]
+        }
+      ]
+    },
+    "body": {
+      "name": "meta.block.flowy",
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.block.begin.flowy"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.block.end.flowy"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#goto"
+        },
+        {
+          "match": "\\breturn\\b",
+          "name": "keyword.control.return.flowy"
+        },
+        {
+          "match": "\\b_\\b",
+          "name": "variable.language.ignore.flowy"
+        },
+        {
+          "include": "#label"
+        },
+        {
+          "include": "#ptr"
+        },
+        {
+          "match": "\\b(value)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "keyword.other.value.flowy"
+            }
+          }
+        },
+        {
+          "match": "\\b(source|errsource|sink|errsink)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "support.function.builtin.flowy"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.flowy"
+            }
+          }
+        },
+        {
+          "include": "#segment"
+        },
+        {
+          "include": "#number"
+        },
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_]*",
+          "name": "variable.other.flowy"
+        },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.flowy"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.flowy"
+        },
+        {
+          "match": ";",
+          "name": "punctuation.terminator.statement.flowy"
+        }
+      ]
+    },
+    "label": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": {
+          "name": "entity.name.label.flowy"
+        },
+        "2": {
+          "name": "punctuation.separator.label.flowy"
+        }
+      }
+    },
+    "goto": {
+      "begin": "\\b(goto)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.goto.flowy"
+        }
+      },
+      "end": ";",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.terminator.statement.flowy"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_]*",
+          "name": "entity.name.label.flowy"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.flowy"
+        }
+      ]
+    },
+    "ptr": {
+      "match": "\\b(ptr)\\s*(<)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(>)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.ptr.flowy"
+        },
+        "2": {
+          "name": "punctuation.definition.typeparameters.begin.flowy"
+        },
+        "3": {
+          "name": "entity.name.function.flowy"
+        },
+        "4": {
+          "name": "punctuation.definition.typeparameters.end.flowy"
+        }
+      }
+    },
+    "segment": {
+      "patterns": [
+        {
+          "match": "(\\.)\\s*(\\*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            },
+            "2": {
+              "name": "keyword.operator.wildcard.flowy"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*(#value)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            },
+            "2": {
+              "name": "variable.language.value.flowy"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*(deref)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            },
+            "2": {
+              "name": "variable.language.deref.flowy"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*(\\[)\\s*([+-]?[0-9]+)\\s*(\\])",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            },
+            "2": {
+              "name": "punctuation.section.brackets.begin.flowy"
+            },
+            "3": {
+              "name": "constant.numeric.integer.flowy"
+            },
+            "4": {
+              "name": "punctuation.section.brackets.end.flowy"
+            }
+          }
+        },
+        {
+          "begin": "(\\.)\\s*(?=\\\")",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            }
+          },
+          "end": "(?<=\\\")",
+          "patterns": [
+            {
+              "include": "#string"
+            }
+          ]
+        },
+        {
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.flowy"
+            },
+            "2": {
+              "name": "variable.other.property.flowy"
+            }
+          }
+        }
+      ]
+    },
+    "number": {
+      "match": "(?<![A-Za-z0-9_])[+-]?[0-9]+\\b",
+      "name": "constant.numeric.integer.flowy"
+    },
+    "string": {
+      "name": "string.quoted.double.flowy",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.flowy"
+        }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.flowy"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\\\(?:[\\\"\\\\/bfnrt]|u[0-9A-Fa-f]{4})",
+          "name": "constant.character.escape.flowy"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.escape.flowy"
+        }
+      ]
+    }
+  }
+}

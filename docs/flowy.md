@@ -13,9 +13,8 @@ The two are one language; the extension says which harness runs a file. `ctadl i
 code and tests can cite them. Every example below is a program the test of F17 runs, and each
 names the fixture it is taken from.
 
-The grammar in `frontends/ctadl-flowy/src/parse.rs:169` is authoritative. The tree-sitter grammar,
-`frontends/ctadl-flowy/tree-sitter-flowy/grammar.js`, is a port of it for editors that nothing in
-the workspace builds; where the two differ ([Gaps](#gaps)), it is wrong.
+The grammar is in `frontends/ctadl-flowy/src/parse.rs:169`. The VS Code extension in
+`frontends/ctadl-flowy/vscode-flowy` highlights it, and its grammar must follow this one.
 
 ## Syntax
 
@@ -26,9 +25,10 @@ and may appear between any two of them, even inside an access path.
 
 - An **identifier** is `[A-Za-z_][A-Za-z0-9_]*`.
 - The **keywords** are `var`, `def`, `where`, `summaries`, `copied`, `shared_fields`, `shared`,
-  `goto`, `return`, `ptr` and `value`. None is reserved: a keyword is one only where the grammar
-  expects it and an identifier everywhere else (a summary names the return value `return`). A
-  keyword is a whole word, so `returnx;` is not `return x;`.
+  `goto`, `return`, `ptr`, `value` and `_`. They are reserved: none names a variable, function,
+  global, parameter or block label, though one may name a field after a `.` (`p.value`). A
+  summary names a return value with `return` (F8), and a call ignores a result with `_` (F5). A
+  keyword is a whole word, so `returnx` and `_x` are identifiers.
 - An **integer** is decimal with an optional sign, and fits in 64 bits.
 - A **string** is double-quoted, with the escapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`
   and `\uXXXX`; its text is kept as written.
@@ -46,16 +46,18 @@ program       = { def } ;
 def           = "var" variable ";"
               | "def" function_name "(" [ param { "," param } ] ")" [ ":" int ] [ where ]
                 "{" { block } "}" ;
-param         = variable [ "copied" | "shared_fields" | "shared" ] ;
+param         = [ "copied" | "shared_fields" | "shared" ] variable ;
 where         = "where" "summaries" "[" [ entry { "," entry } ] "]" ;
-entry         = access_path ( "<-" | "</-" | "<-*" | "</-*" ) access_path ;
+entry         = port ( "<-" | "</-" | "<-*" | "</-*" ) port ;
+port          = "return" [ "(" int ")" ] { segment } | access_path ;
 block         = block_label ":" { stmt } terminator ;
 stmt          = access_path "=" operand { "," operand } ";"     (* assignment *)
-              | access_path "=" access_path actuals ";"         (* call with a result *)
+              | dest { "," dest } "=" access_path actuals ";"   (* call with results *)
               | access_path actuals ";" ;                       (* call *)
+dest          = "_" | access_path ;
 actuals       = "(" [ operand { "," operand } ] ")" ;
 terminator    = "goto" block_label { "," block_label } ";"
-              | "return" [ operand ] ";" ;
+              | "return" [ operand { "," operand } ] ";" ;
 operand       = "ptr" "<" function_name ">"
               | "value" "(" access_path ")"
               | access_path | int | string ;
@@ -64,12 +66,12 @@ segment       = "." ( "*" | "#value" | field | "[" int "]" | string ) ;
 function_name = ident ;
 variable      = ident ;
 block_label   = ident ;
-field         = ident ;
+field         = ident | keyword ;
 ```
 
-The last four are all identifiers; the nonterminal says what one names. `source`, `errsource`,
-`sink` and `errsink` are not in the grammar: an endpoint is written as a call (F9), and its taint
-label is an identifier in an operand's place.
+The last four are identifiers, and a field may also be a keyword; the nonterminal says what one
+names. `source`, `errsource`, `sink` and `errsink` are not in the grammar: an endpoint is written
+as a call (F9), and its taint label is an identifier in an operand's place.
 
 ### Programs and files
 
@@ -107,16 +109,18 @@ s:
 **F4.** `def F(p_0, ..., p_n): k where summaries [...] { blocks }` defines `F`.
 
 - **Parameters** are the IR's parameters, in order. A parameter's type (`copied`, `shared_fields`,
-  `shared`, default `shared_fields`) is the IR's `ParameterType`: which of its access paths the
-  caller shares with the callee, and so which of the callee's writes to it reach the caller's
-  argument ([ir.md S10](ir.md#calls)). A parameter may not have a global's name.
-- **`: k`** is the return arity, 0 when absent. Every `return` must carry `k` values and Flowy
-  writes at most one, so `k` is 0 or 1.
+  `shared`, default `shared_fields`), written before its name (`shared p`), is the IR's
+  `ParameterType`: which of its access paths the caller shares with the callee, and so which of
+  the callee's writes to it reach the caller's argument ([ir.md S10](ir.md#calls)). A parameter
+  may not have a global's name.
+- **`: k`** is the return arity, 0 when absent: every `return` carries `k` values, or it is a
+  compile error.
 - **Variables** are not declared. A name that is not a parameter or a global is a local of the
   function.
 - **Blocks.** A block is a block label, statements, and a terminator. The first block is the
   entry. `goto a, b;` goes to any of its targets, with no condition; a target must be a block label
-  of the function. `return e;` returns `e`, any operand but `value(..)`.
+  of the function. `return e_0, ..., e_{k-1};` returns the `e_j` in order, each any operand but
+  `value(..)`.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/branching_taint.tnt
@@ -148,14 +152,19 @@ merge:
 | `y = value(x.s);` | `y`'s value is computed from `x.s`'s; `value(..)` is only an assignment's right side |
 | `y = ptr<F>;` | a reference to the function `F` (F14) |
 | `y.d = f(a_1, ..., a_n);` | a call with a result, then a copy or store of it |
-| `f(a_1, ..., a_n);` | a call |
+| `y.d, _, z = f(a_1, ..., a_n);` | a call with results, then a copy or store of each, left to right, except the ones `_` ignores |
+| `f(a_1, ..., a_n);` | a call, its results ignored |
 
 The destination of any of them may be an access path with segments, so a multi-operand assignment
-or a call result can be stored. A callee that is the bare name of a function the program defines
-is a direct call; any other callee is an indirect call through its access path, a local holding
-`ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An undefined bare name
-is an indirect call through a local no one wrote: zero assignments (S10). Extra actuals bind no
-formal.
+or a call result can be stored. A call of a function the program defines has no destination, or
+one for each value the function returns (F4), `_` for one it ignores; any other count is a compile
+error. A call of any other callee may name any number, and a destination its callee returns no
+value for gets none (S10). `ctadl-ascent/tests/tnt/multiple_returns.tnt` returns two values and
+checks each result and each `return(j)` port. A callee that is the bare name of a function the
+program defines is a direct call; any other callee is an indirect call through its access path,
+a local holding `ptr<F>` (`r = f(a);`) or an access path with segments (`r = o.op(a);`). An
+undefined bare name is an indirect call through a local no one wrote: zero assignments (S10).
+Extra actuals bind no formal.
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/value_flow.tnt
@@ -285,18 +294,23 @@ s:
 ### Summaries
 
 **F8.** `where summaries [d <- s, ...]` requires `F`'s summary to have the flow from the port `s`
-to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on
-`return`, a parameter, or a global. `d <-* s` and `d </-* s` do the same for a deep summary, which
-only a model's deep read makes ([portcullis.md](portcullis.md#deep-reads)):
-`where summaries [return.#value <-* o]` requires that the value of the return reads `o` and every
-access path under it (`ctadl-ascent/tests/tnt/deep_to_string.tnt`).
+to the port `d`; `d </- s` requires it not to. A port is an access path (F6) on a return value, a
+parameter, or a global. `return(j)` is return value `j`, counting from 0, of a function that
+returns `k` values (F4), `j` less than `k`. Bare `return` is `return(0)` when `k` is 1; when `k` is
+2 or more, a port names its return value with `return(j)`, and when `k` is 0 there is no return
+port. Each is otherwise a compile error
+(`frontends/ctadl-flowy/tests/semantics/s14_return_port_names_one.flowy`). `d <-* s` and
+`d </-* s` do the same for a deep summary, which only a model's deep read makes
+([portcullis.md](portcullis.md#deep-reads)): `where summaries [return.#value <-* o]` requires
+that the value of the return reads `o` and every access path under it
+(`ctadl-ascent/tests/tnt/deep_to_string.tnt`).
 
 ```flowy
 // fixture: ctadl-ascent/tests/tnt/ex3.tnt
 def Main() {
 start:
   x.bar = source(Network);
-  r = A(x, y);
+  A(x, y);
   sink(y.foo, Network);
   return;
 }
@@ -304,7 +318,7 @@ start:
 def A(ain, aout)
 where summaries [aout.foo <- ain.bar] {
 start:
-  r = B(ain, aout);
+  B(ain, aout);
   return;
 }
 
@@ -365,7 +379,7 @@ form.
 | local `x` | `%x`, versioned by SSA at each whole-variable write |
 | global `g` | `$g`, never versioned |
 | `y.d = e_1, ..., e_n` | the assignment `y.d = e_1, ..., e_n` |
-| `y.d = f(a...)` | `t = f(a...)`, then `y.d = t`, `t` a fresh local |
+| `y.d, _, z = f(a...)` | `t_0, t_1, t_2 = f(a...)`, then `y.d = t_0` and `z = t_2`, each `t_j` a fresh local |
 | `f(a...)` | the call, with no results |
 | `goto`, `return` | the terminators; SSA adds the single exit block |
 
@@ -608,15 +622,17 @@ s:
 | `sink`, `errsink` | reached, not reached | on a flow path, on none | a sink of the run |
 | `source`, `errsource` | seeds its taint label | on a flow path, on none | a source of the run |
 | flow-path count `n` | ignored | exactly `n` flow paths | ignored |
-| `where summaries` | ignored | the summary has the flow, or not | checked by `index`, failures logged |
+| `where summaries` | the reference has the flow, or not | the summary has the flow, or not | checked by `index`, failures logged |
 | models | none | a sibling `<stem>.models.jsonl` or `.models.ctadl` | `--models` |
 | several programs (F3) | one project | not split (see [Gaps](#gaps)) | not split |
 
 - **The semantics corpus** (`frontends/ctadl-flowy/tests/semantics.rs:1`) evaluates each program
   on `ctadl_ir::semantics`. A `sink` must be reached by its taint label and an `errsink` must not.
-  A trailing block of `// expect: <function>: <sink>(<label>)#<n> <- <label>` lines, or
-  `// expect: none`, lists the whole observable, every sink each taint label reaches, `#<n>`
-  numbering a function's sinks of one kind in source order. A file with a
+  A trailing block of `// expect: <function>: <sink> <- <label>` lines, or `// expect: none`,
+  lists the whole observable, every sink each taint label reaches. A sink is named by its call as
+  written, whitespace collapsed (`sink(q, X)`), and `#k` follows when its function has several
+  calls of that text, `k` counting them from 1 in source order. A failed assertion is reported
+  with the `file:line` of its sink or `summaries` entry. A file with a
   `// expect-error: <text>` line must fail to compile with an error that says `<text>`.
 - **The `.tnt` fixtures** (`ctadl-ascent/tests/integration/flowy_tests.rs:32`) index each program
   and query it, `each source -> each sink`. A flow path
@@ -639,8 +655,11 @@ their own:
   program's observable with the engines and with the reference, each sink restricted to its own
   taint label, and requires every difference to be a row of the
   [approximations register](limitations.md#approximations-register), declared by a line
-  `// parity: <row> <adds|loses>: <function>: <sink>(<label>)#<n> <- <label>`. A line no
-  difference matches is a failure too. A program with a sibling model file, or an `//
+  `// parity: <row> <adds|loses>: <function>: <sink> <- <label>`, the sink named as in F15. It
+  also compares the flow of each `summaries` entry, the index's summary against the reference's,
+  whatever the entry requires, and declares a difference as `// parity: <row> <adds|loses>:
+  <function>: <dest> <- <source>`, the ports as the entry writes them; deep entries and those with
+  a return source are not compared. A line no difference matches is a failure too. A program with a sibling model file, or an `//
   expect-error:` line, is skipped. A sink that a source of its own taint label is on (F13) is
   left out of both sides (`ctadl-ascent/tests/integration/common.rs:589`), and so such a program
   is a `.tnt` fixture, never a corpus program, whose sinks the reference must all satisfy.
@@ -673,6 +692,7 @@ reports, in one run:
   | `unshared-write` | writes `p.#value` when `p` is not `shared`, or anything below a `copied` `p`: the callee's own copy, which the caller never sees (F4) |
   | `undefined-callee` | calls a bare name the file does not define and the function never assigns (F5) |
   | `call-arity` | passes a different number of arguments than the callee has parameters |
+  | `destination-overwritten` | a call's destination writes as a whole the variable another of its destinations writes below (`x.f, x = f();`), so the later replaces or lands in the earlier |
   | `undefined-function-reference` | `ptr<F>` of an `F` the file does not define |
   | `no-summary` | a function with statements and no summary: a caller sees no flow through it |
 
@@ -741,6 +761,3 @@ Where the implementation does not yet match the design above:
 - The `.tnt` harness and `ctadl import` compile a file as one program
   (`ctadl-ascent/src/codegen/flowy.rs:298`), so a `// --- program ---` line in a `.tnt` file is a
   comment there, while reference parity and the pass differential split it.
-- The tree-sitter grammar accepts a statement `y = [x := e];` the language does not have, and
-  rejects `.#value` and `value(..)` (it fails on five fixtures, such as
-  `frontends/ctadl-flowy/tests/semantics/s17_ports.flowy`).

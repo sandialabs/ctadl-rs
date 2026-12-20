@@ -4,6 +4,7 @@
 // again, so `return.o <- b` holds; the index does not derive it. `cil:taint` meets this in
 // `Exec.Obj::ObjectField`; its known-miss file points here. `flowy_tests.rs` skips this file
 // until the aliasing rule covers cycles.
+// parity: backward alias rule loses: F: return.o <- b
 def F(b): 1
 where summaries [return.o <- b]
 {
