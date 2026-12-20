@@ -1131,13 +1131,26 @@ impl CondsRec {
     /// Some member is implied by `c`, whose filter is `f`.
     #[inline]
     fn covers(&'static self, c: &Cond, f: u64) -> bool {
-        if self.len as usize > SUBSETS_FROM
-            && self.wides.len() * WIDE_SHARE <= self.len as usize
+        if self.len as usize <= SUBSETS_FROM {
+            return self.covers_by_scan(c, f);
+        }
+        if self.wides.len() * WIDE_SHARE <= self.len as usize
             && let Some(covered) = Conds::covers_by_subsets(self, c, f)
         {
             return covered;
         }
-        self.each().any(|(k, kf)| kf & !f == 0 && k.implied_by(c))
+        self.covers_by_scan(c, f)
+    }
+
+    /// [`covers`](Self::covers) by trying each member.
+    #[inline]
+    fn covers_by_scan(&'static self, c: &Cond, f: u64) -> bool {
+        let implied = |(k, kf): (&Cond, u64)| kf & !f == 0 && k.implied_by(c);
+        if self.filters.is_empty() {
+            self.each().any(implied)
+        } else {
+            self.members().iter().zip(self.filters.iter().copied()).any(implied)
+        }
     }
 }
 
@@ -2307,6 +2320,20 @@ impl Conds {
     /// Both are sorted by handle, so a walk of `other` alongside finds the members both have
     /// without a lookup.
     fn all_covered_by(&self, other: &Conds) -> bool {
+        if let (Some(a), Some(b)) = (self.rec(), other.rec())
+            && !a.filters.is_empty()
+            && !b.filters.is_empty()
+        {
+            // Both flat: the same walk over two slices.
+            let theirs = b.members();
+            let mut j = 0;
+            return a.members().iter().zip(a.filters).all(|(c, &f)| {
+                while j < theirs.len() && theirs[j].raw() < c.raw() {
+                    j += 1;
+                }
+                theirs.get(j) == Some(c) || b.covers(c, f)
+            });
+        }
         let mut theirs = other.members().map(Cond::raw).peekable();
         self.with_filters().all(|(c, f)| {
             while theirs.next_if(|&k| k < c.raw()).is_some() {}
@@ -2935,6 +2962,38 @@ impl PartialOrd for Conds {
         OP_MEMO.put(Tag::PartialCmp, key, v);
         decode(v)
     }
+
+    /// One direction of [`partial_cmp`](Self::partial_cmp): a relation's "already holds"
+    /// check asks only this.
+    #[inline]
+    fn le(&self, other: &Self) -> bool {
+        match (self.0.get(), other.0.get()) {
+            (a, b) if a == b => true,
+            (NEVER, _) | (_, ALWAYS) => true,
+            (_, NEVER) | (ALWAYS, _) => false,
+            // `{c} ≤ x` when `x` covers `c`.
+            _ => match self.single_cond() {
+                Some(c) => other.covers(&c),
+                None => self.all_covered_by(other),
+            },
+        }
+    }
+
+    #[inline]
+    fn ge(&self, other: &Self) -> bool {
+        other.le(self)
+    }
+
+    /// Equal antichains are the same handle, so `<` is `<=` on different handles.
+    #[inline]
+    fn lt(&self, other: &Self) -> bool {
+        self != other && self.le(other)
+    }
+
+    #[inline]
+    fn gt(&self, other: &Self) -> bool {
+        self != other && other.le(self)
+    }
 }
 
 impl Lattice for Conds {
@@ -2982,6 +3041,10 @@ impl crate::lat::LatTop for Conds {
             return ls.into_iter().next().expect("one value");
         }
         count(Count::Joins, n as u64 - 1);
+        // Always absorbs, in either mode.
+        if ls.iter().any(Conds::holds_always) {
+            return Self::always();
+        }
         let m = mode();
         if m == CondMode::Cartesian {
             // Each join of two conditions is one memoized lub: a list memo saves nothing.
@@ -2991,20 +3054,31 @@ impl crate::lat::LatTop for Conds {
             }
             return l;
         }
+        // Never is the unit and the join is idempotent, in DNF: drop both before the memo.
+        let mut keys: SmallVec<[u32; LIST_MAX]> = SmallVec::new();
+        for x in &ls {
+            let raw = x.0.get();
+            if raw != NEVER && !keys.contains(&raw) {
+                keys.push(raw);
+            }
+        }
+        match keys.as_slice() {
+            [] => return Self::default(),
+            &[x] => return Self::from_raw(x),
+            &[x, y] => return Self::from_raw(x).join_memo(&Self::from_raw(y)),
+            _ => {}
+        }
         let t = ListTag::JoinAllDnf;
-        // SAFETY: `Conds` is a `repr(transparent)` `NonZeroU32`.
-        let keys = unsafe { std::slice::from_raw_parts(ls.as_ptr().cast::<u32>(), n) };
-        if n <= LIST_MAX
-            && let Some(raw) = LIST_MEMO.get(t, keys)
-        {
+        let memo = keys.len() <= LIST_MAX;
+        if memo && let Some(raw) = LIST_MEMO.get(t, &keys) {
             return Self::from_raw(raw);
         }
-        let mut l = ls[0].clone();
-        for x in &ls[1..] {
-            l = l.join_memo(x);
+        let mut l = Self::from_raw(keys[0]);
+        for &x in &keys[1..] {
+            l = l.join_memo(&Self::from_raw(x));
         }
-        if n <= LIST_MAX {
-            LIST_MEMO.put(t, keys, l.0.get());
+        if memo {
+            LIST_MEMO.put(t, &keys, l.0.get());
         }
         l
     }

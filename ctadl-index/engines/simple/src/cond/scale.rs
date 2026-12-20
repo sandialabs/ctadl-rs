@@ -555,6 +555,14 @@ fn trivial_mix() {
             black_box(x);
         });
         println!("join mix, {threads} threads: frozen {fj:6.2} ns/call live {lj:6.2} ns/call {:6.1}x", fj / lj);
+        // A relation's "already holds" check, `new <= old`, on the join mix's pairs.
+        let fl = per_call(threads, rounds, &joins, |a, b| {
+            black_box(fp[b as usize] <= fp[a as usize]);
+        });
+        let ll = per_call(threads, rounds, &joins, |a, b| {
+            black_box(lp[b as usize] <= lp[a as usize]);
+        });
+        println!("<=   mix, {threads} threads: frozen {fl:6.2} ns/call live {ll:6.2} ns/call {:6.1}x", fl / ll);
     }
     // Each kind alone, on one thread.
     for (k, _) in AND_MIX {
@@ -580,5 +588,12 @@ fn trivial_mix() {
             black_box(x);
         });
         println!("  join {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x", format!("{k:?}"), f / l);
+        let f = per_call(1, rounds, &joins, |a, b| {
+            black_box(fp[b as usize] <= fp[a as usize]);
+        });
+        let l = per_call(1, rounds, &joins, |a, b| {
+            black_box(lp[b as usize] <= lp[a as usize]);
+        });
+        println!("  <=   {:10}: frozen {f:6.2} ns/call live {l:6.2} ns/call {:6.1}x", format!("{k:?}"), f / l);
     }
 }
