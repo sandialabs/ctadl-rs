@@ -33,7 +33,8 @@ pub mod ptset;
 pub mod report;
 pub mod small_scan;
 pub mod stats;
-#[cfg(test)]
-mod cond_oracle;
-#[cfg(test)]
-pub(crate) mod testing;
+/// The old-vs-new check of [`cond`] and its microbenchmark's workload.
+#[cfg(any(test, feature = "cond-bench"))]
+pub mod cond_oracle;
+#[cfg(any(test, feature = "cond-bench"))]
+pub mod testing;

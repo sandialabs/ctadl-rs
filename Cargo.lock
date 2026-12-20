@@ -1322,6 +1322,7 @@ name = "ctadl-index-simple"
 version = "0.1.9"
 dependencies = [
  "ascent",
+ "criterion",
  "ctadl-index",
  "ctadl-ir",
  "immortal",

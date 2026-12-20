@@ -3,7 +3,7 @@
 //!
 //! Each thread runs its own program, a sequence of calls of the conditions' public API (the
 //! operations of [`Side`]) over two register files, one per implementation. After every step
-//! the result of each side is turned into plain values ([`Plain`]: each guard its kind and
+//! the result of each side is turned into plain values ([`PGuard`]: each guard its kind and
 //! printed path and its outcomes' printed names, no interner ids) and they must be equal,
 //! exactly: the same members in the same normal form, so an antichain with a redundant member
 //! or a non-canonical conjunction fails even when both sides imply each other. A new [`Conds`]
@@ -20,29 +20,34 @@
 //! `CTADL_PBT_SCALE` multiplies the case counts; a long soak is
 //! `CTADL_PBT_SCALE=100 cargo test --profile pbt -p ctadl-index-simple --lib cond_oracle`.
 //!
+//! The microbenchmark `benches/conds.rs` (feature `cond-bench`) uses the same programs: it runs
+//! them to fill each side's registers, then times each kind of [`Call`] they make, frozen against
+//! live.
+//!
 //! [`Conds`]: crate::cond::Conds
 //! [`Cond`]: crate::cond::Cond
 
 #[allow(dead_code)]
-mod frozen;
+pub mod frozen;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::panic::Location;
+use std::hint::black_box;
 
 use ascent::Lattice;
 use ctadl_index::facts::{CallTargetObject, FunctionId, Str};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::subsequence;
-use proptest::test_runner::{TestCaseError, TestCaseResult, TestRunner};
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
 
 use crate::access_path::{AccessPath, Cx, Show};
 use crate::cond::{self as new, CondMode};
 use crate::lat::LatTop;
 use crate::names;
-use crate::testing::{Renaming, config, in_own_process, key_path, renaming, with_mode};
+use crate::testing::{Renaming, key_path, renaming};
 
 // -- Plain values ------------------------------------------------------------------------------
 
@@ -114,7 +119,11 @@ pub trait Side {
     type Cond: Clone + Eq;
     type Conds: LatTop + Eq;
 
+    /// The name the benchmark reports this side under.
+    const NAME: &'static str;
+
     fn set_mode(m: CondMode);
+    fn interner_stats() -> [(&'static str, immortal::Stats); 2];
 
     fn guard(spec: &GSpec) -> Self::Guard;
     fn plain_guard(g: &Self::Guard) -> PGuard;
@@ -157,6 +166,12 @@ macro_rules! side {
             type Guard = $m::Guard;
             type Cond = $m::Cond;
             type Conds = $m::Conds;
+
+            const NAME: &'static str = stringify!($m);
+
+            fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
+                $m::interner_stats()
+            }
 
             fn set_mode(m: CondMode) {
                 $m::set_mode($mode(m));
@@ -271,6 +286,12 @@ fn old_mode(m: CondMode) -> frozen::CondMode {
 side!(New, new, same_mode);
 side!(Old, frozen, old_mode);
 
+/// Sets both implementations' process-wide mode.
+pub fn set_modes(m: CondMode) {
+    New::set_mode(m);
+    Old::set_mode(m);
+}
+
 // -- Programs ----------------------------------------------------------------------------------
 
 /// A guard, built by one of the constructors.
@@ -293,8 +314,8 @@ pub enum Pick {
 }
 
 /// One step. A register index is taken modulo the file's length. `Cond` results go to the
-/// condition file and `Conds` results to the antichain file, unless they are larger than
-/// [`MAX_MEMBERS`] members.
+/// condition file and `Conds` results to the antichain file, unless they are larger than the
+/// state's `max_members`.
 #[derive(Clone, Debug)]
 pub enum Op {
     FromGuards(Vec<GSpec>),
@@ -325,8 +346,9 @@ pub enum Op {
     PartialCmp(usize, usize),
 }
 
-/// Antichains larger than this are compared but not kept, so products stay bounded.
-const MAX_MEMBERS: usize = 48;
+/// The oracle's `max_members`: antichains larger than this are compared but not kept, so
+/// products stay bounded.
+pub const MAX_MEMBERS: usize = 48;
 
 /// What a step returns, as plain values. `eq` is the new value's `==` against each register of
 /// its file, before it is added.
@@ -342,16 +364,26 @@ pub enum Out {
 }
 
 /// One implementation's registers.
-struct State<S: Side> {
+pub struct State<S: Side> {
     cond: Vec<S::Cond>,
     conds: Vec<S::Conds>,
+    max_members: usize,
+}
+
+/// Keeps antichains of up to [`MAX_MEMBERS`] members.
+impl<S: Side> Default for State<S> {
+    fn default() -> Self {
+        Self::with_max_members(MAX_MEMBERS)
+    }
 }
 
 impl<S: Side> State<S> {
-    fn new() -> Self {
+    /// Keeps antichains of up to `max_members` members.
+    pub fn with_max_members(max_members: usize) -> Self {
         Self {
             cond: vec![S::from_guards(vec![])],
             conds: vec![S::never(), S::always()],
+            max_members,
         }
     }
 
@@ -376,7 +408,7 @@ impl<S: Side> State<S> {
     fn put_conds(&mut self, x: S::Conds, changed: Option<bool>) -> Out {
         let eq = self.conds.iter().map(|y| *y == x).collect();
         let value = S::plain_conds(&x);
-        if value.len() <= MAX_MEMBERS {
+        if value.len() <= self.max_members {
             self.conds.push(x);
         }
         Out::Conds { value, changed, eq }
@@ -390,7 +422,8 @@ impl<S: Side> State<S> {
         (!gs.is_empty()).then(|| gs.swap_remove(k % gs.len()).1)
     }
 
-    fn step(&mut self, op: &Op) -> Out {
+    /// Runs `op`, keeps its result, and returns it as plain values.
+    pub fn step(&mut self, op: &Op) -> Out {
         let q = |o: bool| if o { other() } else { holder() };
         match op {
             Op::FromGuards(specs) => {
@@ -481,9 +514,152 @@ impl<S: Side> State<S> {
     }
 }
 
+// -- Calls, for the benchmark ------------------------------------------------------------------
+
+/// One call of the public API with its inputs bound: what the benchmark times. Bound by
+/// [`State::call`] from an [`Op`] and the registers, outside the timing.
+pub enum Call<S: Side> {
+    FromGuards(Vec<S::Guard>),
+    IsAlways(S::Cond),
+    MapRoots(S::Cond, Renaming),
+    Discharge(S::Cond, S::Guard, Option<S::Guard>, S::Cond),
+    FirstOpen(S::Cond, FunctionId),
+    IsClosedIn(S::Cond, FunctionId),
+    Single(S::Cond),
+    FromConds(Vec<S::Cond>),
+    FromCondsIn(CondMode, Vec<S::Cond>),
+    HoldsAlways(S::Conds),
+    Covers(S::Conds, S::Cond),
+    And(S::Conds, S::Conds),
+    AndGuard(S::Conds, S::Guard),
+    JoinMut(S::Conds, S::Conds),
+    MeetMut(S::Conds, S::Conds),
+    JoinAll(Vec<S::Conds>),
+    PartialCmp(S::Conds, S::Conds),
+}
+
+impl<S: Side> Clone for Call<S> {
+    fn clone(&self) -> Self {
+        match self {
+            Call::FromGuards(gs) => Call::FromGuards(gs.clone()),
+            Call::IsAlways(c) => Call::IsAlways(c.clone()),
+            Call::MapRoots(c, r) => Call::MapRoots(c.clone(), r.clone()),
+            Call::Discharge(c, g, by, e) => {
+                Call::Discharge(c.clone(), g.clone(), by.clone(), e.clone())
+            }
+            Call::FirstOpen(c, q) => Call::FirstOpen(c.clone(), *q),
+            Call::IsClosedIn(c, q) => Call::IsClosedIn(c.clone(), *q),
+            Call::Single(c) => Call::Single(c.clone()),
+            Call::FromConds(cs) => Call::FromConds(cs.clone()),
+            Call::FromCondsIn(m, cs) => Call::FromCondsIn(*m, cs.clone()),
+            Call::HoldsAlways(x) => Call::HoldsAlways(x.clone()),
+            Call::Covers(x, c) => Call::Covers(x.clone(), c.clone()),
+            Call::And(x, y) => Call::And(x.clone(), y.clone()),
+            Call::AndGuard(x, g) => Call::AndGuard(x.clone(), g.clone()),
+            Call::JoinMut(x, y) => Call::JoinMut(x.clone(), y.clone()),
+            Call::MeetMut(x, y) => Call::MeetMut(x.clone(), y.clone()),
+            Call::JoinAll(xs) => Call::JoinAll(xs.clone()),
+            Call::PartialCmp(x, y) => Call::PartialCmp(x.clone(), y.clone()),
+        }
+    }
+}
+
+impl<S: Side> Call<S> {
+    /// The operation's name, the benchmark's group.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Call::FromGuards(_) => "from_guards",
+            Call::IsAlways(_) => "is_always",
+            Call::MapRoots(..) => "map_roots",
+            Call::Discharge(..) => "discharge",
+            Call::FirstOpen(..) => "first_open",
+            Call::IsClosedIn(..) => "is_closed_in",
+            Call::Single(_) => "single",
+            Call::FromConds(_) => "from_conds",
+            Call::FromCondsIn(..) => "from_conds_in",
+            Call::HoldsAlways(_) => "holds_always",
+            Call::Covers(..) => "covers",
+            Call::And(..) => "and",
+            Call::AndGuard(..) => "and_guard",
+            Call::JoinMut(..) => "join_mut",
+            Call::MeetMut(..) => "meet_mut",
+            Call::JoinAll(_) => "join_all",
+            Call::PartialCmp(..) => "partial_cmp",
+        }
+    }
+
+    /// Makes the call, consuming its inputs.
+    pub fn run(self) {
+        match self {
+            Call::FromGuards(gs) => drop(black_box(S::from_guards(gs))),
+            Call::IsAlways(c) => drop(black_box(S::is_always(&c))),
+            Call::MapRoots(c, r) => drop(black_box(S::map_roots(&c, &r))),
+            Call::Discharge(c, g, by, e) => drop(black_box(S::discharge(&c, &g, &by, &e))),
+            Call::FirstOpen(c, q) => drop(black_box(S::first_open(&c, holder(), q))),
+            Call::IsClosedIn(c, q) => drop(black_box(S::is_closed_in(&c, holder(), q))),
+            Call::Single(c) => drop(black_box(S::single(c))),
+            Call::FromConds(cs) => drop(black_box(S::from_conds(cs))),
+            Call::FromCondsIn(m, cs) => drop(black_box(S::from_conds_in(m, cs))),
+            Call::HoldsAlways(x) => drop(black_box(S::holds_always(&x))),
+            Call::Covers(x, c) => drop(black_box(S::covers(&x, &c))),
+            Call::And(x, y) => drop(black_box(S::and(&x, &y))),
+            Call::AndGuard(x, g) => drop(black_box(S::and_guard(&x, g))),
+            Call::JoinMut(mut x, y) => drop(black_box(x.join_mut(y))),
+            Call::MeetMut(mut x, y) => drop(black_box(x.meet_mut(y))),
+            Call::JoinAll(xs) => drop(black_box(S::Conds::join_all(xs))),
+            Call::PartialCmp(x, y) => drop(black_box(x.partial_cmp(&y))),
+        }
+    }
+}
+
+impl<S: Side> State<S> {
+    /// `op`'s call on the current registers, without making it; `None` for an op that is not a
+    /// call of the public API (taking a member, never, always, `and` of every pair) or that has
+    /// nothing to act on.
+    pub fn call(&self, op: &Op) -> Option<Call<S>> {
+        let q = |o: bool| if o { other() } else { holder() };
+        let cs = |is: &[usize]| is.iter().map(|&i| self.c(i).clone()).collect();
+        Some(match op {
+            Op::FromGuards(specs) => Call::FromGuards(specs.iter().map(S::guard).collect()),
+            Op::IsAlways(c) => Call::IsAlways(self.c(*c).clone()),
+            Op::MapRoots(c, r) => Call::MapRoots(self.c(*c).clone(), r.clone()),
+            Op::Discharge(c, pick, by, extra) => {
+                let c0 = self.c(*c).clone();
+                let g = match pick {
+                    Pick::Of(k) => Self::pick(&c0, *k)?,
+                    Pick::Fresh(spec) => S::guard(spec),
+                };
+                Call::Discharge(c0, g, by.as_ref().map(S::guard), self.c(*extra).clone())
+            }
+            Op::FirstOpen(c, o) => Call::FirstOpen(self.c(*c).clone(), q(*o)),
+            Op::IsClosedIn(c, o) => Call::IsClosedIn(self.c(*c).clone(), q(*o)),
+            Op::Member(..) | Op::Never | Op::Always | Op::AndEvery => return None,
+            Op::Single(c) => Call::Single(self.c(*c).clone()),
+            Op::FromConds(is) => Call::FromConds(cs(is)),
+            Op::FromCondsIn(m, is) => Call::FromCondsIn(*m, cs(is)),
+            Op::HoldsAlways(x) => Call::HoldsAlways(self.x(*x).clone()),
+            Op::Covers(x, c) => Call::Covers(self.x(*x).clone(), self.c(*c).clone()),
+            Op::And(x, y) => Call::And(self.x(*x).clone(), self.x(*y).clone()),
+            Op::AndGuard(x, g) => Call::AndGuard(self.x(*x).clone(), S::guard(g)),
+            Op::JoinMut(x, y) => Call::JoinMut(self.x(*x).clone(), self.x(*y).clone()),
+            Op::MeetMut(x, y) => Call::MeetMut(self.x(*x).clone(), self.x(*y).clone()),
+            Op::JoinAll(xs) => Call::JoinAll(xs.iter().map(|&x| self.x(x).clone()).collect()),
+            Op::PartialCmp(x, y) => Call::PartialCmp(self.x(*x).clone(), self.x(*y).clone()),
+        })
+    }
+
+    /// The antichains held, and their sizes: for the benchmark's report.
+    pub fn conds(&self) -> &[S::Conds] {
+        &self.conds
+    }
+}
+
+// -- The check ---------------------------------------------------------------------------------
+
 /// Runs `ops` on both implementations, comparing every step.
+#[cfg(test)]
 fn check_program(ops: &[Op]) -> Result<(), String> {
-    let (mut new, mut old) = (State::<New>::new(), State::<Old>::new());
+    let (mut new, mut old) = (State::<New>::default(), State::<Old>::default());
     for (i, op) in ops.iter().enumerate() {
         let (n, o) = (new.step(op), old.step(op));
         if n != o {
@@ -494,7 +670,10 @@ fn check_program(ops: &[Op]) -> Result<(), String> {
 }
 
 /// Runs each program on a thread of its own, all at once.
-fn check_programs(programs: &[Vec<Op>]) -> TestCaseResult {
+#[cfg(test)]
+fn check_programs(programs: &[Vec<Op>]) -> proptest::test_runner::TestCaseResult {
+    use proptest::test_runner::TestCaseError;
+
     let failures: Vec<String> = std::thread::scope(|s| {
         let threads: Vec<_> = programs
             .iter()
@@ -584,17 +763,40 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-/// Programs for this many threads.
-const THREADS: usize = 4;
-
-fn programs() -> impl Strategy<Value = Vec<Vec<Op>>> {
-    vec(vec(op(), 1..=150), THREADS)
+/// A program of 1 to `len` steps.
+pub fn program(len: usize) -> impl Strategy<Value = Vec<Op>> {
+    vec(op(), 1..=len)
 }
 
+/// `n` programs of `len` steps exactly, drawn from `seed`: the benchmark's workload. The same
+/// seed gives the same programs.
+pub fn sample_programs(seed: u64, n: usize, len: usize) -> Vec<Vec<Op>> {
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng};
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &bytes);
+    let mut runner = TestRunner::new_with_rng(Config::default(), rng);
+    let strategy = vec(op(), len);
+    (0..n)
+        .map(|_| strategy.new_tree(&mut runner).expect("a program").current())
+        .collect()
+}
+
+/// Programs for this many threads.
+#[cfg(test)]
+const THREADS: usize = 4;
+
+#[cfg(test)]
+fn programs() -> impl Strategy<Value = Vec<Vec<Op>>> {
+    vec(program(150), THREADS)
+}
+
+#[cfg(test)]
 #[track_caller]
 fn run_old_vs_new(m: CondMode, quick: u32) {
+    use crate::testing::{config, with_mode};
     let mut config = config(quick);
-    config.source_file = Some(Location::caller().file());
+    config.source_file = Some(std::panic::Location::caller().file());
     let mut runner = TestRunner::new(config);
     with_mode(m, || {
         Old::set_mode(m);
@@ -608,14 +810,14 @@ fn run_old_vs_new(m: CondMode, quick: u32) {
 
 #[test]
 fn old_vs_new_dnf() {
-    in_own_process("cond_oracle::old_vs_new_dnf", || {
+    crate::testing::in_own_process("cond_oracle::old_vs_new_dnf", || {
         run_old_vs_new(CondMode::Dnf, 256)
     });
 }
 
 #[test]
 fn old_vs_new_cartesian() {
-    in_own_process("cond_oracle::old_vs_new_cartesian", || {
+    crate::testing::in_own_process("cond_oracle::old_vs_new_cartesian", || {
         run_old_vs_new(CondMode::Cartesian, 256)
     });
 }
