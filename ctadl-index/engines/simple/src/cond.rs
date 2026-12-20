@@ -1251,11 +1251,11 @@ pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
 #[inline]
 fn filter_bits(w: u64) -> u64 {
     let key = 1 << ((w >> 32).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59);
-    // Two bits of the high half, so a member on the same key as `c` but with another guard
-    // passes the filter one time in a few hundred rather than one in 32.
+    // Three bits of the high half, so a member on the same key as `c` but with another guard
+    // passes the filter about one time in a thousand rather than one in 32.
     let guard = if w & WIDE == 0 {
         let h = (w & GID).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        1 << (32 + (h >> 59)) | 1 << (32 + (h >> 54 & 31))
+        1 << (32 + (h >> 59)) | 1 << (32 + (h >> 54 & 31)) | 1 << (32 + (h >> 49 & 31))
     } else {
         0
     };
