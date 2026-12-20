@@ -39,8 +39,8 @@
 //! depend on the order in which threads interned values, so printing ([`Show`]) sorts by
 //! name, and `Ord` on [`Guard`] and [`Cond`] compares content.
 //!
-//! The operations on handles are memoized in lock-free direct-mapped tables ([`Memo`],
-//! [`ListMemo`]) keyed by the input handles.
+//! The operations on handles are memoized in lock-free direct-mapped tables ([`Memo16`],
+//! [`Memo`], [`ListMemo`]) keyed by the input handles, [`MEMO_BYTES`] in all.
 
 use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
@@ -895,11 +895,11 @@ fn guard_rebase(g: u64, base: FlowVariable) -> u64 {
         return g;
     }
     let key = [tag(Tag::Rebase) | g & GID, base_bits(base)];
-    if let Some(w) = MEMO.get(key) {
+    if let Some(w) = WIDE_MEMO.get(key) {
         return w;
     }
     let r = guard.with_path(path.rebase(base)).word();
-    MEMO.put(key, r);
+    WIDE_MEMO.put(key, r);
     r
 }
 
@@ -1366,13 +1366,13 @@ impl Cond {
     #[inline]
     fn and_memo(&self, other: &Cond) -> (Cond, bool, bool) {
         let (a, b) = (self.raw() as u64, other.raw() as u64);
-        let key = [tag(Tag::CondAnd), if a < b { a | b << 32 } else { b | a << 32 }];
-        if let Some(w) = MEMO.get(key) {
-            return (Self::from_raw(w as u32), true, false);
+        let key = if a < b { a | b << 32 } else { b | a << 32 };
+        if let Some(w) = OP_MEMO.get(Tag::CondAnd, key) {
+            return (Self::from_raw(w), true, false);
         }
         let mut v: Words = self.gw().iter().chain(other.gw()).copied().collect();
         let r = Self::from_slice(&mut v);
-        let stored = MEMO.put(key, r.raw() as u64);
+        let stored = OP_MEMO.put(Tag::CondAnd, key, r.raw());
         (r, false, !stored)
     }
 
@@ -1433,12 +1433,12 @@ impl Cond {
         }
         let (x, y) = if a < b { (a, b) } else { (b, a) };
         // The key is unordered: the lub is commutative.
-        let key = [tag(Tag::Lub) | x.get() as u64, y.get() as u64];
-        if let Some(raw) = MEMO.get(key) {
-            return Cond::from_raw(raw as u32);
+        let key = x.get() as u64 | (y.get() as u64) << 32;
+        if let Some(raw) = OP_MEMO.get(Tag::Lub, key) {
+            return Cond::from_raw(raw);
         }
         let r = Cond::intern(&guards_both_imply(self.gw(), other.gw()));
-        MEMO.put(key, r.raw() as u64);
+        OP_MEMO.put(Tag::Lub, key, r.raw());
         r
     }
 
@@ -1470,8 +1470,8 @@ impl Cond {
             (Some((i, _)), None) => return Some(gs[i]),
             _ => {}
         }
-        let key = [tag(Tag::FirstOpen) | same as u64, self.raw() as u64];
-        if let Some(i) = MEMO.get(key) {
+        let key = (same as u64) << 32 | self.raw() as u64;
+        if let Some(i) = OP_MEMO.get(Tag::FirstOpen, key) {
             return i.checked_sub(1).map(|i| gs[i as usize].clone());
         }
         let i = gs
@@ -1480,7 +1480,7 @@ impl Cond {
             .filter(|(_, g)| !g.is_closed_in(holder, q))
             .min_by(|(_, a), (_, b)| guard_content_cmp(a, b))
             .map(|(i, _)| i);
-        MEMO.put(key, i.map_or(0, |i| i as u64 + 1));
+        OP_MEMO.put(Tag::FirstOpen, key, i.map_or(0, |i| i as u32 + 1));
         i.map(|i| gs[i].clone())
     }
 
@@ -1504,7 +1504,7 @@ impl Cond {
             tag(Tag::Discharge) | (g & GID) << 30 | by.map_or(0, |b| b & GID),
             (self.raw() as u64) << 32 | extra.raw() as u64,
         ];
-        if let Some(w) = MEMO.get(key) {
+        if let Some(w) = WIDE_MEMO.get(key) {
             return Self::from_raw(w as u32);
         }
         let mut v: Words = self
@@ -1516,7 +1516,7 @@ impl Cond {
             .chain(extra.gw().iter().copied())
             .collect();
         let r = Self::from_slice(&mut v);
-        MEMO.put(key, r.raw() as u64);
+        WIDE_MEMO.put(key, r.raw() as u64);
         r
     }
 
@@ -1595,7 +1595,8 @@ impl fmt::Debug for Cond {
 
 // -- Memos -------------------------------------------------------------------------------------
 
-/// The operation a [`MEMO`] key is for, in its top four bits.
+/// The operation a memo key is for. Each tag's keys go to one table: [`OP_MEMO`] or
+/// [`WIDE_MEMO`].
 #[derive(Clone, Copy)]
 enum Tag {
     AndDnf = 1,
@@ -1618,6 +1619,114 @@ fn tag(t: Tag) -> u64 {
     (t as u64) << 60
 }
 
+/// A bijection of `u64`: each step (xor with a right shift of itself, multiply by an odd
+/// constant) is invertible. It spreads every bit of a key over the top bits a slot is chosen
+/// by, and since it loses nothing, a slot need not store the bits its index implies.
+#[inline]
+fn mix(mut x: u64) -> u64 {
+    x ^= x >> 32;
+    x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    x ^= x >> 32;
+    x
+}
+
+/// A direct-mapped memo from a tagged 64-bit key to a 32-bit value in `N` 16-byte slots, shared
+/// by every thread without a lock. A key is [`mix`]ed with its tag into `m`; the top half of `m`
+/// scaled to `0..N` chooses the slot, and the slot stores the tag and the low 60 bits of `m`.
+/// Those determine `m`: the slot confines the top half to a range narrower than `2^28` (as
+/// `N >= 16`), and the low 60 bits give its low 28. Each slot is a seqlock as in [`Memo`]. A
+/// stored word has its tag's bits, never 0, so an unwritten slot never matches.
+struct Memo16<const N: usize>(LazyLock<Box<[Slot16]>>);
+
+struct Slot16 {
+    seq: AtomicU32,
+    value: AtomicU32,
+    key: AtomicU64,
+}
+
+impl<const N: usize> Memo16<N> {
+    const fn new() -> Self {
+        const { assert!(N >= 16 && N <= u32::MAX as usize) };
+        Self(LazyLock::new(|| {
+            (0..N)
+                .map(|_| Slot16 {
+                    seq: AtomicU32::new(0),
+                    value: AtomicU32::new(0),
+                    key: AtomicU64::new(0),
+                })
+                .collect()
+        }))
+    }
+
+    /// The slot for `(t, key)` and the word it stores for them.
+    #[inline]
+    fn slot(&self, t: Tag, key: u64) -> (&Slot16, u64) {
+        // A different multiple of the tag for each tag, so one tag's keys do not collide with
+        // another's in the same pattern.
+        let m = mix(key ^ (t as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+        let stored = tag(t) | m & ((1 << 60) - 1);
+        (&self.0[((m >> 32) * N as u64 >> 32) as usize], stored)
+    }
+
+    #[inline]
+    fn get(&self, t: Tag, key: u64) -> Option<u32> {
+        let (slot, stored) = self.slot(t, key);
+        let s1 = slot.seq.load(atomic::Ordering::Acquire);
+        if s1 & 1 == 1 {
+            return None;
+        }
+        let (k, v) = (
+            slot.key.load(atomic::Ordering::Relaxed),
+            slot.value.load(atomic::Ordering::Relaxed),
+        );
+        atomic::fence(atomic::Ordering::Acquire);
+        (slot.seq.load(atomic::Ordering::Relaxed) == s1 && k == stored).then_some(v)
+    }
+
+    /// Stores `value` under `(t, key)`; false if another writer held the slot.
+    fn put(&self, t: Tag, key: u64, value: u32) -> bool {
+        let (slot, stored) = self.slot(t, key);
+        let s = slot.seq.load(atomic::Ordering::Relaxed);
+        if s & 1 == 1
+            || slot
+                .seq
+                .compare_exchange(
+                    s,
+                    s.wrapping_add(1),
+                    atomic::Ordering::Acquire,
+                    atomic::Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return false;
+        }
+        // As in `Memo::put`.
+        atomic::fence(atomic::Ordering::Release);
+        slot.key.store(stored, atomic::Ordering::Relaxed);
+        slot.value.store(value, atomic::Ordering::Relaxed);
+        slot.seq.store(s.wrapping_add(2), atomic::Ordering::Release);
+        true
+    }
+
+    const BYTES: usize = size_of::<Slot16>() * N;
+}
+
+/// The bytes of every memo table, allocated on first use: no more than the baseline's two
+/// 4 MiB `and` memos.
+const MEMO_BYTES: usize = Memo16::<OP_SLOTS>::BYTES
+    + (size_of::<MemoSlot>() << MEMO_BITS)
+    + (size_of::<ListSlot>() << LIST_BITS)
+    + size_of_val(&WORD_CACHE);
+const _: () = assert!(MEMO_BYTES <= 8 << 20);
+
+const OP_SLOTS: usize = 3 << 17;
+
+/// Every operation whose key fits 64 bits: [`Cond::and`], [`Conds::and`], the lub, the joins and
+/// comparisons. One table, so its slots go to whichever operations a run makes most.
+static OP_MEMO: Memo16<OP_SLOTS> = Memo16::new();
+
 /// A direct-mapped memo from a 128-bit key to a 64-bit value, shared by every thread without
 /// a lock. Each slot is a seqlock: a writer takes the slot by moving its sequence to odd, fills
 /// it, and releases it even; a reader accepts a slot only if the sequence was even before and
@@ -1632,8 +1741,7 @@ struct MemoSlot {
     value: AtomicU64,
 }
 
-/// 4 MiB, the size of each of the baseline's two `and` memos.
-const MEMO_BITS: u32 = 17;
+const MEMO_BITS: u32 = 14;
 
 impl Memo {
     const fn new() -> Self {
@@ -1699,8 +1807,8 @@ impl Memo {
     }
 }
 
-/// Every operation's memo but the lists'.
-static MEMO: Memo = Memo::new();
+/// [`Cond::discharge`] and [`guard_rebase`], whose keys are wider than 64 bits.
+static WIDE_MEMO: Memo = Memo::new();
 
 /// The longest list [`ListMemo`] keeps.
 const LIST_MAX: usize = 8;
@@ -1717,8 +1825,7 @@ struct ListSlot {
     value: AtomicU32,
 }
 
-/// 3 MiB.
-const LIST_BITS: u32 = 16;
+const LIST_BITS: u32 = 15;
 
 /// What a [`LIST_MEMO`] key is for.
 #[derive(Clone, Copy)]
@@ -2353,12 +2460,12 @@ impl Conds {
         if rec.len <= 2 {
             return rec.covers(c, c.filter());
         }
-        let key = [tag(Tag::Covers) | c.raw() as u64, self.0.get() as u64];
-        if let Some(v) = MEMO.get(key) {
+        let key = (c.raw() as u64) << 32 | self.0.get() as u64;
+        if let Some(v) = OP_MEMO.get(Tag::Covers, key) {
             return v != 0;
         }
         let r = rec.covers(c, c.filter());
-        MEMO.put(key, r as u64);
+        OP_MEMO.put(Tag::Covers, key, r as u32);
         r
     }
 
@@ -2388,16 +2495,14 @@ impl Conds {
         // The key is unordered: `and` is commutative.
         let (a, b) = (self.0.get() as u64, other.0.get() as u64);
         let m = mode();
-        let key = [
-            tag(match m {
-                CondMode::Dnf => Tag::AndDnf,
-                CondMode::Cartesian => Tag::AndCartesian,
-            }),
-            if a < b { a | b << 32 } else { b | a << 32 },
-        ];
-        if let Some(raw) = MEMO.get(key) {
+        let t = match m {
+            CondMode::Dnf => Tag::AndDnf,
+            CondMode::Cartesian => Tag::AndCartesian,
+        };
+        let key = if a < b { a | b << 32 } else { b | a << 32 };
+        if let Some(raw) = OP_MEMO.get(t, key) {
             count(Count::AndMemoHits, 1);
-            return Self::from_raw(raw as u32);
+            return Self::from_raw(raw);
         }
         count(Count::AndMemoMisses, 1);
         let r = if m == CondMode::Dnf && self.bloom() & other.bloom() & KEY_BITS == 0 {
@@ -2406,7 +2511,7 @@ impl Conds {
             let mut v = self.products(other);
             Self::from_handles(m, &mut v)
         };
-        if !MEMO.put(key, r.0.get() as u64) {
+        if !OP_MEMO.put(t, key, r.0.get()) {
             count(Count::AndMemoLostStores, 1);
         }
         r
@@ -2480,19 +2585,17 @@ impl Conds {
         }
         let w = g.word();
         let m = mode();
-        let key = [
-            tag(match m {
-                CondMode::Dnf => Tag::AndGuardDnf,
-                CondMode::Cartesian => Tag::AndGuardCartesian,
-            }) | w & GID,
-            self.0.get() as u64,
-        ];
-        if let Some(raw) = MEMO.get(key) {
-            return Self::from_raw(raw as u32);
+        let t = match m {
+            CondMode::Dnf => Tag::AndGuardDnf,
+            CondMode::Cartesian => Tag::AndGuardCartesian,
+        };
+        let key = (w & GID) << 32 | self.0.get() as u64;
+        if let Some(raw) = OP_MEMO.get(t, key) {
+            return Self::from_raw(raw);
         }
         let mut v: Handles = self.members().map(|c| c.with_word(w).raw()).collect();
         let r = Self::from_handles(m, &mut v);
-        MEMO.put(key, r.0.get() as u64);
+        OP_MEMO.put(t, key, r.0.get());
         r
     }
 
@@ -2520,15 +2623,13 @@ impl Conds {
             count(Count::CartesianMerges, 1);
             return Self::of_one(&c.lub(&d));
         }
-        let key = [
-            tag(match m {
-                CondMode::Dnf => Tag::JoinDnf,
-                CondMode::Cartesian => Tag::JoinCartesian,
-            }),
-            (self.0.get() as u64) << 32 | other.0.get() as u64,
-        ];
-        if let Some(raw) = MEMO.get(key) {
-            return Self::from_raw(raw as u32);
+        let t = match m {
+            CondMode::Dnf => Tag::JoinDnf,
+            CondMode::Cartesian => Tag::JoinCartesian,
+        };
+        let key = (self.0.get() as u64) << 32 | other.0.get() as u64;
+        if let Some(raw) = OP_MEMO.get(t, key) {
+            return Self::from_raw(raw);
         }
         // The members of `other` that `self` does not cover. If none, the value stays.
         let fresh: SmallVec<[(Cond, u64); 8]> = other
@@ -2548,7 +2649,7 @@ impl Conds {
                 .collect();
             Self::from_handles(m, &mut v)
         };
-        MEMO.put(key, r.0.get() as u64);
+        OP_MEMO.put(t, key, r.0.get());
         r
     }
 
@@ -2703,17 +2804,14 @@ impl PartialOrd for Conds {
                 (false, false) => None,
             };
         }
-        let key = [
-            tag(Tag::PartialCmp),
-            (self.0.get() as u64) << 32 | other.0.get() as u64,
-        ];
-        let decode = |v: u64| match v {
+        let key = (self.0.get() as u64) << 32 | other.0.get() as u64;
+        let decode = |v: u32| match v {
             1 => Some(Ordering::Less),
             2 => Some(Ordering::Equal),
             3 => Some(Ordering::Greater),
             _ => None,
         };
-        if let Some(v) = MEMO.get(key) {
+        if let Some(v) = OP_MEMO.get(Tag::PartialCmp, key) {
             return decode(v);
         }
         let (le, ge) = (self.all_covered_by(other), other.all_covered_by(self));
@@ -2723,7 +2821,7 @@ impl PartialOrd for Conds {
             (false, true) => 3,
             (false, false) => 0,
         };
-        MEMO.put(key, v);
+        OP_MEMO.put(Tag::PartialCmp, key, v);
         decode(v)
     }
 }
@@ -3101,6 +3199,29 @@ mod tests {
     /// `par_i@p : class`; the holder is the row's, so `p` is only the name the test prints.
     fn d(_p: &str, i: ArgIdx, class: &str) -> Guard {
         Guard::class_is(AccessPath::param(i), cls(class))
+    }
+
+    /// A slot stores only part of its key: on a table of 16 slots, under heavy collision, a
+    /// lookup returns the value of its own key or nothing, never another key's.
+    #[test]
+    fn compact_memo_never_answers_for_another_key() {
+        let memo: Memo16<24> = Memo16::new();
+        // A value that differs for keys that differ in any bit.
+        let value = |t: Tag, k: u64| (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 ^ t as u32;
+        let ok = |t: Tag, k: u64| matches!(memo.get(t, k), None) || memo.get(t, k) == Some(value(t, k));
+        let keys = (0..4096u64)
+            .map(|i| i.wrapping_mul(0x1_0000_0001) ^ i << 40)
+            .chain(0..4096);
+        for k in keys {
+            for t in [Tag::Lub, Tag::Covers] {
+                assert!(memo.put(t, k, value(t, k)));
+                assert_eq!(memo.get(t, k), Some(value(t, k)));
+                for q in [k ^ 1, k ^ 1 << 20, k ^ 1 << 63, k.rotate_left(7)] {
+                    assert!(ok(t, q), "{k:#x} answered for {q:#x}");
+                }
+            }
+            assert_eq!(memo.get(Tag::PartialCmp, k), None);
+        }
     }
 
     #[test]
