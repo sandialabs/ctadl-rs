@@ -2181,6 +2181,9 @@ fn accessors_cmp(a: Path, b: Path) -> Ordering {
 mod props;
 
 #[cfg(test)]
+mod scale;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
