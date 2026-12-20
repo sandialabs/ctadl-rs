@@ -1007,6 +1007,32 @@ impl Cond {
         })
     }
 
+    /// The strongest conjunction both `self` and `other` imply ([`guards_both_imply`]),
+    /// memoized: the Cartesian merge of two alternatives.
+    fn lub(&self, other: &Cond) -> Cond {
+        let (Some(a), Some(b)) = (self.0, other.0) else {
+            return Cond::always();
+        };
+        if a == b {
+            return self.clone();
+        }
+        let (x, y) = if a < b { (a, b) } else { (b, a) };
+        // The key is unordered: the lub is commutative.
+        let key = [tag(Tag::Lub) | x.get() as u64, y.get() as u64];
+        if let Some(raw) = MEMO.get(key) {
+            return Cond::from_raw(raw as u32);
+        }
+        let r = if self.implied_by(other) {
+            self.clone()
+        } else if other.implied_by(self) {
+            other.clone()
+        } else {
+            Cond::intern(&guards_both_imply(self.gw(), other.gw()))
+        };
+        MEMO.put(key, r.raw() as u64);
+        r
+    }
+
     /// Some guard has more than one outcome.
     #[inline]
     fn has_wide(&self) -> bool {
@@ -1163,6 +1189,7 @@ enum Tag {
     FirstOpen,
     Covers,
     PartialCmp,
+    Lub,
 }
 
 #[inline]
@@ -1558,19 +1585,26 @@ impl Conds {
     }
 
     fn from_handles_uncached(m: CondMode, v: &Handles) -> Self {
-        let min = Self::minimal(v);
-        if m == CondMode::Dnf || min.len() <= 1 {
-            return Self::intern_handles(&min);
+        if m == CondMode::Cartesian {
+            return Self::cartesian(v);
         }
+        Self::intern_handles(&Self::minimal(v))
+    }
+
+    /// The Cartesian merge of `v` (sorted, distinct, without `true`, two or more): the lub
+    /// folded over them, one memoized pair at a time. The lub of `a` and `b` is `a` itself when
+    /// `b` implies `a`, so folding over every input is folding over the minimal ones, and no
+    /// antichain is built.
+    fn cartesian(v: &[u32]) -> Self {
         count(Count::CartesianMerges, 1);
-        let mut merged: Words = Cond::from_raw(min[0]).gw().into();
-        for &c in &min[1..] {
-            merged = guards_both_imply(&merged, Cond::from_raw(c).gw());
-            if merged.is_empty() {
+        let mut cur = Cond::from_raw(v[0]);
+        for &c in &v[1..] {
+            cur = cur.lub(&Cond::from_raw(c));
+            if cur.is_always() {
                 break;
             }
         }
-        Self::single(Cond::intern(&merged))
+        Self::of_one(&cur)
     }
 
     /// The minimal elements of `v` (sorted, distinct, without `true`) under implication,
