@@ -41,6 +41,39 @@ macro_rules! antichain {
     };
 }
 
+/// An antichain of `n` set-valued guards on one key, `{p : {C0, C1} | p : {C1, C2} | ...}`.
+macro_rules! wide_antichain {
+    ($m:ident, $run:expr, $param:expr, $from:expr, $n:expr) => {
+        $m::Conds::from_conds_in(
+            $m::CondMode::Dnf,
+            ($from..$from + $n).map(|i| {
+                $m::Cond::from_guards([$m::Guard::class_any(
+                    AccessPath::param($param),
+                    [class($run, i), class($run, i + 1)],
+                )])
+            }),
+        )
+    };
+}
+
+/// Prints frozen and live times of `and` on antichains of `n` set-valued guards: on two keys,
+/// and on one key, shifted by one.
+fn wide_case(n: usize) {
+    let run = format!("w{n}_");
+    let (la, lb) = (wide_antichain!(live, &run, 0, 0, n), wide_antichain!(live, &run, 1, 0, n));
+    let (fa, fb) = (wide_antichain!(frozen, &run, 0, 0, n), wide_antichain!(frozen, &run, 1, 0, n));
+    assert_eq!(la.len(), n);
+    let (lp, lt) = time(|| la.and(&lb));
+    let (fp, ft) = time(|| fa.and(&fb));
+    assert_eq!(lp.len(), fp.len());
+    println!("n={n:5} wide and     ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lp.len(), ft.as_secs_f64() / lt.as_secs_f64());
+    let (ls, fs) = (wide_antichain!(live, &run, 0, 1, n), wide_antichain!(frozen, &run, 0, 1, n));
+    let (lo, lt) = time(|| la.and(&ls));
+    let (fo, ft) = time(|| fa.and(&fs));
+    assert_eq!(lo.len(), fo.len());
+    println!("n={n:5} wide overlap ({:7} members): frozen {ft:>12?} live {lt:>12?} {:6.1}x", lo.len(), ft.as_secs_f64() / lt.as_secs_f64());
+}
+
 /// Prints frozen and live times of `and`, `join_mut` and `join_all` on antichains of `n`.
 fn case(n: usize) {
     let run = format!("s{n}_");
@@ -123,5 +156,6 @@ fn antichains_scale() {
             break;
         }
         case(n);
+        wide_case(n);
     }
 }

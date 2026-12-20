@@ -829,6 +829,8 @@ struct CondsRec {
     len: u32,
     /// Some member has a guard with more than one outcome.
     wide: bool,
+    /// The union of the members' filters.
+    bloom: u64,
 }
 
 /// [`Conds::intern`] chunks antichains of more members than this.
@@ -1583,6 +1585,9 @@ impl Default for Conds {
 /// Handles of conditions, on the stack while there are few.
 type Handles = SmallVec<[u32; 16]>;
 
+/// The key half of a [`Cond::filter`].
+const KEY_BITS: u64 = 0xFFFF_FFFF;
+
 /// [`Conds::products`] pairs every member, without looking for covered ones, up to this many
 /// pairs.
 const PRODUCTS_PLAIN_MAX: usize = 4;
@@ -1667,6 +1672,7 @@ impl Conds {
                             chunks: arena.chunks.alloc(chunks.iter().copied()),
                             len: min.len() as u32,
                             wide: chunks.iter().any(|&id| CONDS_SETS.get(id).wide),
+                            bloom: chunks.iter().fold(0, |b, &id| b | CONDS_SETS.get(id).bloom),
                         },
                     )
                 };
@@ -1687,6 +1693,7 @@ impl Conds {
                 chunks: &[],
                 len: min.len() as u32,
                 wide: min.iter().any(Cond::has_wide),
+                bloom: min.iter().fold(0, |b, c| b | c.filter()),
             },
         )
     }
@@ -1753,6 +1760,15 @@ impl Conds {
             ALWAYS => true,
             raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).covers(c, f),
             _ => self.head()[0].implied_by(c),
+        }
+    }
+
+    /// The union of the members' [`Cond::filter`]s.
+    #[inline]
+    fn bloom(&self) -> u64 {
+        match self.rec() {
+            Some(r) => r.bloom,
+            None => self.head().first().map_or(0, Cond::filter),
         }
     }
 
@@ -2026,12 +2042,36 @@ impl Conds {
             return Self::from_raw(raw as u32);
         }
         count(Count::AndMemoMisses, 1);
-        let mut v = self.products(other);
-        let r = Self::from_handles(m, &mut v);
+        let r = if m == CondMode::Dnf && self.bloom() & other.bloom() & KEY_BITS == 0 {
+            self.products_apart(other)
+        } else {
+            let mut v = self.products(other);
+            Self::from_handles(m, &mut v)
+        };
         if !MEMO.put(key, r.0.get() as u64) {
             count(Count::AndMemoLostStores, 1);
         }
         r
+    }
+
+    /// `self ∧ other` in DNF when no key of a member of `self` is a key of a member of
+    /// `other`, neither being "never" or "always": every pairwise conjunction, with nothing to
+    /// minimize.
+    ///
+    /// A conjunction `a ∧ b` holds exactly `a`'s guards on `self`'s keys and `b`'s on
+    /// `other`'s, so if it implies `a' ∧ b'`, each guard of `a'` is implied by one of `a`'s
+    /// and each of `b'`'s by one of `b`'s: `a` implies `a'` and `b` implies `b'`, and in
+    /// antichains that makes them equal. So the conjunctions are distinct and none implies
+    /// another.
+    fn products_apart(&self, other: &Conds) -> Conds {
+        let mut v: Vec<u32> = Vec::with_capacity(self.len() * other.len());
+        for a in self.members() {
+            for b in other.members() {
+                v.push(a.and(b).raw());
+            }
+        }
+        v.sort_unstable();
+        Self::intern_handles(&v)
     }
 
     /// The handles of the pairwise conjunctions of the members of `self` and `other`, less
