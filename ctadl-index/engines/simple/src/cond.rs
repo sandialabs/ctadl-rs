@@ -733,6 +733,9 @@ fn strictly_within(g: &GuardRec, h: &GuardRec) -> bool {
 /// Guards' words, on the stack while there are few.
 type Words = SmallVec<[u64; 16]>;
 
+/// The most guards of a [`Cond::and_apart`] merged on the stack.
+const APART_MAX: usize = 16;
+
 /// Collects words by pushing them, which is inlined. `collect` would call
 /// `SmallVec::extend`, which for an iterator of only the standard library's types the
 /// profiles that optimize only this crate link from an unoptimized dependency.
@@ -1390,6 +1393,46 @@ impl Cond {
         let r = Self::from_slice(&mut v);
         let stored = OP_MEMO.put(Tag::CondAnd, key, r.raw());
         (r, false, !stored)
+    }
+
+    /// `self ∧ other` when no key of one is a key of the other, neither being `true`: their
+    /// guards merged, with nothing to drop. Interned directly from both records, without the
+    /// memo: a large product makes mostly new conditions, which would only evict entries.
+    fn and_apart(&self, other: &Cond) -> Cond {
+        let (Some(a), Some(b)) = (self.rec(), other.rec()) else {
+            return self.and(other);
+        };
+        let (aw, bw) = (&a.words[1..], &b.words[1..]);
+        let n = aw.len() + bw.len();
+        if n > APART_MAX {
+            return self.and(other);
+        }
+        // The two sorted runs of words merged, and the guards alongside.
+        let mut ws = [0u64; APART_MAX];
+        let mut gs = [None; APART_MAX];
+        let (mut i, mut j) = (0, 0);
+        for k in 0..n {
+            let from_a = j == bw.len() || i < aw.len() && aw[i] < bw[j];
+            (ws[k], gs[k]) = if from_a {
+                i += 1;
+                (aw[i - 1], Some(a.guards[i - 1]))
+            } else {
+                j += 1;
+                (bw[j - 1], Some(b.guards[j - 1]))
+            };
+        }
+        let ws = &ws[..n];
+        let id = CONDS.intern(
+            hash_words(ws),
+            |r| &r.words[1..] == ws,
+            |_, arena| CondRec {
+                words: arena
+                    .words
+                    .alloc((0..n + 1).map(|k| if k == 0 { a.words[0] | b.words[0] } else { ws[k - 1] })),
+                guards: arena.guards.alloc(gs[..n].iter().map(|g| g.expect("merged"))),
+            },
+        );
+        Self(NonZeroU32::new(id))
     }
 
     /// `self ∧ g`.
@@ -2565,7 +2608,7 @@ impl Conds {
         let mut v: Vec<u32> = Vec::with_capacity(self.len() * other.len());
         for a in self.members() {
             for b in other.members() {
-                v.push(a.and(b).raw());
+                v.push(a.and_apart(b).raw());
             }
         }
         sort_handles(&mut v);
