@@ -46,16 +46,16 @@ use std::borrow::{Borrow, Cow};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::hash::{BuildHasher, Hash};
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
-use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
+use std::ptr;
+use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64};
 
 use ascent::Lattice;
 use ctadl_index::facts::{CallTargetObject, FlowVariable, FunctionId, Path, Root, Str};
 use ctadl_index::index_engine::profile::CondsWork;
 use ctadl_ir::cir::{Offset, PathSegment};
-use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
 use crate::access_path::{AccessPath, Base, BaseExt, Constraint, Cx, IdNames, Names, Show};
@@ -534,9 +534,87 @@ impl fmt::Display for DebugPath<'_> {
 /// index and tag from its high half.
 #[inline]
 fn hash_of<T: Hash + ?Sized>(t: &T) -> u64 {
-    let h = FxBuildHasher.hash_one(t);
-    let m = (h as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    (m as u64) ^ ((m >> 64) as u64)
+    let mut h = Mix(0);
+    t.hash(&mut h);
+    h.finish()
+}
+
+/// FxHash's step per word, and a 128-bit fold to finish, so every output bit depends on
+/// every input bit.
+struct Mix(u64);
+
+impl Mix {
+    #[inline]
+    fn add(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for Mix {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes(c.try_into().expect("8 bytes")));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(b) ^ (rest.len() as u64) << 56);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, x: u8) {
+        self.add(x as u64);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, x: u16) {
+        self.add(x as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, x: u32) {
+        self.add(x as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, x: u64) {
+        self.add(x);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        self.add(x as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let m = (self.0 as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (m as u64) ^ ((m >> 64) as u64)
+    }
+}
+
+/// [`hash_of`] a [`Conds`]' members.
+#[inline]
+fn hash_words_u32(cs: &[Cond]) -> u64 {
+    let mut h = Mix(cs.len() as u64);
+    for c in cs {
+        h.add(c.raw() as u64);
+    }
+    h.finish()
+}
+
+/// [`hash_of`] a slice of words.
+#[inline]
+fn hash_words(ws: &[u64]) -> u64 {
+    let mut h = Mix(ws.len() as u64);
+    for &w in ws {
+        h.add(w);
+    }
+    h.finish()
 }
 
 /// A guard in [`GUARDS`] and its word.
@@ -588,30 +666,40 @@ fn key_run_end(gs: &[u64], i: usize) -> usize {
 /// `v` sorted, without duplicates, and without a guard another one implies: a [`Cond`]'s
 /// guards.
 fn canonicalize(v: &mut Words) {
+    if v.len() < 2 {
+        return;
+    }
     v.sort_unstable();
     v.dedup();
     // Only a wide guard is implied by a guard other than itself.
     if v.iter().all(|&w| w & WIDE == 0) {
         return;
     }
-    let mut keep = Words::new();
+    let mut out = 0;
     let mut i = 0;
     while i < v.len() {
         let end = key_run_end(v, i);
-        let run = &v[i..end];
-        for (a, &g) in run.iter().enumerate() {
-            if g & WIDE == 0
-                || !run
-                    .iter()
-                    .enumerate()
-                    .any(|(b, &h)| a != b && gref(g).outcomes_within(gref(h)))
-            {
-                keep.push(g);
+        if end - i == 1 {
+            v[out] = v[i];
+            out += 1;
+        } else {
+            // Decide the whole run before overwriting any of it.
+            let run: Words = v[i..end].into();
+            for (a, &g) in run.iter().enumerate() {
+                if g & WIDE == 0
+                    || !run
+                        .iter()
+                        .enumerate()
+                        .any(|(b, &h)| a != b && gref(g).outcomes_within(gref(h)))
+                {
+                    v[out] = g;
+                    out += 1;
+                }
             }
         }
         i = end;
     }
-    *v = keep;
+    v.truncate(out);
 }
 
 /// The strongest conjunction of guards that both `a` and `b` imply, canonical: on each key both
@@ -725,10 +813,19 @@ impl Arena for CondArena {
 
 static CONDS: Interner<CondRec, CondArena, 64, 32> = Interner::new();
 
-immortal::id_handle! {
-    /// The members of a [`Conds`] other than "never" and "always".
-    struct CondsId([Cond]) in 64 shards;
+/// [`CONDS_SETS`]' slices.
+struct MemberArena(Bump<Cond>);
+
+impl Arena for MemberArena {
+    const EMPTY: Self = MemberArena(Bump::new());
+
+    fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
 }
+
+/// The members of each [`Conds`] other than "never" and "always", sorted by handle.
+static CONDS_SETS: Interner<&'static [Cond], MemberArena, 64, 32> = Interner::new();
 
 /// The entries and heap bytes of the conditions' interners, which never free. `Cond` counts
 /// the guards' and keys' interners too.
@@ -738,7 +835,7 @@ pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
         entries: c.entries,
         bytes: c.bytes + g.bytes + k.bytes,
     };
-    [("Cond", cond), ("Conds", CondsId::stats())]
+    [("Cond", cond), ("Conds", CONDS_SETS.stats())]
 }
 
 /// The Bloom bit of a guard's key.
@@ -752,6 +849,7 @@ fn key_bit(w: u64) -> u64 {
 ///
 /// A handle to the interned guards (`None` for `true`). `Ord` compares the guards by content.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
+#[repr(transparent)]
 pub struct Cond(Option<NonZeroU32>);
 
 impl PartialOrd for Cond {
@@ -816,7 +914,7 @@ impl Cond {
         if gs.is_empty() {
             return Self::always();
         }
-        let h = hash_of(gs);
+        let h = hash_words(gs);
         let id = CONDS.intern(
             h,
             |r| &r.words[1..] == gs,
@@ -1063,6 +1161,8 @@ enum Tag {
     JoinDnf,
     JoinCartesian,
     FirstOpen,
+    Covers,
+    PartialCmp,
 }
 
 #[inline]
@@ -1254,10 +1354,11 @@ static LIST_MEMO: ListMemo = ListMemo::new();
 
 // -- Counters ----------------------------------------------------------------------------------
 
-/// What [`work`] counts.
+/// What [`work`] counts. `and` calls are the sum of the trivial ones, the memo's hits and its
+/// misses, so each call bumps one counter.
 #[derive(Clone, Copy)]
 enum Count {
-    AndCalls,
+    AndTrivial,
     AndMemoHits,
     AndMemoMisses,
     AndMemoLostStores,
@@ -1267,8 +1368,8 @@ enum Count {
 
 const COUNTS: usize = Count::CartesianMerges as usize + 1;
 
-/// One thread's counts, on a cache line of its own: a thread bumps only its own stripe, so the
-/// threads of a parallel fixpoint never contend for a counter. Threads past [`STRIPES`] share.
+/// Counts on a cache line of their own. A thread bumps the stripe its stack lies in, so the
+/// threads of a parallel fixpoint seldom share one, and no thread-local is read.
 #[repr(align(128))]
 struct Stripe([AtomicU64; COUNTS]);
 
@@ -1277,30 +1378,27 @@ const STRIPES: usize = 64;
 static STRIPE: [Stripe; STRIPES] =
     [const { Stripe([const { AtomicU64::new(0) }; COUNTS]) }; STRIPES];
 
-static NEXT_STRIPE: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static MY_STRIPE: &'static Stripe =
-        &STRIPE[NEXT_STRIPE.fetch_add(1, atomic::Ordering::Relaxed) % STRIPES];
-}
-
 #[inline]
 fn count(c: Count, n: u64) {
-    MY_STRIPE.with(|s| s.0[c as usize].fetch_add(n, atomic::Ordering::Relaxed));
+    let here = 0u8;
+    // Threads' stacks are disjoint regions of at least 512 KiB.
+    let stripe = (ptr::from_ref(&here) as usize >> 19) % STRIPES;
+    STRIPE[stripe].0[c as usize].fetch_add(n, atomic::Ordering::Relaxed);
 }
 
 /// The [`Conds`] work counted so far in this process, never reset.
 pub fn work() -> CondsWork {
-    let sum = |c: Count| {
+    let sum = |c: Count| -> u64 {
         STRIPE
             .iter()
             .map(|s| s.0[c as usize].load(atomic::Ordering::Relaxed))
             .sum()
     };
+    let (hits, misses) = (sum(Count::AndMemoHits), sum(Count::AndMemoMisses));
     CondsWork {
-        and_calls: sum(Count::AndCalls),
-        and_memo_hits: sum(Count::AndMemoHits),
-        and_memo_misses: sum(Count::AndMemoMisses),
+        and_calls: sum(Count::AndTrivial) + hits + misses,
+        and_memo_hits: hits,
+        and_memo_misses: misses,
         and_memo_lost_stores: sum(Count::AndMemoLostStores),
         joins: sum(Count::Joins),
         cartesian_merges: sum(Count::CartesianMerges),
@@ -1314,10 +1412,11 @@ pub fn work() -> CondsWork {
 /// (bottom); `{true}` is "always" (top). In [`CondMode::Cartesian`] it holds
 /// at most one condition.
 ///
-/// A handle: `NEVER` and `ALWAYS` are reserved, and any other is a `CondsId`'s, which is at
+/// A handle: `NEVER` and `ALWAYS` are reserved, and any other is a [`CONDS_SETS`] id, which is at
 /// least 64 (ids are `(local + 1) << 6 | shard` over 64 shards). The members are sorted by
 /// handle.
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[repr(transparent)]
 pub struct Conds(NonZeroU32);
 
 /// The empty antichain's handle.
@@ -1362,15 +1461,22 @@ impl Conds {
         match min {
             [] => Self::default(),
             [c] if c.is_always() => Self::always(),
-            _ => Self(NonZeroU32::new(CondsId::intern(min).raw()).expect("ids are never 0")),
+            _ => {
+                let h = hash_words_u32(min);
+                let id = CONDS_SETS.intern(
+                    h,
+                    |r| *r == min,
+                    |_, arena| arena.0.alloc(min.iter().cloned()),
+                );
+                Self(NonZeroU32::new(id).expect("ids are never 0"))
+            }
         }
     }
 
     fn intern_handles(min: &[u32]) -> Self {
-        // SAFETY: `Cond` is a `u32` (`Option<CondId>`, `CondId` a `NonZeroU32` newtype), and
-        // each of `min` is a `Cond`'s `raw`.
         const _: () = assert!(size_of::<Cond>() == 4);
-        // SAFETY: as above; 0 is `None`, `true`.
+        // SAFETY: `Cond` is a `repr(transparent)` `Option<NonZeroU32>`, which is a `u32` with
+        // `None` as 0, and each of `min` is a `Cond`'s `raw`.
         let conds = unsafe { std::slice::from_raw_parts(min.as_ptr().cast::<Cond>(), min.len()) };
         Self::intern(conds)
     }
@@ -1381,9 +1487,9 @@ impl Conds {
         match self.0.get() {
             NEVER => &[],
             ALWAYS => &ALWAYS_MEMBERS,
-            // SAFETY: a handle that is not reserved was made by `intern` from a `CondsId`'s
-            // bits, and its holder happens after that id was issued.
-            raw => unsafe { CondsId::from_raw_unchecked(raw) }.get(),
+            // A handle that is not reserved is an id `CONDS_SETS` issued, and its holder
+            // happens after that.
+            raw => CONDS_SETS.get(raw),
         }
     }
 
@@ -1495,19 +1601,31 @@ impl Conds {
     /// Some member of `self` is implied by `c`: the fact already holds
     /// whenever `c` does.
     pub fn covers(&self, c: &Cond) -> bool {
-        self.members().iter().any(|k| k.implied_by(c))
+        let ms = self.members();
+        if ms.len() <= 2 {
+            return ms.iter().any(|k| k.implied_by(c));
+        }
+        let key = [tag(Tag::Covers) | c.raw() as u64, self.0.get() as u64];
+        if let Some(v) = MEMO.get(key) {
+            return v != 0;
+        }
+        let r = ms.iter().any(|k| k.implied_by(c));
+        MEMO.put(key, r as u64);
+        r
     }
 
     /// `self ∧ other`: pairwise conjunction, normalized.
     pub fn and(&self, other: &Conds) -> Conds {
-        count(Count::AndCalls, 1);
         if other.holds_always() || self == other {
+            count(Count::AndTrivial, 1);
             return self.clone();
         }
         if self.holds_always() {
+            count(Count::AndTrivial, 1);
             return other.clone();
         }
         if self.is_empty() || other.is_empty() {
+            count(Count::AndTrivial, 1);
             return Self::default();
         }
         // The key is unordered: `and` is commutative.
@@ -1621,14 +1739,29 @@ impl PartialOrd for Conds {
         if self == other {
             return Some(Ordering::Equal);
         }
+        let key = [
+            tag(Tag::PartialCmp),
+            (self.0.get() as u64) << 32 | other.0.get() as u64,
+        ];
+        let decode = |v: u64| match v {
+            1 => Some(Ordering::Less),
+            2 => Some(Ordering::Equal),
+            3 => Some(Ordering::Greater),
+            _ => None,
+        };
+        if let Some(v) = MEMO.get(key) {
+            return decode(v);
+        }
         let le = self.members().iter().all(|c| other.covers(c));
         let ge = other.members().iter().all(|c| self.covers(c));
-        match (le, ge) {
-            (true, true) => Some(Ordering::Equal),
-            (true, false) => Some(Ordering::Less),
-            (false, true) => Some(Ordering::Greater),
-            (false, false) => None,
-        }
+        let v = match (le, ge) {
+            (true, true) => 2,
+            (true, false) => 1,
+            (false, true) => 3,
+            (false, false) => 0,
+        };
+        MEMO.put(key, v);
+        decode(v)
     }
 }
 
@@ -1667,10 +1800,9 @@ impl crate::lat::LatTop for Conds {
     /// does not matter. The whole list is memoized too.
     fn join_all(ls: Vec<Self>) -> Self {
         let n = ls.len();
-        let mut it = ls.into_iter();
-        let mut l = it.next().expect("a value to join");
+        assert!(n > 0, "a value to join");
         if n == 1 {
-            return l;
+            return ls.into_iter().next().expect("one value");
         }
         count(Count::Joins, n as u64 - 1);
         let m = mode();
@@ -1678,19 +1810,19 @@ impl crate::lat::LatTop for Conds {
             CondMode::Dnf => ListTag::JoinAllDnf,
             CondMode::Cartesian => ListTag::JoinAllCartesian,
         };
-        let mut keys: SmallVec<[u32; LIST_MAX]> = SmallVec::new();
-        if n <= LIST_MAX {
-            keys.push(l.0.get());
-            keys.extend(it.as_slice().iter().map(|x| x.0.get()));
-            if let Some(raw) = LIST_MEMO.get(t, &keys) {
-                return Self::from_raw(raw);
-            }
+        // SAFETY: `Conds` is a `repr(transparent)` `NonZeroU32`.
+        let keys = unsafe { std::slice::from_raw_parts(ls.as_ptr().cast::<u32>(), n) };
+        if n <= LIST_MAX
+            && let Some(raw) = LIST_MEMO.get(t, keys)
+        {
+            return Self::from_raw(raw);
         }
-        for x in it {
-            l = l.join_memo(&x);
+        let mut l = ls[0].clone();
+        for x in &ls[1..] {
+            l = l.join_memo(x);
         }
         if n <= LIST_MAX {
-            LIST_MEMO.put(t, &keys, l.0.get());
+            LIST_MEMO.put(t, keys, l.0.get());
         }
         l
     }
