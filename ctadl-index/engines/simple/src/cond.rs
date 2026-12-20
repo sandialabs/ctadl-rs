@@ -1838,6 +1838,8 @@ static OP_MEMO: Memo16<OP_SLOTS> = Memo16::new();
 /// it, and releases it even; a reader accepts a slot only if the sequence was even before and
 /// unchanged after. So a torn entry is never returned, and a writer that loses the race simply
 /// does not store. No key is 0 (each has a [`Tag`]), so an unwritten slot never matches.
+/// A sequence is 32 bits, so a reader stalled between its two loads for 2^31 writes to its
+/// slot could take a torn entry; at tens of nanoseconds a write, that is a stall of a minute.
 struct Memo([MemoSlot; 1 << MEMO_BITS]);
 
 struct MemoSlot {
