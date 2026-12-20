@@ -734,7 +734,7 @@ impl Cond {
 
     /// The condition of `gs`, which are already canonical.
     fn intern(gs: &[Guard]) -> Self {
-        Self((!gs.is_empty()).then(|| GuardsId::intern(gs)))
+        Self((!gs.is_empty()).then(|| intern_guards(gs)))
     }
 
     pub fn from_guards(guards: impl IntoIterator<Item = Guard>) -> Self {
@@ -1035,6 +1035,50 @@ impl Memo {
 /// [`Conds::and`] of two handles, one memo per [`CondMode`]: the mode decides the result.
 static AND_MEMO: [Memo; 2] = [Memo::new(), Memo::new()];
 
+/// A slice's handle by its 64-bit hash, in front of an interner: a hit, checked against the
+/// interned value, takes no lock.
+static GUARDS_CACHE: Memo = Memo::new();
+static CONDS_CACHE: Memo = Memo::new();
+
+/// The hash of `v`, never 0.
+#[inline]
+fn hash_key<T: Hash + ?Sized>(v: &T) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    v.hash(&mut h);
+    h.finish() | 1
+}
+
+/// `GuardsId::intern(gs)`, through [`GUARDS_CACHE`].
+fn intern_guards(gs: &[Guard]) -> GuardsId {
+    let key = hash_key(gs);
+    if let Some(raw) = GUARDS_CACHE.get(key) {
+        // SAFETY: the cache holds only handles' bits.
+        let id = unsafe { GuardsId::from_raw_unchecked(raw) };
+        if id.get() == gs {
+            return id;
+        }
+    }
+    let id = GuardsId::intern(gs);
+    GUARDS_CACHE.put(key, id.raw());
+    id
+}
+
+/// `CondsId::intern(cs)`, through [`CONDS_CACHE`].
+fn intern_conds(cs: &[Cond]) -> CondsId {
+    let key = hash_key(cs);
+    if let Some(raw) = CONDS_CACHE.get(key) {
+        // SAFETY: the cache holds only handles' bits.
+        let id = unsafe { CondsId::from_raw_unchecked(raw) };
+        if id.get() == cs {
+            return id;
+        }
+    }
+    let id = CondsId::intern(cs);
+    CONDS_CACHE.put(key, id.raw());
+    id
+}
+
 /// [`Cond::lub`] of two handles.
 static LUB_MEMO: Memo = Memo::new();
 
@@ -1165,7 +1209,7 @@ impl Conds {
             [] => Self::default(),
             [c] => Self::of_one(c),
             _ => {
-                let raw = CondsId::intern(min).raw();
+                let raw = intern_conds(min).raw();
                 assert!(raw < MANY, "too many antichains");
                 Self(NonZeroU32::new(raw | MANY).expect("ids are never 0"))
             }
