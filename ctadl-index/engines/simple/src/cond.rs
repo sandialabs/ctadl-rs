@@ -1564,8 +1564,34 @@ impl Conds {
     /// alternative has a guard on, the union of one guard of each, for each
     /// choice of those guards, less the unions another implies.
     pub fn from_conds_in(m: CondMode, conds: impl IntoIterator<Item = Cond>) -> Self {
+        if m == CondMode::Cartesian {
+            return Self::cartesian_fold(conds.into_iter());
+        }
         let mut v: Handles = conds.into_iter().map(|c| c.raw()).collect();
         Self::from_handles(m, &mut v)
+    }
+
+    /// The Cartesian merge of `conds`, folded in the order given: the lub is commutative and
+    /// associative, and `lub(a, a) = a`, so nothing needs sorting or deduplicating, and each
+    /// pair is memoized.
+    fn cartesian_fold(mut conds: impl Iterator<Item = Cond>) -> Self {
+        let Some(mut cur) = conds.next() else {
+            return Self::default();
+        };
+        let mut merged = false;
+        for c in conds {
+            if cur.is_always() {
+                break;
+            }
+            if c != cur {
+                merged = true;
+                cur = cur.lub(&c);
+            }
+        }
+        if merged {
+            count(Count::CartesianMerges, 1);
+        }
+        Self::of_one(&cur)
     }
 
     /// [`from_conds_in`](Self::from_conds_in) of the conditions whose handles are `v`.
