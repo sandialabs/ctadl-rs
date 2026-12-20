@@ -2101,8 +2101,15 @@ impl Conds {
     }
 
     /// Every member of `self` is implied by some member of `other`.
+    ///
+    /// Both are sorted by handle, so a walk of `other` alongside finds the members both have
+    /// without a lookup.
     fn all_covered_by(&self, other: &Conds) -> bool {
-        self.with_filters().all(|(c, f)| other.covers_f(c, f))
+        let mut theirs = other.members().map(Cond::raw).peekable();
+        self.with_filters().all(|(c, f)| {
+            while theirs.next_if(|&k| k < c.raw()).is_some() {}
+            theirs.peek() == Some(&c.raw()) || other.covers_f(c, f)
+        })
     }
 
     /// [`covers_f`](Self::covers_f) by looking up subsets. A member without a guard with more
@@ -2605,7 +2612,17 @@ impl Conds {
                 fi + fresh[fi..].partition_point(|(b, _)| b.raw() < hi)
             };
             let members = || ch.members().iter().zip(ch.filters);
-            if cur.is_empty() && fend == fi && !members().any(|(a, &af)| stale(a, af)) {
+            // Whether some member's filter admits some fresh one: a pass over the filters
+            // without an early exit, which vectorizes, before any member is read.
+            let admits = || {
+                fresh
+                    .iter()
+                    .any(|(_, bf)| ch.filters.iter().fold(false, |acc, af| acc | (bf & !af == 0)))
+            };
+            if cur.is_empty()
+                && fend == fi
+                && !(admits() && members().any(|(a, &af)| stale(a, af)))
+            {
                 // No cut is pending and nothing changes here.
                 out.push(id);
                 continue;
