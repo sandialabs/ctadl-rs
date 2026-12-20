@@ -939,11 +939,11 @@ static CONDS: Interner<CondRec, CondArena, 64, 32> = Interner::new();
 /// on the members, and an antichain that differs from another in a few members shares the rest
 /// of its chunks.
 struct CondsRec {
-    /// Flat: the members. Chunked: empty.
-    members: &'static [Cond],
+    /// Flat: the members' handles ([`members`](Self::members)). Chunked: its chunks' ids, in
+    /// order ([`chunks`](Self::chunks)).
+    items: &'static [u32],
+    /// Flat: each member's filter, so never empty. Chunked: empty.
     filters: &'static [u64],
-    /// Chunked: its chunks' ids, in order. Flat: empty.
-    chunks: &'static [u32],
     /// The number of members.
     len: u32,
     /// The members with a guard with more than one outcome, as sorted [`wide_entry`]s.
@@ -1031,31 +1031,46 @@ fn chunk_ends_at(run: &[Cond]) -> bool {
 }
 
 impl CondsRec {
+    /// Flat: the members. Chunked: empty.
+    #[inline]
+    fn members(&self) -> &'static [Cond] {
+        if self.filters.is_empty() {
+            return &[];
+        }
+        // SAFETY: a flat record's items are its members' handles, and `Cond` is a
+        // `repr(transparent)` `Option<NonZeroU32>` whose bits are its handle.
+        unsafe { std::slice::from_raw_parts(self.items.as_ptr().cast::<Cond>(), self.items.len()) }
+    }
+
+    /// Chunked: its chunks' ids. Flat: empty.
+    #[inline]
+    fn chunks(&self) -> &'static [u32] {
+        if self.filters.is_empty() { self.items } else { &[] }
+    }
+
     /// The members, each with its filter, in order.
     #[inline]
-    fn each(&'static self) -> impl Iterator<Item = (&'static Cond, u64)> {
-        self.members
-            .iter()
-            .zip(self.filters.iter().copied())
-            .chain(self.chunks.iter().flat_map(|&id| {
-                let r = CONDS_SETS.get(id);
-                r.members.iter().zip(r.filters.iter().copied())
-            }))
+    fn each(&'static self) -> WithFilters<'static> {
+        WithFilters {
+            cur: self.members(),
+            filters: self.filters,
+            chunks: self.chunks(),
+        }
     }
 
     /// Whether the condition with handle `raw` is a member.
     fn contains(&'static self, raw: u32) -> bool {
         let find = |ms: &[Cond]| ms.binary_search_by_key(&raw, Cond::raw).is_ok();
-        if self.chunks.is_empty() {
-            return find(self.members);
+        if self.chunks().is_empty() {
+            return find(self.members());
         }
         // The first chunk whose last member is not below `raw`.
         let i = self
-            .chunks
-            .partition_point(|&id| CONDS_SETS.get(id).members.last().map_or(0, Cond::raw) < raw);
-        self.chunks
+            .chunks()
+            .partition_point(|&id| CONDS_SETS.get(id).members().last().map_or(0, Cond::raw) < raw);
+        self.chunks()
             .get(i)
-            .is_some_and(|&id| find(CONDS_SETS.get(id).members))
+            .is_some_and(|&id| find(CONDS_SETS.get(id).members()))
     }
 
     /// Some member is implied by `c`, whose filter is `f`.
@@ -1071,22 +1086,77 @@ impl CondsRec {
     }
 }
 
+/// The members of an antichain: the current run, then the chunks still to come.
+struct Members<'a> {
+    cur: &'a [Cond],
+    chunks: &'static [u32],
+}
+
+impl<'a> Iterator for Members<'a> {
+    type Item = &'a Cond;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a Cond> {
+        loop {
+            if let [c, rest @ ..] = self.cur {
+                self.cur = rest;
+                return Some(c);
+            }
+            let (&id, rest) = self.chunks.split_first()?;
+            self.chunks = rest;
+            self.cur = CONDS_SETS.get(id).members();
+        }
+    }
+}
+
+/// The members of an antichain with their [`Cond::filter`]s, read from the record where it
+/// has them: the current run, then the chunks still to come.
+struct WithFilters<'a> {
+    cur: &'a [Cond],
+    /// The current run's filters; empty for a run whose filters are not stored.
+    filters: &'static [u64],
+    chunks: &'static [u32],
+}
+
+impl<'a> Iterator for WithFilters<'a> {
+    type Item = (&'a Cond, u64);
+
+    #[inline]
+    fn next(&mut self) -> Option<(&'a Cond, u64)> {
+        loop {
+            if let [c, rest @ ..] = self.cur {
+                self.cur = rest;
+                let f = match self.filters {
+                    [f, fs @ ..] => {
+                        self.filters = fs;
+                        *f
+                    }
+                    [] => c.filter(),
+                };
+                return Some((c, f));
+            }
+            let (&id, rest) = self.chunks.split_first()?;
+            self.chunks = rest;
+            let r = CONDS_SETS.get(id);
+            (self.cur, self.filters) = (r.members(), r.filters);
+        }
+    }
+}
+
 /// [`CONDS_SETS`]' slices.
 struct CondsArena {
-    members: Bump<Cond>,
+    items: Bump<u32>,
     filters: Bump<u64>,
-    chunks: Bump<u32>,
 }
 
 impl Arena for CondsArena {
     const EMPTY: Self = CondsArena {
-        members: Bump::new(),
+        items: Bump::new(),
         filters: Bump::new(),
-        chunks: Bump::new(),
     };
 
     fn bytes(&self) -> usize {
-        self.members.bytes() + self.filters.bytes() + self.chunks.bytes()
+        self.items.bytes() + self.filters.bytes()
     }
 }
 
@@ -1880,11 +1950,10 @@ impl Conds {
             unsafe { std::slice::from_raw_parts(chunks.as_ptr().cast::<Cond>(), chunks.len()) };
         let id = CONDS_SETS.intern(
             hash_words_u32(as_conds) ^ 0x5bd1_e995,
-            |r| r.chunks == chunks,
+            |r| r.chunks() == chunks,
             |_, arena| CondsRec {
-                members: &[],
+                items: arena.items.alloc(chunks.iter().copied()),
                 filters: &[],
-                chunks: arena.chunks.alloc(chunks.iter().copied()),
                 len: len as u32,
                 wides: wides.unwrap_or_else(|| {
                     let mut ws: SmallVec<[u64; 16]> = chunks
@@ -1906,11 +1975,10 @@ impl Conds {
     fn intern_flat(min: &[Cond]) -> u32 {
         CONDS_SETS.intern(
             hash_words_u32(min),
-            |r| r.members == min,
+            |r| r.members() == min,
             |_, arena| CondsRec {
-                members: arena.members.alloc(min.iter().cloned()),
+                items: arena.items.alloc(min.iter().map(Cond::raw)),
                 filters: arena.filters.alloc(min.iter().map(Cond::filter)),
-                chunks: &[],
                 len: min.len() as u32,
                 wides: {
                     let mut ws: SmallVec<[u64; 16]> =
@@ -1933,11 +2001,17 @@ impl Conds {
 
     /// The members, in order, read without a lock.
     #[inline]
-    fn members(&self) -> impl Iterator<Item = &Cond> {
-        let chunks = self.rec().map_or(&[][..], |r| r.chunks);
-        self.head()
-            .iter()
-            .chain(chunks.iter().flat_map(|&id| CONDS_SETS.get(id).members))
+    fn members(&self) -> Members<'_> {
+        match self.rec() {
+            Some(r) => Members {
+                cur: r.members(),
+                chunks: r.chunks(),
+            },
+            None => Members {
+                cur: self.head(),
+                chunks: &[],
+            },
+        }
     }
 
     /// The members of an antichain that is not chunked; empty for a chunked one.
@@ -1948,7 +2022,7 @@ impl Conds {
             ALWAYS => &ALWAYS_MEMBERS,
             // A handle with `MANY` is an id `CONDS_SETS` issued, and its holder happens after
             // that.
-            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).members,
+            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).members(),
             // SAFETY: any other handle is a `Cond`'s bits (`of_one`), and `Cond` is a
             // `repr(transparent)` `Option<NonZeroU32>` whose `Some` has the same bits.
             _ => std::slice::from_ref(unsafe { &*(self as *const Conds).cast::<Cond>() }),
@@ -1964,16 +2038,15 @@ impl Conds {
 
     /// The members, each with its [`Cond::filter`].
     #[inline]
-    fn with_filters<'a>(&'a self) -> impl Iterator<Item = (&'a Cond, u64)> {
-        let rec = self.rec();
-        let one = match rec {
-            Some(_) => &[][..],
-            None => self.head(),
-        };
-        one.iter().map(|c| (c, c.filter())).chain(
-            rec.into_iter()
-                .flat_map(|r| r.each().map(|(c, f)| -> (&'a Cond, u64) { (c, f) })),
-        )
+    fn with_filters(&self) -> WithFilters<'_> {
+        match self.rec() {
+            Some(r) => r.each(),
+            None => WithFilters {
+                cur: self.head(),
+                filters: &[],
+                chunks: &[],
+            },
+        }
     }
 
     /// Some member is implied by `c`, whose filter is `f`.
@@ -2450,7 +2523,7 @@ impl Conds {
                 .any(|(b, bf)| bf & !af == 0 && b.implied_by(a))
         };
         if let Some(rec) = self.rec()
-            && !rec.chunks.is_empty()
+            && !rec.chunks().is_empty()
         {
             return Self::rejoin_chunks(rec, fresh, stale);
         }
@@ -2476,7 +2549,7 @@ impl Conds {
         fresh: &[(Cond, u64)],
         stale: impl Fn(&Cond, u64) -> bool,
     ) -> Conds {
-        let mut out: SmallVec<[u32; 64]> = SmallVec::with_capacity(rec.chunks.len() + 2);
+        let mut out: SmallVec<[u32; 64]> = SmallVec::with_capacity(rec.chunks().len() + 2);
         let mut cur: SmallVec<[Cond; CHUNK_MAX]> = SmallVec::new();
         let push = |out: &mut SmallVec<[u32; 64]>, cur: &mut SmallVec<[Cond; CHUNK_MAX]>, c: &Cond| {
             cur.push(c.clone());
@@ -2487,16 +2560,16 @@ impl Conds {
         };
         let (mut fi, mut removed) = (0, 0);
         let mut wide_changed = fresh.iter().any(|(b, _)| b.has_wide());
-        for (i, &id) in rec.chunks.iter().enumerate() {
+        for (i, &id) in rec.chunks().iter().enumerate() {
             let ch = CONDS_SETS.get(id);
             // The fresh members up to this chunk's last, or all that are left in the last one.
-            let fend = if i + 1 == rec.chunks.len() {
+            let fend = if i + 1 == rec.chunks().len() {
                 fresh.len()
             } else {
-                let hi = ch.members[ch.members.len() - 1].raw();
+                let hi = ch.members()[ch.members().len() - 1].raw();
                 fi + fresh[fi..].partition_point(|(b, _)| b.raw() < hi)
             };
-            let members = || ch.members.iter().zip(ch.filters);
+            let members = || ch.members().iter().zip(ch.filters);
             if cur.is_empty() && fend == fi && !members().any(|(a, &af)| stale(a, af)) {
                 // No cut is pending and nothing changes here.
                 out.push(id);
@@ -2539,7 +2612,7 @@ impl Conds {
         }
         let flat: SmallVec<[Cond; CHUNKED_FROM]> = out
             .iter()
-            .flat_map(|&id| CONDS_SETS.get(id).members)
+            .flat_map(|&id| CONDS_SETS.get(id).members())
             .cloned()
             .collect();
         Self::intern(&flat)
