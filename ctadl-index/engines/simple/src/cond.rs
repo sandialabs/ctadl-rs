@@ -168,25 +168,40 @@ impl<T: Outcome> Outcomes<T> {
             .is_ok()
     }
 
-    /// `self ⊆ other`.
+    /// `self ⊆ other`. A merge walk, or, when `other` is many times larger, a galloping
+    /// search for each of `self` from where the last one was found: `O(a log(b / a))`.
     fn is_subset(&self, other: &Self) -> bool {
         let (a, b) = (self.as_slice(), other.as_slice());
         if a.len() > b.len() {
             return false;
         }
-        let mut it = b.iter();
-        a.iter()
-            .all(|x| it.by_ref().find(|y| y.outcome_cmp(x) != Ordering::Less) == Some(x))
+        if b.len() < 16 * a.len() {
+            let mut it = b.iter();
+            return a
+                .iter()
+                .all(|x| it.by_ref().find(|y| y.outcome_cmp(x) != Ordering::Less) == Some(x));
+        }
+        let mut lo = 0;
+        a.iter().all(|x| {
+            // Gallop to a window `b[lo + step / 2 .. lo + step]` that holds `x` if `b` does.
+            let mut step = 1;
+            while lo + step < b.len() && b[lo + step].outcome_cmp(x) == Ordering::Less {
+                step *= 2;
+            }
+            let start = lo + step / 2;
+            let end = (lo + step + 1).min(b.len());
+            match b[start..end].binary_search_by(|y| y.outcome_cmp(x)) {
+                Ok(i) => {
+                    lo = start + i + 1;
+                    true
+                }
+                Err(_) => false,
+            }
+        })
     }
 
-    /// `self ∪ other`.
-    fn union(&self, other: &Self) -> Self {
-        if self.is_subset(other) {
-            return other.clone();
-        }
-        if other.is_subset(self) {
-            return self.clone();
-        }
+    /// `self ∪ other`, neither a subset of the other.
+    fn union_unordered(&self, other: &Self) -> Self {
         let (a, b) = (self.as_slice(), other.as_slice());
         let mut v = Vec::with_capacity(a.len() + b.len());
         let (mut i, mut j) = (0, 0);
@@ -442,17 +457,17 @@ impl Guard {
     }
 
     /// The guard of this key whose outcomes are both guards' outcomes. Both
-    /// have one key.
+    /// have one key, and neither's outcomes are a subset of the other's.
     fn union(&self, other: &Guard) -> Guard {
         match (self, other) {
             (Guard::Class { recv, classes }, Guard::Class { classes: c2, .. }) => Guard::Class {
                 recv: *recv,
-                classes: classes.union(c2),
+                classes: classes.union_unordered(c2),
             },
             (Guard::IndexConst { index, values }, Guard::IndexConst { values: v2, .. }) => {
                 Guard::IndexConst {
                     index: *index,
-                    values: values.union(v2),
+                    values: values.union_unordered(v2),
                 }
             }
             _ => self.clone(),
@@ -2461,6 +2476,38 @@ mod tests {
                 }
             }
             assert_eq!(memo.get(Tag::PartialCmp, k), None);
+        }
+    }
+
+    /// `is_subset` by merge and by galloping agrees with a set's, on sets of 1 to 300 drawn
+    /// from 400 classes, sparse and dense.
+    #[test]
+    fn outcome_subsets_by_merge_and_gallop() {
+        let all: Vec<CallTargetObject> =
+            (0..400).map(|i| CallTargetObjectKind::FunctionId(FunctionId::new(i)).into()).collect();
+        let x = std::cell::Cell::new(0x2545_F491_4F6C_DD1Du64);
+        let next = || {
+            let mut y = x.get();
+            y ^= y << 13;
+            y ^= y >> 7;
+            y ^= y << 17;
+            x.set(y);
+            y
+        };
+        for _ in 0..3000 {
+            let set = |n: u64, span: u64| -> BTreeSet<CallTargetObject> {
+                let base = next() % (400 - span);
+                (0..n).map(|_| all[(base + next() % span) as usize]).collect()
+            };
+            let small = next() % 8 + 1;
+            let a = set(small, if next() % 2 == 0 { 20 } else { 399 });
+            let b = set(next() % 300 + 1, 399);
+            let mut b2 = b.clone();
+            b2.extend(&a);
+            for (a, b) in [(&a, &b), (&a, &b2), (&b, &a)] {
+                let (oa, ob) = (Classes::collect(a.iter().copied()), Classes::collect(b.iter().copied()));
+                assert_eq!(oa.is_subset(&ob), a.is_subset(b), "{a:?} ⊆ {b:?}");
+            }
         }
     }
 

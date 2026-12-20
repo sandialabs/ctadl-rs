@@ -9,7 +9,8 @@
 //! (median 1, mean about 10) with a tail of hundreds to 1,700.
 //!
 //! `CONDS_SCALE_N` (pairs per op, default 100000), `CONDS_SCALE_THREADS` (default "1,8"),
-//! `CONDS_SCALE_MODE` (`cartesian`, `dnf`), `CONDS_SCALE_OPS` (comma list).
+//! `CONDS_SCALE_MODE` (`cartesian`, `dnf`), `CONDS_SCALE_OPS` (comma list), `CONDS_SCALE_WIDE`
+//! (every guard of 300 to 1,700 outcomes, see [`wide`]).
 
 use std::time::{Duration, Instant};
 
@@ -70,12 +71,16 @@ fn keys() -> Vec<AccessPath> {
 }
 
 fn class(i: u64) -> CallTargetObject {
-    names::ty(&format!("C{i}"))
+    static CLASS: std::sync::OnceLock<Vec<CallTargetObject>> = std::sync::OnceLock::new();
+    CLASS.get_or_init(|| (0..CLASSES).map(|i| names::ty(&format!("C{i}"))).collect())[i as usize]
 }
 
 /// An outcome count as the captured runs have them: the wide tail only in conditions of
-/// few guards (`many` is false).
+/// few guards (`many` is false). With `CONDS_SCALE_WIDE` set, only the tail: 300 to 1,700.
 fn width(r: &mut Rng, many: bool) -> u64 {
+    if wide() {
+        return r.range(300, 1700);
+    }
     if many {
         return match r.below(100) {
             0..40 => 1,
@@ -105,7 +110,15 @@ fn guard(r: &mut Rng, key: &AccessPath, centre: u64, many: bool) -> GSpec {
     GSpec::ClassAny(*key, ts)
 }
 
+/// Only wide guards, in conditions of one to three: the captured runs' tail of outcome sets.
+fn wide() -> bool {
+    std::env::var_os("CONDS_SCALE_WIDE").is_some()
+}
+
 fn guard_count(r: &mut Rng) -> u64 {
+    if wide() {
+        return r.range(1, 3);
+    }
     match r.below(100) {
         0..50 => 1,
         50..70 => 2,
