@@ -1007,6 +1007,32 @@ impl Cond {
         })
     }
 
+    /// The strongest conjunction both `self` and `other` imply ([`guards_both_imply`]),
+    /// memoized: the Cartesian merge of two alternatives.
+    fn lub(&self, other: &Cond) -> Cond {
+        let (Some(a), Some(b)) = (self.0, other.0) else {
+            return Cond::always();
+        };
+        if a == b {
+            return self.clone();
+        }
+        let (x, y) = if a < b { (a, b) } else { (b, a) };
+        // The key is unordered: the lub is commutative.
+        let key = [tag(Tag::Lub) | x.get() as u64, y.get() as u64];
+        if let Some(raw) = MEMO.get(key) {
+            return Cond::from_raw(raw as u32);
+        }
+        let r = if self.implied_by(other) {
+            self.clone()
+        } else if other.implied_by(self) {
+            other.clone()
+        } else {
+            Cond::intern(&guards_both_imply(self.gw(), other.gw()))
+        };
+        MEMO.put(key, r.raw() as u64);
+        r
+    }
+
     /// Some guard has more than one outcome.
     #[inline]
     fn has_wide(&self) -> bool {
@@ -1167,6 +1193,7 @@ enum Tag {
     FirstOpen,
     Covers,
     PartialCmp,
+    Lub,
 }
 
 #[inline]
@@ -1282,7 +1309,6 @@ enum ListTag {
     FromCondsDnf = 1,
     FromCondsCartesian,
     JoinAllDnf,
-    JoinAllCartesian,
 }
 
 impl ListMemo {
@@ -1418,12 +1444,17 @@ pub fn work() -> CondsWork {
 /// (bottom); `{true}` is "always" (top). In [`CondMode::Cartesian`] it holds
 /// at most one condition.
 ///
-/// A handle: `NEVER` and `ALWAYS` are reserved, and any other is a [`CONDS_SETS`] id, which is at
-/// least 64 (ids are `(local + 1) << 6 | shard` over 64 shards). The members are sorted by
+/// A handle: `NEVER` and `ALWAYS` are reserved; an antichain of one condition other than `true`
+/// is that condition's bits, so it takes no interning; any other is a [`CONDS_SETS`] id with
+/// [`MANY`] set. Both kinds of ids are at least 64 (ids are `(local + 1) << 6 | shard` over 64
+/// shards) and below [`MANY`]. The members are sorted by
 /// handle.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Conds(NonZeroU32);
+
+/// The tag of a [`Conds`] handle of two or more members.
+const MANY: u32 = 1 << 31;
 
 /// The empty antichain's handle.
 const NEVER: u32 = 1;
@@ -1459,14 +1490,37 @@ impl Conds {
     }
 
     pub fn single(c: Cond) -> Self {
-        Self::intern(std::slice::from_ref(&c))
+        Self::of_one(&c)
+    }
+
+    /// The one member other than `true`, when that is all there is.
+    #[inline]
+    fn single_cond(&self) -> Option<Cond> {
+        match self.0.get() {
+            NEVER | ALWAYS => None,
+            raw if raw & MANY != 0 => None,
+            raw => Some(Cond::from_raw(raw)),
+        }
+    }
+
+    /// `{c}`, which takes no interning: a one-member antichain other than `{true}` is its
+    /// member's bits.
+    #[inline]
+    fn of_one(c: &Cond) -> Self {
+        match c.0 {
+            None => Self::always(),
+            Some(id) => {
+                assert!(id.get() < MANY, "too many conditions");
+                Self(id)
+            }
+        }
     }
 
     /// The antichain whose members are `min`, which are already minimal and sorted by handle.
     fn intern(min: &[Cond]) -> Self {
         match min {
             [] => Self::default(),
-            [c] if c.is_always() => Self::always(),
+            [c] => Self::of_one(c),
             _ => {
                 let h = hash_words_u32(min);
                 let id = CONDS_SETS.intern(
@@ -1474,7 +1528,8 @@ impl Conds {
                     |r| *r == min,
                     |_, arena| arena.0.alloc(min.iter().cloned()),
                 );
-                Self(NonZeroU32::new(id).expect("ids are never 0"))
+                assert!(id < MANY, "too many antichains");
+                Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
             }
         }
     }
@@ -1489,13 +1544,16 @@ impl Conds {
 
     /// The members, read without a lock.
     #[inline]
-    fn members(&self) -> &'static [Cond] {
+    fn members(&self) -> &[Cond] {
         match self.0.get() {
             NEVER => &[],
             ALWAYS => &ALWAYS_MEMBERS,
-            // A handle that is not reserved is an id `CONDS_SETS` issued, and its holder
-            // happens after that.
-            raw => CONDS_SETS.get(raw),
+            // A handle with `MANY` is an id `CONDS_SETS` issued, and its holder happens after
+            // that.
+            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY),
+            // SAFETY: any other handle is a `Cond`'s bits (`of_one`), and `Cond` is a
+            // `repr(transparent)` `Option<NonZeroU32>` whose `Some` has the same bits.
+            _ => std::slice::from_ref(unsafe { &*(self as *const Conds).cast::<Cond>() }),
         }
     }
 
@@ -1511,8 +1569,34 @@ impl Conds {
     /// alternative has a guard on, the union of one guard of each, for each
     /// choice of those guards, less the unions another implies.
     pub fn from_conds_in(m: CondMode, conds: impl IntoIterator<Item = Cond>) -> Self {
+        if m == CondMode::Cartesian {
+            return Self::cartesian_fold(conds.into_iter());
+        }
         let mut v: Handles = conds.into_iter().map(|c| c.raw()).collect();
         Self::from_handles(m, &mut v)
+    }
+
+    /// The Cartesian merge of `conds`, folded in the order given: the lub is commutative and
+    /// associative, and `lub(a, a) = a`, so nothing needs sorting or deduplicating, and each
+    /// pair is memoized.
+    fn cartesian_fold(mut conds: impl Iterator<Item = Cond>) -> Self {
+        let Some(mut cur) = conds.next() else {
+            return Self::default();
+        };
+        let mut merged = false;
+        for c in conds {
+            if cur.is_always() {
+                break;
+            }
+            if c != cur {
+                merged = true;
+                cur = cur.lub(&c);
+            }
+        }
+        if merged {
+            count(Count::CartesianMerges, 1);
+        }
+        Self::of_one(&cur)
     }
 
     /// [`from_conds_in`](Self::from_conds_in) of the conditions whose handles are `v`.
@@ -1524,6 +1608,11 @@ impl Conds {
             // `true` is implied by every condition.
             [0, ..] => return Self::always(),
             [_] => return Self::intern_handles(v),
+            // Two alternatives merge through the pairwise memo alone.
+            &[a, b] if m == CondMode::Cartesian => {
+                count(Count::CartesianMerges, 1);
+                return Self::of_one(&Cond::from_raw(a).lub(&Cond::from_raw(b)));
+            }
             _ => {}
         }
         let t = match m {
@@ -1542,19 +1631,26 @@ impl Conds {
     }
 
     fn from_handles_uncached(m: CondMode, v: &Handles) -> Self {
-        let min = Self::minimal(v);
-        if m == CondMode::Dnf || min.len() <= 1 {
-            return Self::intern_handles(&min);
+        if m == CondMode::Cartesian {
+            return Self::cartesian(v);
         }
+        Self::intern_handles(&Self::minimal(v))
+    }
+
+    /// The Cartesian merge of `v` (sorted, distinct, without `true`, two or more): the lub
+    /// folded over them, one memoized pair at a time. The lub of `a` and `b` is `a` itself when
+    /// `b` implies `a`, so folding over every input is folding over the minimal ones, and no
+    /// antichain is built.
+    fn cartesian(v: &[u32]) -> Self {
         count(Count::CartesianMerges, 1);
-        let mut merged: Words = Cond::from_raw(min[0]).gw().into();
-        for &c in &min[1..] {
-            merged = guards_both_imply(&merged, Cond::from_raw(c).gw());
-            if merged.is_empty() {
+        let mut cur = Cond::from_raw(v[0]);
+        for &c in &v[1..] {
+            cur = cur.lub(&Cond::from_raw(c));
+            if cur.is_always() {
                 break;
             }
         }
-        Self::single(Cond::intern(&merged))
+        Self::of_one(&cur)
     }
 
     /// The minimal elements of `v` (sorted, distinct, without `true`) under implication,
@@ -1696,6 +1792,14 @@ impl Conds {
             return other.clone();
         }
         let m = mode();
+        // In Cartesian the join of two conditions is their lub: `self` when `other` implies
+        // it, and the merge of both otherwise. It shares the lub's memo entries.
+        if m == CondMode::Cartesian
+            && let (Some(c), Some(d)) = (self.single_cond(), other.single_cond())
+        {
+            count(Count::CartesianMerges, 1);
+            return Self::of_one(&c.lub(&d));
+        }
         let key = [
             tag(match m {
                 CondMode::Dnf => Tag::JoinDnf,
@@ -1812,10 +1916,15 @@ impl crate::lat::LatTop for Conds {
         }
         count(Count::Joins, n as u64 - 1);
         let m = mode();
-        let t = match m {
-            CondMode::Dnf => ListTag::JoinAllDnf,
-            CondMode::Cartesian => ListTag::JoinAllCartesian,
-        };
+        if m == CondMode::Cartesian {
+            // Each join of two conditions is one memoized lub: a list memo saves nothing.
+            let mut l = ls[0].clone();
+            for x in &ls[1..] {
+                l = l.join_memo(x);
+            }
+            return l;
+        }
+        let t = ListTag::JoinAllDnf;
         // SAFETY: `Conds` is a `repr(transparent)` `NonZeroU32`.
         let keys = unsafe { std::slice::from_raw_parts(ls.as_ptr().cast::<u32>(), n) };
         if n <= LIST_MAX
