@@ -813,19 +813,51 @@ impl Arena for CondArena {
 
 static CONDS: Interner<CondRec, CondArena, 64, 32> = Interner::new();
 
-/// [`CONDS_SETS`]' slices.
-struct MemberArena(Bump<Cond>);
+/// A [`Conds`] of two or more members in [`CONDS_SETS`]: its members, sorted by handle, and
+/// each member's [`Cond::filter`], so a scan of the members reads one array.
+struct CondsRec {
+    members: &'static [Cond],
+    filters: &'static [u64],
+    /// Some member has a guard with more than one outcome.
+    wide: bool,
+}
 
-impl Arena for MemberArena {
-    const EMPTY: Self = MemberArena(Bump::new());
-
-    fn bytes(&self) -> usize {
-        self.0.bytes()
+impl CondsRec {
+    /// Some member is implied by `c`, whose filter is `f`.
+    #[inline]
+    fn covers(&self, c: &Cond, f: u64) -> bool {
+        if self.members.len() > SUBSETS_FROM
+            && !self.wide
+            && let Some(covered) = Conds::covers_by_subsets(self.members, c)
+        {
+            return covered;
+        }
+        self.members
+            .iter()
+            .zip(self.filters)
+            .any(|(k, &kf)| kf & !f == 0 && k.implied_by(c))
     }
 }
 
-/// The members of each [`Conds`] other than "never" and "always", sorted by handle.
-static CONDS_SETS: Interner<&'static [Cond], MemberArena, 64, 32> = Interner::new();
+/// [`CONDS_SETS`]' slices.
+struct CondsArena {
+    members: Bump<Cond>,
+    filters: Bump<u64>,
+}
+
+impl Arena for CondsArena {
+    const EMPTY: Self = CondsArena {
+        members: Bump::new(),
+        filters: Bump::new(),
+    };
+
+    fn bytes(&self) -> usize {
+        self.members.bytes() + self.filters.bytes()
+    }
+}
+
+/// The [`Conds`] of two or more members.
+static CONDS_SETS: Interner<CondsRec, CondsArena, 64, 32> = Interner::new();
 
 /// The entries and heap bytes of the conditions' interners, which never free. `Cond` counts
 /// the guards' and keys' interners too.
@@ -838,10 +870,21 @@ pub fn interner_stats() -> [(&'static str, immortal::Stats); 2] {
     [("Cond", cond), ("Conds", CONDS_SETS.stats())]
 }
 
-/// The Bloom bit of a guard's key.
+/// A guard's bits in [`Cond::filter`]: its key's Bloom bit in the low half and, for a guard
+/// with one outcome, its own Bloom bit in the high half.
+///
+/// A condition `k` is implied by `c` only if each guard of `k` is implied by a guard of `c` of
+/// its key, so `k`'s keys are among `c`'s; and a guard with one outcome is implied only by
+/// itself, so `k`'s one-outcome guards are among `c`'s. Either way `k`'s bits are among `c`'s.
 #[inline]
-fn key_bit(w: u64) -> u64 {
-    1 << ((w >> 32).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58)
+fn filter_bits(w: u64) -> u64 {
+    let key = 1 << ((w >> 32).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59);
+    let guard = if w & WIDE == 0 {
+        1 << (32 + ((w & GID).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) >> 59))
+    } else {
+        0
+    };
+    key | guard
 }
 
 /// A conjunction of guards: sorted, without duplicates, and without a guard
@@ -900,6 +943,13 @@ impl Cond {
         self.rec().map_or(&[], |r| r.words)
     }
 
+    /// The Bloom word of its guards' [`filter_bits`], 0 for `true`: `self` is implied by `c`
+    /// only if `self.filter() & !c.filter() == 0`.
+    #[inline]
+    fn filter(&self) -> u64 {
+        self.words().first().copied().unwrap_or(0)
+    }
+
     /// The guards' words.
     #[inline]
     fn gw(&self) -> &'static [u64] {
@@ -919,7 +969,7 @@ impl Cond {
             h,
             |r| &r.words[1..] == gs,
             |_, arena| {
-                let bloom = gs.iter().fold(0, |b, &w| b | key_bit(w));
+                let bloom = gs.iter().fold(0, |b, &w| b | filter_bits(w));
                 CondRec {
                     words: arena
                         .words
@@ -929,6 +979,14 @@ impl Cond {
             },
         );
         Self(NonZeroU32::new(id))
+    }
+
+    /// The condition of `gs`, which are canonical and not empty, if it was interned.
+    #[inline]
+    fn find(gs: &[u64]) -> Option<Self> {
+        CONDS
+            .find(hash_words(gs), |r| &r.words[1..] == gs)
+            .map(|id| Self(NonZeroU32::new(id)))
     }
 
     fn from_words(mut v: Words) -> Self {
@@ -1473,6 +1531,16 @@ impl Default for Conds {
 /// Handles of conditions, on the stack while there are few.
 type Handles = SmallVec<[u32; 16]>;
 
+/// [`Conds::products`] pairs every member, without looking for covered ones, up to this many
+/// pairs.
+const PRODUCTS_PLAIN_MAX: usize = 4;
+
+/// [`Conds::minimal`] and [`CondsRec::covers`] look up subsets for more conditions than this.
+const SUBSETS_FROM: usize = 24;
+
+/// The most guards of a condition whose subsets are enumerated.
+const SUBSET_GUARDS_MAX: usize = 8;
+
 impl Conds {
     const fn reserved(raw: u32) -> Self {
         Self(NonZeroU32::new(raw).unwrap())
@@ -1525,8 +1593,12 @@ impl Conds {
                 let h = hash_words_u32(min);
                 let id = CONDS_SETS.intern(
                     h,
-                    |r| *r == min,
-                    |_, arena| arena.0.alloc(min.iter().cloned()),
+                    |r| r.members == min,
+                    |_, arena| CondsRec {
+                        members: arena.members.alloc(min.iter().cloned()),
+                        filters: arena.filters.alloc(min.iter().map(Cond::filter)),
+                        wide: min.iter().any(Cond::has_wide),
+                    },
                 );
                 assert!(id < MANY, "too many antichains");
                 Self(NonZeroU32::new(id | MANY).expect("ids are never 0"))
@@ -1550,11 +1622,65 @@ impl Conds {
             ALWAYS => &ALWAYS_MEMBERS,
             // A handle with `MANY` is an id `CONDS_SETS` issued, and its holder happens after
             // that.
-            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY),
+            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).members,
             // SAFETY: any other handle is a `Cond`'s bits (`of_one`), and `Cond` is a
             // `repr(transparent)` `Option<NonZeroU32>` whose `Some` has the same bits.
             _ => std::slice::from_ref(unsafe { &*(self as *const Conds).cast::<Cond>() }),
         }
+    }
+
+    /// The record of an antichain of two or more members.
+    #[inline]
+    fn rec(&self) -> Option<&'static CondsRec> {
+        let raw = self.0.get();
+        (raw & MANY != 0).then(|| CONDS_SETS.get(raw & !MANY))
+    }
+
+    /// The members, each with its [`Cond::filter`].
+    #[inline]
+    fn with_filters(&self) -> impl Iterator<Item = (&Cond, u64)> {
+        let fs = self.rec().map(|r| r.filters);
+        self.members()
+            .iter()
+            .enumerate()
+            .map(move |(i, c)| (c, fs.map_or_else(|| c.filter(), |fs| fs[i])))
+    }
+
+    /// Some member is implied by `c`, whose filter is `f`.
+    #[inline]
+    fn covers_f(&self, c: &Cond, f: u64) -> bool {
+        match self.0.get() {
+            NEVER => false,
+            // `true` is implied by every condition.
+            ALWAYS => true,
+            raw if raw & MANY != 0 => CONDS_SETS.get(raw & !MANY).covers(c, f),
+            _ => self.members()[0].implied_by(c),
+        }
+    }
+
+    /// Every member of `self` is implied by some member of `other`.
+    fn all_covered_by(&self, other: &Conds) -> bool {
+        self.with_filters().all(|(c, f)| other.covers_f(c, f))
+    }
+
+    /// Whether some member of `members` is implied by `c`, when no member has a guard with
+    /// more than one outcome: such a member is implied by `c` exactly when its guards are among
+    /// `c`'s, so it is one of the subsets of `c`'s guards, each looked up and then searched for
+    /// among `members`, which are sorted by handle and do not hold `true`. `None` if `c` has
+    /// too many guards.
+    fn covers_by_subsets(members: &[Cond], c: &Cond) -> Option<bool> {
+        let gs = c.gw();
+        let n = gs.len();
+        if n > SUBSET_GUARDS_MAX {
+            return None;
+        }
+        let mut sub = Words::new();
+        Some((1..1u32 << n).any(|mask| {
+            sub.clear();
+            sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
+            Cond::find(&sub)
+                .is_some_and(|k| members.binary_search_by_key(&k.raw(), Cond::raw).is_ok())
+        }))
     }
 
     /// `conds` normalized in the process-wide [`mode`].
@@ -1656,6 +1782,13 @@ impl Conds {
     /// The minimal elements of `v` (sorted, distinct, without `true`) under implication,
     /// sorted by handle.
     fn minimal(v: &[u32]) -> Handles {
+        let wide = v.iter().any(|&c| Cond::from_raw(c).has_wide());
+        if !wide
+            && v.len() > SUBSETS_FROM
+            && let Some(out) = Self::minimal_by_subsets(v)
+        {
+            return out;
+        }
         // Shorter first. With one-outcome guards, implication is `⊆`, so
         // every potential subsumer is seen before the sets it subsumes. A
         // set-valued guard can make a longer condition the weaker one, so
@@ -1665,21 +1798,47 @@ impl Conds {
             .map(|&c| (Cond::from_raw(c).words().len() as u32, c))
             .collect();
         by_len.sort_unstable();
-        let sets = v.iter().any(|&c| Cond::from_raw(c).has_wide());
-        let mut keep: SmallVec<[Cond; 16]> = SmallVec::new();
+        let mut keep: SmallVec<[(Cond, u64); 16]> = SmallVec::new();
         for (_, c) in by_len {
             let c = Cond::from_raw(c);
-            if keep.iter().any(|k| k.implied_by(&c)) {
+            let f = c.filter();
+            if keep.iter().any(|(k, kf)| kf & !f == 0 && k.implied_by(&c)) {
                 continue;
             }
-            if sets {
-                keep.retain(|k| !c.implied_by(k));
+            if wide {
+                keep.retain(|(k, kf)| !(f & !*kf == 0 && c.implied_by(k)));
             }
-            keep.push(c);
+            keep.push((c, f));
         }
-        let mut out: Handles = keep.iter().map(Cond::raw).collect();
+        let mut out: Handles = keep.iter().map(|(c, _)| c.raw()).collect();
         out.sort_unstable();
         out
+    }
+
+    /// [`minimal`](Self::minimal) when no guard of `v` has more than one outcome, so that
+    /// implication is `⊆` on guards: a condition is minimal exactly when none of its proper
+    /// subsets is in `v`. Each subset is looked up by its guards, so the work grows with `v`
+    /// times `2^guards`, not with `v` squared. `None` if a condition has too many guards.
+    fn minimal_by_subsets(v: &[u32]) -> Option<Handles> {
+        let mut out = Handles::new();
+        let mut sub = Words::new();
+        for &c in v {
+            let gs = Cond::from_raw(c).gw();
+            let n = gs.len();
+            if n > SUBSET_GUARDS_MAX {
+                return None;
+            }
+            // A proper subset of `gs`, by the guards' bits in `mask`; `true` is not in `v`.
+            let dominated = (1..(1u32 << n) - 1).any(|mask| {
+                sub.clear();
+                sub.extend((0..n).filter(|i| mask >> i & 1 == 1).map(|i| gs[i]));
+                Cond::find(&sub).is_some_and(|k| v.binary_search(&k.raw()).is_ok())
+            });
+            if !dominated {
+                out.push(c);
+            }
+        }
+        Some(out)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Cond> {
@@ -1703,15 +1862,17 @@ impl Conds {
     /// Some member of `self` is implied by `c`: the fact already holds
     /// whenever `c` does.
     pub fn covers(&self, c: &Cond) -> bool {
-        let ms = self.members();
-        if ms.len() <= 2 {
-            return ms.iter().any(|k| k.implied_by(c));
+        let Some(rec) = self.rec() else {
+            return self.covers_f(c, c.filter());
+        };
+        if rec.members.len() <= 2 {
+            return rec.covers(c, c.filter());
         }
         let key = [tag(Tag::Covers) | c.raw() as u64, self.0.get() as u64];
         if let Some(v) = MEMO.get(key) {
             return v != 0;
         }
-        let r = ms.iter().any(|k| k.implied_by(c));
+        let r = rec.covers(c, c.filter());
         MEMO.put(key, r as u64);
         r
     }
@@ -1745,17 +1906,54 @@ impl Conds {
             return Self::from_raw(raw as u32);
         }
         count(Count::AndMemoMisses, 1);
-        let mut v: Handles = SmallVec::new();
-        for a in self.members() {
-            for b in other.members() {
-                v.push(a.and(b).raw());
-            }
-        }
+        let mut v = self.products(other);
         let r = Self::from_handles(m, &mut v);
         if !MEMO.put(key, r.0.get() as u64) {
             count(Count::AndMemoLostStores, 1);
         }
         r
+    }
+
+    /// The handles of the pairwise conjunctions of the members of `self` and `other`, less
+    /// some that one of the others implies: the same minimal elements.
+    ///
+    /// A member `a` of `self` implied by a member `b` of `other` is its own conjunction with
+    /// `b`, and its conjunction with any other member is stronger than `a`; so `a` stands for
+    /// all its conjunctions, and likewise a member of `other` that `self` covers. Only the
+    /// members neither side covers are paired.
+    fn products(&self, other: &Conds) -> Handles {
+        let (ma, mb) = (self.members(), other.members());
+        let mut v = Handles::new();
+        if ma.len() * mb.len() <= PRODUCTS_PLAIN_MAX {
+            for a in ma {
+                for b in mb {
+                    v.push(a.and(b).raw());
+                }
+            }
+            return v;
+        }
+        let mut open_a: SmallVec<[&Cond; 16]> = SmallVec::new();
+        for (a, f) in self.with_filters() {
+            if other.covers_f(a, f) {
+                v.push(a.raw());
+            } else {
+                open_a.push(a);
+            }
+        }
+        let mut open_b: SmallVec<[&Cond; 16]> = SmallVec::new();
+        for (b, f) in other.with_filters() {
+            if self.covers_f(b, f) {
+                v.push(b.raw());
+            } else {
+                open_b.push(b);
+            }
+        }
+        for a in &open_a {
+            for b in &open_b {
+                v.push(a.and(b).raw());
+            }
+        }
+        v
     }
 
     /// `self ∧ g`.
@@ -1810,9 +2008,30 @@ impl Conds {
         if let Some(raw) = MEMO.get(key) {
             return Self::from_raw(raw as u32);
         }
-        // Nothing new: the value stays.
-        let r = if other.members().iter().all(|c| self.covers(c)) {
+        // The members of `other` that `self` does not cover. If none, the value stays.
+        let fresh: SmallVec<[(Cond, u64); 8]> = other
+            .with_filters()
+            .filter(|(c, f)| !self.covers_f(c, *f))
+            .map(|(c, f)| (c.clone(), f))
+            .collect();
+        let r = if fresh.is_empty() {
             self.clone()
+        } else if m == CondMode::Dnf {
+            // Both are antichains, so the minimal members of the union are the fresh ones and
+            // the members of `self` no fresh one is implied by: a member of `other` that `self`
+            // covers is implied by some member of `self`, which is then no weaker than it.
+            let mut v: Handles = self
+                .with_filters()
+                .filter(|(a, af)| {
+                    !fresh
+                        .iter()
+                        .any(|(b, bf)| bf & !af == 0 && b.implied_by(a))
+                })
+                .map(|(a, _)| a.raw())
+                .chain(fresh.iter().map(|(b, _)| b.raw()))
+                .collect();
+            v.sort_unstable();
+            Self::intern_handles(&v)
         } else {
             let mut v: Handles = self
                 .members()
@@ -1862,8 +2081,7 @@ impl PartialOrd for Conds {
         if let Some(v) = MEMO.get(key) {
             return decode(v);
         }
-        let le = self.members().iter().all(|c| other.covers(c));
-        let ge = other.members().iter().all(|c| self.covers(c));
+        let (le, ge) = (self.all_covered_by(other), other.all_covered_by(self));
         let v = match (le, ge) {
             (true, true) => 2,
             (true, false) => 1,
@@ -2185,6 +2403,9 @@ fn accessors_cmp(a: Path, b: Path) -> Ordering {
 
 #[cfg(test)]
 mod props;
+
+#[cfg(test)]
+mod scale;
 
 #[cfg(test)]
 mod tests {
