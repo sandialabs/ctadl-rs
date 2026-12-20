@@ -1029,14 +1029,21 @@ impl Cond {
         if self == other {
             return self.clone();
         }
+        self.and_memo(other).0
+    }
+
+    /// `self ∧ other`, neither `true` nor equal, through the memo; also whether the memo held
+    /// it, and whether a miss's store was lost.
+    #[inline]
+    fn and_memo(&self, other: &Cond) -> (Cond, bool, bool) {
         let (a, b) = (self.raw() as u64, other.raw() as u64);
         let key = [tag(Tag::CondAnd), if a < b { a | b << 32 } else { b | a << 32 }];
         if let Some(w) = MEMO.get(key) {
-            return Self::from_raw(w as u32);
+            return (Self::from_raw(w as u32), true, false);
         }
         let r = Self::from_words(self.gw().iter().chain(other.gw()).copied().collect());
-        MEMO.put(key, r.raw() as u64);
-        r
+        let stored = MEMO.put(key, r.raw() as u64);
+        (r, false, !stored)
     }
 
     /// `self ∧ g`.
@@ -1793,6 +1800,15 @@ impl Conds {
             count(Count::AndTrivial, 1);
             return Self::default();
         }
+        // In either mode `{c} ∧ {d}` is `{c ∧ d}`: one memo entry, the conditions'.
+        if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
+            let (r, hit, lost) = c.and_memo(&d);
+            count(if hit { Count::AndMemoHits } else { Count::AndMemoMisses }, 1);
+            if lost {
+                count(Count::AndMemoLostStores, 1);
+            }
+            return Self::of_one(&r);
+        }
         // The key is unordered: `and` is commutative.
         let (a, b) = (self.0.get() as u64, other.0.get() as u64);
         let m = mode();
@@ -1911,6 +1927,16 @@ impl PartialOrd for Conds {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         if self == other {
             return Some(Ordering::Equal);
+        }
+        // Two conditions compare by two implication tests, cheaper than a memo's miss and
+        // not worth an entry.
+        if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
+            return match (d.implied_by(&c), c.implied_by(&d)) {
+                (true, true) => Some(Ordering::Equal),
+                (true, false) => Some(Ordering::Less),
+                (false, true) => Some(Ordering::Greater),
+                (false, false) => None,
+            };
         }
         let key = [
             tag(Tag::PartialCmp),

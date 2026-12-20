@@ -49,6 +49,8 @@ struct Workload {
     pairs: Vec<(usize, usize)>,
     /// Lists of condition indices, for join_all / from_conds.
     lists: Vec<Vec<usize>>,
+    /// Indices into `pairs`, skewed, for "mixed".
+    stream: Vec<usize>,
 }
 
 const CLASSES: u64 = 4000;
@@ -196,11 +198,18 @@ fn workload(seed: u64, n_conds: usize, n_pairs: usize) -> Workload {
             guard(&mut r, &keys[k], c, false)
         })
         .collect();
+    let stream = (0..4 * n_pairs)
+        .map(|_| {
+            let u = (r.next() >> 11) as f64 / (1u64 << 53) as f64;
+            ((n_pairs as f64) * u.powi(3)) as usize
+        })
+        .collect();
     Workload {
         conds,
         guards,
         pairs,
         lists,
+        stream,
     }
 }
 
@@ -256,7 +265,7 @@ fn ops() -> Vec<String> {
     std::env::var("CONDS_SCALE_OPS")
         .map(|s| s.split(',').map(str::to_owned).collect())
         .unwrap_or_else(|_| {
-            ["join", "and", "and_guard", "covers", "join_all", "from_conds", "partial_cmp"]
+            ["join", "and", "and_guard", "covers", "join_all", "from_conds", "partial_cmp", "mixed"]
                 .map(str::to_owned)
                 .to_vec()
         })
@@ -301,6 +310,27 @@ where
                 "from_conds" => par(threads, w.lists.len(), |i| {
                     let cs = w.lists[i].iter().map(|&j| b.conds[j].clone()).collect();
                     std::hint::black_box(S::from_conds(cs));
+                }),
+                // A skewed stream over the pairs (a few hot, a long cold tail), mixing the
+                // ops a fixpoint makes, so they compete for the memos as in a real run.
+                "mixed" => par(threads, w.stream.len(), |i| {
+                    let (a, c) = w.pairs[w.stream[i]];
+                    match i % 10 {
+                        0..5 => {
+                            std::hint::black_box(S::and(&b.singles[a], &b.singles[c]));
+                        }
+                        5..8 => {
+                            let mut x = b.singles[a].clone();
+                            x.join_mut(b.singles[c].clone());
+                            std::hint::black_box(x);
+                        }
+                        8 => {
+                            std::hint::black_box(S::covers(&b.singles[a], &b.conds[c]));
+                        }
+                        _ => {
+                            std::hint::black_box(b.singles[a].partial_cmp(&b.singles[c]));
+                        }
+                    }
                 }),
                 other => panic!("unknown op {other}"),
             }
@@ -395,8 +425,18 @@ fn scale() {
             to.as_secs_f64() / tn.as_secs_f64()
         );
         for op in ops() {
+            let (o0, n0) = (crate::cond_oracle::frozen::work(), crate::cond::work());
             let (oc, ow) = run_op::<Old>(&bo, &w, t, &op);
             let (nc, nw) = run_op::<New>(&bn, &w, t, &op);
+            let (o1, n1) = (crate::cond_oracle::frozen::work(), crate::cond::work());
+            let rate = |h1: u64, h0: u64, m1: u64, m0: u64| {
+                (h1 - h0) as f64 / ((h1 - h0 + m1 - m0).max(1)) as f64
+            };
+            println!(
+                "T{t:<2} {op:<12} and memo hit rate frozen {:.3} live {:.3}",
+                rate(o1.and_memo_hits, o0.and_memo_hits, o1.and_memo_misses, o0.and_memo_misses),
+                rate(n1.and_memo_hits, n0.and_memo_hits, n1.and_memo_misses, n0.and_memo_misses),
+            );
             println!(
                 "T{t:<2} {op:<12} cold frozen {:>9.1} ms live {:>9.1} ms ({:>5.2}x)  warm frozen {:>9.1} ms live {:>9.1} ms ({:>5.2}x)",
                 oc.as_secs_f64() * 1e3,
