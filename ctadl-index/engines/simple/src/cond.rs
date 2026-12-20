@@ -1430,19 +1430,19 @@ impl crate::lat::LatTop for Conds {
     /// covers instead of comparing every pair; the join is associative, so the order does not
     /// matter.
     fn join_all(ls: Vec<Self>) -> Self {
-        let mut ls = ls.into_iter();
-        let mut l = ls.next().expect("a value to join");
-        if ls.len() == 0 {
-            return l;
+        assert!(!ls.is_empty(), "a value to join");
+        if ls.len() == 1 {
+            return ls.into_iter().next().unwrap();
         }
         if mode() == CondMode::Dnf {
-            count(Count::Joins, ls.len() as u64);
-            let mut all: Vec<Cond> = l.members().to_vec();
-            for x in ls {
-                all.extend_from_slice(x.members());
-            }
-            return Self::from_conds_in(CondMode::Dnf, all);
+            count(Count::Joins, ls.len() as u64 - 1);
+            return Self::from_conds_in(
+                CondMode::Dnf,
+                ls.iter().flat_map(|x| x.members()).cloned(),
+            );
         }
+        let mut ls = ls.into_iter();
+        let mut l = ls.next().unwrap();
         for x in ls {
             l.join_mut(x);
         }
