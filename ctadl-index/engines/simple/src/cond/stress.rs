@@ -410,7 +410,11 @@ fn differential(m: CondMode) {
             rounds += 1;
         }
         Old::set_mode(CondMode::Dnf);
-        eprintln!(
+        assert!(rounds > 0 && steps.load(Relaxed) > 0, "no program ran");
+        // Past the test harness's capture, which the child of `in_own_process` keeps.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
             "differential {m:?}: {rounds} rounds, {} steps, {} antichains, {} conditions",
             steps.load(Relaxed),
             conds_of.len(),
