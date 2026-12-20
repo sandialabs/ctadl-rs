@@ -1050,7 +1050,11 @@ impl Cond {
     /// conjoin `extra` — the condition under which the discharging value was
     /// derived.
     pub fn discharge(&self, g: &Guard, by: &Option<Guard>, extra: &Cond) -> Cond {
-        let g = g.word();
+        // Usually one of `self`'s own guards, whose word is at hand.
+        let g = match self.guards().iter().position(|h| h == g) {
+            Some(i) => self.gw()[i],
+            None => g.word(),
+        };
         let by = by.as_ref().map(Guard::word);
         let key = [
             tag(Tag::Discharge) | (g & GID) << 30 | by.map_or(0, |b| b & GID),
@@ -1184,7 +1188,8 @@ struct MemoSlot {
     value: AtomicU64,
 }
 
-const MEMO_BITS: u32 = 18;
+/// 4 MiB, the size of each of the baseline's two `and` memos.
+const MEMO_BITS: u32 = 17;
 
 impl Memo {
     const fn new() -> Self {
@@ -1268,6 +1273,7 @@ struct ListSlot {
     value: AtomicU32,
 }
 
+/// 3 MiB.
 const LIST_BITS: u32 = 16;
 
 /// What a [`LIST_MEMO`] key is for.
