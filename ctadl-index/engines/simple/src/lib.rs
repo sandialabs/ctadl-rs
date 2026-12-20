@@ -34,4 +34,6 @@ pub mod report;
 pub mod small_scan;
 pub mod stats;
 #[cfg(test)]
+mod cond_oracle;
+#[cfg(test)]
 pub(crate) mod testing;
