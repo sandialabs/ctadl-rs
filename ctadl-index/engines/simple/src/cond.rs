@@ -528,6 +528,13 @@ impl Guard {
         }
     }
 
+    /// A Bloom word of the outcomes: a subset's bits are within its superset's.
+    fn outcome_sig(&self) -> u64 {
+        let bit = |h: u64| 1u64 << (h >> 58);
+        self.classes().iter().fold(0, |b, t| b | bit(hash_of(t)))
+            | self.consts().iter().fold(0, |b, t| b | bit(hash_of(t)))
+    }
+
     /// The guard's word ([`GUARDS`]), interning the guard if it is new.
     fn word(&self) -> u64 {
         let h = hash_of(self);
@@ -544,6 +551,8 @@ impl Guard {
             |id, _| GuardRec {
                 guard: self.clone(),
                 word: k << 32 | wide | param | id as u64,
+                sig: self.outcome_sig(),
+                width: self.width() as u32,
             },
         );
         GUARDS.get(id).word
@@ -667,9 +676,13 @@ fn hash_words(ws: &[u64]) -> u64 {
 struct GuardRec {
     guard: Guard,
     word: u64,
+    /// [`Guard::outcome_sig`].
+    sig: u64,
+    /// [`Guard::width`].
+    width: u32,
 }
 
-static GUARDS: Interner<GuardRec, (), 16, 30> = Interner::new();
+static GUARDS: Interner<GuardRec, (), 64, 30> = Interner::new();
 static KEYS: Interner<(u8, AccessPath), (), 16, 32> = Interner::new();
 
 /// The guard has more than one outcome, so a guard of its key with fewer may imply it.
@@ -688,7 +701,14 @@ fn gref(w: u64) -> &'static Guard {
 /// `h` implies `g` (words of one key): only a wide guard is implied by another.
 #[inline]
 fn w_implied_by(g: u64, h: u64) -> bool {
-    g == h || (g & WIDE != 0 && gref(g).outcomes_within(gref(h)))
+    g == h || (g & WIDE != 0 && strictly_within(GUARDS.get((g & GID) as u32), GUARDS.get((h & GID) as u32)))
+}
+
+/// `h`'s outcomes are a proper subset of `g`'s (distinct guards of one key). A subset is
+/// smaller and its signature within, which rejects most pairs without reading the outcomes.
+#[inline]
+fn strictly_within(g: &GuardRec, h: &GuardRec) -> bool {
+    h.width < g.width && h.sig & !g.sig == 0 && g.guard.outcomes_within(&h.guard)
 }
 
 /// Guards' words, on the stack while there are few.
@@ -705,14 +725,8 @@ fn key_run_end(gs: &[u64], i: usize) -> usize {
     j
 }
 
-/// `v` sorted, without duplicates, and without a guard another one implies: a [`Cond`]'s
-/// guards.
-fn canonicalize(v: &mut Words) {
-    let n = canonical_len(v);
-    v.truncate(n);
-}
-
-/// [`canonicalize`] in place: the canonical guards are `v[..n]` for the `n` returned.
+/// Sorts `v` in place and returns `n` such that `v[..n]` is `v` without duplicates and without
+/// a guard another one implies: a [`Cond`]'s guards.
 fn canonical_len(v: &mut [u64]) -> usize {
     if v.len() < 2 {
         return v.len();
@@ -738,16 +752,12 @@ fn canonical_len(v: &mut [u64]) -> usize {
             v[out] = v[i];
             out += 1;
         } else {
-            // Decide the whole run before overwriting any of it.
-            let run: Words = v[i..end].into();
-            for (a, &g) in run.iter().enumerate() {
-                if g & WIDE == 0
-                    || !run
-                        .iter()
-                        .enumerate()
-                        .any(|(b, &h)| a != b && gref(g).outcomes_within(gref(h)))
-                {
-                    v[out] = g;
+            // Decide the whole run before overwriting any of it. Its guards are distinct.
+            let run: SmallVec<[&GuardRec; 16]> =
+                v[i..end].iter().map(|&w| GUARDS.get((w & GID) as u32)).collect();
+            for g in &run {
+                if g.word & WIDE == 0 || !run.iter().any(|h| strictly_within(g, h)) {
+                    v[out] = g.word;
                     out += 1;
                 }
             }
@@ -775,32 +785,86 @@ fn guards_both_imply(a: &[u64], b: &[u64]) -> Words {
             j = key_run_end(b, j);
         } else {
             let (end_a, end_b) = (key_run_end(a, i), key_run_end(b, j));
-            for &g in &a[i..end_a] {
-                out.extend(b[j..end_b].iter().map(|&h| guard_union(g, h)));
-            }
+            run_unions(&a[i..end_a], &b[j..end_b], &mut out);
             (i, j) = (end_a, end_b);
         }
     }
-    canonicalize(&mut out);
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
-/// The word of the guard of `g`'s key whose outcomes are both `g`'s and `h`'s, memoized.
-fn guard_union(g: u64, h: u64) -> u64 {
-    if w_implied_by(g, h) {
-        return g;
+/// A union of two guards of one key, before it is kept or interned.
+struct Union {
+    /// The union is a guard already interned: one of the two.
+    rec: Option<&'static GuardRec>,
+    /// Otherwise the union itself.
+    guard: Option<Guard>,
+    sig: u64,
+    width: u32,
+}
+
+impl Union {
+    #[inline]
+    fn guard(&self) -> &Guard {
+        self.rec.map_or_else(|| self.guard.as_ref().expect("a guard"), |r| &r.guard)
     }
-    if w_implied_by(h, g) {
-        return h;
+
+    /// `h`'s outcomes are a proper subset of `self`'s, as [`strictly_within`].
+    #[inline]
+    fn strictly_contains(&self, h: &Union) -> bool {
+        h.width < self.width && h.sig & !self.sig == 0 && self.guard().outcomes_within(h.guard())
     }
-    let (x, y) = if g < h { (g, h) } else { (h, g) };
-    let key = [tag(Tag::Union) | x & GID, y & GID];
-    if let Some(w) = MEMO.get(key) {
-        return w;
+}
+
+/// Pushes onto `out` the words of the unions of each of `a` with each of `b` (runs of one
+/// key's guards) less any another union implies. A union is built, and interned only if
+/// it is kept: most of a large product are implied by others, and a signature and width test
+/// rejects most pairs without reading outcomes.
+fn run_unions(a: &[u64], b: &[u64], out: &mut Words) {
+    let mut us: SmallVec<[Union; 16]> = SmallVec::new();
+    for &g in a {
+        let rg = GUARDS.get((g & GID) as u32);
+        for &h in b {
+            let rh = GUARDS.get((h & GID) as u32);
+            let known = if g == h || strictly_within(rg, rh) {
+                Some(rg)
+            } else if strictly_within(rh, rg) {
+                Some(rh)
+            } else {
+                None
+            };
+            us.push(match known {
+                Some(r) => Union {
+                    rec: Some(r),
+                    guard: None,
+                    sig: r.sig,
+                    width: r.width,
+                },
+                None => {
+                    let u = rg.guard.union(&rh.guard);
+                    let width = u.width() as u32;
+                    Union {
+                        rec: None,
+                        guard: Some(u),
+                        sig: rg.sig | rh.sig,
+                        width,
+                    }
+                }
+            });
+        }
     }
-    let u = gref(x).union(gref(y)).word();
-    MEMO.put(key, u);
-    u
+    if us.len() == 1 {
+        let u = us.pop().expect("one union");
+        out.push(u.rec.map_or_else(|| u.guard.expect("a guard").word(), |r| r.word));
+        return;
+    }
+    for x in &us {
+        if x.width > 1 && us.iter().any(|y| x.strictly_contains(y)) {
+            continue;
+        }
+        out.push(x.rec.map_or_else(|| x.guard.as_ref().expect("a guard").word(), |r| r.word));
+    }
 }
 
 /// The word of guard `g` with its root renamed onto `base`, memoized.
@@ -1143,15 +1207,22 @@ impl Cond {
         if self == other {
             return self.clone();
         }
+        self.and_memo(other).0
+    }
+
+    /// `self ∧ other`, neither `true` nor equal, through the memo; also whether the memo held
+    /// it, and whether a miss's store was lost.
+    #[inline]
+    fn and_memo(&self, other: &Cond) -> (Cond, bool, bool) {
         let (a, b) = (self.raw() as u64, other.raw() as u64);
         let key = [tag(Tag::CondAnd), if a < b { a | b << 32 } else { b | a << 32 }];
         if let Some(w) = MEMO.get(key) {
-            return Self::from_raw(w as u32);
+            return (Self::from_raw(w as u32), true, false);
         }
         let mut v: Words = self.gw().iter().chain(other.gw()).copied().collect();
         let r = Self::from_slice(&mut v);
-        MEMO.put(key, r.raw() as u64);
-        r
+        let stored = MEMO.put(key, r.raw() as u64);
+        (r, false, !stored)
     }
 
     /// `self ∧ g`.
@@ -1371,7 +1442,6 @@ enum Tag {
     CondAnd,
     Discharge,
     Rebase,
-    Union,
     AndGuardDnf,
     AndGuardCartesian,
     JoinDnf,
@@ -2101,6 +2171,15 @@ impl Conds {
             count(Count::AndTrivial, 1);
             return Self::default();
         }
+        // In either mode `{c} ∧ {d}` is `{c ∧ d}`: one memo entry, the conditions'.
+        if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
+            let (r, hit, lost) = c.and_memo(&d);
+            count(if hit { Count::AndMemoHits } else { Count::AndMemoMisses }, 1);
+            if lost {
+                count(Count::AndMemoLostStores, 1);
+            }
+            return Self::of_one(&r);
+        }
         // The key is unordered: `and` is commutative.
         let (a, b) = (self.0.get() as u64, other.0.get() as u64);
         let m = mode();
@@ -2299,6 +2378,16 @@ impl PartialOrd for Conds {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         if self == other {
             return Some(Ordering::Equal);
+        }
+        // Two conditions compare by two implication tests, cheaper than a memo's miss and
+        // not worth an entry.
+        if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
+            return match (d.implied_by(&c), c.implied_by(&d)) {
+                (true, true) => Some(Ordering::Equal),
+                (true, false) => Some(Ordering::Less),
+                (false, true) => Some(Ordering::Greater),
+                (false, false) => None,
+            };
         }
         let key = [
             tag(Tag::PartialCmp),
@@ -2638,6 +2727,9 @@ mod props;
 
 #[cfg(test)]
 mod scale;
+
+#[cfg(test)]
+mod scale_cart;
 
 #[cfg(test)]
 mod tests {
