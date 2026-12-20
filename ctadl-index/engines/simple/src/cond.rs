@@ -1824,8 +1824,28 @@ impl Conds {
 
     /// [`from_conds_in`](Self::from_conds_in) of the conditions whose handles are `v`.
     fn from_handles(m: CondMode, v: &mut Handles) -> Self {
+        // A DNF list is memoized as given too, so a repeated list skips the sort: any order
+        // and any duplicates of the same conditions have the same antichain.
+        let n = v.len();
+        let as_given = m == CondMode::Dnf && (2..=LIST_MAX).contains(&n);
+        let mut given = [0u32; LIST_MAX];
+        if as_given {
+            if let Some(raw) = LIST_MEMO.get(ListTag::FromCondsDnf, v) {
+                return Self::from_raw(raw);
+            }
+            given[..n].copy_from_slice(v);
+        }
         v.sort_unstable();
         v.dedup();
+        let r = Self::from_sorted(m, v);
+        if as_given && v[..] != given[..n] {
+            LIST_MEMO.put(ListTag::FromCondsDnf, &given[..n], r.0.get());
+        }
+        r
+    }
+
+    /// [`from_handles`](Self::from_handles) of `v`, sorted and without duplicates.
+    fn from_sorted(m: CondMode, v: &Handles) -> Self {
         match v.as_slice() {
             [] => return Self::default(),
             // `true` is implied by every condition.
