@@ -154,6 +154,9 @@ impl Outcome for Str {
 #[derive(Clone, Copy)]
 pub struct Outcomes<T: 'static>(Repr<T>);
 
+/// `Many` holds a slice of `T::sets()` and only [`Outcomes::from_sorted`] makes one: `Eq` and
+/// `Hash` go by the slice's address, which is sound only while the interner makes every set
+/// of two or more. Tests check each unequal pair by value too.
 #[derive(Clone, Copy)]
 enum Repr<T: 'static> {
     One(T),
@@ -292,7 +295,12 @@ impl<T: Outcome> PartialEq for Outcomes<T> {
         match (&self.0, &other.0) {
             (Repr::One(a), Repr::One(b)) => a == b,
             // Interned: equal sets are the same slice.
-            (Repr::Many(a), Repr::Many(b)) => ptr::eq(*a, *b),
+            (Repr::Many(a), Repr::Many(b)) => {
+                let same = ptr::eq(*a, *b);
+                #[cfg(test)]
+                assert!(same || a != b, "an outcome set not made by its interner: {:p}", *a);
+                same
+            }
             _ => false,
         }
     }
@@ -3341,6 +3349,9 @@ mod scale;
 mod scale_cart;
 
 #[cfg(test)]
+mod stress;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3451,6 +3462,29 @@ mod tests {
                 assert_eq!(oa.is_subset(&ob), a.is_subset(b), "{a:?} ⊆ {b:?}");
             }
         }
+    }
+
+    /// However a set of two or more is made, it is the interner's slice, so equal sets
+    /// compare and hash by address.
+    #[test]
+    fn equal_outcome_sets_are_one_slice() {
+        let c = |i| CallTargetObject::from(CallTargetObjectKind::FunctionId(FunctionId::new(i)));
+        let hash = |o: &Classes| {
+            let mut h = std::hash::DefaultHasher::new();
+            o.hash(&mut h);
+            h.finish()
+        };
+        let made = [
+            Classes::collect([c(3), c(1), c(2)]),
+            Classes::collect([c(1), c(2), c(3), c(2)]),
+            Classes::collect([c(1), c(2)]).union_unordered(&Classes::collect([c(2), c(3)])),
+            Classes::one(c(3)).union_unordered(&Classes::collect([c(1), c(2)])),
+        ];
+        for o in &made[1..] {
+            assert!(ptr::eq(o.as_slice(), made[0].as_slice()));
+            assert!(*o == made[0] && hash(o) == hash(&made[0]));
+        }
+        assert!(made[0] != Classes::collect([c(1), c(2), c(4)]));
     }
 
     #[test]
