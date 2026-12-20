@@ -123,14 +123,16 @@ impl Outcome for Str {
 }
 
 /// A sorted, non-empty set without duplicates. A single outcome is stored
-/// inline.
+/// inline; more are shared, with their hash, so a guard built again from a set it shares is
+/// hashed and compared without reading the set.
 #[derive(Clone)]
 pub struct Outcomes<T>(Repr<T>);
 
 #[derive(Clone)]
 enum Repr<T> {
     One(T),
-    Many(std::sync::Arc<[T]>),
+    /// Two or more, and the hash of the slice.
+    Many(std::sync::Arc<[T]>, u64),
 }
 
 impl<T: Outcome> Outcomes<T> {
@@ -150,14 +152,17 @@ impl<T: Outcome> Outcomes<T> {
         match v.len() {
             0 => panic!("a guard needs at least one outcome"),
             1 => Self::one(v.pop().unwrap()),
-            _ => Self(Repr::Many(v.into())),
+            _ => {
+                let h = hash_of(v.as_slice());
+                Self(Repr::Many(v.into(), h))
+            }
         }
     }
 
     pub fn as_slice(&self) -> &[T] {
         match &self.0 {
             Repr::One(t) => std::slice::from_ref(t),
-            Repr::Many(ts) => ts,
+            Repr::Many(ts, _) => ts,
         }
     }
 
@@ -253,7 +258,13 @@ impl<T: Outcome> Outcomes<T> {
 
 impl<T: Outcome> PartialEq for Outcomes<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
+        match (&self.0, &other.0) {
+            (Repr::One(a), Repr::One(b)) => a == b,
+            (Repr::Many(a, ha), Repr::Many(b, hb)) => {
+                std::sync::Arc::ptr_eq(a, b) || ha == hb && a == b
+            }
+            _ => false,
+        }
     }
 }
 
@@ -278,7 +289,10 @@ impl<T: Outcome> Ord for Outcomes<T> {
 
 impl<T: Outcome> Hash for Outcomes<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.as_slice().hash(state)
+        match &self.0 {
+            Repr::One(t) => t.hash(state),
+            Repr::Many(_, h) => state.write_u64(*h),
+        }
     }
 }
 
