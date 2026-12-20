@@ -48,7 +48,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
-use std::sync::LazyLock;
 use std::ptr;
 use std::sync::atomic::{self, AtomicU8, AtomicU32, AtomicU64};
 
@@ -1370,6 +1369,11 @@ impl Cond {
         if let Some(w) = OP_MEMO.get(Tag::CondAnd, key) {
             return (Self::from_raw(w), true, false);
         }
+        self.and_memo_miss(other, key)
+    }
+
+    #[inline(never)]
+    fn and_memo_miss(&self, other: &Cond, key: u64) -> (Cond, bool, bool) {
         let mut v: Words = self.gw().iter().chain(other.gw()).copied().collect();
         let r = Self::from_slice(&mut v);
         let stored = OP_MEMO.put(Tag::CondAnd, key, r.raw());
@@ -1638,7 +1642,7 @@ fn mix(mut x: u64) -> u64 {
 /// Those determine `m`: the slot confines the top half to a range narrower than `2^28` (as
 /// `N >= 16`), and the low 60 bits give its low 28. Each slot is a seqlock as in [`Memo`]. A
 /// stored word has its tag's bits, never 0, so an unwritten slot never matches.
-struct Memo16<const N: usize>(LazyLock<Box<[Slot16]>>);
+struct Memo16<const N: usize>([Slot16; N]);
 
 struct Slot16 {
     seq: AtomicU32,
@@ -1649,15 +1653,17 @@ struct Slot16 {
 impl<const N: usize> Memo16<N> {
     const fn new() -> Self {
         const { assert!(N >= 16 && N <= u32::MAX as usize) };
-        Self(LazyLock::new(|| {
-            (0..N)
-                .map(|_| Slot16 {
+        // All zeros, so the table costs nothing until a slot is written, and a lookup has no
+        // initialization to check.
+        Self(
+            [const {
+                Slot16 {
                     seq: AtomicU32::new(0),
                     value: AtomicU32::new(0),
                     key: AtomicU64::new(0),
-                })
-                .collect()
-        }))
+                }
+            }; N],
+        )
     }
 
     /// The slot for `(t, key)` and the word it stores for them.
@@ -1732,7 +1738,7 @@ static OP_MEMO: Memo16<OP_SLOTS> = Memo16::new();
 /// it, and releases it even; a reader accepts a slot only if the sequence was even before and
 /// unchanged after. So a torn entry is never returned, and a writer that loses the race simply
 /// does not store. No key is 0 (each has a [`Tag`]), so an unwritten slot never matches.
-struct Memo(LazyLock<Box<[MemoSlot]>>);
+struct Memo([MemoSlot; 1 << MEMO_BITS]);
 
 struct MemoSlot {
     seq: AtomicU32,
@@ -1745,16 +1751,16 @@ const MEMO_BITS: u32 = 14;
 
 impl Memo {
     const fn new() -> Self {
-        Self(LazyLock::new(|| {
-            (0..1usize << MEMO_BITS)
-                .map(|_| MemoSlot {
+        Self(
+            [const {
+                MemoSlot {
                     seq: AtomicU32::new(0),
                     k0: AtomicU64::new(0),
                     k1: AtomicU64::new(0),
                     value: AtomicU64::new(0),
-                })
-                .collect()
-        }))
+                }
+            }; 1 << MEMO_BITS],
+        )
     }
 
     #[inline]
@@ -1815,7 +1821,7 @@ const LIST_MAX: usize = 8;
 
 /// A direct-mapped memo from a tagged list of up to [`LIST_MAX`] 32-bit handles to a 32-bit
 /// handle, a seqlock per slot like [`Memo`]'s.
-struct ListMemo(LazyLock<Box<[ListSlot]>>);
+struct ListMemo([ListSlot; 1 << LIST_BITS]);
 
 struct ListSlot {
     seq: AtomicU32,
@@ -1837,16 +1843,16 @@ enum ListTag {
 
 impl ListMemo {
     const fn new() -> Self {
-        Self(LazyLock::new(|| {
-            (0..1usize << LIST_BITS)
-                .map(|_| ListSlot {
+        Self(
+            [const {
+                ListSlot {
                     seq: AtomicU32::new(0),
                     head: AtomicU32::new(0),
                     keys: [const { AtomicU32::new(0) }; LIST_MAX],
                     value: AtomicU32::new(0),
-                })
-                .collect()
-        }))
+                }
+            }; 1 << LIST_BITS],
+        )
     }
 
     #[inline]
@@ -1976,6 +1982,11 @@ pub fn work() -> CondsWork {
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Conds(NonZeroU32);
+
+/// Skips the tests' checks that chunked antichains are built as from scratch: the scale tests
+/// time the operations without them.
+#[cfg(test)]
+static UNCHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The tag of a [`Conds`] handle of two or more members.
 const MANY: u32 = 1 << 31;
@@ -2470,18 +2481,15 @@ impl Conds {
     }
 
     /// `self ∧ other`: pairwise conjunction, normalized.
+    #[inline]
     pub fn and(&self, other: &Conds) -> Conds {
-        if other.holds_always() || self == other {
+        let (a, b) = (self.0.get(), other.0.get());
+        // Never (1) absorbs and always (2) is the unit, so with either operand reserved, or
+        // both the same, the result is never if either is never, else the larger handle.
+        let lo = a.min(b);
+        if lo <= ALWAYS || a == b {
             count(Count::AndTrivial, 1);
-            return self.clone();
-        }
-        if self.holds_always() {
-            count(Count::AndTrivial, 1);
-            return other.clone();
-        }
-        if self.is_empty() || other.is_empty() {
-            count(Count::AndTrivial, 1);
-            return Self::default();
+            return Self(if lo == NEVER { Self::default().0 } else { self.0.max(other.0) });
         }
         // In either mode `{c} ∧ {d}` is `{c ∧ d}`: one memo entry, the conditions'.
         if let (Some(c), Some(d)) = (self.single_cond(), other.single_cond()) {
@@ -2493,7 +2501,7 @@ impl Conds {
             return Self::of_one(&r);
         }
         // The key is unordered: `and` is commutative.
-        let (a, b) = (self.0.get() as u64, other.0.get() as u64);
+        let (a, b) = (a as u64, b as u64);
         let m = mode();
         let t = match m {
             CondMode::Dnf => Tag::AndDnf,
@@ -2504,6 +2512,13 @@ impl Conds {
             count(Count::AndMemoHits, 1);
             return Self::from_raw(raw);
         }
+        self.and_miss(other, m, t, key)
+    }
+
+    /// [`and`](Self::and) of two antichains, neither reserved, not the same, not both single,
+    /// not in the memo under `(t, key)`.
+    #[inline(never)]
+    fn and_miss(&self, other: &Conds, m: CondMode, t: Tag, key: u64) -> Conds {
         count(Count::AndMemoMisses, 1);
         let r = if m == CondMode::Dnf && self.bloom() & other.bloom() & KEY_BITS == 0 {
             self.products_apart(other)
@@ -2593,6 +2608,11 @@ impl Conds {
         if let Some(raw) = OP_MEMO.get(t, key) {
             return Self::from_raw(raw);
         }
+        self.and_guard_miss(w, m, t, key)
+    }
+
+    #[inline(never)]
+    fn and_guard_miss(&self, w: u64, m: CondMode, t: Tag, key: u64) -> Conds {
         let mut v: Handles = self.members().map(|c| c.with_word(w).raw()).collect();
         let r = Self::from_handles(m, &mut v);
         OP_MEMO.put(t, key, r.0.get());
@@ -2600,6 +2620,7 @@ impl Conds {
     }
 
     /// `self ⊔ other`, memoized: the join [`join_mut`](Lattice::join_mut) makes.
+    #[inline]
     fn join_memo(&self, other: &Conds) -> Conds {
         if self == other || self.holds_always() || other.is_empty() {
             return self.clone();
@@ -2631,6 +2652,12 @@ impl Conds {
         if let Some(raw) = OP_MEMO.get(t, key) {
             return Self::from_raw(raw);
         }
+        self.join_miss(other, m, t, key)
+    }
+
+    /// [`join_memo`](Self::join_memo) of two antichains not in the memo under `(t, key)`.
+    #[inline(never)]
+    fn join_miss(&self, other: &Conds, m: CondMode, t: Tag, key: u64) -> Conds {
         // The members of `other` that `self` does not cover. If none, the value stays.
         let fresh: SmallVec<[(Cond, u64); 8]> = other
             .with_filters()
@@ -2751,10 +2778,10 @@ impl Conds {
         }
         if len > CHUNKED_FROM {
             let r = Self::intern_chunks(&out, len, (!wide_changed).then_some(rec.wides));
-            // The same record as cutting the members from the start (not on the scale
-            // tests' large antichains, where it would be most of the time).
+            // The same record as cutting the members from the start (not on large antichains
+            // or in the scale tests, where it would be most of the time).
             #[cfg(test)]
-            if len < 1024 {
+            if len < 1024 && !UNCHECKED.load(atomic::Ordering::Relaxed) {
                 assert_eq!(r, Self::intern(&r.members().cloned().collect::<Vec<_>>()));
                 let mut ws: Vec<u64> =
                     r.members().filter(|c| c.has_wide()).map(wide_entry).collect();
@@ -2834,8 +2861,13 @@ impl Lattice for Conds {
         changed
     }
 
+    #[inline]
     fn join_mut(&mut self, other: Self) -> bool {
         count(Count::Joins, 1);
+        let (a, b) = (self.0.get(), other.0.get());
+        if a == b || a == ALWAYS || b == NEVER {
+            return false;
+        }
         // The join covers a member of `other` that `self` did not, in either mode, exactly
         // when it is not `self`.
         let j = self.join_memo(&other);
