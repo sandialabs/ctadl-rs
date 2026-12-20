@@ -2378,7 +2378,11 @@ impl Conds {
         if m == CondMode::Cartesian {
             return Self::cartesian_fold(conds.into_iter());
         }
-        let mut v: Handles = conds.into_iter().map(|c| c.raw()).collect();
+        // Pushed one by one: `collect` goes through `SmallVec::extend`, which does not inline.
+        let mut v = Handles::new();
+        for c in conds {
+            v.push(c.raw());
+        }
         Self::from_handles(m, &mut v)
     }
 
