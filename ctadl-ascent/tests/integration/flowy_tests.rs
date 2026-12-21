@@ -75,6 +75,29 @@ fn all_flowy_tests() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The whole-program cases of a flow that holds only under a condition, decided zero to two calls
+/// up, and of a call and a return the index decides conditionally, in `tests/tnt/conditional/`:
+/// each `sink` reached and each `errsink` not, as a query that honours the index's conditions
+/// answers. They wait there, out of `all_flowy_tests` and the reference parity, until the query
+/// does; then they move to `tests/tnt/` and this test goes.
+#[test]
+#[ignore = "red: phase 9"]
+fn conditional_flowy_tests() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt/conditional");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "tnt"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no programs in {}", dir.display());
+    let failed: Vec<String> = files
+        .iter()
+        .filter_map(|file| tnt_test(file).err().map(|e| format!("{e:#}")))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Every fixture with a JSON model file passes with what `ctadl migrate-models` makes of it in
 /// its place, so the JSON file and its migration reach the same summaries through the real
 /// index pipeline. `port_bare_portcullis.tnt` is the hand-written twin of one of these; this

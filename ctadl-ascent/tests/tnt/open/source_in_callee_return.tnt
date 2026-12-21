@@ -1,0 +1,86 @@
+// `source_in_callee.tnt`'s path, returning out of `h`. Outside reference parity for the same
+// reason: no context meets the condition.
+//
+// The edge `s -> t` inside `h` holds only under `x1 = ptr<first>`, and `h` returns `t`. At `k`'s
+// call the guard holds when `k`'s own guards `x = ptr<mkfirst>` and `y = ptr<keep>` do, so the
+// return to `k` moves the condition onto `k`'s formals, where it stays open: `sink(r, S)` in `k`
+// is reported, though neither of `k`'s callers meets both guards.
+//
+// `c2` passes `ptr<second>` straight to `h`, which does not meet the guard, so the return to `c2`
+// is pruned and `errsink(r, S)` in `c2` stays silent.
+
+def first(a, b):1 {
+start:
+  return a;
+}
+
+def second(a, b):1 {
+start:
+  return b;
+}
+
+def mkfirst():1 {
+start:
+  r = ptr<first>;
+  return r;
+}
+
+def mksecond():1 {
+start:
+  r = ptr<second>;
+  return r;
+}
+
+def keep(a):1 {
+start:
+  return a;
+}
+
+def drop(a):1 {
+start:
+  z = 0;
+  return z;
+}
+
+def h(x1, v):1 {
+start:
+  s = source(S);
+  t = x1(s, v);
+  return t;
+}
+
+def k(x, y, c) {
+start:
+  p = x();
+  q = y(p);
+  r = h(q, c);
+  sink(r, S);
+  return;
+}
+
+def a() {
+start:
+  m = ptr<mkfirst>;
+  d = ptr<drop>;
+  c = 0;
+  k(m, d, c);
+  return;
+}
+
+def b() {
+start:
+  m = ptr<mksecond>;
+  e = ptr<keep>;
+  c = 0;
+  k(m, e, c);
+  return;
+}
+
+def c2() {
+start:
+  g = ptr<second>;
+  c = 0;
+  r = h(g, c);
+  errsink(r, S);
+  return;
+}
