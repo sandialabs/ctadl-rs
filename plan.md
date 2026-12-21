@@ -214,6 +214,13 @@ They are run by ignored tests, so the default suite stays green.
   `cartesian_flowy.rs` and `open_flowy.rs`. The existing Cartesian test uses it with no
   change in behaviour.
 - `conditional_flowy_tests` runs every file before it fails, so each file's count line shows.
+- `funcptr_conditional_call.tnt` puts its checks on `ka = keep(a)` and `kb = keep(b)`, locals of
+  the callees, not on their formals. A sink on a formal, or on a copy of one
+  (`Endpoint::formal`, `frontends/ctadl-flowy/src/lib.rs:189-193`), is checked at the caller's
+  argument to the call, which `first` and `second` share. So its `errsink`s were reached before
+  the conditional call was taken, and no step rule could prune them. The reference reaches
+  exactly its `sink`s, and so does the oracle in both modes. Today's query reaches both
+  `errsink`s (R2): 12 checks passed, 4 failed.
 
 ## Phase 4: red: the index saves its conditional rows and settles them as Report does (D1, D3, D9)
 
