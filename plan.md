@@ -620,7 +620,7 @@ A red test that is wrong: stop and report.
   failed, 4 xfail; the SQL check agrees; the memory guard's peak was 4.6 GiB. R10: all 1372
   SARIF pairs are identical to Phase 0's, including the 46 whose index has conditional rows.
   Query medians on the 12 conditional regression inputs are 24-34 ms, at most 2 ms slower.
-: acceptance measurements (R6, R9-R11, C1, C3; the design's riskiest part)
+## Phase 10: acceptance measurements (R6, R9-R11, C1, C3; the design's riskiest part)
 
 Depends on: 9.
 
