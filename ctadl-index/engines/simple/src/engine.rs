@@ -132,6 +132,7 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
         reached_fixpoint,
         force_partial,
         interned,
+        config.fixpoint_threads,
     );
     stats.log();
 

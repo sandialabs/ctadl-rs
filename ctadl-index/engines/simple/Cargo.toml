@@ -10,10 +10,23 @@ ctadl-ir.workspace = true
 immortal.workspace = true
 log = "0.4"
 rustc-hash = "2"
+smallvec = "1"
 streaming-iterator = { version = "0.1", features = ["alloc"] }
+# For `cond-bench` only: the oracle's generator.
+proptest = { version = "1", optional = true }
+
+[features]
+# The frozen copy of `cond.rs` and the oracle's programs, for `benches/conds.rs`.
+cond-bench = ["dep:proptest"]
 
 [dev-dependencies]
+criterion = "0.8"
 proptest = "1"
+
+[[bench]]
+name = "conds"
+harness = false
+required-features = ["cond-bench"]
 
 [lints]
 workspace = true

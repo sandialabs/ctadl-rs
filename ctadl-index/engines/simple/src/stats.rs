@@ -36,7 +36,7 @@ pub struct Interned {
 /// dumps the relations if `CTADL_DUMP_RELATIONS` asks. `reached_fixpoint` is false when a limit
 /// stopped the run; only then are each function's `points` rows counted, so a run that reaches
 /// its fixpoint pays nothing. `force_partial`, the run's, lowers the rows that make a function
-/// heavy.
+/// heavy. The dump runs on `threads` threads.
 pub fn collect(
     h: &HybridAnalysis,
     scc_times: &str,
@@ -45,6 +45,7 @@ pub fn collect(
     reached_fixpoint: bool,
     force_partial: Option<usize>,
     interned: Interned,
+    threads: usize,
 ) {
     let relation_sizes = h.relation_sizes_summary();
     log::debug!("index scc times: {scc_times}");
@@ -121,8 +122,8 @@ pub fn collect(
         stats.top_share_percent = found.top_share_percent;
     }
 
-    if let Some(mut dump) = RelationDump::from_env(id_map) {
-        dump_relations(&mut dump, h);
+    if let Some(dump) = RelationDump::from_env(id_map) {
+        dump_relations(&dump, h, threads);
         dump.finish(
             parse_relation_sizes(&relation_sizes)
                 .keys()
@@ -211,30 +212,33 @@ macro_rules! derived_relations {
 pub(crate) use derived_relations;
 
 /// Writes every relation of `h` to `dump`: the EDB, every derived relation, and `path_set` as
-/// one row per admissible suffix.
-pub fn dump_relations(dump: &mut RelationDump<'_>, h: &HybridAnalysis) {
-    macro_rules! edb {
-        ([$dump:ident, $h:ident] $($name:ident),* $(,)?) => {
-            $(dump_relation($dump, stringify!($name), &$h.$name);)*
-        };
-    }
-    crate::dump::edb_relations!(edb, dump, h);
-    macro_rules! derived {
-        ([$dump:ident, $h:ident] $($name:ident),* $(,)?) => {
-            $(dump_relation($dump, stringify!($name), &$h.$name);)*
-        };
-    }
-    derived_relations!(derived, dump, h);
-    dump.relation("path_set", |w| {
-        for (paths,) in &h.path_set {
-            for suffix in paths.0.iter() {
-                w.row(&(InRow::new(GLOBAL_FRAME, &suffix),));
-            }
+/// one row per admissible suffix, each relation a task on a pool of `threads` threads.
+pub fn dump_relations(dump: &RelationDump<'_>, h: &HybridAnalysis, threads: usize) {
+    let pool = ascent::rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("the dump's thread pool");
+    pool.scope(|s| {
+        macro_rules! spawn_dumps {
+            ([$s:ident, $dump:ident, $h:ident] $($name:ident),* $(,)?) => {
+                $($s.spawn(move |_| dump_relation($dump, stringify!($name), &$h.$name));)*
+            };
         }
+        crate::dump::edb_relations!(spawn_dumps, s, dump, h);
+        derived_relations!(spawn_dumps, s, dump, h);
+        s.spawn(move |_| {
+            dump.relation("path_set", |w| {
+                for (paths,) in &h.path_set {
+                    for suffix in paths.0.iter() {
+                        w.row(&(InRow::new(GLOBAL_FRAME, &suffix),));
+                    }
+                }
+            })
+        });
     });
 }
 
-fn dump_relation<R: Row>(dump: &mut RelationDump<'_>, name: &str, rows: &[R]) {
+fn dump_relation<R: Row>(dump: &RelationDump<'_>, name: &str, rows: &[R]) {
     dump.relation(name, |w| {
         for r in rows {
             r.write(w);
@@ -329,8 +333,8 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut dump = RelationDump::new(dir.clone(), None);
-        dump_relations(&mut dump, &h);
+        let dump = RelationDump::new(dir.clone(), None);
+        dump_relations(&dump, &h, 4);
         let relations = parse_relation_sizes(&h.relation_sizes_summary());
         assert!(relations.contains_key("points"), "{relations:?}");
         dump.finish(relations.keys().map(String::as_str));

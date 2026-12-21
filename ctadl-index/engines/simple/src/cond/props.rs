@@ -453,6 +453,16 @@ fn check_conds_order(xs: &[Conds], cs: &[Cond]) -> TestCaseResult {
                 (false, false) => None,
             };
             let got = a.partial_cmp(b);
+            // The one-way comparisons are partial_cmp's.
+            prop_assert_eq!(
+                [a <= b, a >= b, a < b, a > b],
+                [
+                    matches!(got, Some(Ordering::Less | Ordering::Equal)),
+                    matches!(got, Some(Ordering::Greater | Ordering::Equal)),
+                    got == Some(Ordering::Less),
+                    got == Some(Ordering::Greater),
+                ]
+            );
             prop_assert_eq!(got, want, "{:?} against {:?}", a, b);
             prop_assert_eq!(
                 got == Some(Ordering::Equal),
