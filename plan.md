@@ -521,6 +521,28 @@ Depends on: 6, 7, 8.
   runs are identical (R11).
 - The oracle's non-ignored tests pass. Its red test still fails only on query disagreements.
 
+**As built** (c9529ebc6, 81bed9b48).
+- The load check (`check_conditions`, `ctadl-index/src/index_engine/mod.rs`) also rejects a
+  gap in a condition's guard numbers, and a guard whose rows are over two access paths.
+- All 65 `settle` rows on the suite have a null `cond_id`, not only the 50 discharges: the 15
+  renamings onto a `by` guard also had `true` as their caller condition. No condition on the
+  suite has a second guard.
+- diff-index shows each `cond_guard` row's place among its condition's guards. It prints a
+  guard of several outcomes as `o1 | o2` and joins guards with `&`. An id with no rows is an
+  error: `conditions_print_their_guards`'s "no rows is `true`" case became
+  `condition_with_no_guards_is_an_error`.
+- `compact.rs` drops a `settle` row whose `by` is not a single guard; before, a `by` with no
+  guards counted as unset. It panics on a condition id with no rows, which loading rejects
+  first.
+- The oracle's red test went from 57 to 59 disagreeing inputs. With the guard column, seed 52's
+  `formal(0):A ∧ formal(0):B` is settled guard by guard and gains two pairs, and it still
+  disagrees. With every step, seed 38 disagrees through an object hop back along a
+  conditional `call-arg` copy. The new hand-edited input disagrees by construction.
+- The memory guard could not read a footprint during regression, so the run went unguarded.
+  The peak was about 2 GB on one run and 5.3 GiB on the other.
+- Verified by the controller: workspace 2777 passed, 0 failed, 18 ignored; oracle red count
+  59; the red tests' diff from fbe2a1e90 changes only the encoding of `true` and guard rows.
+
 ## Phase 9: green: the query's context and step rules (D5, D6, D7; R1-R5, R10, R12)
 
 Depends on: 3, 6, 7, 8 (and your review of 8).
