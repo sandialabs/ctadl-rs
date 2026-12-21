@@ -815,6 +815,12 @@ pub struct QueryArgs {
     /// Dump the taint graph to a dot file
     #[arg(long)]
     pub dump_taint_graph: Option<PathBuf>,
+
+    /// After the query, replay every path it reports in the path oracle's graph of the same
+    /// facts, and fail the run if one is not consistent with the index's conditions. A
+    /// debugging aid, hidden.
+    #[arg(long, hide = true, env = "CTADL_QUERY_CHECK_PATHS")]
+    pub check_paths: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1047,6 +1053,7 @@ fn main() -> anyhow::Result<()> {
                 output: args.output.clone(),
                 pretty: args.pretty,
                 dump_taint_graph: args.dump_taint_graph.clone(),
+                check_paths: false,
             })
             .with_context(|| format!("running 'query' project: {:?}", name))?;
         }
@@ -2004,12 +2011,13 @@ fn index_threads(jobs: Option<usize>) -> usize {
 
 fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
     let project = load_or_infer_project(&args.name)?;
-    let status = cli::query(
+    let status = cli::query_checking_paths(
         &project,
         &args.models,
         &args.output,
         args.dump_taint_graph.as_deref(),
         args.pretty,
+        args.check_paths,
     )?;
     // SARIF §3.58.6: a run carrying an error-level notification SHOULD exit non-zero. This
     // is deliberately after `cli::query` has written (and announced) the output file, since
@@ -2026,6 +2034,12 @@ fn query_project(args: &QueryArgs) -> anyhow::Result<()> {
         anyhow::bail!(
             "query produced no analyzable endpoints; see '{}' for details",
             args.output.display()
+        );
+    }
+    if status.paths_rejected > 0 {
+        anyhow::bail!(
+            "the path check rejected {} reported path(s); see the PATH_CHECK lines above",
+            status.paths_rejected
         );
     }
     Ok(())
