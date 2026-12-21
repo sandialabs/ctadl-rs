@@ -113,8 +113,10 @@ pub fn seen(h: &HybridAnalysis, name: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The callees `s` reaches from `proc_` unconditionally, per the report.
+/// The callees `s` reaches from `proc_` unconditionally, per the report. Fails unless the
+/// saved settlement agrees with the report ([`settles_as_report`]).
 pub fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
+    settles_as_report(h);
     h.report().callees_of(&p(proc_), &stmt(s))
 }
 
@@ -130,8 +132,14 @@ pub struct CondTables {
 /// The conditional tables the index saves for the finished analysis `h`. The engine writes
 /// them empty until it has a settlement pass, and so does this; the pass replaces this body
 /// with the writers the engine saves through.
-pub fn cond_tables(_h: &HybridAnalysis) -> CondTables {
-    CondTables::default()
+pub fn cond_tables(h: &HybridAnalysis) -> CondTables {
+    let t = ctadl_index_simple::output::conditional(h, &h.settle());
+    CondTables {
+        cond_edge: t.cond_edge,
+        cond_call: t.cond_call,
+        cond_guard: t.cond_guard,
+        settle: t.settle,
+    }
 }
 
 /// One guard of a saved condition, named by content, since a `cond_id` is numbered per run:

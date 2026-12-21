@@ -602,7 +602,9 @@ fn function_name(dir: &Path, f: FunctionId) -> String {
 
 /// Deleting one row is reported as that row. A row of an input table renames its instruction,
 /// so every row about it, in every table, may differ, and nothing else does. A row of
-/// `function_id` or `import_id` that another table names makes the diff fail instead.
+/// `function_id` or `import_id` that another table names makes the diff fail instead. A row of
+/// `cond_guard` renames its condition, which is named by its guards, so the tables that name
+/// conditions may differ too.
 #[test]
 fn deleting_a_row_reports_it() {
     let mut deleted = 0;
@@ -656,7 +658,23 @@ fn deleting_a_row_reports_it() {
                 }
             } else {
                 let differing: Vec<&str> = report.differing().map(|d| d.table.as_str()).collect();
-                assert_eq!(differing, [t.name()], "{what}:\n{text}");
+                if t == Table::CondGuard {
+                    let naming = [
+                        Table::CondEdge,
+                        Table::CondCall,
+                        Table::CondGuard,
+                        Table::Settle,
+                    ];
+                    assert!(differing.contains(&t.name()), "{what}:\n{text}");
+                    assert!(
+                        differing
+                            .iter()
+                            .all(|d| naming.iter().any(|n| n.name() == *d)),
+                        "{what}: only the tables that name conditions may differ\n{text}"
+                    );
+                } else {
+                    assert_eq!(differing, [t.name()], "{what}:\n{text}");
+                }
                 let d = table(&report, t);
                 assert_eq!(d.more_in_b.total(), 0, "{what}:\n{text}");
                 assert_eq!(d.more_in_a.rows.len(), 1, "{what}:\n{text}");

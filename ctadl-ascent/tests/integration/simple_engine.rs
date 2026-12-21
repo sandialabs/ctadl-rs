@@ -65,6 +65,13 @@ const APPLY: &str = r"
 /// A conditional row is in neither `summary` nor `assign`. `apply`'s flow from `x` to its
 /// return needs `f` to be `id`, so `apply` publishes no summary row for it and instantiates
 /// nothing at `f(x)`. At `use_id`, where the decision holds, the flow is a summary row.
+///
+/// The rows missing there are saved with their conditions. `apply`'s one conditional edge,
+/// `id`'s summary instantiated at `f(x)`, is a `cond_edge` row under the guard `f : id`, closed
+/// in `apply`. `use_id` passes `id`, so `settle` discharges that guard at its call, outright;
+/// `use_zero` passes `zero`, so nothing settles it there. Every condition a row names is
+/// defined in `cond_guard`, none is `true` but a `settle` row's own, and every guard is over a
+/// parameter of its function.
 #[test]
 fn only_rows_that_hold_always_are_saved() {
     let (facts, si, result) = index_c(APPLY);
@@ -100,22 +107,8 @@ fn only_rows_that_hold_always_are_saved() {
         "f(x)'s callee is decided by apply's callers, so no summary is instantiated there \
          unconditionally: {instantiated:#?}"
     );
-}
 
-/// The rows `only_rows_that_hold_always_are_saved` finds missing are saved with their
-/// conditions. `apply`'s one conditional edge, `id`'s summary instantiated at `f(x)`, is a
-/// `cond_edge` row under the guard `f : id`, closed in `apply`. `use_id` passes `id`, so
-/// `settle` discharges that guard at its call, outright; `use_zero` passes `zero`, so nothing
-/// settles it there. Every condition a row names is defined in `cond_guard`, none is `true`
-/// but a `settle` row's own, and every guard is over a parameter of its function.
-#[test]
-#[ignore = "red: phase 6"]
-fn conditional_rows_are_saved_with_their_conditions() {
-    let (facts, si, result) = index_c(APPLY);
-    let id = |name| func_id(&si.sites, name);
-    let (apply, use_id, use_zero) = (id("apply"), id("use_id"), id("use_zero"));
-    let site = indirect_calls(&facts, apply);
-    assert_eq!(site.len(), 1, "apply has one indirect call");
+    // The rows missing above are saved with their conditions.
     let site = site[0];
     let guards = cond_guards(&result);
     let guards_of = |c: &CondId| guards.get(c).cloned().unwrap_or_default();

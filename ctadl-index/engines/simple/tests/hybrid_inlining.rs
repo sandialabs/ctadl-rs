@@ -2348,7 +2348,6 @@ fn an_undecided_critical_site_has_no_edges() {
 /// one call up (`critical_call`, `caller_decided`), through a renaming caller (`figure1`'s
 /// `mid`), through recursion (`recursive`) and through a chained guard (`chained_guard`).
 #[test]
-#[ignore = "red: phase 6"]
 fn settle_agrees_with_report() {
     for (name, prog) in [
         ("figure1", figure1::program()),
