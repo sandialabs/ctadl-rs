@@ -34,16 +34,19 @@ one of the function's parameters), so no table names a call-argument vertex:
 ```
 cond_edge (func_id, dst_var, dst_path, src_var, src_path, cond_id)   // one row per disjunct
 cond_call (func_id, insn_id, target_id, cond_id)                     // calls and intent sends
-cond_guard(func_id, cond_id, kind, var, path, outcome_tag, outcome_target?, outcome_str?)
-settle    (caller_id, insn_id, callee_guard_cond_id, by_cond_id?, cond_id)
+cond_guard(func_id, cond_id, guard, kind, var, path, outcome_tag, outcome_target?, outcome_str?)
+settle    (caller_id, insn_id, callee_guard_cond_id, by_cond_id?, cond_id?)
 ```
 
-`cond_guard` holds one row per (guard, outcome). A condition is the conjunction of the
-guards with its `cond_id`, and a guard with several outcomes (`Class` with several classes,
-`IndexConst` with several strings, mostly from Cartesian mode) holds if any one of them
-does. `settle` names guards by single-guard conditions, so a single id space covers both.
+`cond_guard` holds one row per (guard, outcome). `guard` numbers the guards of one condition
+densely from 0, and the rows of one guard share it. A condition is the conjunction of its
+guards, and a guard with several outcomes (`Class` with several classes, `IndexConst` with
+several strings, mostly from Cartesian mode) holds if any one of them does. Two guards on one
+access path stay two: `x:A ∧ x:B` (both outcomes needed, which `Cond::from_guards` keeps,
+`ctadl-index/engines/simple/src/cond.rs:565-590`) is not `x:{A,B}` (either). `settle` names guards by single-guard conditions, so a single id space covers both.
 A `settle` row means: at call `insn_id` in `caller_id`, the callee's guard holds when
-the caller's condition `cond_id` holds and, if `by` is set, the caller's guard `by` holds.
+the caller's condition `cond_id` holds (null: `true`, an outright discharge) and, if `by` is
+set, the caller's guard `by` holds.
 **Instead of.** Condition columns on `assign` and `resolved_call` (rejected in D4), or
 guards inline in each row, which repeats variable-length data on every edge.
 **Satisfies.** R1-R3, R7.
@@ -52,8 +55,9 @@ guards inline in each row, which repeats variable-length data on every edge.
 (`ctadl-index/src/facts/parquet.rs:973-1024`). The id-to-content table pattern of
 `import_id` / `function_id` (`schema.rs:245-263`).
 **Invariants.** Every `cond_id` in `cond_edge`, `cond_call` and `settle` has its rows in
-`cond_guard`. No row's condition is `true`: a row that holds always is in `assign` or
-`resolved_call` only.
+`cond_guard`, and loading checks it: a missing row is an error, never `true`. `true` is
+written only as a null `settle.cond_id`. No other row's condition is `true`: a row that holds
+always is in `assign` or `resolved_call` only. A condition's `guard` numbers are `0..n`.
 **Touches.** `ctadl-index/src/facts/schema.rs:119-290`; `ctadl-index/src/index_engine/mod.rs:614-714`
 (`IndexResult`, `try_save`, `try_load`); `ctadl-index/engines/simple/src/output.rs:34-107`.
 
@@ -61,15 +65,18 @@ guards inline in each row, which repeats variable-length data on every edge.
 
 **Decision.** `cond_id` is a dense id the index assigns per run, in whatever order it saves
 conditions; two runs may number the same conditions differently, as they may number
-instructions. `diff-index` names each `cond_id` by its set of `cond_guard` rows with `index_canon::Names`, as it names
-instructions by their signature rows (`ctadl-index-diff/src/insn.rs:220`). Names' Verus
+instructions. A condition's `guard` numbers are as arbitrary as its id. `diff-index` names
+each `cond_id` with `index_canon::Names` by its set of guards, each guard the set of its
+`cond_guard` rows without the `cond_id` and `guard` columns, as it names instructions by
+their signature rows (`ctadl-index-diff/src/insn.rs:220`). Names' Verus
 theorem (`index-canon/src/lib.rs`, `theorem_names`) then says two conditions, on either side,
-get one name exactly when they have the same rows; it needs no new proof. Like the
+get one name exactly when they have the same guards; it needs no new proof. Like the
 instruction case, it assumes the comparison on `cond_guard` rows is a total order
 (`index-canon/src/lib.rs:1146-1147`), which is not proved. The SQL cross-check covers
 `cond_guard` (no instruction column). Its id-to-name joins are one to one (`function_id`,
 `import_id`, `xtask/src/diff_sql.rs:22-28`), so it gains a third kind of column: a
-condition, named in SQL by the sorted list of its `cond_guard` rows. That makes it an
+condition, named in SQL by the sorted list of its guards, each the sorted list of its
+`cond_guard` rows without `cond_id` and `guard`. A null `settle.cond_id` is named `true`. That makes it an
 independent check of the `Names` path. The other three tables name an instruction and are
 outside it, as `assign` and `resolved_call` already are.
 **Instead of.** Numbering conditions by their rank in content order in the index, so two runs
@@ -190,12 +197,18 @@ Return loops (`compact.rs:1676-1708`).
 **Decision.** `CompactGraph` gets a `cond_by_src` adjacency for `cond_edge` rows, labelled
 with their `CondId`, and a side table of conditional calls keyed by `(site, target)`. The
 search's step label carries the `CondId`, so `expand` sees it (`FlowEdge` is unchanged;
-the condition is the graph's). The search is generic over the annotation. An index with no
+the condition is the graph's). A `cond_edge` row gets every step an `assign` row of the same
+shape gets, each carrying the row's condition in the row's function's frame: the forward step,
+and for a load the field-alias back-flow, for a whole copy the object hop, and the address
+and saturating-read steps. So making an edge conditional only adds a condition to its steps;
+it never removes one (R1). The search is generic over the annotation. An index with no
 `cond_edge` and no `cond_call` rows runs the existing `TaintState` instantiation, so its
 states, keys and memory are main's. Path replay (`search.rs:242-260`) and
 `reach_projection` (`search.rs:338-393`) project the annotation back to `TaintState`.
 **Instead of.** Putting the context in `CompactNode`'s bits: it has none free
-(`compact.rs:198-213`).
+(`compact.rs:198-213`). A forward step only for a `cond_edge` row (as first built in Phase 7):
+a flow found when an edge holds always would be lost when it holds under a condition, against
+R1. On the suite's 24 `cond_edge` rows, 10 are whole copies and none is a load.
 **Satisfies.** R6, R10.
 **Reuses.** `Adjacency` (`compact.rs:569-637`), `SideTable` (`compact.rs:497-552`).
 **Touches.** `compact.rs:675-706`, `:737-1207`; `search.rs:242-260`, `:338-393`.

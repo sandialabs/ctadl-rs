@@ -12,6 +12,7 @@ Each phase builds, passes the gate named in it, and is one commit.
 | 1 | 1, 2, 3 | 1: the tables and the format bump (index crates, diff tools). 2: the search made generic (ctadl-ir, query engine), no behaviour change. 3: red .tnt cases (test files only). Disjoint files |
 | 2 | 4, 5 | 4: red index tests, needing 1's tables. 5: `QueryFacts` carries the tables, needing 1. Disjoint |
 | 3 | 6, 7, 8 | 6: green for 4 (index engine). 7: the compact graph loads the rows, not followed (`compact.rs`). 8: red query tests and the path oracle (answer.rs tests, a new test binary). Disjoint |
+| 3b | 8b | the tables revised (D1, D2: null `true`, a `guard` column) and the oracle gives a conditional row every step (D7). Decided 2026-12-21, after Wave 3 |
 | 4 | 9 | green for 3 and 8. Waits for your review of 8's oracle |
 | 5 | 10 | acceptance measurements against Phase 0 |
 | 6 | 11 | docs |
@@ -476,6 +477,50 @@ in generation.
 - `flowy::query_facts` is new and public, so the oracle can read a `.tnt` file's facts.
 - The oracle asserts its inputs have no wildcard sinks, sanitizers or bodiless callees.
 
+## Phase 8b: the tables revised, and every step for a conditional row (D1, D2, D7; decided 2026-12-21)
+
+Depends on: 6, 7, 8.
+
+**What.** Three decisions made at the Wave 3 review:
+- **`true` is a null `settle.cond_id`** (D1). Every `cond_id` has `cond_guard` rows, and
+  loading an index checks it, so a missing row is an error instead of `true`.
+- **`cond_guard` gains a `guard` column** (D1, D2). It numbers a condition's guards from 0,
+  so `x:A ∧ x:B` and `x:{A,B}` are distinct. diff-index and the SQL check name a condition by
+  its set of guards, each a set of rows without `cond_id` and `guard`.
+- **The oracle gives a `cond_edge` row every step an `assign` row gets** (D7): the forward
+  step, the load back-flow, the object hop, and the address and saturating-read steps, each
+  carrying the row's condition. The query side is Phase 9's.
+
+**Files.**
+- `ctadl-index/src/facts/schema.rs`, `parquet.rs`: `settle.cond_id` nullable, `cond_guard.guard`.
+- `ctadl-index/src/index_engine/mod.rs`: the load check of the invariant.
+- `ctadl-index/engines/simple/src/output.rs`: the writers.
+- `ctadl-index-diff/src/cond.rs`, `table.rs`, `tests.rs`; `xtask/src/diff_sql.rs`.
+- `ctadl-ascent/tests/integration/diff_index.rs`: `deleting_a_row_reports_it`'s `cond_guard`
+  arm. Deleting a condition's only guard row now fails the load, as for `function_id`.
+- `ctadl-ascent/src/query_engine/compact.rs`: `Conditions` reads a null `cond_id` as `true`,
+  and groups guards by `guard`.
+- The tests that encode `true` or build guard rows: Phase 4's (`simple_engine.rs`,
+  `ctadl-index/engines/simple/tests/common/mod.rs`), Phase 7's (`compact.rs`), Phase 8's
+  (`answer.rs`, `tests/path_oracle.rs`). Only the encoding changes, not what they expect.
+- `ctadl-ascent/tests/path_oracle.rs`: the oracle's graph feeds `cond_edge` rows into its load
+  and copy lists, and its address and saturating-read rules, with their condition. Reading 9
+  goes.
+
+**Tests.**
+- *New*, schema round trip: a null `settle.cond_id`, and a condition of two guards on one key.
+- *New*, `ctadl-index-diff/src/tests.rs`: `x:A ∧ x:B` and `x:{A,B}` are different
+  conditions.
+- *New*, the oracle: a `cond_edge` load and a `cond_edge` whole copy whose back-flow and
+  object hop are found under the condition, in a hand-edited table.
+- Existing: everything else, with expectations unchanged.
+
+**Gate.**
+- fmt, clippy, `cargo test --workspace`, `cargo xtask regression` (SQL check).
+- `diff-index` against Phase 0 (format-10 copies) reports only the four tables (R9), and two
+  runs are identical (R11).
+- The oracle's non-ignored tests pass. Its red test still fails only on query disagreements.
+
 ## Phase 9: green: the query's context and step rules (D5, D6, D7; R1-R5, R10, R12)
 
 Depends on: 3, 6, 7, 8 (and your review of 8).
@@ -493,7 +538,10 @@ Kind: green for Phases 3 and 8.
   - a graph wrapper holding the context table;
   - the annotation impl (beside :1739-1755);
   - step labels carrying the condition, reaching `expand` through the label so `FlowEdge` is
-    unchanged.
+    unchanged;
+  - every step an `assign` row gets, for a `cond_edge` row too, under its condition (D7):
+    `cond_edge` rows feed the load, copy-back, address and saturating-read lists, as the oracle's
+    graph does since Phase 8b.
 - `search.rs:128-137`: `state_after` stays the `TaintState` part.
 - `search.rs:381`: `reach_projection` projects to `TaintState`.
 - `search.rs:242-260`: path replay stays on `FlowEdge`.
@@ -638,6 +686,7 @@ Not touched:
 > - Wave 1: Phases 1, 2, 3.
 > - Wave 2: Phases 4, 5.
 > - Wave 3: Phases 6, 7, 8. Then stop: I review Phase 8's path oracle before Wave 4.
-> - Wave 4: Phase 9 (green for 3 and 8).
+> - Wave 3b: Phase 8b (the tables revised, and every step for a conditional row in the oracle).
+- Wave 4: Phase 9 (green for 3 and 8).
 > - Wave 5: Phase 10 (measurements); show me the summary before Wave 6.
 > - Wave 6: Phase 11 (docs).
