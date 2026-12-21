@@ -407,6 +407,23 @@ before Phase 9 starts (D10, "for the user to vet").
 For the oracle, a reported disagreement on a random table with conditional rows, not a panic
 in generation.
 
+**As built.**
+- The consistency check is `frames`, `caller_link`, `holds` and `consistent`
+  (`ctadl-ascent/tests/path_oracle.rs:703-843`). Its readings of "Consistent" are in its doc
+  comments:
+  - a frame's guards are decided only by the call linking it to its caller, entered by or
+    returned through;
+  - a guard relied on in a frame entered at the start, by a return or by a global is open
+    until the path returns out of that frame;
+  - "some choice of rows" is answered per guard and frame;
+  - a `cond_id` with no guard rows is `true`.
+- The path bound is 12 steps, or the query's longest reported path if that is longer.
+- A non-ignored test, `the_oracle_agrees_with_the_query_without_conditional_rows`, checks the
+  oracle against today's query on every input with its conditional rows stripped: 186 inputs,
+  260 pairs.
+- `flowy::query_facts` is new and public, so the oracle can read a `.tnt` file's facts.
+- The oracle asserts its inputs have no wildcard sinks, sanitizers or bodiless callees.
+
 ## Phase 9: green: the query's context and step rules (D5, D6, D7; R1-R5, R10, R12)
 
 Depends on: 3, 6, 7, 8 (and your review of 8).
