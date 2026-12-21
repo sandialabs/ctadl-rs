@@ -66,6 +66,11 @@ All output goes outside the repo.
 **Gate.** Every run finishes or is recorded as `oom`/`timeout`. Write a short summary file
 next to the outputs.
 
+**As built.** The merge base is `a3010232f`, not `fc16ef33f` (the branch was rebased after the
+plan was written). Its worktree is `query-conditional-edges-base`. The run's script, outputs and
+`SUMMARY.md` live outside the repo. xbot_android_samp's index runs out of memory on main at
+16 GiB and at 48 GiB, so that app has no baseline.
+
 ## Phase 1: four tables, format 10, diff-index and the SQL check name conditions (D1, D2, D8; R7, R11)
 
 Depends on: nothing.
@@ -142,6 +147,9 @@ Depends on: nothing.
   `ctadl-ir`'s sweep tests are the home for the trait's behaviour.
 - Existing, unchanged: all of `ctadl-ir`'s and the query engine's tests, and
   `a_state_key_round_trips` (`compact.rs:1818`).
+
+**As built.** The method is `LazyAnnotation::expand_into`. It appends to a reused buffer and
+defaults to `expand`'s at most one annotation. The breadth-first reference search calls it too.
 
 **Gate.** fmt, clippy, `cargo test --workspace`. `cargo xtask regression` shows no SARIF
 difference from Phase 0 (`ctadl diff-query` on every result is empty). One Kong query run is
