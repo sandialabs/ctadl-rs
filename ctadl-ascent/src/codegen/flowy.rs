@@ -648,6 +648,12 @@ pub fn engine_run<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Resul
     })
 }
 
+/// The query facts of a flowy file with no models (several programs are one project), as
+/// [`engine_observable`] answers them: its declared endpoints over the index's tables.
+pub fn query_facts<P: AsRef<Path>>(file: P, config: IndexConfig) -> anyhow::Result<QueryFacts> {
+    Ok(flowy_query_facts(file, config)?.facts)
+}
+
 /// The index's input facts for compiled flowy programs, indexed as one project, and the source
 /// info that names their functions: the code generation half of [`engine_run`].
 pub fn flowy_index_facts(programs: &[flowy::FlowyProgram]) -> (IndexFacts, IndexSourceInfo) {
