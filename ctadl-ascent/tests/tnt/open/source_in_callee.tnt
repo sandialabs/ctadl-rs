@@ -1,0 +1,81 @@
+// A source inside a callee takes the callee's conditional edge to a sink in the same callee, with
+// no context that meets the condition. The answer is the query's, consistent with the index's
+// conditions; it is not the reference interpreter's, which runs no context where `h` calls
+// `first`, so this file is outside reference parity.
+//
+// `h` calls through its formal `x1`, and the edge `s -> t` inside `h` holds only under
+// `x1 = ptr<first>`. `k` builds the pointer it passes to `h`: `p = x()` and then `q = y(p)`, so
+// `q` holds `ptr<first>` only when `x` is `ptr<mkfirst>` and `y` is `ptr<keep>`. That is enough
+// for the index to decide `h`'s call for `first` (a witness carries no condition), but neither
+// caller of `k` meets both guards: `a` passes `mkfirst` with `drop`, and `b` passes `mksecond`
+// with `keep`.
+//
+// The path from `source(S)` to `sink(t, S)` never leaves `h`, so its condition stays open, and an
+// open condition is allowed: `sink(t, S)` is reported, whoever calls `h`.
+
+def first(a, b):1 {
+start:
+  return a;
+}
+
+def second(a, b):1 {
+start:
+  return b;
+}
+
+def mkfirst():1 {
+start:
+  r = ptr<first>;
+  return r;
+}
+
+def mksecond():1 {
+start:
+  r = ptr<second>;
+  return r;
+}
+
+def keep(a):1 {
+start:
+  return a;
+}
+
+def drop(a):1 {
+start:
+  z = 0;
+  return z;
+}
+
+def h(x1, v) {
+start:
+  s = source(S);
+  t = x1(s, v);
+  sink(t, S);
+  return;
+}
+
+def k(x, y, c) {
+start:
+  p = x();
+  q = y(p);
+  h(q, c);
+  return;
+}
+
+def a() {
+start:
+  m = ptr<mkfirst>;
+  d = ptr<drop>;
+  c = 0;
+  k(m, d, c);
+  return;
+}
+
+def b() {
+start:
+  m = ptr<mksecond>;
+  e = ptr<keep>;
+  c = 0;
+  k(m, e, c);
+  return;
+}

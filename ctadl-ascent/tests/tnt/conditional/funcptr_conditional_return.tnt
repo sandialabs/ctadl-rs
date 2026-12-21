@@ -1,0 +1,43 @@
+// A return out of a callee after its conditional edge. The source is inside `h`, which calls
+// through its formal `x1`: the edge `s -> t` holds only under `x1 = ptr<first>`, and `h` returns
+// `t`. `main` passes `ptr<first>`, so the taint returns to `main`'s `r` and `sink(r, S)` is
+// reached.
+//
+// `main2` passes `ptr<second>`, which returns its second argument: in that context `s` does not
+// reach `t`, so `errsink(r, S)` in `main2` must stay silent. A query that returned from `h` to
+// every caller after taking `s -> t` would report it.
+
+def first(a, b):1 {
+start:
+  return a;
+}
+
+def second(a, b):1 {
+start:
+  return b;
+}
+
+def h(x1, v):1 {
+start:
+  s = source(S);
+  t = x1(s, v);
+  return t;
+}
+
+def main() {
+start:
+  f = ptr<first>;
+  c = 0;
+  r = h(f, c);
+  sink(r, S);
+  return;
+}
+
+def main2() {
+start:
+  g = ptr<second>;
+  c = 0;
+  r = h(g, c);
+  errsink(r, S);
+  return;
+}
