@@ -250,6 +250,20 @@ assertion.
 `--ignored`: each fails on an assertion that a table is empty or an equality that doesn't
 hold, not on a panic elsewhere.
 
+**As built.**
+- `true` is saved as a `cond_id` with no `cond_guard` rows, allowed only in `settle.cond_id`.
+  An outright discharge (at `use_id`'s call, and every one counted in `relations.md`) needs
+  it. D1's "no row's condition is `true`" is read as covering every other condition column,
+  and the tests encode that reading.
+- The hybrid_inlining tests have no path to the saved tables, so `settles_as_report` gets
+  them from `cond_tables(h)` (`ctadl-index/engines/simple/tests/common/mod.rs:133`), which
+  returns them empty. Phase 6 replaces that body with its settle pass and writers. That is
+  the one test-file change Phase 6 may make beyond the merges the plan names, and no expected
+  value depends on it.
+- `settles_as_report` also checks that each decision's `cond_call` rows equal its conditions
+  by content, so an empty `cond_call` cannot pass. Only call and send decisions are checked:
+  `index_acc` decisions have no saved row, so `figure5` is not among the 11 fixtures.
+
 ## Phase 5: `QueryFacts` carries the conditional tables (D4; no behaviour change)
 
 Depends on: 1.
