@@ -1,23 +1,26 @@
-//! The path oracle (design D10): a brute-force judge of the query against an index's tables
-//! alone.
+//! The path oracle (design D10): an exact judge of the query against an index's tables alone.
 //!
 //! The query is right when the (source, sink) pairs it reports are exactly those joined by a
 //! path of the taint graph that is *consistent* with the index's conditions (requirements,
-//! Terms). This binary decides that from the definition, and shares nothing of the query's own
-//! machinery for it (contexts, interning, antichains, memoized transitions, the compact graph):
+//! Terms). This binary decides that from the definition, with none of the query's code for it
+//! (contexts, interning, antichains, memoized transitions, the compact graph):
 //!
 //! 1. [`Graph`] is a naive taint graph built straight from the rows of [`QueryFacts`], in hash
 //!    maps keyed by `(function, variable)`. Its unconditional steps restate the query's base
 //!    step rules (`src/query_engine/compact.rs`, `successors_cut`), which are not what this
 //!    judges; its conditional steps come from `cond_edge` and `cond_call`, each carrying its
 //!    condition.
-//! 2. [`Enumeration`] walks every path from each source up to a length bound, with the query's
-//!    call/return discipline ([`state_after`], as `src/query_engine/search.rs`'s): a `Call`
-//!    enters `Restricted`, a `Return` is taken only while `Free`, a `Global` step resets to
-//!    `Free`. It keeps each path's whole sequence of steps.
-//! 3. [`consistent`] decides, for a path that ends at a sink, whether it is consistent. It is
-//!    the part to vet: it follows the definition clause by clause, taking `settle` rows as
-//!    given.
+//! 2. [`consistent`] decides, for a whole path, whether it is consistent. It is the part to
+//!    vet: it follows the definition clause by clause, taking `settle` rows as given.
+//! 3. [`Exact`] decides which sinks a consistent path from each source reaches, with no bound.
+//!    It searches the states of a path under the query's call/return discipline
+//!    ([`state_after`], as `src/query_engine/search.rs`'s: a `Call` enters `Restricted`, a
+//!    `Return` is taken only while `Free`, a `Global` step resets to `Free`). It keeps, for the
+//!    frame the path is in, the guards it owes or the guards that can hold, a finite summary
+//!    that is enough to decide [`consistent`]. Each pair it reports comes with a witness path,
+//!    which [`consistent`] must accept.
+//! 4. [`Enumeration`] walks every path up to a length bound and judges each with
+//!    [`consistent`]. It cross-checks [`Exact`]: every pair it finds, the exact check must find.
 //!
 //! The inputs ([`Input`]) are (a) tables generated at random within D1's invariants
 //! ([`random_tables`]), (b) hand-edited tables ([`hand_edited_tables`]), and (c) indexes of
@@ -27,7 +30,7 @@
 //!
 //! Readings of the definition where it leaves a choice are marked "Reading:" below.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -941,11 +944,8 @@ impl Enumeration<'_, '_> {
     }
 }
 
-/// What the oracle finds for an input: the pairs joined by a consistent path of at most
-/// `bound` steps, each with such a path.
-fn oracle_pairs(facts: &QueryFacts, bound: usize) -> HashMap<Pair, (Node, Vec<Step>)> {
-    let graph = Graph::new(facts);
-    let conds = Conditions::new(facts);
+/// The sink vertices of `facts`, and its sources as start nodes, each once.
+fn sinks_and_starts(facts: &QueryFacts) -> (HashSet<Vertex>, Vec<Node>) {
     let sinks: HashSet<Vertex> = facts
         .endpoints
         .iter()
@@ -964,14 +964,33 @@ fn oracle_pairs(facts: &QueryFacts, bound: usize) -> HashMap<Pair, (Node, Vec<St
             starts.push(start);
         }
     }
-    let mut pairs = HashMap::new();
-    for (f, v, p, level) in starts {
-        let start = Node {
+    let starts = starts
+        .into_iter()
+        .map(|(f, v, p, level)| Node {
             key: (f, v),
             path: p,
             level,
             scope: ObjectScope::All,
-        };
+        })
+        .collect();
+    (sinks, starts)
+}
+
+/// The pair a path from `start` to `sink` joins.
+fn pair_of(start: &Node, sink: Vertex) -> Pair {
+    ((start.key, start.path, start.level), sink)
+}
+
+/// The pairs joined by a consistent path of at most `bound` steps, each with such a path, by
+/// enumerating every path and judging each with [`consistent`]. Only a cross-check of
+/// [`exact_pairs`]: it misses a pair whose consistent paths are all longer than `bound`.
+fn bounded_pairs(facts: &QueryFacts, bound: usize) -> HashMap<Pair, (Node, Vec<Step>)> {
+    let graph = Graph::new(facts);
+    let conds = Conditions::new(facts);
+    let (sinks, starts) = sinks_and_starts(facts);
+    let mut pairs = HashMap::new();
+    for start in starts {
+        let ((f, v), p) = (start.key, start.path);
         let mut e = Enumeration {
             graph: &graph,
             conds: &conds,
@@ -986,7 +1005,300 @@ fn oracle_pairs(facts: &QueryFacts, bound: usize) -> HashMap<Pair, (Node, Vec<St
         let home = e.start_is_sink;
         e.extend(start, TaintState::Free, home, &mut vec![(start, home)]);
         for (sink, steps) in e.found {
-            pairs.insert((((f, v), p, level), sink), (start, steps));
+            pairs.insert(pair_of(&start, sink), (start, steps));
+        }
+    }
+    pairs
+}
+
+// ---------------------------------------------------------------------------------------------
+// The exact check
+// ---------------------------------------------------------------------------------------------
+
+/// A guard's number in [`Exact::guards`], where each guard (by content) is once.
+type GuardIx = usize;
+
+/// The caller's guards a `settle` row asks to hold: its condition's guards and its `by`.
+type Needs = BTreeSet<GuardIx>;
+
+/// What a path knows about the guards of the frame it is in: a finite summary of the frames
+/// above it, enough to decide [`consistent`] without the path (see [`Exact`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Mode {
+    /// The frame was not entered by a call (the path's start, a return or a global step), and
+    /// the path is `Free`. These are the guards the path has relied on in it. They are owed to
+    /// the caller if the path returns out of the frame, and open if it leaves by a call, a
+    /// global step or its end.
+    Free(BTreeSet<GuardIx>),
+    /// The frame was entered by a call, and the path is `Restricted`. These are the frame's
+    /// guards that can hold, given the calls that link it, frame by frame, to the frame the
+    /// path turned down from.
+    Restricted(BTreeSet<GuardIx>),
+}
+
+/// A state of the exact check: a node, the function of the frame it is in (as [`frames`]
+/// counts frames), whether the path is still home (see [`Enumeration::is_target`]), and the
+/// [`Mode`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct State {
+    node: Node,
+    function: FunctionId,
+    home: bool,
+    mode: Mode,
+}
+
+/// The exact check: which sinks a consistent path from a source reaches, with no bound.
+///
+/// [`consistent`] judges a whole path. It needs only this much of a path's prefix. Under the
+/// call/return discipline a path between two global steps first only returns, then only
+/// calls: a `Return` is taken only while `Free`, and a `Call` makes it `Restricted` until a
+/// `Global` step. The frame it turns at (entered by its start, a return or a global step, and
+/// left by a call) has no call linking it to a caller ([`caller_link`]), so its guards are
+/// open.
+/// - A frame entered by a call is linked to the frame before it. By [`holds`], its guard holds
+///   when a `settle` row at the call asks only guards that hold in that frame. So the set of its
+///   guards that hold is fixed when the path enters it, computed from the caller's set: all of
+///   them in the frame the path turned at. That is [`Mode::Restricted`].
+/// - A frame the path has not entered by a call is linked to the frame after it, if the path
+///   returns out of it. So its guards are decided later, and the path carries those it relied
+///   on ([`Mode::Free`]). At the return through call `s`, each must be met by one of `s`'s
+///   `settle` rows, and that row's guards are then owed in the caller. The row is a choice,
+///   and each choice is a state of its own. A guard leaving by a call or a global step, or at
+///   the path's end, is open.
+///
+/// A path's states are therefore enough to decide it, and there are finitely many of them
+/// (nodes, by subsets of a function's guards), so a search over states decides every pair.
+/// Each pair found has a witness path, which [`exact_pairs`] checks against [`consistent`].
+struct Exact {
+    /// Every guard of `cond_guard`, once by content.
+    guards: Vec<Guard>,
+    /// Each condition's guards.
+    of_cond: HashMap<CondId, BTreeSet<GuardIx>>,
+    /// Each function's guards.
+    of_function: HashMap<FunctionId, Vec<GuardIx>>,
+    /// The `settle` rows by call and callee guard, as the caller's guards each asks.
+    settle: HashMap<(FunctionId, InsnId, GuardIx), Vec<Needs>>,
+}
+
+impl Exact {
+    fn new(facts: &QueryFacts, conds: &Conditions) -> Self {
+        let mut e = Exact {
+            guards: Vec::new(),
+            of_cond: HashMap::new(),
+            of_function: HashMap::new(),
+            settle: HashMap::new(),
+        };
+        let mut ids: Vec<CondId> = conds.guards.keys().copied().collect();
+        ids.sort();
+        for c in ids {
+            let gs = conds.guards(c).iter().map(|g| e.intern(g)).collect();
+            e.of_cond.insert(c, gs);
+        }
+        for &(caller, insn, callee_guard, by, d) in &facts.settle {
+            let g = e.intern(conds.single_guard(callee_guard));
+            let mut needs = e.cond(Some(d));
+            if let Some(b) = by {
+                needs.insert(e.intern(conds.single_guard(b)));
+            }
+            e.settle.entry((caller, insn, g)).or_default().push(needs);
+        }
+        e
+    }
+
+    fn intern(&mut self, g: &Guard) -> GuardIx {
+        if let Some(i) = self.guards.iter().position(|h| h == g) {
+            return i;
+        }
+        self.guards.push(g.clone());
+        self.of_function
+            .entry(g.function)
+            .or_default()
+            .push(self.guards.len() - 1);
+        self.guards.len() - 1
+    }
+
+    /// The guards of a step's condition; none for a step that holds always.
+    fn cond(&self, c: Option<CondId>) -> BTreeSet<GuardIx> {
+        c.and_then(|c| self.of_cond.get(&c).cloned())
+            .unwrap_or_default()
+    }
+
+    /// The ways the caller meets guard `g` at the call `site`: one per `settle` row.
+    fn rows(&self, site: PackedInsnSiteId, g: GuardIx) -> &[Needs] {
+        let InsnSiteId { func_id, insn_id } = InsnSiteId::try_from(&site).unwrap();
+        self.settle
+            .get(&(func_id, insn_id, g))
+            .map_or(&[], |r| r.as_slice())
+    }
+
+    /// The guards of `callee` that hold in a frame entered by the call `site`, when the
+    /// caller's guards that hold are `caller` (`None`: all of them, the frame the path turned
+    /// at). This is [`holds`] for a frame entered by a call.
+    fn entered(
+        &self,
+        site: PackedInsnSiteId,
+        callee: FunctionId,
+        caller: Option<&BTreeSet<GuardIx>>,
+    ) -> BTreeSet<GuardIx> {
+        let all = Vec::new();
+        self.of_function
+            .get(&callee)
+            .unwrap_or(&all)
+            .iter()
+            .copied()
+            .filter(|&g| {
+                self.rows(site, g)
+                    .iter()
+                    .any(|needs| caller.is_none_or(|h| needs.is_subset(h)))
+            })
+            .collect()
+    }
+
+    /// The states after `step` from `state`: none when the step is not allowed (the discipline,
+    /// or a condition that cannot hold), several when a return chooses among `settle` rows.
+    /// Each condition is in the frame [`frames`] puts it in.
+    fn after(&self, state: &State, step: &Step) -> Vec<State> {
+        let c = self.cond(step.cond);
+        let next = |function, mode| State {
+            node: step.to,
+            function,
+            home: state.home && !step.across,
+            mode,
+        };
+        match (&step.edge, &state.mode) {
+            // An `Intra` step's condition is in its frame.
+            (FlowEdge::Intra, Mode::Free(owed)) => {
+                vec![next(state.function, Mode::Free(&c | owed))]
+            }
+            (FlowEdge::Intra, Mode::Restricted(hold)) => {
+                if c.is_subset(hold) {
+                    vec![next(state.function, state.mode.clone())]
+                } else {
+                    vec![]
+                }
+            }
+            // A `Call` step's condition is in the caller's frame, the one it leaves. Leaving a
+            // `Free` frame by a call makes it the frame the path turns at: open.
+            (FlowEdge::Call(site), Mode::Free(_)) => {
+                let callee = step.to.key.0;
+                vec![next(
+                    callee,
+                    Mode::Restricted(self.entered(*site, callee, None)),
+                )]
+            }
+            (FlowEdge::Call(site), Mode::Restricted(hold)) => {
+                if !c.is_subset(hold) {
+                    return vec![];
+                }
+                let callee = step.to.key.0;
+                vec![next(
+                    callee,
+                    Mode::Restricted(self.entered(*site, callee, Some(hold))),
+                )]
+            }
+            // A `Return` step's condition is in the caller's frame, the one it enters. Every
+            // guard owed is met by a `settle` row at the call, whose guards are then owed in the
+            // caller: one state per choice of rows.
+            (FlowEdge::Return(site), Mode::Free(owed)) => {
+                let mut choices: Vec<BTreeSet<GuardIx>> = vec![c];
+                for &g in owed {
+                    let rows = self.rows(*site, g);
+                    choices = choices
+                        .iter()
+                        .flat_map(|chosen| rows.iter().map(move |needs| chosen | needs))
+                        .collect();
+                    choices.sort();
+                    choices.dedup();
+                }
+                let caller = step.to.key.0;
+                choices
+                    .into_iter()
+                    .map(|owed| next(caller, Mode::Free(owed)))
+                    .collect()
+            }
+            (FlowEdge::Return(_), Mode::Restricted(_)) => vec![],
+            // A `Global` step leaves its frame: open if `Free`, and a `Restricted` frame's guards
+            // are as they were. Its condition is in the frame of the row's function, on one
+            // side of the step.
+            (FlowEdge::Global, mode) => {
+                let in_left = c
+                    .first()
+                    .is_some_and(|&g| self.guards[g].function == state.function);
+                if in_left
+                    && let Mode::Restricted(hold) = mode
+                    && !c.is_subset(hold)
+                {
+                    return vec![];
+                }
+                let owed = if in_left { BTreeSet::new() } else { c };
+                vec![next(step.to.key.0, Mode::Free(owed))]
+            }
+        }
+    }
+}
+
+/// The work budget of one search, against a graph the oracle's states do not bound.
+const STATE_BUDGET: usize = 10_000_000;
+
+/// The pairs joined by a consistent path, each with such a path, by the exact check
+/// ([`Exact`]). Every witness is checked against [`consistent`] and the discipline, so a pair is
+/// reported only with a path the definition accepts.
+fn exact_pairs(facts: &QueryFacts) -> HashMap<Pair, (Node, Vec<Step>)> {
+    let graph = Graph::new(facts);
+    let conds = Conditions::new(facts);
+    let exact = Exact::new(facts, &conds);
+    let (sinks, starts) = sinks_and_starts(facts);
+    let mut pairs = HashMap::new();
+    for start in starts {
+        let start_vertex = (start.key, start.path);
+        let first = State {
+            node: start,
+            function: start.key.0,
+            home: sinks.contains(&start_vertex),
+            mode: Mode::Free(BTreeSet::new()),
+        };
+        // Each state's predecessor and the step from it, for the witness.
+        let mut seen: HashMap<State, Option<(State, Step)>> = HashMap::new();
+        seen.insert(first.clone(), None);
+        let mut queue = std::collections::VecDeque::from([first]);
+        let mut found: HashMap<Vertex, State> = HashMap::new();
+        while let Some(state) = queue.pop_front() {
+            assert!(
+                seen.len() < STATE_BUDGET,
+                "the exact check from {start:?} blew its budget"
+            );
+            for step in graph.steps(&state.node) {
+                for next in exact.after(&state, &step) {
+                    if seen.contains_key(&next) {
+                        continue;
+                    }
+                    seen.insert(next.clone(), Some((state.clone(), step)));
+                    let v = (next.node.key, next.node.path);
+                    if sinks.contains(&v) && !(next.home && v == start_vertex) {
+                        found.entry(v).or_insert_with(|| next.clone());
+                    }
+                    queue.push_back(next);
+                }
+            }
+        }
+        for (sink, end) in found {
+            let mut steps = Vec::new();
+            let mut at = &end;
+            while let Some((prev, step)) = &seen[at] {
+                steps.push(*step);
+                at = prev;
+            }
+            steps.reverse();
+            let mut discipline = Some(TaintState::Free);
+            for step in &steps {
+                discipline = discipline.and_then(|s| state_after(s, &step.edge));
+            }
+            assert!(
+                discipline.is_some() && consistent(&start, &steps, &conds),
+                "the exact check's witness is not a consistent path: {}",
+                show_steps(&start, &steps)
+            );
+            pairs.insert(pair_of(&start, sink), (start, steps));
         }
     }
     pairs
@@ -998,22 +1310,21 @@ fn each_source_each_sink() -> QuerySpec {
     QuerySpec::from_query(&program.queries[0])
 }
 
-/// The pairs the query reports for `facts` under `each source -> each sink`, and its longest
-/// path.
-fn query_pairs(facts: &QueryFacts) -> (HashSet<Pair>, usize) {
+/// The pairs the query reports for `facts` under `each source -> each sink`.
+fn query_pairs(facts: &QueryFacts) -> HashSet<Pair> {
     let facts = QueryFacts {
         query: each_source_each_sink(),
         ..facts.clone()
     };
     let result = taint_analysis(facts, None);
-    let mut pairs = HashSet::new();
-    let mut longest = 0;
-    for p in &result.paths {
-        let (f, v, path, level, _) = p.start;
-        pairs.insert((((f, v), path, level), ((p.sink.0, p.sink.1), p.sink.2)));
-        longest = longest.max(p.steps.len());
-    }
-    (pairs, longest)
+    result
+        .paths
+        .iter()
+        .map(|p| {
+            let (f, v, path, level, _) = p.start;
+            (((f, v), path, level), ((p.sink.0, p.sink.1), p.sink.2))
+        })
+        .collect()
 }
 
 fn show_vertex(v: &Vertex) -> String {
@@ -1072,8 +1383,8 @@ impl Input {
 /// The shortest bound the oracle enumerates to. An input's bound is at least the longest path
 /// the query reports for it, so a pair the query joins by a consistent path is in reach. A
 /// pair the query misses is found only if a consistent path of at most this many steps joins
-/// it: `funcptr_callee_local_sink_two_up.tnt`'s needs more than 12.
-const BASE_BOUND: usize = 24;
+/// The bound of [`bounded_pairs`] when it cross-checks [`exact_pairs`].
+const CROSS_CHECK_BOUND: usize = 12;
 
 /// The outcome of one input.
 struct Outcome {
@@ -1083,9 +1394,8 @@ struct Outcome {
 
 /// Compares the oracle's pairs with the query's on `input`.
 fn judge(input: &Input) -> Outcome {
-    let (query, longest) = query_pairs(&input.facts);
-    let bound = BASE_BOUND.max(longest);
-    let oracle = oracle_pairs(&input.facts, bound);
+    let query = query_pairs(&input.facts);
+    let oracle = exact_pairs(&input.facts);
     let mut report = String::new();
     let mut missed: Vec<_> = oracle.keys().filter(|p| !query.contains(p)).collect();
     missed.sort_by_key(|p| show_pair(p));
@@ -1104,7 +1414,7 @@ fn judge(input: &Input) -> Outcome {
     for p in &extra {
         writeln!(
             report,
-            "  finding to prune (no consistent path of at most {bound} steps): {}",
+            "  finding to prune (no consistent path): {}",
             show_pair(p)
         )
         .unwrap();
@@ -1113,7 +1423,7 @@ fn judge(input: &Input) -> Outcome {
         pairs: oracle.keys().filter(|p| query.contains(p)).count(),
         disagreement: (!report.is_empty()).then(|| {
             format!(
-                "{} ({} conditional rows, bound {bound}):\n{report}",
+                "{} ({} conditional rows):\n{report}",
                 input.name,
                 input.conditional_rows()
             )
@@ -1754,5 +2064,46 @@ fn the_oracle_agrees_with_the_query_without_conditional_rows() {
         "{} inputs where the query and the oracle disagree:\n{}",
         disagreements.len(),
         disagreements.join("\n")
+    );
+}
+
+/// The exact check against the definition, on every input. Each pair it finds has a witness
+/// path that [`consistent`] accepts ([`exact_pairs`] checks it), and it finds every pair that
+/// enumerating each path of at most [`CROSS_CHECK_BOUND`] steps, judged by [`consistent`],
+/// finds.
+#[test]
+fn the_exact_check_finds_every_pair_a_consistent_path_joins() {
+    let mut inputs = random_inputs();
+    inputs.extend(hand_edited_tables());
+    for mode in [CondMode::Dnf, CondMode::Cartesian] {
+        inputs.extend(corpus(mode));
+        inputs.extend(generated_programs(mode));
+    }
+    let mut missed = Vec::new();
+    let (mut exact_total, mut bounded_total) = (0, 0);
+    for input in &inputs {
+        let exact = exact_pairs(&input.facts);
+        let bounded = bounded_pairs(&input.facts, CROSS_CHECK_BOUND);
+        exact_total += exact.len();
+        bounded_total += bounded.len();
+        for (p, (start, steps)) in &bounded {
+            if !exact.contains_key(p) {
+                missed.push(format!(
+                    "{}: {}\n    path: {}",
+                    input.name,
+                    show_pair(p),
+                    show_steps(start, steps)
+                ));
+            }
+        }
+    }
+    println!(
+        "{} inputs: the exact check finds {exact_total} pairs, enumeration to {CROSS_CHECK_BOUND} steps {bounded_total}",
+        inputs.len()
+    );
+    assert!(
+        missed.is_empty(),
+        "pairs a consistent path joins that the exact check misses:\n{}",
+        missed.join("\n")
     );
 }

@@ -250,27 +250,52 @@ edge can offer an earlier one.
 
 ### D10. The path oracle
 
-**Decision.** A brute-force checker over a saved index's tables, for the user to vet. It reads
-no program and no IR. It enumerates every path of the taint graph up to a length bound, with the query's
-call/return discipline (`search.rs:128-137`), and keeps each path's whole sequence of steps.
-For each path it decides consistency straight from the definition (requirements, Terms):
-- it carries each conditional step's condition along the path's own calls and returns, by
-  those calls' `settle` rows, taken as given;
-- the path is consistent if some choice of rows makes every condition hold or leaves it open.
+**Decision.** An exact checker over a saved index's tables, for the user to vet. It reads no
+program and no IR. For each source it decides, with no bound, which sinks a path consistent
+with the index's conditions reaches under the query's call/return discipline
+(`search.rs:128-137`). The (source, sink) pairs with a consistent path must equal the query's
+findings. It has two parts:
+- **The definition, per path.** `consistent` judges a whole path straight from the definition
+  (requirements, Terms). It carries each conditional step's condition along the path's own
+  calls and returns, by those calls' `settle` rows taken as given. The path is consistent if
+  some choice of rows makes every condition hold or leaves it open.
+- **The decision, over states.** Under the discipline, a path between two global steps first
+  only returns, then only calls. The frame where it turns has no call linking it to a
+  caller, so its guards are open. So a path needs only a finite summary of its prefix for
+  the frame it is in:
+  - after the turn, the frame's guards that can hold, fixed by the `settle` rows at the call
+    that entered it and the caller's set;
+  - before it, the guards it has relied on and owes to the caller. At a return they are met
+    by a choice of `settle` rows, whose guards are then owed in the caller.
 
-The (source, sink) pairs with a consistent path must equal the query's findings. It shares
-none of D5-D7's machinery: contexts, interning, antichains, memoized transitions, the
-compact graph. Its inputs are small indexes of three kinds:
+  A search over (vertex, discipline state, that set) is finite, and so decides every pair.
+
+Each pair the search finds comes with a witness path, which `consistent` must accept. Every
+pair that enumerating each path up to a length bound (judged by `consistent`) finds, the
+search must find too. The two cross-checks tie the search to the definition, on every input.
+
+The search uses the same idea as D5's context (what the path assumed, what the current function
+needs) but none of D5-D7's code: no interning by id, antichains, memoized transitions or compact
+graph. Its inputs are small indexes of three kinds:
 - tables generated directly, at random, within the schema's invariants (D1): every
   `cond_id` defined, guards closed in their function, `settle` rows at real calls. These
   reach shapes no program produces;
 - hand-edited indexes, rows added or dropped as a user's rules would;
 - indexes built from the flowy corpus and from small generated programs (function pointers
-  and dispatch through forwarding chains of depth 1-3, with returns and globals).
-**Instead of.** Cloning each function per call chain from the roots. That is an entry-point
-notion (`intent.md`, Assumptions), and it would treat open conditions as false. Also instead
-of the reference interpreter, which cannot judge a path that starts mid-program.
-**Satisfies.** Checks R1-R3 at depth, beyond the hand-written cases.
+  and dispatch through forwarding chains of depth 1-3, with returns and globals), each in
+  both DNF and Cartesian mode (R5).
+
+**Instead of.**
+- (a) Enumerating paths up to a length bound and judging each. With recursion, loops through
+  globals or loops across calls there are infinitely many paths. A bound misses every pair
+  whose consistent paths are all longer: at 12 steps it missed the flow that
+  `funcptr_callee_local_sink_two_up.tnt` adds. Cutting a loop across a crossing changes the
+  frames, so a visited set is not sound either. It stays only as a cross-check.
+- (b) Cloning each function per call chain from the roots. That is an entry-point notion
+  (`intent.md`, Assumptions), and it would treat open conditions as false.
+- (c) The reference interpreter, which cannot judge a path that starts mid-program.
+
+**Satisfies.** Checks R1-R3 and R5 at any depth, beyond the hand-written cases.
 **Reuses.** `IndexResult::try_load` (`ctadl-index/src/index_engine/mod.rs:691-714`). It
 builds its own naive graph from the rows rather than `CompactGraph`, so a loading bug in D7
 shows up as a difference.

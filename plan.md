@@ -447,8 +447,13 @@ in generation.
     until the path returns out of that frame;
   - "some choice of rows" is answered per guard and frame;
   - a `cond_id` with no guard rows is `true`.
-- The path bound is 24 steps, or the query's longest reported path if that is longer. At 12
-  it missed `funcptr_callee_local_sink_two_up.tnt`'s consistent path.
+- The oracle decides pairs with no bound (D10, revised): `Exact` searches states of
+  (vertex, discipline state, the frame's owed or holding guards), and checks every witness
+  with `consistent`. A non-ignored test, `the_exact_check_finds_every_pair_a_consistent_path_joins`,
+  cross-checks it against enumerating every path up to 12 steps on all 304 inputs (both modes):
+  it finds 493 pairs, enumeration 475, and none that enumeration finds is missed. The first
+  version enumerated paths up to 12 steps, and missed `funcptr_callee_local_sink_two_up.tnt`'s
+  consistent path.
 - The corpus and the generated programs are indexed in both DNF and Cartesian mode (R5). A
   lock around indexing keeps the process-wide mode from changing under a test running in
   parallel.
