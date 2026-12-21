@@ -662,6 +662,32 @@ message (or in a working note, DO-NOT-MERGE).
 
 **Gate.** All of the above recorded, and you've seen the summary.
 
+**As built** (dc4015179).
+- The oracle's graph, `consistent` and `path_failure` moved unchanged to
+  `ctadl-ascent/src/query_engine/path_oracle.rs`. The hidden option is `ctadl query
+  --check-paths` (or `CTADL_QUERY_CHECK_PATHS=true`), which logs a `PATH_CHECK` line.
+- Wildcard sinks did need a change: the query hands back its facts with each wildcard sink a
+  path reached added as an ordinary sink (`search::answer_query_keeping_facts`). Otherwise a
+  path's last step would not be a step of the oracle's graph.
+- The bench ran the check in a separate query run (a `pathcheck` phase), so the measured
+  query's time and peak stay as Phase 0 measured them. Both runs gave identical results on
+  all 78 runs. `QUERY_CONTEXTS` was read from the checked run.
+- Results (bench directory, `SUMMARY-branch.md`):
+  - The check rejected no path: 519 per rep over 39 inputs; Kong and apisix report none, as on
+    main. The regression suite with the check on gave 619 passed, 0 failed.
+  - Findings: `diff-query` and `--strict` are identical on every bench input and all 585
+    suite SARIFs. Nothing was removed (C1), added, or changed (D9).
+  - R9 and R11 hold on all 39 bench inputs and 587 suite indexes.
+  - States per context: most contexts were 42 (cajino_baidu, +2.1% states); threatjapan_uracto
+    has 6 (+16.7%); every other input has 1, with main's states.
+  - For the user (C3): phospy's query took 0.09 s on main and 0.13-0.14 s here (graph build 8
+    to 21 ms, 52k `cond_edge` rows). vibleaker's graph build doubled (about 255 to 490 ms, 469k
+    rows), and its wall time rose about 10%. Query peaks rose up to about 8%. The index was
+    never slower; `settle_secs` was at most 0.22 s. xbot_android_samp still runs out of memory
+    at 16 and 48 GiB.
+  - Load was much lower than in Phase 0 (median 5.8 against 22.8), so the time comparisons
+    favour the branch.
+
 ## Phase 11: documentation (R8, D8)
 
 Depends on: 10 (the register gains rows only for what 10 shows is still not honoured).
