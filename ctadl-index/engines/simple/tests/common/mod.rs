@@ -8,9 +8,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ctadl_index::facts::FlowVariable;
+use ctadl_index::facts::schema;
+use ctadl_index::facts::{CallTargetObject, CondId, FlowVariable, GuardKind, Str};
 use ctadl_index_simple::access_path::{AccessPath, Base, BaseExt, PtVal, Show};
-use ctadl_index_simple::analysis::HybridAnalysis;
+use ctadl_index_simple::analysis::{Decision, HybridAnalysis};
+use ctadl_index_simple::cond::{Cond, Guard};
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{alloc, global_id, proc_, sig, stmt, ty, var};
 use ctadl_index_simple::names::{cx, names};
@@ -114,6 +116,237 @@ pub fn seen(h: &HybridAnalysis, name: &str) -> BTreeSet<String> {
 /// The callees `s` reaches from `proc_` unconditionally, per the report.
 pub fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
     h.report().callees_of(&p(proc_), &stmt(s))
+}
+
+/// The four tables the index saves for its conditional rows (design D1).
+#[derive(Default)]
+pub struct CondTables {
+    pub cond_edge: Vec<schema::cond_edge::Record>,
+    pub cond_call: Vec<schema::cond_call::Record>,
+    pub cond_guard: Vec<schema::cond_guard::Record>,
+    pub settle: Vec<schema::settle::Record>,
+}
+
+/// The conditional tables the index saves for the finished analysis `h`. The engine writes
+/// them empty until it has a settlement pass, and so does this; the pass replaces this body
+/// with the writers the engine saves through.
+pub fn cond_tables(_h: &HybridAnalysis) -> CondTables {
+    CondTables::default()
+}
+
+/// One guard of a saved condition, named by content, since a `cond_id` is numbered per run:
+/// its function, kind and access path, and its outcomes (a guard holds if any one does).
+pub type GuardName = (
+    Proc,
+    GuardKind,
+    FlowVariable,
+    Path,
+    BTreeSet<(Option<CallTargetObject>, Option<Str>)>,
+);
+
+/// Each saved condition's guards, by its `cond_id`: the `cond_guard` rows grouped by key.
+/// A `cond_id` with no rows is `true`.
+pub fn guards_by_cond(
+    rows: &[schema::cond_guard::Record],
+) -> BTreeMap<CondId, BTreeSet<GuardName>> {
+    let mut by_key: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for (f, c, kind, var, path, outcome, outcome_str) in rows {
+        by_key
+            .entry((*c, *f, *kind, *var, *path))
+            .or_default()
+            .insert((*outcome, *outcome_str));
+    }
+    let mut out: BTreeMap<CondId, BTreeSet<GuardName>> = BTreeMap::new();
+    for ((c, f, kind, var, path), outcomes) in by_key {
+        out.entry(c)
+            .or_default()
+            .insert((f, kind, var, path, outcomes));
+    }
+    out
+}
+
+/// The guards of the analysis's condition `c`, closed in `holder`, named as
+/// [`guards_by_cond`] names a saved one's.
+pub fn guard_names(holder: Proc, c: &Cond) -> BTreeSet<GuardName> {
+    c.guards()
+        .iter()
+        .map(|g| {
+            let (kind, outcomes): (_, BTreeSet<_>) = match g {
+                Guard::Class { .. } => (
+                    GuardKind::Class,
+                    g.classes().iter().map(|t| (Some(*t), None)).collect(),
+                ),
+                Guard::IndexConst { .. } => (
+                    GuardKind::IndexConst,
+                    g.consts().iter().map(|s| (None, Some(*s))).collect(),
+                ),
+                Guard::IndexAlloc { .. } => (GuardKind::IndexAlloc, [(None, None)].into()),
+            };
+            (holder, kind, g.path().base, g.path().accessors, outcomes)
+        })
+        .collect()
+}
+
+/// The functions where a decision of `cond_call` settles, by the saved tables alone: starting
+/// from the decision's conditions in its holder, each step up through a call settles every
+/// guard still open by one `settle` row at that call, and leaves open in the caller the rows'
+/// `by` guards, their conditions' guards and, when the call itself is conditional, one of its
+/// `cond_call` conditions' guards. The decision settles where some chain of steps leaves no
+/// guard open.
+fn settled_by_tables(
+    t: &CondTables,
+    guards: &BTreeMap<CondId, BTreeSet<GuardName>>,
+    holder: Proc,
+    starts: &[CondId],
+) -> BTreeSet<Proc> {
+    let guards_of = |c: &CondId| guards.get(c).cloned().unwrap_or_default();
+    let single = |c: &CondId| {
+        let gs = guards_of(c);
+        assert_eq!(
+            gs.len(),
+            1,
+            "settle names a guard by a one-guard condition: {gs:?}"
+        );
+        gs.into_iter().next().unwrap()
+    };
+    // The settle rows of each callee guard, as (caller, call, what it leaves open there).
+    type Alt = (Proc, Stmt, BTreeSet<GuardName>);
+    let mut alts: BTreeMap<GuardName, Vec<Alt>> = BTreeMap::new();
+    for (caller, insn, g, by, c) in &t.settle {
+        let mut open = guards_of(c);
+        open.extend(by.as_ref().map(single));
+        alts.entry(single(g))
+            .or_default()
+            .push((*caller, *insn, open));
+    }
+    let mut call_conds: BTreeMap<(Proc, Stmt, Proc), Vec<BTreeSet<GuardName>>> = BTreeMap::new();
+    for (f, insn, target, c) in &t.cond_call {
+        call_conds
+            .entry((*f, *insn, *target))
+            .or_default()
+            .push(guards_of(c));
+    }
+
+    let mut seen: BTreeSet<(Proc, BTreeSet<GuardName>)> = BTreeSet::new();
+    let mut work: Vec<_> = starts.iter().map(|c| (holder, guards_of(c))).collect();
+    let mut settled = BTreeSet::new();
+    while let Some((q, open)) = work.pop() {
+        if !seen.insert((q, open.clone())) {
+            continue;
+        }
+        if open.is_empty() {
+            settled.insert(q);
+            continue;
+        }
+        // Per call into `q`, each open guard's alternatives there; a call with none for some
+        // guard does not settle it.
+        let mut at: BTreeMap<(Proc, Stmt), Vec<Vec<&BTreeSet<GuardName>>>> = BTreeMap::new();
+        for (i, g) in open.iter().enumerate() {
+            for (caller, insn, left) in alts.get(g).into_iter().flatten() {
+                let per_guard = at
+                    .entry((*caller, *insn))
+                    .or_insert_with(|| vec![Vec::new(); open.len()]);
+                per_guard[i].push(left);
+            }
+        }
+        for ((caller, insn), per_guard) in at {
+            if per_guard.iter().any(Vec::is_empty) {
+                continue;
+            }
+            let mut choices = vec![BTreeSet::new()];
+            for options in &per_guard {
+                choices = choices
+                    .iter()
+                    .flat_map(|so_far| {
+                        options.iter().map(move |left| {
+                            let mut next: BTreeSet<GuardName> = so_far.clone();
+                            next.extend(left.iter().cloned());
+                            next
+                        })
+                    })
+                    .collect();
+            }
+            for next in choices {
+                match call_conds.get(&(caller, insn, q)) {
+                    None => work.push((caller, next)),
+                    Some(conds) => {
+                        for c in conds {
+                            let mut with_call = next.clone();
+                            with_call.extend(c.iter().cloned());
+                            work.push((caller, with_call));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    settled
+}
+
+/// Fails unless, for every conditional decision of a call or send in `h`, the functions where
+/// composing `settle` rows up from the decision leaves no guard open (by the saved tables
+/// alone) are those where [`HybridAnalysis::report`] settles it, and its `cond_call` rows are
+/// its conditions. Returns the number of conditional decisions checked.
+pub fn settles_as_report(h: &HybridAnalysis) -> usize {
+    let t = cond_tables(h);
+    let guards = guards_by_cond(&t.cond_guard);
+    let report = h.report();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (m, s, callee, rs) in h.resolve() {
+        if rs.holds_always() {
+            continue;
+        }
+        checked += 1;
+        let what = format!(
+            "{}: {s:?} -> {}",
+            names().function_name(*m),
+            names().function_name(*callee)
+        );
+        let starts: Vec<CondId> = t
+            .cond_call
+            .iter()
+            .filter(|(f, insn, target, _)| (f, insn, target) == (m, s, callee))
+            .map(|(.., c)| *c)
+            .collect();
+        let want: BTreeSet<_> = rs.iter().map(|c| guard_names(*m, c)).collect();
+        let got: BTreeSet<_> = starts
+            .iter()
+            .map(|c| guards.get(c).cloned().unwrap_or_default())
+            .collect();
+        if got != want {
+            failures.push(format!(
+                "{what}: cond_call's conditions {got:?}, want the decision's {want:?}"
+            ));
+            continue;
+        }
+        let by_report: BTreeSet<Proc> = report
+            .reach
+            .iter()
+            .filter(|(_, t2, d, cs)| t2 == s && *d == Decision::Call(*callee) && cs.holds_always())
+            .map(|(q, ..)| *q)
+            .collect();
+        let by_tables = settled_by_tables(&t, &guards, *m, &starts);
+        if by_tables != by_report {
+            let show = |ps: &BTreeSet<Proc>| -> Vec<String> {
+                ps.iter()
+                    .map(|q| names().function_name(*q).into_owned())
+                    .collect()
+            };
+            failures.push(format!(
+                "{what}: settle settles it in {:?}, Report in {:?}",
+                show(&by_tables),
+                show(&by_report)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "settle disagrees with Report on {} of {checked} conditional decisions:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    checked
 }
 
 /// The `resolve` rows for `s`, as `(holder, callee, holds always)`.

@@ -1,10 +1,14 @@
 //! What the tests in this binary share.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ctadl_ascent::codegen::{CallPolicy, CallResolutionStrategy, codegen_program};
-use ctadl_ascent::facts::{Function, FunctionId, IdMap, InsnId, Path as FactPath, Root};
+use ctadl_ascent::facts::{
+    CallTargetObject, CondId, FlowVariable, Function, FunctionId, GuardKind, IdMap, InsnId,
+    Path as FactPath, Root, Str,
+};
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{
     Engine, IndexConfig, IndexFacts, IndexResult, taint_index_with_config, unpack_site,
@@ -622,6 +626,29 @@ pub fn saved_tables(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
     let dir = tempfile::tempdir().unwrap();
     result.try_save(dir.path()).expect("save the tables");
     IndexResult::try_load(dir.path()).expect("load the saved tables")
+}
+
+/// A `cond_guard` row without its `cond_id`: one outcome of one guard, `(func_id, kind, var,
+/// path, outcome, outcome_str)`.
+pub type GuardRow = (
+    FunctionId,
+    GuardKind,
+    FlowVariable,
+    FactPath,
+    Option<CallTargetObject>,
+    Option<Str>,
+);
+
+/// Each saved condition named by its content, the set of its `cond_guard` rows, since a
+/// `cond_id` is numbered per run. A `cond_id` missing from the map has no rows: it is `true`.
+pub fn cond_guards(result: &IndexResult) -> BTreeMap<CondId, BTreeSet<GuardRow>> {
+    let mut out: BTreeMap<CondId, BTreeSet<GuardRow>> = BTreeMap::new();
+    for (f, c, kind, var, path, outcome, outcome_str) in &result.cond_guard {
+        out.entry(*c)
+            .or_default()
+            .insert((*f, *kind, *var, *path, *outcome, *outcome_str));
+    }
+    out
 }
 
 /// The id of the function named `name`; panics when there is none.
