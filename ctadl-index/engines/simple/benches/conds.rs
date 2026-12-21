@@ -3,10 +3,11 @@
 //!
 //! The workload is the oracle's generator: programs ([`sample_programs`]) drawn from a seed
 //! that is random on every run, so no optimization is tuned to one fixed input. Frozen and live
-//! get the same programs within a run, so their ratio is comparable across runs. Each side runs them to fill its registers, and every call of the public
-//! API they make is kept with its inputs bound ([`Call`]). Then each kind of call is timed as a
-//! batch, frozen and live, in each mode: the group `dnf/and` times every `and` of the workload in
-//! DNF. Building the workload runs every call once, so `and` is timed with its memo warm.
+//! get the same programs within a run, so their ratio is comparable across runs. Each side runs
+//! them to fill its registers, and every call of the public API they make is kept with its
+//! inputs bound ([`Call`]). Then each kind of call is timed as a batch, frozen and live, in each
+//! mode: the group `dnf/and` times every `and` of the workload in DNF. Building the workload runs
+//! every call once, so `and` is timed with its memo warm.
 //!
 //! Run (from the worktree root):
 //!
@@ -24,9 +25,9 @@
 //!   raise it for larger inputs.
 //!
 //! Besides criterion's own output (`target/criterion/<mode>/<op>/{frozen,live}`), it writes
-//! `target/criterion/conds-workload.json`: the seed and the workload's parameters, the number of calls of each
-//! kind, and each side's interners (entries and heap bytes of `Cond`s and `Conds`) once the
-//! workload of each mode is built, which is the memory its values take.
+//! `target/criterion/conds-workload.json`: the seed and the workload's parameters, the number of
+//! calls of each kind, and each side's interners (entries and heap bytes of `Cond`s and `Conds`)
+//! once the workload of each mode is built, which is the memory its values take.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -295,7 +295,6 @@ impl<T: Outcome> PartialEq for Outcomes<T> {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (Repr::One(a), Repr::One(b)) => a == b,
-            // Interned: equal sets are the same slice.
             (Repr::Many(a), Repr::Many(b)) => {
                 let same = ptr::eq(*a, *b);
                 #[cfg(test)]
@@ -334,9 +333,8 @@ impl<T: Outcome> Hash for Outcomes<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match &self.0 {
             Repr::One(t) => t.hash(state),
-            // Interned: equal sets are the same slice, so its address stands for its elements,
-            // which a set of hundreds would take as long to hash. Hashes are not printed or
-            // kept across runs.
+            // By address (see `Repr`), not by the elements, which for a set of hundreds would take
+            // long to hash. Hashes are not printed or kept across runs.
             Repr::Many(ts) => state.write_usize(ts.as_ptr() as usize),
         }
     }
@@ -815,7 +813,6 @@ fn canonical_len(v: &mut [u64]) -> usize {
         }
     }
     let v = &mut v[..n];
-    // Only a wide guard is implied by a guard other than itself.
     if v.iter().all(|&w| w & WIDE == 0) {
         return n;
     }
@@ -1853,8 +1850,7 @@ impl<const N: usize> Memo16<N> {
     const BYTES: usize = size_of::<Slot16>() * N;
 }
 
-/// The bytes of every memo table, allocated on first use: no more than the baseline's two
-/// 4 MiB `and` memos.
+/// The bytes of every memo table, allocated on first use: 8 MiB at most.
 const MEMO_BYTES: usize = Memo16::<OP_SLOTS>::BYTES
     + (size_of::<MemoSlot>() << MEMO_BITS)
     + (size_of::<ListSlot>() << LIST_BITS)
@@ -2113,8 +2109,7 @@ pub fn work() -> CondsWork {
 /// A handle: `NEVER` and `ALWAYS` are reserved; an antichain of one condition other than `true`
 /// is that condition's bits, so it takes no interning; any other is a [`CONDS_SETS`] id with
 /// [`MANY`] set. Both kinds of ids are at least 64 (ids are `(local + 1) << 6 | shard` over 64
-/// shards) and below [`MANY`]. The members are sorted by
-/// handle.
+/// shards) and below [`MANY`]. The members are sorted by handle.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Conds(NonZeroU32);
@@ -2429,7 +2424,7 @@ impl Conds {
         if m == CondMode::Cartesian {
             return Self::cartesian_fold(conds.into_iter());
         }
-        // Pushed one by one: `collect` goes through `SmallVec::extend`, which does not inline.
+        // Pushed one by one, as in `words_of`.
         let mut v = Handles::new();
         for c in conds {
             v.push(c.raw());
@@ -2953,8 +2948,8 @@ impl Conds {
         }
         if len > CHUNKED_FROM {
             let r = Self::intern_chunks(&out, len, (!wide_changed).then_some(rec.wides));
-            // The same record as cutting the members from the start (not on large antichains
-            // or in the scale tests, where it would be most of the time).
+            // The same record as cutting the members from the start (not on large antichains,
+            // or when `UNCHECKED` is set).
             #[cfg(test)]
             if len < 1024 && !UNCHECKED.load(atomic::Ordering::Relaxed) {
                 assert_eq!(r, Self::intern(&r.members().cloned().collect::<Vec<_>>()));
@@ -3463,7 +3458,7 @@ mod tests {
         Guard::class_is(AccessPath::param(i), cls(class))
     }
 
-    /// A slot stores only part of its key: on a table of 16 slots, under heavy collision, a
+    /// A slot stores only part of its key: on a table of 24 slots, under heavy collision, a
     /// lookup returns the value of its own key or nothing, never another key's.
     #[test]
     fn compact_memo_never_answers_for_another_key() {
@@ -3471,8 +3466,7 @@ mod tests {
         // A value that differs for keys that differ in any bit.
         let value =
             |t: Tag, k: u64| (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 ^ t as u32;
-        let ok =
-            |t: Tag, k: u64| matches!(memo.get(t, k), None) || memo.get(t, k) == Some(value(t, k));
+        let ok = |t: Tag, k: u64| memo.get(t, k).is_none() || memo.get(t, k) == Some(value(t, k));
         let keys = (0..4096u64)
             .map(|i| i.wrapping_mul(0x1_0000_0001) ^ i << 40)
             .chain(0..4096);

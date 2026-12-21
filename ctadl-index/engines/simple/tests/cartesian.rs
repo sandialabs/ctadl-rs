@@ -136,13 +136,13 @@ fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
     let samples = [
         Conds::default(),
         Conds::always(),
-        cart(&[c(&[y1.clone()])]),
-        cart(&[c(&[z1.clone()])]),
-        cart(&[c(&[y1.clone(), y2.clone()])]),
-        cart(&[c(&[z1.clone(), z2.clone()])]),
+        cart(&[c(&[y1])]),
+        cart(&[c(&[z1])]),
+        cart(&[c(&[y1, y2])]),
+        cart(&[c(&[z1, z2])]),
         cart(&[c(&[ds(1, &["Y", "Z"])])]),
-        cart(&[c(&[ds(1, &["Y", "Z"]), y2.clone()])]),
-        cart(&[c(&[y2.clone()])]),
+        cart(&[c(&[ds(1, &["Y", "Z"]), y2])]),
+        cart(&[c(&[y2])]),
     ];
     let cx = cx(p("foo"));
     for a in &samples {
@@ -162,12 +162,12 @@ fn the_cartesian_join_is_an_upper_bound_and_reports_change() {
     }
 
     // The examples: `y1 ∧ y2 ⊔ z1 ∧ y2` is `{Y, Z} ∧ y2`.
-    let mut j = cart(&[c(&[y1.clone(), y2.clone()])]);
-    assert!(j.join_mut(cart(&[c(&[z1.clone(), y2.clone()])])));
-    assert_eq!(j, Conds::single(c(&[ds(1, &["Y", "Z"]), y2.clone()])));
-    assert!(!j.join_mut(cart(&[c(&[z1, y2.clone()])])));
+    let mut j = cart(&[c(&[y1, y2])]);
+    assert!(j.join_mut(cart(&[c(&[z1, y2])])));
+    assert_eq!(j, Conds::single(c(&[ds(1, &["Y", "Z"]), y2])));
+    assert!(!j.join_mut(cart(&[c(&[z1, y2])])));
     // `⊔ y2` drops the `par_1` key.
-    assert!(j.join_mut(cart(&[c(&[y2.clone()])])));
+    assert!(j.join_mut(cart(&[c(&[y2])])));
     assert_eq!(j, Conds::single(c(&[y2])));
 }
 

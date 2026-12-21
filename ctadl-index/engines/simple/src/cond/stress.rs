@@ -42,7 +42,8 @@ fn rand(s: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Runs `body(thread, stop)` on every thread until the deadline, then joins them.
+/// Runs `body(thread, stop)` on each of `threads()` threads, sets `stop` after `secs()`, and
+/// returns what each thread's `body` returned.
 fn hammer<R: Send>(body: impl Fn(usize, &AtomicBool) -> R + Sync) -> Vec<R> {
     let stop = AtomicBool::new(false);
     let start = Barrier::new(threads() + 1);
@@ -66,6 +67,14 @@ fn hammer<R: Send>(body: impl Fn(usize, &AtomicBool) -> R + Sync) -> Vec<R> {
 }
 
 // -- Memos -------------------------------------------------------------------------------------
+
+/// Sums the threads' `(hits, stores)` of the memo test `name`, prints them, and checks that
+/// both were common.
+fn check_counts(name: &str, counts: &[(u64, u64)]) {
+    let (h, p): (u64, u64) = counts.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    eprintln!("{name}: {h} hits, {p} stores");
+    assert!(h > 1000 && p > 1000);
+}
 
 /// What every memo test stores under a key: a function of the key alone, so a value read with
 /// the wrong key, or half of one write and half of another, shows.
@@ -95,9 +104,7 @@ fn memo16_small_table() {
         }
         (hits, puts)
     });
-    let (h, p): (u64, u64) = counts.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    eprintln!("memo16: {h} hits, {p} stores");
-    assert!(h > 1000 && p > 1000);
+    check_counts("memo16", &counts);
 }
 
 /// `n` keys of each of two slots of `slot_of`, drawn from `draw`.
@@ -157,9 +164,7 @@ fn wide_memo_colliding_keys() {
         }
         (hits, puts)
     });
-    let (h, p): (u64, u64) = counts.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    eprintln!("wide memo: {h} hits, {p} stores");
-    assert!(h > 1000 && p > 1000);
+    check_counts("wide memo", &counts);
 }
 
 #[test]
@@ -207,9 +212,7 @@ fn list_memo_colliding_lists() {
         }
         (hits, puts)
     });
-    let (h, p): (u64, u64) = counts.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    eprintln!("list memo: {h} hits, {p} stores");
-    assert!(h > 1000 && p > 1000);
+    check_counts("list memo", &counts);
 }
 
 // -- The interner ------------------------------------------------------------------------------

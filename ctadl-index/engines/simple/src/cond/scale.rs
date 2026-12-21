@@ -30,11 +30,12 @@ fn time<T>(f: impl FnOnce() -> T) -> (T, Duration) {
     (r, t.elapsed())
 }
 
+/// An antichain of `n` guards on one key, `{p : C_from | p : C_from+1 | ...}`.
 macro_rules! antichain {
-    ($m:ident, $run:expr, $param:expr, $n:expr) => {
+    ($m:ident, $run:expr, $param:expr, $from:expr, $n:expr) => {
         $m::Conds::from_conds_in(
             $m::CondMode::Dnf,
-            (0..$n).map(|i| {
+            ($from..$from + $n).map(|i| {
                 $m::Cond::from_guards([$m::Guard::class_is(
                     AccessPath::param($param),
                     class($run, i),
@@ -97,10 +98,13 @@ fn wide_case(n: usize) {
 /// Prints frozen and live times of `and`, `join_mut` and `join_all` on antichains of `n`.
 fn case(n: usize) {
     let run = format!("s{n}_");
-    let (la, lb) = (antichain!(live, &run, 0, n), antichain!(live, &run, 1, n));
+    let (la, lb) = (
+        antichain!(live, &run, 0, 0, n),
+        antichain!(live, &run, 1, 0, n),
+    );
     let (fa, fb) = (
-        antichain!(frozen, &run, 0, n),
-        antichain!(frozen, &run, 1, n),
+        antichain!(frozen, &run, 0, 0, n),
+        antichain!(frozen, &run, 1, 0, n),
     );
 
     let (lp, lt) = time(|| la.and(&lb));
@@ -148,28 +152,10 @@ fn case(n: usize) {
     );
 
     // Two antichains on one key that share all but one member each.
-    let shifted = |m: usize| -> (live::Conds, frozen::Conds) {
-        let l = live::Conds::from_conds_in(
-            live::CondMode::Dnf,
-            (m..n + m).map(|i| {
-                live::Cond::from_guards([live::Guard::class_is(
-                    AccessPath::param(0),
-                    class(&run, i),
-                )])
-            }),
-        );
-        let f = frozen::Conds::from_conds_in(
-            frozen::CondMode::Dnf,
-            (m..n + m).map(|i| {
-                frozen::Cond::from_guards([frozen::Guard::class_is(
-                    AccessPath::param(0),
-                    class(&run, i),
-                )])
-            }),
-        );
-        (l, f)
-    };
-    let (ls, fs) = shifted(1);
+    let (ls, fs) = (
+        antichain!(live, &run, 0, 1, n),
+        antichain!(frozen, &run, 0, 1, n),
+    );
     let (lo, lt) = time(|| la.and(&ls));
     let (fo, ft) = time(|| fa.and(&fs));
     assert_eq!(lo.len(), fo.len());
@@ -304,8 +290,8 @@ fn antichains_scale() {
     }
 }
 
-/// The shape of the largest real DNF antichains (Telegram's `edge_ext`: 3,087 members on one
-/// key, 16 of them sets of classes): `{p : C1 | ... | p : {W1a, W1b} | ...}`. Grows it by
+/// The shape of the largest DNF antichains real runs build (thousands of members on one key,
+/// a few of them sets of classes): `{p : C1 | ... | p : {W1a, W1b} | ...}`. Grows it by
 /// joins on the live side, builds it at once on the frozen one, then times the operations a
 /// fixpoint makes on it on both.
 fn one_key(n: usize, wide: usize) {
@@ -432,9 +418,9 @@ fn antichains_one_key() {
     }
 }
 
-/// The share, in 1/1000ths, of each kind of `and` in the mix: from FX-File-Explorer's DNF
-/// counters (6.29G calls, 292M memo hits, 60K misses), the 95% decided without the memo split
-/// by a guess at how often each trivial case comes up.
+/// The share, in 1/1000ths, of each kind of `and` in the mix: from one real run's DNF counters
+/// (6.29G calls, 292M memo hits, 60K misses), the 95% decided without the memo split by a guess
+/// at how often each trivial case comes up.
 const AND_MIX: [(AndKind, u32); 5] = [
     (AndKind::BothAlways, 600),
     (AndKind::OneAlways, 200),

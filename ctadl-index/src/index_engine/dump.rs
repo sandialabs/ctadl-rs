@@ -267,16 +267,12 @@ macro_rules! dump_row_tuple {
             #[allow(non_snake_case)]
             fn dump_columns(&self, cx: &Cx<'_>, cols: &mut Vec<String>) {
                 let ($first, $($rest,)*) = self;
-                let mut i = 0;
-                for col in [$first as &dyn DumpCol $(, $rest as &dyn DumpCol)*] {
-                    if cols.len() == i {
-                        cols.push(String::new());
-                    }
-                    cols[i].clear();
-                    col.dump_col(cx, &mut cols[i]);
-                    i += 1;
+                let row = [$first as &dyn DumpCol $(, $rest as &dyn DumpCol)*];
+                cols.resize_with(row.len(), String::new);
+                for (col, out) in row.into_iter().zip(cols.iter_mut()) {
+                    out.clear();
+                    col.dump_col(cx, out);
                 }
-                cols.truncate(i);
             }
         }
     };

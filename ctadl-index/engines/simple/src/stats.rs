@@ -36,7 +36,7 @@ pub struct Interned {
 /// dumps the relations if `CTADL_DUMP_RELATIONS` asks. `reached_fixpoint` is false when a limit
 /// stopped the run; only then are each function's `points` rows counted, so a run that reaches
 /// its fixpoint pays nothing. `force_partial`, the run's, lowers the rows that make a function
-/// heavy.
+/// heavy. The dump runs on `threads` threads.
 pub fn collect(
     h: &HybridAnalysis,
     scc_times: &str,
@@ -212,8 +212,7 @@ macro_rules! derived_relations {
 pub(crate) use derived_relations;
 
 /// Writes every relation of `h` to `dump`: the EDB, every derived relation, and `path_set` as
-/// one row per admissible suffix.
-/// Writes every relation of `h` to `dump`, each relation a task on a pool of `threads` threads.
+/// one row per admissible suffix, each relation a task on a pool of `threads` threads.
 pub fn dump_relations(dump: &RelationDump<'_>, h: &HybridAnalysis, threads: usize) {
     let pool = ascent::rayon::ThreadPoolBuilder::new()
         .num_threads(threads)

@@ -39,7 +39,7 @@ fn alloc_uninit<U>(n: usize) -> *mut U {
     p.cast()
 }
 
-/// Bucket `b` and index `i` within it of the `n`th slot, where bucket `b` holds `FIRST << b`.
+/// Bucket `b` and index `i` within it of the `n`th slot.
 #[inline]
 fn split(n: u64) -> (usize, usize) {
     let x = n + FIRST;

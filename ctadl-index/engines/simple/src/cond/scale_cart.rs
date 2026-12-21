@@ -10,7 +10,8 @@
 //!
 //! `CONDS_SCALE_N` (pairs per op, default 100000), `CONDS_SCALE_THREADS` (default "1,8"),
 //! `CONDS_SCALE_MODE` (`cartesian`, `dnf`), `CONDS_SCALE_OPS` (comma list), `CONDS_SCALE_WIDE`
-//! (every guard of 300 to 1,700 outcomes, see [`wide`]).
+//! (every guard of 300 to 1,700 outcomes, see [`wide`]), `CONDS_SCALE_SEED`,
+//! `CONDS_SCALE_REPS` (default 3), `CONDS_SCALE_PROFILE` (an op to run live until killed).
 
 use std::time::{Duration, Instant};
 
@@ -307,67 +308,65 @@ where
     S::Conds: Send + Sync + Clone + PartialOrd,
     S::Guard: Send + Sync,
 {
-    {
-        let once = || -> Duration {
-            match op {
-                "join" => par(threads, w.pairs.len(), |i| {
-                    let (a, c) = w.pairs[i];
-                    let mut x = b.singles[a].clone();
-                    x.join_mut(b.singles[c].clone());
-                    std::hint::black_box(x);
-                }),
-                "and" => par(threads, w.pairs.len(), |i| {
-                    let (a, c) = w.pairs[i];
-                    std::hint::black_box(S::and(&b.singles[a], &b.singles[c]));
-                }),
-                "and_guard" => par(threads, w.pairs.len(), |i| {
-                    let (a, _) = w.pairs[i];
-                    std::hint::black_box(S::and_guard(&b.singles[a], b.guards[i].clone()));
-                }),
-                "covers" => par(threads, w.pairs.len(), |i| {
-                    let (a, c) = w.pairs[i];
-                    std::hint::black_box(S::covers(&b.singles[a], &b.conds[c]));
-                }),
-                "partial_cmp" => par(threads, w.pairs.len(), |i| {
-                    let (a, c) = w.pairs[i];
-                    std::hint::black_box(b.singles[a].partial_cmp(&b.singles[c]));
-                }),
-                "join_all" => par(threads, w.lists.len(), |i| {
-                    let ls = w.lists[i].iter().map(|&j| b.singles[j].clone()).collect();
-                    std::hint::black_box(S::Conds::join_all(ls));
-                }),
-                "from_conds" => par(threads, w.lists.len(), |i| {
-                    let cs = w.lists[i].iter().map(|&j| b.conds[j].clone()).collect();
-                    std::hint::black_box(S::from_conds(cs));
-                }),
-                // A skewed stream over the pairs (a few hot, a long cold tail), mixing the
-                // ops a fixpoint makes, so they compete for the memos as in a real run.
-                "mixed" => par(threads, w.stream.len(), |i| {
-                    let (a, c) = w.pairs[w.stream[i]];
-                    match i % 10 {
-                        0..5 => {
-                            std::hint::black_box(S::and(&b.singles[a], &b.singles[c]));
-                        }
-                        5..8 => {
-                            let mut x = b.singles[a].clone();
-                            x.join_mut(b.singles[c].clone());
-                            std::hint::black_box(x);
-                        }
-                        8 => {
-                            std::hint::black_box(S::covers(&b.singles[a], &b.conds[c]));
-                        }
-                        _ => {
-                            std::hint::black_box(b.singles[a].partial_cmp(&b.singles[c]));
-                        }
+    let once = || -> Duration {
+        match op {
+            "join" => par(threads, w.pairs.len(), |i| {
+                let (a, c) = w.pairs[i];
+                let mut x = b.singles[a].clone();
+                x.join_mut(b.singles[c].clone());
+                std::hint::black_box(x);
+            }),
+            "and" => par(threads, w.pairs.len(), |i| {
+                let (a, c) = w.pairs[i];
+                std::hint::black_box(S::and(&b.singles[a], &b.singles[c]));
+            }),
+            "and_guard" => par(threads, w.pairs.len(), |i| {
+                let (a, _) = w.pairs[i];
+                std::hint::black_box(S::and_guard(&b.singles[a], b.guards[i].clone()));
+            }),
+            "covers" => par(threads, w.pairs.len(), |i| {
+                let (a, c) = w.pairs[i];
+                std::hint::black_box(S::covers(&b.singles[a], &b.conds[c]));
+            }),
+            "partial_cmp" => par(threads, w.pairs.len(), |i| {
+                let (a, c) = w.pairs[i];
+                std::hint::black_box(b.singles[a].partial_cmp(&b.singles[c]));
+            }),
+            "join_all" => par(threads, w.lists.len(), |i| {
+                let ls = w.lists[i].iter().map(|&j| b.singles[j].clone()).collect();
+                std::hint::black_box(S::Conds::join_all(ls));
+            }),
+            "from_conds" => par(threads, w.lists.len(), |i| {
+                let cs = w.lists[i].iter().map(|&j| b.conds[j].clone()).collect();
+                std::hint::black_box(S::from_conds(cs));
+            }),
+            // A skewed stream over the pairs (a few hot, a long cold tail), mixing the
+            // ops a fixpoint makes, so they compete for the memos as in a real run.
+            "mixed" => par(threads, w.stream.len(), |i| {
+                let (a, c) = w.pairs[w.stream[i]];
+                match i % 10 {
+                    0..5 => {
+                        std::hint::black_box(S::and(&b.singles[a], &b.singles[c]));
                     }
-                }),
-                other => panic!("unknown op {other}"),
-            }
-        };
-        let cold = once();
-        let warm = once();
-        (cold, warm)
-    }
+                    5..8 => {
+                        let mut x = b.singles[a].clone();
+                        x.join_mut(b.singles[c].clone());
+                        std::hint::black_box(x);
+                    }
+                    8 => {
+                        std::hint::black_box(S::covers(&b.singles[a], &b.conds[c]));
+                    }
+                    _ => {
+                        std::hint::black_box(b.singles[a].partial_cmp(&b.singles[c]));
+                    }
+                }
+            }),
+            other => panic!("unknown op {other}"),
+        }
+    };
+    let cold = once();
+    let warm = once();
+    (cold, warm)
 }
 
 /// Spot check: the sides agree on the joins and ands of the first pairs. Prints the guard
@@ -475,7 +474,6 @@ fn scale() {
             println!("profile {op} cold {:.1} ms", c.as_secs_f64() * 1e3);
         }
     }
-    // Each thread count gets fresh inputs (a new seed), so its cold pass is cold.
     let w = workload(seed, n / 5, n);
     spot_check(&w);
     println!(

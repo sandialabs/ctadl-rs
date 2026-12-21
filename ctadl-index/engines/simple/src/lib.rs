@@ -15,7 +15,6 @@
 pub mod access_path;
 pub mod analysis;
 pub mod cond;
-/// The old-vs-new check of [`cond`] and its microbenchmark's workload.
 #[cfg(any(test, feature = "cond-bench"))]
 pub mod cond_oracle;
 pub mod deep;

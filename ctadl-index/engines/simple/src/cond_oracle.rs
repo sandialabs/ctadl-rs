@@ -17,11 +17,10 @@
 //! When the live API changes shape (say `guards()` stops returning a slice), only `impl Side
 //! for New` changes; the programs, the plain values and the frozen side stay as they are.
 //!
-//! `CTADL_PBT_SCALE` multiplies the case counts; a long soak is
+//! A long soak:
 //! `CTADL_PBT_SCALE=100 cargo test --profile pbt -p ctadl-index-simple --lib cond_oracle`.
 //!
-//! The microbenchmark `benches/conds.rs` (feature `cond-bench`) uses the same programs: it runs
-//! them to fill each side's registers, then times each kind of [`Call`] they make, frozen against
+//! `benches/conds.rs` (feature `cond-bench`) times the programs' calls ([`Call`]) frozen against
 //! live.
 //!
 //! [`Conds`]: crate::cond::Conds
@@ -128,7 +127,7 @@ pub trait Side {
     type Cond: Clone + Eq;
     type Conds: LatTop + Eq;
 
-    /// The name the benchmark reports this side under.
+    /// The implementation's module name: `new` or `frozen`.
     const NAME: &'static str;
 
     fn set_mode(m: CondMode);
@@ -465,24 +464,24 @@ impl<S: Side> State<S> {
                 self.put_cond(d)
             }
             Op::Discharge(c, pick, by, extra) => {
-                let c0 = self.c(*c).clone();
+                let c0 = self.c(*c);
                 let g = match pick {
-                    Pick::Of(k) => match Self::pick(&c0, *k) {
+                    Pick::Of(k) => match Self::pick(c0, *k) {
                         Some(g) => g,
                         None => return Out::Skip,
                     },
                     Pick::Fresh(spec) => S::guard(spec),
                 };
                 let by = by.as_ref().map(S::guard);
-                let d = S::discharge(&c0, &g, &by, &self.c(*extra).clone());
+                let d = S::discharge(c0, &g, &by, self.c(*extra));
                 self.put_cond(Some(d))
             }
-            Op::FirstOpen(c, other) => Out::Guard(
-                S::first_open(self.c(*c), holder(), q(*other))
+            Op::FirstOpen(c, o) => Out::Guard(
+                S::first_open(self.c(*c), holder(), q(*o))
                     .as_ref()
                     .map(S::plain_guard),
             ),
-            Op::IsClosedIn(c, other) => Out::Bool(S::is_closed_in(self.c(*c), holder(), q(*other))),
+            Op::IsClosedIn(c, o) => Out::Bool(S::is_closed_in(self.c(*c), holder(), q(*o))),
             Op::Member(x, k) => {
                 let mut ms: Vec<(PCond, S::Cond)> = S::members(self.x(*x))
                     .into_iter()
@@ -681,7 +680,7 @@ impl<S: Side> State<S> {
         })
     }
 
-    /// The antichains held, and their sizes: for the benchmark's report.
+    /// The antichains held.
     pub fn conds(&self) -> &[S::Conds] {
         &self.conds
     }
@@ -801,8 +800,8 @@ pub fn program(len: usize) -> impl Strategy<Value = Vec<Op>> {
     vec(op(), 1..=len)
 }
 
-/// `n` programs of `len` steps exactly, drawn from `seed`: the benchmark's workload. The same
-/// seed gives the same programs.
+/// `n` programs of `len` steps exactly, drawn from `seed`. The same seed gives the same
+/// programs.
 pub fn sample_programs(seed: u64, n: usize, len: usize) -> Vec<Vec<Op>> {
     use proptest::test_runner::{Config, RngAlgorithm, TestRng};
     let mut bytes = [0u8; 32];
