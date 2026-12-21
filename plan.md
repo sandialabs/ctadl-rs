@@ -364,7 +364,19 @@ holds the `ptr<first>` decision.
 
 **Gate.** fmt, clippy, `cargo test --workspace`. Regression SARIF identical to Phase 0's.
 
-## Phase 8: red: the query's conditional cases, and the path oracle (D9, D10; R1-R3)
+**As built.**
+- `settle` names a callee guard by its own single-guard condition, so guards are interned by
+  content as `GuardId`, and conditions as `CondId`s over sets of guards. `CondId(0)` is the
+  empty set, `true`. `Conditions` gives `guards_of(c)`, `call_conds(site, target)` and
+  `settles(site, guard)`. `has_conditions()` chooses the instantiation (D7).
+- A `settle` row whose callee condition is not exactly one guard is dropped.
+- With no conditional rows nothing is allocated, only 168 bytes of empty `Vec` headers.
+- Hand-built rows test the layout (`conditional_rows_land_on_their_compact_nodes`), because
+  the index wrote the tables empty until Phase 6. `compact_layout_holds_on_flowy` now also
+  reads `tests/tnt/conditional/`, so it checks the real rows once Phase 6 lands.
+- Conditional edges go into `cond_by_src` only, not the load, copy-back or address lists. The
+  oracle (Phase 8) reads a `cond_edge` row the same way, as a forward assign step only.
+: red: the query's conditional cases, and the path oracle (D9, D10; R1-R3)
 
 Depends on: 5. (The oracle's corpus inputs gain conditional rows once Phase 6 lands; its random
 tables are red from the start.)
