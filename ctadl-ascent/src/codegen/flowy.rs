@@ -414,6 +414,10 @@ pub fn check<P: AsRef<Path>>(
         assign: index_result.assign_like,
         deep_assign: index_result.deep_assign,
         paths: index_result.paths,
+        cond_edge: index_result.cond_edge,
+        cond_call: index_result.cond_call,
+        cond_guard: index_result.cond_guard,
+        settle: index_result.settle,
         endpoints,
         wildcard_sinks: Vec::new(),
         query: check_query(),
@@ -739,6 +743,10 @@ pub(crate) fn flowy_query_facts<P: AsRef<Path>>(
         assign: index_result.assign_like,
         deep_assign: index_result.deep_assign,
         paths: index_result.paths,
+        cond_edge: index_result.cond_edge,
+        cond_call: index_result.cond_call,
+        cond_guard: index_result.cond_guard,
+        settle: index_result.settle,
         endpoints,
         ..Default::default()
     };
