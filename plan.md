@@ -460,6 +460,12 @@ in generation.
 - A non-ignored test, `the_oracle_agrees_with_the_query_without_conditional_rows`, checks the
   oracle against today's query on every input with its conditional rows stripped: 186 inputs,
   260 pairs.
+- The red test also replays every path the query reports (`path_failure`): each step must be
+  a step of the oracle's graph, under the discipline, with `consistent` accepting one reading.
+  Today it rejects 7 reported paths, two of them in `fnptr_through_param.tnt` for pairs the
+  search agrees on. A non-ignored test, `the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call`,
+  checks that it accepts every path where there are no conditional rows, and that it rejects
+  seed 21's path through an unsettled call.
 - `flowy::query_facts` is new and public, so the oracle can read a `.tnt` file's facts.
 - The oracle asserts its inputs have no wildcard sinks, sanitizers or bodiless callees.
 
@@ -510,10 +516,26 @@ A red test that is wrong: stop and report.
 Depends on: 9.
 
 **What.** The Phase 0 runs again on this branch's release build, with the same script, inputs
-and memguard cap. No code change. Output goes outside the repo, and a summary goes in the commit
+and memguard cap. Plus D10's path check on every query run of every input.
+
+**Code (the path check on a store).** The only code of this phase, done first and committed
+on its own:
+- move the oracle's graph, `consistent` and `path_failure` from `tests/path_oracle.rs` into a
+  module the test and a debug entry point share, with no change of behaviour;
+- a hidden `ctadl query` option that, after the query, replays every reported path and fails
+  the run if one is not consistent. It builds its facts as the query does
+  (`cli/mod.rs:1382-1516`).
+
+The graph today refuses sanitizers, wildcard sinks and bodiless callees. For the path check:
+- sanitizers only remove steps, so the replay ignores them (a reported path must still be a
+  path without them);
+- a path that ends at an absorption is skipped;
+- wildcard sinks do not change a path's steps. Output goes outside the repo, and a summary goes in the commit
 message (or in a working note, DO-NOT-MERGE).
 
 **Report.**
+- Per input: the paths checked, and every reported path the check rejects, with why. Any
+  rejected path is a bug in Phase 9: stop and report.
 - Per input (suite, Kong, apisix, each TaintBench app):
   - index and query wall time and peak memory against Phase 0's, with its spread;
   - `settle_secs`;

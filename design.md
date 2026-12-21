@@ -254,7 +254,8 @@ edge can offer an earlier one.
 program and no IR. For each source it decides, with no bound, which sinks a path consistent
 with the index's conditions reaches under the query's call/return discipline
 (`search.rs:128-137`). The (source, sink) pairs with a consistent path must equal the query's
-findings. It has two parts:
+findings, and every path the query reports must itself be a consistent path of the index. It
+has three parts:
 - **The definition, per path.** `consistent` judges a whole path straight from the definition
   (requirements, Terms). It carries each conditional step's condition along the path's own
   calls and returns, by those calls' `settle` rows taken as given. The path is consistent if
@@ -269,6 +270,20 @@ findings. It has two parts:
     by a choice of `settle` rows, whose guards are then owed in the caller.
 
   A search over (vertex, discipline state, that set) is finite, and so decides every pair.
+- **The query's own paths.** Each path the query reports is replayed in the oracle's graph:
+  every step must be a step of the index, the path must obey the discipline, and `consistent`
+  must accept one reading of it (several rows can give the same step). This checks
+  soundness (R2) on the very paths a user sees, which comparing pairs cannot: the query can
+  report a pair a consistent path justifies, by a path that is not consistent. It searches
+  nothing beyond the path, so its cost is the reported paths' total length.
+
+Soundness and completeness are split by input size:
+- **Small inputs** (below): the search decides completeness (R1, R3) and the pairs, and the
+  path check decides soundness.
+- **Real inputs** (Kong, apisix, TaintBench, Phase 10): only the path check, on every path of
+  every query run. The search is exponential in a function's tracked guards and runs once
+  per source, so it is not planned there. On real inputs completeness rests on Phase 10's
+  comparison of findings with main's.
 
 Each pair the search finds comes with a witness path, which `consistent` must accept. Every
 pair that enumerating each path up to a length bound (judged by `consistent`) finds, the
@@ -295,11 +310,13 @@ graph. Its inputs are small indexes of three kinds:
   (`intent.md`, Assumptions), and it would treat open conditions as false.
 - (c) The reference interpreter, which cannot judge a path that starts mid-program.
 
-**Satisfies.** Checks R1-R3 and R5 at any depth, beyond the hand-written cases.
+**Satisfies.** Checks R1-R3 and R5 at any depth, beyond the hand-written cases, and R2 on
+the real inputs' findings.
 **Reuses.** `IndexResult::try_load` (`ctadl-index/src/index_engine/mod.rs:691-714`). It
 builds its own naive graph from the rows rather than `CompactGraph`, so a loading bug in D7
 shows up as a difference.
-**Touches.** a new test binary.
+**Touches.** a new test binary. For real inputs, a way to run the path check on a store's
+query (Phase 10).
 
 ### D11. Cost
 

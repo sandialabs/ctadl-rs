@@ -44,7 +44,9 @@ use ctadl_ascent::facts::{
 use ctadl_ascent::index_engine::{CondMode, IndexConfig};
 use ctadl_ascent::models::portcullis::{QuerySpec, parse::parse_program};
 use ctadl_ascent::query_engine::search::ObjectScope;
-use ctadl_ascent::query_engine::{QueryEndpoint, QueryFacts, merge_endpoints, taint_analysis};
+use ctadl_ascent::query_engine::{
+    QueryEndpoint, QueryFacts, QueryPath, merge_endpoints, taint_analysis,
+};
 
 // ---------------------------------------------------------------------------------------------
 // The naive graph
@@ -1304,6 +1306,109 @@ fn exact_pairs(facts: &QueryFacts) -> HashMap<Pair, (Node, Vec<Step>)> {
     pairs
 }
 
+// ---------------------------------------------------------------------------------------------
+// The check of the query's own paths
+// ---------------------------------------------------------------------------------------------
+
+/// Most readings of one reported path kept at once, against a path whose steps each match
+/// several rows.
+const READINGS_BUDGET: usize = 100_000;
+
+/// Why a path the query reports is not a consistent path of the index, or `None` if it is.
+///
+/// It replays the path in the naive [`Graph`]: each reported step `(edge, vertex)` must be a step
+/// of the graph out of the node before it, with that edge, to that vertex. Several rows can give
+/// the same step (with different conditions, levels or object scopes), so it keeps every
+/// reading, and the path is consistent when one of them obeys the discipline ([`state_after`])
+/// and [`consistent`] accepts it. It searches nothing beyond the path, so it costs about the
+/// path's length times its readings.
+fn path_failure(graph: &Graph<'_>, conds: &Conditions, path: &QueryPath) -> Option<String> {
+    let (f, v, p, level, scope) = path.start;
+    let start = Node {
+        key: (f, v),
+        path: p,
+        level,
+        scope,
+    };
+    let mut readings: Vec<(Node, Option<TaintState>, Vec<Step>)> =
+        vec![(start, Some(TaintState::Free), Vec::new())];
+    for (i, (edge, (vf, vv, vp))) in path.steps.iter().enumerate() {
+        let mut next = Vec::new();
+        for (node, state, steps) in &readings {
+            for step in graph.steps(node) {
+                if step.edge != *edge || (step.to.key, step.to.path) != ((*vf, *vv), *vp) {
+                    continue;
+                }
+                let mut steps = steps.clone();
+                steps.push(step);
+                next.push((
+                    step.to,
+                    state.and_then(|s| state_after(s, &step.edge)),
+                    steps,
+                ));
+            }
+        }
+        if next.is_empty() {
+            return Some(format!(
+                "step {} ({edge:?} to {}) is no step of the index's graph",
+                i + 1,
+                show_vertex(&((*vf, *vv), *vp))
+            ));
+        }
+        if next.len() > READINGS_BUDGET {
+            return Some(format!(
+                "more than {READINGS_BUDGET} readings at step {}",
+                i + 1
+            ));
+        }
+        readings = next;
+    }
+    let (sf, sv, sp) = path.sink;
+    if path.steps.last().map_or((f, v, p), |(_, to)| *to) != (sf, sv, sp) {
+        return Some("it does not end at its sink".to_string());
+    }
+    let disciplined: Vec<_> = readings.iter().filter(|(_, s, _)| s.is_some()).collect();
+    if disciplined.is_empty() {
+        return Some("it breaks the call/return discipline".to_string());
+    }
+    if disciplined
+        .iter()
+        .any(|(_, _, steps)| consistent(&start, steps, conds))
+    {
+        None
+    } else {
+        Some(format!(
+            "it is not consistent with the index's conditions: {}",
+            show_steps(&start, &disciplined[0].2)
+        ))
+    }
+}
+
+/// The paths the query reports for `facts` under `each source -> each sink` that are not
+/// consistent paths of the index, each with why.
+fn inconsistent_query_paths(facts: &QueryFacts) -> Vec<String> {
+    let result = taint_analysis(
+        QueryFacts {
+            query: each_source_each_sink(),
+            ..facts.clone()
+        },
+        None,
+    );
+    let graph = Graph::new(facts);
+    let conds = Conditions::new(facts);
+    result
+        .paths
+        .iter()
+        .filter_map(|p| {
+            path_failure(&graph, &conds, p).map(|why| {
+                let (f, v, path, level, _) = p.start;
+                let pair = (((f, v), path, level), ((p.sink.0, p.sink.1), p.sink.2));
+                format!("  reported path {}: {why}", show_pair(&pair))
+            })
+        })
+        .collect()
+}
+
 /// The query `each source -> each sink`.
 fn each_source_each_sink() -> QuerySpec {
     let program = parse_program("query(each source -> each sink);").unwrap();
@@ -1418,6 +1523,9 @@ fn judge(input: &Input) -> Outcome {
             show_pair(p)
         )
         .unwrap();
+    }
+    for why in inconsistent_query_paths(&input.facts) {
+        writeln!(report, "{why}").unwrap();
     }
     Outcome {
         pairs: oracle.keys().filter(|p| query.contains(p)).count(),
@@ -2105,5 +2213,39 @@ fn the_exact_check_finds_every_pair_a_consistent_path_joins() {
         missed.is_empty(),
         "pairs a consistent path joins that the exact check misses:\n{}",
         missed.join("\n")
+    );
+}
+
+/// The check of the query's paths, on its own: it accepts every path the query reports where
+/// there are no conditional rows (so its replay of the query's steps is right), and it rejects
+/// a path that takes a conditional call its caller does not settle.
+#[test]
+fn the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call() {
+    let mut inputs = without_conditional_rows(random_inputs());
+    inputs.extend(without_conditional_rows(hand_edited_tables()));
+    for mode in [CondMode::Dnf, CondMode::Cartesian] {
+        inputs.extend(
+            corpus(mode)
+                .into_iter()
+                .filter(|i| i.conditional_rows() == 0),
+        );
+    }
+    let mut rejected = Vec::new();
+    for input in &inputs {
+        for why in inconsistent_query_paths(&input.facts) {
+            rejected.push(format!("{}:\n{why}", input.name));
+        }
+    }
+    assert!(
+        rejected.is_empty(),
+        "the path check rejects paths of inputs with no conditions:\n{}",
+        rejected.join("\n")
+    );
+    let seed21 = random_tables(21);
+    let rejected = inconsistent_query_paths(&seed21);
+    assert!(
+        rejected.iter().any(|why| why.contains("not consistent")),
+        "seed 21's query reports a path through a call no settle row meets, and the check \
+         rejects it: {rejected:?}"
     );
 }
