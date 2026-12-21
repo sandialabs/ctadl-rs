@@ -77,8 +77,9 @@ graph's own ids: a [`GuardId`] per distinct guard and a [`CondId`] per distinct 
 each numbered in content order, so neither depends on the index's per-run condition ids, and
 two of its conditions with the same guards are one. The index names a guard in `settle` by a
 condition of that one guard, so a guard is identified by its content, not by a condition id.
-A condition with no guards is `true`: an index condition with no `cond_guard` rows is read
-as `true`.
+A guard is the `cond_guard` rows of one condition with one `guard` number, so two guards on one
+access path stay two. A condition with no guards is `true`, which the index writes only as a
+null `settle.cond_id`; every index condition id has `cond_guard` rows, which loading checks.
 
 - `cond_by_src` lists each `cond_edge` row as `assign_by_src` lists an `assign` row, with
   its condition.
@@ -624,29 +625,27 @@ impl Conditions {
             return (empty, HashMap::default());
         }
 
-        // One guard per run of `cond_guard` rows with one condition, function, kind and access
-        // path, holding the run's outcomes.
+        // One guard per run of `cond_guard` rows with one condition and guard number, holding
+        // the run's outcomes. The rows of one guard share its function, kind and access path
+        // (`IndexResult::check_conditions`).
         let mut rows: Vec<_> = facts.cond_guard.iter().collect();
         rows.sort_unstable_by(|a, b| {
-            (a.1, a.0, a.2)
-                .cmp(&(b.1, b.0, b.2))
-                .then_with(|| a.3.content_cmp(&b.3))
-                .then_with(|| a.4.content_cmp(&b.4))
-                .then_with(|| outcome_cmp(&(a.5, a.6), &(b.5, b.6)))
+            (a.1, a.2)
+                .cmp(&(b.1, b.2))
+                .then_with(|| outcome_cmp(&(a.6, a.7), &(b.6, b.7)))
         });
-        let mut of_cond: Vec<(IndexCondId, Guard)> = Vec::new();
-        for &(func, c, kind, var, path, object, string) in rows {
+        let mut of_cond: Vec<(IndexCondId, u32, Guard)> = Vec::new();
+        for &(func, c, n, kind, var, path, object, string) in rows {
             let outcome = (object, string);
             match of_cond.last_mut() {
-                Some((last, g))
-                    if (*last, g.func, g.kind, g.var, g.path) == (c, func, kind, var, path) =>
-                {
+                Some((last, m, g)) if (*last, *m) == (c, n) => {
                     if g.outcomes.last() != Some(&outcome) {
                         g.outcomes.push(outcome);
                     }
                 }
                 _ => of_cond.push((
                     c,
+                    n,
                     Guard {
                         func,
                         kind,
@@ -659,11 +658,11 @@ impl Conditions {
         }
 
         // The guards by content, and each index condition's set of them, sorted by condition.
-        let mut guards: Vec<Guard> = of_cond.iter().map(|(_, g)| g.clone()).collect();
+        let mut guards: Vec<Guard> = of_cond.iter().map(|(.., g)| g.clone()).collect();
         guards.sort_unstable_by(Guard::content_cmp);
         guards.dedup_by(|a, b| a.content_cmp(b).is_eq());
         let mut sets: Vec<(IndexCondId, Vec<GuardId>)> = Vec::new();
-        for (c, g) in &of_cond {
+        for (c, _, g) in &of_cond {
             let id = GuardId(
                 guards
                     .binary_search_by(|k| k.content_cmp(g))
@@ -679,33 +678,9 @@ impl Conditions {
             set.sort_unstable();
             set.dedup();
         }
-        // A condition the other tables name with no guard is `true`.
-        let mut named: Vec<IndexCondId> = facts
-            .cond_edge
-            .iter()
-            .map(|r| r.5)
-            .chain(facts.cond_call.iter().map(|r| r.3))
-            .chain(
-                facts
-                    .settle
-                    .iter()
-                    .flat_map(|r| [Some(r.2), r.3, Some(r.4)].into_iter().flatten()),
-            )
-            .collect();
-        named.sort_unstable();
-        named.dedup();
-        let defined = sets.len();
-        for c in named {
-            if sets[..defined]
-                .binary_search_by(|(d, _)| d.cmp(&c))
-                .is_err()
-            {
-                sets.push((c, Vec::new()));
-            }
-        }
-
-        // The conditions by content.
+        // The conditions by content, `true` (no guards, a null `settle.cond_id`) among them.
         let mut lists: Vec<&[GuardId]> = sets.iter().map(|(_, s)| s.as_slice()).collect();
+        lists.push(&[]);
         lists.sort_unstable();
         lists.dedup();
         let local: HashMap<IndexCondId, CondId> = sets
@@ -717,6 +692,7 @@ impl Conditions {
                 (*c, CondId(i as u32))
             })
             .collect();
+        let local_true = CondId(0);
         let guards_of = bucketed(
             lists.len(),
             |push| {
@@ -736,38 +712,42 @@ impl Conditions {
         let site = |f: FunctionId, insn| {
             PackedInsnSiteId::try_from_parts(f, insn).expect("a call site packs")
         };
+        let cond = |c: &IndexCondId| -> CondId {
+            *local.get(c).unwrap_or_else(|| {
+                panic!("condition {c:?} has no cond_guard rows, which loading an index rejects")
+            })
+        };
         let mut calls: Vec<CondCall> = facts
             .cond_call
             .iter()
             .map(|&(f, insn, target, c)| CondCall {
                 site: site(f, insn),
                 target,
-                cond: local[&c],
+                cond: cond(&c),
             })
             .collect();
         calls.sort_unstable();
         calls.dedup();
-        // A guard is named by a condition of that one guard. A row whose callee guard is not
-        // one is dropped, and a `by` with no guard is `true`, as if unset.
-        let one_guard = |c: &IndexCondId| -> Result<Option<GuardId>, ()> {
-            match guards_of.of(local[c].0) {
-                [] => Ok(None),
-                [g] => Ok(Some(*g)),
-                _ => Err(()),
+        // A guard is named by a condition of that one guard. A row whose callee guard or `by`
+        // is not one is dropped.
+        let one_guard = |c: &IndexCondId| -> Option<GuardId> {
+            match guards_of.of(cond(c).0) {
+                [g] => Some(*g),
+                _ => None,
             }
         };
         let mut settle: Vec<Settle> = facts
             .settle
             .iter()
-            .filter_map(|(caller, insn, guard, by, cond)| {
+            .filter_map(|(caller, insn, guard, by, c)| {
                 Some(Settle {
                     site: site(*caller, *insn),
-                    guard: one_guard(guard).ok().flatten()?,
+                    guard: one_guard(guard)?,
                     by: match by {
-                        Some(by) => one_guard(by).ok()?,
+                        Some(by) => Some(one_guard(by)?),
                         None => None,
                     },
-                    cond: local[cond],
+                    cond: c.as_ref().map_or(local_true, cond),
                 })
             })
             .collect();
@@ -2230,33 +2210,39 @@ mod tests {
     }
 
     /// The guards of the index's condition `cond`, by content, read straight from the
-    /// `cond_guard` rows of `facts`.
-    fn index_guards(facts: &QueryFacts, cond: IndexCondId) -> Vec<Guard> {
-        let mut guards: Vec<Guard> = Vec::new();
-        for &(func, c, kind, var, path, object, string) in &facts.cond_guard {
+    /// `cond_guard` rows of `facts`, a guard per guard number; none for `true`, a null `cond`.
+    fn index_guards(facts: &QueryFacts, cond: Option<IndexCondId>) -> Vec<Guard> {
+        let Some(cond) = cond else {
+            return Vec::new();
+        };
+        let mut guards: Vec<(u32, Guard)> = Vec::new();
+        for &(func, c, n, kind, var, path, object, string) in &facts.cond_guard {
             if c != cond {
                 continue;
             }
             let outcome = (object, string);
-            match guards
-                .iter_mut()
-                .find(|g| (g.func, g.kind, g.var, g.path) == (func, kind, var, path))
-            {
-                Some(g) if g.outcomes.contains(&outcome) => {}
-                Some(g) => g.outcomes.push(outcome),
-                None => guards.push(Guard {
-                    func,
-                    kind,
-                    var,
-                    path,
-                    outcomes: vec![outcome],
-                }),
+            match guards.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, g)) if g.outcomes.contains(&outcome) => {}
+                Some((_, g)) => g.outcomes.push(outcome),
+                None => guards.push((
+                    n,
+                    Guard {
+                        func,
+                        kind,
+                        var,
+                        path,
+                        outcomes: vec![outcome],
+                    },
+                )),
             }
         }
+        assert!(!guards.is_empty(), "{cond:?} has cond_guard rows");
+        let mut guards: Vec<Guard> = guards.into_iter().map(|(_, g)| g).collect();
         for g in &mut guards {
             g.outcomes.sort_by(outcome_cmp);
         }
         guards.sort_by(Guard::content_cmp);
+        guards.dedup();
         guards
     }
 
@@ -2296,7 +2282,7 @@ mod tests {
         }
 
         for &(f, dst, dp, src, sp, cond) in &facts.cond_edge {
-            let want = index_guards(facts, cond);
+            let want = index_guards(facts, Some(cond));
             let found = g
                 .cond_edges(id(f, src))
                 .iter()
@@ -2317,12 +2303,14 @@ mod tests {
         let rows = facts
             .cond_edge
             .iter()
-            .map(|&(f, dst, dp, src, sp, cond)| (f, dst, dp, src, sp, index_guards(facts, cond)))
+            .map(|&(f, dst, dp, src, sp, cond)| {
+                (f, dst, dp, src, sp, index_guards(facts, Some(cond)))
+            })
             .collect();
         assert_eq!(edges, count_distinct(rows));
 
         for &(f, insn, target, cond) in &facts.cond_call {
-            let want = index_guards(facts, cond);
+            let want = index_guards(facts, Some(cond));
             let found = c
                 .call_conds(site(f, insn), target)
                 .iter()
@@ -2333,16 +2321,18 @@ mod tests {
         let rows = facts
             .cond_call
             .iter()
-            .map(|&(f, insn, target, cond)| (f, insn, target, index_guards(facts, cond)))
+            .map(|&(f, insn, target, cond)| (f, insn, target, index_guards(facts, Some(cond))))
             .collect();
         assert_eq!(c.calls.len(), count_distinct(rows));
 
         for &(caller, insn, guard, by, cond) in &facts.settle {
-            let [guard] = index_guards(facts, guard)
+            let [guard] = index_guards(facts, Some(guard))
                 .try_into()
                 .expect("one callee guard");
             let by = by.map(|by| {
-                let [by] = index_guards(facts, by).try_into().expect("one by-guard");
+                let [by] = index_guards(facts, Some(by))
+                    .try_into()
+                    .expect("one by-guard");
                 guard_id(&by)
             });
             let want = index_guards(facts, cond);
@@ -2365,8 +2355,8 @@ mod tests {
                 (
                     caller,
                     insn,
-                    index_guards(facts, guard),
-                    by.map(|by| index_guards(facts, by)),
+                    index_guards(facts, Some(guard)),
+                    by.map(|by| index_guards(facts, Some(by))),
                     index_guards(facts, cond),
                 )
             })
@@ -2454,25 +2444,39 @@ mod tests {
         let e = Path::empty();
         let pointer_to =
             |f: FunctionId| Some(crate::facts::CallTargetObjectKind::FunctionId(f).into());
-        let (c_first, c_second, c_true, g_first) = (
-            IndexCondId(7),
-            IndexCondId(3),
-            IndexCondId(5),
-            IndexCondId(9),
-        );
+        let (c_first, c_second, g_first) = (IndexCondId(7), IndexCondId(3), IndexCondId(9));
         let call = |k: i16| FlowVariable::call_actual(at_h, FormalIndex::new(k));
         facts.cond_guard = vec![
-            (h, c_first, GuardKind::Class, x1, e, pointer_to(first), None),
+            (
+                h,
+                c_first,
+                0,
+                GuardKind::Class,
+                x1,
+                e,
+                pointer_to(first),
+                None,
+            ),
             (
                 h,
                 c_second,
+                0,
                 GuardKind::Class,
                 x1,
                 e,
                 pointer_to(second),
                 None,
             ),
-            (h, g_first, GuardKind::Class, x1, e, pointer_to(first), None),
+            (
+                h,
+                g_first,
+                0,
+                GuardKind::Class,
+                x1,
+                e,
+                pointer_to(first),
+                None,
+            ),
         ];
         facts.cond_edge = vec![
             (h, call(RETURN_INDEX), e, call(0), e, c_first),
@@ -2480,8 +2484,8 @@ mod tests {
         ];
         facts.cond_call = vec![(h, at_h, first, c_first), (h, at_h, second, c_second)];
         facts.settle = vec![
-            (main, from_main, g_first, None, c_true),
-            (main2, from_main2, c_second, None, c_true),
+            (main, from_main, g_first, None, None),
+            (main2, from_main2, c_second, None, None),
         ];
         (facts, [first, second, h, main, main2])
     }

@@ -628,8 +628,8 @@ pub fn saved_tables(facts: IndexFacts, id_map: &IdMap) -> IndexResult {
     IndexResult::try_load(dir.path()).expect("load the saved tables")
 }
 
-/// A `cond_guard` row without its `cond_id`: one outcome of one guard, `(func_id, kind, var,
-/// path, outcome, outcome_str)`.
+/// A `cond_guard` row without its `cond_id` and `guard`: one outcome of one guard, `(func_id,
+/// kind, var, path, outcome, outcome_str)`.
 pub type GuardRow = (
     FunctionId,
     GuardKind,
@@ -639,11 +639,12 @@ pub type GuardRow = (
     Option<Str>,
 );
 
-/// Each saved condition named by its content, the set of its `cond_guard` rows, since a
-/// `cond_id` is numbered per run. A `cond_id` missing from the map has no rows: it is `true`.
+/// The outcomes of each saved condition by content, the set of its `cond_guard` rows without
+/// guard numbers, since a `cond_id` is numbered per run. Enough to name a one-guard condition;
+/// `true` is a null `settle.cond_id`, and no id.
 pub fn cond_guards(result: &IndexResult) -> BTreeMap<CondId, BTreeSet<GuardRow>> {
     let mut out: BTreeMap<CondId, BTreeSet<GuardRow>> = BTreeMap::new();
-    for (f, c, kind, var, path, outcome, outcome_str) in &result.cond_guard {
+    for (f, c, _, kind, var, path, outcome, outcome_str) in &result.cond_guard {
         out.entry(*c)
             .or_default()
             .insert((*f, *kind, *var, *path, *outcome, *outcome_str));

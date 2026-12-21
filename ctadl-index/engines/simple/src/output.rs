@@ -7,9 +7,10 @@
 //! only under a condition, one row per alternative; `settle`, how each call meets each guard of
 //! its callee that a saved condition needs ([`crate::settle`]); and `cond_guard`, the guards of
 //! every condition those three name. A condition id is dense and numbered per run, in the order
-//! the rows are written; two runs may number one condition differently. Every saved guard is
-//! over a parameter of its function. The condition `true` has an id, with no `cond_guard` rows,
-//! and only a `settle` row's own condition is ever `true`.
+//! the rows are written; two runs may number one condition differently. A condition's guards are
+//! numbered from 0 in `cond_guard`'s `guard` column. Every saved guard is over a parameter of its
+//! function. Every condition id has `cond_guard` rows: `true` has no id, and is written only as a
+//! null `settle.cond_id`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -102,42 +103,49 @@ pub fn conditional(h: &HybridAnalysis, s: &Settle) -> Conditional {
 
 /// Dense condition ids, numbered in the order the conditions are first named, and each
 /// condition's `cond_guard` rows. A condition is a function's: its guards are over that
-/// function's parameters. `true` is one id for every function.
+/// function's parameters. `true` has no id.
 #[derive(Default)]
 struct CondIds {
-    ids: HashMap<(Option<Proc>, Cond), CondId>,
+    ids: HashMap<(Proc, Cond), CondId>,
     rows: Vec<schema::cond_guard::Record>,
 }
 
 impl CondIds {
-    /// The id of `c`, a condition of `f`.
+    /// The id of `c`, a condition of `f` that is not `true`.
     fn id(&mut self, f: Proc, c: &Cond) -> CondId {
-        let key = ((!c.is_always()).then_some(f), c.clone());
+        assert!(!c.is_always(), "`true` has no condition id");
+        let key = (f, c.clone());
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }
         let id = CondId(u32::try_from(self.ids.len()).expect("fewer than 2^32 conditions"));
         self.ids.insert(key, id);
-        for g in c.guards() {
+        for (i, g) in c.guards().iter().enumerate() {
+            let i = u32::try_from(i).expect("fewer than 2^32 guards");
             let (var, path) = (g.path().base, g.path().accessors);
             match g {
                 Guard::Class { .. } => self.rows.extend(
                     g.classes()
                         .iter()
-                        .map(|t| (f, id, GuardKind::Class, var, path, Some(*t), None)),
+                        .map(|t| (f, id, i, GuardKind::Class, var, path, Some(*t), None)),
                 ),
                 Guard::IndexConst { .. } => self.rows.extend(
                     g.consts()
                         .iter()
-                        .map(|v| (f, id, GuardKind::IndexConst, var, path, None, Some(*v))),
+                        .map(|v| (f, id, i, GuardKind::IndexConst, var, path, None, Some(*v))),
                 ),
                 Guard::IndexAlloc { .. } => {
                     self.rows
-                        .push((f, id, GuardKind::IndexAlloc, var, path, None, None))
+                        .push((f, id, i, GuardKind::IndexAlloc, var, path, None, None))
                 }
             }
         }
         id
+    }
+
+    /// The id of `c`, a condition of `f`, or `None` when it is `true`.
+    fn maybe_id(&mut self, f: Proc, c: &Cond) -> Option<CondId> {
+        (!c.is_always()).then(|| self.id(f, c))
     }
 
     /// The id of the condition of `f` that is the one guard `g`, as `settle` names a guard.
@@ -166,14 +174,15 @@ fn cond_call(h: &HybridAnalysis, ids: &mut CondIds) -> Vec<schema::cond_call::Re
 }
 
 /// `settle`: each row of the settlement, `(caller, insn, callee's guard, by, condition)`, the
-/// guards named as one-guard conditions of their functions.
+/// guards named as one-guard conditions of their functions, and a condition that is `true` as
+/// null.
 fn settle(s: &Settle, ids: &mut CondIds) -> Vec<schema::settle::Record> {
     s.settle
         .iter()
         .map(|(q, t, p, g, by, d)| {
             let g = ids.guard_id(*p, g);
             let by = by.as_ref().map(|b| ids.guard_id(*q, b));
-            (*q, *t, g, by, ids.id(*q, d))
+            (*q, *t, g, by, ids.maybe_id(*q, d))
         })
         .collect()
 }

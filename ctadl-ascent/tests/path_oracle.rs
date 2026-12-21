@@ -613,41 +613,57 @@ struct Conditions {
 
 impl Conditions {
     fn new(facts: &QueryFacts) -> Self {
-        let mut guards: HashMap<CondId, Vec<Guard>> = HashMap::new();
-        for &(function, cond, kind, var, path, outcome, outcome_str) in &facts.cond_guard {
-            let of_cond = guards.entry(cond).or_default();
+        // A guard is the rows of one condition with one `guard` number, so two guards on one
+        // access path (`x:A ∧ x:B`) stay two.
+        let mut numbered: HashMap<CondId, Vec<(u32, Guard)>> = HashMap::new();
+        for &(function, cond, n, kind, var, path, outcome, outcome_str) in &facts.cond_guard {
+            let of_cond = numbered.entry(cond).or_default();
             let o = (outcome, outcome_str);
-            match of_cond
-                .iter_mut()
-                .find(|g| g.kind == kind && g.var == var && g.path == path)
-            {
-                Some(g) => {
+            match of_cond.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, g)) => {
                     assert_eq!(
-                        g.function, function,
-                        "condition {cond:?} spans two functions"
+                        (g.function, g.kind, g.var, g.path),
+                        (function, kind, var, path),
+                        "guard {n} of condition {cond:?} is over two access paths"
                     );
                     g.outcomes.push(o);
                 }
-                None => of_cond.push(Guard {
-                    function,
-                    kind,
-                    var,
-                    path,
-                    outcomes: vec![o],
-                }),
+                None => of_cond.push((
+                    n,
+                    Guard {
+                        function,
+                        kind,
+                        var,
+                        path,
+                        outcomes: vec![o],
+                    },
+                )),
             }
         }
+        let guards = numbered
+            .into_iter()
+            .map(|(c, mut gs)| {
+                gs.sort_by_key(|(n, _)| *n);
+                (c, gs.into_iter().map(|(_, g)| g).collect())
+            })
+            .collect();
         Conditions {
             guards,
             settle: facts.settle.clone(),
         }
     }
 
-    /// The guards of condition `c`, whose conjunction it is. A `cond_id` with no `cond_guard`
-    /// rows is `true`, the empty conjunction (Phase 4's "As built": `true` is saved as a
-    /// `cond_id` with no guards, and used only as a `settle` row's caller condition).
+    /// The guards of condition `c`, whose conjunction it is. Every `cond_id` has `cond_guard`
+    /// rows (loading an index checks it); `true` is a null `settle.cond_id`, never an id.
     fn guards(&self, c: CondId) -> &[Guard] {
-        self.guards.get(&c).map_or(&[], |g| g.as_slice())
+        self.guards
+            .get(&c)
+            .unwrap_or_else(|| panic!("condition {c:?} has no cond_guard rows"))
+    }
+
+    /// The guards of a `settle` row's caller condition `c`: none for `true`, a null `c`.
+    fn guards_or_true(&self, c: Option<CondId>) -> &[Guard] {
+        c.map_or(&[], |c| self.guards(c))
     }
 
     /// The guard of a single-guard condition `c`, as `settle` names guards.
@@ -818,7 +834,7 @@ fn holds(frames: &[Frame], i: usize, g: &Guard, conds: &Conditions) -> bool {
     );
     conds.settle_rows(site, g).any(|&(_, _, _, by, d)| {
         conds
-            .guards(d)
+            .guards_or_true(d)
             .iter()
             .all(|h| holds(frames, caller, h, conds))
             && by.is_none_or(|b| holds(frames, caller, conds.single_guard(b), conds))
@@ -1098,7 +1114,7 @@ impl Exact {
         }
         for &(caller, insn, callee_guard, by, d) in &facts.settle {
             let g = e.intern(conds.single_guard(callee_guard));
-            let mut needs = e.cond(Some(d));
+            let mut needs = e.cond(d);
             if let Some(b) = by {
                 needs.insert(e.intern(conds.single_guard(b)));
             }
@@ -1593,8 +1609,8 @@ fn endpoint(f: FunctionId, var: FlowVariable, direction: TaintDirection) -> Quer
     }
 }
 
-/// The condition that holds always: a `cond_id` with no `cond_guard` rows.
-const TRUE: CondId = CondId(0);
+/// The condition that holds always: a null `settle.cond_id`.
+const TRUE: Option<CondId> = None;
 
 /// The `cond_guard` row of a single-guard condition `cond`: `var` of `f` holds function
 /// `target`.
@@ -1607,6 +1623,7 @@ fn guard_row(
     (
         f,
         cond,
+        0,
         GuardKind::Class,
         var,
         Path::empty(),
@@ -1616,7 +1633,7 @@ fn guard_row(
 }
 
 /// Tables generated from `seed` within D1's invariants: every `cond_id` a row names has its
-/// `cond_guard` rows (except `TRUE` in `settle.cond_id`), every guard is over a parameter of its
+/// `cond_guard` rows (`TRUE`, in `settle.cond_id`, is null), every guard is over a parameter of its
 /// function, and every `settle` row is at a call of `call` and names a guard of one of its
 /// callees. All access paths are empty.
 ///
@@ -1707,9 +1724,9 @@ fn random_tables(seed: u64) -> QueryFacts {
             return c;
         }
         let conj = fresh();
-        for (_, other) in gs {
+        for (i, (_, other)) in gs.iter().enumerate() {
             let mut r = *other;
-            r.1 = conj;
+            (r.1, r.2) = (conj, i as u32);
             facts.cond_guard.push(r);
         }
         conj
@@ -1748,7 +1765,7 @@ fn random_tables(seed: u64) -> QueryFacts {
                 for _ in 0..rng.below(3) {
                     let by = rng.one_in(3).then(|| rng.pick(&guards[f]).0);
                     let d = if rng.one_in(3) {
-                        condition(&mut rng, &mut facts, *f)
+                        Some(condition(&mut rng, &mut facts, *f))
                     } else {
                         TRUE
                     };
@@ -1777,10 +1794,20 @@ fn random_tables(seed: u64) -> QueryFacts {
 }
 
 /// Checks D1's invariants on `facts`: every condition a `cond_edge`, `cond_call` or `settle`
-/// row names has `cond_guard` rows (`settle.cond_id` may be `true`, one with none), over its
-/// row's function; every `settle` row is at a call of `call`, for a guard of one of the call's
-/// callees, with its `by` a guard of the caller.
+/// row names has `cond_guard` rows (`settle.cond_id` may be null, `true`), over its row's
+/// function, its guards numbered `0..n`; every `settle` row is at a call of `call`, for a guard
+/// of one of the call's callees, with its `by` a guard of the caller.
 fn check_invariants(facts: &QueryFacts) {
+    let mut numbers: HashMap<CondId, BTreeSet<u32>> = HashMap::new();
+    for r in &facts.cond_guard {
+        numbers.entry(r.1).or_default().insert(r.2);
+    }
+    for (c, ns) in &numbers {
+        assert!(
+            ns.iter().copied().eq(0..ns.len() as u32),
+            "{c:?}'s guards are numbered {ns:?}"
+        );
+    }
     let conds = Conditions::new(facts);
     let of = |c: CondId, f: FunctionId, what: &str| {
         let gs = conds.guards(c);
@@ -1817,7 +1844,7 @@ fn check_invariants(facts: &QueryFacts) {
         if let Some(b) = by {
             of(b, caller, "settle.by");
         }
-        if !conds.guards(d).is_empty() {
+        if let Some(d) = d {
             of(d, caller, "settle.cond_id");
         }
     }
@@ -1930,7 +1957,7 @@ fn hand_edited_tables() -> Vec<Input> {
             t.cond_guard.push(guard_row(main, CondId(3), formal(0), 9));
             t.settle.retain(|s| s.0 != main);
             t.settle
-                .push((main, InsnId::new(10), CondId(2), None, CondId(3)));
+                .push((main, InsnId::new(10), CondId(2), None, Some(CondId(3))));
         }),
         edit("an unconditional t = u added", &|t| {
             t.assign.push((h, local("t"), e, formal(1), e))

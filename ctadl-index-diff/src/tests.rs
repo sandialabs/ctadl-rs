@@ -201,8 +201,9 @@ impl Fixture {
             ],
             resolved_call: vec![(f(MAIN), i(11), f(BAR)), (f(FOO), i(12), f(BAZ))],
             // In foo, condition 1 is `formal(0)` holding `ptr<baz>`; 2 is that and `formal(0).f`
-            // holding `"k"`; 4 is `formal(0)` holding `java<C>` or `ptr<bar>`. In main, 3 is
-            // `formal(1)` holding an allocation.
+            // holding `"k"`; 4 is `formal(0)` holding `java<C>` or `ptr<bar>`, one guard of two
+            // outcomes. In main, 3 is `formal(1)` holding an allocation, and the call settles
+            // foo's guard 4 outright: a null condition, `true`.
             cond_edge: vec![
                 (f(FOO), formal(0), e, local("z"), e, ids.cond(1)),
                 (f(FOO), local("z"), path(".f"), formal(0), e, ids.cond(2)),
@@ -212,6 +213,7 @@ impl Fixture {
                 (
                     f(FOO),
                     ids.cond(1),
+                    0,
                     GuardKind::Class,
                     formal(0),
                     e,
@@ -221,6 +223,7 @@ impl Fixture {
                 (
                     f(FOO),
                     ids.cond(2),
+                    0,
                     GuardKind::Class,
                     formal(0),
                     e,
@@ -230,6 +233,7 @@ impl Fixture {
                 (
                     f(FOO),
                     ids.cond(2),
+                    1,
                     GuardKind::IndexConst,
                     formal(0),
                     path(".f"),
@@ -239,6 +243,7 @@ impl Fixture {
                 (
                     f(MAIN),
                     ids.cond(3),
+                    0,
                     GuardKind::IndexAlloc,
                     formal(1),
                     e,
@@ -248,6 +253,7 @@ impl Fixture {
                 (
                     f(FOO),
                     ids.cond(4),
+                    0,
                     GuardKind::Class,
                     formal(0),
                     e,
@@ -257,6 +263,7 @@ impl Fixture {
                 (
                     f(FOO),
                     ids.cond(4),
+                    0,
                     GuardKind::Class,
                     formal(0),
                     e,
@@ -265,8 +272,8 @@ impl Fixture {
                 ),
             ],
             settle: vec![
-                (f(MAIN), i(10), ids.cond(1), None, ids.cond(3)),
-                (f(MAIN), i(10), ids.cond(4), Some(ids.cond(3)), ids.cond(3)),
+                (f(MAIN), i(10), ids.cond(1), None, Some(ids.cond(3))),
+                (f(MAIN), i(10), ids.cond(4), Some(ids.cond(3)), None),
             ],
             summary: vec![
                 (f(FOO), Root::from(-1i16), e, Root::from(0i16), path(".f")),
@@ -548,7 +555,7 @@ fn conditions_named_by_their_guards() {
     let mut fx = Fixture::new(permuted);
     let one = Ids(permuted).cond(1);
     let row = fx.cond_guard.iter_mut().find(|r| r.1 == one).unwrap();
-    row.5 = Some(Ids(permuted).ptr(BAR));
+    row.6 = Some(Ids(permuted).ptr(BAR));
     let b = fx.write();
     let r = diff(&a, &b, &Options::default());
     let differing: Vec<&str> = r.differing().map(|t| t.table.as_str()).collect();
@@ -562,11 +569,11 @@ fn conditions_named_by_their_guards() {
     assert_eq!((t.only_in_a, t.only_in_b), (1, 1), "{}", r.to_text());
     assert_eq!(
         t.more_in_a.rows[0].row,
-        "foo\tfoo: formal(0) class ptr<baz>\tformal(0) class ptr<baz>"
+        "foo\tfoo: formal(0) class ptr<baz>\t0\tformal(0) class ptr<baz>"
     );
     assert_eq!(
         t.more_in_b.rows[0].row,
-        "foo\tfoo: formal(0) class ptr<bar>\tformal(0) class ptr<bar>"
+        "foo\tfoo: formal(0) class ptr<bar>\t0\tformal(0) class ptr<bar>"
     );
     let t = table(&r, "cond_edge");
     assert_eq!((t.only_in_a, t.only_in_b), (1, 1), "{}", r.to_text());
@@ -582,35 +589,101 @@ fn conditions_named_by_their_guards() {
     );
 }
 
-/// A guard with several outcomes prints them in content order; an id `cond_guard` holds no rows
-/// of is the condition `true`.
+/// A condition prints its guards in content order, joined by `&`, and a guard with several
+/// outcomes prints them in content order, joined by `|`; a null `settle.cond_id` is the
+/// condition `true`.
 #[test]
 fn conditions_print_their_guards() {
     let a = Fixture::new(PLAIN).write();
     let mut fx = Fixture::new(PLAIN);
-    fx.cond_call[0].3 = CondId(99);
+    let ids = Ids(PLAIN);
+    fx.cond_call[0].3 = ids.cond(2);
     fx.cond_edge.remove(0);
+    fx.settle[0].4 = None;
     let b = fx.write();
     let r = diff(&a, &b, &Options::default());
     let t = table(&r, "cond_call");
     assert_eq!(
         t.more_in_a.rows[0].row,
-        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> & formal(0) class java<C>"
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> | formal(0) class java<C>"
     );
-    assert_eq!(t.more_in_b.rows[0].row, "foo\tfoo@<no facts>\tbaz\ttrue");
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<baz> & formal(0).f const \"k\""
+    );
     let t = table(&r, "cond_edge");
     assert_eq!(
         t.more_in_a.rows[0].row,
         "foo\tformal(0)\t\tlocal(z)\t\tfoo: formal(0) class ptr<baz>"
     );
+    let t = table(&r, "settle");
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "main\tmain@foo(-1:call-arg(this, -1), 0:local(x))\tfoo: formal(0) class ptr<baz>\t\ttrue"
+    );
     assert!(!table(&r, "cond_guard").differs(), "{}", r.to_text());
+}
+
+/// A condition id that `cond_guard` holds no rows of is an error, not `true`: the index writes
+/// `true` only as a null `settle.cond_id`.
+#[test]
+fn condition_with_no_guards_is_an_error() {
+    let mut fx = Fixture::new(PLAIN);
+    fx.cond_call[0].3 = CondId(99);
+    let err = diff_err(&fx.write(), &Fixture::new(PLAIN).write());
+    assert!(
+        err.contains("condition id 99 is not in cond_guard.parquet"),
+        "{err}"
+    );
+}
+
+/// `x:A ∧ x:B`, two guards on one access path, both needed, is another condition than
+/// `x:{A,B}`, one guard met by either outcome, though their `cond_guard` rows differ only in
+/// their `guard` numbers. Which number a guard has does not matter.
+#[test]
+fn two_guards_on_one_path_are_not_one_guard_of_two_outcomes() {
+    let ids = Ids(PLAIN);
+    let a = Fixture::new(PLAIN).write();
+    // Condition 2's two guards, numbered the other way round.
+    let mut fx = Fixture::new(PLAIN);
+    for r in fx.cond_guard.iter_mut().filter(|r| r.1 == ids.cond(2)) {
+        r.2 = 1 - r.2;
+    }
+    let r = diff(&a, &fx.write(), &Options::default());
+    assert!(r.identical(), "{}", r.to_text());
+
+    // Condition 4, `formal(0)` holding `java<C>` or `ptr<bar>`, made `formal(0)` holding both.
+    let mut fx = Fixture::new(PLAIN);
+    let rows = fx.cond_guard.iter_mut().filter(|r| r.1 == ids.cond(4));
+    for (i, r) in rows.enumerate() {
+        r.2 = i as u32;
+    }
+    let r = diff(&a, &fx.write(), &Options::default());
+    let differing: Vec<&str> = r.differing().map(|t| t.table.as_str()).collect();
+    assert_eq!(
+        differing,
+        ["cond_call", "cond_guard", "settle"],
+        "{}",
+        r.to_text()
+    );
+    let t = table(&r, "cond_call");
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> | formal(0) class java<C>"
+    );
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> & formal(0) class java<C>"
+    );
+    let t = table(&r, "cond_guard");
+    assert_eq!((t.only_in_a, t.only_in_b), (2, 2), "{}", r.to_text());
 }
 
 /// A guard over a call argument is never saved: it is an error, not a name.
 #[test]
 fn guard_over_call_argument_is_an_error() {
     let mut fx = Fixture::new(PLAIN);
-    fx.cond_guard[0].3 = Ids(PLAIN).arg(10, 0);
+    fx.cond_guard[0].4 = Ids(PLAIN).arg(10, 0);
     let err = diff_err(&fx.write(), &Fixture::new(PLAIN).write());
     assert!(err.contains("cond_guard.parquet in A, row 0"), "{err}");
     assert!(err.contains("closed in its function"), "{err}");

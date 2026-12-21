@@ -18,7 +18,7 @@ use ctadl_index::facts::{
 use ctadl_index::index_engine::unpack_site;
 
 use crate::canon::{CanonEdge, CanonEndpoint, CanonTarget, CanonVar, ContentOrd, FType, FnName};
-use crate::cond::{CanonCond, CanonGuard, CondMap, MaybeCond, canon_guard};
+use crate::cond::{CanonCond, CanonGuard, CondMap, Conditions, MaybeCond, canon_guard};
 use crate::insn::{CanonInsn, InsnMap};
 use crate::names::{FunctionNames, ImportNames};
 use crate::render::{Cx, Row};
@@ -93,9 +93,14 @@ impl LoadCx<'_> {
         })
     }
 
-    /// Condition `c`, by its guards.
-    fn cond(&self, c: CondId) -> CanonCond {
+    /// Condition `c`, by its guards. An id `cond_guard` does not hold is an error.
+    fn cond(&self, c: CondId) -> Result<CanonCond, String> {
         self.conds.get(c)
+    }
+
+    /// Condition `c`, or `true` when there is none, as a null `settle.cond_id`.
+    fn maybe_true(&self, c: Option<CondId>) -> Result<CanonCond, String> {
+        c.map_or(Ok(Conditions::TRUE), |c| self.cond(c))
     }
 
     fn guard(&self, row: &schema::cond_guard::Record) -> Result<CanonGuard, String> {
@@ -252,7 +257,7 @@ mod tables {
     diff_table!(CondEdge, cond_edge, insns: true, conds: true,
         |cx, (f, dv, dp, sv, sp, c)| -> (FnName, CanonVar, Path, CanonVar, Path, CanonCond) {
             let f = cx.func(*f)?;
-            Ok((f, cx.var(f, *dv)?, *dp, cx.var(f, *sv)?, *sp, cx.cond(*c)))
+            Ok((f, cx.var(f, *dv)?, *dp, cx.var(f, *sv)?, *sp, cx.cond(*c)?))
         },
         function: |r| Some(r.0)
     );
@@ -260,16 +265,17 @@ mod tables {
     diff_table!(CondCall, cond_call, insns: true, conds: true,
         |cx, (f, insn, t, c)| -> (FnName, CanonInsn, FnName, CanonCond) {
             let f = cx.func(*f)?;
-            Ok((f, cx.insn(f, *insn), cx.func(*t)?, cx.cond(*c)))
+            Ok((f, cx.insn(f, *insn), cx.func(*t)?, cx.cond(*c)?))
         },
         function: |r| Some(r.0)
     );
 
-    // A guard is closed in its function, so its row names no instruction.
+    // A guard is closed in its function, so its row names no instruction. Its guard number is
+    // its place among the canonical condition's guards.
     diff_table!(CondGuard, cond_guard, insns: false, conds: true,
-        |cx, row| -> (FnName, CanonCond, CanonGuard) {
+        |cx, row| -> (FnName, CanonCond, u32, CanonGuard) {
             let g = cx.guard(row)?;
-            Ok((g.function, cx.cond(row.1), g))
+            Ok((g.function, cx.cond(row.1)?, cx.conds.place(row.1, row.2), g))
         },
         function: |r| Some(r.0)
     );
@@ -278,8 +284,8 @@ mod tables {
         |cx, (f, insn, g, by, c)|
             -> (FnName, CanonInsn, CanonCond, MaybeCond, CanonCond) {
             let f = cx.func(*f)?;
-            let by = MaybeCond(by.map(|b| cx.cond(b)));
-            Ok((f, cx.insn(f, *insn), cx.cond(*g), by, cx.cond(*c)))
+            let by = MaybeCond(by.map(|b| cx.cond(b)).transpose()?);
+            Ok((f, cx.insn(f, *insn), cx.cond(*g)?, by, cx.maybe_true(*c)?))
         },
         function: |r| Some(r.0)
     );
