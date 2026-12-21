@@ -202,6 +202,19 @@ They are run by ignored tests, so the default suite stays green.
   It must not be a parse error or a missing file.
 - A file whose every line already passes today is not red: rewrite it or drop it.
 
+**As built.**
+- The index decides a call through a parameter only for outcomes some caller supplies
+  (`analysis.rs:44-52`, `:715-719`). So `open/source_in_callee.tnt` builds `ptr<first>` in `k`
+  only under two guards, and neither of `k`'s callers meets both. "No caller passing
+  `ptr<first>`" becomes "no caller meeting the condition".
+- The return case is its own file, `open/source_in_callee_return.tnt`. It gained a `sink` in
+  `k`, a return to a caller that leaves the condition open, because its `errsink` alone
+  already passes today.
+- A named-sink helper in the new `ctadl-ascent/tests/common/mod.rs` is shared by
+  `cartesian_flowy.rs` and `open_flowy.rs`. The existing Cartesian test uses it with no
+  change in behaviour.
+- `conditional_flowy_tests` runs every file before it fails, so each file's count line shows.
+
 ## Phase 4: red: the index saves its conditional rows and settles them as Report does (D1, D3, D9)
 
 Depends on: 1.
