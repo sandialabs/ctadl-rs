@@ -339,6 +339,24 @@ This phase changes the index's output: only the four tables.
 
 A red test that cannot pass, or contradicts the spec: stop and report.
 
+**As built.**
+- `settle_agrees_with_report` is kept, no longer ignored. No hybrid_inlining test calls
+  `callees()` (only `fnptr.rs` and `intents.rs` do, and they now run the check), so deleting it
+  would leave its 11 fixtures unchecked.
+- `deleting_a_row_reports_it` (`tests/integration/diff_index.rs`) gains an arm. Deleting a
+  condition's only `cond_guard` row turns it into `true`, so `cond_edge`, `cond_call` and
+  `settle` may differ too (D2).
+- `Settle` copies no `resolve` or `index_acc`: their conditional decisions reach it only as
+  seeds, through the saved conditions.
+- R9 against Phase 0 compared copies of its indexes whose `index_config.json` says format 10,
+  because diff-index refuses format 9. Only the four new tables differ, in all 587. R11: two
+  runs are identical. The row counts match `relations.md`: 23/24 edges, 24 decisions, 65
+  settle rows. `settle_secs` is 0.023 s over the suite.
+- `ties.c` (determinism test) has no conditional rows. R11 for these tables rests on the two
+  regression runs.
+- In `cond_guard`, `x:A ∧ x:B` reads back as `x:{A,B}`, which over-approximates. Not seen on
+  any measured input.
+
 ## Phase 7: the compact graph loads conditional edges and calls (D7; no behaviour change)
 
 Depends on: 2, 5.
