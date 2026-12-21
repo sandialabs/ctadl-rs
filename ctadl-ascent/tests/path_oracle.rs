@@ -21,7 +21,9 @@
 //!
 //! The inputs ([`Input`]) are (a) tables generated at random within D1's invariants
 //! ([`random_tables`]), (b) hand-edited tables ([`hand_edited_tables`]), and (c) indexes of
-//! the `.tnt` corpus and of small generated programs ([`corpus`], [`generated_programs`]).
+//! the `.tnt` corpus and of small generated programs ([`corpus`], [`generated_programs`]),
+//! each indexed in both [`CondMode`]s: Cartesian mode's coarser conditions are what the index
+//! saves in that mode, and the query must honour them as saved (R5).
 //!
 //! Readings of the definition where it leaves a choice are marked "Reading:" below.
 
@@ -36,7 +38,7 @@ use ctadl_ascent::facts::{
     Label, PackedInsnSiteId, Path, RETURN_INDEX, Str, TaintDirection, TaintLevel, TaintState,
     isout, schema,
 };
-use ctadl_ascent::index_engine::IndexConfig;
+use ctadl_ascent::index_engine::{CondMode, IndexConfig};
 use ctadl_ascent::models::portcullis::{QuerySpec, parse::parse_program};
 use ctadl_ascent::query_engine::search::ObjectScope;
 use ctadl_ascent::query_engine::{QueryEndpoint, QueryFacts, merge_endpoints, taint_analysis};
@@ -1068,8 +1070,10 @@ impl Input {
 }
 
 /// The shortest bound the oracle enumerates to. An input's bound is at least the longest path
-/// the query reports for it, so a pair the query joins by a consistent path is in reach.
-const BASE_BOUND: usize = 12;
+/// the query reports for it, so a pair the query joins by a consistent path is in reach. A
+/// pair the query misses is found only if a consistent path of at most this many steps joins
+/// it: `funcptr_callee_local_sink_two_up.tnt`'s needs more than 12.
+const BASE_BOUND: usize = 24;
 
 /// The outcome of one input.
 struct Outcome {
@@ -1540,23 +1544,32 @@ fn corpus_files() -> Vec<PathBuf> {
     files
 }
 
-/// The index of `file`, in the default (DNF) mode, as the query's facts.
-fn indexed(file: &std::path::Path) -> QueryFacts {
-    flowy::query_facts(file, IndexConfig::default())
-        .unwrap_or_else(|e| panic!("{}: {e:#}", file.display()))
+/// Held while indexing: the condition mode is process-wide (the index sets it from its
+/// config when it starts), so two tests indexing in different modes at once would change it
+/// under each other.
+static INDEXING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The index of `file`, in `mode`, as the query's facts.
+fn indexed(file: &std::path::Path, mode: CondMode) -> QueryFacts {
+    let _indexing = INDEXING.lock().unwrap_or_else(|e| e.into_inner());
+    let config = IndexConfig {
+        cond_mode: mode,
+        ..IndexConfig::default()
+    };
+    flowy::query_facts(file, config).unwrap_or_else(|e| panic!("{}: {e:#}", file.display()))
 }
 
-fn corpus() -> Vec<Input> {
+fn corpus(mode: CondMode) -> Vec<Input> {
     corpus_files()
         .into_iter()
         .map(|file| Input {
             name: format!(
-                "corpus: {}",
+                "corpus ({mode:?}): {}",
                 file.strip_prefix(env!("CARGO_MANIFEST_DIR"))
                     .unwrap()
                     .display()
             ),
-            facts: indexed(&file),
+            facts: indexed(&file, mode),
         })
         .collect()
 }
@@ -1622,7 +1635,7 @@ fn generated_program(depth: usize, through_global: bool, global_source: bool) ->
     s
 }
 
-fn generated_programs() -> Vec<Input> {
+fn generated_programs(mode: CondMode) -> Vec<Input> {
     let dir = tempfile::tempdir().unwrap();
     let mut inputs = Vec::new();
     for depth in 1..=3 {
@@ -1637,8 +1650,8 @@ fn generated_programs() -> Vec<Input> {
                 )
                 .unwrap();
                 inputs.push(Input {
-                    name: format!("generated program: {name}"),
-                    facts: indexed(&file),
+                    name: format!("generated program ({mode:?}): {name}"),
+                    facts: indexed(&file, mode),
                 });
             }
         }
@@ -1691,8 +1704,13 @@ fn judge_all(kind: &str, inputs: &[Input]) -> Vec<String> {
 fn the_query_reports_exactly_the_pairs_with_a_consistent_path() {
     let mut disagreements = judge_all("random tables", &random_inputs());
     disagreements.extend(judge_all("hand-edited tables", &hand_edited_tables()));
-    disagreements.extend(judge_all("corpus", &corpus()));
-    disagreements.extend(judge_all("generated programs", &generated_programs()));
+    for mode in [CondMode::Dnf, CondMode::Cartesian] {
+        disagreements.extend(judge_all(&format!("corpus ({mode:?})"), &corpus(mode)));
+        disagreements.extend(judge_all(
+            &format!("generated programs ({mode:?})"),
+            &generated_programs(mode),
+        ));
+    }
     assert!(
         disagreements.is_empty(),
         "{} inputs where the query and the oracle disagree:\n{}",
@@ -1721,11 +1739,16 @@ fn the_oracle_agrees_with_the_query_without_conditional_rows() {
         "hand-edited tables, unconditional",
         &without_conditional_rows(hand_edited_tables()),
     ));
-    disagreements.extend(judge_all("corpus, unconditional", &unconditional(corpus())));
-    disagreements.extend(judge_all(
-        "generated programs, unconditional",
-        &unconditional(generated_programs()),
-    ));
+    for mode in [CondMode::Dnf, CondMode::Cartesian] {
+        disagreements.extend(judge_all(
+            &format!("corpus ({mode:?}), unconditional"),
+            &unconditional(corpus(mode)),
+        ));
+        disagreements.extend(judge_all(
+            &format!("generated programs ({mode:?}), unconditional"),
+            &unconditional(generated_programs(mode)),
+        ));
+    }
     assert!(
         disagreements.is_empty(),
         "{} inputs where the query and the oracle disagree:\n{}",

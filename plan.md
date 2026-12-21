@@ -447,7 +447,11 @@ in generation.
     until the path returns out of that frame;
   - "some choice of rows" is answered per guard and frame;
   - a `cond_id` with no guard rows is `true`.
-- The path bound is 12 steps, or the query's longest reported path if that is longer.
+- The path bound is 24 steps, or the query's longest reported path if that is longer. At 12
+  it missed `funcptr_callee_local_sink_two_up.tnt`'s consistent path.
+- The corpus and the generated programs are indexed in both DNF and Cartesian mode (R5). A
+  lock around indexing keeps the process-wide mode from changing under a test running in
+  parallel.
 - A non-ignored test, `the_oracle_agrees_with_the_query_without_conditional_rows`, checks the
   oracle against today's query on every input with its conditional rows stripped: 186 inputs,
   260 pairs.
