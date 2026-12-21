@@ -588,7 +588,39 @@ Kind: green for Phases 3 and 8.
 
 A red test that is wrong: stop and report.
 
-## Phase 10: acceptance measurements (R6, R9-R11, C1, C3; the design's riskiest part)
+**As built** (e3464105e; f09ab9884 by the controller).
+- Context is simpler than D5's. A `Restricted` context is the set of the current function's
+  guards that can hold, not an antichain of root-guard sets per guard. A `Free` context is
+  the set of guards the path relied on. This suffices because the discipline never returns
+  from `Restricted`: the function a path called down from is never returned out of, so its
+  guards stay open. It matches the oracle's `Mode`. At most 5 contexts were interned on the
+  regression inputs.
+- The wrapper is `CondGraph`, with label `CondStep { edge, cond }` (`CondId::TRUE` for steps
+  that always hold). A call's or return's condition is looked up by `(site, callee)`, not
+  carried on the label. A `TaintGraph` trait (`sweep`/`scratch`) and a `TaintAnnotation`
+  trait (projecting to `TaintState`) replace `CompactGraph::sweep`. The plain search runs
+  when the index has no `cond_edge` or `cond_call` row, in `answer_counted` and
+  `reach_projection`.
+- `CompactGraph`'s own successors include the `cond_edge` steps with the condition dropped,
+  for answer.rs's `assert_walk`. This changes nothing where the plain search runs. The
+  conditional address, load and copy lists are in a new `CondBack` struct beside
+  `cond_by_src`.
+- At a return, a choice of `settle` rows whose guards are a superset of another choice's is
+  dropped.
+- A debug line `QUERY_CONTEXTS contexts=N transitions=M` is logged when the index has
+  conditions, for Phase 10.
+- The green agent stopped on `the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call`,
+  an oracle self-test. Its bad path was one the old query reported on seed 21, and the
+  query now rightly prunes it. The controller (who wrote that test) changed it to run the
+  query on seed 21 with its `cond_call` rows cleared and judge the paths by seed 21's own
+  conditions. The oracle's corpus no longer reads the emptied `conditional/` folder, so the
+  agent's `.gitkeep` is gone. No red expectation changed.
+- Gate: workspace 2785 passed, 0 failed, 8 ignored. The oracle agrees on every input (60
+  random, 9 hand-edited, 108+108 corpus, 12+12 generated). Regression: 619 passed, 0
+  failed, 4 xfail; the SQL check agrees; the memory guard's peak was 4.6 GiB. R10: all 1372
+  SARIF pairs are identical to Phase 0's, including the 46 whose index has conditional rows.
+  Query medians on the 12 conditional regression inputs are 24-34 ms, at most 2 ms slower.
+: acceptance measurements (R6, R9-R11, C1, C3; the design's riskiest part)
 
 Depends on: 9.
 
