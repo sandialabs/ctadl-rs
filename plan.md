@@ -281,6 +281,14 @@ the query does not read them yet.
 
 **Gate.** fmt, clippy, `cargo test --workspace`, `cargo xtask regression`.
 
+**As built.**
+- The fields are `Vec<schema::<table>::Record>`, moved from `IndexResult` unchanged.
+- One more builder also fills them: `ctadl-ascent/tests/integration/query_contract.rs:1525`.
+- The hand-built facts in the `query_engine` unit tests leave the fields at their default,
+  empty.
+- 1372 SARIF pairs are identical to Phase 0's. 15 `Cil_*` pairs needed the absolute checkout
+  path in their URIs normalized first.
+
 ## Phase 6: green: the settlement pass and the writers (D1, D3, D4; R9, R11, R13)
 
 Depends on: 4.
