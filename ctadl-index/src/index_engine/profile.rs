@@ -37,6 +37,9 @@ pub struct IndexProfile {
     pub stop_footprint_bytes: Option<u64>,
     /// Wall time of the fixpoint itself, seeding and extraction excluded.
     pub fixpoint_secs: f64,
+    /// Wall time of the settlement pass after the fixpoint (the simple engine's `settle`),
+    /// which runs to completion whatever stopped the fixpoint.
+    pub settle_secs: f64,
     /// The process's highest memory footprint in bytes, as `index_engine::peak_footprint_bytes`
     /// gives it when `IndexResult::try_save` writes the profile, after the index's tables.
     /// `None` until then, and on a platform with no footprint reading.

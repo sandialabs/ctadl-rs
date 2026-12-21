@@ -2,9 +2,9 @@
 
 // The `ascent!` block expands to code that trips several style lints (`.clone()` on Copy types,
 // auto-borrows and unit-valued lets). These are artifacts of the macro's generated code, not the
-// hand-written rules. Default field reassignment is hand-written: `from_program` and `report`
-// fill the fields of an Ascent-generated struct, whose private index fields rule out a struct
-// literal.
+// hand-written rules. Default field reassignment is hand-written: `from_program`, `report` and
+// `settle` fill the fields of an Ascent-generated struct, whose private index fields rule out a
+// struct literal.
 #![allow(
     clippy::clone_on_copy,
     clippy::needless_borrow,
@@ -33,6 +33,7 @@ pub mod output;
 pub mod path_set;
 pub mod ptset;
 pub mod report;
+pub mod settle;
 pub mod small_scan;
 pub mod stats;
 #[cfg(any(test, feature = "cond-bench"))]

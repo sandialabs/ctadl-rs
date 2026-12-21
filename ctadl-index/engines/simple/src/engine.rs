@@ -110,6 +110,17 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     stats.profile.stop_footprint_bytes = stop_policy.stop_footprint_bytes();
     stats.profile.fixpoint_secs = fixpoint_secs;
 
+    // The settlement runs to completion, outside the stop policy: it is small beside the
+    // fixpoint, and a stopped run's partial conditions are settled as a finished one's are.
+    let settle_start = Instant::now();
+    let settle = h.settle();
+    stats.profile.settle_secs = settle_start.elapsed().as_secs_f64();
+    log::info!(
+        "index settlement: {} rows in {:.1} s",
+        settle.settle.len(),
+        stats.profile.settle_secs
+    );
+
     let summary = output::summary(&h);
     let mut assign_like = output::assign(&h);
     let global_flow = global_flow_rows(&assign_like);
@@ -118,6 +129,8 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
     assign_like.sort_unstable_by_key(|r| r.0);
     let resolved_call = output::resolved_call(&h);
     let intent_pair = output::intent_pair(&h);
+    let conditional = output::conditional(&h, &settle);
+    drop(settle);
     let (deep_summary, deep_assign) = deep::output(&h);
     deep::record(&h, &mut stats.profile, id_map);
 
@@ -146,10 +159,10 @@ pub fn run_keeping_analysis(input: EngineInput<'_>) -> (IndexResult, HybridAnaly
         global_flow,
         deep_summary,
         deep_assign,
-        cond_edge: Vec::new(),
-        cond_call: Vec::new(),
-        cond_guard: Vec::new(),
-        settle: Vec::new(),
+        cond_edge: conditional.cond_edge,
+        cond_call: conditional.cond_call,
+        cond_guard: conditional.cond_guard,
+        settle: conditional.settle,
         stats,
     };
     (result, h)
