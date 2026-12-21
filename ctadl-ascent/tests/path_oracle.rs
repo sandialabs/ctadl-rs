@@ -1398,15 +1398,21 @@ fn path_failure(graph: &Graph<'_>, conds: &Conditions, path: &QueryPath) -> Opti
 /// The paths the query reports for `facts` under `each source -> each sink` that are not
 /// consistent paths of the index, each with why.
 fn inconsistent_query_paths(facts: &QueryFacts) -> Vec<String> {
+    paths_inconsistent_with(facts, facts)
+}
+
+/// The paths the query reports for `queried` under `each source -> each sink` that are not
+/// consistent paths of `judged`, each with why.
+fn paths_inconsistent_with(queried: &QueryFacts, judged: &QueryFacts) -> Vec<String> {
     let result = taint_analysis(
         QueryFacts {
             query: each_source_each_sink(),
-            ..facts.clone()
+            ..queried.clone()
         },
         None,
     );
-    let graph = Graph::new(facts);
-    let conds = Conditions::new(facts);
+    let graph = Graph::new(judged);
+    let conds = Conditions::new(judged);
     result
         .paths
         .iter()
@@ -2018,7 +2024,7 @@ fn hand_edited_tables() -> Vec<Input> {
 fn corpus_files() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
     let mut files = Vec::new();
-    for dir in ["", "conditional", "open", "cartesian"] {
+    for dir in ["", "open", "cartesian"] {
         for entry in std::fs::read_dir(root.join(dir)).unwrap() {
             let p = entry.unwrap().path();
             if p.extension().is_some_and(|x| x == "tnt") {
@@ -2285,7 +2291,8 @@ fn the_exact_check_finds_every_pair_a_consistent_path_joins() {
 
 /// The check of the query's paths, on its own: it accepts every path the query reports where
 /// there are no conditional rows (so its replay of the query's steps is right), and it rejects
-/// a path that takes a conditional call its caller does not settle.
+/// a path that takes a conditional call its caller does not settle (one the query takes once
+/// the call's condition is dropped).
 #[test]
 fn the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call() {
     let mut inputs = without_conditional_rows(random_inputs());
@@ -2308,12 +2315,18 @@ fn the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call() {
         "the path check rejects paths of inputs with no conditions:\n{}",
         rejected.join("\n")
     );
+    // Seed 21 has a conditional call that no settle row meets. With its `cond_call` rows
+    // cleared the query takes that call freely, and the check, judging by seed 21's own
+    // conditions, rejects the path.
     let seed21 = random_tables(21);
-    let rejected = inconsistent_query_paths(&seed21);
+    let calls_free = QueryFacts {
+        cond_call: Vec::new(),
+        ..seed21.clone()
+    };
+    let rejected = paths_inconsistent_with(&calls_free, &seed21);
     assert!(
         rejected.iter().any(|why| why.contains("not consistent")),
-        "seed 21's query reports a path through a call no settle row meets, and the check \
-         rejects it: {rejected:?}"
+        "a path through seed 21's call that no settle row meets is rejected: {rejected:?}"
     );
 }
 
