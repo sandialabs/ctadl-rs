@@ -1,10 +1,13 @@
 //! Canonical conditions: a condition named by its guards.
 //!
-//! A condition's guards are its rows of `cond_guard`, each with the condition id removed and
-//! function ids replaced by names. Condition ids are numbered per run, so two runs may give one
-//! condition different ids; [`index_canon::Names`] gives two conditions, on either side, one
-//! name exactly when they have the same set of guards, as it does for instructions
-//! ([`crate::insn`]).
+//! A guard of a condition is its rows of `cond_guard` with one `guard` number, each with the
+//! condition id and guard number removed and function ids replaced by names: its outcomes, any
+//! of which meets it. A condition is the set of its guards, all of which must hold. Condition
+//! ids and guard numbers are numbered per run, so two runs may give one condition different
+//! ids; [`index_canon::Names`] names each guard by its set of rows, and then each condition by
+//! its set of guard names, so two conditions, on either side, get one name exactly when they
+//! have the same set of guards, as it does for instructions ([`crate::insn`]). `x:A ∧ x:B` (two
+//! guards) and `x:{A,B}` (one guard of two outcomes) are two conditions.
 
 use std::cmp::Ordering;
 use std::fmt::Write as _;
@@ -23,8 +26,8 @@ use crate::table::load_raw;
 use crate::{Error, Side};
 
 /// A condition, named by its guards. Ids are ordered as the conditions' guards are by content:
-/// guard by guard, a proper prefix first. [`Conditions::TRUE`], with no guards, is the condition
-/// of an id `cond_guard` does not hold.
+/// guard by guard, a proper prefix first, and a guard as its outcomes are. [`Conditions::TRUE`],
+/// with no guards, is the condition of a null `settle.cond_id`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CanonCond(u32);
 
@@ -35,7 +38,8 @@ pub struct CanonCond(u32);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct MaybeCond(pub Option<CanonCond>);
 
-/// One outcome of one guard, less its condition: what a row of `cond_guard` says.
+/// One outcome of one guard, less its condition and guard number: what a row of `cond_guard`
+/// says.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CanonGuard {
     pub function: FnName,
@@ -86,13 +90,20 @@ fn guard_var(v: FlowVariable) -> Result<SigVar, String> {
     })
 }
 
-/// Both sides' distinct conditions, each stored once, with the names [`index_canon::Names`]
-/// gives them: equal exactly when the guards are, and ordered as the guards are by content.
+/// Both sides' distinct guards and conditions, each stored once, with the names
+/// [`index_canon::Names`] gives them: equal exactly when the outcomes, and the guards, are, and
+/// ordered as they are by content.
 pub struct Conditions {
-    guards: Vec<CanonGuard>,
-    /// Condition `id` is `guards[starts[id]..starts[id + 1]]`.
+    outcomes: Vec<CanonGuard>,
+    /// Guard `g` is `outcomes[guard_starts[g]..guard_starts[g + 1]]`, sorted by content.
+    guard_starts: Vec<usize>,
+    guards: Vec<u32>,
+    /// Condition `id` is the guards `guards[starts[id]..starts[id + 1]]`, ascending.
     starts: Vec<usize>,
 }
+
+/// A guard of a condition on one side: the condition and its `guard` number.
+type GuardKey = (CondId, u32);
 
 impl Conditions {
     /// The condition with no guards, which always holds.
@@ -101,29 +112,42 @@ impl Conditions {
     /// No conditions but the true one, for a diff of tables that name no condition.
     pub fn empty() -> Self {
         Conditions {
+            outcomes: Vec::new(),
+            guard_starts: vec![0, 0],
             guards: Vec::new(),
             starts: vec![0, 0],
         }
     }
 
-    /// Each of `names`' conditions, once.
-    fn of(names: &Names<CondId, CanonGuard>) -> Self {
-        let mut conds = Conditions {
+    /// Each of `guards`' guards and `conds`' conditions, once.
+    fn of(guards: &Names<GuardKey, CanonGuard>, conds: &Names<CondId, u32>) -> Self {
+        let mut c = Conditions {
+            outcomes: Vec::new(),
+            guard_starts: vec![0],
             guards: Vec::new(),
             starts: vec![0],
         };
-        for id in 0..names.len() {
-            let id = u32::try_from(id).expect("fewer than 2^32 conditions");
-            conds.guards.extend_from_slice(names.facts_of(id));
-            conds.starts.push(conds.guards.len());
+        for id in 0..guards.len() {
+            let id = u32::try_from(id).expect("fewer than 2^32 guards");
+            c.outcomes.extend_from_slice(guards.facts_of(id));
+            c.guard_starts.push(c.outcomes.len());
         }
-        conds
+        for id in 0..conds.len() {
+            let id = u32::try_from(id).expect("fewer than 2^32 conditions");
+            c.guards.extend_from_slice(conds.facts_of(id));
+            c.starts.push(c.guards.len());
+        }
+        c
     }
 
-    /// The guards of condition `c`, sorted by content.
-    pub fn get(&self, c: CanonCond) -> &[CanonGuard] {
+    /// The guards of condition `c`, in content order, each its outcomes in content order.
+    pub fn guards(&self, c: CanonCond) -> impl Iterator<Item = &[CanonGuard]> {
         let i = c.0 as usize;
-        &self.guards[self.starts[i]..self.starts[i + 1]]
+        self.guards[self.starts[i]..self.starts[i + 1]]
+            .iter()
+            .map(|&g| {
+                &self.outcomes[self.guard_starts[g as usize]..self.guard_starts[g as usize + 1]]
+            })
     }
 
     /// How many distinct conditions there are, the true one included.
@@ -137,14 +161,19 @@ impl Conditions {
     }
 }
 
-/// One side's map from condition id to canonical condition, sorted by id.
+/// One side's map from condition id to canonical condition, sorted by id, and from each guard
+/// of a condition to its place among the canonical condition's guards.
 pub(crate) struct CondMap {
     map: Vec<(CondId, CanonCond)>,
+    places: Vec<(GuardKey, u32)>,
 }
 
 impl CondMap {
     pub(crate) fn empty() -> Self {
-        CondMap { map: Vec::new() }
+        CondMap {
+            map: Vec::new(),
+            places: Vec::new(),
+        }
     }
 
     /// Reads both sides' `cond_guard` and names each condition in it by its guards. `present[i]`
@@ -156,37 +185,77 @@ impl CondMap {
     ) -> Result<(Conditions, [CondMap; 2]), Error> {
         let a = load_guards(dirs[0], Side::A, present[0], fns[0])?;
         let b = load_guards(dirs[1], Side::B, present[1], fns[1])?;
-        let names = Names::build(&a, &b, &CondId::cmp, &CanonGuard::content_cmp)
+        let guards = Names::build(&a, &b, &GuardKey::cmp, &CanonGuard::content_cmp)
+            .ok_or_else(|| Error::new("naming guards: outcomes out of order or too many"))?;
+        // Each side's conditions, as sets of guard names.
+        let of_cond = |rows: &[(GuardKey, CanonGuard)], side_b: bool| {
+            let mut sets: Vec<(CondId, u32)> = rows
+                .iter()
+                .map(|(k, _)| (k.0, guards.name(side_b, k, &GuardKey::cmp)))
+                .collect();
+            sets.sort_unstable();
+            sets.dedup();
+            sets
+        };
+        let (sets_a, sets_b) = (of_cond(&a, false), of_cond(&b, true));
+        let conds = Names::build(&sets_a, &sets_b, &CondId::cmp, &u32::cmp)
             .ok_or_else(|| Error::new("naming conditions: guards out of order or too many"))?;
-        let map = |rows: &[(CondId, CanonGuard)], side_b: bool| {
+        let map = |rows: &[(GuardKey, CanonGuard)], side_b: bool| {
+            let cond = |c: &CondId| conds.name(side_b, c, &CondId::cmp);
             let mut map: Vec<(CondId, CanonCond)> = rows
                 .iter()
-                .map(|(c, _)| (*c, CanonCond(names.name(side_b, c, &CondId::cmp))))
+                .map(|((c, _), _)| (*c, CanonCond(cond(c))))
                 .collect();
             map.dedup_by_key(|e| e.0);
-            CondMap { map }
+            let mut places: Vec<(GuardKey, u32)> = rows
+                .iter()
+                .map(|(k, _)| {
+                    let g = guards.name(side_b, k, &GuardKey::cmp);
+                    let place = conds
+                        .facts_of(cond(&k.0))
+                        .binary_search(&g)
+                        .expect("a condition holds its guards");
+                    (*k, place as u32)
+                })
+                .collect();
+            places.dedup_by_key(|e| e.0);
+            CondMap { map, places }
         };
         let maps = [map(&a, false), map(&b, true)];
-        Ok((Conditions::of(&names), maps))
+        Ok((Conditions::of(&guards, &conds), maps))
     }
 
-    /// The canonical condition `c`. A condition with no rows in `cond_guard` has no guards:
-    /// [`Conditions::TRUE`].
-    pub(crate) fn get(&self, c: CondId) -> CanonCond {
+    /// The canonical condition `c`. A condition with no rows in `cond_guard` is an error: the
+    /// index writes `true` as a null `settle.cond_id`, never as an id.
+    pub(crate) fn get(&self, c: CondId) -> Result<CanonCond, String> {
         match self.map.binary_search_by_key(&c, |e| e.0) {
-            Ok(i) => self.map[i].1,
-            Err(_) => Conditions::TRUE,
+            Ok(i) => Ok(self.map[i].1),
+            Err(_) => Err(format!(
+                "condition id {} is not in {}",
+                c.0,
+                cond_guard::FILENAME
+            )),
         }
+    }
+
+    /// The place of guard `g` of condition `c` among its canonical condition's guards, which
+    /// are in content order.
+    pub(crate) fn place(&self, c: CondId, g: u32) -> u32 {
+        let i = self
+            .places
+            .binary_search_by_key(&(c, g), |e| e.0)
+            .expect("a guard of cond_guard has a place");
+        self.places[i].1
     }
 }
 
-/// `dir`'s guards, by condition and then by content, or none if `present` is false.
+/// `dir`'s outcomes, by condition and guard and then by content, or none if `present` is false.
 fn load_guards(
     dir: &FsPath,
     side: Side,
     present: bool,
     fns: &FunctionNames,
-) -> Result<Vec<(CondId, CanonGuard)>, Error> {
+) -> Result<Vec<(GuardKey, CanonGuard)>, Error> {
     if !present {
         return Ok(Vec::new());
     }
@@ -199,16 +268,17 @@ fn load_guards(
                 cond_guard::FILENAME
             ))
         })?;
-        rows.push((row.1, guard));
+        rows.push(((row.1, row.2), guard));
     }
     rows.sort_unstable_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.content_cmp(&y.1)));
+    rows.dedup_by(|x, y| x.0 == y.0 && x.1.content_cmp(&y.1).is_eq());
     Ok(rows)
 }
 
-/// Row `row` of `cond_guard`, less its condition.
+/// Row `row` of `cond_guard`, less its condition and guard number.
 pub(crate) fn canon_guard(
     fns: &FunctionNames,
-    (f, _cond, kind, var, path, target, value): &cond_guard::Record,
+    (f, _cond, _guard, kind, var, path, target, value): &cond_guard::Record,
 ) -> Result<CanonGuard, String> {
     Ok(CanonGuard {
         function: fns.get(*f)?,
@@ -272,27 +342,44 @@ impl Col for CanonGuard {
     }
 }
 
-/// Prints the condition's function and guards, `f: g1 & g2`, or `true` if it has none. A
-/// condition whose guards are in several functions names each guard's function.
+/// Prints the condition's function and guards, `f: g1 & g2`, a guard of several outcomes as
+/// `o1 | o2` (in parentheses beside another guard), or `true` if it has none. A condition
+/// whose guards are in several functions names each outcome's function.
 impl Col for CanonCond {
     fn col(&self, cx: &Cx<'_>, out: &mut String) {
-        let guards = cx.conditions().get(*self);
-        let Some(first) = guards.first() else {
+        let conds = cx.conditions();
+        let Some(first) = conds.guards(*self).flatten().next() else {
             out.push_str("true");
             return;
         };
-        let one_function = guards.iter().all(|g| g.function == first.function);
+        let one_function = conds
+            .guards(*self)
+            .flatten()
+            .all(|g| g.function == first.function);
         if one_function {
             write!(out, "{}: ", first.function.as_str()).unwrap();
         }
-        for (i, g) in guards.iter().enumerate() {
+        let several = conds.guards(*self).nth(1).is_some();
+        for (i, guard) in conds.guards(*self).enumerate() {
             if i > 0 {
                 out.push_str(" & ");
             }
-            if !one_function {
-                write!(out, "{}: ", g.function.as_str()).unwrap();
+            let paren = several && guard.len() > 1;
+            if paren {
+                out.push('(');
             }
-            g.col(cx, out);
+            for (j, g) in guard.iter().enumerate() {
+                if j > 0 {
+                    out.push_str(" | ");
+                }
+                if !one_function {
+                    write!(out, "{}: ", g.function.as_str()).unwrap();
+                }
+                g.col(cx, out);
+            }
+            if paren {
+                out.push(')');
+            }
         }
     }
 }

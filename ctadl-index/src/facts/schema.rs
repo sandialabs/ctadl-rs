@@ -185,30 +185,42 @@ tables! {
 
     cond_guard {
         use crate::facts::{CallTargetObject, CondId, GuardKind, Str};
-        /// One outcome of one guard of condition `cond_id`, over `var.path`, a parameter's
+        /// One outcome of guard `guard` of condition `cond_id`, over `var.path`, a parameter's
         /// access path in `func_id`. The condition is the conjunction of its guards, and a
-        /// guard with several outcomes holds if any one does. The outcome is a class for
-        /// [`GuardKind::Class`], a string for [`GuardKind::IndexConst`], and none for
-        /// [`GuardKind::IndexAlloc`].
+        /// guard with several outcomes holds if any one does. `guard` numbers a condition's
+        /// guards densely from 0, and the rows of one guard share it, so two guards on one
+        /// access path stay two. The outcome is a class for [`GuardKind::Class`], a string for
+        /// [`GuardKind::IndexConst`], and none for [`GuardKind::IndexAlloc`]. Every `cond_id`
+        /// another table names has rows here.
         pub type Record = (
             FunctionId,
             CondId,
+            u32,
             GuardKind,
             FlowVariable,
             Path,
             Option<CallTargetObject>,
             Option<Str>,
         );
-        pub const COLUMNS: [&str; 7] =
-            ["func_id", "cond_id", "kind", "var", "path", "outcome", "outcome_str"];
+        pub const COLUMNS: [&str; 8] = [
+            "func_id",
+            "cond_id",
+            "guard",
+            "kind",
+            "var",
+            "path",
+            "outcome",
+            "outcome_str",
+        ];
     }
 
     settle {
         use crate::facts::CondId;
         /// At call `insn_id` in `caller_id`, the callee's guard (the single-guard condition
-        /// `callee_guard_cond_id`) holds when the caller's condition `cond_id` holds and, if
-        /// `by_cond_id` is set, the caller's own guard `by_cond_id` does.
-        pub type Record = (FunctionId, InsnId, CondId, Option<CondId>, CondId);
+        /// `callee_guard_cond_id`) holds when the caller's condition `cond_id` holds (null:
+        /// `true`, an outright discharge) and, if `by_cond_id` is set, the caller's own guard
+        /// `by_cond_id` does.
+        pub type Record = (FunctionId, InsnId, CondId, Option<CondId>, Option<CondId>);
         pub const COLUMNS: [&str; 5] =
             ["caller_id", "insn_id", "callee_guard_cond_id", "by_cond_id", "cond_id"];
     }
@@ -481,25 +493,29 @@ mod tests {
     /// The `cond_guard` schema encodes an optional [`CallTargetObject`] (a nullable tag plus
     /// nullable function-id and symbol columns) beside a nullable string: a row of each guard
     /// kind round-trips, `IndexAlloc` with neither outcome, `IndexConst` with a string only, and
-    /// `Class` with a function pointer or a class.
+    /// `Class` with a function pointer or a class. Two guards of one condition on one access
+    /// path, `x:A ∧ x:B`, keep their `guard` numbers, and so stay two guards.
     #[test]
     fn cond_guard_outcomes_round_trip() {
         use crate::facts::{CondId, GuardKind, Str};
         let param = FlowVariable::formal_index(crate::facts::FormalIndex::new(0));
         let field: Path = ".f".parse().unwrap();
+        let ptr = |f| Some(CallTargetObjectKind::FunctionId(FunctionId::new(f)).into());
         let records: Vec<super::cond_guard::Record> = vec![
             (
                 FunctionId::new(1),
                 CondId(0),
+                0,
                 GuardKind::Class,
                 param,
                 Path::empty(),
-                Some(CallTargetObjectKind::FunctionId(FunctionId::new(9)).into()),
+                ptr(9),
                 None,
             ),
             (
                 FunctionId::new(1),
                 CondId(1),
+                0,
                 GuardKind::Class,
                 param,
                 field,
@@ -509,6 +525,7 @@ mod tests {
             (
                 FunctionId::new(2),
                 CondId(2),
+                0,
                 GuardKind::IndexConst,
                 param,
                 field,
@@ -518,10 +535,32 @@ mod tests {
             (
                 FunctionId::new(2),
                 CondId(3),
+                0,
                 GuardKind::IndexAlloc,
                 param,
                 Path::empty(),
                 None,
+                None,
+            ),
+            // `x:A ∧ x:B`: two guards of condition 4, both over `param`.
+            (
+                FunctionId::new(1),
+                CondId(4),
+                0,
+                GuardKind::Class,
+                param,
+                Path::empty(),
+                ptr(9),
+                None,
+            ),
+            (
+                FunctionId::new(1),
+                CondId(4),
+                1,
+                GuardKind::Class,
+                param,
+                Path::empty(),
+                ptr(10),
                 None,
             ),
         ];
@@ -531,8 +570,9 @@ mod tests {
         assert_eq!(super::cond_guard::try_load(dir.path()).unwrap(), records);
     }
 
-    /// The `settle` schema's optional condition column round-trips set and unset, and the other
-    /// condition tables round-trip their condition ids.
+    /// The `settle` schema's optional columns round-trip set and unset, a null `cond_id` (the
+    /// condition `true`, an outright discharge) among them, and the other condition tables
+    /// round-trip their condition ids.
     #[test]
     fn condition_tables_round_trip() {
         use crate::facts::CondId;
@@ -543,14 +583,22 @@ mod tests {
                 InsnId::new(10),
                 CondId(4),
                 None,
-                CondId(5),
+                Some(CondId(5)),
             ),
             (
                 FunctionId::new(1),
                 InsnId::new(11),
                 CondId(4),
                 Some(CondId(6)),
-                CondId(7),
+                Some(CondId(7)),
+            ),
+            (FunctionId::new(1), InsnId::new(12), CondId(4), None, None),
+            (
+                FunctionId::new(1),
+                InsnId::new(13),
+                CondId(4),
+                Some(CondId(6)),
+                None,
             ),
         ];
         super::settle::try_save(dir.path(), settle.clone()).unwrap();

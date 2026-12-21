@@ -152,23 +152,28 @@ pub type GuardName = (
     BTreeSet<(Option<CallTargetObject>, Option<Str>)>,
 );
 
-/// Each saved condition's guards, by its `cond_id`: the `cond_guard` rows grouped by key.
-/// A `cond_id` with no rows is `true`.
+/// Each saved condition's guards, by its `cond_id`: the `cond_guard` rows grouped by
+/// condition and guard number. Every `cond_id` has rows; `true` is a null `settle.cond_id`.
 pub fn guards_by_cond(
     rows: &[schema::cond_guard::Record],
 ) -> BTreeMap<CondId, BTreeSet<GuardName>> {
-    let mut by_key: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    for (f, c, kind, var, path, outcome, outcome_str) in rows {
-        by_key
-            .entry((*c, *f, *kind, *var, *path))
-            .or_default()
-            .insert((*outcome, *outcome_str));
+    type Key = (CondId, u32);
+    let mut by_key: BTreeMap<Key, (Proc, GuardKind, FlowVariable, Path, BTreeSet<_>)> =
+        BTreeMap::new();
+    for (f, c, n, kind, var, path, outcome, outcome_str) in rows {
+        let guard = by_key
+            .entry((*c, *n))
+            .or_insert_with(|| (*f, *kind, *var, *path, BTreeSet::new()));
+        assert_eq!(
+            (guard.0, guard.1, guard.2, guard.3),
+            (*f, *kind, *var, *path),
+            "the rows of guard {n} of {c:?} are over one access path"
+        );
+        guard.4.insert((*outcome, *outcome_str));
     }
     let mut out: BTreeMap<CondId, BTreeSet<GuardName>> = BTreeMap::new();
-    for ((c, f, kind, var, path), outcomes) in by_key {
-        out.entry(c)
-            .or_default()
-            .insert((f, kind, var, path, outcomes));
+    for ((c, _), guard) in by_key {
+        out.entry(c).or_default().insert(guard);
     }
     out
 }
@@ -207,7 +212,12 @@ fn settled_by_tables(
     holder: Proc,
     starts: &[CondId],
 ) -> BTreeSet<Proc> {
-    let guards_of = |c: &CondId| guards.get(c).cloned().unwrap_or_default();
+    let guards_of = |c: &CondId| {
+        guards
+            .get(c)
+            .cloned()
+            .unwrap_or_else(|| panic!("{c:?} has no cond_guard rows"))
+    };
     let single = |c: &CondId| {
         let gs = guards_of(c);
         assert_eq!(
@@ -221,7 +231,7 @@ fn settled_by_tables(
     type Alt = (Proc, Stmt, BTreeSet<GuardName>);
     let mut alts: BTreeMap<GuardName, Vec<Alt>> = BTreeMap::new();
     for (caller, insn, g, by, c) in &t.settle {
-        let mut open = guards_of(c);
+        let mut open = c.as_ref().map(guards_of).unwrap_or_default();
         open.extend(by.as_ref().map(single));
         alts.entry(single(g))
             .or_default()

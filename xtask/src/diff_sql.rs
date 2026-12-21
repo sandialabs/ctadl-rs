@@ -5,8 +5,9 @@
 //! `diff-index --json` reports (rows on each side; distinct rows only in A, only in B, and on
 //! both sides a different number of times) must equal an independent query's: each side's rows
 //! grouped by their canonical columns with `count(*)` (function and import ids joined to names,
-//! a condition id joined to the sorted list of its `cond_guard` rows, span ids left out), then a
-//! full outer join of the two. Both run in both directions.
+//! a condition id joined to the sorted list of its guards, each the sorted list of its
+//! `cond_guard` rows, span ids left out), then a full outer join of the two. Both run in both
+//! directions.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -20,17 +21,19 @@ use serde::Deserialize;
 
 use crate::exec;
 
-/// A column of a canonical row: as stored, a function or import id joined to its name, or a
-/// condition id joined to its guards.
+/// A column of a canonical row: as stored, a function or import id joined to its name, a
+/// condition id joined to its guards, or `cond_guard`'s guard number joined to the guard's
+/// rows.
 #[derive(Clone, Copy)]
 enum Col {
     Plain(&'static str),
     Function(&'static str),
     Import(&'static str),
     Cond(&'static str),
+    Guard(&'static str),
 }
 
-use Col::{Cond, Function, Import, Plain};
+use Col::{Cond, Function, Guard, Import, Plain};
 
 /// The tables checked, each with its canonical columns as stored in parquet.
 const TABLES: &[(&str, &[Col])] = &[
@@ -51,6 +54,7 @@ const TABLES: &[(&str, &[Col])] = &[
         &[
             Function("func_id"),
             Cond("cond_id"),
+            Guard("guard"),
             Plain("kind"),
             Plain("var_tag"),
             Plain("var_ref_name"),
@@ -274,9 +278,12 @@ fn sql_counts(
 /// on every column (`IS NOT DISTINCT FROM`, so that NULL meets NULL), and the counts of the
 /// join. One row per table.
 ///
-/// A condition is named by the sorted list of its distinct `cond_guard` rows, each a struct of
-/// that table's columns with function ids joined to names and the condition id left out. An id
-/// with no rows is NULL, as `diff-index` names it the condition `true`.
+/// A guard is named by the sorted list of its distinct `cond_guard` rows, each a struct of that
+/// table's columns with function ids joined to names and the condition id and guard number left
+/// out, and a condition by the sorted list of its distinct guards. A guard number is named by
+/// its guard: beside its condition, that says as much as `diff-index`'s place of the guard among
+/// the condition's. A null condition id is NULL, which `diff-index` names `true` in
+/// `settle.cond_id`; an id with no rows is NULL too, where `diff-index` fails.
 fn counts_sql(a: &Path, b: &Path, tables: &[(&str, &[Col])]) -> String {
     let file = |dir: &Path, t: &str| {
         let path = dir.join(format!("{t}.parquet")).display().to_string();
@@ -296,18 +303,20 @@ fn counts_sql(a: &Path, b: &Path, tables: &[(&str, &[Col])]) -> String {
         .unwrap();
         if tables
             .iter()
-            .any(|(_, cols)| cols.iter().any(|c| matches!(c, Cond(_))))
+            .any(|(_, cols)| cols.iter().any(|c| matches!(c, Cond(_) | Guard(_))))
         {
             writeln!(
                 q,
-                "cond_{side} AS (SELECT t.cond_id AS id, list_sort(list_distinct(list(struct_pack(\
+                "guard_{side} AS (SELECT t.cond_id, t.guard, list_sort(list_distinct(list(struct_pack(\
                  func := f.name, kind := t.kind, var_tag := t.var_tag, \
                  var_ref_name := t.var_ref_name, var_ref_ind := t.var_ref_ind, \
                  path := t.path, outcome_tag := t.outcome_tag, \
                  outcome_func := o.name, outcome_symbol := t.outcome_symbol, \
                  outcome_str := t.outcome_str)))) AS name \
                  FROM {} t LEFT JOIN fn_{side} f ON f.id = t.func_id \
-                 LEFT JOIN fn_{side} o ON o.id = t.outcome_func GROUP BY t.cond_id),",
+                 LEFT JOIN fn_{side} o ON o.id = t.outcome_func GROUP BY t.cond_id, t.guard),\n\
+                 cond_{side} AS (SELECT cond_id AS id, list_sort(list_distinct(list(name))) AS name \
+                 FROM guard_{side} GROUP BY cond_id),",
                 file(dir, "cond_guard"),
             )
             .unwrap();
@@ -321,6 +330,15 @@ fn counts_sql(a: &Path, b: &Path, tables: &[(&str, &[Col])]) -> String {
                     Function(c) => (format!("j{i}.name"), Some(("fn", c))),
                     Import(c) => (format!("j{i}.name"), Some(("imp", c))),
                     Cond(c) => (format!("j{i}.name"), Some(("cond", c))),
+                    Guard(c) => {
+                        write!(
+                            joins,
+                            " LEFT JOIN guard_{side} j{i} ON j{i}.cond_id = t.cond_id \
+                             AND j{i}.guard = t.\"{c}\""
+                        )
+                        .unwrap();
+                        (format!("j{i}.name"), None)
+                    }
                 };
                 exprs.push(format!("{expr} AS c{i}"));
                 if let Some((names, c)) = join {
@@ -428,24 +446,26 @@ mod tests {
             };
             (GLOBAL_FRAME, Root::global(g), p(".x"), src, p(""))
         };
-        // A guard of condition `c` in `f` over `formal(i).path`: `ptr<target>` if given, else
-        // the constant `"a"` if `path` is `.k`, else an allocation.
-        let guard = |f: FunctionId, c: u32, i: i16, path: &str, target: Option<FunctionId>| {
-            let (kind, value) = match (target, path) {
-                (Some(_), _) => (GuardKind::Class, None),
-                (None, ".k") => (GuardKind::IndexConst, Some(Str::from("a"))),
-                (None, _) => (GuardKind::IndexAlloc, None),
+        // An outcome of guard `n` of condition `c` in `f` over `formal(i).path`: `ptr<target>`
+        // if given, else the constant `"a"` if `path` is `.k`, else an allocation.
+        let guard =
+            |f: FunctionId, c: u32, n: u32, i: i16, path: &str, target: Option<FunctionId>| {
+                let (kind, value) = match (target, path) {
+                    (Some(_), _) => (GuardKind::Class, None),
+                    (None, ".k") => (GuardKind::IndexConst, Some(Str::from("a"))),
+                    (None, _) => (GuardKind::IndexAlloc, None),
+                };
+                (
+                    f,
+                    CondId(c),
+                    n,
+                    kind,
+                    FlowVariable::formal_index(FormalIndex::new(i)),
+                    p(path),
+                    target.map(ptr),
+                    value,
+                )
             };
-            (
-                f,
-                CondId(c),
-                kind,
-                FlowVariable::formal_index(FormalIndex::new(i)),
-                p(path),
-                target.map(ptr),
-                value,
-            )
-        };
         let deep = |f: FunctionId, src: i16| {
             (
                 f,
@@ -471,14 +491,18 @@ mod tests {
             schema::globals::try_save(&a, [(g, imp("x"), Some(FileSpanId(1)))]).unwrap();
             schema::external_function::try_save(&a, [(fun("g"),)]).unwrap();
             schema::global_flow::try_save(&a, []).unwrap();
-            // Conditions 1 and 2 are in `b` under other ids; 3 is not.
+            // Conditions 1 and 2 are in `b` under other ids, 2's guards numbered the other way
+            // round; 3 is not. 5, `formal(0)` holding both `ptr<f>` and `ptr<g>`, is not `b`'s 10,
+            // `formal(0)` holding either.
             schema::cond_guard::try_save(
                 &a,
                 [
-                    guard(fun("f"), 1, 0, "", Some(fun("g"))),
-                    guard(fun("f"), 2, 0, "", Some(fun("g"))),
-                    guard(fun("f"), 2, 0, ".k", None),
-                    guard(fun("g"), 3, 1, "", None),
+                    guard(fun("f"), 1, 0, 0, "", Some(fun("g"))),
+                    guard(fun("f"), 2, 0, 0, "", Some(fun("g"))),
+                    guard(fun("f"), 2, 1, 0, ".k", None),
+                    guard(fun("g"), 3, 0, 1, "", None),
+                    guard(fun("f"), 5, 0, 0, "", Some(fun("f"))),
+                    guard(fun("f"), 5, 1, 0, "", Some(fun("g"))),
                 ],
             )
             .unwrap();
@@ -507,10 +531,12 @@ mod tests {
                 schema::cond_guard::try_save(
                     &b,
                     [
-                        guard(fun("f"), 4, 0, ".k", None),
-                        guard(fun("g"), 6, 2, "", None),
-                        guard(fun("f"), 9, 0, "", Some(fun("g"))),
-                        guard(fun("f"), 4, 0, "", Some(fun("g"))),
+                        guard(fun("f"), 4, 0, 0, ".k", None),
+                        guard(fun("g"), 6, 0, 2, "", None),
+                        guard(fun("f"), 9, 0, 0, "", Some(fun("g"))),
+                        guard(fun("f"), 4, 1, 0, "", Some(fun("g"))),
+                        guard(fun("f"), 10, 0, 0, "", Some(fun("g"))),
+                        guard(fun("f"), 10, 0, 0, "", Some(fun("f"))),
                     ],
                 )
                 .unwrap();
@@ -526,7 +552,7 @@ mod tests {
         };
         let expected: BTreeMap<String, Counts> = [
             ("callee_resolvents", c(1, 1, 0, 0, 0)),
-            ("cond_guard", c(4, 4, 1, 1, 0)),
+            ("cond_guard", c(6, 6, 3, 3, 0)),
             ("deep_summary", c(1, 2, 0, 1, 0)),
             ("external_function", c(1, 2, 0, 0, 1)),
             ("formal_param", c(2, 2, 1, 1, 0)),

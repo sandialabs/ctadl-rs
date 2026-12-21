@@ -74,9 +74,9 @@ struct Step {
     /// Whether the step goes across a call or a global step in the query's sense, which ends a
     /// route back home (see [`Enumeration::is_target`]).
     across: bool,
-    /// The condition the index attaches to the step: a `cond_edge` row's, or a `cond_call`
-    /// row's for a call into or a return out of a conditional decision. `None` for a step that
-    /// holds always.
+    /// The condition the index attaches to the step: a `cond_edge` row's, for every step along
+    /// the row, or a `cond_call` row's for a call into or a return out of a conditional
+    /// decision. `None` for a step that holds always.
     cond: Option<CondId>,
 }
 
@@ -174,10 +174,11 @@ struct Graph<'a> {
     rows_by_src: HashMap<Key, Vec<Row>>,
     /// `deep_assign` rows by their source's key.
     deep_by_src: HashMap<Key, Vec<DeepRow>>,
-    /// The loads `dst = src.sp` (`dp` empty, `sp` not) of `assign`, by `(f, dst)` unhomed.
+    /// The loads `dst = src.sp` (`dp` empty, `sp` not) of `assign` and `cond_edge`, by
+    /// `(f, dst)` unhomed.
     loads_by_dst: HashMap<Key, Vec<Row>>,
-    /// The whole-variable copies of `assign` the object hop goes back along, by `(f, dst)`
-    /// unhomed.
+    /// The whole-variable copies of `assign` and `cond_edge` the object hop goes back along, by
+    /// `(f, dst)` unhomed.
     copies_by_dst: HashMap<Key, Vec<Row>>,
     /// `formal_param`'s types, by key.
     formal_ty: HashMap<Key, FormalType>,
@@ -225,16 +226,13 @@ impl<'a> Graph<'a> {
             sp,
             cond: Some(c),
         });
-        for row in assign.clone().chain(cond_edge) {
+        // A `cond_edge` row gets every step an `assign` row of its shape gets (D7), each under
+        // the row's condition.
+        for row in assign.chain(cond_edge) {
             g.rows_by_src
                 .entry(home(row.f, row.src))
                 .or_default()
                 .push(row);
-        }
-        // Reading: a `cond_edge` row is a forward step only, as D7's `cond_by_src` adjacency
-        // is. It gives the direct assign step of its row and nothing that goes back along it
-        // (no load back-flow, no object hop), and no address or saturating-read step.
-        for row in assign {
             if row.is_load() {
                 g.loads_by_dst
                     .entry((row.f, row.dst))
@@ -391,11 +389,8 @@ impl<'a> Graph<'a> {
         }
 
         // Address computation: a row whose source path ends in an offset off `k` takes a
-        // taint at exactly `k` to `dst.dp`. `assign` rows only.
+        // taint at exactly `k` to `dst.dp`.
         for row in self.rows_by_src.get(&key).into_iter().flatten() {
-            if row.cond.is_some() {
-                continue;
-            }
             if let Some((k, _)) = row.sp.split_trailing_offset()
                 && k == p
                 && self.paths.contains(&row.dp)
@@ -408,7 +403,7 @@ impl<'a> Graph<'a> {
                     scope: ObjectScope::All,
                 };
                 let across = Self::summary(key, to) || Self::global(key, to);
-                push(node, Self::label(key, to), across, None);
+                push(node, Self::label(key, to), across, row.cond);
             }
         }
 
@@ -452,7 +447,7 @@ impl<'a> Graph<'a> {
                         level,
                         scope: scope2,
                     };
-                    push(node, Self::label(key, to), false, None);
+                    push(node, Self::label(key, to), false, row.cond);
                 }
             }
         }
@@ -469,7 +464,7 @@ impl<'a> Graph<'a> {
                     level,
                     scope: scope2,
                 };
-                push(node, Self::label(key, to), false, None);
+                push(node, Self::label(key, to), false, row.cond);
             }
         }
 
@@ -477,7 +472,7 @@ impl<'a> Graph<'a> {
             // Saturating read: a load off a saturating vertex within its subtree is tainted at
             // the empty path, saturating.
             for row in self.rows_by_src.get(&key).into_iter().flatten() {
-                if row.cond.is_some() || !row.is_load() {
+                if !row.is_load() {
                     continue;
                 }
                 if saturating_read(&row.sp, &p) {
@@ -489,7 +484,7 @@ impl<'a> Graph<'a> {
                         scope: ObjectScope::All,
                     };
                     let across = Self::summary(key, to) || Self::global(key, to);
-                    push(node, Self::label(key, to), across, None);
+                    push(node, Self::label(key, to), across, row.cond);
                 }
             }
             // Saturating sink-side read: a sink on the same variable at a longer path.
@@ -613,41 +608,57 @@ struct Conditions {
 
 impl Conditions {
     fn new(facts: &QueryFacts) -> Self {
-        let mut guards: HashMap<CondId, Vec<Guard>> = HashMap::new();
-        for &(function, cond, kind, var, path, outcome, outcome_str) in &facts.cond_guard {
-            let of_cond = guards.entry(cond).or_default();
+        // A guard is the rows of one condition with one `guard` number, so two guards on one
+        // access path (`x:A ∧ x:B`) stay two.
+        let mut numbered: HashMap<CondId, Vec<(u32, Guard)>> = HashMap::new();
+        for &(function, cond, n, kind, var, path, outcome, outcome_str) in &facts.cond_guard {
+            let of_cond = numbered.entry(cond).or_default();
             let o = (outcome, outcome_str);
-            match of_cond
-                .iter_mut()
-                .find(|g| g.kind == kind && g.var == var && g.path == path)
-            {
-                Some(g) => {
+            match of_cond.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, g)) => {
                     assert_eq!(
-                        g.function, function,
-                        "condition {cond:?} spans two functions"
+                        (g.function, g.kind, g.var, g.path),
+                        (function, kind, var, path),
+                        "guard {n} of condition {cond:?} is over two access paths"
                     );
                     g.outcomes.push(o);
                 }
-                None => of_cond.push(Guard {
-                    function,
-                    kind,
-                    var,
-                    path,
-                    outcomes: vec![o],
-                }),
+                None => of_cond.push((
+                    n,
+                    Guard {
+                        function,
+                        kind,
+                        var,
+                        path,
+                        outcomes: vec![o],
+                    },
+                )),
             }
         }
+        let guards = numbered
+            .into_iter()
+            .map(|(c, mut gs)| {
+                gs.sort_by_key(|(n, _)| *n);
+                (c, gs.into_iter().map(|(_, g)| g).collect())
+            })
+            .collect();
         Conditions {
             guards,
             settle: facts.settle.clone(),
         }
     }
 
-    /// The guards of condition `c`, whose conjunction it is. A `cond_id` with no `cond_guard`
-    /// rows is `true`, the empty conjunction (Phase 4's "As built": `true` is saved as a
-    /// `cond_id` with no guards, and used only as a `settle` row's caller condition).
+    /// The guards of condition `c`, whose conjunction it is. Every `cond_id` has `cond_guard`
+    /// rows (loading an index checks it); `true` is a null `settle.cond_id`, never an id.
     fn guards(&self, c: CondId) -> &[Guard] {
-        self.guards.get(&c).map_or(&[], |g| g.as_slice())
+        self.guards
+            .get(&c)
+            .unwrap_or_else(|| panic!("condition {c:?} has no cond_guard rows"))
+    }
+
+    /// The guards of a `settle` row's caller condition `c`: none for `true`, a null `c`.
+    fn guards_or_true(&self, c: Option<CondId>) -> &[Guard] {
+        c.map_or(&[], |c| self.guards(c))
     }
 
     /// The guard of a single-guard condition `c`, as `settle` names guards.
@@ -818,7 +829,7 @@ fn holds(frames: &[Frame], i: usize, g: &Guard, conds: &Conditions) -> bool {
     );
     conds.settle_rows(site, g).any(|&(_, _, _, by, d)| {
         conds
-            .guards(d)
+            .guards_or_true(d)
             .iter()
             .all(|h| holds(frames, caller, h, conds))
             && by.is_none_or(|b| holds(frames, caller, conds.single_guard(b), conds))
@@ -1098,7 +1109,7 @@ impl Exact {
         }
         for &(caller, insn, callee_guard, by, d) in &facts.settle {
             let g = e.intern(conds.single_guard(callee_guard));
-            let mut needs = e.cond(Some(d));
+            let mut needs = e.cond(d);
             if let Some(b) = by {
                 needs.insert(e.intern(conds.single_guard(b)));
             }
@@ -1593,8 +1604,8 @@ fn endpoint(f: FunctionId, var: FlowVariable, direction: TaintDirection) -> Quer
     }
 }
 
-/// The condition that holds always: a `cond_id` with no `cond_guard` rows.
-const TRUE: CondId = CondId(0);
+/// The condition that holds always: a null `settle.cond_id`.
+const TRUE: Option<CondId> = None;
 
 /// The `cond_guard` row of a single-guard condition `cond`: `var` of `f` holds function
 /// `target`.
@@ -1607,6 +1618,7 @@ fn guard_row(
     (
         f,
         cond,
+        0,
         GuardKind::Class,
         var,
         Path::empty(),
@@ -1616,7 +1628,7 @@ fn guard_row(
 }
 
 /// Tables generated from `seed` within D1's invariants: every `cond_id` a row names has its
-/// `cond_guard` rows (except `TRUE` in `settle.cond_id`), every guard is over a parameter of its
+/// `cond_guard` rows (`TRUE`, in `settle.cond_id`, is null), every guard is over a parameter of its
 /// function, and every `settle` row is at a call of `call` and names a guard of one of its
 /// callees. All access paths are empty.
 ///
@@ -1707,9 +1719,9 @@ fn random_tables(seed: u64) -> QueryFacts {
             return c;
         }
         let conj = fresh();
-        for (_, other) in gs {
+        for (i, (_, other)) in gs.iter().enumerate() {
             let mut r = *other;
-            r.1 = conj;
+            (r.1, r.2) = (conj, i as u32);
             facts.cond_guard.push(r);
         }
         conj
@@ -1748,7 +1760,7 @@ fn random_tables(seed: u64) -> QueryFacts {
                 for _ in 0..rng.below(3) {
                     let by = rng.one_in(3).then(|| rng.pick(&guards[f]).0);
                     let d = if rng.one_in(3) {
-                        condition(&mut rng, &mut facts, *f)
+                        Some(condition(&mut rng, &mut facts, *f))
                     } else {
                         TRUE
                     };
@@ -1777,10 +1789,20 @@ fn random_tables(seed: u64) -> QueryFacts {
 }
 
 /// Checks D1's invariants on `facts`: every condition a `cond_edge`, `cond_call` or `settle`
-/// row names has `cond_guard` rows (`settle.cond_id` may be `true`, one with none), over its
-/// row's function; every `settle` row is at a call of `call`, for a guard of one of the call's
-/// callees, with its `by` a guard of the caller.
+/// row names has `cond_guard` rows (`settle.cond_id` may be null, `true`), over its row's
+/// function, its guards numbered `0..n`; every `settle` row is at a call of `call`, for a guard
+/// of one of the call's callees, with its `by` a guard of the caller.
 fn check_invariants(facts: &QueryFacts) {
+    let mut numbers: HashMap<CondId, BTreeSet<u32>> = HashMap::new();
+    for r in &facts.cond_guard {
+        numbers.entry(r.1).or_default().insert(r.2);
+    }
+    for (c, ns) in &numbers {
+        assert!(
+            ns.iter().copied().eq(0..ns.len() as u32),
+            "{c:?}'s guards are numbered {ns:?}"
+        );
+    }
     let conds = Conditions::new(facts);
     let of = |c: CondId, f: FunctionId, what: &str| {
         let gs = conds.guards(c);
@@ -1817,7 +1839,7 @@ fn check_invariants(facts: &QueryFacts) {
         if let Some(b) = by {
             of(b, caller, "settle.by");
         }
-        if !conds.guards(d).is_empty() {
+        if let Some(d) = d {
             of(d, caller, "settle.cond_id");
         }
     }
@@ -1894,8 +1916,50 @@ fn repro_tables() -> QueryFacts {
     facts
 }
 
+/// A conditional load and a conditional whole copy, gone back along. In `h` (2), `t = u.f` and
+/// `a = u` hold only under `x1 = ptr<first>` (condition 1), over its formals `x1` (0) and `u`
+/// (1). A taint at `t.g` may go back along the load to `u.f.g` (the field-alias back-flow), and
+/// one at `a.g` along the copy to `u.g` (the object hop); from `u` each returns to the callers'
+/// actuals. `main` (1) calls `h` at 10 and discharges the guard; `main2` (3) calls it at 30
+/// and does not. No forward step reaches a sink.
+fn conditional_alias_tables() -> QueryFacts {
+    let [main, h, main2] = [1, 2, 3].map(FunctionId::new);
+    let p = |s: &str| Path::parse(s).unwrap();
+    let e = Path::empty();
+    let at = |f, var, path: &str, direction| {
+        let mut ep = endpoint(f, var, direction);
+        ep.vertex = FlowVertex::new(var, p(path));
+        (ep,)
+    };
+    let mut facts = QueryFacts {
+        paths: [e, p(".f"), p(".g"), p(".f.g")].map(|x| (x,)).to_vec(),
+        formal_param: [formal(0), formal(1), formal(RETURN_INDEX)]
+            .map(|v| (h, v, FormalType::Shared))
+            .to_vec(),
+        call: vec![(site(main, 10), h), (site(main2, 30), h)],
+        cond_edge: vec![
+            (h, local("t"), e, formal(1), p(".f"), CondId(1)),
+            (h, local("a"), e, formal(1), e, CondId(1)),
+        ],
+        cond_guard: vec![guard_row(h, CondId(1), formal(0), 9)],
+        settle: vec![(main, InsnId::new(10), CondId(1), None, TRUE)],
+        endpoints: vec![
+            at(h, local("t"), ".g", TaintDirection::Forward),
+            at(h, local("a"), ".g", TaintDirection::Forward),
+            at(main, arg(10, 1), ".f.g", TaintDirection::Backward),
+            at(main, arg(10, 1), ".g", TaintDirection::Backward),
+            at(main2, arg(30, 1), ".f.g", TaintDirection::Backward),
+            at(main2, arg(30, 1), ".g", TaintDirection::Backward),
+        ],
+        ..Default::default()
+    };
+    merge_endpoints(&mut facts.endpoints);
+    check_invariants(&facts);
+    facts
+}
+
 /// [`repro_tables`] as is, and with rows added or dropped as a user's rules or the index's
-/// settings might.
+/// settings might, and [`conditional_alias_tables`].
 fn hand_edited_tables() -> Vec<Input> {
     let [main, h, main2, fwd] = [1, 2, 3, 4].map(FunctionId::new);
     let e = Path::empty();
@@ -1930,11 +1994,15 @@ fn hand_edited_tables() -> Vec<Input> {
             t.cond_guard.push(guard_row(main, CondId(3), formal(0), 9));
             t.settle.retain(|s| s.0 != main);
             t.settle
-                .push((main, InsnId::new(10), CondId(2), None, CondId(3)));
+                .push((main, InsnId::new(10), CondId(2), None, Some(CondId(3))));
         }),
         edit("an unconditional t = u added", &|t| {
             t.assign.push((h, local("t"), e, formal(1), e))
         }),
+        (
+            "a conditional load and copy, gone back along",
+            conditional_alias_tables(),
+        ),
     ]);
     inputs
         .into_iter()
@@ -2248,4 +2316,37 @@ fn the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call() {
         "seed 21's query reports a path through a call no settle row meets, and the check \
          rejects it: {rejected:?}"
     );
+}
+
+/// A `cond_edge` row gets the steps an `assign` row of its shape gets, under its condition
+/// (D7): the oracle goes back along a conditional load (the field-alias back-flow) and a
+/// conditional whole copy (the object hop) to `h`'s formal and returns to the caller that
+/// discharges the guard, and not to the one that fails it ([`conditional_alias_tables`]).
+#[test]
+fn a_conditional_row_is_gone_back_along_under_its_condition() {
+    let facts = conditional_alias_tables();
+    let mut found: Vec<String> = exact_pairs(&facts).keys().map(show_pair).collect();
+    found.sort();
+    let [main, h] = [1, 2].map(FunctionId::new);
+    let p = |s: &str| Path::parse(s).unwrap();
+    let pair = |var, from: &str, to: &str| {
+        show_pair(&(
+            ((h, local(var)), p(from), TaintLevel::Plain),
+            ((main, arg(10, 1)), p(to)),
+        ))
+    };
+    let mut want = vec![pair("t", ".g", ".f.g"), pair("a", ".g", ".g")];
+    want.sort();
+    assert_eq!(found, want);
+
+    // With the condition dropped, both reach `main2` too: only the guard keeps them out.
+    let mut always = facts.clone();
+    always.assign = always
+        .cond_edge
+        .drain(..)
+        .map(|(f, dst, dp, src, sp, _)| (f, dst, dp, src, sp))
+        .collect();
+    always.cond_guard.clear();
+    always.settle.clear();
+    assert_eq!(exact_pairs(&always).len(), 4);
 }

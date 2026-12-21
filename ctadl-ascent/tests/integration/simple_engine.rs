@@ -70,8 +70,8 @@ const APPLY: &str = r"
 /// `id`'s summary instantiated at `f(x)`, is a `cond_edge` row under the guard `f : id`, closed
 /// in `apply`. `use_id` passes `id`, so `settle` discharges that guard at its call, outright;
 /// `use_zero` passes `zero`, so nothing settles it there. Every condition a row names is
-/// defined in `cond_guard`, none is `true` but a `settle` row's own, and every guard is over a
-/// parameter of its function.
+/// defined in `cond_guard`, `true` is only a `settle` row's own (a null `cond_id`), and every
+/// guard is over a parameter of its function.
 #[test]
 fn only_rows_that_hold_always_are_saved() {
     let (facts, si, result) = index_c(APPLY);
@@ -160,14 +160,14 @@ fn only_rows_that_hold_always_are_saved() {
             .settle
             .iter()
             .filter(|(q, t, g, _, _)| (*q, *t) == (caller, insn) && guards_of(g) == f_is_id)
-            .map(|(.., by, c)| (by.map(|b| guards_of(&b)), guards_of(c)))
+            .map(|(.., by, c)| (by.map(|b| guards_of(&b)), c.map(|c| guards_of(&c))))
             .collect()
     };
     assert_eq!(
         settling(use_id),
-        [(None, BTreeSet::new())],
+        [(None, None)],
         "use_id's call passes id, which discharges f : id outright (no by guard, under \
-         `true`, a condition with no cond_guard rows): {:#?}",
+         `true`, a null cond_id): {:#?}",
         result.settle
     );
     assert_eq!(
@@ -204,15 +204,13 @@ fn only_rows_that_hold_always_are_saved() {
         named.extend(by.map(|b| ("settle's by guard", b, Some(*caller))));
     }
     for (caller, .., c) in &result.settle {
-        if guards.contains_key(c) {
-            named.push(("settle's condition", *c, Some(*caller)));
-        }
+        named.extend(c.map(|c| ("settle's condition", c, Some(*caller))));
     }
     for (table, c, func) in named {
         let rows = guards_of(&c);
         assert!(
             !rows.is_empty(),
-            "{table} names {c:?}, which has no cond_guard rows: undefined, or `true`"
+            "{table} names {c:?}, which has no cond_guard rows"
         );
         assert!(
             rows.iter().all(|r| Some(r.0) == func && r.2.is_formal()),
@@ -222,11 +220,17 @@ fn only_rows_that_hold_always_are_saved() {
     }
     for (caller, _, g, by, _) in &result.settle {
         for c in std::iter::once(g).chain(by) {
-            let keys: BTreeSet<_> = guards_of(c).iter().map(|r| (r.1, r.2, r.3)).collect();
+            let numbers: BTreeSet<u32> = result
+                .cond_guard
+                .iter()
+                .filter(|r| r.1 == *c)
+                .map(|r| r.2)
+                .collect();
             assert_eq!(
-                keys.len(),
-                1,
-                "settle names a guard by a one-guard condition, at {caller:?}: {keys:#?}"
+                numbers,
+                [0].into(),
+                "settle names a guard by a one-guard condition, at {caller:?}: {:#?}",
+                guards_of(c)
             );
         }
     }

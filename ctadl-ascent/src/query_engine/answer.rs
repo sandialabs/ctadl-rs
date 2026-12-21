@@ -2120,9 +2120,9 @@ mod tests {
     /// `h`'s function id.
     const H: u32 = 2;
 
-    /// The condition that holds always: a `cond_id` with no `cond_guard` rows, used only as a
-    /// `settle` row's caller condition, an outright discharge.
-    const TRUE: CondId = CondId(99);
+    /// The condition that holds always: a null `settle.cond_id`, a `settle` row's caller
+    /// condition for an outright discharge.
+    const TRUE: Option<CondId> = None;
 
     /// The `cond_guard` row of condition `cond`, the single guard over `var` of `func` that it
     /// holds `ptr<first>`.
@@ -2130,6 +2130,7 @@ mod tests {
         (
             FunctionId::new(func),
             CondId(cond),
+            0,
             GuardKind::Class,
             var,
             Path::empty(),
