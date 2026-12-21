@@ -14,6 +14,7 @@ Every variable key a search can reach is numbered when the graph is built:
 
 - both ends of every `assign` row, each under [`home`]: a global is the global frame's;
 - both ends of every `deep_assign` row, the same way;
+- both ends of every `cond_edge` row, the same way;
 - every `formal_param` key;
 - for every call and every formal of its callee that can flow out, the caller's call-argument
   variable the return step lands on;
@@ -67,14 +68,34 @@ port's access path. A crossing of the call onto that variable, at the access pat
 extension of it, is not a successor: what the call writes there is safe. Every other step onto
 the variable is kept, the caller's copy of an actual into it among them, so data still enters
 the call. The barriers are the graph's, the same for every search.
+
+# Conditions
+
+The index's conditional rows ([`QueryFacts::cond_edge`], [`QueryFacts::cond_call`],
+[`QueryFacts::cond_guard`], [`QueryFacts::settle`]) are loaded beside the edges, under the
+graph's own ids: a [`GuardId`] per distinct guard and a [`CondId`] per distinct set of guards,
+each numbered in content order, so neither depends on the index's per-run condition ids, and
+two of its conditions with the same guards are one. The index names a guard in `settle` by a
+condition of that one guard, so a guard is identified by its content, not by a condition id.
+A condition with no guards is `true`: an index condition with no `cond_guard` rows is read
+as `true`.
+
+- `cond_by_src` lists each `cond_edge` row as `assign_by_src` lists an `assign` row, with
+  its condition.
+- [`Conditions`] holds each condition's guards, each conditional call by `(site, target)`,
+  and the `settle` rows by `(site, callee guard)`.
+
+With no conditional rows, every one of them is an empty container. The search does not
+follow them yet.
 */
 
 use std::cmp::Ordering;
 use std::mem::size_of;
 
 use crate::facts::{
-    CallArgId, FlowEdge, FlowVariable, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME,
-    InsnSiteId, PackedInsnSiteId, Path, TaintDirection, TaintLevel, TaintState, isout,
+    CallArgId, CallTargetObject, CondId as IndexCondId, FlowEdge, FlowVariable, FormalIndex,
+    FormalType, FunctionId, GLOBAL_FRAME, GuardKind, InsnSiteId, PackedInsnSiteId, Path, Str,
+    TaintDirection, TaintLevel, TaintState, isout,
 };
 
 use ctadl_ir::graph::sweep::{
@@ -478,6 +499,329 @@ struct LoadEdge {
 /// A call or return step: the call site and the variable it lands on.
 type CallEdge = (PackedInsnSiteId, VarId);
 
+/// A condition, under the graph's numbering (see "Conditions" in the module doc): the
+/// conjunction of the guards [`Conditions::guards_of`] lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) struct CondId(u32);
+
+/// A guard, under the graph's numbering (see "Conditions" in the module doc). Its content is
+/// [`Conditions::guard`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) struct GuardId(u32);
+
+/// A guard's outcome: a class for [`GuardKind::Class`], a string for [`GuardKind::IndexConst`],
+/// neither for [`GuardKind::IndexAlloc`].
+pub(crate) type Outcome = (Option<CallTargetObject>, Option<Str>);
+
+/// What a guard requires of the points-to set of `var.path`, a parameter's access path in
+/// `func`: one of `outcomes`, which are sorted by content.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Guard {
+    pub func: FunctionId,
+    pub kind: GuardKind,
+    pub var: FlowVariable,
+    pub path: Path,
+    pub outcomes: Vec<Outcome>,
+}
+
+/// `a` against `b` with `None` first and `cmp` on two values.
+fn option_cmp<T>(a: &Option<T>, b: &Option<T>, cmp: impl Fn(&T, &T) -> Ordering) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => cmp(a, b),
+        _ => a.is_some().cmp(&b.is_some()),
+    }
+}
+
+fn outcome_cmp(a: &Outcome, b: &Outcome) -> Ordering {
+    option_cmp(&a.0, &b.0, CallTargetObject::content_cmp)
+        .then_with(|| option_cmp(&a.1, &b.1, Str::content_cmp))
+}
+
+impl Guard {
+    /// Content order: by function, kind, access path and outcomes, not by interned ids.
+    fn content_cmp(&self, other: &Self) -> Ordering {
+        self.func
+            .cmp(&other.func)
+            .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| self.var.content_cmp(&other.var))
+            .then_with(|| self.path.content_cmp(&other.path))
+            .then_with(|| {
+                let (a, b) = (&self.outcomes, &other.outcomes);
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| outcome_cmp(x, y))
+                    .find(|o| o.is_ne())
+                    .unwrap_or_else(|| a.len().cmp(&b.len()))
+            })
+    }
+}
+
+/// A `cond_edge` row from its source: the destination, the paths `dst.dp = src.sp`, and the
+/// condition the flow holds under.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct CondEdge {
+    dst: Target,
+    dp: Path,
+    sp: Path,
+    cond: CondId,
+}
+
+/// A `cond_call` row: the call at `site` reaches `target` only under the caller's `cond`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct CondCall {
+    pub site: PackedInsnSiteId,
+    pub target: FunctionId,
+    pub cond: CondId,
+}
+
+/// A `settle` row: at the call `site`, the callee's `guard` holds when the caller's `cond`
+/// holds and, if `by` is set, the caller's own guard `by` does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct Settle {
+    pub site: PackedInsnSiteId,
+    pub guard: GuardId,
+    pub by: Option<GuardId>,
+    pub cond: CondId,
+}
+
+/// The conditions, guards, conditional calls and `settle` rows of an index, under the graph's
+/// numbering (see "Conditions" in the module doc). Every container is empty when the index has
+/// no conditional rows.
+pub(crate) struct Conditions {
+    /// The guards of each condition, ascending.
+    guards_of: Adjacency<GuardId>,
+    /// Each guard's content.
+    guards: Vec<Guard>,
+    /// The conditional calls, sorted, so by `(site, target)`.
+    calls: Vec<CondCall>,
+    /// The `settle` rows, sorted, so by `(site, guard)`.
+    settle: Vec<Settle>,
+}
+
+/// The rows of sorted `rows` whose key `key` gives is `k`.
+#[cfg_attr(not(test), allow(dead_code))]
+fn sorted_run<T, K: Ord>(rows: &[T], k: K, key: impl Fn(&T) -> K) -> &[T] {
+    let lo = rows.partition_point(|r| key(r) < k);
+    let hi = lo + rows[lo..].partition_point(|r| key(r) <= k);
+    &rows[lo..hi]
+}
+
+impl Conditions {
+    /// The conditional tables of `facts`, and the graph's id of each index condition they name.
+    fn new(facts: &QueryFacts) -> (Self, HashMap<IndexCondId, CondId>) {
+        let empty = Conditions {
+            guards_of: Adjacency::empty(),
+            guards: Vec::new(),
+            calls: Vec::new(),
+            settle: Vec::new(),
+        };
+        if facts.cond_guard.is_empty()
+            && facts.cond_edge.is_empty()
+            && facts.cond_call.is_empty()
+            && facts.settle.is_empty()
+        {
+            return (empty, HashMap::default());
+        }
+
+        // One guard per run of `cond_guard` rows with one condition, function, kind and access
+        // path, holding the run's outcomes.
+        let mut rows: Vec<_> = facts.cond_guard.iter().collect();
+        rows.sort_unstable_by(|a, b| {
+            (a.1, a.0, a.2)
+                .cmp(&(b.1, b.0, b.2))
+                .then_with(|| a.3.content_cmp(&b.3))
+                .then_with(|| a.4.content_cmp(&b.4))
+                .then_with(|| outcome_cmp(&(a.5, a.6), &(b.5, b.6)))
+        });
+        let mut of_cond: Vec<(IndexCondId, Guard)> = Vec::new();
+        for &(func, c, kind, var, path, object, string) in rows {
+            let outcome = (object, string);
+            match of_cond.last_mut() {
+                Some((last, g))
+                    if (*last, g.func, g.kind, g.var, g.path) == (c, func, kind, var, path) =>
+                {
+                    if g.outcomes.last() != Some(&outcome) {
+                        g.outcomes.push(outcome);
+                    }
+                }
+                _ => of_cond.push((
+                    c,
+                    Guard {
+                        func,
+                        kind,
+                        var,
+                        path,
+                        outcomes: vec![outcome],
+                    },
+                )),
+            }
+        }
+
+        // The guards by content, and each index condition's set of them, sorted by condition.
+        let mut guards: Vec<Guard> = of_cond.iter().map(|(_, g)| g.clone()).collect();
+        guards.sort_unstable_by(Guard::content_cmp);
+        guards.dedup_by(|a, b| a.content_cmp(b).is_eq());
+        let mut sets: Vec<(IndexCondId, Vec<GuardId>)> = Vec::new();
+        for (c, g) in &of_cond {
+            let id = GuardId(
+                guards
+                    .binary_search_by(|k| k.content_cmp(g))
+                    .expect("every guard is numbered") as u32,
+            );
+            match sets.last_mut() {
+                Some((last, set)) if last == c => set.push(id),
+                _ => sets.push((*c, vec![id])),
+            }
+        }
+        drop(of_cond);
+        for (_, set) in &mut sets {
+            set.sort_unstable();
+            set.dedup();
+        }
+        // A condition the other tables name with no guard is `true`.
+        let mut named: Vec<IndexCondId> = facts
+            .cond_edge
+            .iter()
+            .map(|r| r.5)
+            .chain(facts.cond_call.iter().map(|r| r.3))
+            .chain(
+                facts
+                    .settle
+                    .iter()
+                    .flat_map(|r| [Some(r.2), r.3, Some(r.4)].into_iter().flatten()),
+            )
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let defined = sets.len();
+        for c in named {
+            if sets[..defined]
+                .binary_search_by(|(d, _)| d.cmp(&c))
+                .is_err()
+            {
+                sets.push((c, Vec::new()));
+            }
+        }
+
+        // The conditions by content.
+        let mut lists: Vec<&[GuardId]> = sets.iter().map(|(_, s)| s.as_slice()).collect();
+        lists.sort_unstable();
+        lists.dedup();
+        let local: HashMap<IndexCondId, CondId> = sets
+            .iter()
+            .map(|(c, s)| {
+                let i = lists
+                    .binary_search(&s.as_slice())
+                    .expect("a numbered condition");
+                (*c, CondId(i as u32))
+            })
+            .collect();
+        let guards_of = bucketed(
+            lists.len(),
+            |push| {
+                for (i, set) in lists.iter().enumerate() {
+                    for g in *set {
+                        push(i as VarId, *g);
+                    }
+                }
+            },
+            |a, b| a.cmp(b),
+            |a, b| a == b,
+            |_, g| g,
+        );
+        drop(lists);
+        drop(sets);
+
+        let site = |f: FunctionId, insn| {
+            PackedInsnSiteId::try_from_parts(f, insn).expect("a call site packs")
+        };
+        let mut calls: Vec<CondCall> = facts
+            .cond_call
+            .iter()
+            .map(|&(f, insn, target, c)| CondCall {
+                site: site(f, insn),
+                target,
+                cond: local[&c],
+            })
+            .collect();
+        calls.sort_unstable();
+        calls.dedup();
+        // A guard is named by a condition of that one guard. A row whose callee guard is not
+        // one is dropped, and a `by` with no guard is `true`, as if unset.
+        let one_guard = |c: &IndexCondId| -> Result<Option<GuardId>, ()> {
+            match guards_of.of(local[c].0) {
+                [] => Ok(None),
+                [g] => Ok(Some(*g)),
+                _ => Err(()),
+            }
+        };
+        let mut settle: Vec<Settle> = facts
+            .settle
+            .iter()
+            .filter_map(|(caller, insn, guard, by, cond)| {
+                Some(Settle {
+                    site: site(*caller, *insn),
+                    guard: one_guard(guard).ok().flatten()?,
+                    by: match by {
+                        Some(by) => one_guard(by).ok()?,
+                        None => None,
+                    },
+                    cond: local[cond],
+                })
+            })
+            .collect();
+        settle.sort_unstable();
+        settle.dedup();
+
+        let conditions = Conditions {
+            guards_of,
+            guards,
+            calls,
+            settle,
+        };
+        (conditions, local)
+    }
+
+    /// The guards of `cond`, ascending; none when it is `true`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn guards_of(&self, cond: CondId) -> &[GuardId] {
+        self.guards_of.of(cond.0)
+    }
+
+    /// The content of `guard`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn guard(&self, guard: GuardId) -> &Guard {
+        &self.guards[guard.0 as usize]
+    }
+
+    /// The conditions under which the call at `site` reaches `target`, one per disjunct; none
+    /// when it reaches it always or never.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn call_conds(&self, site: PackedInsnSiteId, target: FunctionId) -> &[CondCall] {
+        sorted_run(&self.calls, (site, target), |c| (c.site, c.target))
+    }
+
+    /// How the call at `site` settles its callee's `guard`: one row per alternative; none when
+    /// it does not.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn settles(&self, site: PackedInsnSiteId, guard: GuardId) -> &[Settle] {
+        sorted_run(&self.settle, (site, guard), |s| (s.site, s.guard))
+    }
+
+    fn bytes(&self) -> usize {
+        self.guards_of.bytes()
+            + self.guards.capacity() * size_of::<Guard>()
+            + self
+                .guards
+                .iter()
+                .map(|g| g.outcomes.capacity() * size_of::<Outcome>())
+                .sum::<usize>()
+            + self.calls.capacity() * size_of::<CondCall>()
+            + self.settle.capacity() * size_of::<Settle>()
+    }
+}
+
 /// A call and a formal of its callee, as ids: `actual` is the caller's call-argument variable
 /// for the formal, or [`NO_VAR`] when it has no id, and `out` is whether the formal can flow out.
 struct Pair {
@@ -572,10 +916,30 @@ struct Adjacency<E> {
 }
 
 impl<E> Adjacency<E> {
+    /// Lists over no variable, which allocate nothing. [`Adjacency::of`] is not defined on
+    /// them; [`Adjacency::get`] is.
+    fn empty() -> Self {
+        Adjacency {
+            offsets: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
     #[inline]
     fn of(&self, v: VarId) -> &[E] {
         let v = v as usize;
         &self.edges[self.offsets[v] as usize..self.offsets[v + 1] as usize]
+    }
+
+    /// `v`'s list, or none on [`Adjacency::empty`] lists.
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn get(&self, v: VarId) -> &[E] {
+        if self.offsets.is_empty() {
+            &[]
+        } else {
+            self.of(v)
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -724,6 +1088,12 @@ pub(crate) struct CompactGraph {
     absorptions: SideTable<Absorption>,
     /// The sanitizer sites' barriers, by their call-argument variable.
     barriers: SideTable<Barrier>,
+
+    /// `cond_edge` rows `dst.dp = src.sp`, by the id of `home(f, src)` as in `assign_by_src`,
+    /// each with its condition. [`Adjacency::empty`] when there are none.
+    cond_by_src: Adjacency<CondEdge>,
+    /// The conditions, conditional calls and `settle` rows.
+    conditions: Conditions,
 }
 
 /// The sorted `(key, value)` rows whose key is `k`.
@@ -761,6 +1131,16 @@ impl CompactGraph {
             .deep_assign
             .iter()
             .map(|(f, y, _, x, _)| (num.number((home(*f, x), *x)), num.number((home(*f, y), *y))))
+            .unzip();
+        let (mut cond_dst_id, mut cond_src_id): (Vec<u32>, Vec<u32>) = facts
+            .cond_edge
+            .iter()
+            .map(|(f, dst, _, src, ..)| {
+                (
+                    num.number((home(*f, dst), *dst)),
+                    num.number((home(*f, src), *src)),
+                )
+            })
             .unzip();
         let mut formal_ty_given: Vec<Option<FormalType>> = Vec::new();
         let mut formals: Vec<(FunctionId, i16, u32)> = Vec::new();
@@ -877,6 +1257,8 @@ impl CompactGraph {
             .chain(dst_id.iter_mut())
             .chain(deep_src_id.iter_mut())
             .chain(deep_dst_id.iter_mut())
+            .chain(cond_dst_id.iter_mut())
+            .chain(cond_src_id.iter_mut())
         {
             *i = perm[*i as usize];
         }
@@ -1034,6 +1416,37 @@ impl CompactGraph {
             |v, (_, row)| target(v, src_id[row as usize]),
         );
         drop((src_id, dst_id));
+        let (conditions, cond_of) = Conditions::new(facts);
+        let cond_by_src = if facts.cond_edge.is_empty() {
+            Adjacency::empty()
+        } else {
+            bucketed(
+                n,
+                |push| {
+                    for (row, (f, dst, dp, _, sp, c)) in facts.cond_edge.iter().enumerate() {
+                        push(
+                            cond_src_id[row],
+                            (*dst, *f, *dp, *sp, cond_of[c], row as u32),
+                        );
+                    }
+                },
+                |a, b| {
+                    a.1.cmp(&b.1)
+                        .then_with(|| a.0.content_cmp(&b.0))
+                        .then_with(|| a.2.content_cmp(&b.2))
+                        .then_with(|| a.3.content_cmp(&b.3))
+                        .then_with(|| a.4.cmp(&b.4))
+                },
+                |a, b| (a.0, a.1, a.2, a.3, a.4) == (b.0, b.1, b.2, b.3, b.4),
+                |v, (_, _, dp, sp, cond, row)| CondEdge {
+                    dst: target(v, cond_dst_id[row as usize]),
+                    dp,
+                    sp,
+                    cond,
+                },
+            )
+        };
+        drop((cond_of, cond_src_id, cond_dst_id));
 
         let returns = bucketed(
             n,
@@ -1201,6 +1614,8 @@ impl CompactGraph {
             sink_of_value,
             absorptions,
             barriers,
+            cond_by_src,
+            conditions,
         };
         graph.log_sizes(facts.call.len());
         graph
@@ -1227,7 +1642,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 19] {
+    fn sizes(&self) -> [(&'static str, usize); 21] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -1266,6 +1681,8 @@ impl CompactGraph {
             ("sink_of_value", table(&self.sink_of_value)),
             ("absorptions", self.absorptions.bytes()),
             ("barriers", self.barriers.bytes()),
+            ("cond_by_src", self.cond_by_src.bytes()),
+            ("conditions", self.conditions.bytes()),
         ]
     }
 
@@ -1308,6 +1725,25 @@ impl CompactGraph {
     /// The `(function, variable)` key of `var`.
     pub(crate) fn key_of(&self, var: VarId) -> (FunctionId, FlowVariable) {
         self.keys[var as usize]
+    }
+
+    /// Whether the index has a conditional edge or call: without one, every step holds always,
+    /// and the `settle` rows are never needed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn has_conditions(&self) -> bool {
+        !self.cond_by_src.edges.is_empty() || !self.conditions.calls.is_empty()
+    }
+
+    /// The conditional edges from `var`, in content order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn cond_edges(&self, var: VarId) -> &[CondEdge] {
+        self.cond_by_src.get(var)
+    }
+
+    /// The conditions, conditional calls and `settle` rows.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn conditions(&self) -> &Conditions {
+        &self.conditions
     }
 
     /// Whether any variable has absorptions.
@@ -1793,15 +2229,167 @@ mod tests {
         }
     }
 
-    #[test]
-    fn compact_layout_holds_on_flowy() {
+    /// The guards of the index's condition `cond`, by content, read straight from the
+    /// `cond_guard` rows of `facts`.
+    fn index_guards(facts: &QueryFacts, cond: IndexCondId) -> Vec<Guard> {
+        let mut guards: Vec<Guard> = Vec::new();
+        for &(func, c, kind, var, path, object, string) in &facts.cond_guard {
+            if c != cond {
+                continue;
+            }
+            let outcome = (object, string);
+            match guards
+                .iter_mut()
+                .find(|g| (g.func, g.kind, g.var, g.path) == (func, kind, var, path))
+            {
+                Some(g) if g.outcomes.contains(&outcome) => {}
+                Some(g) => g.outcomes.push(outcome),
+                None => guards.push(Guard {
+                    func,
+                    kind,
+                    var,
+                    path,
+                    outcomes: vec![outcome],
+                }),
+            }
+        }
+        for g in &mut guards {
+            g.outcomes.sort_by(outcome_cmp);
+        }
+        guards.sort_by(Guard::content_cmp);
+        guards
+    }
+
+    /// Every `cond_edge`, `cond_call` and `settle` row of `facts` is in `g` once, on the ids of
+    /// its keys and with a condition of the same guards, and `g` holds no other.
+    fn assert_conditions(g: &CompactGraph, facts: &QueryFacts) {
+        let c = g.conditions();
+        let id = |f: FunctionId, v: FlowVariable| {
+            let key = (home(f, &v), v);
+            (0..g.num_vars() as VarId)
+                .find(|&i| g.key_of(i) == key)
+                .unwrap_or_else(|| panic!("{key:?} is numbered"))
+        };
+        let guards = |cond: CondId| -> Vec<Guard> {
+            c.guards_of(cond)
+                .iter()
+                .map(|g| c.guard(*g).clone())
+                .collect()
+        };
+        let guard_id = |guard: &Guard| {
+            GuardId(
+                c.guards
+                    .iter()
+                    .position(|g| g == guard)
+                    .expect("a numbered guard") as u32,
+            )
+        };
+        let site = |f, insn| PackedInsnSiteId::try_from_parts(f, insn).unwrap();
+        fn count_distinct<K: PartialEq>(keys: Vec<K>) -> usize {
+            let mut distinct: Vec<K> = Vec::new();
+            for k in keys {
+                if !distinct.contains(&k) {
+                    distinct.push(k);
+                }
+            }
+            distinct.len()
+        }
+
+        for &(f, dst, dp, src, sp, cond) in &facts.cond_edge {
+            let want = index_guards(facts, cond);
+            let found = g
+                .cond_edges(id(f, src))
+                .iter()
+                .filter(|e| {
+                    e.dst.var() == id(f, dst) && e.dp == dp && e.sp == sp && guards(e.cond) == want
+                })
+                .count();
+            assert_eq!(
+                found,
+                1,
+                "the cond_edge row {:?}",
+                (f, dst, dp, src, sp, cond)
+            );
+        }
+        let edges: usize = (0..g.num_vars() as VarId)
+            .map(|v| g.cond_edges(v).len())
+            .sum();
+        let rows = facts
+            .cond_edge
+            .iter()
+            .map(|&(f, dst, dp, src, sp, cond)| (f, dst, dp, src, sp, index_guards(facts, cond)))
+            .collect();
+        assert_eq!(edges, count_distinct(rows));
+
+        for &(f, insn, target, cond) in &facts.cond_call {
+            let want = index_guards(facts, cond);
+            let found = c
+                .call_conds(site(f, insn), target)
+                .iter()
+                .filter(|call| guards(call.cond) == want)
+                .count();
+            assert_eq!(found, 1, "the cond_call row {:?}", (f, insn, target, cond));
+        }
+        let rows = facts
+            .cond_call
+            .iter()
+            .map(|&(f, insn, target, cond)| (f, insn, target, index_guards(facts, cond)))
+            .collect();
+        assert_eq!(c.calls.len(), count_distinct(rows));
+
+        for &(caller, insn, guard, by, cond) in &facts.settle {
+            let [guard] = index_guards(facts, guard)
+                .try_into()
+                .expect("one callee guard");
+            let by = by.map(|by| {
+                let [by] = index_guards(facts, by).try_into().expect("one by-guard");
+                guard_id(&by)
+            });
+            let want = index_guards(facts, cond);
+            let found = c
+                .settles(site(caller, insn), guard_id(&guard))
+                .iter()
+                .filter(|s| s.by == by && guards(s.cond) == want)
+                .count();
+            assert_eq!(
+                found,
+                1,
+                "the settle row {:?}",
+                (caller, insn, guard, by, cond)
+            );
+        }
+        let rows = facts
+            .settle
+            .iter()
+            .map(|&(caller, insn, guard, by, cond)| {
+                (
+                    caller,
+                    insn,
+                    index_guards(facts, guard),
+                    by.map(|by| index_guards(facts, by)),
+                    index_guards(facts, cond),
+                )
+            })
+            .collect();
+        assert_eq!(c.settle.len(), count_distinct(rows));
+    }
+
+    /// The `.tnt` fixtures: the top-level ones and `conditional/`.
+    fn flowy_fixtures() -> Vec<std::path::PathBuf> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
+        let mut files: Vec<_> = [dir.clone(), dir.join("conditional")]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).unwrap())
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "tnt"))
             .collect();
         files.sort();
+        files
+    }
+
+    #[test]
+    fn compact_layout_holds_on_flowy() {
+        let files = flowy_fixtures();
         let mut accepted = 0;
         for file in &files {
             let Ok(flowy) = crate::codegen::flowy::flowy_query_facts(
@@ -1811,13 +2399,237 @@ mod tests {
                 continue;
             };
             accepted += 1;
-            assert_layout(&CompactGraph::new(&flowy.facts));
+            let g = CompactGraph::new(&flowy.facts);
+            assert_layout(&g);
+            assert_conditions(&g, &flowy.facts);
         }
         assert!(
             accepted > files.len() / 2,
             "{accepted} of {} fixtures",
             files.len()
         );
+    }
+
+    /// The repro (`conditional/funcptr_callee_local_sink.tnt`) with the conditional rows D1
+    /// says its index holds, under index condition ids that are sparse and out of content
+    /// order. In `h`, the call `t = x1(u, v)` at 13 goes to `first` only when `x1` holds
+    /// `ptr<first>` (condition 7), and then its result is its first argument; likewise
+    /// `second` and its second argument (condition 3). `main`'s call of `h` passes
+    /// `ptr<first>`, which discharges the guard of 7 (named by 9, a condition of the same
+    /// one guard), and `main2`'s passes `ptr<second>`, which discharges 3's. Condition 5 is
+    /// `true`.
+    fn repro_facts() -> (QueryFacts, [FunctionId; 5]) {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/tnt/conditional/funcptr_callee_local_sink.tnt");
+        let flowy = crate::codegen::flowy::flowy_query_facts(
+            &file,
+            crate::index_engine::IndexConfig::default(),
+        )
+        .unwrap();
+        let names = flowy.sites.get_id_to_name_map();
+        let fid = |name: &str| FunctionId::new(*names.iter().find(|(_, n)| *n == name).unwrap().0);
+        let [first, second, h, main, main2] = ["first", "second", "h", "main", "main2"].map(fid);
+        let mut facts = flowy.facts;
+        // The index saves rows grouped by function, which numbers keys almost in their final
+        // order. Reversed, the first numbering interleaves functions, and the permutation moves
+        // the conditional rows' ends.
+        facts.assign.reverse();
+        let insn_of_call = |caller: FunctionId, callee: FunctionId| {
+            let (site, _) = facts
+                .call
+                .iter()
+                .find(|(site, f)| {
+                    *f == callee && InsnSiteId::try_from(site).unwrap().func_id == caller
+                })
+                .expect("the call");
+            InsnSiteId::try_from(site).unwrap().insn_id
+        };
+        let (at_h, from_main, from_main2) = (
+            insn_of_call(h, first),
+            insn_of_call(main, h),
+            insn_of_call(main2, h),
+        );
+        assert_eq!(at_h, insn_of_call(h, second));
+        let x1 = formal(0);
+        let e = Path::empty();
+        let pointer_to =
+            |f: FunctionId| Some(crate::facts::CallTargetObjectKind::FunctionId(f).into());
+        let (c_first, c_second, c_true, g_first) = (
+            IndexCondId(7),
+            IndexCondId(3),
+            IndexCondId(5),
+            IndexCondId(9),
+        );
+        let call = |k: i16| FlowVariable::call_actual(at_h, FormalIndex::new(k));
+        facts.cond_guard = vec![
+            (h, c_first, GuardKind::Class, x1, e, pointer_to(first), None),
+            (
+                h,
+                c_second,
+                GuardKind::Class,
+                x1,
+                e,
+                pointer_to(second),
+                None,
+            ),
+            (h, g_first, GuardKind::Class, x1, e, pointer_to(first), None),
+        ];
+        facts.cond_edge = vec![
+            (h, call(RETURN_INDEX), e, call(0), e, c_first),
+            (h, call(RETURN_INDEX), e, call(1), e, c_second),
+        ];
+        facts.cond_call = vec![(h, at_h, first, c_first), (h, at_h, second, c_second)];
+        facts.settle = vec![
+            (main, from_main, g_first, None, c_true),
+            (main2, from_main2, c_second, None, c_true),
+        ];
+        (facts, [first, second, h, main, main2])
+    }
+
+    #[test]
+    fn conditional_rows_land_on_their_compact_nodes() {
+        let (facts, [first, second, h, main, main2]) = repro_facts();
+        let g = CompactGraph::new(&facts);
+        assert_layout(&g);
+        assert_conditions(&g, &facts);
+        assert!(g.has_conditions());
+        // The rows' ends were numbered already, so the ids are those of the graph without them.
+        let plain = CompactGraph::new(&QueryFacts {
+            cond_edge: Vec::new(),
+            cond_call: Vec::new(),
+            cond_guard: Vec::new(),
+            settle: Vec::new(),
+            ..facts.clone()
+        });
+        assert_eq!(g.keys, plain.keys);
+
+        let c = g.conditions();
+        // Conditions 7 and 9 have the same guard, so are one: `true`, `ptr<first>` and
+        // `ptr<second>`.
+        assert_eq!(c.guards.len(), 2);
+        assert_eq!(c.guards_of.offsets.len(), 3 + 1);
+        let guard_on = |f: FunctionId| {
+            let want = Guard {
+                func: h,
+                kind: GuardKind::Class,
+                var: formal(0),
+                path: Path::empty(),
+                outcomes: vec![(
+                    Some(crate::facts::CallTargetObjectKind::FunctionId(f).into()),
+                    None,
+                )],
+            };
+            GuardId(c.guards.iter().position(|g| *g == want).unwrap() as u32)
+        };
+        let (g_first, g_second) = (guard_on(first), guard_on(second));
+        let cond_of = |guards: &[GuardId]| {
+            CondId((0..3).find(|&i| c.guards_of(CondId(i)) == guards).unwrap())
+        };
+        let (c_true, c_first, c_second) = (cond_of(&[]), cond_of(&[g_first]), cond_of(&[g_second]));
+        assert_eq!(c_true, CondId(0), "the empty set of guards sorts first");
+
+        let call = facts
+            .call
+            .iter()
+            .find(|(site, f)| *f == first && InsnSiteId::try_from(site).unwrap().func_id == h)
+            .unwrap()
+            .0;
+        let InsnSiteId { insn_id: at_h, .. } = InsnSiteId::try_from(&call).unwrap();
+        let var = |k: i16| {
+            let key = (h, FlowVariable::call_actual(at_h, FormalIndex::new(k)));
+            (0..g.num_vars() as VarId)
+                .find(|&i| g.key_of(i) == key)
+                .unwrap()
+        };
+        let (arg0, arg1, res) = (var(0), var(1), var(RETURN_INDEX));
+        for v in 0..g.num_vars() as VarId {
+            let edges: Vec<_> = g
+                .cond_edges(v)
+                .iter()
+                .map(|e| (e.dst.var(), e.dst.edge(), e.dp, e.sp, e.cond))
+                .collect();
+            let e = Path::empty();
+            let want = if v == arg0 {
+                vec![(res, FlowEdge::Intra, e, e, c_first)]
+            } else if v == arg1 {
+                vec![(res, FlowEdge::Intra, e, e, c_second)]
+            } else {
+                vec![]
+            };
+            assert_eq!(edges, want, "the conditional edges from {:?}", g.key_of(v));
+        }
+        assert_eq!(g.block_function(g.block_of_var(arg0)), h);
+
+        let site_of = |caller: FunctionId, callee: FunctionId| {
+            facts
+                .call
+                .iter()
+                .find(|(site, f)| {
+                    *f == callee && InsnSiteId::try_from(site).unwrap().func_id == caller
+                })
+                .unwrap()
+                .0
+        };
+        let cond_call = |target, cond| CondCall {
+            site: call,
+            target,
+            cond,
+        };
+        assert_eq!(c.call_conds(call, first), [cond_call(first, c_first)]);
+        assert_eq!(c.call_conds(call, second), [cond_call(second, c_second)]);
+        assert_eq!(c.calls.len(), 2);
+        assert!(c.call_conds(site_of(main, h), h).is_empty());
+
+        let (from_main, from_main2) = (site_of(main, h), site_of(main2, h));
+        let discharge = |site, guard| Settle {
+            site,
+            guard,
+            by: None,
+            cond: c_true,
+        };
+        assert_eq!(
+            c.settles(from_main, g_first),
+            [discharge(from_main, g_first)]
+        );
+        assert_eq!(
+            c.settles(from_main2, g_second),
+            [discharge(from_main2, g_second)]
+        );
+        assert!(c.settles(from_main, g_second).is_empty());
+        assert!(c.settles(from_main2, g_first).is_empty());
+        assert!(c.settles(call, g_first).is_empty());
+        assert_eq!(c.settle.len(), 2);
+    }
+
+    /// With no conditional rows, every conditional structure is an empty container.
+    #[test]
+    fn no_conditional_rows_allocate_nothing() {
+        let (repro, _) = repro_facts();
+        let without = QueryFacts {
+            cond_edge: Vec::new(),
+            cond_call: Vec::new(),
+            cond_guard: Vec::new(),
+            settle: Vec::new(),
+            ..repro
+        };
+        for facts in [numbering_facts(), summary_facts(), without] {
+            let g = CompactGraph::new(&facts);
+            assert!(!g.has_conditions());
+            assert_eq!(g.cond_by_src.offsets.capacity(), 0);
+            assert_eq!(g.cond_by_src.edges.capacity(), 0);
+            let c = g.conditions();
+            assert_eq!(c.guards_of.offsets.capacity(), 0);
+            assert_eq!(c.guards_of.edges.capacity(), 0);
+            assert_eq!(c.guards.capacity(), 0);
+            assert_eq!(c.calls.capacity(), 0);
+            assert_eq!(c.settle.capacity(), 0);
+            for (name, bytes) in g.sizes() {
+                if name == "cond_by_src" || name == "conditions" {
+                    assert_eq!(bytes, 0, "{name}");
+                }
+            }
+            assert!((0..g.num_vars() as VarId).all(|v| g.cond_edges(v).is_empty()));
+        }
     }
 
     #[test]
