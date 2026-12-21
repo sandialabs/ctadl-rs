@@ -53,7 +53,8 @@ use ctadl_ir::graph::{LazyAnnotation, Visit};
 
 use super::QueryEndpoint;
 use super::compact::{
-    Absorption, CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value, taint_state_key,
+    Absorption, CompactGraph, CompactNode, CondGraph, SharedVertices, StepLabel, TaintGraph, VarId,
+    cond_state_key, ends_in_value, taint_state_key,
 };
 use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
 use crate::facts::{FlowEdge, FormalIndex, FunctionId, Path, TaintDirection, TaintLevel};
@@ -369,18 +370,60 @@ pub(crate) fn answer_counted(
     };
     searches.stats.shared_vertices += shared.len();
     let starts: Vec<CompactNode> = starts.into_iter().map(|n| shared.start(n)).collect();
-    if query.each_source {
-        for start in &starts {
-            searches.search(
-                std::slice::from_ref(start),
-                &targets,
-                &shared,
-                query.each_sink,
-                taint_state_key,
-            );
+    // The searches of the query, on graph `g` with states annotated by `A`, keyed by `key`.
+    fn run<G, A, K>(
+        searches: &mut Searches<'_>,
+        g: &G,
+        query: &ResolvedQuery,
+        starts: &[CompactNode],
+        targets: &Targets,
+        shared: &SharedVertices,
+        key: impl Fn(&CompactNode, &A) -> K + Copy,
+    ) where
+        G: TaintGraph,
+        A: LazyAnnotation<G>,
+        K: Eq + std::hash::Hash,
+    {
+        if query.each_source {
+            for start in starts {
+                searches.search(
+                    g,
+                    std::slice::from_ref(start),
+                    targets,
+                    shared,
+                    query.each_sink,
+                    key,
+                );
+            }
+        } else {
+            searches.search(g, starts, targets, shared, query.each_sink, key);
         }
+    }
+    // An index with no conditional edge or call is searched as one without conditions (D7 of
+    // the design): the same states, keys and memory.
+    if graph.has_conditions() {
+        let cond = CondGraph::new(graph);
+        run(
+            &mut searches,
+            &cond,
+            query,
+            &starts,
+            &targets,
+            &shared,
+            cond_state_key,
+        );
+        let (contexts, transitions) = cond.counts();
+        log::debug!("QUERY_CONTEXTS contexts={contexts} transitions={transitions}");
     } else {
-        searches.search(&starts, &targets, &shared, query.each_sink, taint_state_key);
+        run(
+            &mut searches,
+            graph,
+            query,
+            &starts,
+            &targets,
+            &shared,
+            taint_state_key,
+        );
     }
     let mut paths = searches.paths;
     let absorption = |p: &QueryPath| p.absorbed.map(|a| (a.callee, a.argument));
@@ -465,19 +508,23 @@ impl Searches<'_> {
     /// One search from `starts`, appending its flow paths: one per target vertex, or absorption,
     /// when `each_sink`, otherwise the first one found. A state on a target vertex, or on a
     /// variable with absorptions, is a target unless it is home ([`SharedVertices::is_home`]).
-    /// The states carry an `A`, whose visited key is `key`.
-    fn search<A, K>(
+    /// The search runs on `g`, whose compact graph is the answer's, and its states carry an
+    /// `A`, whose visited key is `key`.
+    fn search<G, A, K>(
         &mut self,
+        g: &G,
         starts: &[CompactNode],
         targets: &Targets,
         shared: &SharedVertices,
         each_sink: bool,
         key: impl Fn(&CompactNode, &A) -> K + Copy,
     ) where
-        A: LazyAnnotation<CompactGraph>,
+        G: TaintGraph,
+        A: LazyAnnotation<G>,
         K: Eq + std::hash::Hash,
     {
         let graph = self.graph;
+        debug_assert!(std::ptr::eq(g.compact(), graph));
         let any_origin = starts.iter().any(|n| n.origin().is_some());
         let check_origin = |n: &CompactNode| {
             debug_assert!(
@@ -492,7 +539,7 @@ impl Searches<'_> {
                 // whatever its level, scope or call/return state, so the targets come back one
                 // per vertex. A home state does not count as a visit.
                 let mut seen: HashSet<CompactVertex> = HashSet::default();
-                graph.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
+                g.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let vertex = compact_vertex(n);
                     let target =
@@ -502,7 +549,7 @@ impl Searches<'_> {
                 })
             }
             Targets::Absorptions => {
-                graph.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
+                g.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let target = reached.visit(graph, shared, n, each_sink);
                     Visit {
@@ -546,7 +593,7 @@ impl Searches<'_> {
                         .map(|&i| {
                             let st = &search.states[i as usize];
                             (
-                                st.edge.expect("a state after the first has an edge"),
+                                st.edge.expect("a state after the first has an edge").edge(),
                                 vertex_of(&graph.taint_node(&st.node)),
                             )
                         })
@@ -2205,7 +2252,6 @@ mod tests {
     /// source is the actual for `u` at function 1's call 1, which discharges the guard; the
     /// sink is `t` in `h`. The path enters `h` by the call and takes `t = u`.
     #[test]
-    #[ignore = "red: phase 9"]
     fn conditional_edge_found_when_caller_meets_guard() {
         let mut facts = cond_facts(
             &[(1, 1)],
@@ -2226,7 +2272,6 @@ mod tests {
     /// call 1 discharges the guard and function 3's call 2 has no `settle` row; each passes a
     /// source in `u`, and only function 1's reaches `t`.
     #[test]
-    #[ignore = "red: phase 9"]
     fn conditional_edge_pruned_when_caller_fails_guard() {
         let mut facts = cond_facts(
             &[(1, 1), (3, 2)],
@@ -2249,7 +2294,6 @@ mod tests {
     /// own guard `x1 = ptr<first>` (condition 1). Function 1's call 3 of `fwd` discharges that
     /// one; function 3's call 5 has no row. Each passes a source in `u`.
     #[test]
-    #[ignore = "red: phase 9"]
     fn guard_settled_two_calls_up() {
         let (fwd, e) = (FunctionId::new(4), Path::empty());
         let mut facts = cond_facts(
@@ -2287,7 +2331,6 @@ mod tests {
     /// stored into the global `$g`, which `h` reads into `s`, and `t = s` is conditional too.
     /// Both reach `t`: the first starts in `h`, the second arrives by a global step.
     #[test]
-    #[ignore = "red: phase 9"]
     fn open_guard_allows_path() {
         let (h, e) = (FunctionId::new(H), Path::empty());
         let g = FlowVariable::global(GlobalId::new("g"));
@@ -2319,7 +2362,6 @@ mod tests {
     /// only under condition 0. Function 1's call 1 discharges the guard and function 3's call
     /// 2 has no row; the sinks are the two calls' return values. Only function 1's is reached.
     #[test]
-    #[ignore = "red: phase 9"]
     fn return_must_settle_assumed_guard() {
         let (h, e) = (FunctionId::new(H), Path::empty());
         let mut facts = cond_facts(
@@ -2348,7 +2390,6 @@ mod tests {
     /// function 3's call 8 has no row. Each passes a source as `k`'s formal 1. Today's query
     /// enters `h` from both.
     #[test]
-    #[ignore = "red: phase 9"]
     fn conditional_call_not_entered_from_failing_caller() {
         let (k, h, e) = (FunctionId::new(5), FunctionId::new(H), Path::empty());
         let mut facts = cond_facts(

@@ -11,7 +11,6 @@ mod common;
 use ctadl_ascent::index_engine::CondMode;
 
 #[test]
-#[ignore = "red: phase 9"]
 fn open_programs_reach_their_sinks() {
     let failed: Vec<String> = common::tnt_files("open")
         .iter()
