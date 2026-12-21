@@ -173,6 +173,8 @@ mod answer;
 mod compact;
 mod endpoints;
 pub mod formatter;
+#[doc(hidden)]
+pub mod path_oracle;
 pub mod search;
 
 pub use answer::{Absorbed, QueryPath};

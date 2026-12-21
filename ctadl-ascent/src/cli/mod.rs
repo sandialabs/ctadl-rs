@@ -1096,6 +1096,9 @@ pub struct QueryStatus {
     /// True when there was no index and the run reported on the model files alone. The SARIF
     /// says so in `CTADL0008`; this is so the caller can say it on the terminal too.
     pub model_check_only: bool,
+    /// The reported paths the path check rejected ([`query_checking_paths`]); 0 when it did not
+    /// run.
+    pub paths_rejected: usize,
 }
 
 /// The sanitizer rules that cut nothing, each with the first reason that holds
@@ -1251,6 +1254,22 @@ pub fn query(
     output: &Path,
     dump_taint_graph: Option<&Path>,
     pretty: bool,
+) -> Result<QueryStatus, Error> {
+    query_checking_paths(project, models, output, dump_taint_graph, pretty, false)
+}
+
+/// [`query`], and with `check_paths`, the path check after it: every path the query reports is
+/// replayed in the path oracle's graph of the same facts and must be a consistent path of the
+/// index ([`check_reported_paths`]). The rejected paths are counted in
+/// [`QueryStatus::paths_rejected`], each logged with why. A debugging aid (`ctadl query
+/// --check-paths`, hidden): it costs a second, naive graph of the facts.
+pub fn query_checking_paths(
+    project: &AnalysisProject,
+    models: &[std::path::PathBuf],
+    output: &Path,
+    dump_taint_graph: Option<&Path>,
+    pretty: bool,
+    check_paths: bool,
 ) -> Result<QueryStatus, Error> {
     let start_time_utc = query_engine::formatter::utc_timestamp();
     log::info!("querying project '{}'", project.name);
@@ -1516,7 +1535,14 @@ pub fn query(
         builder.build().unwrap()
     };
 
-    let result = taint_analysis(facts, Some(&ids));
+    let mut paths_rejected = 0;
+    let result = if check_paths {
+        let (result, facts) = query_engine::search::answer_query_keeping_facts(facts, Some(&ids));
+        paths_rejected = check_reported_paths(&facts, &result.paths, &ids);
+        result
+    } else {
+        taint_analysis(facts, Some(&ids))
+    };
 
     let mut b = query_engine::formatter::FormatFactsBuilder::default();
     b.taint(result.taint)
@@ -1541,7 +1567,58 @@ pub fn query(
     Ok(QueryStatus {
         execution_successful,
         model_check_only: false,
+        paths_rejected,
     })
+}
+
+/// The path check of [`query_checking_paths`]: replays each path in `paths` in the path oracle's
+/// graph of `facts`, the facts the query answered, and judges it with the oracle's consistency
+/// check ([`query_engine::path_oracle::path_failure`]). A path that ends at an absorption keeps
+/// no steps, so it is skipped. Logs one `PATH_CHECK` line with the counts, and each rejected path
+/// with why. Returns the number rejected.
+fn check_reported_paths(
+    facts: &query_engine::QueryFacts,
+    paths: &[query_engine::QueryPath],
+    ids: &facts::IdMap,
+) -> usize {
+    use query_engine::path_oracle::{Conditions, Graph, path_failure};
+    let start = std::time::Instant::now();
+    let graph = Graph::for_reported_paths(facts);
+    let conds = Conditions::new(facts);
+    let (mut checked, mut absorbed, mut rejected) = (0usize, 0usize, 0usize);
+    for path in paths {
+        if path.absorbed.is_some() {
+            absorbed += 1;
+            continue;
+        }
+        checked += 1;
+        if let Some(why) = path_failure(&graph, &conds, path) {
+            rejected += 1;
+            let name = |f| crate::index_engine::func_name(Some(ids), f);
+            let (sf, sv, sp, _, _) = path.start;
+            let (tf, tv, tp) = path.sink;
+            log::error!(
+                "PATH_CHECK rejected {}({}):{sv}{sp} -> {}({}):{tv}{tp} ({} steps): {why}",
+                name(sf),
+                sf.id,
+                name(tf),
+                tf.id,
+                path.steps.len()
+            );
+        }
+    }
+    let longest = paths.iter().map(|p| p.steps.len()).max().unwrap_or(0);
+    log::info!(
+        "PATH_CHECK paths={} checked={checked} absorbed={absorbed} rejected={rejected} \
+         longest={longest} cond_edge={} cond_call={} cond_guard={} settle={} secs={:.3}",
+        paths.len(),
+        facts.cond_edge.len(),
+        facts.cond_call.len(),
+        facts.cond_guard.len(),
+        facts.settle.len(),
+        start.elapsed().as_secs_f64()
+    );
+    rejected
 }
 
 /// [`query`] for a project with no index: report what the model files match against the
@@ -1601,6 +1678,7 @@ fn query_model_check(
     Ok(QueryStatus {
         execution_successful,
         model_check_only: true,
+        paths_rejected: 0,
     })
 }
 

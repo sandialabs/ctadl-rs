@@ -162,6 +162,16 @@ fn seed_rows(facts: &QueryFacts) -> Vec<TaintRow> {
 
 /// Answers the run's query ([`QueryFacts::query`]) as a [`QueryResult`] (see [`super::answer`]).
 pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
+    answer_query_keeping_facts(facts, id_map).0
+}
+
+/// [`answer_query`], handing back the facts too, as the result's paths read them: with each
+/// wildcard sink a path reached added as a sink on the access path it reached. For replaying
+/// the paths ([`super::path_oracle::path_failure`]).
+pub fn answer_query_keeping_facts(
+    facts: QueryFacts,
+    id_map: Option<&IdMap>,
+) -> (QueryResult, QueryFacts) {
     answer::debug_assert_merged(&facts.endpoints);
     let build_start = Instant::now();
     let graph = CompactGraph::new(&facts);
@@ -292,11 +302,16 @@ pub fn answer_query(facts: QueryFacts, id_map: Option<&IdMap>) -> QueryResult {
             .then_with(|| index_vertex_cmp(&(a.1, a.2, a.3), &(b.1, b.2, b.3)))
             .then_with(|| index_vertex_cmp(&(a.4, a.5, a.6), &(b.4, b.5, b.6)))
     });
-    QueryResult {
-        taint,
-        taint_edge,
-        paths,
-    }
+    // The tags borrow `facts`, which goes back to the caller.
+    drop((source_tag, sink_tag));
+    (
+        QueryResult {
+            taint,
+            taint_edge,
+            paths,
+        },
+        facts,
+    )
 }
 
 /// The wildcard sinks moved to the extensions of their ports that `paths` end at: for each
