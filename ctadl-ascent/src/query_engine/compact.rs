@@ -82,12 +82,18 @@ access path stay two. A condition with no guards is `true`, which the index writ
 null `settle.cond_id`; every index condition id has `cond_guard` rows, which loading checks.
 
 - `cond_by_src` lists each `cond_edge` row as `assign_by_src` lists an `assign` row, with
-  its condition.
+  its condition, and `cond_back` lists it as the address, load and copy lists list one: a
+  `cond_edge` row gets every step an `assign` row of its shape gets, each under its condition.
 - [`Conditions`] holds each condition's guards, each conditional call by `(site, target)`,
   and the `settle` rows by `(site, callee guard)`.
 
-With no conditional rows, every one of them is an empty container. The search does not
-follow them yet.
+With no conditional rows, every one of them is an empty container.
+
+The search follows them only on a [`CondGraph`], whose labels carry each step's condition and
+whose annotation, [`CondState`], carries a context of guards (D5 and D6 of the design). An
+index with no `cond_edge` and no `cond_call` row is searched on the [`CompactGraph`] itself,
+annotated with a [`TaintState`] alone ([`CompactGraph::has_conditions`]), which gives none of
+the steps along `cond_edge` rows.
 */
 
 use std::cmp::Ordering;
@@ -505,6 +511,11 @@ type CallEdge = (PackedInsnSiteId, VarId);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) struct CondId(u32);
 
+impl CondId {
+    /// The condition with no guards, which holds always: a step's when it has none.
+    pub(crate) const TRUE: CondId = CondId(0);
+}
+
 /// A guard, under the graph's numbering (see "Conditions" in the module doc). Its content is
 /// [`Conditions::guard`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -560,12 +571,172 @@ impl Guard {
 /// A `cond_edge` row from its source: the destination, the paths `dst.dp = src.sp`, and the
 /// condition the flow holds under.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 struct CondEdge {
     dst: Target,
     dp: Path,
     sp: Path,
     cond: CondId,
+}
+
+/// The steps along `cond_edge` rows other than the forward one (`cond_by_src`): the lists of
+/// `addrs_by_src`, `loads_by_dst`, `loads_by_src` and `copies_by_dst`, built from `cond_edge`
+/// rows as those are from `assign` rows, each edge with its row's condition. A row with a
+/// condition gets every step a row without one gets (D7 of the design).
+struct CondBack {
+    addrs_by_src: Adjacency<(AddrEdge, CondId)>,
+    loads_by_dst: Adjacency<(LoadEdge, CondId)>,
+    loads_by_src: Adjacency<(LoadEdge, CondId)>,
+    copies_by_dst: Adjacency<(Target, CondId)>,
+}
+
+impl CondBack {
+    /// Lists over no variable, which allocate nothing.
+    fn empty() -> Self {
+        CondBack {
+            addrs_by_src: Adjacency::empty(),
+            loads_by_dst: Adjacency::empty(),
+            loads_by_src: Adjacency::empty(),
+            copies_by_dst: Adjacency::empty(),
+        }
+    }
+
+    /// The lists over `n` variables of `facts.cond_edge`, whose rows' homed source and
+    /// destination ids are `src_id` and `dst_id`. `id` gives a key's id, `cond_of` an index
+    /// condition's, and `target` the step between two ids.
+    fn new(
+        n: usize,
+        facts: &QueryFacts,
+        cond_of: &HashMap<IndexCondId, CondId>,
+        src_id: &[VarId],
+        dst_id: &[VarId],
+        id: &impl Fn(&Key) -> Option<VarId>,
+        target: &impl Fn(VarId, VarId) -> Target,
+    ) -> Self {
+        let rows = &facts.cond_edge;
+        // The id of a row's own `(function, destination)` key, as `own_dst` for `assign`.
+        let own_dst = |row: usize| {
+            let (f, dst, ..) = &rows[row];
+            if home(*f, dst) == *f {
+                Some(dst_id[row])
+            } else {
+                id(&(*f, *dst))
+            }
+        };
+        let is_load = |dp: &Path, sp: &Path| dp.is_empty() && !sp.is_empty();
+        let addrs_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, dst, dp, _, sp, c)) in rows.iter().enumerate() {
+                    if let Some((k, _)) = sp.split_trailing_offset() {
+                        push(src_id[row], (*dst, k, *f, *dp, cond_of[c], row as u32));
+                    }
+                }
+            },
+            |a, b| {
+                a.1.content_cmp(&b.1)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.0.content_cmp(&b.0))
+                    .then_with(|| a.3.content_cmp(&b.3))
+                    .then_with(|| a.4.cmp(&b.4))
+            },
+            |a, b| (a.0, a.1, a.2, a.3, a.4) == (b.0, b.1, b.2, b.3, b.4),
+            |v, (_, key, _, dp, cond, row)| {
+                (
+                    AddrEdge {
+                        key,
+                        dst: target(v, dst_id[row as usize]),
+                        dp,
+                    },
+                    cond,
+                )
+            },
+        );
+        let loads_by_dst = bucketed(
+            n,
+            |push| {
+                for (row, (_, _, dp, src, sp, c)) in rows.iter().enumerate() {
+                    if is_load(dp, sp)
+                        && let Some(v) = own_dst(row)
+                    {
+                        push(v, (*src, *sp, cond_of[c], row as u32));
+                    }
+                }
+            },
+            |a, b| {
+                a.0.content_cmp(&b.0)
+                    .then_with(|| a.1.content_cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            },
+            |a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2),
+            |v, (_, q, cond, row)| {
+                (
+                    LoadEdge {
+                        other: target(v, src_id[row as usize]),
+                        q,
+                    },
+                    cond,
+                )
+            },
+        );
+        let loads_by_src = bucketed(
+            n,
+            |push| {
+                for (row, (f, dst, dp, _, sp, c)) in rows.iter().enumerate() {
+                    if is_load(dp, sp) {
+                        push(src_id[row], (*dst, *f, *sp, cond_of[c], row as u32));
+                    }
+                }
+            },
+            |a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| a.0.content_cmp(&b.0))
+                    .then_with(|| a.2.content_cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            },
+            |a, b| (a.0, a.1, a.2, a.3) == (b.0, b.1, b.2, b.3),
+            |v, (_, _, q, cond, row)| {
+                (
+                    LoadEdge {
+                        other: target(v, dst_id[row as usize]),
+                        q,
+                    },
+                    cond,
+                )
+            },
+        );
+        let copies_by_dst = bucketed(
+            n,
+            |push| {
+                for (row, (_, dst, dp, src, sp, c)) in rows.iter().enumerate() {
+                    if dp.is_empty()
+                        && sp.is_empty()
+                        && dst.as_formal().is_none()
+                        && dst != src
+                        && !is_call_return(dst)
+                        && let Some(v) = own_dst(row)
+                    {
+                        push(v, (*src, cond_of[c], row as u32));
+                    }
+                }
+            },
+            |a, b| a.0.content_cmp(&b.0).then_with(|| a.1.cmp(&b.1)),
+            |a, b| (a.0, a.1) == (b.0, b.1),
+            |v, (_, cond, row)| (target(v, src_id[row as usize]), cond),
+        );
+        CondBack {
+            addrs_by_src,
+            loads_by_dst,
+            loads_by_src,
+            copies_by_dst,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.addrs_by_src.bytes()
+            + self.loads_by_dst.bytes()
+            + self.loads_by_src.bytes()
+            + self.copies_by_dst.bytes()
+    }
 }
 
 /// A `cond_call` row: the call at `site` reaches `target` only under the caller's `cond`.
@@ -601,7 +772,6 @@ pub(crate) struct Conditions {
 }
 
 /// The rows of sorted `rows` whose key `key` gives is `k`.
-#[cfg_attr(not(test), allow(dead_code))]
 fn sorted_run<T, K: Ord>(rows: &[T], k: K, key: impl Fn(&T) -> K) -> &[T] {
     let lo = rows.partition_point(|r| key(r) < k);
     let hi = lo + rows[lo..].partition_point(|r| key(r) <= k);
@@ -692,7 +862,7 @@ impl Conditions {
                 (*c, CondId(i as u32))
             })
             .collect();
-        let local_true = CondId(0);
+        let local_true = CondId::TRUE;
         let guards_of = bucketed(
             lists.len(),
             |push| {
@@ -764,27 +934,28 @@ impl Conditions {
     }
 
     /// The guards of `cond`, ascending; none when it is `true`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn guards_of(&self, cond: CondId) -> &[GuardId] {
         self.guards_of.of(cond.0)
     }
 
     /// The content of `guard`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn guard(&self, guard: GuardId) -> &Guard {
         &self.guards[guard.0 as usize]
     }
 
     /// The conditions under which the call at `site` reaches `target`, one per disjunct; none
     /// when it reaches it always or never.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn call_conds(&self, site: PackedInsnSiteId, target: FunctionId) -> &[CondCall] {
         sorted_run(&self.calls, (site, target), |c| (c.site, c.target))
     }
 
+    /// The `settle` rows at the call `site`, by callee guard.
+    pub(crate) fn settles_at(&self, site: PackedInsnSiteId) -> &[Settle] {
+        sorted_run(&self.settle, site, |s| s.site)
+    }
+
     /// How the call at `site` settles its callee's `guard`: one row per alternative; none when
     /// it does not.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn settles(&self, site: PackedInsnSiteId, guard: GuardId) -> &[Settle] {
         sorted_run(&self.settle, (site, guard), |s| (s.site, s.guard))
     }
@@ -913,7 +1084,6 @@ impl<E> Adjacency<E> {
 
     /// `v`'s list, or none on [`Adjacency::empty`] lists.
     #[inline]
-    #[cfg_attr(not(test), allow(dead_code))]
     fn get(&self, v: VarId) -> &[E] {
         if self.offsets.is_empty() {
             &[]
@@ -1072,6 +1242,8 @@ pub(crate) struct CompactGraph {
     /// `cond_edge` rows `dst.dp = src.sp`, by the id of `home(f, src)` as in `assign_by_src`,
     /// each with its condition. [`Adjacency::empty`] when there are none.
     cond_by_src: Adjacency<CondEdge>,
+    /// The other steps along `cond_edge` rows, each with its row's condition.
+    cond_back: CondBack,
     /// The conditions, conditional calls and `settle` rows.
     conditions: Conditions,
 }
@@ -1426,6 +1598,11 @@ impl CompactGraph {
                 },
             )
         };
+        let cond_back = if facts.cond_edge.is_empty() {
+            CondBack::empty()
+        } else {
+            CondBack::new(n, facts, &cond_of, &cond_src_id, &cond_dst_id, &id, &target)
+        };
         drop((cond_of, cond_src_id, cond_dst_id));
 
         let returns = bucketed(
@@ -1595,6 +1772,7 @@ impl CompactGraph {
             absorptions,
             barriers,
             cond_by_src,
+            cond_back,
             conditions,
         };
         graph.log_sizes(facts.call.len());
@@ -1622,7 +1800,7 @@ impl CompactGraph {
     }
 
     /// The bytes each part of the graph holds, by name.
-    fn sizes(&self) -> [(&'static str, usize); 21] {
+    fn sizes(&self) -> [(&'static str, usize); 22] {
         fn table<K, V>(m: &HashMap<K, V>) -> usize {
             m.capacity() * (size_of::<(K, V)>() + 1)
         }
@@ -1662,6 +1840,7 @@ impl CompactGraph {
             ("absorptions", self.absorptions.bytes()),
             ("barriers", self.barriers.bytes()),
             ("cond_by_src", self.cond_by_src.bytes()),
+            ("cond_back", self.cond_back.bytes()),
             ("conditions", self.conditions.bytes()),
         ]
     }
@@ -1709,19 +1888,18 @@ impl CompactGraph {
 
     /// Whether the index has a conditional edge or call: without one, every step holds always,
     /// and the `settle` rows are never needed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn has_conditions(&self) -> bool {
         !self.cond_by_src.edges.is_empty() || !self.conditions.calls.is_empty()
     }
 
     /// The conditional edges from `var`, in content order.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn cond_edges(&self, var: VarId) -> &[CondEdge] {
         self.cond_by_src.get(var)
     }
 
     /// The conditions, conditional calls and `settle` rows.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn conditions(&self) -> &Conditions {
         &self.conditions
     }
@@ -1778,28 +1956,6 @@ impl CompactGraph {
         (var, p)
     }
 
-    /// A scratch for [`sweep`](Self::sweep), to reuse across the searches of one answer.
-    pub(crate) fn scratch(&self) -> SweepScratch {
-        SweepScratch::new(BlockSuccessors::num_blocks(self))
-    }
-
-    /// One search from `starts`, in sweep order, the blocks being functions (see
-    /// [`sweep_annotated_paths_from_set`]), each state annotated with an `A`. `key` packs a
-    /// state into its visited key; [`taint_state_key`] is [`TaintState`]'s.
-    pub(crate) fn sweep<A, K>(
-        &self,
-        scratch: &mut SweepScratch,
-        starts: impl IntoIterator<Item = CompactNode>,
-        key: impl Fn(&CompactNode, &A) -> K,
-        visit: impl FnMut(&CompactNode, &A) -> Visit,
-    ) -> SweepSearch<CompactNode, FlowEdge, A>
-    where
-        A: LazyAnnotation<CompactGraph>,
-        K: Eq + std::hash::Hash,
-    {
-        sweep_annotated_paths_from_set(self, scratch, starts, key, visit)
-    }
-
     /// The [`TaintNode`] of `node`. It has no origin: a [`TaintNode`] has no place for one.
     pub(crate) fn taint_node(&self, node: &CompactNode) -> TaintNode {
         let (f, v) = self.key_of(node.var);
@@ -1839,15 +1995,31 @@ impl CompactGraph {
     /// A sanitized step is left out (see [`cuts`](Self::cuts)). A graph with no barrier
     /// branches on that once per call and gives the successors it would without sanitizers, in
     /// the same order.
+    ///
+    /// A `cond_edge` row gets every step an `assign` row of its shape gets, after those of the
+    /// `assign` rows. The label has no place for its condition, so a search on this graph takes
+    /// each as if it held always: only a search on a [`CondGraph`] honours the conditions, and
+    /// one on this graph runs only where there are none ([`has_conditions`](Self::has_conditions)).
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
         out: &mut Vec<(CompactNode, FlowEdge)>,
     ) {
+        self.successors_labeled(node, out);
+    }
+
+    /// [`successors_into`](Self::successors_into), each successor labelled with an `L`: a step
+    /// along a `cond_edge` row with the row's condition, every other step with
+    /// [`CondId::TRUE`].
+    pub(crate) fn successors_labeled<L: StepLabel>(
+        &self,
+        node: &CompactNode,
+        out: &mut Vec<(CompactNode, L)>,
+    ) {
         if self.barriers.is_empty() {
-            self.successors_cut::<false>(node, out);
+            self.successors_cut::<false, L>(node, out);
         } else {
-            self.successors_cut::<true>(node, out);
+            self.successors_cut::<true, L>(node, out);
         }
     }
 
@@ -1880,10 +2052,10 @@ impl CompactGraph {
     /// Not inlined, so that `successors_into` stays a small dispatch and each copy is compiled
     /// on its own.
     #[inline(never)]
-    fn successors_cut<const BARRED: bool>(
+    fn successors_cut<const BARRED: bool, L: StepLabel>(
         &self,
         node: &CompactNode,
-        out: &mut Vec<(CompactNode, FlowEdge)>,
+        out: &mut Vec<(CompactNode, L)>,
     ) {
         let cut =
             |to: VarId, p: &Path, returning: bool| BARRED && self.cuts(node.var, to, p, returning);
@@ -1906,7 +2078,7 @@ impl CompactGraph {
                     bits: hit.bits | HIT_BIT,
                     ..hit
                 },
-                t.edge(),
+                L::step(t.edge(), CondId::TRUE),
             ));
         }
 
@@ -1926,7 +2098,7 @@ impl CompactGraph {
         // it is asked only of a node with one; it is no whole write.
         let global =
             |t: Target| t.edge() == FlowEdge::Global || self.keys[v as usize].0 == GLOBAL_FRAME;
-        let mut push = |to: VarId, path: Path, level, scope, edge, across: bool| {
+        let mut push = |to: VarId, path: Path, level, scope, edge, across: bool, cond: CondId| {
             let node = CompactNode::new(to, path, level, scope);
             let node = if across {
                 node
@@ -1937,18 +2109,19 @@ impl CompactGraph {
                 node.scope() != ObjectScope::Whole || node.origin().is_none(),
                 "a whole write {node:?} has an origin"
             );
-            out.push((node, edge));
+            out.push((node, L::step(edge, cond)));
         };
 
         // A value-derived fact at an endpoint: a source on `v.p` also taints `v.p.#value`, what
         // its value is computed into, and a sink on `v.p` also matches `v.p.#value`. The step
         // reaches the sink at the vertex its endpoint names, so a sink matched both ways is
         // still one finding. Same variable, same object: keep the scope.
+        let always = CondId::TRUE;
         if let Some((t, vp)) = self.value_of_source.get(&(v, p)) {
-            push(t.var(), *vp, level, scope, t.edge(), false);
+            push(t.var(), *vp, level, scope, t.edge(), false, always);
         }
         if let Some((t, sp)) = self.sink_of_value.get(&(v, p)) {
-            push(t.var(), *sp, level, scope, t.edge(), false);
+            push(t.var(), *sp, level, scope, t.edge(), false, always);
         }
 
         // Direct assign flow with path substitution: taint on `src.p` with `p = sp·rest` flows to
@@ -1958,40 +2131,60 @@ impl CompactGraph {
         // whole-variable copy carries the taint to the same object, so the destination's scope
         // is `Fixed`; any other step is a fresh derivation about whatever the destination holds,
         // so it starts `All`.
+        macro_rules! assign_step {
+            ($dst:expr, $dp:expr, $sp:expr, $cond:expr) => {{
+                let (dst, dp, sp): (Target, Path, Path) = ($dst, $dp, $sp);
+                if let Some(p2) = p.substitute_prefix(&sp, &dp)
+                    && self.paths.contains(&p2)
+                    && !cut(dst.var(), &p2, false)
+                {
+                    let value = is_value_path(&p2);
+                    let is_summary = (origin != 0 || value) && summary(dst);
+                    let across = is_summary || (origin != 0 && global(dst));
+                    let scope2 =
+                        if is_summary && value && !is_call_return(&self.keys[dst.var() as usize].1)
+                        {
+                            ObjectScope::Whole
+                        } else if dp.is_empty() && sp.is_empty() {
+                            ObjectScope::Fixed
+                        } else {
+                            ObjectScope::All
+                        };
+                    push(dst.var(), p2, level, scope2, dst.edge(), across, $cond);
+                }
+            }};
+        }
         for e in self.assign_by_src.of(v) {
-            if let Some(p2) = p.substitute_prefix(&e.sp, &e.dp)
-                && self.paths.contains(&p2)
-                && !cut(e.dst.var(), &p2, false)
-            {
-                let value = is_value_path(&p2);
-                let is_summary = (origin != 0 || value) && summary(e.dst);
-                let across = is_summary || (origin != 0 && global(e.dst));
-                let scope2 =
-                    if is_summary && value && !is_call_return(&self.keys[e.dst.var() as usize].1) {
-                        ObjectScope::Whole
-                    } else if e.dp.is_empty() && e.sp.is_empty() {
-                        ObjectScope::Fixed
-                    } else {
-                        ObjectScope::All
-                    };
-                push(e.dst.var(), p2, level, scope2, e.dst.edge(), across);
-            }
+            assign_step!(e.dst, e.dp, e.sp, always);
+        }
+        for e in self.cond_by_src.get(v) {
+            assign_step!(e.dst, e.dp, e.sp, e.cond);
         }
 
         // Address computation off the tainted value: the address `dst.dp` depends on the value
         // at `src.k`, so a taint on that value reaches it, where the direct assign step above
         // only carries taint that lies under the offset. A fresh derivation, so `All`.
+        macro_rules! addr_step {
+            ($e:expr, $cond:expr) => {{
+                let e: &AddrEdge = $e;
+                if e.key == p && self.paths.contains(&e.dp) && !cut(e.dst.var(), &e.dp, false) {
+                    push(
+                        e.dst.var(),
+                        e.dp,
+                        level,
+                        ObjectScope::All,
+                        e.dst.edge(),
+                        origin != 0 && (summary(e.dst) || global(e.dst)),
+                        $cond,
+                    );
+                }
+            }};
+        }
         for e in self.addrs_by_src.of(v) {
-            if e.key == p && self.paths.contains(&e.dp) && !cut(e.dst.var(), &e.dp, false) {
-                push(
-                    e.dst.var(),
-                    e.dp,
-                    level,
-                    ObjectScope::All,
-                    e.dst.edge(),
-                    origin != 0 && (summary(e.dst) || global(e.dst)),
-                );
-            }
+            addr_step!(e, always);
+        }
+        for (e, cond) in self.cond_back.addrs_by_src.get(v) {
+            addr_step!(e, *cond);
         }
 
         // Deep read `y.d <-* x.key`: a taint at `x.(key·rest)` reaches `y.d` when `rest` passes
@@ -2021,6 +2214,7 @@ impl CompactGraph {
                     scope2,
                     e.dst.edge(),
                     across,
+                    always,
                 );
             }
         }
@@ -2036,11 +2230,28 @@ impl CompactGraph {
         // (tests/tnt/callsite_smear_field.tnt); a whole write goes back, the empty `p` included.
         // A field taint goes back as `All`, since `a` is read off whichever object it holds.
         if let Some(scope2) = alias {
+            macro_rules! back_flow {
+                ($e:expr, $cond:expr) => {{
+                    let e: &LoadEdge = $e;
+                    let qp = e.q.concat(&p);
+                    if self.paths.contains(&qp) {
+                        push(
+                            e.other.var(),
+                            qp,
+                            level,
+                            scope2,
+                            e.other.edge(),
+                            false,
+                            $cond,
+                        );
+                    }
+                }};
+            }
             for e in self.loads_by_dst.of(v) {
-                let qp = e.q.concat(&p);
-                if self.paths.contains(&qp) {
-                    push(e.other.var(), qp, level, scope2, e.other.edge(), false);
-                }
+                back_flow!(e, always);
+            }
+            for (e, cond) in self.cond_back.loads_by_dst.get(v) {
+                back_flow!(e, *cond);
             }
         }
 
@@ -2052,7 +2263,10 @@ impl CompactGraph {
             && (p.is_empty() || self.paths.contains(&p))
         {
             for t in self.copies_by_dst.of(v) {
-                push(t.var(), p, level, scope2, t.edge(), false);
+                push(t.var(), p, level, scope2, t.edge(), false, always);
+            }
+            for (t, cond) in self.cond_back.copies_by_dst.get(v) {
+                push(t.var(), p, level, scope2, t.edge(), false, *cond);
             }
         }
 
@@ -2063,17 +2277,27 @@ impl CompactGraph {
         // is what reconnects `@p1_0.[8].deref` to the saturating `@p1_0`. Plain nodes get no
         // such edges, so precise sources (e.g. `getenv`) keep their path-sensitive behavior.
         if level == TaintLevel::Saturating {
+            macro_rules! saturating_step {
+                ($e:expr, $cond:expr) => {{
+                    let e: &LoadEdge = $e;
+                    if saturating_read(&e.q, &p) && !cut(e.other.var(), &Path::empty(), false) {
+                        push(
+                            e.other.var(),
+                            Path::empty(),
+                            TaintLevel::Saturating,
+                            ObjectScope::All,
+                            e.other.edge(),
+                            origin != 0 && (summary(e.other) || global(e.other)),
+                            $cond,
+                        );
+                    }
+                }};
+            }
             for e in self.loads_by_src.of(v) {
-                if saturating_read(&e.q, &p) && !cut(e.other.var(), &Path::empty(), false) {
-                    push(
-                        e.other.var(),
-                        Path::empty(),
-                        TaintLevel::Saturating,
-                        ObjectScope::All,
-                        e.other.edge(),
-                        origin != 0 && (summary(e.other) || global(e.other)),
-                    );
-                }
+                saturating_step!(e, always);
+            }
+            for (e, cond) in self.cond_back.loads_by_src.get(v) {
+                saturating_step!(e, *cond);
             }
             // Saturating sink-side read: the sink reads a longer path `q` off this saturating
             // value (`system`'s `Argument(0).deref` reads `.deref` off the tainted pointer). That
@@ -2082,7 +2306,15 @@ impl CompactGraph {
             if let Some((t, qs)) = self.sink_ext_by_var.get(&v) {
                 for q in qs {
                     if q.len() > p.len() && q.is_extension_of(&p) {
-                        push(t.var(), *q, TaintLevel::Saturating, scope, t.edge(), false);
+                        push(
+                            t.var(),
+                            *q,
+                            TaintLevel::Saturating,
+                            scope,
+                            t.edge(),
+                            false,
+                            always,
+                        );
                     }
                 }
             }
@@ -2093,7 +2325,8 @@ impl CompactGraph {
         // through the formal is visible to every alias of that object in the caller, so the
         // taint re-enters at `All`. A `Shared` formal other than the return shares its root
         // with the caller too, so a taint at a value path of one is a write to the whole value
-        // of the actual's object: `Whole`.
+        // of the actual's object: `Whole`. A conditional call's condition is the graph's
+        // ([`Conditions::call_conds`]), not the step's label.
         let returns = self.returns.of(v);
         if !returns.is_empty()
             && let Some(fty) = self.formal_ty[v as usize]
@@ -2112,14 +2345,22 @@ impl CompactGraph {
                 if cut(*to, &p, true) {
                     continue;
                 }
-                push(*to, p, level, scope2, FlowEdge::Return(*site), true);
+                push(*to, p, level, scope2, FlowEdge::Return(*site), true, always);
             }
         }
 
         // Actual-to-formal (call entry). A formal has no incoming copies the hop would follow, so
         // `All` is inert there and only keeps the node canonical.
         for (site, to) in self.calls.of(v) {
-            push(*to, p, level, ObjectScope::All, FlowEdge::Call(*site), true);
+            push(
+                *to,
+                p,
+                level,
+                ObjectScope::All,
+                FlowEdge::Call(*site),
+                true,
+                always,
+            );
         }
     }
 }
@@ -2173,6 +2414,482 @@ impl LazyAnnotation<CompactGraph> for TaintState {
         _to: &CompactNode,
     ) -> Option<Self> {
         state_after(*self, label)
+    }
+}
+
+impl TaintAnnotation for TaintState {
+    #[inline]
+    fn taint_state(&self) -> TaintState {
+        *self
+    }
+}
+
+/// A successor's label, as [`CompactGraph::successors_labeled`] gives it: the step's edge, and
+/// perhaps its condition.
+pub(crate) trait StepLabel: Copy + std::fmt::Debug {
+    /// The label of a step along `edge` under `cond`.
+    fn step(edge: FlowEdge, cond: CondId) -> Self;
+
+    /// The step's edge.
+    fn edge(&self) -> FlowEdge;
+}
+
+/// A step's edge alone.
+impl StepLabel for FlowEdge {
+    #[inline(always)]
+    fn step(edge: FlowEdge, _cond: CondId) -> Self {
+        edge
+    }
+
+    #[inline(always)]
+    fn edge(&self) -> FlowEdge {
+        *self
+    }
+}
+
+/// A step's edge and the condition it holds under, [`CondId::TRUE`] for one that holds always.
+/// Only a step along a `cond_edge` row has another; a conditional call's condition is the
+/// graph's, looked up by its site and callee ([`Conditions::call_conds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CondStep {
+    pub edge: FlowEdge,
+    pub cond: CondId,
+}
+
+impl StepLabel for CondStep {
+    #[inline(always)]
+    fn step(edge: FlowEdge, cond: CondId) -> Self {
+        CondStep { edge, cond }
+    }
+
+    #[inline(always)]
+    fn edge(&self) -> FlowEdge {
+        self.edge
+    }
+}
+
+/// The part of a search state's annotation the call/return discipline reads, which paths and
+/// projections keep.
+pub(crate) trait TaintAnnotation {
+    fn taint_state(&self) -> TaintState;
+}
+
+/// A graph the query's searches run on: [`CompactGraph`], whose labels are its steps' edges,
+/// or [`CondGraph`], whose labels carry each step's condition too.
+pub(crate) trait TaintGraph:
+    BlockSuccessors<Node = CompactNode, Label: StepLabel> + Sized
+{
+    /// The compact graph underneath.
+    fn compact(&self) -> &CompactGraph;
+
+    /// A scratch for [`sweep`](Self::sweep), to reuse across the searches of one answer.
+    fn scratch(&self) -> SweepScratch {
+        SweepScratch::new(BlockSuccessors::num_blocks(self))
+    }
+
+    /// One search from `starts`, in sweep order, the blocks being functions (see
+    /// [`sweep_annotated_paths_from_set`]), each state annotated with an `A`. `key` packs a
+    /// state into its visited key; [`taint_state_key`] is [`TaintState`]'s and
+    /// [`cond_state_key`] is [`CondState`]'s.
+    fn sweep<A, K>(
+        &self,
+        scratch: &mut SweepScratch,
+        starts: impl IntoIterator<Item = CompactNode>,
+        key: impl Fn(&CompactNode, &A) -> K,
+        visit: impl FnMut(&CompactNode, &A) -> Visit,
+    ) -> SweepSearch<CompactNode, Self::Label, A>
+    where
+        A: LazyAnnotation<Self>,
+        K: Eq + std::hash::Hash,
+    {
+        sweep_annotated_paths_from_set(self, scratch, starts, key, visit)
+    }
+}
+
+impl TaintGraph for CompactGraph {
+    fn compact(&self) -> &CompactGraph {
+        self
+    }
+}
+
+/// A context of a search state (see [`CondState`]), interned by a [`CondGraph`]: a set of
+/// guards of the state's function. `CtxId::EMPTY` is the empty set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct CtxId(u32);
+
+impl CtxId {
+    pub(crate) const EMPTY: CtxId = CtxId(0);
+}
+
+/// A search state's annotation over a graph with conditions: the call/return discipline's
+/// [`TaintState`] and a context, a set of guards of the function the state is in (D5 of the
+/// design), whose meaning the state gives:
+///
+/// - `Free`: the guards the path has relied on in this function since it last entered it by
+///   its start, a return or a global step. They are open: the path may rely on them as long
+///   as it does not return out of the function. A return must settle each at the call it
+///   returns through, and what settles them is then relied on in the caller.
+/// - `Restricted`: the guards of the function that can hold, given the calls the path took
+///   since it was last `Free`. A guard not in the set does not hold.
+///
+/// So every state the search discovers lies on a path consistent with the index's conditions,
+/// and the first state to reach a sink is a finding. A `Free` state's guards are never asked
+/// of anything once the path calls: the discipline does not return from a `Restricted` state,
+/// so the function the path turned down from keeps its guards open, and every guard of it can
+/// hold. That is why a `Restricted` context is a set of guards that can hold, not the
+/// alternative sets of root guards each one needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CondState {
+    pub state: TaintState,
+    pub ctx: CtxId,
+}
+
+impl TaintAnnotation for CondState {
+    #[inline]
+    fn taint_state(&self) -> TaintState {
+        self.state
+    }
+}
+
+/// The visited key of a state annotated with a [`CondState`].
+#[inline]
+pub(crate) fn cond_state_key(node: &CompactNode, a: &CondState) -> (CompactState, CtxId) {
+    (node.with_state(a.state), a.ctx)
+}
+
+/// Whether sorted `a` is a subset of sorted `b`.
+fn is_subset(a: &[GuardId], b: &[GuardId]) -> bool {
+    let mut b = b.iter();
+    a.iter().all(|x| b.by_ref().any(|y| y == x))
+}
+
+/// `a ∪ b`, sorted, of sorted `a` and `b`.
+fn union(a: &[GuardId], b: &[GuardId]) -> Vec<GuardId> {
+    let mut u = Vec::with_capacity(a.len() + b.len());
+    u.extend_from_slice(a);
+    u.extend_from_slice(b);
+    u.sort_unstable();
+    u.dedup();
+    u
+}
+
+/// A transition of a context that depends on more than the step's edge, memoized by a
+/// [`CondGraph`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Transition {
+    /// An `Intra` step under a condition, from a context in a call/return state.
+    Take(TaintState, CtxId, CondId),
+    /// A `Call` step at a site into a callee, from a `Restricted` context, or `None` from a
+    /// `Free` one.
+    Enter(Option<CtxId>, PackedInsnSiteId, FunctionId),
+    /// A `Return` step at a site out of a callee, from a `Free` context.
+    Leave(CtxId, PackedInsnSiteId, FunctionId),
+}
+
+/// The contexts of one query run, interned, and the transitions between them, memoized.
+struct Contexts {
+    /// Each context's guards, sorted.
+    sets: Vec<Box<[GuardId]>>,
+    ids: HashMap<Box<[GuardId]>, CtxId>,
+    /// Each transition's successor contexts, as a range of `results`.
+    memo: HashMap<Transition, (u32, u32)>,
+    results: Vec<CtxId>,
+}
+
+impl Contexts {
+    fn new() -> Self {
+        let empty: Box<[GuardId]> = Box::new([]);
+        let mut ids = HashMap::default();
+        ids.insert(empty.clone(), CtxId::EMPTY);
+        Contexts {
+            sets: vec![empty],
+            ids,
+            memo: HashMap::default(),
+            results: Vec::new(),
+        }
+    }
+
+    fn set(&self, c: CtxId) -> &[GuardId] {
+        &self.sets[c.0 as usize]
+    }
+
+    /// The id of the context of sorted, duplicate-free `guards`.
+    fn intern(&mut self, guards: Vec<GuardId>) -> CtxId {
+        let guards = guards.into_boxed_slice();
+        if let Some(id) = self.ids.get(&guards) {
+            return *id;
+        }
+        let id = CtxId(u32::try_from(self.sets.len()).expect("fewer than 2^32 contexts"));
+        self.sets.push(guards.clone());
+        self.ids.insert(guards, id);
+        id
+    }
+
+    /// The successor contexts of `t`, computed once.
+    fn after(&mut self, t: Transition, conds: &Conditions) -> &[CtxId] {
+        let (lo, hi) = match self.memo.get(&t) {
+            Some(range) => *range,
+            None => {
+                let next = self.compute(t, conds);
+                let lo = self.results.len() as u32;
+                self.results.extend(next);
+                let range = (lo, self.results.len() as u32);
+                self.memo.insert(t, range);
+                range
+            }
+        };
+        &self.results[lo as usize..hi as usize]
+    }
+
+    /// D6's step rules, for the transitions that are memoized.
+    fn compute(&mut self, t: Transition, conds: &Conditions) -> Vec<CtxId> {
+        match t {
+            // A condition taken while `Free` is relied on; while `Restricted`, each of its guards
+            // must hold.
+            Transition::Take(TaintState::Free, ctx, c) => {
+                let u = union(self.set(ctx), conds.guards_of(c));
+                vec![self.intern(u)]
+            }
+            Transition::Take(TaintState::Restricted, ctx, c) => {
+                if is_subset(conds.guards_of(c), self.set(ctx)) {
+                    vec![ctx]
+                } else {
+                    vec![]
+                }
+            }
+            // A call is taken under one of its conditions, which must hold in the caller, and
+            // a guard of the callee holds when one of its `settle` rows at the call asks only
+            // guards that hold in the caller: from a `Free` caller, every one.
+            Transition::Enter(caller, site, callee) => {
+                let holds = |gs: &[GuardId]| caller.is_none_or(|h| is_subset(gs, self.set(h)));
+                let calls = conds.call_conds(site, callee);
+                if !calls.is_empty() && !calls.iter().any(|c| holds(conds.guards_of(c.cond))) {
+                    return vec![];
+                }
+                let mut held: Vec<GuardId> = conds
+                    .settles_at(site)
+                    .iter()
+                    .filter(|s| {
+                        conds.guard(s.guard).func == callee
+                            && holds(conds.guards_of(s.cond))
+                            && s.by.is_none_or(|b| holds(&[b]))
+                    })
+                    .map(|s| s.guard)
+                    .collect();
+                held.dedup();
+                vec![self.intern(held)]
+            }
+            // A return settles each guard relied on by one of its `settle` rows at the call, and
+            // takes the call under one of its conditions: one context per choice, each the
+            // caller's guards the choice relies on. A choice that relies on more than another
+            // is left out, since every path open to it is open to the other.
+            Transition::Leave(ctx, site, callee) => {
+                let calls = conds.call_conds(site, callee);
+                let mut choices: Vec<Vec<GuardId>> = if calls.is_empty() {
+                    vec![Vec::new()]
+                } else {
+                    calls
+                        .iter()
+                        .map(|c| conds.guards_of(c.cond).to_vec())
+                        .collect()
+                };
+                for &g in self.set(ctx) {
+                    let rows = conds.settles(site, g);
+                    choices = choices
+                        .iter()
+                        .flat_map(|chosen| {
+                            rows.iter().map(move |s| {
+                                let mut u = union(chosen, conds.guards_of(s.cond));
+                                if let Some(b) = s.by
+                                    && let Err(i) = u.binary_search(&b)
+                                {
+                                    u.insert(i, b);
+                                }
+                                u
+                            })
+                        })
+                        .collect();
+                    if choices.is_empty() {
+                        return vec![];
+                    }
+                    choices.sort_unstable();
+                    choices.dedup();
+                }
+                let minimal: Vec<Vec<GuardId>> = choices
+                    .iter()
+                    .filter(|c| !choices.iter().any(|d| d.len() < c.len() && is_subset(d, c)))
+                    .cloned()
+                    .collect();
+                minimal.into_iter().map(|c| self.intern(c)).collect()
+            }
+        }
+    }
+}
+
+/// The compact graph of an index with conditional rows, with the contexts of a query run over
+/// it (see [`CondState`]). Its successors are the compact graph's, each labelled with its
+/// condition ([`CondStep`]), the steps along `cond_edge` rows included. The query runs on one
+/// thread, and a search sees the graph only by `&self`, so the contexts are in a [`RefCell`].
+///
+/// [`RefCell`]: std::cell::RefCell
+pub(crate) struct CondGraph<'g> {
+    graph: &'g CompactGraph,
+    contexts: std::cell::RefCell<Contexts>,
+}
+
+impl<'g> CondGraph<'g> {
+    pub(crate) fn new(graph: &'g CompactGraph) -> Self {
+        CondGraph {
+            graph,
+            contexts: std::cell::RefCell::new(Contexts::new()),
+        }
+    }
+
+    /// The number of contexts interned so far, and of transitions memoized.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let c = self.contexts.borrow();
+        (c.sets.len(), c.memo.len())
+    }
+
+    /// The annotations `to` carries after the step `label` from `from` in `a` (D6 of the
+    /// design), appended to `out`: none when the step is pruned.
+    fn step(
+        &self,
+        a: CondState,
+        from: &CompactNode,
+        label: &CondStep,
+        to: &CompactNode,
+        out: &mut Vec<CondState>,
+    ) {
+        let Some(state) = state_after(a.state, &label.edge) else {
+            return;
+        };
+        let g = self.graph;
+        let conds = &g.conditions;
+        macro_rules! push_all {
+            ($t:expr) => {{
+                let mut contexts = self.contexts.borrow_mut();
+                out.extend(
+                    contexts
+                        .after($t, conds)
+                        .iter()
+                        .map(|&ctx| CondState { state, ctx }),
+                );
+            }};
+        }
+        match label.edge {
+            FlowEdge::Intra if label.cond == CondId::TRUE => out.push(a),
+            FlowEdge::Intra => push_all!(Transition::Take(a.state, a.ctx, label.cond)),
+            FlowEdge::Call(site) => {
+                let callee = g.key_of(to.var).0;
+                if conds.settles_at(site).is_empty() && conds.call_conds(site, callee).is_empty() {
+                    out.push(CondState {
+                        state,
+                        ctx: CtxId::EMPTY,
+                    });
+                } else {
+                    let caller = (a.state == TaintState::Restricted).then_some(a.ctx);
+                    push_all!(Transition::Enter(caller, site, callee));
+                }
+            }
+            FlowEdge::Return(site) => {
+                let callee = g.key_of(from.var).0;
+                if a.ctx == CtxId::EMPTY && conds.call_conds(site, callee).is_empty() {
+                    out.push(a);
+                } else {
+                    push_all!(Transition::Leave(a.ctx, site, callee));
+                }
+            }
+            // A global step leaves its function: what the path relied on there stays open, and
+            // the new state is `Free`. A `cond_edge` row's condition is over the row's
+            // function, on one side of the step: on the side it leaves, it must hold there; on
+            // the side it enters, it is relied on.
+            FlowEdge::Global => {
+                let guards = conds.guards_of(label.cond);
+                let ctx = match guards.first() {
+                    None => CtxId::EMPTY,
+                    Some(&first) if conds.guard(first).func == g.key_of(from.var).0 => {
+                        if a.state == TaintState::Restricted
+                            && !is_subset(guards, self.contexts.borrow().set(a.ctx))
+                        {
+                            return;
+                        }
+                        CtxId::EMPTY
+                    }
+                    Some(_) => self.contexts.borrow_mut().intern(guards.to_vec()),
+                };
+                out.push(CondState { state, ctx });
+            }
+        }
+    }
+}
+
+impl LazySuccessors for CondGraph<'_> {
+    type Node = CompactNode;
+    type Label = CondStep;
+
+    fn labeled_successors(&self, node: &CompactNode) -> Vec<(CompactNode, CondStep)> {
+        let mut out = Vec::new();
+        self.graph.successors_labeled(node, &mut out);
+        out
+    }
+}
+
+impl BlockSuccessors for CondGraph<'_> {
+    fn num_blocks(&self) -> u32 {
+        BlockSuccessors::num_blocks(self.graph)
+    }
+
+    #[inline]
+    fn block(&self, node: &CompactNode) -> u32 {
+        self.graph.block_of(node)
+    }
+
+    #[inline]
+    fn successors_into(&self, node: &CompactNode, out: &mut Vec<(CompactNode, CondStep)>) {
+        self.graph.successors_labeled(node, out);
+    }
+}
+
+impl TaintGraph for CondGraph<'_> {
+    fn compact(&self) -> &CompactGraph {
+        self.graph
+    }
+}
+
+/// D6's step rules: see [`CondState`].
+impl<'g> LazyAnnotation<CondGraph<'g>> for CondState {
+    fn start() -> Self {
+        CondState {
+            state: TaintState::Free,
+            ctx: CtxId::EMPTY,
+        }
+    }
+
+    /// The first of the annotations [`expand_into`](Self::expand_into) yields. A return can
+    /// yield several; the sweep calls `expand_into`.
+    fn expand(
+        &self,
+        graph: &CondGraph<'g>,
+        from: &CompactNode,
+        label: &CondStep,
+        to: &CompactNode,
+    ) -> Option<Self> {
+        let mut out = Vec::new();
+        graph.step(*self, from, label, to, &mut out);
+        out.first().copied()
+    }
+
+    #[inline]
+    fn expand_into(
+        &self,
+        graph: &CondGraph<'g>,
+        from: &CompactNode,
+        label: &CondStep,
+        to: &CompactNode,
+        out: &mut Vec<Self>,
+    ) {
+        graph.step(*self, from, label, to, out);
     }
 }
 
@@ -2364,12 +3081,11 @@ mod tests {
         assert_eq!(c.settle.len(), count_distinct(rows));
     }
 
-    /// The `.tnt` fixtures: the top-level ones and `conditional/`.
+    /// The top-level `.tnt` fixtures.
     fn flowy_fixtures() -> Vec<std::path::PathBuf> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
-        let mut files: Vec<_> = [dir.clone(), dir.join("conditional")]
-            .iter()
-            .flat_map(|d| std::fs::read_dir(d).unwrap())
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "tnt"))
             .collect();
@@ -2400,7 +3116,7 @@ mod tests {
         );
     }
 
-    /// The repro (`conditional/funcptr_callee_local_sink.tnt`) with the conditional rows D1
+    /// The repro (`funcptr_callee_local_sink.tnt`) with the conditional rows D1
     /// says its index holds, under index condition ids that are sparse and out of content
     /// order. In `h`, the call `t = x1(u, v)` at 13 goes to `first` only when `x1` holds
     /// `ptr<first>` (condition 7), and then its result is its first argument; likewise
@@ -2410,7 +3126,7 @@ mod tests {
     /// `true`.
     fn repro_facts() -> (QueryFacts, [FunctionId; 5]) {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/tnt/conditional/funcptr_callee_local_sink.tnt");
+            .join("tests/tnt/funcptr_callee_local_sink.tnt");
         let flowy = crate::codegen::flowy::flowy_query_facts(
             &file,
             crate::index_engine::IndexConfig::default(),

@@ -17,21 +17,3 @@ fn cartesian_programs_reach_their_sinks() {
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
-
-/// The repro of a flow that holds only under the caller's choice of function pointer, and the
-/// same choice made one call up, from `tests/tnt/conditional/`, in Cartesian mode: its coarser
-/// conditions must still give every flow DNF mode finds. They move to `tests/tnt/cartesian/`
-/// when the query honours the index's conditions, and this test goes.
-#[test]
-#[ignore = "red: phase 9"]
-fn cartesian_conditional_programs() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tnt/conditional");
-    let failed: Vec<String> = [
-        "funcptr_callee_local_sink.tnt",
-        "funcptr_callee_local_sink_one_up.tnt",
-    ]
-    .iter()
-    .flat_map(|name| common::named_sink_failures(&dir.join(name), CondMode::Cartesian))
-    .collect();
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
-}

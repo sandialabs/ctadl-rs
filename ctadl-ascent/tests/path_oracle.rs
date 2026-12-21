@@ -2186,7 +2186,6 @@ fn judge_all(kind: &str, inputs: &[Input]) -> Vec<String> {
 
 /// The query's pairs are exactly the oracle's, on every input, conditional rows included.
 #[test]
-#[ignore = "red: phase 9"]
 fn the_query_reports_exactly_the_pairs_with_a_consistent_path() {
     let mut disagreements = judge_all("random tables", &random_inputs());
     disagreements.extend(judge_all("hand-edited tables", &hand_edited_tables()));

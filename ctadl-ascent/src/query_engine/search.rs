@@ -52,7 +52,7 @@ use std::time::Instant;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::Visit;
+use ctadl_ir::graph::{LazyAnnotation, Visit};
 
 /// `hashbrown` maps/sets keyed by the deterministic, fast `FxHasher` rather than
 /// the DoS-resistant SipHash the std collections default to — the taint tables
@@ -65,7 +65,10 @@ use crate::facts::{
     TaintState,
 };
 
-use super::compact::{CompactGraph, CompactNode, SharedVertices, taint_state_key};
+use super::compact::{
+    CompactGraph, CompactNode, CondGraph, SharedVertices, TaintAnnotation, TaintGraph,
+    cond_state_key, taint_state_key,
+};
 use super::{QueryEndpoint, QueryFacts, QueryPath, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
@@ -357,44 +360,78 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
         .collect();
     let shared = SharedVertices::new(&starts, |v| sink_nodes.contains(v));
 
-    let mut scratch = graph.scratch();
-    let mut taint = Vec::new();
-    for (source, start) in resolved.sources.iter().zip(starts) {
-        let found = graph.sweep(
-            &mut scratch,
-            [shared.start(start)],
-            taint_state_key,
-            |n, _| {
+    // Every search on graph `g`, its states annotated by `A` and keyed by `key`: each state's
+    // call/return state is its annotation's.
+    fn reach<G, A, K>(
+        g: &G,
+        resolved: &answer::ResolvedQuery,
+        starts: Vec<CompactNode>,
+        sink_nodes: &answer::Sinks,
+        shared: &SharedVertices,
+        key: impl Fn(&CompactNode, &A) -> K + Copy,
+    ) -> Vec<TaintRow>
+    where
+        G: TaintGraph,
+        A: LazyAnnotation<G> + TaintAnnotation,
+        K: Eq + std::hash::Hash,
+    {
+        let graph = g.compact();
+        let mut scratch = g.scratch();
+        let mut taint = Vec::new();
+        for (source, start) in resolved.sources.iter().zip(starts) {
+            let found = g.sweep(&mut scratch, [shared.start(start)], key, |n, _| {
                 Visit::target_if(sink_nodes.contains(&(n.var(), n.path())) && !shared.is_home(n))
-            },
-        );
-        let search = &found.search;
-        for st in &search.states {
-            // Emit only call-arg vertices and sink vertices a flow arrived at. Interior states
-            // are search bookkeeping, not results. A home state is on a sink vertex, and no
-            // arrival at it.
-            if st.parent.is_none() || shared.is_home(&st.node) {
-                continue;
+            });
+            let search = &found.search;
+            for st in &search.states {
+                // Emit only call-arg vertices and sink vertices a flow arrived at. Interior
+                // states are search bookkeeping, not results. A home state is on a sink vertex,
+                // and no arrival at it.
+                if st.parent.is_none() || shared.is_home(&st.node) {
+                    continue;
+                }
+                let (f, v) = graph.key_of(st.node.var());
+                if v.as_call_arg().is_none()
+                    && !sink_nodes.contains(&(st.node.var(), st.node.path()))
+                {
+                    continue;
+                }
+                // Emission drops the level and the scope (the "collapse"): every
+                // reached state is a plain tainted row.
+                for ep in &source.endpoints {
+                    taint.push((f, st.annot.taint_state(), v, st.node.path(), ep.clone()));
+                }
             }
-            let (f, v) = graph.key_of(st.node.var());
-            if v.as_call_arg().is_none() && !sink_nodes.contains(&(st.node.var(), st.node.path())) {
-                continue;
-            }
-            // Emission drops the level and the scope (the "collapse"): every
-            // reached state is a plain tainted row.
-            for ep in &source.endpoints {
-                taint.push((f, st.annot, v, st.node.path(), ep.clone()));
-            }
+            log::debug!(
+                "reach projection: source with {} endpoint(s): {} states, {} sweeps, {} sink states reached",
+                source.endpoints.len(),
+                search.states.len(),
+                found.sweeps,
+                search.targets.len(),
+            );
         }
-        log::debug!(
-            "reach projection: source with {} endpoint(s): {} states, {} sweeps, {} sink states reached",
-            source.endpoints.len(),
-            search.states.len(),
-            found.sweeps,
-            search.targets.len(),
-        );
+        taint
     }
-    taint
+    if graph.has_conditions() {
+        let cond = CondGraph::new(&graph);
+        reach(
+            &cond,
+            &resolved,
+            starts,
+            &sink_nodes,
+            &shared,
+            cond_state_key,
+        )
+    } else {
+        reach(
+            &graph,
+            &resolved,
+            starts,
+            &sink_nodes,
+            &shared,
+            taint_state_key,
+        )
+    }
 }
 
 /// Orders `taint` rows by content.
