@@ -255,6 +255,25 @@ pub trait LazyAnnotation<G: LazySuccessors>: Clone + Eq + std::hash::Hash {
     /// `from -> to` (whose label is `label`), given `self`, the annotation
     /// carried by `from`. Returning `None` prunes the edge.
     fn expand(&self, graph: &G, from: &G::Node, label: &G::Label, to: &G::Node) -> Option<Self>;
+
+    /// Append to `out` every annotation `to` carries when the search expands the edge
+    /// `from -> to`: the search reaches `to` once with each, and prunes each on its own. None
+    /// prunes the edge. `out` is empty on every call, a buffer the search reuses.
+    ///
+    /// The default yields what [`expand`](Self::expand) does, so an annotation with one
+    /// successor per edge implements only `expand`, and a search over it allocates nothing per
+    /// edge.
+    #[inline]
+    fn expand_into(
+        &self,
+        graph: &G,
+        from: &G::Node,
+        label: &G::Label,
+        to: &G::Node,
+        out: &mut Vec<Self>,
+    ) {
+        out.extend(self.expand(graph, from, label, to));
+    }
 }
 
 /// One state reached by [`find_annotated_paths_from_set`]: a node together with
@@ -351,6 +370,7 @@ pub fn find_annotated_paths_from_set<G, A>(
 ) -> AnnotatedSetSearch<G::Node, G::Label, A>
 where
     G: LazySuccessors,
+    G::Label: Clone,
     A: LazyAnnotation<G>,
 {
     use hashbrown::hash_map::HashMap;
@@ -385,36 +405,39 @@ where
         queue.push_back(idx);
     }
 
+    let mut annots: Vec<A> = Vec::new();
     while let Some(cur) = queue.pop_front() {
         // The successor computation and annotation expansion borrow the current
         // state immutably; the push below appends, so the borrow is re-taken.
         let succs = graph.labeled_successors(&states[cur as usize].node);
         for (next, label) in succs {
             let state = &states[cur as usize];
-            let Some(annot) = state.annot.expand(graph, &state.node, &label, &next) else {
-                continue;
-            };
-            let key = (next, annot);
-            if visited.contains_key(&key) {
-                continue;
+            state
+                .annot
+                .expand_into(graph, &state.node, &label, &next, &mut annots);
+            for annot in annots.drain(..) {
+                let key = (next.clone(), annot);
+                if visited.contains_key(&key) {
+                    continue;
+                }
+                let idx = states.len() as u32;
+                let (node, annot) = key.clone();
+                visited.insert(key, idx);
+                let v = visit(&node, &annot);
+                if v.target {
+                    targets.push(idx);
+                }
+                states.push(SearchState {
+                    node,
+                    annot,
+                    parent: Some(cur),
+                    edge: Some(label.clone()),
+                });
+                if v.stop {
+                    return AnnotatedSetSearch { states, targets };
+                }
+                queue.push_back(idx);
             }
-            let idx = states.len() as u32;
-            let (next, annot) = key.clone();
-            visited.insert(key, idx);
-            let v = visit(&next, &annot);
-            if v.target {
-                targets.push(idx);
-            }
-            states.push(SearchState {
-                node: next,
-                annot,
-                parent: Some(cur),
-                edge: Some(label),
-            });
-            if v.stop {
-                return AnnotatedSetSearch { states, targets };
-            }
-            queue.push_back(idx);
         }
     }
 

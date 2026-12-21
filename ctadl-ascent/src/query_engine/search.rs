@@ -65,7 +65,7 @@ use crate::facts::{
     TaintState,
 };
 
-use super::compact::{CompactGraph, CompactNode, SharedVertices};
+use super::compact::{CompactGraph, CompactNode, SharedVertices, taint_state_key};
 use super::{QueryEndpoint, QueryFacts, QueryPath, QueryResult, answer};
 use crate::graphviz::index_vertex_cmp;
 use crate::models::portcullis::QuerySpec;
@@ -360,9 +360,14 @@ pub fn reach_projection(facts: &QueryFacts) -> Vec<TaintRow> {
     let mut scratch = graph.scratch();
     let mut taint = Vec::new();
     for (source, start) in resolved.sources.iter().zip(starts) {
-        let found = graph.sweep(&mut scratch, [shared.start(start)], |n, _| {
-            Visit::target_if(sink_nodes.contains(&(n.var(), n.path())) && !shared.is_home(n))
-        });
+        let found = graph.sweep(
+            &mut scratch,
+            [shared.start(start)],
+            taint_state_key,
+            |n, _| {
+                Visit::target_if(sink_nodes.contains(&(n.var(), n.path())) && !shared.is_home(n))
+            },
+        );
         let search = &found.search;
         for st in &search.states {
             // Emit only call-arg vertices and sink vertices a flow arrived at. Interior states

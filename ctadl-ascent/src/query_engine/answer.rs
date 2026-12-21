@@ -48,11 +48,13 @@ use std::hash::BuildHasherDefault;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::Visit;
 use ctadl_ir::graph::sweep::SweepScratch;
+use ctadl_ir::graph::{LazyAnnotation, Visit};
 
 use super::QueryEndpoint;
-use super::compact::{Absorption, CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
+use super::compact::{
+    Absorption, CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value, taint_state_key,
+};
 use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
 use crate::facts::{FlowEdge, FormalIndex, FunctionId, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
@@ -374,10 +376,11 @@ pub(crate) fn answer_counted(
                 &targets,
                 &shared,
                 query.each_sink,
+                taint_state_key,
             );
         }
     } else {
-        searches.search(&starts, &targets, &shared, query.each_sink);
+        searches.search(&starts, &targets, &shared, query.each_sink, taint_state_key);
     }
     let mut paths = searches.paths;
     let absorption = |p: &QueryPath| p.absorbed.map(|a| (a.callee, a.argument));
@@ -462,13 +465,18 @@ impl Searches<'_> {
     /// One search from `starts`, appending its flow paths: one per target vertex, or absorption,
     /// when `each_sink`, otherwise the first one found. A state on a target vertex, or on a
     /// variable with absorptions, is a target unless it is home ([`SharedVertices::is_home`]).
-    fn search(
+    /// The states carry an `A`, whose visited key is `key`.
+    fn search<A, K>(
         &mut self,
         starts: &[CompactNode],
         targets: &Targets,
         shared: &SharedVertices,
         each_sink: bool,
-    ) {
+        key: impl Fn(&CompactNode, &A) -> K + Copy,
+    ) where
+        A: LazyAnnotation<CompactGraph>,
+        K: Eq + std::hash::Hash,
+    {
         let graph = self.graph;
         let any_origin = starts.iter().any(|n| n.origin().is_some());
         let check_origin = |n: &CompactNode| {
@@ -484,7 +492,7 @@ impl Searches<'_> {
                 // whatever its level, scope or call/return state, so the targets come back one
                 // per vertex. A home state does not count as a visit.
                 let mut seen: HashSet<CompactVertex> = HashSet::default();
-                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                graph.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let vertex = compact_vertex(n);
                     let target =
@@ -494,7 +502,7 @@ impl Searches<'_> {
                 })
             }
             Targets::Absorptions => {
-                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                graph.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let target = reached.visit(graph, shared, n, each_sink);
                     Visit {

@@ -394,7 +394,7 @@ fn chain_graph(n: usize) -> LabeledGraph {
 }
 
 /// The node of each target, in order.
-fn target_nodes(search: &AnnotatedSetSearch<usize, Edge, Pending>) -> Vec<usize> {
+fn target_nodes<A>(search: &AnnotatedSetSearch<usize, Edge, A>) -> Vec<usize> {
     search
         .targets
         .iter()
@@ -796,4 +796,98 @@ fn sweep_cost_does_not_grow_with_blocks() {
     sweep(&g, &mut fresh, &[big - 1], |_, _| Visit::target_if(false));
     assert_eq!(scratch.retained_capacity(), fresh.retained_capacity());
     assert!(scratch.retained_capacity() <= RETAINED_PENDING);
+}
+
+/// A call's outcome, guessed at the call: a `Call(c)` edge forks a state into one per outcome,
+/// `2c` and `2c + 1`, and a `Return(r)` edge is traversable only by the outcome `r`, or with
+/// no call open.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Outcome(Option<u32>);
+
+impl LazyAnnotation<LabeledGraph> for Outcome {
+    fn start() -> Self {
+        Outcome(None)
+    }
+
+    /// The first outcome only; the search asks [`expand_into`](Self::expand_into) for both.
+    fn expand(&self, graph: &LabeledGraph, from: &usize, label: &Edge, to: &usize) -> Option<Self> {
+        let mut out = Vec::new();
+        self.expand_into(graph, from, label, to, &mut out);
+        out.first().copied()
+    }
+
+    fn expand_into(
+        &self,
+        _graph: &LabeledGraph,
+        _from: &usize,
+        label: &Edge,
+        _to: &usize,
+        out: &mut Vec<Self>,
+    ) {
+        match *label {
+            Edge::Intra => out.push(*self),
+            Edge::Call(c) => out.extend([Outcome(Some(2 * c)), Outcome(Some(2 * c + 1))]),
+            Edge::Return(r) => {
+                if self.0.is_none_or(|o| o == r) {
+                    out.push(Outcome(None));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sweep_follows_each_annotation_an_edge_yields() {
+    // 0 =call 5=> 1 forks into outcomes 10 and 11. From 1, the return 10 to 2 is taken by
+    // outcome 10 only, the return 11 to 3 by 11 only, the return 12 to 5 by neither, and the
+    // step to 4 by both. 6 =call 5=> 1 yields the two states 1 already has.
+    let g = LabeledGraph::new(
+        7,
+        &[
+            (0, 1, Edge::Call(5)),
+            (1, 2, Edge::Return(10)),
+            (1, 3, Edge::Return(11)),
+            (1, 5, Edge::Return(12)),
+            (1, 4, Edge::Intra),
+            (6, 1, Edge::Call(5)),
+        ],
+    );
+    let none = Outcome(None);
+    let (o10, o11) = (Outcome(Some(10)), Outcome(Some(11)));
+    let expected = vec![
+        (0, none, None, None),
+        (6, none, None, None),
+        (1, o10, Some(0), Some(Edge::Call(5))),
+        (1, o11, Some(0), Some(Edge::Call(5))),
+        (2, none, Some(2), Some(Edge::Return(10))),
+        (4, o10, Some(2), Some(Edge::Intra)),
+        (3, none, Some(3), Some(Edge::Return(11))),
+        (4, o11, Some(3), Some(Edge::Intra)),
+    ];
+    let record = |states: &[SearchState<usize, Edge, Outcome>]| -> Vec<_> {
+        states
+            .iter()
+            .map(|s| (s.node, s.annot, s.parent, s.edge))
+            .collect()
+    };
+
+    // Every node in its own block, ascending, so one sweep finds the states in that order.
+    let mut scratch = SweepScratch::new(g.num_blocks);
+    let found = sweep_annotated_paths_from_set(
+        &g,
+        &mut scratch,
+        [0, 6],
+        |n, a: &Outcome| (*n, *a),
+        |n, _| Visit::target_if(*n == 2 || *n == 3),
+    );
+    assert_eq!(record(&found.search.states), expected);
+    assert_eq!(target_nodes(&found.search), vec![2, 3]);
+    assert!(scratch.is_clear());
+
+    // Breadth-first reaches the same states.
+    let bfs = find_annotated_paths_from_set(&g, [0, 6], |_, _: &Outcome| Visit::target_if(false));
+    let states = |states: &[SearchState<usize, Edge, Outcome>]| -> HashSet<(usize, Outcome)> {
+        states.iter().map(|s| (s.node, s.annot)).collect()
+    };
+    assert_eq!(states(&bfs.states), states(&found.search.states));
 }
