@@ -768,7 +768,7 @@ written on every run and empty when nothing is conditional:
 
 Loading an index for `ctadl query` checks that every condition these tables name has
 `cond_guard` rows, with guard numbers that leave no gap and each guard over one access path, and
-refuses the index otherwise (`ctadl-index/src/index_engine/mod.rs:743`). `profile.json`'s
+refuses the index otherwise (`ctadl-index/src/index_engine/mod.rs:753`). `profile.json`'s
 `settle_secs` is the time of the pass that writes `settle`. When the index has a conditional
 flow or call, the query's debug log has a `QUERY_CONTEXTS contexts=N transitions=M` line: how
 many contexts (sets of guards) its search states carried, and how many steps between them it

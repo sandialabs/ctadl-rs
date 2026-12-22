@@ -155,7 +155,7 @@ and:
 
 - `B`: the bodiless callees, the functions some call reaches that have no body and no model:
   in the index's `external_function` or with no `formal_param` row, and with no `summary` row
-  (`ctadl-index/src/index_engine/mod.rs:886-911`). It is the test the index's
+  (`ctadl-index/src/index_engine/mod.rs:897-922`). It is the test the index's
   `CTADL0111.call-without-body` notification uses, so every callee an absorbing result names is
   one that notification of the same index names. A function with any `summary` row is
   modelled, and never in `B`: taint into an argument its model says nothing of is not reported.
@@ -476,15 +476,15 @@ depend on it.
   assignment, address, deep read or saturating read with a global end, or off a global onto
   another along an edge of the global frame
   (`ctadl-ascent/src/query_engine/compact.rs:434-441`,
-  `ctadl-ascent/src/query_engine/compact.rs:1976-2365`, the global test at
-  `ctadl-ascent/src/query_engine/compact.rs:2095-2100`). A state on its origin's vertex is no
+  `ctadl-ascent/src/query_engine/compact.rs:1975-2362`, the global test at
+  `ctadl-ascent/src/query_engine/compact.rs:2093-2098`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
   (`ctadl-ascent/src/query_engine/compact.rs:443-448`). The origin is part of the state, so a
   route back to a source's vertex across no call or global and a route to it from elsewhere
   are two states, each explored once.
 - **The absorbing searches.** An absorbing query runs the same searches, with a variable's
   absorptions as the targets in place of `T`. They are a table built with the search graph,
-  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1688-1726`). A
+  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1687-1725`). A
   state is a target when it is the first state on its variable that is not home and the
   variable has an absorption the search has not reached; `any absorbing` stops there, and
   `each absorbing` runs to the end, counting call sites
@@ -499,10 +499,10 @@ depend on it.
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order. The assignment, address, load and copy lists are in content order, some
-  by function id first (`ctadl-ascent/src/query_engine/compact.rs:1057-1123`,
-  `ctadl-ascent/src/query_engine/compact.rs:1398-1506`), as are the sinks an endpoint adds
-  (`ctadl-ascent/src/query_engine/compact.rs:1567-1569`). Return steps are in call-site order and
-  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:1508-1530`), and a call
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:1056-1122`,
+  `ctadl-ascent/src/query_engine/compact.rs:1397-1505`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:1566-1568`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:1507-1529`), and a call
   site is a function id and an instruction id. So discovery order depends only on the start set,
   function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
@@ -535,10 +535,10 @@ depend on it.
   edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:480-491`).
   The search graph gives each site's call-argument variable a barrier: the port's access path
   and the variable of the wired actual, in a table with one bit per graph variable and the
-  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1727-1749`). A step onto a
+  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1726-1748`). A step onto a
   variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
   crossing, is not generated; every other step pays the one bit test
-  (`ctadl-ascent/src/query_engine/compact.rs:2030-2044`). The barriers are the graph's and do not
+  (`ctadl-ascent/src/query_engine/compact.rs:2028-2042`). The barriers are the graph's and do not
   depend on the sink, so every search of a run sees the same ones, and a run makes the searches
   it would make without sanitizers. With no site the table allocates nothing, and the successors
   are those without sanitizers, in the same order. The `QUERY_STATS` line ends with
