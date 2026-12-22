@@ -16,9 +16,17 @@ local function apply(cb)
   end
 end
 
+local function outer(cb)
+  local r = function()
+    sink(cb(source()))
+  end
+  r()
+end
+
 local function main()
   local f = apply(function(x) return x end)
   sink(f(source()))
+  outer(function(x) return x end)
 end
 
 local function cb(x)
