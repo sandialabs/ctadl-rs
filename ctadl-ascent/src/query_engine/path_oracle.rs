@@ -6,8 +6,8 @@
 //! maps keyed by `(function, variable)`. Its unconditional steps restate the query's base step
 //! rules (`compact.rs`, `successors_cut`); its conditional steps come from `cond_edge` and
 //! `cond_call`, each carrying its condition. [`consistent`] decides, for a whole path, whether
-//! it is consistent with the index's conditions (requirements, Terms), taking `settle` rows as
-//! given. [`path_failure`] replays one reported path in the graph and judges it.
+//! it is consistent with the index's conditions (`docs/query.md`, `Paths`), taking `settle` rows
+//! as given. [`path_failure`] replays one reported path in the graph and judges it.
 //!
 //! None of it is the query's code: no contexts, interning, antichains, memoized transitions or
 //! compact graph, so a bug there shows up as a disagreement. Readings of the definition where
@@ -767,11 +767,10 @@ pub fn frames(start: &Node, steps: &[Step], conds: &Conditions) -> Vec<Frame> {
 /// return from a callee, or by a global step, and ends at the path's end, by a call into a
 /// callee, or by a global step.
 ///
-/// Reading: only the call between a function and its caller decides the function's guards,
-/// and "never leaves by such a call or return" means the path never crosses that call, in
-/// either direction. A call the frame makes into a callee says nothing of its own parameters.
-/// The discipline never lets a frame entered by a call leave by a return, so at most one of the
-/// two is there.
+/// Reading: only the call between a function and its caller decides the function's guards, and
+/// they stay open when the path crosses that call in neither direction. A call the frame makes
+/// into a callee says nothing of its own parameters. The discipline never lets a frame entered
+/// by a call leave by a return, so at most one of the two is there.
 pub fn caller_link(frames: &[Frame], i: usize) -> Option<(PackedInsnSiteId, usize)> {
     match (frames[i].entered, frames[i].left) {
         (Crossing::Call(_), Crossing::Return(_)) => {
@@ -785,26 +784,19 @@ pub fn caller_link(frames: &[Frame], i: usize) -> Option<(PackedInsnSiteId, usiz
 
 /// Whether guard `g`, over the parameters of frame `i`'s function, can hold on the path.
 ///
-/// > At a call the path crosses, the callee's condition is met or not as the index says for
-/// > that call.
-///
-/// The index says it by the `settle` rows of the call linking frame `i` to its caller: a row
+/// At a call the path crosses, the index says whether the callee's guard is met, by the
+/// `settle` rows of the call linking frame `i` to its caller: a row
 /// `(caller, insn, g, by, d)` says `g` holds when the caller's condition `d` holds and, if `by`
 /// is set, the caller's own guard `by` does (`schema::settle`). Those are guards over the
 /// caller's parameters, so whether they hold is the same question one frame out. `g` can hold
 /// when some row's guards all can; with no row, the call fails it.
 ///
-/// > A condition over the parameters of a function the path never leaves by such a call or
-/// > return stays *open*, and an open condition is allowed.
+/// With no call linking frame `i` to a caller ([`caller_link`]), `g` is *open*: the path never
+/// meets a caller that could decide it. An open guard is allowed. There are no entry points, so
+/// nothing is asked of a frame's guards beyond the calls the path itself crosses, however the
+/// function might be reached.
 ///
-/// So with no call linking frame `i` to a caller ([`caller_link`]), `g` is open, and allowed.
-///
-/// > There are no entry points: every function is analysed, and no step depends on how a
-/// > function might be reached.
-///
-/// So nothing is asked of a frame's guards beyond the calls the path itself crosses.
-///
-/// Reading: "some choice of rows" is made per guard and frame, and the guards a
+/// Reading: the `settle` row that meets a guard is chosen per guard and frame, and the guards a
 /// row asks of the caller are each answered on their own. Whether a guard holds depends only
 /// on its frame and the path, so a row that meets it once meets every occurrence of it there:
 /// answering each occurrence on its own finds a choice exactly when one exists.
@@ -831,20 +823,18 @@ pub fn holds(frames: &[Frame], i: usize, g: &Guard, conds: &Conditions) -> bool 
     })
 }
 
-/// Whether the path from `start` along `steps` is consistent with the index's conditions:
-///
-/// > **Consistent**: a path is consistent with the index's conditions when the condition of
-/// > each conditional step it takes can hold, given the calls and returns the path itself
-/// > takes.
+/// Whether the path from `start` along `steps` is consistent with the index's conditions: the
+/// condition of each conditional step it takes can hold, given the calls and returns the path
+/// itself takes.
 ///
 /// A condition is the conjunction of its guards (`schema::cond_guard`), so it can hold when
 /// each of its guards can, given the path's calls and returns ([`holds`]). Each condition is
 /// judged in the frame of the function it is over ([`frames`]). A step that holds always has
 /// no condition.
 ///
-/// > The saved index is the only arbiter: neither the program nor the IR is consulted [...]
-///
-/// Only `cond_edge`, `cond_call`, `cond_guard` and `settle` rows are read, as given.
+/// The saved index is the only arbiter: the `cond_edge`, `cond_call`, `cond_guard` and `settle`
+/// rows are taken as given, and neither the program nor the IR is consulted, since the index's
+/// settings or a user's rules may add or drop flows on purpose.
 pub fn consistent(start: &Node, steps: &[Step], conds: &Conditions) -> bool {
     let frames = frames(start, steps, conds);
     frames.iter().enumerate().all(|(i, frame)| {

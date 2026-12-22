@@ -19,8 +19,6 @@
 //! the `.tnt` corpus and of small generated programs ([`corpus`], [`generated_programs`]),
 //! each indexed in both [`CondMode`]s: Cartesian mode's coarser conditions are what the index
 //! saves in that mode, and the query must honour them as saved.
-//!
-//! Readings of the definition where it leaves a choice are marked "Reading:" below.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
