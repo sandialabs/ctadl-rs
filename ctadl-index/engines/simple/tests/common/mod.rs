@@ -16,6 +16,7 @@ use ctadl_index_simple::cond::{Cond, Guard};
 use ctadl_index_simple::ir::*;
 use ctadl_index_simple::names::{alloc, global_id, proc_, sig, stmt, ty, var};
 use ctadl_index_simple::names::{cx, names};
+use ctadl_index_simple::output::{self, Conditional};
 use ctadl_ir::cir::{Offset, PathSegment};
 
 /// True for the per-call vertices: nodes that values flow through, never
@@ -120,28 +121,6 @@ pub fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
     h.report().callees_of(&p(proc_), &stmt(s))
 }
 
-/// The four tables the index saves for its conditional rows.
-#[derive(Default)]
-pub struct CondTables {
-    pub cond_edge: Vec<schema::cond_edge::Record>,
-    pub cond_call: Vec<schema::cond_call::Record>,
-    pub cond_guard: Vec<schema::cond_guard::Record>,
-    pub settle: Vec<schema::settle::Record>,
-}
-
-/// The conditional tables the index saves for the finished analysis `h`. The engine writes
-/// them empty until it has a settlement pass, and so does this; the pass replaces this body
-/// with the writers the engine saves through.
-pub fn cond_tables(h: &HybridAnalysis) -> CondTables {
-    let t = ctadl_index_simple::output::conditional(h, &h.settle());
-    CondTables {
-        cond_edge: t.cond_edge,
-        cond_call: t.cond_call,
-        cond_guard: t.cond_guard,
-        settle: t.settle,
-    }
-}
-
 /// One guard of a saved condition, named by content, since a `cond_id` is numbered per run:
 /// its function, kind and access path, and its outcomes (a guard holds if any one does).
 pub type GuardName = (
@@ -153,7 +132,7 @@ pub type GuardName = (
 );
 
 /// Each saved condition's guards, by its `cond_id`: the `cond_guard` rows grouped by
-/// condition and guard number. Every `cond_id` has rows; `true` is a null `settle.cond_id`.
+/// condition and guard number.
 pub fn guards_by_cond(
     rows: &[schema::cond_guard::Record],
 ) -> BTreeMap<CondId, BTreeSet<GuardName>> {
@@ -207,7 +186,7 @@ pub fn guard_names(holder: Proc, c: &Cond) -> BTreeSet<GuardName> {
 /// `cond_call` conditions' guards. The decision settles where some chain of steps leaves no
 /// guard open.
 fn settled_by_tables(
-    t: &CondTables,
+    t: &Conditional,
     guards: &BTreeMap<CondId, BTreeSet<GuardName>>,
     holder: Proc,
     starts: &[CondId],
@@ -306,7 +285,7 @@ fn settled_by_tables(
 /// alone) are those where [`HybridAnalysis::report`] settles it, and its `cond_call` rows are
 /// its conditions. Returns the number of conditional decisions checked.
 pub fn settles_as_report(h: &HybridAnalysis) -> usize {
-    let t = cond_tables(h);
+    let t = output::conditional(h, &h.settle());
     let guards = guards_by_cond(&t.cond_guard);
     let report = h.report();
     let mut failures = Vec::new();

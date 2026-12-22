@@ -253,10 +253,10 @@ impl BlockSet {
 /// duplicates skipped, before the first sweep. An edge leads to one state per annotation
 /// [`LazyAnnotation::expand_into`] yields for it, discovered in the order yielded. `key` maps a
 /// state to its key in the visited set, so a caller can pack a state more tightly than the
-/// `(node, annotation)` pair; two states are the same exactly when their keys are equal. `visit` is called once on each state
-/// as it is discovered, in discovery order; on a stop the search returns at once, the stopping
-/// state recorded. Each state is expanded at most once, and its parent is its first
-/// discoverer.
+/// `(node, annotation)` pair; two states are the same exactly when their keys are equal.
+/// `visit` is called once on each state as it is discovered, in discovery order; on a stop the
+/// search returns at once, the stopping state recorded. Each state is expanded at most once,
+/// and its parent is its first discoverer.
 ///
 /// `scratch` must be made for `graph.num_blocks()` blocks. It is empty again when the search
 /// returns, and the search's cost does not depend on the number of blocks or on earlier

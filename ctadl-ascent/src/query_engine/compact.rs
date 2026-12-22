@@ -580,8 +580,7 @@ struct CondEdge {
 
 /// The steps along `cond_edge` rows other than the forward one (`cond_by_src`): the lists of
 /// `addrs_by_src`, `loads_by_dst`, `loads_by_src` and `copies_by_dst`, built from `cond_edge`
-/// rows as those are from `assign` rows, each edge with its row's condition. A row with a
-/// condition gets every step a row without one gets.
+/// rows as those are from `assign` rows, each edge with its row's condition.
 struct CondBack {
     addrs_by_src: Adjacency<(AddrEdge, CondId)>,
     loads_by_dst: Adjacency<(LoadEdge, CondId)>,
@@ -1996,10 +1995,9 @@ impl CompactGraph {
     /// branches on that once per call and gives the successors it would without sanitizers, in
     /// the same order.
     ///
-    /// A `cond_edge` row gets every step an `assign` row of its shape gets, after those of the
-    /// `assign` rows. The label has no place for its condition, so a search on this graph takes
-    /// each as if it held always: only a search on a [`CondGraph`] honours the conditions, and
-    /// one on this graph runs only where there are none ([`has_conditions`](Self::has_conditions)).
+    /// The steps along `cond_edge` rows come after those along `assign` rows. The label has no
+    /// place for a row's condition, so each is given as if it held always; [`CondGraph`]'s
+    /// labels carry it.
     pub(crate) fn successors_into(
         &self,
         node: &CompactNode,
@@ -2325,8 +2323,7 @@ impl CompactGraph {
         // through the formal is visible to every alias of that object in the caller, so the
         // taint re-enters at `All`. A `Shared` formal other than the return shares its root
         // with the caller too, so a taint at a value path of one is a write to the whole value
-        // of the actual's object: `Whole`. A conditional call's condition is the graph's
-        // ([`Conditions::call_conds`]), not the step's label.
+        // of the actual's object: `Whole`.
         let returns = self.returns.of(v);
         if !returns.is_empty()
             && let Some(fty) = self.formal_ty[v as usize]
@@ -3122,8 +3119,7 @@ mod tests {
     /// `ptr<first>` (condition 7), and then its result is its first argument; likewise
     /// `second` and its second argument (condition 3). `main`'s call of `h` passes
     /// `ptr<first>`, which discharges the guard of 7 (named by 9, a condition of the same
-    /// one guard), and `main2`'s passes `ptr<second>`, which discharges 3's. Condition 5 is
-    /// `true`.
+    /// one guard), and `main2`'s passes `ptr<second>`, which discharges 3's.
     fn repro_facts() -> (QueryFacts, [FunctionId; 5]) {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/tnt/funcptr_callee_local_sink.tnt");

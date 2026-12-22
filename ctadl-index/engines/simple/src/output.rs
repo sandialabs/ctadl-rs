@@ -6,11 +6,8 @@
 //! drops, one row per alternative condition; `cond_call`, the call and send decisions that hold
 //! only under a condition, one row per alternative; `settle`, how each call meets each guard of
 //! its callee that a saved condition needs ([`crate::settle`]); and `cond_guard`, the guards of
-//! every condition those three name. A condition id is dense and numbered per run, in the order
-//! the rows are written; two runs may number one condition differently. A condition's guards are
-//! numbered from 0 in `cond_guard`'s `guard` column. Every saved guard is over a parameter of its
-//! function. Every condition id has `cond_guard` rows: `true` has no id, and is written only as a
-//! null `settle.cond_id`.
+//! every condition those three name. `CondIds` numbers the conditions; the tables' own docs
+//! (`ctadl_index::facts::schema`) give their invariants.
 
 use std::collections::{HashMap, HashSet};
 

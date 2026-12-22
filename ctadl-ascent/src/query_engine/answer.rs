@@ -2158,11 +2158,10 @@ mod tests {
     }
 
     // The conditional cases (the step rules of [`CondState`]; "consistent" as `docs/query.md`'s
-    // `Paths` says). Function 2 is
-    // `h`: it calls through its formal `x1` (0), and the index derives the flow `t = u`, from
-    // formal 1 to the local `t`, only under condition 0, the single guard `x1 = ptr<first>`
-    // (function 9 stands for `first`). A caller meets a guard at a call when `settle` has a
-    // row for that call and guard, and fails it when it has none.
+    // `Paths` says). Function 2 is `h`: it calls through its formal `x1` (0), and the index
+    // derives the flow `t = u`, from formal 1 to the local `t`, only under condition 0, the
+    // single guard `x1 = ptr<first>` (function 9 stands for `first`). A caller meets a guard at
+    // a call when `settle` has a row for that call and guard, and fails it when it has none.
 
     /// `h`'s function id.
     const H: u32 = 2;
@@ -2387,8 +2386,7 @@ mod tests {
     /// caller that fails it. `k` (function 5) calls `h` at its call 6 through its formal 0, a
     /// decision that holds only under `k`'s guard `x = ptr<first>` (condition 2), and passes its
     /// formal 1 as `h`'s formal 0, the sink. Function 1's call 7 of `k` discharges the guard;
-    /// function 3's call 8 has no row. Each passes a source as `k`'s formal 1. Today's query
-    /// enters `h` from both.
+    /// function 3's call 8 has no row. Each passes a source as `k`'s formal 1.
     #[test]
     fn conditional_call_not_entered_from_failing_caller() {
         let (k, h, e) = (FunctionId::new(5), FunctionId::new(H), Path::empty());

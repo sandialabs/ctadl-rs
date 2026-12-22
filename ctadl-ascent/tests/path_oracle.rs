@@ -2,24 +2,16 @@
 //!
 //! The query is right when the (source, sink) pairs it reports are exactly those joined by a
 //! path of the taint graph that is *consistent* with the index's conditions (`docs/query.md`,
-//! `Paths`). This binary decides that from the definition, with none of the query's code for it
-//! (contexts, interning, antichains, memoized transitions, the compact graph):
+//! `Paths`). This binary decides that from the definition, with none of the query's code for it:
 //!
-//! 1. [`Graph`] is a naive taint graph built straight from the rows of [`QueryFacts`], in hash
-//!    maps keyed by `(function, variable)`. Its unconditional steps restate the query's base
-//!    step rules (`src/query_engine/compact.rs`, `successors_cut`), which are not what this
-//!    judges; its conditional steps come from `cond_edge` and `cond_call`, each carrying its
-//!    condition.
-//! 2. [`consistent`] decides, for a whole path, whether it is consistent. It is the part to
-//!    vet: it follows the definition clause by clause, taking `settle` rows as given.
-//! 3. [`Exact`] decides which sinks a consistent path from each source reaches, with no bound.
+//! 1. The taint graph ([`Graph`]) and the judge of one path ([`consistent`]) are
+//!    [`path_oracle`](ctadl_ascent::query_engine::path_oracle)'s.
+//! 2. [`Exact`] decides which sinks a consistent path from each source reaches, with no bound.
 //!    It searches the states of a path under the query's call/return discipline
-//!    ([`state_after`], as `src/query_engine/search.rs`'s: a `Call` enters `Restricted`, a
-//!    `Return` is taken only while `Free`, a `Global` step resets to `Free`). It keeps, for the
-//!    frame the path is in, the guards it owes or the guards that can hold, a finite summary
-//!    that is enough to decide [`consistent`]. Each pair it reports comes with a witness path,
-//!    which [`consistent`] must accept.
-//! 4. [`Enumeration`] walks every path up to a length bound and judges each with
+//!    ([`state_after`]). It keeps, for the frame the path is in, the guards it owes or the
+//!    guards that can hold, a finite summary that is enough to decide [`consistent`]. Each pair
+//!    it reports comes with a witness path, which [`consistent`] must accept.
+//! 3. [`Enumeration`] walks every path up to a length bound and judges each with
 //!    [`consistent`]. It cross-checks [`Exact`]: every pair it finds, the exact check must find.
 //!
 //! The inputs ([`Input`]) are (a) tables generated at random within the tables' invariants
@@ -581,9 +573,6 @@ impl Input {
     }
 }
 
-/// The shortest bound the oracle enumerates to. An input's bound is at least the longest path
-/// the query reports for it, so a pair the query joins by a consistent path is in reach. A
-/// pair the query misses is found only if a consistent path of at most this many steps joins
 /// The bound of [`bounded_pairs`] when it cross-checks [`exact_pairs`].
 const CROSS_CHECK_BOUND: usize = 12;
 
@@ -720,11 +709,10 @@ fn guard_row(
 /// Two to four functions, each with one or two parameters and a return, all `Shared` but now
 /// and then a `Copied` one; two locals; up to two call sites, each to one or two functions
 /// (recursion included); three to seven copies among its variables, now and then one to or
-/// from a global; one or two
-/// guards over its parameters; some conditional edges and conditional call decisions, under a
-/// guard or a conjunction of two; and at each call, for each guard of each callee, no `settle`
-/// row (the call fails it), or one or two: an outright discharge, a caller's condition, or a
-/// renaming onto a caller's guard. Three sources and three sinks, on any of the variables.
+/// from a global; one or two guards over its parameters; some conditional edges and conditional
+/// call decisions, under a guard or a conjunction of two; and at each call, for each guard of
+/// each callee, no `settle` row (the call fails it), or one or two: an outright discharge, a
+/// caller's condition, or a renaming onto a caller's guard. Three sources and three sinks, on any of the variables.
 fn random_tables(seed: u64) -> QueryFacts {
     let mut rng = Rng(seed);
     let e = Path::empty();
@@ -1099,8 +1087,8 @@ fn hand_edited_tables() -> Vec<Input> {
         .collect()
 }
 
-/// The `.tnt` programs of `tests/tnt/` and of its `conditional`, `open` and `cartesian`
-/// subdirectories, sorted.
+/// The `.tnt` programs of `tests/tnt/` and of its `open` and `cartesian` subdirectories,
+/// sorted.
 fn corpus_files() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tnt");
     let mut files = Vec::new();
