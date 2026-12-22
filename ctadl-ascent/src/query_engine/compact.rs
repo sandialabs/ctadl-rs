@@ -90,7 +90,7 @@ null `settle.cond_id`; every index condition id has `cond_guard` rows, which loa
 With no conditional rows, every one of them is an empty container.
 
 The search follows them only on a [`CondGraph`], whose labels carry each step's condition and
-whose annotation, [`CondState`], carries a context of guards (D5 and D6 of the design). An
+whose annotation, [`CondState`], carries a context of guards. An
 index with no `cond_edge` and no `cond_call` row is searched on the [`CompactGraph`] itself,
 annotated with a [`TaintState`] alone ([`CompactGraph::has_conditions`]), which gives none of
 the steps along `cond_edge` rows.
@@ -581,7 +581,7 @@ struct CondEdge {
 /// The steps along `cond_edge` rows other than the forward one (`cond_by_src`): the lists of
 /// `addrs_by_src`, `loads_by_dst`, `loads_by_src` and `copies_by_dst`, built from `cond_edge`
 /// rows as those are from `assign` rows, each edge with its row's condition. A row with a
-/// condition gets every step a row without one gets (D7 of the design).
+/// condition gets every step a row without one gets.
 struct CondBack {
     addrs_by_src: Adjacency<(AddrEdge, CondId)>,
     loads_by_dst: Adjacency<(LoadEdge, CondId)>,
@@ -2522,8 +2522,8 @@ impl CtxId {
 }
 
 /// A search state's annotation over a graph with conditions: the call/return discipline's
-/// [`TaintState`] and a context, a set of guards of the function the state is in (D5 of the
-/// design), whose meaning the state gives:
+/// [`TaintState`] and a context, a set of guards of the function the state is in, whose
+/// meaning the state gives:
 ///
 /// - `Free`: the guards the path has relied on in this function since it last entered it by
 ///   its start, a return or a global step. They are open: the path may rely on them as long
@@ -2641,7 +2641,7 @@ impl Contexts {
         &self.results[lo as usize..hi as usize]
     }
 
-    /// D6's step rules, for the transitions that are memoized.
+    /// The step rules of [`CondState`], for the transitions that are memoized.
     fn compute(&mut self, t: Transition, conds: &Conditions) -> Vec<CtxId> {
         match t {
             // A condition taken while `Free` is relied on; while `Restricted`, each of its guards
@@ -2751,8 +2751,8 @@ impl<'g> CondGraph<'g> {
         (c.sets.len(), c.memo.len())
     }
 
-    /// The annotations `to` carries after the step `label` from `from` in `a` (D6 of the
-    /// design), appended to `out`: none when the step is pruned.
+    /// The annotations `to` carries after the step `label` from `from` in `a`, appended to
+    /// `out`: none when the step is pruned.
     fn step(
         &self,
         a: CondState,
@@ -2857,7 +2857,7 @@ impl TaintGraph for CondGraph<'_> {
     }
 }
 
-/// D6's step rules: see [`CondState`].
+/// The step rules: see [`CondState`].
 impl<'g> LazyAnnotation<CondGraph<'g>> for CondState {
     fn start() -> Self {
         CondState {
@@ -3116,8 +3116,8 @@ mod tests {
         );
     }
 
-    /// The repro (`funcptr_callee_local_sink.tnt`) with the conditional rows D1
-    /// says its index holds, under index condition ids that are sparse and out of content
+    /// The repro (`funcptr_callee_local_sink.tnt`) with the conditional rows its
+    /// index holds, under index condition ids that are sparse and out of content
     /// order. In `h`, the call `t = x1(u, v)` at 13 goes to `first` only when `x1` holds
     /// `ptr<first>` (condition 7), and then its result is its first argument; likewise
     /// `second` and its second argument (condition 3). `main`'s call of `h` passes

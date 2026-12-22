@@ -120,7 +120,7 @@ pub fn callees(h: &HybridAnalysis, proc_: &str, s: &str) -> BTreeSet<Proc> {
     h.report().callees_of(&p(proc_), &stmt(s))
 }
 
-/// The four tables the index saves for its conditional rows (design D1).
+/// The four tables the index saves for its conditional rows.
 #[derive(Default)]
 pub struct CondTables {
     pub cond_edge: Vec<schema::cond_edge::Record>,

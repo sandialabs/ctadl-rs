@@ -2,8 +2,8 @@
 //! second fixpoint over a finished [`HybridAnalysis`].
 //!
 //! A saved conditional edge or call decision holds under guards over its function's
-//! parameters, which only a caller can meet. The query composes, call by call, how they are met
-//! (design D6), so the index saves it per call and per guard: the `settle` table. A guard is
+//! parameters, which only a caller can meet. The query composes, call by call, how they are met,
+//! so the index saves it per call and per guard: the `settle` table. A guard is
 //! *tracked* in a function when a saved condition there needs it, or when meeting a tracked
 //! guard of a callee leaves it to be met in turn. At every call into a function, each of its
 //! tracked guards is renamed onto the call's argument vertices, as a summary's are, and resolved
