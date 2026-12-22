@@ -1,0 +1,38 @@
+// A source inside one of the targets of a call through a function pointer. `g` calls through its
+// formal `p` and returns the result. `z` returns a source and `k` a constant, so `g` returns the
+// source only under `p = ptr<z>`. `m1` passes `ptr<z>`, and `sink(r, L)` is reached.
+//
+// `m2` passes `ptr<k>`: in that context the call never enters `z`, so `errsink(r, L)` must stay
+// silent. A query that returned from `z` through `g` to every caller of `g` would report it. In
+// `funcptr_conditional_return.tnt` the source is in the function that makes the call instead.
+
+def z(): 1 {
+s:
+  t = source(L);
+  return t;
+}
+
+def k(): 1 {
+s:
+  return "none";
+}
+
+def g(p): 1 {
+s:
+  r = p();
+  return r;
+}
+
+def m1() {
+s:
+  r = g(ptr<z>);
+  sink(r, L);
+  return;
+}
+
+def m2() {
+s:
+  r = g(ptr<k>);
+  errsink(r, L);
+  return;
+}

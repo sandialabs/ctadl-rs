@@ -1,0 +1,43 @@
+// `h(x)` makes a source, passes it through a call on `x`, and stores the result at `Cf.deref`: the
+// value is there only when `x` is `y_poly`, which `mainY` passes. The store goes to the global
+// frame from `h` itself, so `reader`, which shares no caller with `h`, reads the source.
+// From `a_guarded_store_into_a_global_goes_to_the_frame_unconditionally`
+// (`ctadl-index/engines/simple/tests/globals.rs:937`).
+var Cf;
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  return "none";
+}
+
+def h(x) {
+s:
+  o = source(S);
+  t = x(o);
+  Cf.deref = t;
+  return;
+}
+
+def mainY() {
+s:
+  h(ptr<y_poly>);
+  return;
+}
+
+def mainZ() {
+s:
+  h(ptr<z_poly>);
+  return;
+}
+
+def reader() {
+s:
+  y = Cf.deref;
+  sink(y, S);
+  return;
+}
