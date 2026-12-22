@@ -705,6 +705,20 @@ Code and docs do not cite these working papers' numbers.
 
 **Gate.** fmt, `cargo test --workspace` (`doc_examples_hold`, `flowy_tests.rs:130-198`).
 
+**As built** (21c6b6903, 77963319f).
+- The register gains an `open conditions` row (query, adds). Nothing is left unhonoured, but
+  the register lists every departure from `ir.md`'s semantics, and open conditions are
+  one: `tests/tnt/open/` is kept out of reference parity for that reason. The row is not in
+  `codegen/flowy.rs`'s `ROWS`, which lists only rows a `// parity:` line uses.
+- `docs/debugging.md` gains a section on the four tables, the load check, `settle_secs`,
+  `QUERY_CONTEXTS` and the hidden `--check-paths`. It also says how `diff-index` names
+  conditions.
+- Code comments that cited the working papers' numbers were reworded (comments only).
+- `docs/query.md`'s citations of `compact.rs`, `answer.rs` and `search.rs` that this branch had
+  shifted were remapped. `index_engine/mod.rs:943-963`, wrong before this branch, now points
+  at `bodiless_callees`. Stale citations in `docs/flowy.md` that predate this branch were
+  left alone.
+
 ## Files that change
 
 | File | Change | Phase |
