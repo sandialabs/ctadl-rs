@@ -1,4 +1,4 @@
-//! The path oracle (design D10)'s graph and consistency check, shared by the oracle test
+//! The path oracle's graph and consistency check, shared by the oracle test
 //! (`tests/path_oracle.rs`) and `ctadl query`'s hidden `--check-paths`, which replays every
 //! path a query reports on a real index.
 //!
@@ -217,7 +217,7 @@ impl<'a> Graph<'a> {
             sp,
             cond: Some(c),
         });
-        // A `cond_edge` row gets every step an `assign` row of its shape gets (D7), each under
+        // A `cond_edge` row gets every step an `assign` row of its shape gets, each under
         // the row's condition.
         for row in assign.chain(cond_edge) {
             g.rows_by_src
@@ -712,7 +712,7 @@ pub struct Frame {
 ///   one the step enters;
 /// - a `Global` step's (a `cond_edge` row with a global end), in the frame on its side that is
 ///   of the row's function. Reading: a condition over a function the step is in on neither
-///   side does not occur (D1: rows' guards are closed in the row's function).
+///   side does not occur (a row's guards are closed in the row's function).
 pub fn frames(start: &Node, steps: &[Step], conds: &Conditions) -> Vec<Frame> {
     let mut frames = vec![Frame {
         function: start.key.0,
@@ -804,13 +804,13 @@ pub fn caller_link(frames: &[Frame], i: usize) -> Option<(PackedInsnSiteId, usiz
 ///
 /// So nothing is asked of a frame's guards beyond the calls the path itself crosses.
 ///
-/// Reading: "some choice of rows" (design D10) is made per guard and frame, and the guards a
+/// Reading: "some choice of rows" is made per guard and frame, and the guards a
 /// row asks of the caller are each answered on their own. Whether a guard holds depends only
 /// on its frame and the path, so a row that meets it once meets every occurrence of it there:
 /// answering each occurrence on its own finds a choice exactly when one exists.
 ///
 /// Reading: a guard the path relied on while it was free in a frame it entered at its start,
-/// by a return, or by a global step (D5's "assumed" guards of the root) is open until the
+/// by a return, or by a global step is open until the
 /// path returns out of that frame, and must then be settled by the call it returns through.
 /// That is this function with the frame's link being the return.
 pub fn holds(frames: &[Frame], i: usize, g: &Guard, conds: &Conditions) -> bool {

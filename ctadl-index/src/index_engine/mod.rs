@@ -745,7 +745,7 @@ impl IndexResult {
         Ok(result)
     }
 
-    /// Checks design D1's invariants on the conditional tables: every condition id that
+    /// Checks the invariants of the conditional tables: every condition id that
     /// `cond_edge`, `cond_call` or `settle` names has `cond_guard` rows, so a missing row is an
     /// error and never `true` (written only as a null `settle.cond_id`); a condition's `guard`
     /// numbers are `0..n`; and the rows of one guard agree on its function, kind and access

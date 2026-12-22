@@ -1,8 +1,8 @@
-//! The path oracle (design D10): an exact judge of the query against an index's tables alone.
+//! The path oracle: an exact judge of the query against an index's tables alone.
 //!
 //! The query is right when the (source, sink) pairs it reports are exactly those joined by a
-//! path of the taint graph that is *consistent* with the index's conditions (requirements,
-//! Terms). This binary decides that from the definition, with none of the query's code for it
+//! path of the taint graph that is *consistent* with the index's conditions (`docs/query.md`,
+//! `Paths`). This binary decides that from the definition, with none of the query's code for it
 //! (contexts, interning, antichains, memoized transitions, the compact graph):
 //!
 //! 1. [`Graph`] is a naive taint graph built straight from the rows of [`QueryFacts`], in hash
@@ -22,11 +22,11 @@
 //! 4. [`Enumeration`] walks every path up to a length bound and judges each with
 //!    [`consistent`]. It cross-checks [`Exact`]: every pair it finds, the exact check must find.
 //!
-//! The inputs ([`Input`]) are (a) tables generated at random within D1's invariants
+//! The inputs ([`Input`]) are (a) tables generated at random within the tables' invariants
 //! ([`random_tables`]), (b) hand-edited tables ([`hand_edited_tables`]), and (c) indexes of
 //! the `.tnt` corpus and of small generated programs ([`corpus`], [`generated_programs`]),
 //! each indexed in both [`CondMode`]s: Cartesian mode's coarser conditions are what the index
-//! saves in that mode, and the query must honour them as saved (R5).
+//! saves in that mode, and the query must honour them as saved.
 //!
 //! Readings of the definition where it leaves a choice are marked "Reading:" below.
 
@@ -712,10 +712,10 @@ fn guard_row(
     )
 }
 
-/// Tables generated from `seed` within D1's invariants: every `cond_id` a row names has its
-/// `cond_guard` rows (`TRUE`, in `settle.cond_id`, is null), every guard is over a parameter of its
-/// function, and every `settle` row is at a call of `call` and names a guard of one of its
-/// callees. All access paths are empty.
+/// Tables generated from `seed` within the conditional tables' invariants: every `cond_id` a
+/// row names has its `cond_guard` rows (`TRUE`, in `settle.cond_id`, is null), every guard is
+/// over a parameter of its function, and every `settle` row is at a call of `call` and names
+/// a guard of one of its callees. All access paths are empty.
 ///
 /// Two to four functions, each with one or two parameters and a return, all `Shared` but now
 /// and then a `Copied` one; two locals; up to two call sites, each to one or two functions
@@ -873,10 +873,11 @@ fn random_tables(seed: u64) -> QueryFacts {
     facts
 }
 
-/// Checks D1's invariants on `facts`: every condition a `cond_edge`, `cond_call` or `settle`
-/// row names has `cond_guard` rows (`settle.cond_id` may be null, `true`), over its row's
-/// function, its guards numbered `0..n`; every `settle` row is at a call of `call`, for a guard
-/// of one of the call's callees, with its `by` a guard of the caller.
+/// Checks the conditional tables' invariants on `facts`: every condition a `cond_edge`,
+/// `cond_call` or `settle` row names has `cond_guard` rows (`settle.cond_id` may be null,
+/// `true`), over its row's function, its guards numbered `0..n`; every `settle` row is at a
+/// call of `call`, for a guard of one of the call's callees, with its `by` a guard of the
+/// caller.
 fn check_invariants(facts: &QueryFacts) {
     let mut numbers: HashMap<CondId, BTreeSet<u32>> = HashMap::new();
     for r in &facts.cond_guard {
@@ -1409,8 +1410,8 @@ fn the_path_check_accepts_unconditional_paths_and_rejects_an_unsettled_call() {
     );
 }
 
-/// A `cond_edge` row gets the steps an `assign` row of its shape gets, under its condition
-/// (D7): the oracle goes back along a conditional load (the field-alias back-flow) and a
+/// A `cond_edge` row gets the steps an `assign` row of its shape gets, under its condition:
+/// the oracle goes back along a conditional load (the field-alias back-flow) and a
 /// conditional whole copy (the object hop) to `h`'s formal and returns to the caller that
 /// discharges the guard, and not to the one that fails it ([`conditional_alias_tables`]).
 #[test]

@@ -177,7 +177,7 @@ fn only_rows_that_hold_always_are_saved() {
         result.settle
     );
 
-    // D1's invariants.
+    // The conditional tables' invariants (`IndexResult::check_conditions`).
     let targets: BTreeSet<(FunctionId, InsnId, FunctionId)> = result
         .final_call(&facts.call)
         .iter()

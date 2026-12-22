@@ -2,7 +2,7 @@
 //!
 //! `summary` and `assign` keep only the rows that hold always. `resolved_call` and `intent_pair`
 //! keep every decision with its condition dropped, so other readers of them see every callee.
-//! The conditions are in four tables of their own (design D1): `cond_edge`, the edges `assign`
+//! The conditions are in four tables of their own: `cond_edge`, the edges `assign`
 //! drops, one row per alternative condition; `cond_call`, the call and send decisions that hold
 //! only under a condition, one row per alternative; `settle`, how each call meets each guard of
 //! its callee that a saved condition needs ([`crate::settle`]); and `cond_guard`, the guards of

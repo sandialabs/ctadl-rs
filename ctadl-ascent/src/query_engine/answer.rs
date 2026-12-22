@@ -399,8 +399,8 @@ pub(crate) fn answer_counted(
             searches.search(g, starts, targets, shared, query.each_sink, key);
         }
     }
-    // An index with no conditional edge or call is searched as one without conditions (D7 of
-    // the design): the same states, keys and memory.
+    // An index with no conditional edge or call is searched as one without conditions: the
+    // same states, keys and memory.
     if graph.has_conditions() {
         let cond = CondGraph::new(graph);
         run(
@@ -2157,12 +2157,12 @@ mod tests {
         );
     }
 
-    // The conditional cases (D6's step rules, the requirements' "Consistent"). Function 2 is
+    // The conditional cases (the step rules of [`CondState`]; "consistent" as `docs/query.md`'s
+    // `Paths` says). Function 2 is
     // `h`: it calls through its formal `x1` (0), and the index derives the flow `t = u`, from
     // formal 1 to the local `t`, only under condition 0, the single guard `x1 = ptr<first>`
     // (function 9 stands for `first`). A caller meets a guard at a call when `settle` has a
-    // row for that call and guard, and fails it when it has none. Today's query ignores the
-    // conditional tables, so each case is red until Phase 9.
+    // row for that call and guard, and fails it when it has none.
 
     /// `h`'s function id.
     const H: u32 = 2;
@@ -2248,7 +2248,7 @@ mod tests {
         (FunctionId::new(func), var, Path::empty())
     }
 
-    /// R1: a caller that meets `h`'s guard at its call makes `h`'s conditional edge hold. The
+    /// A caller that meets `h`'s guard at its call makes `h`'s conditional edge hold. The
     /// source is the actual for `u` at function 1's call 1, which discharges the guard; the
     /// sink is `t` in `h`. The path enters `h` by the call and takes `t = u`.
     #[test]
@@ -2268,7 +2268,7 @@ mod tests {
         );
     }
 
-    /// R2: a caller that fails `h`'s guard does not make the conditional edge hold. Function 1's
+    /// A caller that fails `h`'s guard does not make the conditional edge hold. Function 1's
     /// call 1 discharges the guard and function 3's call 2 has no `settle` row; each passes a
     /// source in `u`, and only function 1's reaches `t`.
     #[test]
@@ -2289,7 +2289,7 @@ mod tests {
         );
     }
 
-    /// R1 at depth: `h`'s guard is settled two calls up. `fwd` (function 4) forwards its
+    /// At depth: `h`'s guard is settled two calls up. `fwd` (function 4) forwards its
     /// formals 0 and 1 to `h` at its call 4, whose `settle` row renames the guard onto `fwd`'s
     /// own guard `x1 = ptr<first>` (condition 1). Function 1's call 3 of `fwd` discharges that
     /// one; function 3's call 5 has no row. Each passes a source in `u`.
@@ -2325,7 +2325,7 @@ mod tests {
         );
     }
 
-    /// R3: a path that never crosses the call into `h` leaves `h`'s guard open, and an open
+    /// A path that never crosses the call into `h` leaves `h`'s guard open, and an open
     /// guard is allowed. No call meets the guard: function 1's call 1 and function 3's call 2
     /// have no `settle` row. One source is `h`'s own formal `u`; the other is function 1's `a`,
     /// stored into the global `$g`, which `h` reads into `s`, and `t = s` is conditional too.
@@ -2383,7 +2383,7 @@ mod tests {
         );
     }
 
-    /// R2's call clause: a callee the index decided only under a condition is not entered from a
+    /// Conditional calls: a callee the index decided only under a condition is not entered from a
     /// caller that fails it. `k` (function 5) calls `h` at its call 6 through its formal 0, a
     /// decision that holds only under `k`'s guard `x = ptr<first>` (condition 2), and passes its
     /// formal 1 as `h`'s formal 0, the sink. Function 1's call 7 of `k` discharges the guard;
