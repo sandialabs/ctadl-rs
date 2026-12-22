@@ -48,11 +48,14 @@ use std::hash::BuildHasherDefault;
 
 use rustc_hash::FxHasher;
 
-use ctadl_ir::graph::Visit;
 use ctadl_ir::graph::sweep::SweepScratch;
+use ctadl_ir::graph::{LazyAnnotation, Visit};
 
 use super::QueryEndpoint;
-use super::compact::{Absorption, CompactGraph, CompactNode, SharedVertices, VarId, ends_in_value};
+use super::compact::{
+    Absorption, CompactGraph, CompactNode, CondGraph, SharedVertices, StepLabel, TaintGraph, VarId,
+    cond_state_key, ends_in_value, taint_state_key,
+};
 use super::search::{HashMap, ObjectScope, TaintNode, TaintVertex};
 use crate::facts::{FlowEdge, FormalIndex, FunctionId, Path, TaintDirection, TaintLevel};
 use crate::graphviz::index_vertex_cmp;
@@ -367,17 +370,60 @@ pub(crate) fn answer_counted(
     };
     searches.stats.shared_vertices += shared.len();
     let starts: Vec<CompactNode> = starts.into_iter().map(|n| shared.start(n)).collect();
-    if query.each_source {
-        for start in &starts {
-            searches.search(
-                std::slice::from_ref(start),
-                &targets,
-                &shared,
-                query.each_sink,
-            );
+    // The searches of the query, on graph `g` with states annotated by `A`, keyed by `key`.
+    fn run<G, A, K>(
+        searches: &mut Searches<'_>,
+        g: &G,
+        query: &ResolvedQuery,
+        starts: &[CompactNode],
+        targets: &Targets,
+        shared: &SharedVertices,
+        key: impl Fn(&CompactNode, &A) -> K + Copy,
+    ) where
+        G: TaintGraph,
+        A: LazyAnnotation<G>,
+        K: Eq + std::hash::Hash,
+    {
+        if query.each_source {
+            for start in starts {
+                searches.search(
+                    g,
+                    std::slice::from_ref(start),
+                    targets,
+                    shared,
+                    query.each_sink,
+                    key,
+                );
+            }
+        } else {
+            searches.search(g, starts, targets, shared, query.each_sink, key);
         }
+    }
+    // An index with no conditional edge or call is searched as one without conditions: the
+    // same states, keys and memory.
+    if graph.has_conditions() {
+        let cond = CondGraph::new(graph);
+        run(
+            &mut searches,
+            &cond,
+            query,
+            &starts,
+            &targets,
+            &shared,
+            cond_state_key,
+        );
+        let (contexts, transitions) = cond.counts();
+        log::debug!("QUERY_CONTEXTS contexts={contexts} transitions={transitions}");
     } else {
-        searches.search(&starts, &targets, &shared, query.each_sink);
+        run(
+            &mut searches,
+            graph,
+            query,
+            &starts,
+            &targets,
+            &shared,
+            taint_state_key,
+        );
     }
     let mut paths = searches.paths;
     let absorption = |p: &QueryPath| p.absorbed.map(|a| (a.callee, a.argument));
@@ -462,14 +508,23 @@ impl Searches<'_> {
     /// One search from `starts`, appending its flow paths: one per target vertex, or absorption,
     /// when `each_sink`, otherwise the first one found. A state on a target vertex, or on a
     /// variable with absorptions, is a target unless it is home ([`SharedVertices::is_home`]).
-    fn search(
+    /// The search runs on `g`, whose compact graph is the answer's, and its states carry an
+    /// `A`, whose visited key is `key`.
+    fn search<G, A, K>(
         &mut self,
+        g: &G,
         starts: &[CompactNode],
         targets: &Targets,
         shared: &SharedVertices,
         each_sink: bool,
-    ) {
+        key: impl Fn(&CompactNode, &A) -> K + Copy,
+    ) where
+        G: TaintGraph,
+        A: LazyAnnotation<G>,
+        K: Eq + std::hash::Hash,
+    {
         let graph = self.graph;
+        debug_assert!(std::ptr::eq(g.compact(), graph));
         let any_origin = starts.iter().any(|n| n.origin().is_some());
         let check_origin = |n: &CompactNode| {
             debug_assert!(
@@ -484,7 +539,7 @@ impl Searches<'_> {
                 // whatever its level, scope or call/return state, so the targets come back one
                 // per vertex. A home state does not count as a visit.
                 let mut seen: HashSet<CompactVertex> = HashSet::default();
-                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                g.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let vertex = compact_vertex(n);
                     let target =
@@ -494,7 +549,7 @@ impl Searches<'_> {
                 })
             }
             Targets::Absorptions => {
-                graph.sweep(&mut self.scratch, starts.iter().copied(), |n, _| {
+                g.sweep(&mut self.scratch, starts.iter().copied(), key, |n, _| {
                     check_origin(n);
                     let target = reached.visit(graph, shared, n, each_sink);
                     Visit {
@@ -538,7 +593,7 @@ impl Searches<'_> {
                         .map(|&i| {
                             let st = &search.states[i as usize];
                             (
-                                st.edge.expect("a state after the first has an edge"),
+                                st.edge.expect("a state after the first has an edge").edge(),
                                 vertex_of(&graph.taint_node(&st.node)),
                             )
                         })
@@ -582,8 +637,9 @@ mod tests {
 
     use super::*;
     use crate::facts::{
-        CallArgId, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, GLOBAL_FRAME,
-        GlobalId, InsnId, Label, PackedInsnSiteId, Path, RETURN_INDEX,
+        CallArgId, CallTargetObjectKind, CondId, FlowVariable, FlowVertex, FormalIndex, FormalType,
+        FunctionId, GLOBAL_FRAME, GlobalId, GuardKind, InsnId, Label, PackedInsnSiteId, Path,
+        RETURN_INDEX, schema,
     };
     use crate::models::portcullis::parse::parse_program;
     use crate::query_engine::search::tests::{
@@ -2098,6 +2154,263 @@ mod tests {
                 steps: vec![(FlowEdge::Return(site(1)), returned_to)],
                 absorbed: None,
             }]
+        );
+    }
+
+    // The conditional cases (the step rules of [`CondState`]; "consistent" as `docs/query.md`'s
+    // `Paths` says). Function 2 is `h`: it calls through its formal `x1` (0), and the index
+    // derives the flow `t = u`, from formal 1 to the local `t`, only under condition 0, the
+    // single guard `x1 = ptr<first>` (function 9 stands for `first`). A caller meets a guard at
+    // a call when `settle` has a row for that call and guard, and fails it when it has none.
+
+    /// `h`'s function id.
+    const H: u32 = 2;
+
+    /// The condition that holds always: a null `settle.cond_id`, a `settle` row's caller
+    /// condition for an outright discharge.
+    const TRUE: Option<CondId> = None;
+
+    /// The `cond_guard` row of condition `cond`, the single guard over `var` of `func` that it
+    /// holds `ptr<first>`.
+    fn guard_row(func: u32, cond: u32, var: FlowVariable) -> schema::cond_guard::Record {
+        (
+            FunctionId::new(func),
+            CondId(cond),
+            0,
+            GuardKind::Class,
+            var,
+            Path::empty(),
+            Some(CallTargetObjectKind::FunctionId(FunctionId::new(9)).into()),
+            None,
+        )
+    }
+
+    /// The `settle` row by which the call at `insn` of `caller` meets the callee's guard
+    /// `guard` outright.
+    fn discharge(caller: u32, insn: u64, guard: u32) -> schema::settle::Record {
+        (
+            FunctionId::new(caller),
+            InsnId::new(insn),
+            CondId(guard),
+            None,
+            TRUE,
+        )
+    }
+
+    /// The call site `insn` of `func`.
+    fn at(func: u32, insn: u64) -> PackedInsnSiteId {
+        PackedInsnSiteId::try_from_parts(FunctionId::new(func), InsnId::new(insn)).unwrap()
+    }
+
+    /// The actual passed for formal `k` at call instruction `insn` (`-1`: the call's return).
+    fn arg(insn: u64, k: i16) -> FlowVariable {
+        FlowVariable::call_actual(InsnId::new(insn), FormalIndex::new(k))
+    }
+
+    /// `h` with its formals `x1` (0), `u` (1) and its return, all `Shared`, called at each of
+    /// `calls` (`(caller, insn)`), and its conditional edge `t = u` under condition 0. No
+    /// `settle` row: each case says which calls meet the guard.
+    fn cond_facts(calls: &[(u32, u64)], endpoints: Vec<QueryEndpoint>) -> QueryFacts {
+        let (h, e) = (FunctionId::new(H), Path::empty());
+        let mut facts = QueryFacts {
+            formal_param: vec![
+                (h, formal(0), FormalType::Shared),
+                (h, formal(1), FormalType::Shared),
+                (h, formal(RETURN_INDEX), FormalType::Shared),
+            ],
+            call: calls.iter().map(|&(f, insn)| (at(f, insn), h)).collect(),
+            paths: vec![(e,)],
+            cond_edge: vec![(h, local("t"), e, formal(1), e, CondId(0))],
+            cond_guard: vec![guard_row(H, 0, formal(0))],
+            endpoints: endpoints.into_iter().map(|ep| (ep,)).collect(),
+            ..Default::default()
+        };
+        merge_endpoints(&mut facts.endpoints);
+        facts
+    }
+
+    /// The `(source vertex, sink vertex)` pairs the query `each source -> each sink` finds, in
+    /// content order.
+    fn found(facts: &QueryFacts) -> Vec<(TaintVertex, TaintVertex)> {
+        let mut pairs: Vec<_> = run(facts, "query(each source -> each sink);")
+            .iter()
+            .map(|p| (vertex_of(&p.start), p.sink))
+            .collect();
+        pairs.sort_by(|a, b| {
+            index_vertex_cmp(&a.0, &b.0).then_with(|| index_vertex_cmp(&a.1, &b.1))
+        });
+        pairs
+    }
+
+    /// `(function, variable)` at the empty path.
+    fn vx(func: u32, var: FlowVariable) -> TaintVertex {
+        (FunctionId::new(func), var, Path::empty())
+    }
+
+    /// A caller that meets `h`'s guard at its call makes `h`'s conditional edge hold. The
+    /// source is the actual for `u` at function 1's call 1, which discharges the guard; the
+    /// sink is `t` in `h`. The path enters `h` by the call and takes `t = u`.
+    #[test]
+    fn conditional_edge_found_when_caller_meets_guard() {
+        let mut facts = cond_facts(
+            &[(1, 1)],
+            vec![
+                on(1, arg(1, 1), TaintDirection::Forward),
+                on(H, local("t"), TaintDirection::Backward),
+            ],
+        );
+        facts.settle = vec![discharge(1, 1, 0)];
+        assert_eq!(
+            found(&facts),
+            [(vx(1, arg(1, 1)), vx(H, local("t")))],
+            "the edge holds under the call that discharges its guard"
+        );
+    }
+
+    /// A caller that fails `h`'s guard does not make the conditional edge hold. Function 1's
+    /// call 1 discharges the guard and function 3's call 2 has no `settle` row; each passes a
+    /// source in `u`, and only function 1's reaches `t`.
+    #[test]
+    fn conditional_edge_pruned_when_caller_fails_guard() {
+        let mut facts = cond_facts(
+            &[(1, 1), (3, 2)],
+            vec![
+                on(1, arg(1, 1), TaintDirection::Forward),
+                on(3, arg(2, 1), TaintDirection::Forward),
+                on(H, local("t"), TaintDirection::Backward),
+            ],
+        );
+        facts.settle = vec![discharge(1, 1, 0)];
+        assert_eq!(
+            found(&facts),
+            [(vx(1, arg(1, 1)), vx(H, local("t")))],
+            "only the caller that meets the guard reaches the sink"
+        );
+    }
+
+    /// At depth: `h`'s guard is settled two calls up. `fwd` (function 4) forwards its
+    /// formals 0 and 1 to `h` at its call 4, whose `settle` row renames the guard onto `fwd`'s
+    /// own guard `x1 = ptr<first>` (condition 1). Function 1's call 3 of `fwd` discharges that
+    /// one; function 3's call 5 has no row. Each passes a source in `u`.
+    #[test]
+    fn guard_settled_two_calls_up() {
+        let (fwd, e) = (FunctionId::new(4), Path::empty());
+        let mut facts = cond_facts(
+            &[(4, 4)],
+            vec![
+                on(1, arg(3, 1), TaintDirection::Forward),
+                on(3, arg(5, 1), TaintDirection::Forward),
+                on(H, local("t"), TaintDirection::Backward),
+            ],
+        );
+        facts.formal_param.extend([
+            (fwd, formal(0), FormalType::Shared),
+            (fwd, formal(1), FormalType::Shared),
+        ]);
+        facts.call.extend([(at(1, 3), fwd), (at(3, 5), fwd)]);
+        facts.assign = vec![
+            (fwd, arg(4, 0), e, formal(0), e),
+            (fwd, arg(4, 1), e, formal(1), e),
+        ];
+        facts.cond_guard.push(guard_row(4, 1, formal(0)));
+        facts.settle = vec![
+            (fwd, InsnId::new(4), CondId(0), Some(CondId(1)), TRUE),
+            discharge(1, 3, 1),
+        ];
+        assert_eq!(
+            found(&facts),
+            [(vx(1, arg(3, 1)), vx(H, local("t")))],
+            "the guard renamed at `fwd`'s call is discharged by function 1's and failed by 3's"
+        );
+    }
+
+    /// A path that never crosses the call into `h` leaves `h`'s guard open, and an open
+    /// guard is allowed. No call meets the guard: function 1's call 1 and function 3's call 2
+    /// have no `settle` row. One source is `h`'s own formal `u`; the other is function 1's `a`,
+    /// stored into the global `$g`, which `h` reads into `s`, and `t = s` is conditional too.
+    /// Both reach `t`: the first starts in `h`, the second arrives by a global step.
+    #[test]
+    fn open_guard_allows_path() {
+        let (h, e) = (FunctionId::new(H), Path::empty());
+        let g = FlowVariable::global(GlobalId::new("g"));
+        let mut facts = cond_facts(
+            &[(1, 1), (3, 2)],
+            vec![
+                on(H, formal(1), TaintDirection::Forward),
+                on(1, local("a"), TaintDirection::Forward),
+                on(H, local("t"), TaintDirection::Backward),
+            ],
+        );
+        facts.assign = vec![
+            (FunctionId::new(1), g, e, local("a"), e),
+            (h, local("s"), e, g, e),
+        ];
+        facts
+            .cond_edge
+            .push((h, local("t"), e, local("s"), e, CondId(0)));
+        let mut expected = vec![
+            (vx(H, formal(1)), vx(H, local("t"))),
+            (vx(1, local("a")), vx(H, local("t"))),
+        ];
+        expected.sort_by(|a, b| index_vertex_cmp(&a.0, &b.0));
+        assert_eq!(found(&facts), expected, "an open guard does not prune");
+    }
+
+    /// The return rule: a guard the path assumed while it was free in `h` must be settled by
+    /// the call it returns through. The source is `h`'s local `s`, and `h`'s return is `s`
+    /// only under condition 0. Function 1's call 1 discharges the guard and function 3's call
+    /// 2 has no row; the sinks are the two calls' return values. Only function 1's is reached.
+    #[test]
+    fn return_must_settle_assumed_guard() {
+        let (h, e) = (FunctionId::new(H), Path::empty());
+        let mut facts = cond_facts(
+            &[(1, 1), (3, 2)],
+            vec![
+                on(H, local("s"), TaintDirection::Forward),
+                on(1, arg(1, RETURN_INDEX), TaintDirection::Backward),
+                on(3, arg(2, RETURN_INDEX), TaintDirection::Backward),
+            ],
+        );
+        facts
+            .cond_edge
+            .push((h, formal(RETURN_INDEX), e, local("s"), e, CondId(0)));
+        facts.settle = vec![discharge(1, 1, 0)];
+        assert_eq!(
+            found(&facts),
+            [(vx(H, local("s")), vx(1, arg(1, RETURN_INDEX)))],
+            "the return through the call that fails the guard is pruned"
+        );
+    }
+
+    /// Conditional calls: a callee the index decided only under a condition is not entered from a
+    /// caller that fails it. `k` (function 5) calls `h` at its call 6 through its formal 0, a
+    /// decision that holds only under `k`'s guard `x = ptr<first>` (condition 2), and passes its
+    /// formal 1 as `h`'s formal 0, the sink. Function 1's call 7 of `k` discharges the guard;
+    /// function 3's call 8 has no row. Each passes a source as `k`'s formal 1.
+    #[test]
+    fn conditional_call_not_entered_from_failing_caller() {
+        let (k, h, e) = (FunctionId::new(5), FunctionId::new(H), Path::empty());
+        let mut facts = cond_facts(
+            &[(5, 6)],
+            vec![
+                on(1, arg(7, 1), TaintDirection::Forward),
+                on(3, arg(8, 1), TaintDirection::Forward),
+                on(H, formal(0), TaintDirection::Backward),
+            ],
+        );
+        facts.formal_param.extend([
+            (k, formal(0), FormalType::Shared),
+            (k, formal(1), FormalType::Shared),
+        ]);
+        facts.call.extend([(at(1, 7), k), (at(3, 8), k)]);
+        facts.assign = vec![(k, arg(6, 0), e, formal(1), e)];
+        facts.cond_call = vec![(k, InsnId::new(6), h, CondId(2))];
+        facts.cond_guard.push(guard_row(5, 2, formal(0)));
+        facts.settle = vec![discharge(1, 7, 2)];
+        assert_eq!(
+            found(&facts),
+            [(vx(1, arg(7, 1)), vx(H, formal(0)))],
+            "the conditional call is entered only from the caller that meets its condition"
         );
     }
 }

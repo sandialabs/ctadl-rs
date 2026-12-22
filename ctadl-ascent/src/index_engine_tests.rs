@@ -260,6 +260,10 @@ fn assert_same_rows(context: &str, a: SimpleRun, b: SimpleRun) {
             global_flow,
             deep_summary,
             deep_assign,
+            cond_edge,
+            cond_call,
+            cond_guard,
+            settle,
             stats: _,
         },
         Relations {
@@ -288,6 +292,10 @@ fn assert_same_rows(context: &str, a: SimpleRun, b: SimpleRun) {
     assert_same_relation(context, "global_flow", global_flow, b.global_flow);
     assert_same_relation(context, "deep_summary", deep_summary, b.deep_summary);
     assert_same_relation(context, "deep_assign", deep_assign, b.deep_assign);
+    assert_same_relation(context, "cond_edge", cond_edge, b.cond_edge);
+    assert_same_relation(context, "cond_call", cond_call, b.cond_call);
+    assert_same_relation(context, "cond_guard", cond_guard, b.cond_guard);
+    assert_same_relation(context, "settle", settle, b.settle);
     assert_same_relation(context, "points", points, r.points);
     assert_same_relation(context, "edge", edge, r.edge);
     assert_same_relation(context, "pub_edge", pub_edge, r.pub_edge);
@@ -1299,6 +1307,10 @@ mod globals {
             assign: result.assign_like,
             deep_assign: result.deep_assign,
             paths: result.paths,
+            cond_edge: result.cond_edge,
+            cond_call: result.cond_call,
+            cond_guard: result.cond_guard,
+            settle: result.settle,
             query: Default::default(),
             wildcard_sinks: Vec::new(),
             sanitizers: Vec::new(),

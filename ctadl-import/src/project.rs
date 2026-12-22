@@ -206,7 +206,11 @@ pub const PROJECT_CONFIG_FILE: &str = "project_config.json";
 ///   saved path may hold an index segment, `.[c]` or `.[π]`, which an older reader rejects;
 ///   `index_config.json`'s engine record no longer has `alias_rule` or `hybrid_context`, which
 ///   an older reader requires.
-pub const INDEX_FORMAT_VERSION: &str = "9";
+/// - `10`: the index gained the conditional tables, which loading an index result now requires:
+///   `cond_edge.parquet` and `cond_call.parquet`, the flows and call decisions that hold only
+///   under a condition; `cond_guard.parquet`, each condition's guards; and `settle.parquet`, how
+///   each call meets its callee's guards.
+pub const INDEX_FORMAT_VERSION: &str = "10";
 
 /// The front-end convention options set in the environment to something other than their
 /// default, for [`ArtifactImport::conventions`]. pcode's `CTADL_EXP_INT_ARITH` (`value` by

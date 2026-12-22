@@ -5,11 +5,12 @@ use std::path::Path as FsPath;
 
 use ctadl_index::facts::schema::Table;
 
+use crate::cond::{CondMap, Conditions};
 use crate::insn::{InsnMap, Signatures};
 use crate::names::{FunctionNames, ImportNames};
 use crate::render::Cx;
 use crate::report::{Filters, Report, UnknownFile};
-use crate::table::{FunctionFilter, LoadCx, TablePair, diff_one, needs_insns};
+use crate::table::{FunctionFilter, LoadCx, TablePair, diff_one, needs_conds, needs_insns};
 use crate::{Error, Side, error_chain};
 
 /// What to compare and how much to print.
@@ -91,7 +92,17 @@ pub fn diff_index(a: &FsPath, b: &FsPath, opts: &Options) -> Result<Report, Erro
         (Signatures::empty(), [InsnMap::empty(), InsnMap::empty()])
     };
 
-    let cx = Cx::new(&sigs);
+    let (conds, cond_maps) = if selected.iter().any(|&t| needs_conds(t)) {
+        CondMap::build_both(
+            [a, b],
+            [present(0, Table::CondGuard), present(1, Table::CondGuard)],
+            [&fns[0], &fns[1]],
+        )?
+    } else {
+        (Conditions::empty(), [CondMap::empty(), CondMap::empty()])
+    };
+
+    let cx = Cx::new(&sigs, &conds);
     let mut filter = FunctionFilter::new(opts.function.as_deref());
     let mut tables = Vec::new();
     for t in selected {
@@ -105,6 +116,7 @@ pub fn diff_index(a: &FsPath, b: &FsPath, opts: &Options) -> Result<Report, Erro
                     fns: &fns[i],
                     imports: &imports[i],
                     insns: &insns[i],
+                    conds: &cond_maps[i],
                 }
             }),
             cx: &cx,

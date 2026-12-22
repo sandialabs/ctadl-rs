@@ -1,0 +1,59 @@
+// A call the index decides only under a condition. `h` calls through its formal `x1`: the call
+// resolves to `first` only under `x1 = ptr<first>`, and to `second` only under
+// `x1 = ptr<second>`. `main` passes `ptr<first>` with a `U` in `u`, so `first` is entered with
+// `U` in `a`, and `sink(ka, U)` on `ka = keep(a)` is reached.
+//
+// `main2` passes `ptr<second>` with a `W` in `u`. From that caller `first` is never entered, so
+// `errsink(ka, W)` in `first` must stay silent; a query that entered every decided callee from
+// every caller of `h` would report it. Likewise `second` is entered only from `main2`, whose `v`
+// holds no `V`, so `errsink(kb, V)` in `second` stays silent too.
+//
+// The checks are on locals of the callees that `keep` returns, not on their formals or copies of
+// them. A sink on a formal (or a copy of one) is checked at the caller's argument to the call,
+// which `first` and `second` share, so reaching it would not need the call to be entered.
+
+def keep(z):1 {
+start:
+  return z;
+}
+
+def first(a, b):1 {
+start:
+  ka = keep(a);
+  sink(ka, U);
+  errsink(ka, W);
+  return a;
+}
+
+def second(a, b):1 {
+start:
+  kb = keep(b);
+  errsink(kb, V);
+  return b;
+}
+
+def h(x1, u, v) {
+start:
+  t = x1(u, v);
+  return;
+}
+
+def main() {
+start:
+  f = ptr<first>;
+  u = source(U);
+  v = source(V);
+  sink(v, V);
+  h(f, u, v);
+  return;
+}
+
+def main2() {
+start:
+  g = ptr<second>;
+  w = source(W);
+  sink(w, W);
+  c = 0;
+  h(g, w, c);
+  return;
+}

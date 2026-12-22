@@ -1814,12 +1814,17 @@ fn index_version_gate_rejects_an_index_from_before_the_gate() {
 
 /// An index in a format this build cannot read is refused, not misread: one from before
 /// globals were variables (format 7), with formal-only root columns in `summary.parquet` and no
-/// `globals.parquet`, and one the legacy engine wrote (format 8), whose tables are that engine's
-/// results and whose engine record states options this build no longer has.
+/// `globals.parquet`, one the legacy engine wrote (format 8), whose tables are that engine's
+/// results and whose engine record states options this build no longer has, and one from before
+/// the conditional tables (format 9), which has none of them.
 #[test]
 fn index_version_gate_rejects_an_index_from_an_older_format() {
     run_store_test(|| {
-        for (name, version) in [("gate_globals", "7"), ("gate_legacy", "8")] {
+        for (name, version) in [
+            ("gate_globals", "7"),
+            ("gate_legacy", "8"),
+            ("gate_simple", "9"),
+        ] {
             let project =
                 AnalysisProject::try_create(name, &["nonexistent_import"], SubImports::All)
                     .unwrap();
@@ -1829,7 +1834,7 @@ fn index_version_gate_rejects_an_index_from_an_older_format() {
                 Err(ctadl_import::Error::IncompatibleIndex {
                     found, expected, ..
                 }) => {
-                    assert_eq!((found.as_str(), expected.as_str()), (version, "9"));
+                    assert_eq!((found.as_str(), expected.as_str()), (version, "10"));
                 }
                 other => panic!("format {version}: expected IncompatibleIndex, got: {other:?}"),
             }

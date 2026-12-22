@@ -11,13 +11,14 @@ use rustc_hash::FxHashMap;
 
 use ctadl_index::facts::schema::{self, Table};
 use ctadl_index::facts::{
-    CallArgId, CallDispatchKey, CallTargetObject, FlowEdge, FlowVariable, FlowVariableKind,
+    CallArgId, CallDispatchKey, CallTargetObject, CondId, FlowEdge, FlowVariable, FlowVariableKind,
     FormalIndex, FunctionId, GlobalId, InsnId, IntentPairKind, PackedInsnSiteId, Path,
     QueryEndpoint, Root, Str, TaintState, labels_text,
 };
 use ctadl_index::index_engine::unpack_site;
 
 use crate::canon::{CanonEdge, CanonEndpoint, CanonTarget, CanonVar, ContentOrd, FType, FnName};
+use crate::cond::{CanonCond, CanonGuard, CondMap, Conditions, MaybeCond, canon_guard};
 use crate::insn::{CanonInsn, InsnMap};
 use crate::names::{FunctionNames, ImportNames};
 use crate::render::{Cx, Row};
@@ -60,6 +61,7 @@ pub(crate) struct LoadCx<'a> {
     pub(crate) fns: &'a FunctionNames,
     pub(crate) imports: &'a ImportNames,
     pub(crate) insns: &'a InsnMap,
+    pub(crate) conds: &'a CondMap,
 }
 
 impl LoadCx<'_> {
@@ -89,6 +91,20 @@ impl LoadCx<'_> {
                 CanonVar::CallArg(self.insn(f, arg.insn_id), arg.formal())
             }
         })
+    }
+
+    /// Condition `c`, by its guards. An id `cond_guard` does not hold is an error.
+    fn cond(&self, c: CondId) -> Result<CanonCond, String> {
+        self.conds.get(c)
+    }
+
+    /// Condition `c`, or `true` when there is none, as a null `settle.cond_id`.
+    fn maybe_true(&self, c: Option<CondId>) -> Result<CanonCond, String> {
+        c.map_or(Ok(Conditions::TRUE), |c| self.cond(c))
+    }
+
+    fn guard(&self, row: &schema::cond_guard::Record) -> Result<CanonGuard, String> {
+        canon_guard(self.fns, row)
     }
 
     fn target(&self, t: CallTargetObject) -> Result<CanonTarget, String> {
@@ -128,6 +144,8 @@ pub(crate) trait DiffTable {
     const TABLE: Table;
     /// Whether a row can name an instruction, so that the instruction maps are needed.
     const INSNS: bool;
+    /// Whether a row names a condition, so that the condition maps are needed.
+    const CONDS: bool = false;
     type Record: Debug;
     type Canon: Ord + ContentOrd + Row;
     fn try_load(dir: &FsPath) -> Result<Vec<Self::Record>, ctadl_index::error::Error>;
@@ -138,7 +156,7 @@ pub(crate) trait DiffTable {
 
 macro_rules! diff_table {
     (
-        $ty:ident, $module:ident, insns: $insns:expr,
+        $ty:ident, $module:ident, insns: $insns:expr, $(conds: $conds:expr,)?
         |$cx:ident, $row:pat_param| -> $canon:ty $body:block,
         function: |$c:ident| $func:expr
     ) => {
@@ -147,6 +165,7 @@ macro_rules! diff_table {
         impl DiffTable for $ty {
             const TABLE: Table = Table::$ty;
             const INSNS: bool = $insns;
+            $(const CONDS: bool = $conds;)?
             type Record = schema::$module::Record;
             type Canon = $canon;
 
@@ -231,6 +250,42 @@ mod tables {
         |cx, (f, insn, t)| -> (FnName, CanonInsn, FnName) {
             let f = cx.func(*f)?;
             Ok((f, cx.insn(f, *insn), cx.func(*t)?))
+        },
+        function: |r| Some(r.0)
+    );
+
+    diff_table!(CondEdge, cond_edge, insns: true, conds: true,
+        |cx, (f, dv, dp, sv, sp, c)| -> (FnName, CanonVar, Path, CanonVar, Path, CanonCond) {
+            let f = cx.func(*f)?;
+            Ok((f, cx.var(f, *dv)?, *dp, cx.var(f, *sv)?, *sp, cx.cond(*c)?))
+        },
+        function: |r| Some(r.0)
+    );
+
+    diff_table!(CondCall, cond_call, insns: true, conds: true,
+        |cx, (f, insn, t, c)| -> (FnName, CanonInsn, FnName, CanonCond) {
+            let f = cx.func(*f)?;
+            Ok((f, cx.insn(f, *insn), cx.func(*t)?, cx.cond(*c)?))
+        },
+        function: |r| Some(r.0)
+    );
+
+    // A guard is closed in its function, so its row names no instruction. Its guard number is
+    // its place among the canonical condition's guards.
+    diff_table!(CondGuard, cond_guard, insns: false, conds: true,
+        |cx, row| -> (FnName, CanonCond, u32, CanonGuard) {
+            let g = cx.guard(row)?;
+            Ok((g.function, cx.cond(row.1)?, cx.conds.place(row.1, row.2), g))
+        },
+        function: |r| Some(r.0)
+    );
+
+    diff_table!(Settle, settle, insns: true, conds: true,
+        |cx, (f, insn, g, by, c)|
+            -> (FnName, CanonInsn, CanonCond, MaybeCond, CanonCond) {
+            let f = cx.func(*f)?;
+            let by = MaybeCond(by.map(|b| cx.cond(b)).transpose()?);
+            Ok((f, cx.insn(f, *insn), cx.cond(*g)?, by, cx.maybe_true(*c)?))
         },
         function: |r| Some(r.0)
     );
@@ -356,34 +411,33 @@ mod tables {
     );
 }
 
+/// Evaluates `$e` with `$T` the [`DiffTable`] of `$table`.
+macro_rules! with_table {
+    ($table:expr, $T:ident => $e:expr) => {
+        with_table!(@arms $table, $T => $e;
+            FormalParam ActualParam Call Assign CallTargetAssign CalleeInfo CalleeResolvents
+            ResolvedCall CondEdge CondCall CondGuard Settle Summary DeepSummary DeepAssign
+            Globals GlobalFlow Paths Taint TaintEdge IndexSourceMap ImportId FunctionId
+            ExternalFunction IntentPair ManifestNode ManifestNodeChild ManifestNodeAttr)
+    };
+    (@arms $table:expr, $T:ident => $e:expr; $($v:ident)*) => {
+        match $table {
+            $(Table::$v => {
+                type $T = tables::$v;
+                $e
+            })*
+        }
+    };
+}
+
 /// Whether `table`'s rows can name an instruction.
 pub(crate) fn needs_insns(table: Table) -> bool {
-    match table {
-        Table::FormalParam => tables::FormalParam::INSNS,
-        Table::ActualParam => tables::ActualParam::INSNS,
-        Table::Call => tables::Call::INSNS,
-        Table::Assign => tables::Assign::INSNS,
-        Table::CallTargetAssign => tables::CallTargetAssign::INSNS,
-        Table::CalleeInfo => tables::CalleeInfo::INSNS,
-        Table::CalleeResolvents => tables::CalleeResolvents::INSNS,
-        Table::ResolvedCall => tables::ResolvedCall::INSNS,
-        Table::Summary => tables::Summary::INSNS,
-        Table::DeepSummary => tables::DeepSummary::INSNS,
-        Table::DeepAssign => tables::DeepAssign::INSNS,
-        Table::Globals => tables::Globals::INSNS,
-        Table::GlobalFlow => tables::GlobalFlow::INSNS,
-        Table::Paths => tables::Paths::INSNS,
-        Table::Taint => tables::Taint::INSNS,
-        Table::TaintEdge => tables::TaintEdge::INSNS,
-        Table::IndexSourceMap => tables::IndexSourceMap::INSNS,
-        Table::ImportId => tables::ImportId::INSNS,
-        Table::FunctionId => tables::FunctionId::INSNS,
-        Table::ExternalFunction => tables::ExternalFunction::INSNS,
-        Table::IntentPair => tables::IntentPair::INSNS,
-        Table::ManifestNode => tables::ManifestNode::INSNS,
-        Table::ManifestNodeChild => tables::ManifestNodeChild::INSNS,
-        Table::ManifestNodeAttr => tables::ManifestNodeAttr::INSNS,
-    }
+    with_table!(table, T => T::INSNS)
+}
+
+/// Whether `table`'s rows name a condition.
+pub(crate) fn needs_conds(table: Table) -> bool {
+    with_table!(table, T => T::CONDS)
 }
 
 /// Keeps the rows whose function's name contains a substring, deciding once per function.
@@ -506,30 +560,5 @@ pub(crate) fn diff_one(
     pair: &TablePair<'_>,
     filter: &mut FunctionFilter<'_>,
 ) -> Result<TableReport, Error> {
-    match table {
-        Table::FormalParam => diff_table::<tables::FormalParam>(pair, filter),
-        Table::ActualParam => diff_table::<tables::ActualParam>(pair, filter),
-        Table::Call => diff_table::<tables::Call>(pair, filter),
-        Table::Assign => diff_table::<tables::Assign>(pair, filter),
-        Table::CallTargetAssign => diff_table::<tables::CallTargetAssign>(pair, filter),
-        Table::CalleeInfo => diff_table::<tables::CalleeInfo>(pair, filter),
-        Table::CalleeResolvents => diff_table::<tables::CalleeResolvents>(pair, filter),
-        Table::ResolvedCall => diff_table::<tables::ResolvedCall>(pair, filter),
-        Table::Summary => diff_table::<tables::Summary>(pair, filter),
-        Table::DeepSummary => diff_table::<tables::DeepSummary>(pair, filter),
-        Table::DeepAssign => diff_table::<tables::DeepAssign>(pair, filter),
-        Table::Globals => diff_table::<tables::Globals>(pair, filter),
-        Table::GlobalFlow => diff_table::<tables::GlobalFlow>(pair, filter),
-        Table::Paths => diff_table::<tables::Paths>(pair, filter),
-        Table::Taint => diff_table::<tables::Taint>(pair, filter),
-        Table::TaintEdge => diff_table::<tables::TaintEdge>(pair, filter),
-        Table::IndexSourceMap => diff_table::<tables::IndexSourceMap>(pair, filter),
-        Table::ImportId => diff_table::<tables::ImportId>(pair, filter),
-        Table::FunctionId => diff_table::<tables::FunctionId>(pair, filter),
-        Table::ExternalFunction => diff_table::<tables::ExternalFunction>(pair, filter),
-        Table::IntentPair => diff_table::<tables::IntentPair>(pair, filter),
-        Table::ManifestNode => diff_table::<tables::ManifestNode>(pair, filter),
-        Table::ManifestNodeChild => diff_table::<tables::ManifestNodeChild>(pair, filter),
-        Table::ManifestNodeAttr => diff_table::<tables::ManifestNodeAttr>(pair, filter),
-    }
+    with_table!(table, T => diff_table::<T>(pair, filter))
 }

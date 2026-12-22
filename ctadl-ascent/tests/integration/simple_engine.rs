@@ -13,14 +13,17 @@ use std::process::Command;
 
 use ctadl_ascent::cli;
 use ctadl_ascent::facts::{
-    CallArgId, FlowVariable, FormalIndex, FunctionId, GLOBAL_FRAME, GlobalId, InsnId, IntentKind,
-    IntentPairKind, Path, Str,
+    CallArgId, CallTargetObject, CallTargetObjectKind, CondId, FlowVariable, FormalIndex,
+    FunctionId, GLOBAL_FRAME, GlobalId, GuardKind, InsnId, IntentKind, IntentPairKind, Path, Str,
 };
 use ctadl_ascent::index_engine::source_info::IndexSourceInfo;
 use ctadl_ascent::index_engine::{ACTION_PATH, Engine, IndexFacts, IndexResult, unpack_site};
 use ctadl_ascent::project::{AnalysisProject, ArtifactImport, ArtifactLanguage, SubImports};
 
-use crate::common::{arg, c_fixture, calls, deref, func_id, lower_c, ret, saved_tables, store_dir};
+use crate::common::{
+    GuardRow, arg, c_fixture, calls, cond_guards, deref, func_id, lower_c, ret, saved_tables,
+    store_dir,
+};
 
 /// [`lower_c`], then [`saved_tables`].
 fn index_c(src: &str) -> (IndexFacts, IndexSourceInfo, IndexResult) {
@@ -62,6 +65,13 @@ const APPLY: &str = r"
 /// A conditional row is in neither `summary` nor `assign`. `apply`'s flow from `x` to its
 /// return needs `f` to be `id`, so `apply` publishes no summary row for it and instantiates
 /// nothing at `f(x)`. At `use_id`, where the decision holds, the flow is a summary row.
+///
+/// The rows missing there are saved with their conditions. `apply`'s one conditional edge,
+/// `id`'s summary instantiated at `f(x)`, is a `cond_edge` row under the guard `f : id`, closed
+/// in `apply`. `use_id` passes `id`, so `settle` discharges that guard at its call, outright;
+/// `use_zero` passes `zero`, so nothing settles it there. Every condition a row names is
+/// defined in `cond_guard`, `true` is only a `settle` row's own (a null `cond_id`), and every
+/// guard is over a parameter of its function.
 #[test]
 fn only_rows_that_hold_always_are_saved() {
     let (facts, si, result) = index_c(APPLY);
@@ -97,6 +107,133 @@ fn only_rows_that_hold_always_are_saved() {
         "f(x)'s callee is decided by apply's callers, so no summary is instantiated there \
          unconditionally: {instantiated:#?}"
     );
+
+    // The rows missing above are saved with their conditions.
+    let site = site[0];
+    let guards = cond_guards(&result);
+    let guards_of = |c: &CondId| guards.get(c).cloned().unwrap_or_default();
+
+    let [(f, dst, dst_path, src, src_path, edge_cond)] = result.cond_edge.as_slice() else {
+        panic!(
+            "f(x)'s result gets x only if f is id: that is the one conditional edge, \
+             and it is in cond_edge: {:#?}",
+            result.cond_edge
+        );
+    };
+    assert_eq!(
+        (*f, *dst, *dst_path, *src, *src_path),
+        (
+            apply,
+            FlowVariable::call_root(site, ret()),
+            Path::EMPTY,
+            FlowVariable::call_root(site, arg(0)),
+            Path::EMPTY,
+        ),
+        "the conditional edge is f(x)'s result from its argument, in apply"
+    );
+
+    let f_is_id: BTreeSet<GuardRow> = [(
+        apply,
+        GuardKind::Class,
+        FlowVariable::from_root(arg(0)),
+        Path::EMPTY,
+        Some(CallTargetObject::from(CallTargetObjectKind::FunctionId(
+            id("id"),
+        ))),
+        None,
+    )]
+    .into();
+    assert_eq!(
+        guards_of(edge_cond),
+        f_is_id,
+        "the edge's condition is f : id, over apply's parameter f"
+    );
+
+    let call_of_apply = |caller| {
+        let c = calls(&facts, caller, apply);
+        assert_eq!(c.len(), 1, "one call of apply");
+        c[0]
+    };
+    let settling = |caller| -> Vec<_> {
+        let insn = call_of_apply(caller);
+        result
+            .settle
+            .iter()
+            .filter(|(q, t, g, _, _)| (*q, *t) == (caller, insn) && guards_of(g) == f_is_id)
+            .map(|(.., by, c)| (by.map(|b| guards_of(&b)), c.map(|c| guards_of(&c))))
+            .collect()
+    };
+    assert_eq!(
+        settling(use_id),
+        [(None, None)],
+        "use_id's call passes id, which discharges f : id outright (no by guard, under \
+         `true`, a null cond_id): {:#?}",
+        result.settle
+    );
+    assert_eq!(
+        settling(use_zero),
+        [],
+        "use_zero's call passes zero, which does not meet f : id: {:#?}",
+        result.settle
+    );
+
+    // The conditional tables' invariants (`IndexResult::check_conditions`).
+    let targets: BTreeSet<(FunctionId, InsnId, FunctionId)> = result
+        .final_call(&facts.call)
+        .iter()
+        .map(|(s, t)| {
+            let s = unpack_site(s);
+            (s.func_id, s.insn_id, *t)
+        })
+        .collect();
+    let mut named: Vec<(&str, CondId, Option<FunctionId>)> = Vec::new();
+    for (f, .., c) in &result.cond_edge {
+        named.push(("cond_edge", *c, Some(*f)));
+    }
+    for (f, .., c) in &result.cond_call {
+        named.push(("cond_call", *c, Some(*f)));
+    }
+    for (caller, insn, g, by, _) in &result.settle {
+        let callee = guards_of(g).first().map(|r| r.0);
+        assert!(
+            callee.is_some_and(|p| targets.contains(&(*caller, *insn, p))),
+            "a settle row's guard is a guard of a callee of its call: {:#?}",
+            guards_of(g)
+        );
+        named.push(("settle's callee guard", *g, callee));
+        named.extend(by.map(|b| ("settle's by guard", b, Some(*caller))));
+    }
+    for (caller, .., c) in &result.settle {
+        named.extend(c.map(|c| ("settle's condition", c, Some(*caller))));
+    }
+    for (table, c, func) in named {
+        let rows = guards_of(&c);
+        assert!(
+            !rows.is_empty(),
+            "{table} names {c:?}, which has no cond_guard rows"
+        );
+        assert!(
+            rows.iter().all(|r| Some(r.0) == func && r.2.is_formal()),
+            "{table}'s {c:?} has a guard that is not over a parameter of its function \
+             {func:?}: {rows:#?}"
+        );
+    }
+    for (caller, _, g, by, _) in &result.settle {
+        for c in std::iter::once(g).chain(by) {
+            let numbers: BTreeSet<u32> = result
+                .cond_guard
+                .iter()
+                .filter(|r| r.1 == *c)
+                .map(|r| r.2)
+                .collect();
+            assert_eq!(
+                numbers,
+                [0].into(),
+                "settle names a guard by a one-guard condition, at {caller:?}: {:#?}",
+                guards_of(c)
+            );
+        }
+    }
 }
 
 /// `assign` is grouped by function, in ascending order, and the global frame's rows, which

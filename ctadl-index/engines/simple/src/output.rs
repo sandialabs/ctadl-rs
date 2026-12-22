@@ -1,16 +1,25 @@
 //! The saved tables the query reads, built from the analysis's relations.
 //!
-//! The query never sees a condition, so `summary` and `assign` keep only the rows that hold
-//! always. `resolved_call` and `intent_pair` keep every decision, whatever its condition: a
-//! dropped conditional resolution would cut the query's entry into a callee.
+//! `summary` and `assign` keep only the rows that hold always. `resolved_call` and `intent_pair`
+//! keep every decision with its condition dropped, so other readers of them see every callee.
+//! The conditions are in four tables of their own: `cond_edge`, the edges `assign`
+//! drops, one row per alternative condition; `cond_call`, the call and send decisions that hold
+//! only under a condition, one row per alternative; `settle`, how each call meets each guard of
+//! its callee that a saved condition needs ([`crate::settle`]); and `cond_guard`, the guards of
+//! every condition those three name. `CondIds` numbers the conditions; the tables' own docs
+//! (`ctadl_index::facts::schema`) give their invariants.
 
 use std::collections::{HashMap, HashSet};
 
-use ctadl_index::facts::{FunctionId, InsnId, IntentKind, IntentPairKind};
+use ctadl_index::facts::schema;
+use ctadl_index::facts::{CondId, FunctionId, GuardKind, InsnId, IntentKind, IntentPairKind};
 use ctadl_index::index_engine::{AssignLikeRow, FunctionSummary, distinct_rows, mime_matches};
 
+use crate::access_path::AccessPath;
 use crate::analysis::HybridAnalysis;
-use crate::ir::{ACTION_FIELD, COMPONENT_FIELD, TYPE_FIELD};
+use crate::cond::{Cond, Guard};
+use crate::ir::{ACTION_FIELD, COMPONENT_FIELD, Proc, Stmt, TYPE_FIELD};
+use crate::settle::Settle;
 
 /// `summary`: the published flows `pub_edge` that hold always, between a formal (or return) and
 /// a formal or global root, among them every flow from a formal into a global, which `pub_edge`
@@ -35,8 +44,143 @@ pub fn assign(h: &HybridAnalysis) -> Vec<AssignLikeRow> {
     h.edge()
         .iter()
         .filter(|(.., cs)| cs.holds_always())
-        .filter(|(_, a, b, _)| !a.base.is_site() && !b.base.is_site())
+        .filter(|(_, a, b, _)| saved_edge(a, b))
         .map(|(p, a, b, _)| (*p, a.base, a.accessors, b.base, b.accessors))
+        .collect()
+}
+
+/// Whether the edge `a ⊇ b` can be saved: neither end is a deep-read site.
+fn saved_edge(a: &AccessPath, b: &AccessPath) -> bool {
+    !a.base.is_site() && !b.base.is_site()
+}
+
+/// The edges `cond_edge` saves, `(p, sup, sub, C)` once per alternative condition `C`: those
+/// `assign` drops, the edges that hold only under a condition, its site filter applied.
+pub fn conditional_edges(
+    h: &HybridAnalysis,
+) -> impl Iterator<Item = (Proc, &AccessPath, &AccessPath, &Cond)> {
+    h.edge()
+        .iter()
+        .filter(|(_, a, b, cs)| !cs.holds_always() && saved_edge(a, b))
+        .flat_map(|(p, a, b, cs)| cs.iter().map(move |c| (*p, a, b, c)))
+}
+
+/// The decisions `cond_call` saves, `(m, s, callee, C)` once per alternative condition `C`: the
+/// call and send decisions that hold only under a condition.
+pub fn conditional_calls(h: &HybridAnalysis) -> impl Iterator<Item = (Proc, Stmt, Proc, &Cond)> {
+    h.resolve()
+        .iter()
+        .filter(|(.., cs)| !cs.holds_always())
+        .flat_map(|(m, s, callee, cs)| cs.iter().map(move |c| (*m, *s, *callee, c)))
+}
+
+/// The four conditional tables of a run, their condition ids numbered together.
+#[derive(Default)]
+pub struct Conditional {
+    pub cond_edge: Vec<schema::cond_edge::Record>,
+    pub cond_call: Vec<schema::cond_call::Record>,
+    pub cond_guard: Vec<schema::cond_guard::Record>,
+    pub settle: Vec<schema::settle::Record>,
+}
+
+/// The conditional tables of the finished analysis `h` and its settlement `s`
+/// ([`HybridAnalysis::settle`]).
+pub fn conditional(h: &HybridAnalysis, s: &Settle) -> Conditional {
+    let mut ids = CondIds::default();
+    let cond_edge = cond_edge(h, &mut ids);
+    let cond_call = cond_call(h, &mut ids);
+    let settle = settle(s, &mut ids);
+    Conditional {
+        cond_edge,
+        cond_call,
+        cond_guard: ids.cond_guard(),
+        settle,
+    }
+}
+
+/// Dense condition ids, numbered in the order the conditions are first named, and each
+/// condition's `cond_guard` rows. A condition is a function's: its guards are over that
+/// function's parameters. `true` has no id.
+#[derive(Default)]
+struct CondIds {
+    ids: HashMap<(Proc, Cond), CondId>,
+    rows: Vec<schema::cond_guard::Record>,
+}
+
+impl CondIds {
+    /// The id of `c`, a condition of `f` that is not `true`.
+    fn id(&mut self, f: Proc, c: &Cond) -> CondId {
+        assert!(!c.is_always(), "`true` has no condition id");
+        let key = (f, c.clone());
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = CondId(u32::try_from(self.ids.len()).expect("fewer than 2^32 conditions"));
+        self.ids.insert(key, id);
+        for (i, g) in c.guards().iter().enumerate() {
+            let i = u32::try_from(i).expect("fewer than 2^32 guards");
+            let (var, path) = (g.path().base, g.path().accessors);
+            match g {
+                Guard::Class { .. } => self.rows.extend(
+                    g.classes()
+                        .iter()
+                        .map(|t| (f, id, i, GuardKind::Class, var, path, Some(*t), None)),
+                ),
+                Guard::IndexConst { .. } => self.rows.extend(
+                    g.consts()
+                        .iter()
+                        .map(|v| (f, id, i, GuardKind::IndexConst, var, path, None, Some(*v))),
+                ),
+                Guard::IndexAlloc { .. } => {
+                    self.rows
+                        .push((f, id, i, GuardKind::IndexAlloc, var, path, None, None))
+                }
+            }
+        }
+        id
+    }
+
+    /// The id of `c`, a condition of `f`, or `None` when it is `true`.
+    fn maybe_id(&mut self, f: Proc, c: &Cond) -> Option<CondId> {
+        (!c.is_always()).then(|| self.id(f, c))
+    }
+
+    /// The id of the condition of `f` that is the one guard `g`, as `settle` names a guard.
+    fn guard_id(&mut self, f: Proc, g: &Guard) -> CondId {
+        self.id(f, &Cond::from_guards([g.clone()]))
+    }
+
+    /// `cond_guard`: every named condition's guards, one row per outcome, in id order.
+    fn cond_guard(self) -> Vec<schema::cond_guard::Record> {
+        self.rows
+    }
+}
+
+/// `cond_edge`: [`conditional_edges`], in the relation's order.
+fn cond_edge(h: &HybridAnalysis, ids: &mut CondIds) -> Vec<schema::cond_edge::Record> {
+    conditional_edges(h)
+        .map(|(p, a, b, c)| (p, a.base, a.accessors, b.base, b.accessors, ids.id(p, c)))
+        .collect()
+}
+
+/// `cond_call`: [`conditional_calls`], in the relation's order.
+fn cond_call(h: &HybridAnalysis, ids: &mut CondIds) -> Vec<schema::cond_call::Record> {
+    conditional_calls(h)
+        .map(|(m, s, callee, c)| (m, s, callee, ids.id(m, c)))
+        .collect()
+}
+
+/// `settle`: each row of the settlement, `(caller, insn, callee's guard, by, condition)`, the
+/// guards named as one-guard conditions of their functions, and a condition that is `true` as
+/// null.
+fn settle(s: &Settle, ids: &mut CondIds) -> Vec<schema::settle::Record> {
+    s.settle
+        .iter()
+        .map(|(q, t, p, g, by, d)| {
+            let g = ids.guard_id(*p, g);
+            let by = by.as_ref().map(|b| ids.guard_id(*q, b));
+            (*q, *t, g, by, ids.maybe_id(*q, d))
+        })
         .collect()
 }
 

@@ -2338,3 +2338,37 @@ fn an_undecided_critical_site_has_no_edges() {
         set(&["⟨C1⟩:arg1.f ⊇ ⟨C1⟩:arg2 if {par_0@hc : Y}"])
     );
 }
+
+// =========================================================================
+// The saved settlement agrees with the report
+// =========================================================================
+
+/// Every conditional call decision of the file's programs that decide a call under a guard
+/// settles, by the saved `settle` rows, in exactly the functions where the report settles it:
+/// one call up (`critical_call`, `caller_decided`), through a renaming caller (`figure1`'s
+/// `mid`), through recursion (`recursive`) and through a chained guard (`chained_guard`).
+#[test]
+fn settle_agrees_with_report() {
+    for (name, prog) in [
+        ("figure1", figure1::program()),
+        ("recursive", recursive_program()),
+        ("chained_guard", chained_guard_program()),
+        ("families::chain(3, 2)", families::chain(3, 2)),
+        ("families::fanout(2, 2)", families::fanout(2, 2)),
+        ("families::fanin(2, 2)", families::fanin(2, 2)),
+        ("families::branching(2, 2)", families::branching(2, 2)),
+        ("critical_call", critical_call_program()),
+        (
+            "caller_decided_throw",
+            caller_decided_throw_program(&["Y", "Z"]),
+        ),
+        ("guarded_return", guarded_return_program(&["Y", "Z"], false)),
+        (
+            "caller_decided",
+            common::caller_decided_program(&["Y", "Z"]),
+        ),
+    ] {
+        let checked = common::settles_as_report(&run_hybrid(&prog));
+        assert!(checked > 0, "{name} decides no call under a guard");
+    }
+}

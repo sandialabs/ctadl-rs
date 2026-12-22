@@ -200,7 +200,13 @@ separately.
 - **Summaries.** Local flow between paths rooted at a function's formals, its return and the
   globals it reaches becomes a summary, instantiated at each call site by substituting actuals
   for formals. Calls and returns stay matched, and cost grows with the program, not with
-  calling contexts.
+  calling contexts. A flow inside a function, or a call's resolution, that holds only under a
+  condition on the function's formals (which function, class or key a formal holds; see
+  hybrid inlining, below) is saved with its condition, in tables of its own (`cond_edge`,
+  `cond_call`, `cond_guard`). A pass after the fixpoint saves, for each call, how the caller
+  meets each guard of the callee those conditions need: outright, or under a condition on the
+  caller's own formals (`settle`). The query takes these flows and calls only on paths
+  consistent with their conditions ([query.md](query.md#sets)).
 - **Deep reads.** A model can say that a result is computed from a whole object: `y.d <-* x.s`
   gives `y.d` the labels of `x.s` and of every path under it, at any depth, and nothing to
   `y.d`'s own fields ([ir.md](ir.md#models)). The index instantiates a deep summary at each

@@ -1,0 +1,60 @@
+// `funcptr_callee_local_sink.tnt` with the choice of function pointer made two calls further up.
+// `h` calls through its formal `x1`, and the edge `u -> t` inside `h` holds only under
+// `x1 = ptr<first>`. `fwd1` and `fwd2` only forward their formals, so the guard is renamed onto
+// `fwd1`'s formal, then onto `fwd2`'s, and `main` settles it by passing `ptr<first>` to `fwd2`.
+// In that context `u` flows to `t` and `sink(t, U)` in `h` is reached.
+//
+// `main2` passes `ptr<second>`, which returns its second argument, through the same chain, with a
+// `W` in the first: in that context `u` does not reach `t`, so `errsink(t, W)` must stay silent.
+// Neither context takes `v` to `t` along with a `V`, so `errsink(t, V)` stays silent too.
+
+def first(a, b):1 {
+start:
+  return a;
+}
+
+def second(a, b):1 {
+start:
+  return b;
+}
+
+def h(x1, u, v) {
+start:
+  t = x1(u, v);
+  sink(t, U);
+  errsink(t, V);
+  errsink(t, W);
+  return;
+}
+
+def fwd1(x1, u, v) {
+start:
+  h(x1, u, v);
+  return;
+}
+
+def fwd2(x1, u, v) {
+start:
+  fwd1(x1, u, v);
+  return;
+}
+
+def main() {
+start:
+  f = ptr<first>;
+  u = source(U);
+  v = source(V);
+  sink(v, V);
+  fwd2(f, u, v);
+  return;
+}
+
+def main2() {
+start:
+  g = ptr<second>;
+  w = source(W);
+  sink(w, W);
+  c = 0;
+  fwd2(g, w, c);
+  return;
+}

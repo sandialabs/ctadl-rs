@@ -16,7 +16,7 @@ use derive_builder::Builder;
 
 use crate::facts::{
     FlowEdge, FlowVariable, FlowVertex, FormalIndex, FormalType, FunctionId, IdMap,
-    PackedInsnSiteId, Path, TaintState,
+    PackedInsnSiteId, Path, TaintState, schema,
 };
 use crate::index_engine::{func_name, vertex_str};
 use crate::models::portcullis::QuerySpec;
@@ -43,6 +43,22 @@ pub struct QueryFacts {
     /// Deep reads `(f, y, d, x, key)`: `y.d` gets the labels of every access path under `x.key`.
     #[builder(default)]
     pub deep_assign: Vec<(FunctionId, FlowVariable, Path, FlowVariable, Path)>,
+    /// The index's conditional flows
+    /// ([`IndexResult::cond_edge`](crate::index_engine::IndexResult::cond_edge)).
+    #[builder(default)]
+    pub cond_edge: Vec<schema::cond_edge::Record>,
+    /// The index's conditional call decisions
+    /// ([`IndexResult::cond_call`](crate::index_engine::IndexResult::cond_call)).
+    #[builder(default)]
+    pub cond_call: Vec<schema::cond_call::Record>,
+    /// The guards of the conditions `cond_edge`, `cond_call` and `settle` name
+    /// ([`IndexResult::cond_guard`](crate::index_engine::IndexResult::cond_guard)).
+    #[builder(default)]
+    pub cond_guard: Vec<schema::cond_guard::Record>,
+    /// How each call meets its callee's guards
+    /// ([`IndexResult::settle`](crate::index_engine::IndexResult::settle)).
+    #[builder(default)]
+    pub settle: Vec<schema::settle::Record>,
 
     /// Sources and sinks for query. Data flow is followed forward from sources and backward from
     /// sinks
@@ -157,6 +173,8 @@ mod answer;
 mod compact;
 mod endpoints;
 pub mod formatter;
+#[doc(hidden)]
+pub mod path_oracle;
 pub mod search;
 
 pub use answer::{Absorbed, QueryPath};

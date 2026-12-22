@@ -82,7 +82,17 @@ model with no `kind` anywhere is as fully served as one with kinds.
   wrote it to an argument through a `Shared` parameter, by the callee's body or by a summary or
   a model: that write goes back to every variable the argument was copied from and every field
   it was loaded from. A field taint that arrived by a copy does not go back along a load
-  either.
+  either. Some steps hold only under a condition the index saved on their function's
+  formals: a flow inside the function, or a call it resolved to a callee only for some of
+  the functions, classes or keys a formal may hold ([spec.md](spec.md#42-analysis),
+  Summaries). A valid path is consistent with these conditions. At each call the path enters
+  or returns through, the index says how the caller meets the callee's condition: outright,
+  or under a condition on the caller's own formals, which the path then owes in the caller
+  in turn. A path that does not meet one at such a call is not valid. A condition the path
+  never carries to a caller that way stays open, and an open condition is allowed: a path
+  that starts inside a function, or reaches it by a return or through a global, takes the
+  function's conditional steps whoever calls it, and owes their conditions only if it
+  returns out of it. No step depends on how a function is reached from an entry point.
 - `Reach = { (src(π), snk(π)) | π ∈ Paths } ⊆ Src × Snk`: the connected pairs.
 - `R`: the set of paths the run reports, the `C0001` results of kind `fail`.
 
@@ -145,7 +155,7 @@ and:
 
 - `B`: the bodiless callees, the functions some call reaches that have no body and no model:
   in the index's `external_function` or with no `formal_param` row, and with no `summary` row
-  (`ctadl-index/src/index_engine/mod.rs:943-963`). It is the test the index's
+  (`ctadl-index/src/index_engine/mod.rs:897-922`). It is the test the index's
   `CTADL0111.call-without-body` notification uses, so every callee an absorbing result names is
   one that notification of the same index names. A function with any `summary` row is
   modelled, and never in `B`: taint into an argument its model says nothing of is not reported.
@@ -311,8 +321,8 @@ saturating and a plain source on one port stay two
 A wildcard sink ([portcullis.md](portcullis.md#6-output-relations)) also has a `C0004` result
 at each strict extension of its port where a reported flow path ends: the sink moved to that
 access path, as `call-arg(17, 0).<extras>` beside `call-arg(17, 0)`
-(`ctadl-ascent/src/query_engine/search.rs:201-207`,
-`ctadl-ascent/src/query_engine/search.rs:299-327`). These results follow the reported paths: a
+(`ctadl-ascent/src/query_engine/search.rs:214-220`,
+`ctadl-ascent/src/query_engine/search.rs:317-345`). These results follow the reported paths: a
 flow path that a sanitizer cuts, or that the query does not select, adds none, while the result
 on the port itself stays.
 
@@ -452,12 +462,12 @@ depend on it.
 
 - **The searches.** The query is resolved against every matched endpoint: `S` as the distinct
   start nodes of the selected sources, in content order, and `T` as the distinct vertices of
-  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:192-256`). An `any` source side
+  the selected sinks (`ctadl-ascent/src/query_engine/answer.rs:195-259`). An `any` source side
   runs one search from all of `S`; an `each` source side runs one per source, sharing nothing
   between them. Every search has every vertex of `T` as a target, its sources' own vertices
   included. An `any` sink side stops a search at the first sink it reaches; an `each` sink
   side stops it when every vertex of `T` has been reached, or when nothing is left
-  (`ctadl-ascent/src/query_engine/answer.rs:478-503`). A search that finds no sink has explored
+  (`ctadl-ascent/src/query_engine/answer.rs:533-558`). A search that finds no sink has explored
   everything its start set reaches. A state of a search has an origin: the vertex of a source
   in `S` that is also a sink in `T`, when the state is reached from that source across no
   call and through no global, and otherwise none. A start on such a vertex has it as its
@@ -465,34 +475,34 @@ depend on it.
   arguments of one call included. A step through a global is one taken forward along an
   assignment, address, deep read or saturating read with a global end, or off a global onto
   another along an edge of the global frame
-  (`ctadl-ascent/src/query_engine/compact.rs:406-413`,
-  `ctadl-ascent/src/query_engine/compact.rs:1404-1708`, the global test at
-  `ctadl-ascent/src/query_engine/compact.rs:1507-1512`). A state on its origin's vertex is no
+  (`ctadl-ascent/src/query_engine/compact.rs:434-441`,
+  `ctadl-ascent/src/query_engine/compact.rs:1975-2362`, the global test at
+  `ctadl-ascent/src/query_engine/compact.rs:2093-2098`). A state on its origin's vertex is no
   arrival at that sink, and the search goes on from it as from any state
-  (`ctadl-ascent/src/query_engine/compact.rs:415-420`). The origin is part of the state, so a
+  (`ctadl-ascent/src/query_engine/compact.rs:443-448`). The origin is part of the state, so a
   route back to a source's vertex across no call or global and a route to it from elsewhere
   are two states, each explored once.
 - **The absorbing searches.** An absorbing query runs the same searches, with a variable's
   absorptions as the targets in place of `T`. They are a table built with the search graph,
-  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1118-1156`). A
+  by variable, in callee order (`ctadl-ascent/src/query_engine/compact.rs:1687-1725`). A
   state is a target when it is the first state on its variable that is not home and the
   variable has an absorption the search has not reached; `any absorbing` stops there, and
   `each absorbing` runs to the end, counting call sites
-  (`ctadl-ascent/src/query_engine/answer.rs:400-459`). A start on a variable with an
+  (`ctadl-ascent/src/query_engine/answer.rs:446-505`). A start on a variable with an
   absorption has that variable as its origin, so every access path of it is home until a step
-  across a call or through a global (`ctadl-ascent/src/query_engine/compact.rs:357-380`). Of a
+  across a call or through a global (`ctadl-ascent/src/query_engine/compact.rs:385-408`). Of a
   target's parent chain only its length is kept, not its steps
-  (`ctadl-ascent/src/query_engine/answer.rs:553-572`).
+  (`ctadl-ascent/src/query_engine/answer.rs:608-627`).
 - **Sweep order.** Each function is a block, and blocks are numbered in function id order. A
   search keeps the states it has discovered but not expanded in a queue per block, and makes
   sweeps: one pass over the blocks in ascending order, skipping those with nothing queued. In a
   block it expands queued states in discovery order until none is left. A successor in a later
   block is expanded in the same sweep, one in an earlier block in the next. Successors are tried
   in adjacency order. The assignment, address, load and copy lists are in content order, some
-  by function id first (`ctadl-ascent/src/query_engine/compact.rs:562-609`,
-  `ctadl-ascent/src/query_engine/compact.rs:866-972`), as are the sinks an endpoint adds
-  (`ctadl-ascent/src/query_engine/compact.rs:1033-1035`). Return steps are in call-site order and
-  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:974-996`), and a call
+  by function id first (`ctadl-ascent/src/query_engine/compact.rs:1056-1122`,
+  `ctadl-ascent/src/query_engine/compact.rs:1397-1505`), as are the sinks an endpoint adds
+  (`ctadl-ascent/src/query_engine/compact.rs:1566-1568`). Return steps are in call-site order and
+  call steps in callee id order (`ctadl-ascent/src/query_engine/compact.rs:1507-1529`), and a call
   site is a function id and an instruction id. So discovery order depends only on the start set,
   function and instruction ids, and content (`ctadl-ir/src/graph/sweep.rs`).
 - **The path.** A path is the parent chain of the first state a search discovers on a sink
@@ -502,7 +512,7 @@ depend on it.
   necessarily the one nearest that sink. The search graph is built from every matched endpoint,
   so a path does not depend on what the query selects.
 - **Order.** The paths, and so the `C0001` path results, are sorted by source, then sink
-  (`ctadl-ascent/src/query_engine/answer.rs:381-385`). Absorbing results are sorted by
+  (`ctadl-ascent/src/query_engine/answer.rs:427-431`). Absorbing results are sorted by
   source, then the absorbing vertex, then callee and argument; the absorptions one target
   reaches first share its flow path's length.
 - **Cost.** `any -> any` and `any -> each` are one search, stopped early where the form allows.
@@ -525,14 +535,14 @@ depend on it.
   edges, and keeps each site's wired actual (`ctadl-ascent/src/query_engine/endpoints.rs:480-491`).
   The search graph gives each site's call-argument variable a barrier: the port's access path
   and the variable of the wired actual, in a table with one bit per graph variable and the
-  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1157-1179`). A step onto a
+  barriers in one flat list (`ctadl-ascent/src/query_engine/compact.rs:1726-1748`). A step onto a
   variable whose bit is set, at an access path that is a barrier's or extends it, and that is a
   crossing, is not generated; every other step pays the one bit test
-  (`ctadl-ascent/src/query_engine/compact.rs:1442-1456`). The barriers are the graph's and do not
+  (`ctadl-ascent/src/query_engine/compact.rs:2028-2042`). The barriers are the graph's and do not
   depend on the sink, so every search of a run sees the same ones, and a run makes the searches
   it would make without sanitizers. With no site the table allocates nothing, and the successors
   are those without sanitizers, in the same order. The `QUERY_STATS` line ends with
-  `sanitizer_sites` when there is a site (`ctadl-ascent/src/query_engine/search.rs:176-193`).
+  `sanitizer_sites` when there is a site (`ctadl-ascent/src/query_engine/search.rs:189-206`).
 
 ## Deviations
 

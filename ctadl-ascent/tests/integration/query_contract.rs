@@ -1528,6 +1528,10 @@ impl Flowy {
             call,
             assign: index.assign_like,
             paths: index.paths,
+            cond_edge: index.cond_edge,
+            cond_call: index.cond_call,
+            cond_guard: index.cond_guard,
+            settle: index.settle,
             endpoints,
             ..Default::default()
         };

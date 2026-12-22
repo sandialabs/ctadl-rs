@@ -635,6 +635,14 @@ pub struct IndexResult {
     /// The deep sites without their ids, `(f, y, d, x, key)`: `y.d` gets the labels of every
     /// location under `x.key`. Distinct.
     pub deep_assign: Vec<AssignLikeRow>,
+    /// The flows that hold only under a condition, a row per disjunct.
+    pub cond_edge: Vec<crate::facts::schema::cond_edge::Record>,
+    /// The call decisions that hold only under a condition, a row per disjunct.
+    pub cond_call: Vec<crate::facts::schema::cond_call::Record>,
+    /// The guards of every condition the other three tables name.
+    pub cond_guard: Vec<crate::facts::schema::cond_guard::Record>,
+    /// How each call meets its callee's guards.
+    pub settle: Vec<crate::facts::schema::settle::Record>,
     pub stats: IndexStats,
 }
 
@@ -682,6 +690,10 @@ impl IndexResult {
         // write could leave an earlier run's rows behind.
         deep_summary::try_save(&dir, self.deep_summary)?;
         deep_assign::try_save(&dir, self.deep_assign)?;
+        cond_edge::try_save(&dir, self.cond_edge)?;
+        cond_call::try_save(&dir, self.cond_call)?;
+        cond_guard::try_save(&dir, self.cond_guard)?;
+        settle::try_save(&dir, self.settle)?;
         // After the tables, so the sizes include anything writing them interned.
         let mut profile = self.stats.profile;
         profile.memory.read_interned();
@@ -709,7 +721,11 @@ impl IndexResult {
         let global_flow = global_flow::try_load(&dir)?;
         let deep_summary = deep_summary::try_load_or_empty(&dir)?;
         let deep_assign = deep_assign::try_load_or_empty(&dir)?;
-        Ok(IndexResult {
+        let cond_edge = cond_edge::try_load(&dir)?;
+        let cond_call = cond_call::try_load(&dir)?;
+        let cond_guard = cond_guard::try_load(&dir)?;
+        let settle = settle::try_load(&dir)?;
+        let result = IndexResult {
             summary,
             assign_like,
             resolved_call,
@@ -719,8 +735,88 @@ impl IndexResult {
             global_flow,
             deep_summary,
             deep_assign,
+            cond_edge,
+            cond_call,
+            cond_guard,
+            settle,
             stats: IndexStats::default(),
-        })
+        };
+        result.check_conditions()?;
+        Ok(result)
+    }
+
+    /// Checks the invariants of the conditional tables: every condition id that
+    /// `cond_edge`, `cond_call` or `settle` names has `cond_guard` rows, so a missing row is an
+    /// error and never `true` (written only as a null `settle.cond_id`); a condition's `guard`
+    /// numbers are `0..n`; and the rows of one guard agree on its function, kind and access
+    /// path, differing only in their outcomes.
+    pub fn check_conditions(&self) -> Result<(), Error> {
+        use crate::facts::CondId;
+        use crate::facts::schema::*;
+        use hashbrown::hash_map::Entry;
+        let corrupt = |column: &str, what: String| Error::CorruptColumn {
+            column: column.to_string(),
+            what: format!(
+                "{what}\nthis index was written by an incompatible build; re-run `ctadl index`"
+            ),
+        };
+        let mut guards: HashMap<CondId, HashMap<u32, (FunctionId, _, FlowVariable, Path)>> =
+            HashMap::new();
+        for &(f, c, g, kind, var, path, ..) in &self.cond_guard {
+            match guards.entry(c).or_default().entry(g) {
+                Entry::Occupied(o) if *o.get() != (f, kind, var, path) => {
+                    return Err(corrupt(
+                        "guard",
+                        format!(
+                            "guard {g} of condition {} in {} is over two access paths",
+                            c.0,
+                            cond_guard::FILENAME
+                        ),
+                    ));
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(v) => {
+                    v.insert((f, kind, var, path));
+                }
+            }
+        }
+        for (c, gs) in &guards {
+            if let Some(g) = (0..gs.len() as u32).find(|g| !gs.contains_key(g)) {
+                return Err(corrupt(
+                    "guard",
+                    format!(
+                        "condition {} in {} has {} guards but no guard {g}",
+                        c.0,
+                        cond_guard::FILENAME,
+                        gs.len()
+                    ),
+                ));
+            }
+        }
+        let named = self
+            .cond_edge
+            .iter()
+            .map(|r| (r.5, cond_edge::FILENAME))
+            .chain(self.cond_call.iter().map(|r| (r.3, cond_call::FILENAME)))
+            .chain(self.settle.iter().flat_map(|r| {
+                [Some(r.2), r.3, r.4]
+                    .into_iter()
+                    .flatten()
+                    .map(|c| (c, settle::FILENAME))
+            }));
+        for (c, table) in named {
+            if !guards.contains_key(&c) {
+                return Err(corrupt(
+                    "cond_id",
+                    format!(
+                        "condition {}, named in {table}, is not in {}",
+                        c.0,
+                        cond_guard::FILENAME
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1257,6 +1353,69 @@ pub fn unpack_site(site: &PackedInsnSiteId) -> InsnSiteId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A condition id a table names with no `cond_guard` row is an error, never `true`, as is a
+    /// gap in a condition's guard numbers or a guard over two access paths. A null
+    /// `settle.cond_id` is `true` and needs no row.
+    #[test]
+    fn loading_checks_every_condition_has_its_guards() {
+        use crate::facts::{CallTargetObjectKind, CondId, GuardKind};
+        let (f, x) = (
+            FunctionId::new(1),
+            FlowVariable::formal_index(FormalIndex::new(0)),
+        );
+        let row = |c, g, t| {
+            let target = CallTargetObjectKind::FunctionId(FunctionId::new(t)).into();
+            (
+                f,
+                CondId(c),
+                g,
+                GuardKind::Class,
+                x,
+                Path::empty(),
+                Some(target),
+                None,
+            )
+        };
+        let result = |cond_guard, settle| IndexResult {
+            summary: vec![],
+            assign_like: vec![],
+            resolved_call: vec![],
+            intent_pair: vec![],
+            paths: vec![],
+            external_function: vec![],
+            global_flow: vec![],
+            deep_summary: vec![],
+            deep_assign: vec![],
+            cond_edge: vec![(f, x, Path::empty(), x, Path::empty(), CondId(1))],
+            cond_call: vec![],
+            cond_guard,
+            settle,
+            stats: IndexStats::default(),
+        };
+        let discharge = vec![(f, InsnId::new(5), CondId(1), None, None)];
+        // Condition 1 is `x:A ∧ x:B`, two guards on one access path.
+        let ok = vec![row(1, 0, 9), row(1, 1, 10)];
+        result(ok.clone(), discharge.clone())
+            .check_conditions()
+            .unwrap();
+
+        let err = |r: IndexResult| r.check_conditions().unwrap_err().to_string();
+        let e = err(result(vec![], discharge.clone()));
+        assert!(e.contains("condition 1, named in cond_edge"), "{e}");
+        let e = err(result(
+            ok.clone(),
+            vec![(f, InsnId::new(5), CondId(1), None, Some(CondId(2)))],
+        ));
+        assert!(e.contains("condition 2, named in settle"), "{e}");
+        let e = err(result(vec![row(1, 0, 9), row(1, 2, 10)], discharge.clone()));
+        assert!(e.contains("no guard 1"), "{e}");
+        let mut over_two = ok;
+        over_two[1].2 = 0;
+        over_two[1].5 = ".f".parse().unwrap();
+        let e = err(result(over_two, discharge));
+        assert!(e.contains("over two access paths"), "{e}");
+    }
 
     #[test]
     fn anon_plus_swap_reads_proc_status() {

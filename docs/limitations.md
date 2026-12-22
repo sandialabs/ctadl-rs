@@ -85,6 +85,7 @@ passes only where a row says so. "Loses" means a flow the semantics derives may 
 | `mem2reg full` | passes | `mem2reg full` | loses | per function |
 | `copy_prop` | passes | `copy_prop` rewrites a store or a call through a copy `t = v` onto `v`: a store at `t.#value`, or a `shared` write-back to `t` (S10), lands on `v`, and stores through `t` and `v` merge as S9's do | adds | no |
 |  | query | Call/return matching by one bit, not a site stack | adds (witness only) | no |
+| `open conditions` | query | A path takes a step the index saved under a condition on its function's formals, though no caller meets the condition, when the path never carries it to a caller (an open condition, [query.md](query.md#sets)). In `ctadl-ascent/tests/tnt/open/source_in_callee.tnt` a source inside `h` reaches a sink in `h` along a flow that holds only when `h`'s formal holds `ptr<first>`. `h`'s caller `k` passes `ptr<first>` only under two guards of its own, and neither of `k`'s callers meets both | adds | no |
 |  | `--summary` | Only unconditional rows cross: a summary project's `Always` summaries, including rows rooted at a global, its deep summaries, and its program-level flows between globals | loses | docs/spec.md §6 |
 |  | front ends | Conventions (S19 of [ir.md](ir.md)); C `&s.f`; CIL value types; Lua `err` never filled | both | the list above |
 |  | front ends | pcode `merge` arithmetic | adds | config recorded |

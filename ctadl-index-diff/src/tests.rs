@@ -6,10 +6,10 @@ use source_info::FileSpanId;
 
 use ctadl_index::facts::schema::{self, Table};
 use ctadl_index::facts::{
-    CallDispatchKey, CallDispatchKeyKind, CallTargetObject, CallTargetObjectKind, FlowEdge,
+    CallDispatchKey, CallDispatchKeyKind, CallTargetObject, CallTargetObjectKind, CondId, FlowEdge,
     FlowVariable, FlowVertex, FormalIndex, FormalType, Function, FunctionId, GLOBAL_FRAME,
-    GLOBAL_FRAME_NAME, GlobalId, ImportId, InsnId, IntentPairKind, Label, PackedInsnSiteId, Path,
-    QueryEndpoint, Root, Str, TaintDirection, TaintState,
+    GLOBAL_FRAME_NAME, GlobalId, GuardKind, ImportId, InsnId, IntentPairKind, Label,
+    PackedInsnSiteId, Path, QueryEndpoint, Root, Str, TaintDirection, TaintState,
 };
 
 use crate::canon::{CanonVar, FnName};
@@ -24,6 +24,7 @@ struct Numbering {
     insn: fn(u64) -> u64,
     span: fn(u32) -> u32,
     import: fn(u32) -> u32,
+    cond: fn(u32) -> u32,
     reverse: bool,
 }
 
@@ -32,6 +33,7 @@ const PLAIN: Numbering = Numbering {
     insn: |x| x,
     span: |x| x,
     import: |x| x,
+    cond: |x| x,
     reverse: false,
 };
 
@@ -41,6 +43,7 @@ const SHUFFLED: Numbering = Numbering {
     insn: |x| 90_000 - 13 * x,
     span: |x| x * 31 + 4,
     import: |x| 5 - x,
+    cond: |x| 700 - 11 * x,
     reverse: true,
 };
 
@@ -77,6 +80,10 @@ struct Fixture {
     callee_info: Vec<schema::callee_info::Record>,
     callee_resolvents: Vec<schema::callee_resolvents::Record>,
     resolved_call: Vec<schema::resolved_call::Record>,
+    cond_edge: Vec<schema::cond_edge::Record>,
+    cond_call: Vec<schema::cond_call::Record>,
+    cond_guard: Vec<schema::cond_guard::Record>,
+    settle: Vec<schema::settle::Record>,
     summary: Vec<schema::summary::Record>,
     deep_summary: Vec<schema::deep_summary::Record>,
     deep_assign: Vec<schema::deep_assign::Record>,
@@ -121,6 +128,13 @@ impl Ids {
     fn ptr(&self, f: u32) -> CallTargetObject {
         CallTargetObjectKind::FunctionId(self.f(f)).into()
     }
+    fn cond(&self, c: u32) -> CondId {
+        CondId((self.0.cond)(c))
+    }
+}
+
+fn formal(i: i16) -> FlowVariable {
+    FlowVariable::formal_index(FormalIndex::new(i))
 }
 
 impl Fixture {
@@ -186,6 +200,81 @@ impl Fixture {
                 (class("C"), java_key(), f(BAR)),
             ],
             resolved_call: vec![(f(MAIN), i(11), f(BAR)), (f(FOO), i(12), f(BAZ))],
+            // In foo, condition 1 is `formal(0)` holding `ptr<baz>`; 2 is that and `formal(0).f`
+            // holding `"k"`; 4 is `formal(0)` holding `java<C>` or `ptr<bar>`, one guard of two
+            // outcomes. In main, 3 is `formal(1)` holding an allocation, and the call settles
+            // foo's guard 4 outright: a null condition, `true`.
+            cond_edge: vec![
+                (f(FOO), formal(0), e, local("z"), e, ids.cond(1)),
+                (f(FOO), local("z"), path(".f"), formal(0), e, ids.cond(2)),
+            ],
+            cond_call: vec![(f(FOO), i(12), f(BAZ), ids.cond(4))],
+            cond_guard: vec![
+                (
+                    f(FOO),
+                    ids.cond(1),
+                    0,
+                    GuardKind::Class,
+                    formal(0),
+                    e,
+                    Some(ids.ptr(BAZ)),
+                    None,
+                ),
+                (
+                    f(FOO),
+                    ids.cond(2),
+                    0,
+                    GuardKind::Class,
+                    formal(0),
+                    e,
+                    Some(ids.ptr(BAZ)),
+                    None,
+                ),
+                (
+                    f(FOO),
+                    ids.cond(2),
+                    1,
+                    GuardKind::IndexConst,
+                    formal(0),
+                    path(".f"),
+                    None,
+                    Some(Str::from("k")),
+                ),
+                (
+                    f(MAIN),
+                    ids.cond(3),
+                    0,
+                    GuardKind::IndexAlloc,
+                    formal(1),
+                    e,
+                    None,
+                    None,
+                ),
+                (
+                    f(FOO),
+                    ids.cond(4),
+                    0,
+                    GuardKind::Class,
+                    formal(0),
+                    e,
+                    Some(class("C")),
+                    None,
+                ),
+                (
+                    f(FOO),
+                    ids.cond(4),
+                    0,
+                    GuardKind::Class,
+                    formal(0),
+                    e,
+                    Some(ids.ptr(BAR)),
+                    None,
+                ),
+            ],
+            settle: vec![
+                (f(MAIN), i(10), ids.cond(1), None, Some(ids.cond(3))),
+                (f(MAIN), i(10), ids.cond(4), Some(ids.cond(3)), None),
+            ],
             summary: vec![
                 (f(FOO), Root::from(-1i16), e, Root::from(0i16), path(".f")),
                 (
@@ -304,6 +393,10 @@ impl Fixture {
             callee_info,
             callee_resolvents,
             resolved_call,
+            cond_edge,
+            cond_call,
+            cond_guard,
+            settle,
             summary,
             deep_summary,
             deep_assign,
@@ -427,6 +520,175 @@ fn instructions_named_by_their_facts() {
     assert_ne!(name(20), name(10));
 }
 
+// Conditions.
+
+/// The tables that name a condition.
+const COND_TABLES: [Table; 4] = [
+    Table::CondEdge,
+    Table::CondCall,
+    Table::CondGuard,
+    Table::Settle,
+];
+
+/// Two indexes holding the same conditions under permuted ids are identical; one in which a
+/// condition's guard has another outcome differs, in that guard and in every row naming the
+/// condition, printed by its guards.
+#[test]
+fn conditions_named_by_their_guards() {
+    let a = Fixture::new(PLAIN).write();
+    // Ids 1-4 swapped among themselves, so each id names another condition than in `a`.
+    let permuted = Numbering {
+        cond: |x| 5 - x,
+        ..PLAIN
+    };
+    let mut fx = Fixture::new(permuted);
+    fx.cond_guard.reverse();
+    let b = fx.write();
+    for t in COND_TABLES {
+        let r = diff(&a, &b, &only(t));
+        assert!(r.identical(), "{}", r.to_text());
+    }
+    let r = diff(&a, &b, &Options::default());
+    assert!(r.identical(), "{}", r.to_text());
+
+    // Condition 1's guard holds `ptr<bar>` instead of `ptr<baz>`.
+    let mut fx = Fixture::new(permuted);
+    let one = Ids(permuted).cond(1);
+    let row = fx.cond_guard.iter_mut().find(|r| r.1 == one).unwrap();
+    row.6 = Some(Ids(permuted).ptr(BAR));
+    let b = fx.write();
+    let r = diff(&a, &b, &Options::default());
+    let differing: Vec<&str> = r.differing().map(|t| t.table.as_str()).collect();
+    assert_eq!(
+        differing,
+        ["cond_edge", "cond_guard", "settle"],
+        "{}",
+        r.to_text()
+    );
+    let t = table(&r, "cond_guard");
+    assert_eq!((t.only_in_a, t.only_in_b), (1, 1), "{}", r.to_text());
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tfoo: formal(0) class ptr<baz>\t0\tformal(0) class ptr<baz>"
+    );
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "foo\tfoo: formal(0) class ptr<bar>\t0\tformal(0) class ptr<bar>"
+    );
+    let t = table(&r, "cond_edge");
+    assert_eq!((t.only_in_a, t.only_in_b), (1, 1), "{}", r.to_text());
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tformal(0)\t\tlocal(z)\t\tfoo: formal(0) class ptr<baz>"
+    );
+    let t = table(&r, "settle");
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "main\tmain@foo(-1:call-arg(this, -1), 0:local(x))\tfoo: formal(0) class ptr<bar>\t\t\
+         main: formal(1) alloc"
+    );
+}
+
+/// A condition prints its guards in content order, joined by `&`, and a guard with several
+/// outcomes prints them in content order, joined by `|`; a null `settle.cond_id` is the
+/// condition `true`.
+#[test]
+fn conditions_print_their_guards() {
+    let a = Fixture::new(PLAIN).write();
+    let mut fx = Fixture::new(PLAIN);
+    let ids = Ids(PLAIN);
+    fx.cond_call[0].3 = ids.cond(2);
+    fx.cond_edge.remove(0);
+    fx.settle[0].4 = None;
+    let b = fx.write();
+    let r = diff(&a, &b, &Options::default());
+    let t = table(&r, "cond_call");
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> | formal(0) class java<C>"
+    );
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<baz> & formal(0).f const \"k\""
+    );
+    let t = table(&r, "cond_edge");
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tformal(0)\t\tlocal(z)\t\tfoo: formal(0) class ptr<baz>"
+    );
+    let t = table(&r, "settle");
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "main\tmain@foo(-1:call-arg(this, -1), 0:local(x))\tfoo: formal(0) class ptr<baz>\t\ttrue"
+    );
+    assert!(!table(&r, "cond_guard").differs(), "{}", r.to_text());
+}
+
+/// A condition id that `cond_guard` holds no rows of is an error, not `true`: the index writes
+/// `true` only as a null `settle.cond_id`.
+#[test]
+fn condition_with_no_guards_is_an_error() {
+    let mut fx = Fixture::new(PLAIN);
+    fx.cond_call[0].3 = CondId(99);
+    let err = diff_err(&fx.write(), &Fixture::new(PLAIN).write());
+    assert!(
+        err.contains("condition id 99 is not in cond_guard.parquet"),
+        "{err}"
+    );
+}
+
+/// `x:A ∧ x:B`, two guards on one access path, both needed, is another condition than
+/// `x:{A,B}`, one guard met by either outcome, though their `cond_guard` rows differ only in
+/// their `guard` numbers. Which number a guard has does not matter.
+#[test]
+fn two_guards_on_one_path_are_not_one_guard_of_two_outcomes() {
+    let ids = Ids(PLAIN);
+    let a = Fixture::new(PLAIN).write();
+    // Condition 2's two guards, numbered the other way round.
+    let mut fx = Fixture::new(PLAIN);
+    for r in fx.cond_guard.iter_mut().filter(|r| r.1 == ids.cond(2)) {
+        r.2 = 1 - r.2;
+    }
+    let r = diff(&a, &fx.write(), &Options::default());
+    assert!(r.identical(), "{}", r.to_text());
+
+    // Condition 4, `formal(0)` holding `java<C>` or `ptr<bar>`, made `formal(0)` holding both.
+    let mut fx = Fixture::new(PLAIN);
+    let rows = fx.cond_guard.iter_mut().filter(|r| r.1 == ids.cond(4));
+    for (i, r) in rows.enumerate() {
+        r.2 = i as u32;
+    }
+    let r = diff(&a, &fx.write(), &Options::default());
+    let differing: Vec<&str> = r.differing().map(|t| t.table.as_str()).collect();
+    assert_eq!(
+        differing,
+        ["cond_call", "cond_guard", "settle"],
+        "{}",
+        r.to_text()
+    );
+    let t = table(&r, "cond_call");
+    assert_eq!(
+        t.more_in_a.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> | formal(0) class java<C>"
+    );
+    assert_eq!(
+        t.more_in_b.rows[0].row,
+        "foo\tfoo@<no facts>\tbaz\tfoo: formal(0) class ptr<bar> & formal(0) class java<C>"
+    );
+    let t = table(&r, "cond_guard");
+    assert_eq!((t.only_in_a, t.only_in_b), (2, 2), "{}", r.to_text());
+}
+
+/// A guard over a call argument is never saved: it is an error, not a name.
+#[test]
+fn guard_over_call_argument_is_an_error() {
+    let mut fx = Fixture::new(PLAIN);
+    fx.cond_guard[0].4 = Ids(PLAIN).arg(10, 0);
+    let err = diff_err(&fx.write(), &Fixture::new(PLAIN).write());
+    assert!(err.contains("cond_guard.parquet in A, row 0"), "{err}");
+    assert!(err.contains("closed in its function"), "{err}");
+}
+
 #[test]
 fn renumbered_functions_keep_names() {
     let a = Fixture::new(PLAIN).write();
@@ -463,7 +725,8 @@ fn two_sides_share_signatures() {
         let rendered: Vec<String> = [10, 11, 12]
             .iter()
             .map(|&k| {
-                let cx = crate::render::Cx::new(&sigs);
+                let conds = crate::cond::Conditions::empty();
+                let cx = crate::render::Cx::new(&sigs, &conds);
                 let mut s = String::new();
                 crate::render::Col::col(
                     &plain.get(InsnId::new(k), if k == 12 { foo } else { main }),

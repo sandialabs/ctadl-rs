@@ -250,12 +250,13 @@ impl BlockSet {
 /// order (see the [module](self) documentation).
 ///
 /// The start nodes, all with [`LazyAnnotation::start`], are discovered in the order given,
-/// duplicates skipped, before the first sweep. `key` maps a state to its key in the visited
-/// set, so a caller can pack a state more tightly than the `(node, annotation)` pair; two
-/// states are the same exactly when their keys are equal. `visit` is called once on each state
-/// as it is discovered, in discovery order; on a stop the search returns at once, the stopping
-/// state recorded. Each state is expanded at most once, and its parent is its first
-/// discoverer.
+/// duplicates skipped, before the first sweep. An edge leads to one state per annotation
+/// [`LazyAnnotation::expand_into`] yields for it, discovered in the order yielded. `key` maps a
+/// state to its key in the visited set, so a caller can pack a state more tightly than the
+/// `(node, annotation)` pair; two states are the same exactly when their keys are equal.
+/// `visit` is called once on each state as it is discovered, in discovery order; on a stop the
+/// search returns at once, the stopping state recorded. Each state is expanded at most once,
+/// and its parent is its first discoverer.
 ///
 /// `scratch` must be made for `graph.num_blocks()` blocks. It is empty again when the search
 /// returns, and the search's cost does not depend on the number of blocks or on earlier
@@ -273,6 +274,7 @@ pub fn sweep_annotated_paths_from_set<G, A, K>(
 ) -> SweepSearch<G::Node, G::Label, A>
 where
     G: BlockSuccessors,
+    G::Label: Clone,
     A: LazyAnnotation<G>,
     K: Eq + std::hash::Hash,
 {
@@ -297,6 +299,7 @@ fn sweep<G, A, K>(
 ) -> SweepSearch<G::Node, G::Label, A>
 where
     G: BlockSuccessors,
+    G::Label: Clone,
     A: LazyAnnotation<G>,
     K: Eq + std::hash::Hash,
 {
@@ -353,6 +356,8 @@ where
     }
 
     let mut succs: Vec<(G::Node, G::Label)> = Vec::new();
+    // The annotations of one edge's successor states, from `expand_into`.
+    let mut annots: Vec<A> = Vec::new();
     let mut sweeps = 0;
     let mut block_visits = 0;
     let mut block_steps = 0;
@@ -375,15 +380,25 @@ where
             debug_assert!(succs.is_empty());
             graph.successors_into(&states[cur as usize].node, &mut succs);
             for (next, label) in succs.drain(..) {
+                debug_assert!(annots.is_empty());
                 let state = &states[cur as usize];
-                let Some(annot) = state.annot.expand(graph, &state.node, &label, &next) else {
-                    continue;
-                };
-                if !visited.insert(key(&next, &annot)) {
-                    continue;
-                }
-                if discover!(next, annot, Some(cur), Some(label)) {
-                    return result(states, targets, sweeps, block_visits, block_steps);
+                state
+                    .annot
+                    .expand_into(graph, &state.node, &label, &next, &mut annots);
+                // The last annotation takes the edge, the others a copy: an edge with one
+                // annotation, the usual case, copies nothing.
+                let last = annots.len().wrapping_sub(1);
+                let mut edge = Some((next, label));
+                for (i, annot) in annots.drain(..).enumerate() {
+                    let (next, _) = edge.as_ref().expect("the edge is taken only by the last");
+                    if !visited.insert(key(next, &annot)) {
+                        continue;
+                    }
+                    let (next, label) = if i == last { edge.take() } else { edge.clone() }
+                        .expect("the edge is taken only by the last");
+                    if discover!(next, annot, Some(cur), Some(label)) {
+                        return result(states, targets, sweeps, block_visits, block_steps);
+                    }
                 }
             }
         }

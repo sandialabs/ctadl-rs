@@ -10,7 +10,8 @@
 //! of one function with the same facts share a name, and the diff counts how many rows
 //! collapse onto it. Which instructions share a signature is computed by
 //! [`index_canon::Names`], proved with Verus to give two instructions, on either side, one
-//! signature exactly when they have one set of facts.
+//! signature exactly when they have one set of facts. A condition is named the same way, by its
+//! guards ([`CanonCond`]).
 //!
 //! Each side is sorted by intern id, which is consistent across the two sides because both are
 //! loaded into this one process, and the two are compared with
@@ -18,6 +19,7 @@
 //! content, for printing. One table pair is loaded at a time and freed before the next.
 
 mod canon;
+mod cond;
 mod driver;
 mod insn;
 mod names;
@@ -30,6 +32,7 @@ mod tests;
 use std::fmt;
 
 pub use canon::{CanonEdge, CanonEndpoint, CanonTarget, CanonVar, FnName};
+pub use cond::{CanonCond, CanonGuard, Conditions};
 pub use diff_report::{Sample, Samples};
 pub use driver::{Options, diff_index};
 pub use insn::{CanonInsn, SigRow, SigVar, SignatureId, Signatures};

@@ -137,6 +137,7 @@ macro_rules! dump_debug {
     )*};
 }
 dump_debug!(
+    crate::facts::GuardKind,
     FormalType,
     IntentKind,
     IntentPairKind,

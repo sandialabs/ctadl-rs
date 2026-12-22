@@ -362,7 +362,9 @@ compared.
 than the index format, so an index written before them has no such files. For these two tables
 only, a missing file counts as an empty table when the other side has the file, so an older
 index and a new one without deep models compare `IDENTICAL`. A file that is present but cannot be
-read is still an error.
+read is still an error. The conditional tables ([Conditional flows in an
+index](#conditional-flows-in-an-index)) are not like these two: every index of this format has
+them, and a missing one is never read as empty.
 
 The first line is `IDENTICAL`, or `DIFFERENT: N of M tables differ:` and their names. Then each
 table gets a line: its row counts, and how many distinct rows are only in A, only in B, or on
@@ -379,6 +381,11 @@ and the diff counts how many rows land on it. In particular, every instruction w
 facts in a function shares one name (`caller@<no facts>`). Android intent sends are the common
 case: each send gets a bridge instruction whose facts are all derived, so if two sends in one
 function swap their receivers, `intent_pair` holds the same rows and the diff does not see it.
+
+A condition id is numbered per run too, so a condition is named by its guards, each the set of
+its `cond_guard` rows without the id and guard number, and printed as `f: g1 & g2`, with a guard
+of several outcomes as `o1 | o2`. A null `settle.cond_id` prints as `true`. A condition id that
+`cond_edge`, `cond_call` or `settle` names with no `cond_guard` rows is an error (exit 2).
 
 For ad-hoc questions the command does not answer, query the tables with DuckDB. This recipe
 compares raw ids as sets, so it only means something between indexes whose function and
@@ -741,6 +748,39 @@ The dump and the sort scale with the index: the largest relations are millions o
 target. Raw dumps and sort's temporary files go under `$TMPDIR`, so point it at a disk with room
 for a few times the dump. A reference is only as good as the build that wrote it: record it with
 a build that has `CTADL_DUMP_RELATIONS`, and pass the same index flags on both sides.
+
+# Conditional flows in an index
+
+A flow inside a function, or a call's resolution, that holds only under a condition on the
+function's formals ([spec.md](spec.md#42-analysis), Summaries) is in four tables of its own,
+written on every run and empty when nothing is conditional:
+
+- `cond_edge.parquet`: the conditional flows, with the columns of `assign` and a `cond_id`; a
+  flow that holds under either of two conditions has a row for each. `assign` does not hold them.
+- `cond_call.parquet`: the calls and intent sends resolved to `target_id` only under
+  `cond_id`. `resolved_call` holds them too, without the condition.
+- `cond_guard.parquet`: the conditions, one row per outcome of each guard. `guard` numbers a
+  condition's guards from 0. A condition holds when all its guards do, and a guard when one of
+  its outcomes does.
+- `settle.parquet`: at call `insn_id` in `caller_id`, the callee's guard (the one-guard
+  condition `callee_guard_cond_id`) holds when the caller's condition `cond_id` does (null:
+  always) and, if `by_cond_id` is set, the caller's own guard `by_cond_id` does.
+
+Loading an index for `ctadl query` checks that every condition these tables name has
+`cond_guard` rows, with guard numbers that leave no gap and each guard over one access path, and
+refuses the index otherwise (`ctadl-index/src/index_engine/mod.rs:753`). `profile.json`'s
+`settle_secs` is the time of the pass that writes `settle`. When the index has a conditional
+flow or call, the query's debug log has a `QUERY_CONTEXTS contexts=N transitions=M` line: how
+many contexts (sets of guards) its search states carried, and how many steps between them it
+computed.
+
+`ctadl query --check-paths`, or `CTADL_QUERY_CHECK_PATHS=true`, is hidden from `--help`. After
+the query it replays every path reported, except those ending at an absorption, in a second,
+naive graph built from the same facts, and checks that it is a path of the index consistent
+with the index's conditions ([query.md](query.md#sets)). It logs one `PATH_CHECK` line with the
+counts, an error line for each rejected path saying why, and fails the run if it rejected any
+(`ctadl-ascent/src/cli/mod.rs:1579`). The second graph costs time and memory, so do not measure
+a run that has the check on.
 
 # Deep reads in an index
 
