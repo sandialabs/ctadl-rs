@@ -1,0 +1,33 @@
+// A call through a target the caller passes, whose summary reads a field of its argument:
+// `h(x, a) { r = x(a); }`, with `y_poly(o) { r = o.f; return r; }`. `mY` passes `y_poly` and an
+// `a` with its source at `a.f`, so `y_poly`'s summary is instantiated between the call's argument
+// and result in `h`, under `mY`'s choice, and the source reaches `r`. Nothing passes `z_poly`.
+// `hybrid_inlining_known_call.tnt` has the same summary at a direct call.
+// From `a_decided_critical_call_instantiates_between_its_argument_vertices`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1318`).
+
+def y_poly(o): 1 {
+s:
+  r = o.f;
+  return r;
+}
+
+def z_poly(o): 1 {
+s:
+  return "none";
+}
+
+def h(x, a) {
+s:
+  r = x(a);
+  sink(r, V);
+  return;
+}
+
+def mY() {
+s:
+  v = source(V);
+  a.f = v;
+  h(ptr<y_poly>, a);
+  return;
+}

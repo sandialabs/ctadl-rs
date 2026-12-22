@@ -1,0 +1,57 @@
+// A call whose target is fed by another call one function up: `mid(g)` calls `g()` and passes
+// what it returns to `helper`, which calls through it. `helper` cannot decide its call, nor can
+// `mid`; `main` passes `p_get`, which returns `y_poly`, so `helper`'s own object `LHO` comes back
+// to `main` and `z_poly`'s `L14` never does. Nothing passes `q_get`, so `z_poly` is reached only by
+// `other`'s direct call.
+// From `a_chained_guard_is_rewritten_in_terms_of_the_feeder`
+// (`ctadl-index/engines/simple/tests/hybrid_inlining.rs:1003`).
+
+def p_get(): 1 {
+s:
+  return ptr<y_poly>;
+}
+
+def q_get(): 1 {
+s:
+  return ptr<z_poly>;
+}
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  t = source(L14);
+  return t;
+}
+
+def helper(z): 1 {
+s:
+  ho = source(LHO);
+  b = z(ho);
+  return b;
+}
+
+def mid(g): 1 {
+s:
+  a = g();
+  t = helper(a);
+  return t;
+}
+
+def main() {
+s:
+  res = mid(ptr<p_get>);
+  sink(res, LHO);
+  errsink(res, L14);
+  return;
+}
+
+def other() {
+s:
+  r = z_poly(0);
+  sink(r, L14);
+  return;
+}

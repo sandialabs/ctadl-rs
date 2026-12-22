@@ -1,0 +1,64 @@
+// `hybrid_inlining_recursion.tnt` with a second caller of `rec`, which passes the other target.
+// `rid` is a recursive identity. `rec` returns `o` from its base case and otherwise calls through
+// its receiver `x` on what its recursive call returned, so the call is decided by the target `x`
+// holds at `rec`'s callers, passed down the recursion unchanged. `main` passes `y_poly`, the
+// identity, and gets its own object back and never `z_poly`'s `L14`. `other` passes `z_poly`, and
+// gets `L14` from the call and its own object from the base case.
+// From `ctadl-index/engines/simple/tests/hybrid_inlining.rs`:
+// `a_recursive_summary_is_just_a_fixpoint` (:388), `recursion_terminates_without_a_k_limit`
+// (:485), `a_receiver_the_recursion_passes_down_is_decided_at_main` (:504),
+// `demand_lifts_through_a_known_call_onto_its_argument_vertex` (:1366).
+
+def rid(x): 1
+where summaries [return <- x] {
+s:
+  goto base, step;
+base:
+  return x;
+step:
+  t = rid(x);
+  return t;
+}
+
+def y_poly(obj): 1 {
+s:
+  return obj;
+}
+
+def z_poly(obj): 1 {
+s:
+  t = source(L14);
+  return t;
+}
+
+def rec(x, o): 1 {
+s:
+  goto base, step;
+base:
+  return o;
+step:
+  t = rec(x, o);
+  r = x(t);
+  return r;
+}
+
+def main() {
+s:
+  o = source(LO);
+  res = rec(ptr<y_poly>, o);
+  sink(res, LO);
+  errsink(res, L14);
+  i = source(LI);
+  j = rid(i);
+  sink(j, LI);
+  return;
+}
+
+def other() {
+s:
+  o = source(LZ);
+  res = rec(ptr<z_poly>, o);
+  sink(res, L14);
+  sink(res, LZ);
+  return;
+}

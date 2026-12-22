@@ -1,8 +1,8 @@
 // Figure 1 of the Hybrid Inlining paper. The virtual call `tx.poly(obj)` in `foo` is a call
 // through the target its receiver holds: `bar1` passes `y_poly`, the identity, and `bar2` passes
 // `z_poly`, which returns an object of its own (`L14`). `foo` and `mid` cannot decide the call;
-// `bar1` and `bar2` can, each for its own target. So `bar1` returns its argument and `bar2` does
-// not: `service`'s `second` holds `first`, and `third` holds `z_poly`'s object and not `first`.
+// `bar1` and `bar2` can. So `service`'s `second` is `first` and holds no `L14`, and `third` holds
+// `L14` and not `first`: the spurious edge from `bar1` to `z_poly` is never taken.
 // From `ctadl-index/engines/simple/tests/hybrid_inlining.rs`:
 // `id_publishes_exactly_figure_2b` (:65), `service_verifies_both_assertions` (:144),
 // `foo_and_mid_decide_the_critical_call_conditionally` (:158),
@@ -61,6 +61,7 @@ s:
   second = bar1(first);
   third = bar2(first);
   sink(second, L37);
+  errsink(second, L14);
   sink(third, L14);
   errsink(third, L37);
   return;
