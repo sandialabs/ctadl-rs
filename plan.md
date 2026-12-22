@@ -687,6 +687,7 @@ message (or in a working note, DO-NOT-MERGE).
     at 16 and 48 GiB.
   - Load was much lower than in Phase 0 (median 5.8 against 22.8), so the time comparisons
     favour the branch.
+- The user accepted the phospy and vibleaker costs under C3 (2026-12-21).
 
 ## Phase 11: documentation (R8, D8)
 
